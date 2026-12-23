@@ -2,6 +2,7 @@
 import asyncio
 import dataclasses
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -319,7 +320,7 @@ LABELS = {'openai': 'OpenAI', 'qdrant': 'Qdrant', 'sharepoint': 'SharePoint (app
 
 
 class _Keyring:
-    """A seam client answering credential_types and credential_list from fixed data.
+    """The caller's SDK client: ``credentials.types`` and ``.list`` answer from fixed data.
 
     ``types`` is a tuple or list of type names to serve, an exception to
     raise, or any other value, answered as given (a malformed answer).
@@ -331,6 +332,11 @@ class _Keyring:
         self.types = types
         self.records = records if records is not None else []
         self.list_calls = 0
+
+    @property
+    def credentials(self):
+        # Looked up per call, so a test that replaces one of the methods below is honored.
+        return SimpleNamespace(types=lambda: self.credential_types(), list=lambda: self.credential_list())
 
     async def credential_types(self):
         if isinstance(self.types, Exception):
@@ -565,7 +571,7 @@ class _Silent(_Keyring):
 
 @pytest.mark.parametrize('silent', ['types', 'list'])
 async def test_a_read_the_engine_never_answers_times_out_unconfirmed(silent, monkeypatch):
-    monkeypatch.setattr('ai.modules.mcp.tools._common.DEFAULT_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr('ai.modules.mcp.credentials.DEFAULT_TIMEOUT_SECONDS', 0.05)
     keyring = _Silent(silent, records=[_record('c1', 'OpenAI', 'user')])
     connections = await asyncio.wait_for(creds.fetch_connections(keyring, ['openai']), timeout=5)
 

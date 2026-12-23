@@ -409,13 +409,18 @@ class RocketRideClient(
                 covers the whole pipe whichever source is named.
 
         Returns:
-            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'handle'?,
-            'interfaces', 'sources', 'parameters'}`` (``name`` is the
+            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'handle'?, 'app'?, 'runKind'?,
+            'interfaces', 'sources', 'permission', 'parameters'}`` (``name`` is the
             pipeline's display name, its own ``name``, absent when it has
             none; ``teamId`` and ``handle`` are there when a team's rung
             answers: the team as a deployment row names it,
             ``=team/<id>``, passed back unchanged, and the name to show,
-            ``@Development``) where ``interfaces`` is
+            ``@Development``; ``app`` is ``{'appId', 'pipe', 'version'}`` when
+            your live run of an app's own pipe answers, the app version it was
+            loaded from; ``runKind`` is there when a live run answers:
+            ``deploy`` for a publication's run, a run-now included, whose
+            ``version`` may be None, and ``dev`` for a pipeline you sent)
+            where ``interfaces`` is
             ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
             what each source is, by the source's address,
             ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``
@@ -423,12 +428,16 @@ class RocketRideClient(
             ``listener`` or ``scan``, a service that declares none being a
             scan; ``entry`` is ``tool`` for a source that hosts tools or is
             one, else ``data``; ``lanes`` are those it declares on
-            ``_source``); and ``parameters`` is the pipeline's per-call
-            parameters as a caller sees them, ``[{'name', 'default', 'type'?,
-            'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?,
-            'items'?}]`` (no node or field is told; ``items`` is
-            ``{'type'}``, the item type of a list parameter whose items are
-            single values).
+            ``_source``); ``permission`` is the most the pipeline can do,
+            ``read``, ``write`` or ``destructive``: the most permissive of its
+            nodes' (a node that declares none, one you are not served, and a
+            node a user published count as ``destructive``); and
+            ``parameters`` is the pipeline's per-call parameters as a caller
+            sees them, ``[{'name', 'default', 'tool', 'type'?, 'title'?,
+            'description'?, 'enum'?, 'minimum'?, 'maximum'?, 'items'?}]``
+            (``tool`` says whether an LLM may set it; ``items`` is ``{'type'}``,
+            the item type of a list parameter whose items are single values; no
+            node or field is told).
 
         Raises:
             RuntimeError: No published rung serves you (``TASK_NOT_REGISTERED``),

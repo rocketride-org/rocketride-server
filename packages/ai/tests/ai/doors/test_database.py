@@ -13,6 +13,7 @@ Each test builds ``DatabaseBackend`` on a file of its own and calls it as the do
 from __future__ import annotations
 
 import datetime
+import json
 import socket
 import sqlite3
 from decimal import Decimal
@@ -21,7 +22,7 @@ import pytest
 
 from ai.common.database.statements import StatementError
 from ai.doors import database
-from ai.doors.backend import MAX_REPLY_BYTES, DoorConnectFailure, DoorQueryFailure, DoorRefusal, Target
+from ai.doors.backend import MAX_REPLY_BYTES, DoorConnectFailure, DoorQueryFailure, DoorRefusal, Target, reply_bytes
 from ai.doors.database import DatabaseBackend
 from ai.doors.values import decode_value, encode_value
 
@@ -169,6 +170,25 @@ def test_a_result_over_the_reply_limit_is_an_overflow_naming_the_limit(door):
     assert len(under['rows'][0]['v']) == MAX_REPLY_BYTES // 2
     over = _failure(door, 'read', sql=f"SELECT printf('%.*c', {MAX_REPLY_BYTES + 1}, 'k') AS v")
     assert over.kind == 'overflow' and str(MAX_REPLY_BYTES) in str(over)
+
+
+def test_a_write_whose_result_the_backend_takes_is_one_the_service_takes_and_past_it_nothing_is_committed(door):
+    """A backend and the service measure a reply the same way, so no committed write is answered as an overflow.
+
+    Fails before this change: the backend held the rows to the limit as UTF-8, and the service measured the whole
+    body with every non-ASCII character escaped (three times the bytes for this value), after the write committed.
+    """
+    # Two bytes a character as UTF-8: eight tenths of the limit
+    wide = MAX_REPLY_BYTES * 4 // 10
+    returning = "RETURNING printf('%.*c', {count}, 'é') AS v"
+    body = _call(door, 'execute', sql=f"INSERT INTO t (id, name) VALUES (1, 'a') {returning.format(count=wide)}")
+    assert len(body['rows'][0]['v']) == wide and _names(door) == ['a']
+    # What the service holds a reply to, and what it measured before (every character escaped)
+    assert reply_bytes(body) <= MAX_REPLY_BYTES < len(json.dumps(body))
+
+    # Past the limit by that one measure: an overflow, and the write is not committed
+    over = _failure(door, 'execute', sql=f"INSERT INTO t (id, name) VALUES (2, 'b') {returning.format(count=wide * 2)}")
+    assert over.kind == 'overflow' and _names(door) == ['a']
 
 
 def test_a_statement_past_the_time_limit_is_stopped_and_answered_as_a_timeout(door, monkeypatch):
