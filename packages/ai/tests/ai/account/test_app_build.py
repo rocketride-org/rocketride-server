@@ -31,12 +31,14 @@ only faked thing is the external tools themselves. The real-toolchain path
 is covered by the e2e deploy flow on dev machines/CI, not here.
 """
 
+import asyncio
 import io
 import json
 import os
 import re
 import time
 import zipfile
+from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import pytest
@@ -1402,26 +1404,59 @@ async def test_partial_or_unmarked_remote_entry_is_not_adopted_as_ok(monkeypatch
     assert await worker._has_harvested_artifact(_CONTENT_ROOT, app_build._MAX_ATTEMPTS, started_at + 1) is False
 
 
-@pytest.mark.full
+class _FakeClock:
+    """``time.time()`` as ``app_build`` reads it, moved only by the test.
+
+    The lease rules (``_fence``, ``_persist_stamp``, ``_owner_is_live``) read nothing else, so a lease
+    lapses exactly where a test moves the clock past it, and never because the machine was slow.
+    """
+
+    def __init__(self, monkeypatch, now: float = 1_000_000.0):
+        self.now = now
+        monkeypatch.setattr(app_build, 'time', SimpleNamespace(time=lambda: self.now))
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _recheck_sleeps_on_the_clock(monkeypatch, clock: _FakeClock) -> List[float]:
+    """Make ``app_build``'s one ``asyncio.sleep`` (a recheck's delay) move ``clock`` instead of waiting.
+
+    Returns the delays slept, in order.
+    """
+    slept: List[float] = []
+
+    class _Asyncio:
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        async def sleep(self, delay, result=None):
+            slept.append(delay)
+            clock.advance(delay)
+            await asyncio.sleep(0)
+            return result
+
+    monkeypatch.setattr(app_build, 'asyncio', _Asyncio())
+    return slept
+
+
 @pytest.mark.asyncio
 async def test_skipped_live_owner_build_schedules_delayed_recheck_and_recovers(monkeypatch, build_store, toolchain):
     """A build skipped due to an expiring remote owner lease is automatically rechecked and recovered."""
-    import asyncio
-
-    monkeypatch.setattr(app_build, '_OWNER_LEASE_SECONDS', 0.15)
-    now = time.time()
+    clock = _FakeClock(monkeypatch)
+    slept = _recheck_sleeps_on_the_clock(monkeypatch, clock)
     rail = _FakeRail(
         _app_source_zip(),
         {
             'status': 'building',
             'attempt': app_build._MAX_ATTEMPTS,
             'phase': 'bundle',
-            'startedAt': now,
+            'startedAt': clock.now,
             'owner': {
                 'host': 'dead-pod-a',
                 'pid': 1,
                 'workerId': 'dead-worker-a',
-                'heartbeatAt': now,
+                'heartbeatAt': clock.now,
             },
         },
     )
@@ -1432,25 +1467,25 @@ async def test_skipped_live_owner_build_schedules_delayed_recheck_and_recovers(m
     worker.start()
     try:
         worker.enqueue('org1', 'acme.brandy', 1)
-        for _ in range(80):
+        # The recheck's delay moves the clock past the owner's lease; no real second passes
+        for _ in range(1000):
             if rail.stamps and rail.stamps[-1].get('status') == 'failed':
                 break
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.005)
+        assert slept[:1] == [pytest.approx(app_build._OWNER_LEASE_SECONDS + 0.05)]
         assert rail.stamps and rail.stamps[-1]['status'] == 'failed'
     finally:
         await worker.shutdown()
 
 
-@pytest.mark.full
 @pytest.mark.asyncio
 async def test_owner_heartbeat_refreshes_the_lease_during_a_long_phase(monkeypatch, build_store, toolchain):
     """A phase longer than a beat gets newer ``owner.heartbeatAt`` stamps while
     the row is ``building``, and no ``building`` stamp lands after the terminal
     one, even when a heartbeat write is still in flight as the build ends.
     """
-    import asyncio
-
-    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.02)
+    clock = _FakeClock(monkeypatch)
+    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.01)
     rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
     rail.install(monkeypatch)
     await _seed_zip(rail.zip_bytes)
@@ -1459,20 +1494,27 @@ async def test_owner_heartbeat_refreshes_the_lease_during_a_long_phase(monkeypat
     # by cancelling its caller (shielded), as with a real database round trip.
     main_task = asyncio.current_task()
     beats = {'started': 0, 'in_flight': False}
+    beat_started = asyncio.Event()
+    commits: list = []
 
     async def deployments_set_build(org_id, project_id, version, build, expect=None):
         heartbeat = asyncio.current_task() is not main_task
+        # Every write moves the clock, so each owner record made after it names a later beat
+        clock.advance(1.0)
 
         async def commit():
             if heartbeat:
                 beats['started'] += 1
                 beats['in_flight'] = True
-                await asyncio.sleep(0.1)
+                beat_started.set()
+                await asyncio.sleep(0.05)
                 beats['in_flight'] = False
             rail.stamps.append(dict(build))
             rail.entry['metadata']['build'] = dict(build)
 
-        await asyncio.shield(asyncio.ensure_future(commit()))
+        landing = asyncio.ensure_future(commit())
+        commits.append(landing)
+        await asyncio.shield(landing)
         return dict(rail.entry)
 
     monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
@@ -1480,19 +1522,19 @@ async def test_owner_heartbeat_refreshes_the_lease_during_a_long_phase(monkeypat
     class _SlowBundle(_FakeExec):
         async def __call__(self, argv, cwd, timeout, on_line=None):
             if 'build' in argv:
-                # Several beats long, and it ends while a heartbeat write is in flight.
-                # Bounded, so a heartbeat that never fires fails the asserts below instead of hanging.
-                for _ in range(400):
-                    if beats['started'] >= 3 and beats['in_flight']:
-                        break
-                    await asyncio.sleep(0.005)
+                # Several beats long: it ends as the third beat it saw start is still in flight. The timeout
+                # only turns a heartbeat that never fires into a failure instead of a hang
+                first = beats['started']
+                while beats['started'] - first < 3 or not beats['in_flight']:
+                    beat_started.clear()
+                    await asyncio.wait_for(beat_started.wait(), timeout=30)
             return await super().__call__(argv, cwd, timeout, on_line)
 
     monkeypatch.setattr(app_build, '_exec', _SlowBundle())
 
     worker = AppBuildWorker(server=None)
     assert await worker._run_job('org1', 'acme.brandy', 1) is False
-    await asyncio.sleep(0.25)  # a write still in flight lands now
+    await asyncio.gather(*commits)  # a write still in flight lands now
 
     first_beat = rail.stamps[0]['owner']['heartbeatAt']
     bundle_beats = [
@@ -1508,7 +1550,6 @@ async def test_owner_heartbeat_refreshes_the_lease_during_a_long_phase(monkeypat
     assert rail.entry['metadata']['build']['status'] == 'ok'
 
 
-@pytest.mark.full
 @pytest.mark.asyncio
 async def test_heartbeat_in_flight_never_lands_after_a_newer_phase_stamp(monkeypatch, build_store, toolchain):
     """A beat copied during ``bundle`` whose write is slow commits before the ``harvest`` stamp, not after it.
@@ -1517,15 +1558,15 @@ async def test_heartbeat_in_flight_never_lands_after_a_newer_phase_stamp(monkeyp
     slowly), so only the job's stamp lock keeps the row from reading ``bundle`` while the harvest runs,
     which would make a crash there skip the ``.harvest-complete.json`` adoption.
     """
-    import asyncio
-
-    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.02)
+    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.01)
     rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
     rail.install(monkeypatch)
     await _seed_zip(rail.zip_bytes)
 
     main_task = asyncio.current_task()
     beats = {'in_flight': False}
+    beat_in_flight = asyncio.Event()
+    commits: list = []
     rows_seen_in_harvest: list = []
 
     async def deployments_set_build(org_id, project_id, version, build, expect=None):
@@ -1534,12 +1575,15 @@ async def test_heartbeat_in_flight_never_lands_after_a_newer_phase_stamp(monkeyp
         async def commit():
             if heartbeat:
                 beats['in_flight'] = True
-                await asyncio.sleep(0.1)
+                beat_in_flight.set()
+                await asyncio.sleep(0.05)
                 beats['in_flight'] = False
             rail.stamps.append(dict(build))
             rail.entry['metadata']['build'] = dict(build)
 
-        await asyncio.shield(asyncio.ensure_future(commit()))
+        landing = asyncio.ensure_future(commit())
+        commits.append(landing)
+        await asyncio.shield(landing)
         return dict(rail.entry)
 
     monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
@@ -1547,25 +1591,23 @@ async def test_heartbeat_in_flight_never_lands_after_a_newer_phase_stamp(monkeyp
     class _BundleEndsMidBeat(_FakeExec):
         async def __call__(self, argv, cwd, timeout, on_line=None):
             if 'build' in argv:
-                # The bundle ends while a beat that copied phase 'bundle' is still committing.
-                # Bounded, so a heartbeat that never fires fails the asserts below instead of hanging.
-                for _ in range(400):
-                    if beats['in_flight']:
-                        break
-                    await asyncio.sleep(0.005)
-                assert beats['in_flight'], 'no heartbeat write was in flight as the bundle ended'
+                # The bundle ends while a beat that copied phase 'bundle' is still committing. The timeout
+                # only turns a heartbeat that never fires into a failure instead of a hang
+                while not beats['in_flight']:
+                    beat_in_flight.clear()
+                    await asyncio.wait_for(beat_in_flight.wait(), timeout=30)
             return await super().__call__(argv, cwd, timeout, on_line)
 
     monkeypatch.setattr(app_build, '_exec', _BundleEndsMidBeat())
 
-    # The row as the harvest reads it once its stamp is made and the slow beat has had time to land
+    # The row as the harvest reads it once its stamp is made and every write sent before it has landed
     worker = AppBuildWorker(server=None)
     real_set_phase = app_build._BuildFeed.set_phase
 
     async def set_phase(feed, phase):
         await real_set_phase(feed, phase)
         if phase == 'harvest':
-            await asyncio.sleep(0.15)
+            await asyncio.gather(*list(commits))
             rows_seen_in_harvest.append(dict(rail.entry['metadata']['build']))
 
     monkeypatch.setattr(app_build._BuildFeed, 'set_phase', set_phase)
@@ -1637,7 +1679,6 @@ async def test_harvest_probe_store_error_rechecks_instead_of_failing_a_harvested
     assert rail.stamps[-1]['attempt'] == app_build._MAX_ATTEMPTS
 
 
-@pytest.mark.full
 @pytest.mark.asyncio
 async def test_worker_that_lost_the_store_past_its_lease_stops_and_never_writes_over_the_new_owner(
     monkeypatch, build_store, toolchain
@@ -1647,18 +1688,18 @@ async def test_worker_that_lost_the_store_past_its_lease_stops_and_never_writes_
     Another worker reclaims the row once the lease expires and stamps it ``ok``. When the first
     worker's store comes back, no heartbeat, phase or outcome stamp of the stale job lands over it.
     """
-    import asyncio
-
-    monkeypatch.setattr(app_build, '_OWNER_LEASE_SECONDS', 0.4)
-    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.05)
+    clock = _FakeClock(monkeypatch)
+    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.01)
     rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
     rail.install(monkeypatch)
     await _seed_zip(rail.zip_bytes)
 
     link = {'down': False}
+    beat_lost = asyncio.Event()
 
     async def deployments_set_build(org_id, project_id, version, build, expect=None):
         if link['down']:
+            beat_lost.set()
             raise RuntimeError('store unreachable')
         rail.stamps.append(dict(build))
         rail.entry['metadata']['build'] = dict(build)
@@ -1666,13 +1707,13 @@ async def test_worker_that_lost_the_store_past_its_lease_stops_and_never_writes_
 
     monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
 
-    bundle = {'started': False, 'finished': False}
+    bundle = {'started': asyncio.Event(), 'finished': False}
 
     class _LongBundle(_FakeExec):
         async def __call__(self, argv, cwd, timeout, on_line=None):
             if 'build' in argv:
-                bundle['started'] = True
-                await asyncio.sleep(3)
+                bundle['started'].set()
+                await asyncio.Event().wait()  # ends only when the job is stopped
                 bundle['finished'] = True
             return await super().__call__(argv, cwd, timeout, on_line)
 
@@ -1680,22 +1721,20 @@ async def test_worker_that_lost_the_store_past_its_lease_stops_and_never_writes_
 
     worker = AppBuildWorker(server=None)
     job = asyncio.create_task(worker._run_job('org1', 'acme.brandy', 1))
-    for _ in range(200):
-        if bundle['started']:
-            break
-        await asyncio.sleep(0.01)
-    assert bundle['started']
+    await asyncio.wait_for(bundle['started'].wait(), timeout=30)
 
-    # The worker loses the store for longer than the lease; another worker then reclaims and finishes
+    # The worker loses the store: a beat does not land, and the outage lasts a whole lease. Another worker
+    # then reclaims the row and finishes it, and the store comes back
     link['down'] = True
-    await asyncio.sleep(0.6)
-    new_owner = {'status': 'ok', 'attempt': 2, 'phase': 'harvest', 'endedAt': time.time()}
+    await asyncio.wait_for(beat_lost.wait(), timeout=30)
+    clock.advance(app_build._OWNER_LEASE_SECONDS)
+    new_owner = {'status': 'ok', 'attempt': 2, 'phase': 'harvest', 'endedAt': clock.now}
     rail.entry['metadata']['build'] = dict(new_owner)
     stamps_before = len(rail.stamps)
     link['down'] = False
 
-    await asyncio.wait({job}, timeout=4)
-    await asyncio.sleep(0.2)
+    await asyncio.wait({job}, timeout=30)
+    await asyncio.sleep(0.1)  # several beats' time: one the job still had would land now
 
     assert rail.stamps[stamps_before:] == []
     assert rail.entry['metadata']['build'] == new_owner
@@ -1705,7 +1744,6 @@ async def test_worker_that_lost_the_store_past_its_lease_stops_and_never_writes_
     assert not (home / 'build.log').exists()
 
 
-@pytest.mark.full
 @pytest.mark.asyncio
 async def test_heartbeat_that_lands_after_the_lease_lapsed_stops_the_job(monkeypatch, build_store, toolchain):
     """A beat that passed the fence but whose write lands a lease or more after the last renewal ends the job.
@@ -1713,50 +1751,44 @@ async def test_heartbeat_that_lands_after_the_lease_lapsed_stops_the_job(monkeyp
     Another worker may have reclaimed the row by then, so the late write must not renew the lease: the
     job stops, and no later heartbeat, phase or outcome stamp of it lands.
     """
-    import asyncio
-
-    # The fence stops writes a beat before the lease runs out: a 1 s lease and a 0.05 s beat leave the beat
-    # after the outage most of a second to wake before the fence (0.95 s), on a busy machine too
-    monkeypatch.setattr(app_build, '_OWNER_LEASE_SECONDS', 1.0)
-    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.05)
+    clock = _FakeClock(monkeypatch)
+    monkeypatch.setattr(app_build, '_OWNER_HEARTBEAT_SECONDS', 0.01)
     rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
     rail.install(monkeypatch)
     await _seed_zip(rail.zip_bytes)
 
     main_task = asyncio.current_task()
-    hold = {'armed': False, 'landed_at': None}
-    last = {'beat': 0.0}
+    hold = {'armed': False, 'lost': 0, 'landed_at': None}
+    half_lease = app_build._OWNER_LEASE_SECONDS / 2
 
     async def deployments_set_build(org_id, project_id, version, build, expect=None):
         if hold['armed'] and asyncio.current_task() is not main_task:
-            if time.time() - last['beat'] < 0.2:
-                # The store is out for half a lease: these beats do not land
+            if hold['lost'] == 0:
+                # The store is out for half a lease: this beat does not land
+                hold['lost'] += 1
+                clock.advance(half_lease)
                 raise RuntimeError('store unreachable')
             # The next beat passed the fence with half a lease to spare, but its write is slow (lock
             # waits, retries) and commits after the lease from the last landed beat ran out
             hold['armed'] = False
-            while time.time() - last['beat'] < app_build._OWNER_LEASE_SECONDS + 0.02:
-                await asyncio.sleep(0.01)
+            clock.advance(half_lease + 1)
             rail.stamps.append(dict(build))
             rail.entry['metadata']['build'] = dict(build)
             hold['landed_at'] = len(rail.stamps)
             return dict(rail.entry)
         rail.stamps.append(dict(build))
         rail.entry['metadata']['build'] = dict(build)
-        owner = build.get('owner')
-        if isinstance(owner, dict):
-            last['beat'] = float(owner['heartbeatAt'])
         return dict(rail.entry)
 
     monkeypatch.setattr(account_singleton, 'deployments_set_build', deployments_set_build, raising=False)
 
-    bundle = {'started': False, 'finished': False}
+    bundle = {'started': asyncio.Event(), 'finished': False}
 
     class _LongBundle(_FakeExec):
         async def __call__(self, argv, cwd, timeout, on_line=None):
             if 'build' in argv:
-                bundle['started'] = True
-                await asyncio.sleep(3)
+                bundle['started'].set()
+                await asyncio.Event().wait()  # ends only when the job is stopped
                 bundle['finished'] = True
             return await super().__call__(argv, cwd, timeout, on_line)
 
@@ -1764,15 +1796,11 @@ async def test_heartbeat_that_lands_after_the_lease_lapsed_stops_the_job(monkeyp
 
     worker = AppBuildWorker(server=None)
     job = asyncio.create_task(worker._run_job('org1', 'acme.brandy', 1))
-    for _ in range(200):
-        if bundle['started']:
-            break
-        await asyncio.sleep(0.01)
-    assert bundle['started']
+    await asyncio.wait_for(bundle['started'].wait(), timeout=30)
     hold['armed'] = True
 
-    await asyncio.wait({job}, timeout=4)
-    await asyncio.sleep(0.3)
+    await asyncio.wait({job}, timeout=30)
+    await asyncio.sleep(0.1)  # several beats' time: one the job still had would land now
 
     assert hold['landed_at'] is not None
     assert len(rail.stamps) == hold['landed_at']  # nothing of the old job landed after the late write
@@ -1916,7 +1944,6 @@ async def test_same_host_owner_with_a_dead_pid_is_taken_over(monkeypatch, build_
     assert 'owner' not in rail.stamps[-1]
 
 
-@pytest.mark.full
 @pytest.mark.asyncio
 async def test_same_host_owner_whose_pid_was_reused_is_taken_over(monkeypatch, build_store, toolchain):
     """A running same-host pid whose start time differs from ``processStartedAt`` is a reused pid, not the owner."""
