@@ -189,6 +189,6 @@ test('after logout(), login() with no key sends the session from the earlier log
 
 test('a lookup that failed for another reason and an unreachable host get the server hint', () => {
 	for (const message of ['getaddrinfo EAI_AGAIN example.invalid', 'connect EHOSTUNREACH 10.0.0.1:5565', 'connect ENETUNREACH 10.0.0.1:5565']) {
-		assert.equal(hintFor(new Error(message), 'http://x'), 'is the server at http://x running?');
+		assert.equal(hintFor(new Error(message), 'http://ci:s3cret@x'), 'is the server at http://x running?');
 	}
 });

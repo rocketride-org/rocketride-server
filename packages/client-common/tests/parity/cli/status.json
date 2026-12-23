@@ -41,6 +41,13 @@
 		}
 	},
 	{
+		"name": "list-error-quoting-the-password",
+		"why": "Any command's failure message that quotes the address's user:password@, here the server's own, is replaced by a fixed sentence.",
+		"argv": ["list", "--uri", "http://ci:s3cret@127.0.0.1:{PORT}", "--apikey", "k", "--json"],
+		"server": { "rrext_get_tasks": { "$error": "no route to ci:s3cret@127.0.0.1" } },
+		"expect": { "exit": 1, "json": { "error": { "message": "the error quoted the user name or password in the address, so it is left out" } } }
+	},
+	{
 		"name": "status-server-text",
 		"why": "status prints the probe's version on one line.",
 		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],

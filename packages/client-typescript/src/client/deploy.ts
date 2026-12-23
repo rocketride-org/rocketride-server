@@ -284,7 +284,7 @@ export class DeployApi {
 		if (!serverBaseUrl) {
 			const uri = this.client.getConnectionInfo().uri;
 			if (uri) {
-				serverBaseUrl = uri.replace(/^((?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?)[^/?#\\]*@/, '$1').replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:').replace(/\/task\/service\/?$/i, '').replace(/\/+$/, '');
+				serverBaseUrl = uri.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:').replace(/\/task\/service\/?$/i, '').replace(/\/+$/, '');
 			}
 		}
 		// `developerId` is taken out of what the scaffold receives: accepted
