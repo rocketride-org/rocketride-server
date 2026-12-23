@@ -1,5 +1,6 @@
 from ai.web import WebServer, exception, response, Request, Query, Header, ResultBase
 from rocketride import RocketRideClient
+from .task_data import _connected_client
 
 
 async def task_Status(
@@ -17,8 +18,6 @@ async def task_Status(
     Returns:
         ResultBase: A response containing the task's current status.
     """
-    client = None
-
     try:
         # Get our server
         server: WebServer = request.app.state.server
@@ -33,18 +32,12 @@ async def task_Status(
         )
 
         # Connect to the socket interface
-        await client.connect()
-
-        # Get the task status from the server
-        status = await client.get_task_status(token)
+        async with _connected_client(client):
+            # Get the task status from the server
+            status = await client.get_task_status(token)
 
         # Return current status
         return response(status)
 
     except Exception as e:
         return exception(e)
-
-    finally:
-        # Always disconnect the client to clean up resources
-        if client:
-            await client.disconnect()

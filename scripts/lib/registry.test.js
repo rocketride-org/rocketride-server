@@ -66,6 +66,10 @@ test('a global command expands to the action of that name it takes in', () => {
 		r.expandGlobalCommands(['any', 'linux', 'windows', 'byname'], {}),
 		expected.map((command) => ({ module: 'm', command }))
 	);
+	assert.deepStrictEqual(
+		r.expandGlobalCommands(['any', 'linux', 'windows', 'byname'], {}, 'win32').map((e) => e.command),
+		['m:any', 'm:windows']
+	);
 });
 
 test('a step that names an action not available on this OS fails, naming the action', () => {

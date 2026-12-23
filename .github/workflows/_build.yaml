@@ -53,12 +53,22 @@ on:
         default: false
       test_targets:
         description: >-
-          Builder targets for the test step: `test` runs every suite, or a
-          space-separated list of module:test targets (ci.yml narrows a pull
-          request that only touches TypeScript areas)
+          Builder targets for the test step: `test` runs every suite, a
+          space-separated list of module:test targets runs those (ci.yml
+          narrows a pull request to the suites its files reach), and `none`
+          runs no suite
         required: false
         type: string
         default: test
+      test_nodes:
+        description: >-
+          The nodes whose tests nodes:test runs (`builder nodes:test --nodes`):
+          node folder names separated by commas, or `none` for only the tests
+          and checks that belong to no node. Empty or `all` runs every node's
+          tests
+        required: false
+        type: string
+        default: ''
       retention_days:
         # 1 day is enough to chain build → release → docker within the same
         # workflow run; downloads inside a run work even after "expiry".
@@ -114,6 +124,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           submodules: recursive
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
       - name: Set up pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
         with:
@@ -226,7 +240,7 @@ jobs:
       # Env vars are exported to $GITHUB_ENV only after the server is healthy;
       # S3 tests gate on those vars so they skip on win/macOS.
       - name: Start S3 test server (moto) / Linux
-        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test
+        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && inputs.test_targets != 'none'
         env:
           AWS_ACCESS_KEY_ID: minioadmin
           AWS_SECRET_ACCESS_KEY: minioadmin
@@ -260,7 +274,7 @@ jobs:
       # credential — not a secret. Env vars exported to $GITHUB_ENV only after
       # Azurite is live; Azure tests gate on those vars, so they skip on win/macOS.
       - name: Start Azurite for tests / Linux
-        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test
+        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && inputs.test_targets != 'none'
         run: |
           set -euo pipefail
           docker run -d --name azurite -p 10000:10000 \
@@ -302,7 +316,7 @@ jobs:
       # image and the separate-images-vs-one-database split; publishing the exact
       # single-image cloud pin to GHCR is a noted follow-up.
       - name: Start Postgres (pgvector + AGE) for tests / Linux
-        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test
+        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && inputs.test_targets != 'none'
         run: |
           set -euo pipefail
           docker run -d --name rr-pgvector -p 55432:5432 \
@@ -378,11 +392,12 @@ jobs:
       # downloads it instead of compiling. Skipped when this engine was itself
       # downloaded (no CMake cache): it passed before it was published.
       #
-      # An engine this job compiled is ALWAYS tested here, whatever the `test`
-      # and `test_targets` inputs say (a pull request without the ci:test label,
-      # a release build, a run narrowed to the TypeScript suites). Do not put
-      # either input back in this condition: an engine that was compiled and not
-      # tested is never published, so every later build compiles it again.
+      # An engine this job compiled is ALWAYS tested here, whatever the `test`,
+      # `test_targets` and `test_nodes` inputs say (a pull request without the
+      # ci:test label, a release build, a run narrowed to some suites or to
+      # none). Do not put any of them back in this condition: an engine that was
+      # compiled and not tested is never published, so every later build
+      # compiles it again.
       - name: Pack the compiled engine, then run its C++ and Java tests
         if: inputs.codeql == false && hashFiles('build/CMakeCache.txt') != ''
         env:
@@ -405,7 +420,7 @@ jobs:
           compression-level: 0
 
       - name: Run the test suites
-        if: inputs.codeql == false && inputs.test
+        if: inputs.codeql == false && inputs.test && inputs.test_targets != 'none'
         # Integration tests boot a local server on :5565 and connect a test
         # client. Both sides need the same shared secret to authenticate: the
         # server requires RR_APIKEY, the test client sends ROCKETRIDE_APIKEY,
@@ -425,6 +440,11 @@ jobs:
         # significance — it never leaves the runner — and matches the
         # documented "MYAPIKEY" placeholder used elsewhere in the codebase
         # (.env.template, the engine's built-in dev key).
+        #
+        # The targets and nodes come in as env vars, as the Build step's
+        # version strings do, and are checked before they reach the command
+        # line; `shell: bash` on Windows too, for the same reason as there.
+        shell: bash
         env:
           RR_APIKEY: MYAPIKEY
           ROCKETRIDE_APIKEY: MYAPIKEY
@@ -432,16 +452,50 @@ jobs:
           # test time. On Windows a hardlink over an already-loaded native .pyd
           # (e.g. cryptography's _rust.pyd) fails with a file lock; copy is atomic.
           UV_LINK_MODE: copy
-        run: ${{ matrix.builder_cmd }} ${{ inputs.test_targets }} --verbose ${{ vars.CI_TEST_SEQUENTIAL == 'true' && '--sequential' || '' }} --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}
+          TEST_TARGETS: ${{ inputs.test_targets }}
+          TEST_NODES: ${{ inputs.test_nodes }}
+          BUILDER: ${{ matrix.builder_cmd }}
+          SEQUENTIAL: ${{ vars.CI_TEST_SEQUENTIAL == 'true' }}
+          SYSTEM_COMPILER: ${{ matrix.platform == 'ubuntu' }}
+        run: |
+          set -euo pipefail
+          read -ra args <<< "$TEST_TARGETS"
+          for target in "${args[@]}"; do
+            if [[ ! "$target" =~ ^(test|[a-z0-9-]+:[a-z0-9-]+)$ ]]; then
+              echo "::error::test_targets: '$target' is not a builder target"
+              exit 1
+            fi
+          done
+          [ "${#args[@]}" -gt 0 ] || { echo "::error::test_targets is empty"; exit 1; }
+          # --nodes only with the node suite, which alone takes it
+          node_suite=' (test|nodes:test) '
+          if [[ -n "$TEST_NODES" && "$TEST_NODES" != all && " ${args[*]} " =~ $node_suite ]]; then
+            if [[ ! "$TEST_NODES" =~ ^[a-z0-9][a-z0-9_]*(,[a-z0-9][a-z0-9_]*)*$ ]]; then
+              echo "::error::test_nodes: '$TEST_NODES' is not a list of node folder names"
+              exit 1
+            fi
+            args+=("--nodes=$TEST_NODES")
+          fi
+          args+=(--verbose)
+          if [ "$SEQUENTIAL" = true ]; then args+=(--sequential); fi
+          args+=(--autoinstall)
+          if [ "$SYSTEM_COMPILER" = true ]; then args+=(--system-compiler); fi
+          echo "$BUILDER ${args[*]}"
+          "$BUILDER" "${args[@]}"
 
       # rocketride_graph applies different Cypher rules on AGE 1.5.0 and 1.6.0,
       # so its suite runs on both: the Test step above covers 1.5.0, this step
       # runs the same file against the 1.6.0 database with the engine's Python.
-      # It runs only when test_targets includes the node suites. RR_NODES names
-      # the node sources, as the node suite's own run does: an engine holds no
-      # node but the shared core until it is given some.
+      # It runs only when the node suite runs rocketride_graph's tests: every
+      # node's, or the nodes test_nodes names, rocketride_graph among them.
+      # RR_NODES names the node sources, as the node suite's own run does: an
+      # engine holds no node but the shared core until it is given some.
       - name: Test rocketride_graph on AGE 1.6.0 / Linux
-        if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'nodes:test'))
+        if: >-
+          matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test &&
+          (inputs.test_targets == 'test' || contains(format(' {0} ', inputs.test_targets), ' nodes:test ')) &&
+          (inputs.test_nodes == '' || inputs.test_nodes == 'all' ||
+          contains(format(',{0},', inputs.test_nodes), ',rocketride_graph,'))
         run: RR_NODES="$PWD/nodes/src/nodes" RR_TEST_AGE_DSN="$RR_TEST_AGE_1_6_DSN" ./dist/server/engine -m pytest nodes/test/test_rocketride_graph_live.py -v
 
       # The test servers' side of a failure. Printed rather than uploaded:

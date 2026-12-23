@@ -22,9 +22,27 @@
  * SOFTWARE.
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { DAPClient } from '../src/client/core/DAPClient';
-import { TransportBase } from '../src/client/core/TransportBase';
+import {
+	redactProtocolMessage,
+	SENSITIVE_PROTOCOL_KEYS,
+	SENSITIVE_PROTOCOL_SUFFIXES,
+	TransportBase,
+} from '../src/client/core/TransportBase';
 import type { DAPMessage } from '../src/client/types';
+
+interface RedactionFixture {
+	sensitive_keys: string[];
+	sensitive_suffixes: string[];
+	redact: string[];
+	preserve: string[];
+}
+
+const REDACTION_FIXTURE: RedactionFixture = JSON.parse(
+	readFileSync(join(__dirname, '../../client-python/tests/fixtures/protocol_redaction_fields.json'), 'utf8'),
+);
 
 class ControlledTransport extends TransportBase {
 	readonly sent: DAPMessage[] = [];
@@ -204,6 +222,103 @@ describe('DAPClient transport epochs', () => {
 		expect(traces).toEqual(['RECV: {"type":"event","seq":2,"event":"binary","arguments":{"data":"<3 bytes>","userToken":"<redacted>","tracedCircular":{"self":"<circular>"}}}']);
 		expect(deliveredWithTrace).toBe(traceMessage);
 		expect(deliveredWithTrace?.arguments?.data).toBe(binary);
+	});
+
+	test('redacts declared secret config fields without mutating the source or received message', async () => {
+		const secrets = {
+			apiKeySecret: 'sec-guild-secret',
+			apiKeyId: 'sec-guild-id',
+			keyId: 'sec-key-id',
+			webhookHeaderValue: 'sec-webhook-header',
+			authHeaderValue: 'sec-auth-header',
+			credentialMap: { github: 'ghp_secret' },
+			credentialValue: 'sec-cred-value',
+			webhookUrl: 'https://hooks.slack.com/services/T0/B0/SECRET',
+			connectionString: 'postgres://u:sec-pw@db/app',
+			connection_string: 'postgres://u:sec-pw-snake@db/app',
+			privateKey: 'sec-priv-camel',
+			private_key: 'sec-priv-snake',
+			bearer: 'sec-bearer',
+			connectionBearer: 'sec-conn-bearer',
+			'x-api-key': 'sec-x-api-key',
+			pat: 'sec-pat',
+			cookie: 'session=sec-cookie',
+			serviceAccountJson: '{"private_key":"sec-sa-json"}',
+			serviceAccountKey: 'sec-sa-key',
+			accountKey: 'sec-account-key',
+			sshKey: 'sec-ssh-key',
+			sslkey: 'sec-ssl-key',
+			sshPassphrase: 'sec-passphrase',
+			secretKey: 'sec-secret-key',
+			accessKey: 'sec-access-key',
+			readPassword: 'sec-read-pw',
+			redis_password: 'sec-redis-pw',
+		};
+		const config = {
+			...secrets,
+			owner: 'o',
+			workspace: 'w',
+			agent: 'a',
+			credentialId: 'cred-123',
+			secretFieldsHeld: ['apiKeySecret'],
+			clearSecretFields: ['apiKeyId'],
+			path: '/tmp/ok',
+			primaryKey: 'id',
+		};
+		const redacted = redactProtocolMessage(config);
+		for (const key of Object.keys(secrets)) {
+			expect(redacted[key as keyof typeof redacted]).toBe('<redacted>');
+		}
+		expect(redacted.owner).toBe('o');
+		expect(redacted.credentialId).toBe('cred-123');
+		expect(redacted.secretFieldsHeld).toEqual(['apiKeySecret']);
+		expect(redacted.clearSecretFields).toEqual(['apiKeyId']);
+		expect(redacted.path).toBe('/tmp/ok');
+		expect(redacted.primaryKey).toBe('id');
+		expect(config.apiKeySecret).toBe('sec-guild-secret');
+
+		const transport = new ControlledTransport();
+		const traces: string[] = [];
+		let delivered: DAPMessage | undefined;
+		transport.bind({
+			onDebugProtocol: (message) => traces.push(message),
+			onReceive: async (message) => { delivered = message; },
+		});
+		const response: DAPMessage = {
+			type: 'response',
+			seq: 3,
+			command: 'rrext_validate',
+			success: true,
+			body: { pipeline: { components: [{ id: 'tool_guild_1', provider: 'tool_guild', config: { apiKeySecret: 'sec-guild-secret', owner: 'o' } }] } },
+		};
+		await transport.receive(response);
+		expect(traces.join('\n')).not.toContain('sec-guild-secret');
+		expect(traces.join('\n')).toContain('"apiKeySecret":"<redacted>"');
+		expect(delivered).toBe(response);
+		expect(((delivered?.body as { pipeline: { components: Array<{ config: { apiKeySecret: string } }> } }).pipeline.components[0].config.apiKeySecret)).toBe('sec-guild-secret');
+	});
+
+	test('matches the shared cross-SDK redaction fixture', () => {
+		expect(Array.from(SENSITIVE_PROTOCOL_KEYS).sort()).toEqual([...REDACTION_FIXTURE.sensitive_keys].sort());
+		expect([...SENSITIVE_PROTOCOL_SUFFIXES].sort()).toEqual([...REDACTION_FIXTURE.sensitive_suffixes].sort());
+
+		const payload: Record<string, string> = {};
+		REDACTION_FIXTURE.redact.forEach((field, index) => {
+			payload[field] = `secret-${index}`;
+		});
+		REDACTION_FIXTURE.preserve.forEach((field, index) => {
+			payload[field] = `public-${index}`;
+		});
+
+		const redacted = redactProtocolMessage({ config: payload }).config;
+
+		REDACTION_FIXTURE.redact.forEach((field, index) => {
+			expect(redacted[field]).toBe('<redacted>');
+			expect(payload[field]).toBe(`secret-${index}`);
+		});
+		REDACTION_FIXTURE.preserve.forEach((field, index) => {
+			expect(redacted[field]).toBe(`public-${index}`);
+		});
 	});
 });
 

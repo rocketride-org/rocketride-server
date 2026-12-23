@@ -102,9 +102,10 @@ _PHASE_TIMEOUTS = {
     'harvest': int(os.environ.get('RR_BUILD_TIMEOUT_HARVEST_SECONDS', '600') or 600),
 }
 
-# Bounded retry for INFRA-flavored failures only (store IO, spawn errors).
-# A nonzero tsc/rsbuild exit is the USER's to fix — immutable source under a
-# pinned toolchain reproduces identically, so retrying it is pointless.
+# Bounded retry for INFRA-flavored failures only (store IO, spawn errors,
+# signal kills). A positive nonzero tsc/rsbuild exit is the USER's to fix —
+# immutable source under a pinned toolchain reproduces identically, so
+# retrying it is pointless.
 _MAX_ATTEMPTS = 2
 
 # Bounds on the failure tail appended to build.log and the captured
@@ -322,6 +323,18 @@ def _kill_tree(proc: Any) -> None:
             proc.kill()
         except Exception:
             pass  # already gone
+
+
+def _signal_reason(tool: str, code: int) -> str:
+    """Format a POSIX signal termination (negative returncode) for build logs."""
+    import signal
+
+    signum = -code
+    try:
+        name = signal.Signals(signum).name
+        return f'{tool} killed by {name} (signal {signum}, exit {code})'
+    except ValueError:
+        return f'{tool} killed by signal {signum} (exit {code})'
 
 
 async def _exec(argv: List[str], cwd: str, timeout: int, on_line: Any = None) -> Tuple[int, str]:
@@ -1377,6 +1390,8 @@ class AppBuildWorker:
         code, out = await _exec(argv, ws_dir, _PHASE_TIMEOUTS['install'], on_line=feed.line)
         await feed.flush()
         log_parts.append(f'== install ==\n$ {" ".join(argv)}\n{out}')
+        if code < 0:
+            raise BuildInfraFailure('install', _signal_reason('pnpm install', code))
         if code != 0:
             raise BuildFailure('install', f'pnpm install failed (exit {code})', _tail_errors('install', out))
         if pins_before and os.path.isfile(lock_path):
@@ -1412,6 +1427,8 @@ class AppBuildWorker:
             )
             await feed.flush()
             log_parts.append(f'== typecheck ==\n$ node {tsc} --noEmit -p {tsconfig}\n{out}')
+            if code < 0:
+                raise BuildInfraFailure('typecheck', _signal_reason('tsc --noEmit', code))
             if code != 0:
                 raise BuildFailure('typecheck', f'tsc --noEmit failed (exit {code})', _tsc_errors(out))
 
@@ -1426,6 +1443,8 @@ class AppBuildWorker:
         code, out = await _exec(bundle_argv, app_dir, _PHASE_TIMEOUTS['bundle'], on_line=feed.line)
         await feed.flush()
         log_parts.append(f'== bundle ==\n$ node {" ".join(bundle_argv[1:])}\n{out}')
+        if code < 0:
+            raise BuildInfraFailure('bundle', _signal_reason('rsbuild build', code))
         if code != 0:
             raise BuildFailure('bundle', f'rsbuild build failed (exit {code})', _tail_errors('bundle', out))
         if not os.path.isfile(os.path.join(out_dir, 'remoteEntry.js')):

@@ -76,6 +76,25 @@ public:
 
 //-------------------------------------------------------------------------
 /// @details
+///		Drops a Python object from any thread. While Python runs, the
+///		reference is dropped under the GIL; once Python is finalized, the
+///		handle is released without touching the refcount, since there is
+///		no interpreter left to decrement it in.
+///	@param[in,out] obj
+///		The object to drop; empty on return
+//-------------------------------------------------------------------------
+inline void dropPyObject(py::object &obj) noexcept {
+    if (!obj) return;
+    if (::Py_IsInitialized()) {
+        LockPython lock;
+        obj = {};
+    } else {
+        obj.release();
+    }
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Gives the calling thread one name in the engine and in Python,
 ///		once per thread.  Defined in init.cpp.  MUST be called with the
 ///		GIL held.
