@@ -82,6 +82,7 @@ except ImportError:
     WebSocket = None
     WebSocketDisconnect = None
 
+from .._json_numbers import dumps_json
 from .redaction import traced
 from .transport import MESSAGE_HANDLER_TRANSPORT, TransportBase
 
@@ -809,7 +810,7 @@ class TransportWebSocket(TransportBase):
                 if isinstance(binary_data, str):
                     binary_data = binary_data.encode('utf-8')
                 elif not isinstance(binary_data, (bytes, bytearray, memoryview)):
-                    binary_data = json.dumps(binary_data).encode('utf-8')
+                    binary_data = dumps_json(binary_data).encode('utf-8')
 
                 # Create debug version for logging (a memoryview's len counts items, not bytes)
                 size = binary_data.nbytes if isinstance(binary_data, memoryview) else len(binary_data)
@@ -820,7 +821,7 @@ class TransportWebSocket(TransportBase):
 
                 # Create DAP binary message: JSON header + newline + binary data, refused
                 # before it is built when it is over what the server takes
-                json_header = json.dumps(message).encode('utf-8')
+                json_header = dumps_json(message).encode('utf-8')
                 self._refuse_over_limit(len(json_header) + 1 + size)
                 combined_message = json_header + b'\n' + binary_data
 
@@ -835,10 +836,10 @@ class TransportWebSocket(TransportBase):
                     self._debug_protocol(traced('SEND', message))
 
                 if self._is_fastapi_websocket():
-                    await self._websocket.send_json(message)
+                    await self._websocket.send_text(dumps_json(message, separators=(',', ':'), ensure_ascii=False))
                 else:
-                    # json.dumps writes ASCII only, so the text's length is its size in bytes
-                    text = json.dumps(message)
+                    # dumps_json writes ASCII only, so the text's length is its size in bytes
+                    text = dumps_json(message)
                     self._refuse_over_limit(len(text))
                     await self._websocket.send(text)
 

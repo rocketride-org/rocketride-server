@@ -29,6 +29,10 @@ describe('RocketRideApi credential', () => {
 		);
 	});
 
+	it('disables redirect following on the authenticated credential test request', () => {
+		expect(cred.test.request.disableFollowRedirect).toBe(true);
+	});
+
 	it('exposes baseUrl, a masked apiKey, and an SSL toggle', () => {
 		const byName = Object.fromEntries(cred.properties.map((p) => [p.name, p]));
 		expect(byName.baseUrl?.type).toBe('string');

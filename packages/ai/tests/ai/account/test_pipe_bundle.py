@@ -264,6 +264,64 @@ def test_without_a_readme_only_the_declared_icon_is_stored(monkeypatch):
     assert [call.args[0] for call in fs.write.await_args_list] == written
 
 
+def test_with_a_readme_only_declared_and_referenced_entries_are_stored(monkeypatch):
+    """A hand-made zip beside a README must not ship unreferenced entries (R01-C06-05-b1)."""
+    fs = _fs(monkeypatch)
+    readme = '\n'.join(
+        [
+            '# Doc Brain',
+            '![flow](../images/flow.png?v=1#top)',
+            '<img src="./shot%201.png">',
+            'See [guide][g].',
+            '`![inline](../in-code.png)`',
+            '```',
+            '![fenced](../in-fence.png)',
+            '```',
+            '![missing](../not-in-zip.png)',
+            '[g]: guide.md',
+        ]
+    )
+    bundle = read_pipe_bundle(
+        _zip(
+            {
+                'docBrain.pipe': json.dumps(LISTED_PIPE),
+                'icon.svg': '<svg/>',
+                'docs/README.md': readme,
+                'images/flow.png': b'png',
+                'docs/shot 1.png': b'png',
+                'docs/guide.md': '# guide',
+                'in-code.png': b'no',
+                'in-fence.png': b'no',
+                'id_rsa': b'PRIVATE',
+                '.aws/credentials': b'SECRET',
+                'notes.txt': b'private',
+                'other/secret.pipe': b'{}',
+            }
+        )
+    )
+    written = asyncio.run(write_pipe_content('org-1', 'user-1', ENTRY, bundle, validate_store_block(LISTED_PIPE)))
+    home = store_home_of('org-1', ENTRY)
+    assert written == [
+        f'{home}/icon.svg',
+        f'{home}/docs/README.md',
+        f'{home}/images/flow.png',
+        f'{home}/docs/shot 1.png',
+        f'{home}/docs/guide.md',
+    ]
+    assert [call.args[0] for call in fs.write.await_args_list] == written
+
+
+def test_an_oversized_readme_stream_fails_before_any_write(monkeypatch):
+    fs = _fs(monkeypatch)
+    bundle = SimpleNamespace(
+        entries=['icon.svg', 'docs/README.md'],
+        archive=SimpleNamespace(open=lambda _name: io.BytesIO(b'x' * (MAX_PIPE_README_BYTES + 1))),
+    )
+    with pytest.raises(ValueError, match=f'exceeds {MAX_PIPE_README_BYTES} bytes'):
+        asyncio.run(write_pipe_content('org-1', 'user-1', ENTRY, bundle, validate_store_block(LISTED_PIPE)))
+    fs.write.assert_not_awaited()
+
+
 def test_a_failed_write_rolls_back_what_landed(monkeypatch):
     write = AsyncMock(side_effect=[None, RuntimeError('store down')])
     fs = _fs(monkeypatch, write=write)

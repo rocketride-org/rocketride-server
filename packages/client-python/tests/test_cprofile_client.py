@@ -17,9 +17,10 @@ So these tests deliberately go through the public client methods rather than
 the same gap.  Argument forwarding is asserted on echoed values, not just on
 "did not raise" — dropping the arguments silently would otherwise still pass.
 
-Most cases work against a server with no session running, so they have no
-effect on anything else using the shared test server.  The ones that must
-start a session scope it to their own task, never the server process.
+Most cases work against a fresh private task with no session running (direct
+server profiling requires ``sys.admin``, which the OSS test server does not
+grant).  Using a distinct pipeline shape isolates its engine subprocess from
+any profiled task on the shared test server.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import uuid
 import pytest
 from echo_pipeline import get_echo_pipeline
 from rocketride import RocketRideClient
+from rocketride.core.exceptions import CommandException
 
 TEST_CONFIG = {
     'uri': os.getenv('ROCKETRIDE_URI', 'http://127.0.0.1:5565'),
@@ -61,6 +63,12 @@ async def client():
 
 class TestCProfileClientContract:
     """Every cprofile_* method must reach the server and carry its arguments."""
+
+    @pytest.mark.asyncio
+    async def test_direct_server_profiling_requires_sys_admin(self, client):
+        """Without a target, direct server profiling reaches the server and is refused without sys.admin."""
+        with pytest.raises(CommandException, match='Profiling requires a private engine or sys.admin'):
+            await client.cprofile_status()
 
     @pytest.mark.asyncio
     async def test_start_and_stop_carry_target_and_session(self, client):
