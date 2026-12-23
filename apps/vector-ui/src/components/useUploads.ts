@@ -25,7 +25,7 @@ export type UploadState = 'chosen' | 'waiting' | 'sending' | 'working' | 'sent' 
 /** One file. */
 export interface Upload {
 	id: number;
-	/** The file; the store keeps it under its name. */
+	/** The file; its document goes by its name. */
 	file: File;
 	state: UploadState;
 	/** The part sent, 0 to 100. */
@@ -65,6 +65,9 @@ const saidBy = (err: unknown): string => (err instanceof Error ? err.message : S
 
 /** What can be said of the store after a file was stopped, or failed, on its way: it can already have dropped what it held. */
 const IN_PART = 'The store may now hold a part of it, or still what it held under this name before.';
+
+/** What is said of a file that was stopped before anything of it was sent. */
+const UNSENT = 'Cancelled before it was sent.';
 
 /** What a pipeline that failed on a file says in its result; undefined when it did not fail. */
 function errorOf({ error }: Record<string, unknown>): string | undefined {
@@ -133,7 +136,11 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 	who.current ??= identityOf(ConnectionManager.getInstance().getAccountInfo());
 	const nowIs = (user: AuthUser | undefined): void => {
 		const next = identityOf(user);
-		if (who.current && next !== who.current) cancel();
+		if (who.current && next !== who.current) {
+			cancel();
+			// What the one before chose is not the next one's to send.
+			setFiles((all) => all.filter((one) => one.state !== 'chosen'));
+		}
 		who.current = next;
 	};
 	useShellEvent('shell:login', ({ user }) => nowIs(user));
@@ -186,7 +193,7 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 			patch(id, { state: 'sent', ...(await lookUp(to, conn, result.objectId)) });
 			return 'sent';
 		} catch (err) {
-			if (signal.aborted) patch(id, { state: 'cancelled', note: opened ? `Cancelled. ${IN_PART}` : 'Cancelled before it was sent.' });
+			if (signal.aborted) patch(id, { state: 'cancelled', note: opened ? `Cancelled. ${IN_PART}` : UNSENT });
 			else patch(id, { state: 'failed', note: opened ? `${saidBy(err)}${/[.!?]$/.test(saidBy(err)) ? '' : '.'} ${IN_PART}` : saidBy(err) });
 			if (!opened) return 'untouched';
 			return signal.aborted ? 'cancelled' : 'failed';
@@ -219,7 +226,12 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 			}
 		} else {
 			setProblem('unknown' in feeds ? feeds.unknown : `Nothing was sent: ${source.name} no longer feeds this store.`);
-			setFiles((all) => all.map((one) => (ids.has(one.id) ? { ...one, state: 'chosen' } : one)));
+			// One that was stopped meanwhile stays stopped.
+			const stopped = new Set([...ids].filter((id) => stops.current.get(id)!.signal.aborted));
+			setFiles((all) => all.map((one) => {
+				if (stopped.has(one.id)) return { ...one, state: 'cancelled', note: UNSENT };
+				return ids.has(one.id) ? { ...one, state: 'chosen' } : one;
+			}));
 		}
 		for (const id of ids) stops.current.delete(id);
 		setRunning(false);

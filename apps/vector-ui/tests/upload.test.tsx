@@ -321,13 +321,39 @@ describe('uploading', () => {
 				holdStep('write');
 				await drop('1.txt', '2.txt', '3.txt', '4.txt', '5.txt', '6.txt');
 				await press('Upload 6 files');
+				await drop('next.txt');
 				await send(event, payload);
 				assert.deepEqual(world.sent.map(({ steps }) => steps.includes('cancel')), Array(5).fill(stops));
+				assert.equal(said()['next.txt'], stops ? undefined : 'Not sent yet', 'what was chosen and not sent');
+				assert.equal(Object.keys(said()).length, stops ? 6 : 7, 'what was sent stays listed');
 			} finally {
 				delete (globalThis as { __shellTestAuthUser?: unknown }).__shellTestAuthUser;
 			}
 		});
 	}
+
+	it('a file stopped while the sources are read is not offered again when they feed no more', async () => {
+		await open(source('dropper_1'));
+		await drop('a.txt', 'b.txt');
+		let answer: (value: unknown) => void = () => undefined;
+		world.interfaces = () => new Promise((resolve) => { answer = resolve; });
+		await press('Upload 2 files');
+		await press('Cancel a.txt');
+		await act(() => answer(described(source('dropper_1', { stores: [] }))));
+		assert.deepEqual(said(), { 'a.txt': 'Cancelled before it was sent.', 'b.txt': 'Not sent yet' });
+		assert.equal(world.sent.length, 0);
+	});
+
+	it('a node that stops taking writes takes the button of chosen files away', async () => {
+		await open(source('dropper_1'));
+		await drop('a.txt');
+		assert.equal(buttons('Upload 1 file').length, 1);
+		world.write = () => { throw new Error('No handler found for tool "soft_delete" on node "rrvector_1"'); };
+		await press('Refresh');
+		assert.equal(buttons('Upload 1 file').length, 0);
+		assert.match(reason(buttons('Upload files')[0]!), /Allow writes through tools/);
+		assert.deepEqual(said(), { 'a.txt': 'Not sent yet' });
+	});
 
 	it('an upload cut off before a file was open reads nothing again', async () => {
 		await open(source('dropper_1'));

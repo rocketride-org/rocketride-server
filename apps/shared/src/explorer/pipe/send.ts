@@ -77,8 +77,9 @@ async function cancelQuietly(pipe: { isOpened: boolean; cancel: () => Promise<vo
  * @param params - Settings values by public name, when any were changed.
  * @param callbacks - Opened, progress and thinking.
  * @param signal - Stops it. A cancel the server is too late for changes nothing: the file went through, and its result is returned.
- * @returns The close body.
- * @throws When it was stopped (`signal.aborted`), or failed.
+ * @returns The close body. A request that failed, or was stopped, while the server worked on the whole file can end here too, with
+ *          what went wrong as the body's `error`: look at that, and at `signal.aborted`, before taking it for a success.
+ * @throws When it was stopped (`signal.aborted`) or failed while the file was being sent, or the server ends it with an error.
  */
 export async function sendFile(client: Pick<ExplorerClient, 'pipe'>, address: string, file: File, params: Record<string, unknown> | undefined, callbacks: SendCallbacks, signal?: AbortSignal): Promise<Record<string, unknown>> {
 	const stopped = (): void => {

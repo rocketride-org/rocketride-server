@@ -116,11 +116,12 @@ which source feeds the store, or a pipeline without such a source, the tab says
 so and offers no upload. It asks again when you press **Upload** and on
 **Refresh**.
 
-- **Names**: a file is stored under its name, as listed. If the store has a
-  document of that name, in the trash too, the file takes its place under the
-  same object ID and is not in the trash afterwards. The note names the chosen
-  files whose document this page has already read; the store can hold others. Of
-  two chosen files with one name, the later one counts.
+- **Names**: a file is sent under its name, as listed, and what the pipeline
+  stores of it goes by that name. If the store has a document of that name, in
+  the trash too, what is stored of the file takes its place under the same object
+  ID and is not in the trash afterwards. The note names the chosen files whose
+  document this page has already read; the store can hold others. Of two chosen
+  files with one name, the later one counts.
 - **Progress**: a few files are sent at a time, and each shows how far it is.
   When the pipeline is done with a file, the app asks this store for the document
   and says how many chunks it holds under that name. That is not proof that this
@@ -139,8 +140,10 @@ so and offers no upload. It asks again when you press **Upload** and on
   file again to put that right.
 
 An upload goes on while you look at another tab. Closing the connection, signing
-out, or a session that becomes another person's or organization's stops it. When all files are through, the lists are read again;
-the count on the Overview is read again when you press **Refresh** there.
+out, or a session that becomes another person's or organization's stops it, and
+in the last two cases files that were chosen and not sent leave the list. When
+all files are through, the lists are read again; the count on the Overview is
+read again when you press **Refresh** there.
 
 On a read-only node **Upload files** is disabled and says which setting to turn
 on.
