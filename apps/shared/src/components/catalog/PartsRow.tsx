@@ -38,7 +38,7 @@ export interface IPartsRowProps {
 	tone: 'ink' | 'paper';
 	/** Whether the entry is an agent. */
 	agent: boolean;
-	/** The maker's words ("You", or the publishing workspace). */
+	/** "You" on the viewer's own publication, else empty. */
 	maker: string;
 	/** The one status, if any. */
 	status?: IRowStatus | null;
@@ -99,17 +99,19 @@ export const PartsRow: React.FC<IPartsRowProps> = ({ app, icon, tone, agent, mak
 					</button>
 				</h3>
 				<p className="rr-dk-ct-desc">{app.description}</p>
-				<div className="rr-dk-ct-meta">
-					{maker && <span className="rr-dk-ct-maker">{maker}</span>}
-					{maker && status && <span className="rr-dk-ct-dot" aria-hidden="true">·</span>}
-					{status && (status.act ? (
-						<button type="button" className="rr-dk-ct-st is-act" aria-label={`${app.name}: ${status.words}`} onClick={(e) => { e.stopPropagation(); onOpen(app); }}>
-							<span>{status.words}</span>
-						</button>
-					) : (
-						<span className="rr-dk-ct-st">{status.words}</span>
-					))}
-				</div>
+				{(maker || status) && (
+					<div className="rr-dk-ct-meta">
+						{maker && <span className="rr-dk-ct-maker">{maker}</span>}
+						{maker && status && <span className="rr-dk-ct-dot" aria-hidden="true">·</span>}
+						{status && (status.act ? (
+							<button type="button" className="rr-dk-ct-st is-act" aria-label={`${app.name}: ${status.words}`} onClick={(e) => { e.stopPropagation(); onOpen(app); }}>
+								<span>{status.words}</span>
+							</button>
+						) : (
+							<span className="rr-dk-ct-st">{status.words}</span>
+						))}
+					</div>
+				)}
 			</div>
 			<div className="rr-dk-ct-ra">
 				<button type="button" className={actCls} aria-label={actionName} aria-haspopup={action === 'share' ? 'menu' : undefined} onClick={(e) => { e.stopPropagation(); onAct(app, e.currentTarget, e.detail === 0); }}>
