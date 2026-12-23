@@ -105,8 +105,8 @@ interface Names {
 	connectionsOf(pipeline: unknown): Promise<string[]>;
 }
 
-/** What a card shows before the shell adds its buttons. */
-type Card = Pick<ChatAskCard, 'title' | 'detail'>;
+/** What a card shows before the shell adds its buttons: `calls` lists what the run will use, one line each, under the detail. */
+type Card = Pick<ChatAskCard, 'title' | 'detail' | 'calls'>;
 
 /** Builds a card from a call's own arguments. They come from the model, so a builder reads them defensively. */
 type CardBuilder = (params: readonly unknown[], names: Names) => Promise<Card>;
@@ -641,10 +641,9 @@ function runsCode(name: string, params: readonly unknown[], vfs: IWorkspaceFileS
 		const file = o.filepath;
 		return {
 			card: async ([given], n) => {
-				// step: the card lists the connections the pipeline will use, one per node that names one
+				// step: the card lists the connections the pipeline will use, one per node that names one, as its calls
 				const uses = await n.connectionsOf(isJsonObject(given) ? given.pipeline : undefined);
-				const using = uses.length ? ` It will use: ${uses.join('; ')}.` : '';
-				return { title: `Run the pipeline ${file}`, detail: `Rocket wrote or edited ${file}; it runs as you and can call services and change your data.${using}` };
+				return { title: `Run the pipeline ${file}`, detail: `Rocket wrote or edited ${file}; it runs as you and can call services and change your data.`, ...(uses.length ? { calls: uses } : {}) };
 			},
 		};
 	}
@@ -653,8 +652,8 @@ function runsCode(name: string, params: readonly unknown[], vfs: IWorkspaceFileS
 
 /**
  * A method's rule with a code ask on top: a never stays never; a free call takes the code's card and
- * grant; an ask keeps its own card, target and Auto rule, adds the code's detail, and loses its grant
- * (a grant for a routine restart does not cover code the user never let run).
+ * grant; an ask keeps its own card, target and Auto rule, adds the code's detail and calls, and loses its
+ * grant (a grant for a routine restart does not cover code the user never let run).
  */
 function onTopOf(rule: Rule, code: CodeAsk): Rule {
 	if (rule === FREE) return ask(code.card, { grant: code.grant });
@@ -663,7 +662,8 @@ function onTopOf(rule: Rule, code: CodeAsk): Rule {
 	return ask(
 		async (params, n) => {
 			const [base, extra] = await Promise.all([own.card(params, n), code.card(params, n)]);
-			return { title: base.title, detail: [base.detail, `${extra.title}.`, extra.detail].filter(Boolean).join(' ') };
+			const calls = [...(base.calls ?? []), ...(extra.calls ?? [])];
+			return { title: base.title, detail: [base.detail, `${extra.title}.`, extra.detail].filter(Boolean).join(' '), ...(calls.length ? { calls } : {}) };
 		},
 		{ target: own.target }
 	);

@@ -82,26 +82,52 @@ export class RefusedError extends Error {
 }
 
 /**
- * The time the user spends answering a tool's question (the unsaved-changes
- * dialog). While one is open, no running call's time limit runs.
+ * The time the user spends answering a question (the unsaved-changes dialog, a consent dialog, an approval
+ * card). While one asked from inside a tool is open (`during`), no running call's time limit runs. Every
+ * question, `during` or `measure`, counts toward `waitedMs`: the time at least one was open, so waits that
+ * overlap count once.
  */
 export class UserTime {
-	/** How many questions are open now. */
+	/** How many questions that hold the clocks are open now. */
 	private open = 0;
+	/** How many questions of either kind are open now. */
+	private waiting = 0;
+	/** When `waiting` last went from none to one. */
+	private since = 0;
+	/** The wait time closed so far. */
+	private waited = 0;
 	private readonly listeners = new Set<() => void>();
 
-	/** True while at least one question is open. */
+	/** @param now - The clock, in ms; tests pass their own. */
+	constructor(private readonly now: () => number = () => performance.now()) {}
+
+	/** True while at least one question that holds the clocks is open. */
 	get asking(): boolean {
 		return this.open > 0;
 	}
 
-	/** Holds the clocks until the question settles. */
+	/** The time, in ms, at least one question was open, the one open now counted to this moment. */
+	get waitedMs(): number {
+		return Math.round(this.waited + (this.waiting > 0 ? this.now() - this.since : 0));
+	}
+
+	/** Holds the clocks until the question settles, and counts its wait. */
 	async during<T>(question: Promise<T>): Promise<T> {
 		this.change(1);
 		try {
-			return await question;
+			return await this.measure(question);
 		} finally {
 			this.change(-1);
+		}
+	}
+
+	/** Counts the question's wait without holding the clocks: a card the loop waits on before any tool runs. */
+	async measure<T>(question: Promise<T>): Promise<T> {
+		if (this.waiting++ === 0) this.since = this.now();
+		try {
+			return await question;
+		} finally {
+			if (--this.waiting === 0) this.waited += this.now() - this.since;
 		}
 	}
 

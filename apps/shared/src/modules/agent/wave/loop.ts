@@ -41,6 +41,7 @@ import { ownName, type AgentEvents, type TurnReport } from '../turn';
 import { MEMORY_PEEK_TOOL, peek, resolveAnswerRefs, resolveArgRefs, resultKey, type RunMemory } from './memory';
 import type { ResultEntry, StopReason, ToolCall } from './plan';
 import { NO_ROUND, type CallResult, type ModelSession, type PlannedCall, type Round } from './session';
+import { STEP_CHUNK, stepLabel } from './stepLabel';
 import { previewArgs, summarize, withCommas } from './summary';
 
 // =============================================================================
@@ -91,8 +92,8 @@ export interface LoopOptions {
 	/** The tools the model may call, the finish rule's check tool among them. */
 	tools: AgentTool[];
 	finish: FinishRule;
-	/** Sends one chunk of progress text to the user. */
-	emit: (type: 'thinking', text: string) => void;
+	/** Sends one chunk of progress text to the user: a wave's thinking (the model's thought and a line per call), or a step's label before its calls run (STEP_CHUNK). */
+	emit: (type: 'thinking' | typeof STEP_CHUNK, text: string) => void;
 	/** The time limit for a tool's calls, in milliseconds; anything but a positive number means TOOL_TIMEOUT_MS. */
 	timeoutMs?: (tool: string) => number;
 	/** Aborted when the user stops the run; the loop then starts nothing new and ends. */
@@ -1021,6 +1022,12 @@ class WaveRun {
 		if (text) this.o.emit('thinking', text);
 	}
 
+	/** Sends the step a wave's calls make, as one label, before they run; its target passes the run's redaction first. */
+	step(calls: readonly ToolCall[]): void {
+		const label = stepLabel(calls, (text) => hideSecrets(text, this.o.secrets));
+		if (label) this.o.emit(STEP_CHUNK, label);
+	}
+
 	finish(stopReason: StopReason, answer: string, waves: number): LoopResult {
 		return { answer, stopReason, waves, toolCalls: this.toolCalls };
 	}
@@ -1107,6 +1114,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopResult> {
 
 			case 'calls': {
 				run.toolCalls += reply.calls.length;
+				run.step(reply.calls);
 				const { results, ran, lines } = await run.act(wave, reply.calls);
 				// step: tell the finish rule what ran, failed calls included (a write may land before its error),
 				// then timed-out calls that ended since; a skipped call never touched the work
