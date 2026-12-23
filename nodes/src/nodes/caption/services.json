@@ -2,6 +2,7 @@
 	"title": "Caption",
 	"version": "1.0.0",
 	"protocol": "rocketride.caption://",
+	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental", "debug"],
 	"register": "filter",

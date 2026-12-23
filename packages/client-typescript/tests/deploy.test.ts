@@ -22,6 +22,7 @@
  * SOFTWARE.
  */
 
+import AdmZip from 'adm-zip';
 import { RocketRideClient, registryIdOf } from '../src/client';
 import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { withTimeoutGuard } from './timeoutGuard';
@@ -102,6 +103,14 @@ function makeScanPipeline(projectId: string) {
 		],
 		source: SCAN_SOURCE,
 	};
+}
+
+/** `deploy.add` options for the pipeline bundled with its README: a version goes live only with one. */
+function withReadme(pipeline: { project_id: string; name: string }): { data: Uint8Array } {
+	const zip = new AdmZip();
+	zip.addFile(`${pipeline.project_id}.pipe`, Buffer.from(JSON.stringify({ ...pipeline, store: { readme: 'README.md' } })));
+	zip.addFile('README.md', Buffer.from(`# ${pipeline.name}\n\nA throwaway pipeline the SDK deploy tests publish.\n`));
+	return { data: new Uint8Array(zip.toBuffer()) };
 }
 
 /**
@@ -262,7 +271,7 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				const result = await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
+				const result = await client.deploy.add({ ...withReadme(makePipeline(project)), deployTo: TEAM });
 				expect(result.deployment?.teamId).toBe(TEAM);
 				expect(result.deployment?.projectId).toBe(registryIdOf(project, developerId));
 				expect(result.deployment?.version).toBe(1);
@@ -305,8 +314,8 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makePipeline(project) });
-				await client.deploy.add({ pipeline: makePipeline(project) });
+				await client.deploy.add(withReadme(makePipeline(project)));
+				await client.deploy.add(withReadme(makePipeline(project)));
 
 				let dep = await client.deploy.deploy(project, 2, TEAM);
 				expect(dep.version).toBe(2);
@@ -331,7 +340,7 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
+				await client.deploy.add({ ...withReadme(makePipeline(project)), deployTo: TEAM });
 				const refusal = '"Test webhook" is a request source: its callers start it, so it takes no schedule or run-now';
 
 				// Its callers start a webhook: the server refuses a schedule and a run-now of it, naming it
@@ -355,7 +364,7 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
+				await client.deploy.add({ ...withReadme(makePipeline(project)), deployTo: TEAM });
 
 				const body = await client.deploy.list();
 				expect(Object.keys(body).sort()).toEqual(['page', 'pageSize', 'rows', 'total']);
@@ -376,7 +385,7 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
+				await client.deploy.add({ ...withReadme(makePipeline(project)), deployTo: TEAM });
 				const dep = await client.deploy.get(project, TEAM);
 				expect(dep.projectId).toBe(registryIdOf(project, developerId));
 				expect(dep.sha256).toBeTruthy();
@@ -396,7 +405,7 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
+				await client.deploy.add({ ...withReadme(makePipeline(project)), deployTo: TEAM });
 				expect((await client.deploy.disable(project, TEAM)).state).toBe('disabled');
 				expect((await client.deploy.enable(project, TEAM)).state).toBe('enabled');
 			} finally {
@@ -410,7 +419,7 @@ describe('Deploy API Integration Tests', () => {
 		'remove is soft: hidden from list, history survives',
 		async () => {
 			const project = freshProject();
-			await client.deploy.add({ pipeline: makePipeline(project), deployTo: TEAM });
+			await client.deploy.add({ ...withReadme(makePipeline(project)), deployTo: TEAM });
 			const dep = await client.deploy.remove(project, TEAM);
 			expect(dep.state).toBe('removed');
 
@@ -430,7 +439,7 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makeScanPipeline(project), deployTo: TEAM });
+				await client.deploy.add({ ...withReadme(makeScanPipeline(project)), deployTo: TEAM });
 
 				let dep = await client.deploy.setSchedule(project, SCAN_SOURCE, '0 * * * *', TEAM);
 				expect(dep.schedules?.[SCAN_SOURCE]?.cron).toBe('0 * * * *');
@@ -451,7 +460,7 @@ describe('Deploy API Integration Tests', () => {
 		async () => {
 			const project = freshProject();
 			try {
-				await client.deploy.add({ pipeline: makeScanPipeline(project), deployTo: TEAM });
+				await client.deploy.add({ ...withReadme(makeScanPipeline(project)), deployTo: TEAM });
 				await client.deploy.setSchedule(project, SCAN_SOURCE, '0 * * * *', TEAM, { ttl: 600 });
 
 				// Pause keeps cron/ttl; a cron edit must not unpause it.
@@ -480,7 +489,7 @@ describe('Deploy API Integration Tests', () => {
 			const project = freshProject();
 			try {
 				// A source that takes a schedule, so the refusal is the cron's
-				await client.deploy.add({ pipeline: makeScanPipeline(project), deployTo: TEAM });
+				await client.deploy.add({ ...withReadme(makeScanPipeline(project)), deployTo: TEAM });
 				const refused = await client.deploy.setSchedule(project, SCAN_SOURCE, 'not-a-cron', TEAM).then(
 					() => null,
 					(err: unknown) => err

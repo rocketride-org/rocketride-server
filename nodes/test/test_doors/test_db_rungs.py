@@ -619,6 +619,10 @@ async def rig(tmp_path_factory):
 
         # Step 4: main on every published rung; each callerless pipe on its own rung only
         folder = tmp_path_factory.mktemp('test_db_doors')
+        # A pipe goes live only with a real README
+        (folder / 'README.md').write_text(
+            '# Database doors probe\n\nCalls each database door and reports what it saw.\n', encoding='utf-8'
+        )
         published = {'main': ('team', 'org', 'public')}
         published.update({f'{kind}_{rung}': (rung,) for kind in SOURCE_KINDS for rung in PUBLISHED_RUNGS})
         for pipe, rungs in published.items():

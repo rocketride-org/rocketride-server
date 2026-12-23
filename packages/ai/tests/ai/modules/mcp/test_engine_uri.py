@@ -11,8 +11,8 @@ Rules, in order:
 4. Otherwise (non-loopback bind, identifier not set) -> this engine on loopback,
    ``ws://127.0.0.1:<port>``, never the built-in cloud default.
 
-That single value feeds the shared and per-caller engine clients, the widget
-CSP ``connectDomains`` origin and the file-drop page link. Upload links name
+That single value feeds the shared and per-caller engine clients and the widget
+CSP ``connectDomains`` origin. Upload links name
 this server's OWN origin, which takes the same defaults (rules 2 to 4) and is
 never the engine address when that one is explicit.
 """
@@ -20,6 +20,7 @@ never the engine address when that one is explicit.
 import logging
 
 import pytest
+
 
 _UNSET = object()
 
@@ -63,13 +64,24 @@ def _init(monkeypatch, fake_web_server, *, host=_UNSET, port=_UNSET, config=None
     return captured
 
 
+def _connects_to(client):
+    """Where the factory's client connects: its own Python SDK client's address."""
+    return client._client.get_connection_info()['uri']
+
+
+def _sdk_address(uri):
+    """The address the Python SDK connects to for a configured ``uri`` (it adds its own path)."""
+    from rocketride import RocketRideClient
+
+    return RocketRideClient(uri=uri, auth='k', env={}).get_connection_info()['uri']
+
+
 def _assert_wiring(captured, uri, origin):
     """Shared client, per-caller client and CSP origin all carry the resolution."""
     from ai.modules.mcp import identity
 
     shared = captured['factory']()
-    assert shared._uri == uri
-    assert shared.base_url == origin
+    assert _connects_to(shared) == _sdk_address(uri)
 
     token = identity.CALLER_AUTH.set('rr_caller')
     try:
@@ -77,8 +89,7 @@ def _assert_wiring(captured, uri, origin):
     finally:
         identity.CALLER_AUTH.reset(token)
     assert per_caller is not shared
-    assert per_caller._uri == uri
-    assert per_caller.base_url == origin
+    assert _connects_to(per_caller) == _sdk_address(uri)
 
     assert captured['engine_origin']() == origin
 
@@ -299,6 +310,11 @@ def test_own_origin_takes_the_engine_defaults_and_never_the_cloud(monkeypatch, h
 
 
 # ---------------------------------------------------------------------------
+# User-facing surfaces: CSP and upload/dropper links
+# ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
 # Widget domain: only from MCP_UI_DOMAIN
 # ---------------------------------------------------------------------------
 
@@ -420,7 +436,7 @@ def test_cleartext_loopback_resource_identifier_is_kept_on_a_public_bind(monkeyp
     """The derived case follows the same rule: the target decides."""
     monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', 'http://localhost:8080/mcp')
     captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    assert captured['factory']()._uri == 'ws://localhost:8080'
+    assert _connects_to(captured['factory']()) == _sdk_address('ws://localhost:8080')
 
 
 def test_explicit_cleartext_remote_uri_is_refused_on_a_loopback_bind(monkeypatch, fake_web_server):

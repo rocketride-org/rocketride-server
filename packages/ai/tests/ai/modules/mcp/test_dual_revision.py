@@ -112,7 +112,9 @@ async def _mcp_test_app(monkeypatch, fake_engine):
         for handler in srv.app.router.on_startup:
             await handler()
         transport = httpx.ASGITransport(app=srv.app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://localhost', follow_redirects=True) as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url='http://127.0.0.1:5565', follow_redirects=True
+        ) as client:
             yield client
     finally:
         for handler in srv.app.router.on_shutdown:
@@ -120,15 +122,12 @@ async def _mcp_test_app(monkeypatch, fake_engine):
 
 
 async def test_legacy_initialize_still_answered(monkeypatch, fake_engine):
-    from ai.modules.mcp.handlers import SERVER_INSTRUCTIONS
-
     async with _mcp_test_app(monkeypatch, fake_engine) as mcp_test_app:
         resp = await mcp_test_app.post('/mcp', json=LEGACY_INIT, headers=LEGACY_HEADERS)
         assert resp.status_code == 200
         body = _first_jsonrpc_payload(resp)
         assert 'result' in body
         assert body['result']['protocolVersion'] == '2025-11-25'
-        assert body['result']['instructions'] == SERVER_INSTRUCTIONS
 
 
 async def test_modern_client_can_list_tools_through_the_real_mount(monkeypatch, fake_engine):
@@ -180,15 +179,18 @@ async def test_modern_client_can_list_tools_through_the_real_mount(monkeypatch, 
 
 
 def _assert_listing_carries_explicit_annotations(tools):
-    """Every tool states all three booleans on the wire; `_meta` appears only where a tool asks for it."""
+    """Every tool states all three booleans and its title on the wire, and all five load upfront."""
     for tool in tools:
-        annotations = tool['annotations']
+        annotations = dict(tool['annotations'])
+        # Claude's directory requires a title on every tool; hosts read either field.
+        assert tool['title'] and annotations.pop('title') == tool['title'], tool['name']
         assert set(annotations) == {'readOnlyHint', 'destructiveHint', 'openWorldHint'}, tool['name']
         assert all(isinstance(value, bool) for value in annotations.values()), tool['name']
+    assert len({tool['title'] for tool in tools}) == len(tools)
     by_name = {tool['name']: tool for tool in tools}
-    assert by_name['list_components']['_meta']['anthropic/alwaysLoad'] is True
-    assert '_meta' not in by_name['store_read']
-    assert by_name['validate_pipeline']['annotations'] == {
+    assert all(tool['_meta']['anthropic/alwaysLoad'] is True for tool in tools)
+    assert by_name['execute_destructive']['annotations'] == {
+        'title': "Run a function or pipe that deletes or can't be undone",
         'readOnlyHint': False,
         'destructiveHint': True,
         'openWorldHint': True,

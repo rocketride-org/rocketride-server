@@ -11,7 +11,7 @@ import sys
 from unittest.mock import MagicMock
 
 import pytest
-from test_sink_naming import _fs, _sink_instance
+from test_sink_naming import _fs, _install_iinstance_stubs, _sink_instance
 
 
 # ---------------------------------------------------------------------------
@@ -36,7 +36,7 @@ def test_documents_multi_doc_emits_one_json_ref_per_file():
     paths = [c.args[0] for c in fs.write.call_args_list]
     assert paths == ['output/a_0.txt', 'output/a_1.txt']
     payloads = [c.args[0] for c in inst.instance.writeJson.call_args_list]
-    assert payloads == [{'path': 'output/a_0.txt'}, {'path': 'output/a_1.txt'}]
+    assert payloads == [{'path': '.node-storage/output/a_0.txt'}, {'path': '.node-storage/output/a_1.txt'}]
 
 
 def test_documents_persists_without_listener_but_does_not_emit():
@@ -94,7 +94,7 @@ def test_image_streams_to_store_and_emits_on_end():
     assert stream['path'] == 'output/img1.png'
     assert b''.join(stream['chunks']) == b'\x89PNGrest'
     (payload,), _ = inst.instance.writeJson.call_args
-    assert payload == {'path': 'output/img1.png'}
+    assert payload == {'path': '.node-storage/output/img1.png'}
 
 
 def test_video_streams_with_mime_extension():
@@ -229,7 +229,7 @@ def test_a_complete_stream_without_its_end_is_committed_at_close_not_deleted(on_
     fs.close_write.assert_called_once()
     fs.discard_write.assert_not_called()
     fs.delete.assert_not_called()
-    assert [c.args[0] for c in inst.instance.writeJson.call_args_list] == [{'path': 'output/c1.png'}]
+    assert [c.args[0] for c in inst.instance.writeJson.call_args_list] == [{'path': '.node-storage/output/c1.png'}]
 
 
 def test_a_failed_objects_stream_is_discarded_not_committed(on_engine_base):
@@ -279,7 +279,7 @@ def test_open_does_not_leak_state_between_objects():
     inst.writeText('two')
     payloads = [c.args[0]['path'] for c in inst.instance.writeJson.call_args_list]
     # _fs() reports no existing paths, so both writes resolve the same name.
-    assert payloads == ['output/a.md', 'output/a.md']
+    assert payloads == ['.node-storage/output/a.md', '.node-storage/output/a.md']
 
 
 def test_media_blank_mime_falls_back_to_source_extension():
@@ -331,7 +331,7 @@ def test_emit_url_lands_in_json_payload():
     inst = _sink_instance(fs, name='report.pdf', object_id='obj-1', emit_url=True)
     inst.writeText('# heading')
     (payload,), _ = inst.instance.writeJson.call_args
-    assert payload == {'path': 'output/report.md', 'url': 'https://x/task/fetch?token=t'}
+    assert payload == {'path': '.node-storage/output/report.md', 'url': 'https://x/task/fetch?token=t'}
 
 
 def test_abort_survives_a_failed_discard_and_deletes_nothing():
@@ -499,3 +499,47 @@ def test_failed_cleanup_is_reported_not_swallowed():
     (attempted,), _ = fs.delete.call_args
     assert attempted == 'output/o8.png.part-o8', 'the staging path is what cleanup must try to remove'
     assert any('o8.png.part-o8' in m for m in said), f'the leftover path must be named: {said}'
+
+
+# ---------------------------------------------------------------------------
+# the reported path (nodes/test/test_filestore_path.py reads it back end to end)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('store_path', 'reported'),
+    [
+        ('output/a.md', '.node-storage/output/a.md'),
+        ('deep/er/a.md', '.node-storage/deep/er/a.md'),
+        ('@me/out/a.md', '@me/.node-storage/out/a.md'),
+        ('@Alpha/out/a.md', '@Alpha/.node-storage/out/a.md'),
+        ('=team/t-1/out/a.md', '=team/t-1/.node-storage/out/a.md'),
+        # Spelled as the server normalizes before it reads the scope word
+        ('/@Alpha/out/a.md', '@Alpha/.node-storage/out/a.md'),
+        ('./@Alpha//out/a.md', '@Alpha/.node-storage/out/a.md'),
+        ('\\@Alpha\\out\\a.md', '@Alpha/.node-storage/out/a.md'),
+    ],
+)
+def test_caller_path_puts_the_folder_after_any_scope_word(store_path, reported):
+    _install_iinstance_stubs()
+    from tool_filesystem.IInstance import caller_path
+
+    assert caller_path(store_path) == reported
+
+
+@pytest.mark.parametrize(
+    ('store_path', 'reported'),
+    [
+        ('output/a.md', '.node-storage/org-1/output/a.md'),
+        ('@me/out/a.md', '@me/.node-storage/org-1/out/a.md'),
+        ('@ME/out/a.md', '@ME/.node-storage/org-1/out/a.md'),
+        ('@Alpha/out/a.md', '@Alpha/.node-storage/out/a.md'),
+        ('@org/out/a.md', '@org/.node-storage/out/a.md'),
+        ('=team/t-1/out/a.md', '=team/t-1/.node-storage/out/a.md'),
+    ],
+)
+def test_caller_path_includes_org_only_for_user_scope(store_path, reported):
+    _install_iinstance_stubs()
+    from tool_filesystem.IInstance import caller_path
+
+    assert caller_path(store_path, 'org-1') == reported

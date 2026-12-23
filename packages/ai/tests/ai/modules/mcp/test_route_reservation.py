@@ -105,7 +105,7 @@ async def _serve(server):
     await server._user_startup()
     try:
         transport = httpx.ASGITransport(app=server.app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://127.0.0.1:5565') as client:
             yield client
     finally:
         await server._user_shutdown()
@@ -146,6 +146,37 @@ async def test_get_mcp_without_credentials_is_challenged_not_the_shell_page(monk
     assert resp.status_code == 401
     assert 'resource_metadata=' in resp.headers.get('www-authenticate', '')
     assert '<title>shell</title>' not in resp.text
+    assert built == []
+
+
+# --- the upload route is the one public descendant of /mcp ------------------
+
+
+def test_the_upload_route_stays_public_and_nothing_else_under_mcp_does(monkeypatch, tmp_path):
+    from ai.modules.mcp.apps import UPLOAD_PATH
+
+    server = _web_server(monkeypatch, tmp_path, [])
+    _eaas_order(server)
+
+    assert UPLOAD_PATH == '/mcp/upload/{nonce}'
+    assert UPLOAD_PATH in server._public_paths
+    assert server.is_public_route('/mcp/upload/0123abcd') is True
+    for path in ('/mcp/upload', '/mcp/upload/', '/mcp/upload/a/b', '/mcp/uploads/a', '/mcp/tools'):
+        assert server.is_public_route(path) is False, path
+
+
+@pytest.mark.asyncio
+async def test_an_upload_without_credentials_reaches_the_link_check_not_the_oauth_challenge(monkeypatch, tmp_path):
+    built = []
+    server = _web_server(monkeypatch, tmp_path, built)
+    _eaas_order(server)
+
+    async with _serve(server) as app:
+        resp = await app.put('/mcp/upload/no-such-link', content=b'hello')
+
+    # The nonce is the request's whole authorization: AuthMiddleware lets it through, the link check answers
+    assert resp.status_code == 404, f'{resp.status_code} {resp.text[:200]}'
+    assert 'www-authenticate' not in resp.headers
     assert built == []
 
 

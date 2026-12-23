@@ -1,4 +1,6 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
+from types import SimpleNamespace
+
 import pytest
 
 
@@ -18,6 +20,10 @@ def test_base_url_from_uri_reads_the_scheme_as_the_client_does():
     assert mcp_module._base_url_from_uri('Ws://localhost:5565') == 'http://localhost:5565'
     assert mcp_module._base_url_from_uri('localhost:5565') == 'http://localhost:5565'
     assert mcp_module._base_url_from_uri('tcp://localhost:5565') == 'http://localhost:5565'
+
+
+async def _no_tasks():
+    return []
 
 
 @pytest.mark.asyncio
@@ -44,11 +50,8 @@ async def test_shutdown_closes_engine_client_after_session_manager(monkeypatch, 
     close_events = []
 
     class FakeClosableEngine:
-        async def list_tasks(self):
-            return []
-
-        async def deploy_list(self):
-            return []
+        async def with_sdk(self, call):
+            return await call(SimpleNamespace(get_tasks=_no_tasks))
 
         async def close(self):
             close_events.append('closed')
@@ -159,11 +162,8 @@ async def test_shutdown_failure_leaves_lifecycle_retryable(monkeypatch, fake_web
     close_calls = []
 
     class FlakyCloseEngine:
-        async def list_tasks(self):
-            return []
-
-        async def deploy_list(self):
-            return []
+        async def with_sdk(self, call):
+            return await call(SimpleNamespace(get_tasks=_no_tasks))
 
         async def close(self):
             close_calls.append('close')

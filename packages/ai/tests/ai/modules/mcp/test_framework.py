@@ -1,16 +1,14 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
-"""Tests for the Task-1 tool framework primitives.
+"""Tests for the tool framework primitives.
 
-Covers: error normalizer (errors.py), TaskRegistry (registry.py), and
-ToolRegistry (tooling.py). `load_pipeline` (tools/_common.py) tests live in
-test_common.py -- see that file's module docstring for why they're split out
-(Task 1 originally deferred them as BLOCKED on the tools.py -> tools/ package
-migration; Task 3 performed that migration and unblocked them).
+Covers: error normalizer and ``ToolError`` (errors.py), TaskRegistry (registry.py), and
+ToolRegistry (tooling.py).
 """
 
 import pytest
+from pydantic import BaseModel
 
-from ai.modules.mcp.errors import HardError, normalize_error
+from ai.modules.mcp.errors import HardError, ToolError, normalize_error
 from ai.modules.mcp.registry import TaskRegistry
 from ai.modules.mcp.tooling import ToolHints, ToolRegistry
 
@@ -45,7 +43,7 @@ def test_normalize_error_uses_dap_failure_message_when_present():
     result = normalize_error(exc)
 
     assert result['message'] == 'engine says no'
-    assert result['hint'] is None
+    assert result['hint']
 
 
 def _auth_required(missing):
@@ -146,6 +144,28 @@ def test_a_refusal_with_another_code_carries_the_code_and_no_missing():
     assert 'missing' not in result
 
 
+def test_a_missing_entry_is_cleaned_of_credentials_and_consent_is_left_to_the_user():
+    leaked = {**MISSING[2], 'scopes': [{'field': 'url', 'value': 'postgres://bob:hunter2@db/sales'}]}
+    waiting = {**MISSING[1], 'reason': 'consent_needed', 'text': 'Sales DB has not been allowed for this agent'}
+
+    result = normalize_error(_auth_required([leaked, waiting]))
+
+    assert 'hunter2' not in str(result) and result['missing'][1]['reason'] == 'consent_needed'
+    assert 'only the user or an admin can allow' in result['hint']
+
+
+def test_tool_error_envelope_shape():
+    result = ToolError('BadRequest', 'name is required', 'pass a name', schema={'type': 'object'}).envelope()
+
+    assert result == {
+        'ok': False,
+        'error_type': 'BadRequest',
+        'message': 'name is required',
+        'hint': 'pass a name',
+        'schema': {'type': 'object'},
+    }
+
+
 # --- registry.py -------------------------------------------------------------
 
 
@@ -159,6 +179,10 @@ def test_task_registry_remove_missing_is_a_noop():
 # --- tooling.py -------------------------------------------------------------
 
 
+class _NoArgs(BaseModel):
+    pass
+
+
 def _hints(**overrides):
     fields = {'read_only': False, 'destructive': True, 'open_world': True, 'reason': 'r'}
     return ToolHints(**{**fields, **overrides})
@@ -166,15 +190,14 @@ def _hints(**overrides):
 
 def test_tool_registry_emits_always_load_meta_and_merges_ui_meta():
     registry = ToolRegistry()
-    schema = {'type': 'object', 'properties': {}}
 
-    @registry.register('both', 'desc', schema, ui_resource_uri='ui://x', always_load=True)
-    async def _both(client, tasks, args):
-        return {}
+    @registry.register('both', 'desc', _NoArgs, hints=_hints(), ui_resource_uri='ui://x', always_load=True)
+    async def _both(call):
+        return None
 
-    @registry.register('alone', 'desc', schema, always_load=True)
-    async def _alone(client, tasks, args):
-        return {}
+    @registry.register('alone', 'desc', _NoArgs, hints=_hints(), always_load=True)
+    async def _alone(call):
+        return None
 
     both, alone = registry.tools()
 
@@ -190,3 +213,27 @@ def test_tool_hints_reject_read_only_and_destructive_together():
 def test_tool_hints_require_a_reason():
     with pytest.raises(ValueError):
         _hints(reason='  ')
+
+
+def test_tool_registry_get_and_names():
+    registry = ToolRegistry()
+
+    @registry.register('a', 'desc a', _NoArgs, hints=_hints())
+    async def _a(call):
+        return None
+
+    @registry.register('b', 'desc b', _NoArgs, hints=_hints())
+    async def _b(call):
+        return None
+
+    assert registry.get('a').handler is _a
+    assert registry.get('nope') is None
+    assert registry.names() == ['a', 'b']
+
+
+def test_tool_registry_refuses_a_duplicate_name():
+    registry = ToolRegistry()
+    registry.register('a', 'desc', _NoArgs, hints=_hints())(lambda call: None)
+
+    with pytest.raises(ValueError, match='Duplicate'):
+        registry.register('a', 'desc', _NoArgs, hints=_hints())(lambda call: None)
