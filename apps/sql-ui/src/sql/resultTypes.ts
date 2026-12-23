@@ -231,6 +231,21 @@ function singleSourceTable(sql: string, dialect: SqlDialect): string | null {
 // =============================================================================
 
 /**
+ * The columns a result row came back with.
+ *
+ * The results grid is one Tabulator instance that writes into the rows it is
+ * given: rows shown while the previous statement's columns are still up gain
+ * those columns as `undefined`. A returned value is never `undefined` (NULL
+ * arrives as null), so such a key is not a column of the row.
+ *
+ * @param row - The row.
+ * @returns The column names, in order.
+ */
+export function resultColumns(row: Record<string, unknown>): string[] {
+	return Object.keys(row).filter((key) => row[key] !== undefined);
+}
+
+/**
  * Decide a grid type for every column of a result.
  *
  * @param rows - The result rows (column set taken from every row, so a column
@@ -252,7 +267,7 @@ export function inferColumnTypes(
 	// Column set, in first-seen order.
 	const columns: string[] = [];
 	for (const row of rows) {
-		for (const key of Object.keys(row)) {
+		for (const key of resultColumns(row)) {
 			if (!columns.includes(key)) columns.push(key);
 		}
 	}

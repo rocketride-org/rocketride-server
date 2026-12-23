@@ -36,6 +36,7 @@ import React from 'react';
 import type { CSSProperties } from 'react';
 import { Button, DetailPanel, LabelValue, Section } from 'shell';
 import { announce } from '../a11y/announce';
+import { resultColumns } from '../sql/resultTypes';
 
 // =============================================================================
 // TYPES
@@ -145,7 +146,7 @@ function copy(text: string, what: string): void {
  */
 export const CellInspector: React.FC<CellInspectorProps> = ({ open, row, rowNumber, rowCount, subtitle, onClose, title, renderColumnExtra, children, modal }) => {
 	if (!row) return null;
-	const columns = Object.keys(row);
+	const columns = resultColumns(row);
 	return (
 		<DetailPanel
 			open={open}

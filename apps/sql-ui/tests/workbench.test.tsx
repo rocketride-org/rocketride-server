@@ -29,6 +29,7 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SqlEndpoint } from '../src/connect';
+import CellInspector from '../src/components/CellInspector';
 import { SqlEnvProvider } from '../src/sqlEnv';
 import type { SqlEnv } from '../src/sqlEnv';
 import DiagramView from '../src/views/DiagramView';
@@ -42,5 +43,14 @@ describe('DiagramView', () => {
 		);
 		const root = /^<div style="([^"]*)"/.exec(html)?.[1] ?? '';
 		assert.ok(root.split(';').includes('height:100%'), root);
+	});
+});
+
+describe('CellInspector', () => {
+	it('lists only the columns the row came back with', () => {
+		// The grid adds a previous statement's columns to the row as undefined
+		const row = { aaa: 1, note: null, bbb: undefined, ccc: undefined };
+		const html = renderToStaticMarkup(<CellInspector open row={row} rowNumber={1} rowCount={1} subtitle="" onClose={() => undefined} />);
+		assert.deepEqual([...html.matchAll(/<section aria-label="([^"]*)"/g)].map((m) => m[1]), ['aaa', 'note']);
 	});
 });
