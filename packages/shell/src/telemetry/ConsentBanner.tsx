@@ -8,7 +8,7 @@
 // (placement.ts): it never covers what the page marks data-rr-keep-clear (the
 // hero terminal, the hero's actions, the hero art on wide screens, the
 // footer's Privacy settings link) and waits for a clear spot when there is
-// none yet; the open mobile menu sits above it. "No thanks" and "Opt in" are
+// none yet; the site hides it while its phone menu is open. "No thanks" and "Opt in" are
 // equal, real buttons. Built on the landing theme tokens: the nav dropdown's
 // floating surface and the nav's Sign in and Get Started buttons. Reopened
 // from the footer's "Privacy settings" link, where the current choice is
@@ -24,12 +24,12 @@ import { privacySignalOn } from 'rocketride/analytics';
 import { onOpenConsentBanner, takePendingOpen } from './consentUi';
 import type { ConsentState } from './consent';
 
-// Self-contained look: the exact token values of home-ui's marketing palette
-// (utils/themeTokens.ts) for the 7 fields the banner reads — the banner is a
+// Self-contained look: the values of the marketing site's palette and type
+// (home-ui src/site) for the 7 fields the banner reads — the banner is a
 // legal surface and must look identical after the move; a cross-repo import
 // is not possible and the shell's --rr-* variables are a different palette.
 type Theme = 'light' | 'dark';
-const FONT_DISPLAY = "'Poppins', 'Poppins Fallback', sans-serif";
+const FONT_DISPLAY = "'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif";
 const TOKENS: Record<Theme, { textPri: string; textSec: string; navBorder: string; navDropdownBg: string; navSignInBorder: string; ctaBg: string; ctaText: string }> = {
 	dark: {
 		textPri: '#ffffff',
@@ -42,12 +42,12 @@ const TOKENS: Record<Theme, { textPri: string; textSec: string; navBorder: strin
 	},
 	light: {
 		textPri: '#0a0a0a',
-		textSec: 'rgba(10,10,10,0.55)',
+		textSec: 'rgba(10,10,10,0.62)',
 		navBorder: 'rgba(0,0,0,0.08)',
-		navDropdownBg: '#f8f7f3',
+		navDropdownBg: '#f6f5f1',
 		navSignInBorder: 'rgba(0,0,0,0.15)',
 		ctaBg: '#0a0a0a',
-		ctaText: '#f5f4f0',
+		ctaText: '#f0efe9',
 	},
 };
 import { PHONE_MARGIN, compactCopy, nextPlacement, onScreen, placementLabel, positionFor, samePlacement, variantFor, type Obstacles, type Placement, type Rect, type Variant } from './placement';
@@ -341,6 +341,23 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 		trackConsentShown();
 	}, [isVisible, isPrompting]);
 
+	// Opened from "Privacy settings", the banner takes focus once it is on screen and gives it back when it closes,
+	// unless the visitor has moved on. It steps aside and returns as the page scrolls without touching focus.
+	// The unprompted banner never moves focus.
+	const returnTo = useRef<HTMLElement | null>(null);
+	useEffect(() => {
+		if (!isOpen) {
+			const target = returnTo.current;
+			returnTo.current = null;
+			if (target?.isConnected && (document.activeElement === document.body || document.activeElement === null)) {
+				target.focus({ preventScroll: true });
+			}
+		} else if (isVisible && !returnTo.current) {
+			returnTo.current = document.activeElement as HTMLElement | null;
+			ref.current?.focus({ preventScroll: true });
+		}
+	}, [isOpen, isVisible]);
+
 	const close = useCallback((): void => {
 		setIsOpen(false);
 		setIsPrompting(false);
@@ -411,7 +428,7 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 	}
 
 	const button: React.CSSProperties = {
-		flex: '1 1 0', minWidth: 0, minHeight: buttonHeight, boxSizing: 'border-box', padding: '9px 16px', borderRadius: 4,
+		flex: '1 1 0', minWidth: 0, minHeight: buttonHeight, boxSizing: 'border-box', padding: '9px 16px', borderRadius: 8,
 		fontFamily: FONT_DISPLAY, fontSize: 14, fontWeight: 600, lineHeight: '20px', cursor: 'pointer',
 	};
 	// "No thanks" is the nav's Sign in button, "Opt in" its Get Started button: same size, both real buttons.
@@ -443,11 +460,15 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 			data-rr-consent-banner=""
 			data-rr-no-view=""
 			data-rr-placement={placementLabel(placement)}
+			tabIndex={-1}
+			// Escape closes a reopened banner and leaves the choice as it is; it never answers the prompt.
+			onKeyDown={isReopened ? (e) => { if (e.key === 'Escape') close(); } : undefined}
 			style={{
+				outline: 'none',
 				position: 'fixed', zIndex: 40, ...position,
-				boxSizing: 'border-box', padding, borderRadius: 10,
+				boxSizing: 'border-box', padding, borderRadius: 12,
 				backgroundColor: t.navDropdownBg, color: t.textPri, border: `1px solid ${t.navBorder}`,
-				boxShadow: '0 12px 32px rgba(0,0,0,0.32)', fontFamily: FONT_DISPLAY,
+				boxShadow: '0 12px 32px rgba(0,0,0,0.16)', fontFamily: FONT_DISPLAY,
 				visibility,
 				opacity,
 				transform: `translateY(${rise - lift}px)`,
@@ -459,7 +480,7 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 					type="button"
 					onClick={close}
 					aria-label="Close"
-					style={{ position: 'absolute', top: 6, right: 6, width: 28, height: 28, padding: 0, border: 'none', borderRadius: 4, backgroundColor: 'transparent', color: t.textSec, fontSize: 18, lineHeight: '28px', cursor: 'pointer' }}
+					style={{ position: 'absolute', top: 6, right: 6, width: 28, height: 28, padding: 0, border: 'none', borderRadius: 8, backgroundColor: 'transparent', color: t.textSec, fontSize: 18, lineHeight: '28px', cursor: 'pointer' }}
 				>
 					×
 				</button>

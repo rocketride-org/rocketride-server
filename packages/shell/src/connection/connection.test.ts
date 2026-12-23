@@ -44,6 +44,7 @@ import type { IRetainedPort } from '../ops/retained';
 import { TELEMETRY_STORAGE_KEY, type TelemetryFact } from '../util/telemetryChannel';
 import { peekQueuedCaptures, resetTelemetryHostForTests } from '../telemetry/host';
 import { HOLD_STORAGE_KEY } from '../telemetry/sdkQueue';
+import { consentStore } from '../telemetry/consentState';
 import { generatePkce } from '../util/pkce';
 import { currentSignupProperties, stashSignupProperties, takeSignupProperties } from '../util/signupAttribution';
 
@@ -572,7 +573,9 @@ test('a fact whose listener leaves before the dispatch is held as logged, id inc
 	assert.deepEqual(manager.drainTelemetry(), [], 'a fact raised before a drop is not held after it');
 });
 
-test("a rejected credential drops the telemetry host's capture hold too: nothing queued for that session replays at a later SDK start", async () => {
+test("a rejected credential drops the telemetry host's capture hold too: nothing queued for that session replays at a later SDK start", async (t) => {
+	consentStore.decide('accepted'); // only an opted-in visitor's hold is mirrored
+	t.after(() => consentStore.reload());
 	const tab = recordingSession();
 	await withGlobals({ window: topLevelWindow({ location: { search: '', pathname: '/pricing' } }), sessionStorage: tab.storage }, async () => {
 		resetTelemetryHostForTests();
@@ -639,7 +642,9 @@ test('startOAuth raises auth:start once per page load, past its one-shot guard',
 	});
 });
 
-test("auth:start survives the redirect in the queue's hold, and the callback page queues it before auth:complete", async () => {
+test("auth:start survives the redirect in the queue's hold, and the callback page queues it before auth:complete", async (t) => {
+	consentStore.decide('accepted'); // only an opted-in visitor's hold is mirrored
+	t.after(() => consentStore.reload());
 	const tab = recordingSession();
 	await withGlobals({ window: topLevelWindow({ location: { search: '', pathname: '/pricing' } }), sessionStorage: tab.storage }, async () => {
 		resetTelemetryHostForTests();
@@ -2337,7 +2342,9 @@ test('startOAuth omits a throwing signup getter and allows retry after provider 
 	});
 });
 
-test('native auth facts contain no signup attribution in the queue, its hold, or the retired channel', async () => {
+test('native auth facts contain no signup attribution in the queue, its hold, or the retired channel', async (t) => {
+	consentStore.decide('accepted'); // only an opted-in visitor's hold is mirrored
+	t.after(() => consentStore.reload());
 	const signup = signupContext();
 	const page = callbackPage([['rr:auth:signup', JSON.stringify(signup)]]);
 	const local = recordingSession([['rr_consent_v1', JSON.stringify({ v: 1, choice: 'accepted', at: Date.now() })]]);

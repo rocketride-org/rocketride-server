@@ -19,7 +19,7 @@
 import { createReporter, type Reporter, type SendOptions } from 'rocketride/analytics';
 import { isEmbeddedDevShell } from '../util/devGate';
 import { setTelemetryConfig, telemetryConfig, type TelemetryConfig } from './config';
-import { getConsentState, watchConsentStorage } from './consentState';
+import { getConsentState, subscribeConsent, watchConsentStorage } from './consentState';
 import { ATTRIBUTED_TAG } from './consent';
 import { classifyTraffic, isTestHost } from './traffic';
 import { privacySignalOn } from 'rocketride/analytics';
@@ -70,6 +70,8 @@ function newQueue(): SdkQueue {
 		// captures must stay in memory and never touch the host's hold (the
 		// retired channel made the same exception, for the same reason).
 		...(isEmbeddedDevShell() ? { storage: null } : {}),
+		// The cookie policy: nothing is stored for analytics without an opt-in.
+		mayStore: () => getConsentState() === 'accepted',
 		init: () => {
 			if (!transport) {
 				// The chunk is not in yet: the hold covers a teardown; the start retries when it lands.
@@ -166,6 +168,12 @@ export function initTelemetryHost(config: TelemetryConfig): void {
 	} catch { /* never throws */ }
 	installActivationTag();
 	watchConsentStorage();
+	// Without the chunk nothing else follows a withdrawal: remove what is stored right away
+	subscribeConsent((state) => {
+		if (state === 'accepted') return;
+		queue.clearMirror();
+		if (!transport) clearSiteStorage();
+	});
 	// Eager chunk fetch, deferred init: shrink the hold's window without paying init before first paint.
 	void import('./transport')
 		.then((module) => {
