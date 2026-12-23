@@ -511,6 +511,19 @@ export function codeWithOperands(sql: string, dialect: SqlDialect = 'unknown'): 
 }
 
 /**
+ * A statement's first line of SQL, for a one-line title: comments are skipped,
+ * unless the text holds nothing else.
+ *
+ * @param sql - The statement text.
+ * @param dialect - The engine dialect.
+ * @returns The first line with SQL on it, trimmed.
+ */
+export function firstSqlLine(sql: string, dialect: SqlDialect = 'unknown'): string {
+	const lineOf = (text: string): string | undefined => text.split('\n').map((part) => part.trim()).find(Boolean);
+	return lineOf(stripSqlComments(sql, dialect)) ?? lineOf(sql) ?? '';
+}
+
+/**
  * Replace every comment with a single space, leaving code and string literals
  * untouched. The space matters: `SELECT/**\/1` must not become `SELECT1`.
  *
