@@ -1,11 +1,9 @@
 # ---------------------------------------------------------------------------
-#  Documentation schema checks — the doc contracts, checked on each merge.
+#  Documentation schema checks — the PR gate for doc contracts.
 #
 #  Runs the docs builder gates (docs:test, which carries the schema
-#  validators, plus docs:build and docs:check) on doc-path pushes to develop.
-#  Not on pull requests: their pushes run the quick jobs of ci.yml only, and a
-#  failure here names the one merge that caused it. Run it on a branch before
-#  merging with Run workflow. ci.yml deliberately does not carry
+#  validators, plus docs:build and docs:check) on doc-path pull requests into
+#  develop (and direct pushes to it). ci.yml deliberately does not carry
 #  them — the paths filter below keeps doc-only machinery from spending the
 #  shared pipeline's minutes, and non-doc changes from spending these. The
 #  client SDK paths are here because docs:validate checks the CLI docs against
@@ -15,7 +13,25 @@
 name: Doc schemas
 
 on:
-  workflow_dispatch:
+  pull_request:
+    branches: [develop]
+    # GitHub Actions YAML has no anchors — keep this list identical to push's.
+    paths:
+      - 'docs/**'
+      - 'nodes/src/nodes/**/README.md'
+      - 'nodes/src/nodes/**/services*.json'
+      - 'scripts/validate-node-readme.py'
+      - 'scripts/validate-client-docs.py'
+      - 'scripts/validate-cli-docs.py'
+      - 'scripts/cli-command-tree.js'
+      - 'packages/client-python/src/rocketride/**'
+      - 'packages/client-typescript/src/**'
+      - 'packages/client-common/**'
+      - 'tests/test_validate_node_readme.py'
+      - 'tests/test_validate_cli_docs.py'
+      - 'tests/test_mcp_install_links.py'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/docs-schemas.yml'
   push:
     branches: [develop]
     paths:
