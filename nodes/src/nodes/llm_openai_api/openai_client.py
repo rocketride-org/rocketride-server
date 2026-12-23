@@ -36,17 +36,33 @@ import re
 import threading
 from typing import Any, Dict, Iterator, Mapping, Tuple
 
+import httpx
 from pydantic import PrivateAttr
 from rocketlib import warning
 from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, SettingMissing, UNBOUND_MODEL
 from ai.common.provider_errors import first_use_error
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
-from openai import APIError, APIStatusError, AuthenticationError, RateLimitError, APIConnectionError, DefaultHttpxClient
-from openai import DefaultAsyncHttpxClient
+from openai import (
+    APIConnectionError,
+    APIError,
+    APIStatusError,
+    AuthenticationError,
+    DefaultAsyncHttpxClient,
+    DefaultHttpxClient,
+    RateLimitError,
+)
 
 #: The Nebius Token Factory API, which the llm_nebius preset reaches.
 NEBIUS_URL = 'https://api.tokenfactory.nebius.com/v1'
+
+#: Seconds to wait for a connection, matching the OpenAI SDK's default.
+CONNECT_TIMEOUT = 5.0
+
+#: Per-operation request timeout (read/write/pool, plus the SDK's connect timeout).
+#: Passed explicitly to ChatOpenAI because LangChain defaults request_timeout to None
+#: and forwards timeout=None, which the OpenAI SDK treats as no timeout at all.
+REQUEST_TIMEOUT = httpx.Timeout(60.0, connect=CONNECT_TIMEOUT)
 
 # The parameter name as a word of its own: `temperature`, 'temperature', temperature=0.0.
 _TEMPERATURE_WORD = re.compile(r'\btemperature\b', re.IGNORECASE)
@@ -279,6 +295,7 @@ class Chat(ChatBase):
                 api_key=apikey or KEYLESS_API_KEY,
                 base_url=base_url,
                 stream_usage=True,
+                timeout=REQUEST_TIMEOUT,
                 http_client=self._http_client,
                 http_async_client=self._http_async_client,
                 openai_proxy=None,

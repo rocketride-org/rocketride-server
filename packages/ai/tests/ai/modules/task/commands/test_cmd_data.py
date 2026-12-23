@@ -53,7 +53,7 @@ from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_control import DeploymentRef, is_control_id
 from ai.modules.task.task_engine import TaskEngine
-from ai.modules.task.task_server import Resolution
+from ai.modules.task.task_server import Resolution, TaskServer
 from ai.modules.task.types import TaskError
 
 from .. import test_task_engine_sharing as sharing
@@ -475,6 +475,27 @@ async def test_a_pipe_that_ends_takes_its_streams_events_out_of_flight(catalog, 
     await _stream_event(conn, slot, 0)
     assert in_flight() == 1
     await _frame(conn, subcommand='close', pipeId=slot)
+
+    assert in_flight() == 0
+    assert record.stream_bracket is None and record.stream_timer is None
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_stream_frame_settles_the_bracket_it_opened(catalog, engines, monkeypatch):
+    """If the first write_stream fails in _send_data (e.g. STOPPING), its in-flight bracket is not leaked."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn, slot, _sent, in_flight = await _streaming((ts, control), monkeypatch)
+    record = control.open_pipes[slot][0]
+
+    async def fail_send(self, request, *, stream=False):
+        if stream:
+            raise RuntimeError('Task is terminating, cannot process data requests')
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', fail_send)
+    with pytest.raises(RuntimeError, match='terminating'):
+        await _stream_event(conn, slot, 0)
 
     assert in_flight() == 0
     assert record.stream_bracket is None and record.stream_timer is None
@@ -1728,6 +1749,48 @@ async def test_an_open_granted_after_its_connection_closed_is_released_at_once(
     # The engine got the release its idle reaper would have sent a minute later
     record = SimpleNamespace(engine=opened['engine'], trace_id='1.1.7', correlation_id=opened['correlationId'])
     _assert_released(engine_log[1:], record, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_connection_closes_its_open_pipes_and_releases_slots_at_once(
+    catalog, engines, engine_log, session_end
+):
+    """A socket drop without deauth (SIGKILL) retires the connection's open pipes in on_closing and cancels then closes
+    them on the engine; the subsequent _dapbase_on_disconnected is a no-op, and a direct _dapbase_on_disconnected also
+    releases any remaining pipe without touching other connections.
+    """
+    ts = _server()
+    ts.broadcast_server_event = AsyncMock()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+    my_record = control.open_pipes[my_slot][0]
+    other_record = control.open_pipes[other_slot][0]
+    failed = control.stats.failedCount
+
+    await mine.on_closing()
+    await _engine_releases()
+
+    assert my_slot not in control.open_pipes and other_slot in control.open_pipes
+    assert control.stats.failedCount == failed + 1
+    assert session_end == [my_record.correlation_id]
+    assert ts.trace_owners.opened_by(1) == []
+    _assert_released(engine_log[2:], my_record, my_slot)
+
+    await TaskServer._dapbase_on_disconnected(ts, mine)
+    await _engine_releases()
+
+    assert control.stats.failedCount == failed + 1
+    assert len(engine_log) == 4
+
+    # Direct disconnect (without on_closing) also closes the remaining connection's pipe
+    other = _session_data_conn(ts, control, connection_id=2)
+    await TaskServer._dapbase_on_disconnected(ts, other)
+    await _engine_releases()
+
+    assert control.open_pipes == {}
+    assert control.stats.failedCount == failed + 2
+    assert session_end == [my_record.correlation_id, other_record.correlation_id]
+    assert ts.trace_owners.opened_by(2) == []
+    _assert_released(engine_log[4:], other_record, other_slot)
 
 
 @pytest.mark.asyncio
