@@ -163,14 +163,15 @@ const stub = {
 	getClient: () => globalThis.__shellTestClient,
 	// The bus: a test's emits (file-change notices and the like) go nowhere;
 	// not connected, and its client is the one getClient answers, none by default
-	// (the explorer bridge reads that).
+	// (the explorer bridge reads that). Its events come from the `on` a test
+	// installs on globalThis.__shellTestOn, none by default.
 	// Prefs topics and ops go to the bus a test installs on
 	// globalThis.__shellTestPrefsBus, none by default; other retained topics
 	// never publish.
 	ConnectionManager: {
 		getInstance: () => ({
 			emit: () => {},
-			on: () => () => {},
+			on: (event, cb) => globalThis.__shellTestOn?.(event, cb) ?? (() => {}),
 			getClient: () => globalThis.__shellTestClient ?? null,
 			isConnected: () => false,
 			subscribe: (topic, cb) => globalThis.__shellTestPrefsBus?.subscribe(topic, cb) ?? (() => {}),

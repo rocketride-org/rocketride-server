@@ -203,8 +203,11 @@ file. While that bag is being read `usePrefs()` reads an empty one, and a
 write made then is applied when the read lands and replaces the key the file
 holds. State your tool copied out of prefs is yours to drop, and nothing
 re-reads it for you. The shared explorer history store does so by the server
-address and user id its client reads: under another one it drops its entries,
-its unwritten batch and its recording switches, and reads the new bag.
+address and user id its client reads: when it notices another one (on a
+connection status, a new bag, a run or a write) it drops its entries, its
+unwritten batch and its recording switches, and reads the new bag when it
+arrives. Until it notices, a VS Code frame still lists the earlier entries.
+The same user at another server address counts as another one.
 
 ---
 

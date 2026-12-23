@@ -67,6 +67,13 @@ async function page(kind: HostKind, saved: Record<string, Entry[]>) {
 	const mirrored = { ...at };
 	scope.__shellTestClient = kind === 'shell' ? client : { getConnectionInfo: () => ({ uri: mirrored.uri }), getAccountInfo: () => (mirrored.userId ? { userId: mirrored.userId } : undefined) };
 
+	const listeners = new Set<() => void>();
+	scope.__shellTestOn = (event: string, cb: () => void) => {
+		if (event !== 'shell:statusChange') return () => {};
+		listeners.add(cb);
+		return () => listeners.delete(cb);
+	};
+
 	const store = new WorkspaceStore({ defaultAppId: kind === 'shell' ? APP : 'vscode', headless: kind === 'frame' });
 	const { emitRun, subscribeRuns } = createRunEvents<Entry>();
 	const history = createHistoryStore<Entry>({ historyKey: 'sql.history', recordingKey: 'sql.historyRecording', textField: 'sql', readEntry: historyEntryReader<Entry>('sql'), subscribeRuns });
@@ -78,21 +85,36 @@ async function page(kind: HostKind, saved: Record<string, Entry[]>) {
 	const node = { nodeType: 11, addEventListener: () => {}, removeEventListener: () => {} };
 	const root = createRoot({ ...node, ownerDocument: node } as unknown as HTMLElement);
 	let mounted = true;
+	/** How often the history store wrote its entries. */
+	const writes = { history: 0 };
 	/** Renders what the host renders on a change: a new accessor, and in the shell the workspace. */
 	const render = (): void => {
 		if (kind === 'shell') scope.__shellTestWorkspace = { loaded: store.getSnapshot().loaded };
 		const prefs = store.prefsFor(PARTITION);
 		const api: IPrefsApi = {
 			getPref: (key) => prefs[key],
-			setPref: (key, value) => (kind === 'shell' ? store.updatePrefs({ [key]: value }) : store.setPref(PARTITION, key, value)),
+			setPref: (key, value) => {
+				if (key === 'sql.history') writes.history += 1;
+				if (kind === 'shell') store.updatePrefs({ [key]: value });
+				else store.setPref(PARTITION, key, value);
+			},
 		};
 		root.render(React.createElement(PrefsProvider, { value: api, children: [mounted ? React.createElement(history.HistoryPrefsBridge, { key: 'bridge' }) : null, React.createElement(List, { key: 'list' })] }));
 	};
-	const connectAs = async (userId: string, uri = at.uri): Promise<void> => {
+	/** A connect in each host's order; `between` runs once the client names the user, before the status says connected. */
+	const connectAs = async (userId: string, uri = at.uri, between = async (): Promise<void> => {}): Promise<void> => {
+		const announce = (): Promise<void> => React.act(async () => listeners.forEach((cb) => cb()));
 		Object.assign(at, { userId, uri });
+		if (kind === 'shell') {
+			await between();
+			await announce();
+		}
 		await React.act(async () => store.setConnection(client, true));
-		// The extension host mirrors the account after its prefs store took the connection.
+		if (kind === 'shell') return;
+		// The extension host clears its prefs, then mirrors the account, then the status.
 		Object.assign(mirrored, at);
+		await between();
+		await announce();
 	};
 	store.subscribe(render);
 	store.onPrefsChanged(render);
@@ -103,14 +125,17 @@ async function page(kind: HostKind, saved: Record<string, Entry[]>) {
 	cleanup.push(() => React.act(async () => root.unmount()));
 	return {
 		reads,
+		writes,
 		history,
+		/** Another part of the app writes a pref of its own. */
+		setOther: () => React.act(async () => store.setPref(PARTITION, 'grid', 'wide')),
 		shown: () => seen.ids,
 		file: (user: string) => ((files[user]?.prefs['sql.history'] as Record<string, Entry[]> | undefined)?.conn ?? []).map((entry) => entry.id),
 		text: (user: string) => JSON.stringify(files[user] ?? {}),
 		emit: (entry: Entry) => React.act(async () => emitRun('conn', entry)),
 		mount: (on: boolean) => React.act(async () => ((mounted = on), render())),
 		/** Signs a user in on the same page (at another server, if named) and lets their files be read. */
-		signIn: async (userId: string, uri?: string) => (await connectAs(userId, uri), await settle()),
+		signIn: async (userId: string, uri?: string, between?: () => Promise<void>) => (await connectAs(userId, uri, between), await settle()),
 		/** The connection drops: nobody is signed in until the next signIn. */
 		drop: () => React.act(async () => {
 			at.userId = mirrored.userId = '';
@@ -135,6 +160,7 @@ for (const kind of ['shell', 'frame'] as const) {
 			for (const undo of cleanup.splice(0)) await undo();
 			delete scope.__shellTestWorkspace;
 			delete scope.__shellTestClient;
+			delete scope.__shellTestOn;
 			mock.timers.reset();
 		});
 
@@ -198,6 +224,64 @@ for (const kind of ['shell', 'frame'] as const) {
 			await p.emit(run('b2'));
 			await p.save();
 			assert.deepEqual([p.shown(), p.file('bob')], [['b2', 'b1'], ['b2', 'b1']]);
+		});
+
+		it("a run the next user makes while their file is read is kept, and listed with their saved ones", async () => {
+			const p = await page(kind, { alice: [run('a1', 1)], bob: [run('b1', 2)] });
+			p.reads.hold = true;
+			await p.signIn('bob');
+			assert.deepEqual(p.shown(), [], "nothing of alice's is listed meanwhile");
+			const early = run('b-early');
+			while (Date.now() <= early.at); // it ends later than it started
+			await p.emit(early);
+			p.reads.release();
+			await settle();
+			assert.deepEqual(p.shown(), ['b-early', 'b1']);
+			await p.save();
+			assert.deepEqual([p.shown(), p.file('bob'), p.file('alice')], [['b-early', 'b1'], ['b-early', 'b1'], ['a1']]);
+		});
+
+		it("the next user's saved entries are listed when their file lands, whatever came due or ended during the read", async () => {
+			const p = await page(kind, { bob: [run('b1', 2)] });
+			const inFlight = run('a-in-flight', Date.now() - 1000);
+			await p.emit(run('a-batched'));
+			p.reads.hold = true;
+			// The batch comes due before the status says connected.
+			await p.signIn('bob', undefined, () => React.act(async () => mock.timers.tick(300)));
+			await p.emit(inFlight);
+			p.reads.release();
+			await settle();
+			assert.deepEqual(p.shown(), ['b1']);
+			await p.save();
+			assert.deepEqual([p.shown(), p.file('bob')], [['b1'], ['b1']]);
+		});
+
+		it("the next user's writes wait for a slow read of their file instead of replacing it", async () => {
+			const p = await page(kind, { bob: [run('b1', 2)] });
+			p.reads.hold = true;
+			await p.signIn('bob');
+			await p.emit(run('b-early'));
+			await React.act(async () => p.history.setRecording('other', false));
+			await p.save();
+			p.reads.release();
+			await settle();
+			await p.save();
+			assert.deepEqual([p.shown(), p.file('bob')], [['b-early', 'b1'], ['b-early', 'b1']]);
+			assert.ok(p.text('bob').includes('"sql.historyRecording":{"other":false}'));
+		});
+
+		it("a bridge mounted again during the read still lists the saved entries once they land, and writes nothing", async () => {
+			const p = await page(kind, { alice: [run('a1', 1)], bob: [run('b1', 2)] });
+			p.reads.hold = true;
+			await p.signIn('bob');
+			await p.mount(false);
+			await p.mount(true);
+			p.reads.release();
+			await settle();
+			assert.deepEqual(p.shown(), ['b1']);
+			await p.setOther();
+			await p.save();
+			assert.equal(p.writes.history, 0);
 		});
 
 		it("the previous user's recording switch does not reach the next", async () => {

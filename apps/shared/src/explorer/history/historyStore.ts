@@ -68,10 +68,12 @@
 // be written (no bridge mounted) is remembered in `unsavedRecording` until a
 // hydrate can land it.
 //
-// ANOTHER SERVER OR USER: the store outlives the person signed in, so before
-// it takes, writes or hydrates anything it checks whose workspace the client
-// reads (`followOwner`). Under another owner everything in memory is the
-// previous one's and is dropped, never merged into the next one's file.
+// ANOTHER SERVER OR USER: the store outlives the person signed in, so on a
+// connection status, a new bag, a run, a write or a switch flip it checks
+// whose workspace the client reads (`followOwner`). Under another owner
+// everything in memory is the previous one's and is dropped, never merged
+// into the next one's file; the next one's runs wait for their bag. The same
+// user at another server address is another owner, as for the shell's store.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
@@ -312,8 +314,6 @@ interface IPrefsSeam {
 	schedule(): void;
 	/** Write now, cancelling any queued write; a no-op without an accessor. */
 	writeNow(): void;
-	/** Drop the queued write, if any. */
-	cancel(): void;
 }
 
 /** What the store does at the seam's three moments. */
@@ -390,8 +390,6 @@ function createPrefsSeam(hooks: IPrefsSeamHooks): IPrefsSeam {
 			cancel();
 			flush();
 		},
-
-		cancel,
 	};
 }
 
@@ -409,9 +407,10 @@ function createPrefsSeam(hooks: IPrefsSeamHooks): IPrefsSeam {
  *
  * @param attachPrefs - The store's ref-counted attach; returns detach.
  * @param followOwner - Drops what the store holds for a previous server or user.
+ * @param bagChanged - Follows the owner, then reads a new owner's bag.
  * @returns The null-rendering bridge component.
  */
-function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void, followOwner: () => boolean): React.FC {
+function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void, followOwner: () => boolean, bagChanged: () => void): React.FC {
 	const HistoryPrefsBridge: React.FC = () => {
 		const api = usePrefs();
 		// While the shell reads the workspace again (another server or user)
@@ -434,7 +433,9 @@ function createHistoryPrefsBridge(attachPrefs: (api: IPrefsApi) => () => void, f
 
 		// Before the attach, so nothing of a previous owner's is merged at the hydrate, and on every new
 		// `api`: that is how another owner's bag reaches a frame, whose bridge stays attached.
-		useEffect(() => { followOwner(); }, [api]);
+		useEffect(() => { bagChanged(); }, [api]);
+		// Emitted before the shell says connected, so before the next user can start a run.
+		useEffect(() => ConnectionManager.getInstance().on('shell:statusChange', () => { followOwner(); }), []);
 		useEffect(() => (ready ? attachPrefs(stable) : undefined), [stable, ready]);
 
 		return null;
@@ -498,6 +499,8 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	let owner: string | undefined;
 	/** When this store saw the owner change (0: never): a run started earlier was the previous owner's. */
 	let ownerSince = 0;
+	/** The owner changed and their history has not been read: the mounted bag may be the last one's, or empty meanwhile. */
+	let awaitingBag = false;
 
 	const listeners = new Set<() => void>();
 
@@ -525,7 +528,9 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * at the END of this function, once the stored flags are in hand.
 	 */
 	const hydrate = (): void => {
-		const stored = readStoredBag(seam.current()?.getPref(historyKey), readEntry, textField, limits);
+		const raw = seam.current()?.getPref(historyKey);
+		if (raw !== undefined) awaitingBag = false;
+		const stored = readStoredBag(raw, readEntry, textField, limits);
 		const flags = readStoredFlags(seam.current()?.getPref(recordingKey));
 		const pendingKeys = Object.keys(bag);
 		// A switch-off made elsewhere while detached also drops the runs held for it.
@@ -559,8 +564,9 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	 * @param prefs - The mounted accessor.
 	 */
 	const flush = (prefs: IPrefsApi): void => {
-		// The batch was the previous owner's.
-		if (followOwner()) return;
+		// The batch was the previous owner's, or the new owner's bag is still to
+		// come: a write now would replace it. The hydrate schedules what waited.
+		if (followOwner() || !hydrated) return;
 		const storedFlags = readStoredFlags(prefs.getPref(recordingKey));
 		const mine = takeStoredFlags({ bag, recording }, storedFlags, base, unsavedRecording);
 		const merged = mergeStoredBag(mine.bag, readStoredBag(prefs.getPref(historyKey), readEntry, textField, limits), base.ids, textField, limits);
@@ -569,6 +575,8 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		const changed = JSON.stringify(trimmed) !== JSON.stringify(bag) || JSON.stringify(mine.recording) !== JSON.stringify(recording);
 		bag = trimmed;
 		recording = mine.recording;
+		// Now the key is this owner's, so the new bag this write makes is not read (and written) again.
+		awaitingBag = false;
 		prefs.setPref(historyKey, bag);
 		// The switches are written only when this realm flipped one: writing
 		// them otherwise could put back, over the other realm's switch-off
@@ -594,8 +602,9 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	});
 
 	/**
-	 * Under another server or user than the last, drop everything in memory
-	 * and the queued write, and read the mounted bag.
+	 * Under another server or user than the last, drop everything in memory.
+	 * Runs wait, as before any hydrate, for the new owner's bag (see
+	 * `bagChanged`) or the next attach.
 	 *
 	 * @returns Whether the owner changed.
 	 */
@@ -605,16 +614,22 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 		const moved = owner !== undefined;
 		owner = now;
 		if (!moved) return false;
-		seam.cancel();
 		ownerSince = Date.now();
 		bag = {};
 		recording = {};
 		unsavedRecording = {};
 		pendingRuns = [];
 		base = { ids: {}, flags: {} };
-		if (hydrated) hydrate();
-		else notify();
+		hydrated = false;
+		awaitingBag = true;
+		notify();
 		return true;
+	};
+
+	/** The bridge has a new bag: read it if the owner changed and theirs has not been read. */
+	const bagChanged = (): void => {
+		followOwner();
+		if (awaitingBag && seam.current()) hydrate();
 	};
 
 	/** Queue a write (see createPrefsSeam). */
@@ -689,7 +704,7 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 	};
 
 	/** Mounts the store's access to workspace preferences; renders nothing. */
-	const HistoryPrefsBridge = createHistoryPrefsBridge(attachPrefs, followOwner);
+	const HistoryPrefsBridge = createHistoryPrefsBridge(attachPrefs, followOwner, bagChanged);
 
 	// ── RUN SUBSCRIPTION ─────────────────────────────────────────────────────
 	// The runner emits every finished run; recording is decided here, so the
