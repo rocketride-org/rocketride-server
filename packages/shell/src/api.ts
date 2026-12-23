@@ -564,7 +564,7 @@ export {
 export type { IButtonProps, ButtonVariant } from './components/button/Button';
 export type { IStatusBadgeProps, IStatusDotProps, StatusVariant } from './components/status-badge/StatusBadge';
 export type { IChatViewProps, ChatMessage, UseChatMessagesOptions, TextResult } from './components/chat/types';
-export type { ChatMessageBody, ChatMessageBodyRenderer } from './components/chat/types';
+export type { ChatMessageBody, ChatMessageBodyRenderer, ChatVariant, ChatAvatarRenderer } from './components/chat/types';
 export type { ChatInputFieldProps } from './components/chat/components/ChatInputField';
 // A chat turn, its cards and its approval question: the Agent tab builds them.
 export type { ChatCard, ChatCardAction, ChatTurn, ChatAskCard, ChatAsking, ChatAskAnswer } from './components/chat/types';

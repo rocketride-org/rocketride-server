@@ -45,6 +45,7 @@
 
 import type { Documents, DocumentsState, LayoutNode } from 'shell';
 import type { UserView } from 'shared/modules/agent/host';
+import { showsTarget, isStageOn, keepBeside, stageChat } from '../surfaces/mode/stagePlace';
 import { builderDocKey } from '../surfaces/preview/session/appStore';
 
 // =============================================================================
@@ -52,7 +53,7 @@ import { builderDocKey } from '../surfaces/preview/session/appStore';
 // =============================================================================
 
 /** What placing a view needs of Documents. */
-export type PlacingDocs = Pick<Documents, 'getState' | 'destroyed' | 'openStaticDocument' | 'openDocument' | 'splitGroup' | 'moveEditor' | 'setActiveEditor'>;
+export type PlacingDocs = Pick<Documents, 'getState' | 'destroyed' | 'openStaticDocument' | 'openDocument' | 'splitGroup' | 'moveEditor' | 'setActiveEditor' | 'updateEditorViewState'>;
 
 /** One editor of a document, where it sits. */
 export interface Placed {
@@ -90,10 +91,16 @@ export async function showBeside(docs: PlacingDocs, view: UserView, conversation
 	const before = docs.getState();
 	const target = viewDoc(docs, view, appUri);
 	const chat = theChat(editorsOf(before, `tool:agent/${conversationId}`), before);
+	// step: the person is in another session on Builder's stage: they stay there, and this one keeps its view for later
+	const reading = stageChat() !== undefined && stageChat() !== chat?.editorId ? before.groups[before.activeGroupId] : undefined;
+	const readingId = reading?.editorIds[reading.activeEditorIndex];
+	const refocus = keepComposerFocus();
 	const shown = editorsOf(before, target.uri);
 	const elsewhere = shown.find((e) => e.groupId !== chat?.groupId);
 	if (elsewhere) docs.setActiveEditor(elsewhere.groupId, elsewhere.index);
 	else if (!chat) await target.open(undefined);
+	// step: Builder's stage shows it from the chat's own group; a move would reload its preview
+	else if (isStageOn() && shown[0]) docs.setActiveEditor(shown[0].groupId, shown[0].index);
 	else {
 		const group = neighbourGroup(before.rootNode, chat.groupId) ?? docs.splitGroup(chat.groupId, 'horizontal', 'after');
 		// step: every editor of the view is in the chat's group here; move one, never open a second
@@ -106,9 +113,28 @@ export async function showBeside(docs: PlacingDocs, view: UserView, conversation
 	// step: back to the chat; a move out of its group may have left another tab active there (moveEditor
 	// keeps the old index when an earlier tab leaves), and each verb above made its own group active
 	if (chat) {
+		keepBeside(docs, chat.editorId, target.uri);
 		const index = docs.getState().groups[chat.groupId]?.editorIds.indexOf(chat.editorId) ?? -1;
 		if (index >= 0) docs.setActiveEditor(chat.groupId, index);
 	}
+	const back = readingId ? editorsWhere(docs.getState(), (_uri, id) => id === readingId)[0] : undefined;
+	if (back) docs.setActiveEditor(back.groupId, back.index);
+	refocus();
+}
+
+/** Notes the chat box being typed in; the answer puts the cursor back once the layout is drawn again (a split draws the pane anew). */
+function keepComposerFocus(): () => void {
+	const box = typeof document === 'undefined' ? null : document.activeElement;
+	const editor = box?.tagName === 'TEXTAREA' ? box.closest('[data-rr-editor]')?.getAttribute('data-rr-editor') : null;
+	if (!editor) return () => undefined;
+	const at = (box as HTMLTextAreaElement).selectionStart;
+	return () =>
+		void requestAnimationFrame(() => {
+			if (document.activeElement && document.activeElement !== document.body) return;
+			const next = [...document.querySelectorAll<HTMLTextAreaElement>(`[data-rr-editor="${editor}"] textarea`)].pop();
+			next?.focus();
+			next?.setSelectionRange(at, at);
+		});
 }
 
 /**
@@ -145,6 +171,14 @@ const editorsOf = (state: DocumentsState, uri: string): Placed[] => editorsWhere
 export function findEditor(state: DocumentsState, match: (uri: string, editorId: string) => boolean): Placed | null {
 	const all = editorsWhere(state, match);
 	return all.find((p) => p.groupId === state.activeGroupId) ?? all[0] ?? null;
+}
+
+/** Opens a static document, or shows the open one. On Builder's stage an app is one view: one the agent opened by its folder is not opened twice. */
+export function openTarget(docs: Pick<Documents, 'getState' | 'setActiveEditor' | 'openStaticDocument'>, uri: string, title: string): void {
+	const state = docs.getState();
+	const open = findEditor(state, (u) => u === uri) ?? (isStageOn() ? findEditor(state, (u) => showsTarget(uri, u)) : null);
+	if (open) docs.setActiveEditor(open.groupId, open.index);
+	else docs.openStaticDocument(uri, title);
 }
 
 /**

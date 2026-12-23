@@ -2101,6 +2101,24 @@ test("a submit of a file the agent wrote that lands on a live run the conversati
 	assert.equal(calls.filter(([method]) => method === 'submit').length, 0);
 });
 
+test('the send card a code ask sits on top of keeps the connections the file will use as its calls', async () => {
+	const USERS = controlId('05e70005');
+	const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': '{}' });
+	const components = [{ id: 'mysql_1', provider: 'rocketride.db_mysql', config: { connection: 'Sales DB' } }];
+	await vfs.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, project_id: 'p1', source: 'chat_1', components }), AGENT_ORIGIN);
+	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
+	const services = { 'rocketride.db_mysql': { classType: ['database'], credentials: { type: 'mysql', label: 'MySQL' } } };
+	const { asked, toolIn } = ownRunFixture({
+		runs: live,
+		vfs,
+		script: { ...CONNECTION_READS, getServices: { services }, submit: { answers: ['ok'] }, getTasks: () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } })) },
+	});
+	await assert.rejects(toolIn('ask').execute({ method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hello' }] }), /declined/);
+	assert.equal(asked.cards.length, 1);
+	assert.deepEqual(asked.cards[0].calls, ["Sales DB · MySQL (the organization's)"]);
+	assert.doesNotMatch(asked.cards[0].detail ?? '', /It will use/);
+});
+
 /** A run record from an earlier turn of the conversation. */
 function earlierRecord(token: string, run: RunStatus): RunRecord {
 	return { token, projectId: run.project_id, source: run.source, startTime: run.startTime, scopeKey: '', conversationId: 'conv-1' };
@@ -2962,11 +2980,12 @@ test("the approval to run a pipeline the agent wrote lists the connections it wi
 	const approvals = new Approvals({ client: () => client, vfs: ws, ask: asked.ask, settings: fakeSettings('ask'), signal: new AbortController().signal });
 	await toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method: 'use', params: [{ filepath: 'pipelines/order.pipe' }] });
 	assert.deepEqual(
-		asked.cards.map(({ title, detail }) => ({ title, detail })),
+		asked.cards.map(({ title, detail, calls }) => ({ title, detail, calls })),
 		[
 			{
 				title: 'Run the pipeline pipelines/order.pipe',
-				detail: "Rocket wrote or edited pipelines/order.pipe; it runs as you and can call services and change your data. It will use: Sales DB · MySQL (the organization's); Claude · Anthropic (yours); OpenAI Prod · OpenAI (none of this name is available to you).",
+				detail: 'Rocket wrote or edited pipelines/order.pipe; it runs as you and can call services and change your data.',
+				calls: ["Sales DB · MySQL (the organization's)", 'Claude · Anthropic (yours)', 'OpenAI Prod · OpenAI (none of this name is available to you)'],
 			},
 		]
 	);
@@ -2981,9 +3000,8 @@ test("the run approval says a connection named as its type's label once, then \"
 	const asked = fakeAsk(['approve']);
 	const approvals = new Approvals({ client: () => client, vfs: ws, ask: asked.ask, settings: fakeSettings('ask'), signal: new AbortController().signal });
 	await toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method: 'use', params: [{ filepath: 'pipelines/mistral.pipe' }] });
-	const detail = String(asked.cards[0]?.detail ?? '');
-	assert.match(detail, /It will use: Mistral AI connection \(none of this name is available to you\)\./);
-	assert.doesNotMatch(detail, /Mistral AI · Mistral AI/);
+	assert.deepEqual(asked.cards[0]?.calls, ['Mistral AI connection (none of this name is available to you)']);
+	assert.doesNotMatch(String(asked.cards[0]?.detail ?? ''), /It will use|Mistral AI · Mistral AI/);
 });
 
 test('the prompt and the tool texts teach a node to name its connection, and none speaks of choosing one, a default, the overview or an agent key', () => {
@@ -3856,4 +3874,45 @@ test('a switch to Auto while a boot card is being prepared shows no card: the bo
 		off();
 	}
 	assert.deepEqual(asked.cards, [], 'no card was shown');
+});
+
+// =============================================================================
+// LINE COUNTS — what a turn's changed files show as +added −removed
+// =============================================================================
+
+test('a turn counts lines per changed file: net of its own reverts, a delete counts what the file had, a folder delete and a binary file have none', async () => {
+	const { vfs } = realView({ 'a.ts': 'one\ntwo\nthree\n', 'b.ts': 'x\ny\n', 'c.ts': 'keep\n', 'bin.dat': 'ab\0cd', 'dir/in.ts': 'i1\ni2\n' });
+	const files = new FilesystemTools(vfs);
+	const tool = (name: string, args: Record<string, unknown>) => toolOf(files, name).execute(args);
+	const counts = (path: string) => {
+		const row = files.tracker.changes().find((change) => change.path === path);
+		return row && { added: row.added, removed: row.removed };
+	};
+
+	// modify: one line replaced, one added
+	await tool('read_file', { path: 'a.ts' });
+	await tool('edit_file', { path: 'a.ts', oldString: 'two\n', newString: 'TWO\nfour\n' });
+	assert.deepEqual(counts('a.ts'), { added: 2, removed: 1 });
+	// write, then revert: net 0
+	await tool('read_file', { path: 'b.ts' });
+	await tool('edit_file', { path: 'b.ts', oldString: 'y', newString: 'z' });
+	await tool('edit_file', { path: 'b.ts', oldString: 'z', newString: 'y' });
+	assert.deepEqual(counts('b.ts'), { added: 0, removed: 0 }, 'an edit and its revert count 0');
+	// a new file counts every line added
+	await tool('write_file', { path: 'new.ts', content: 'n1\nn2\nn3\n' });
+	assert.deepEqual(counts('new.ts'), { added: 3, removed: 0 });
+	// modified, then deleted: what the file had before the turn, not the edit plus the delete
+	await tool('read_file', { path: 'c.ts' });
+	await tool('edit_file', { path: 'c.ts', oldString: 'keep', newString: 'k1\nk2' });
+	await tool('delete_file', { path: 'c.ts' });
+	assert.deepEqual(counts('c.ts'), { added: 0, removed: 1 });
+	// a folder delete leaves its files uncounted
+	await tool('read_file', { path: 'dir/in.ts' });
+	await tool('edit_file', { path: 'dir/in.ts', oldString: 'i2', newString: 'i2\ni3' });
+	await tool('delete_file', { path: 'dir', recursive: true });
+	assert.deepEqual(counts('dir/in.ts'), { added: undefined, removed: undefined });
+	// a binary file is never counted
+	await tool('read_file', { path: 'bin.dat' });
+	await tool('write_file', { path: 'bin.dat', content: 'text now\n' });
+	assert.deepEqual(counts('bin.dat'), { added: undefined, removed: undefined });
 });
