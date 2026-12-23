@@ -31,6 +31,8 @@ import pytest
 from starlette.datastructures import Headers, QueryParams, UploadFile
 from starlette.requests import ClientDisconnect
 
+from rocketride.core.exceptions import CommandException
+
 from ai.modules.task_http.task_data import (
     DataResult,
     RequestProcessing,
@@ -62,6 +64,11 @@ class _FakePipe:
         self.writes.append(chunk)
         self.calls.append('write')
 
+    async def _write_part(self, chunk, last):
+        """Record one piece of a streamed write as a write; the empty one that only ends it is not data."""
+        if chunk:
+            await self.write(chunk)
+
     async def close(self):
         """Return the canned result (or raise if configured to)."""
         self.calls.append('close')
@@ -72,6 +79,31 @@ class _FakePipe:
     async def cancel(self):
         """Record the cancel an abandoned request sends."""
         self.calls.append('cancel')
+
+
+class _SlowPipe(_FakePipe):
+    """A pipe whose engine takes its time over each write: a write ends when the request is cancelled, or after 5 seconds."""
+
+    def __init__(self):
+        """Start with nothing written and the request not cancelled."""
+        # `writing` tells the test a write is in flight; `_cancelled` ends it
+        super().__init__()
+        self.writing = asyncio.Event()
+        self._cancelled = asyncio.Event()
+
+    async def write(self, chunk):
+        """Record the chunk, then wait for the cancel, at most 5 seconds."""
+        await super().write(chunk)
+        self.writing.set()
+        try:
+            await asyncio.wait_for(self._cancelled.wait(), 5)
+        except asyncio.TimeoutError:
+            pass
+
+    async def cancel(self):
+        """Record the cancel and end the write in flight."""
+        await super().cancel()
+        self._cancelled.set()
 
 
 class _FakePipeCM:
@@ -129,7 +161,9 @@ class _WorkingPipe(_FakePipe):
 class _Request:
     """An HTTP request as the door reads it: its body (a stream or a form), then the connection's next message."""
 
-    def __init__(self, chunks=(), *, fields=(), content_type='text/plain', disconnect_mid_body=False, leaves=None):
+    def __init__(
+        self, chunks=(), *, fields=(), content_type='text/plain', disconnect_mid_body=False, leaves=None, length=None
+    ):
         """
         Describe the caller.
 
@@ -140,13 +174,21 @@ class _Request:
             disconnect_mid_body: The caller goes away after the chunks, before the body ends.
             leaves: Awaited before the caller goes away once the body is read;
                 None for a caller who stays connected.
+            length: The Content-Length the caller declares; None for that of
+                the chunks, or for none when the caller goes away mid-body.
         """
         # What the door reads (headers, then a body stream or a form), and how the caller behaves
         self.headers = {'Content-Type': content_type}
         self._chunks = list(chunks)
+        if length is not None:
+            self.headers['Content-Length'] = str(length)
+        elif self._chunks and not disconnect_mid_body:
+            self.headers['Content-Length'] = str(sum(map(len, self._chunks)))
         self._fields = list(fields)
         self._disconnect_mid_body = disconnect_mid_body
         self._leaves = leaves
+        # Where the door notes that the body was read to its end, as on a real request
+        self.state = SimpleNamespace()
 
     async def stream(self):
         """Yield the body as Starlette does: a disconnect mid-body raises ClientDisconnect."""
@@ -168,6 +210,20 @@ class _Request:
             await asyncio.Event().wait()
         await self._leaves()
         return {'type': 'http.disconnect'}
+
+
+@pytest.fixture(autouse=True)
+def _a_stand_in_hands_its_form_over(monkeypatch):
+    """A stand-in request (``_Request``) hands its form over whole; a real one is parsed (``body.read_form``)."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    read_form = task_data_mod.read_form
+
+    async def form_of(request):
+        """The stand-in's form, or the real parse."""
+        return await request.form() if isinstance(request, _Request) else await read_form(request)
+
+    monkeypatch.setattr(task_data_mod, 'read_form', form_of)
 
 
 class _GatedEnginePipe:
@@ -299,11 +355,18 @@ class _EnginePipe:
         self.calls = []
         self.cancel_answered = threading.Event()
         self._conn = conn
+        self._place = 0
 
     async def write(self, chunk):
         """Send a write frame."""
         self.calls.append('write')
         await self._conn._write({}, {'pipeId': self.pipe_id, 'data': chunk})
+
+    async def _write_part(self, chunk, last):
+        """Send one frame of a streamed write, with its place and whether it ends the write."""
+        self.calls.append('write')
+        place, self._place = self._place, self._place + 1
+        await self._conn._write({}, {'pipeId': self.pipe_id, 'data': chunk, 'streamSeq': place, 'streamEnd': last})
 
     async def cancel(self):
         """Send a cancel frame; its refusal is the error the SDK raises."""
@@ -835,6 +898,86 @@ async def test_a_scoped_key_is_held_to_the_dotted_address_under_any_root(monkeyp
 
 
 # ---------------------------------------------------------------------------
+# A request this door refuses itself leaves one line in the server's log
+# ---------------------------------------------------------------------------
+
+_SCOPED = ['acme.billing.webhook_1']
+
+
+async def _door_lines(monkeypatch, path_address, *, endpoints=None, query='', connect=None, known=()):
+    """What the door writes to the server's log for one request, and its answer."""
+    from ai.modules.task import refusal_log
+    from ai.modules.task_http import task_data as task_data_mod
+
+    lines = []
+    monkeypatch.setattr(refusal_log, 'warning', lines.append)
+    client = MagicMock(connect=AsyncMock(side_effect=connect), disconnect=AsyncMock())
+    client.interfaces = AsyncMock(return_value={'parameters': [{'name': 'size', 'type': 'integer'}]})
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', MagicMock(return_value=client))
+    account = SimpleNamespace(
+        auth='rr_x', endpoints=endpoints, userId='user-a', organization={'id': 'org-1', 'developerId': 'acme'}
+    )
+    request = _door_request(path_address, account)
+    request.app.state.task._task_control.sources_of = MagicMock(return_value=list(known))
+    request.query_params = QueryParams(query)
+    result = await task_Data(request, authorization='Bearer rr_x')
+    return lines, result.body.decode()
+
+
+@pytest.mark.parametrize(
+    ('path_address', 'how', 'said'),
+    [
+        ('@me/acme.other.webhook_1', {'endpoints': _SCOPED}, 'TASK_PERMISSION_DENIED, acme.other.webhook_1'),
+        ('globex.other.webhook_1', {'endpoints': _SCOPED}, 'TASK_PERMISSION_DENIED, address not shown'),
+        (
+            'globex.other.webhook_1',
+            {'endpoints': _SCOPED, 'known': ['webhook_1']},
+            'TASK_PERMISSION_DENIED, globex.other.webhook_1',
+        ),
+        ('acme', {}, 'TASK_INVALID_ARGUMENT, address not shown'),
+        (None, {}, 'TASK_INVALID_ARGUMENT, address not shown'),
+        ('acme.billing:' + '9' * 5000, {}, None),
+        ('acme.billing', {'query': 'token=rr_secret'}, 'TASK_INVALID_ARGUMENT, acme.billing'),
+        ('acme.billing', {'query': 'size=1&size=2'}, 'TASK_PARAM_REJECTED, acme.billing'),
+        # No address in the path: the one the key is scoped to was called
+        (None, {'endpoints': _SCOPED, 'query': 'auth=x'}, 'TASK_INVALID_ARGUMENT, acme.billing.webhook_1'),
+        (None, {'endpoints': _SCOPED, 'query': 'size=1&size=2'}, 'TASK_PARAM_REJECTED, acme.billing.webhook_1'),
+        (
+            None,
+            {'endpoints': ['globex.other.webhook_1'], 'query': 'auth=x'},
+            'TASK_INVALID_ARGUMENT, address not shown',
+        ),
+        (None, {'endpoints': ['acme.billing.*'], 'query': 'auth=x'}, 'TASK_INVALID_ARGUMENT, address not shown'),
+        ('acme.rr_aB3dE5fG7hJ9kL1mN3', {'query': 'auth=x'}, 'TASK_INVALID_ARGUMENT, acme.(not shown)'),
+    ],
+)
+async def test_a_request_the_door_refuses_leaves_one_line(monkeypatch, path_address, how, said):
+    lines, body = await _door_lines(monkeypatch, path_address, **how)
+    assert 'Error' in body
+    assert lines == ([] if said is None else [f'Refused: webhook {said}, user user-a, org org-1, connection http'])
+
+
+async def test_what_the_server_refused_the_doors_connection_has_its_line_there(monkeypatch):
+    """The SDK raises the server's refusal with its code; the connection wrote the line already."""
+    for code in ('TASK_PERMISSION_DENIED', 'SUBSCRIPTION_REQUIRED', None):
+        refused = CommandException({'message': 'refused', 'code': code})
+        lines, body = await _door_lines(monkeypatch, 'acme.billing', connect=refused)
+        assert 'refused' in body and lines == []
+
+
+async def test_a_line_the_door_cannot_write_changes_nothing(monkeypatch):
+    """No task server beside the door, and a request with no account on it."""
+    from ai.modules.task import refusal_log
+
+    request = _door_request('acme', None)
+    request.app, request.state = SimpleNamespace(state=SimpleNamespace()), SimpleNamespace()
+    said = []
+    monkeypatch.setattr(refusal_log, 'debug', said.append)
+    assert 'address' in (await task_Data(request, authorization='Bearer rr_x')).body.decode()
+    assert len(said) == 1
+
+
+# ---------------------------------------------------------------------------
 # A caller who disconnects has its request aborted, not finished for nobody
 # ---------------------------------------------------------------------------
 
@@ -852,7 +995,9 @@ async def test_a_caller_who_disconnects_mid_body_aborts_the_object_instead_of_co
     client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
     proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
 
-    results = await proc._processSingle(_Request([b'half of the '], disconnect_mid_body=True))
+    results = await proc._processSingle(
+        _Request([b'half of the '], disconnect_mid_body=True, length=len(b'half of the whole body'))
+    )
 
     # Cancelled first, so the close only released the pipe: the pipeline never saw the partial body
     assert pipe.calls == ['write', 'cancel', 'close']
@@ -865,6 +1010,37 @@ async def test_a_caller_who_disconnects_mid_body_aborts_the_object_instead_of_co
     assert results.objectsCompleted == 0
     assert results.objects['body']['status'] == 'Error'
     assert results.objects['body']['error']['code'] == 'TASK_CANCELLED'
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_leaves_while_a_body_without_a_length_arrives_opens_nothing(monkeypatch):
+    """Such a body is kept until it ends, so its object opens with its size: one that never ends opens nothing."""
+    _stub_objects(monkeypatch)
+    client = _make_client()
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+
+    results = await proc._processSingle(_Request([b'half of the '], disconnect_mid_body=True))
+
+    client.pipe.assert_not_called()
+    assert results.objectsCompleted == 0
+    assert results.objects['body']['status'] == 'Error'
+
+
+@pytest.mark.asyncio
+async def test_a_caller_who_leaves_while_a_kept_body_is_written_cancels_the_object(monkeypatch):
+    """A body without a length is kept until it ends, then written from where it was kept: a caller who leaves meanwhile cancels it."""
+    _stub_objects(monkeypatch)
+    pipe = _SlowPipe()
+    proc = RequestProcessing(_make_client(pipe), 'acme.docBrain.parsePDF')
+
+    # The body arrives in chunks, whole; the caller leaves while it is written to the pipe
+    request = _Request([b'a body ', b'in chunks'], leaves=pipe.writing.wait)
+    request.headers['Transfer-Encoding'] = 'chunked'
+    await asyncio.wait_for(proc._processSingle(request), 15)
+
+    # Cancelled while it was written, before the close
+    assert pipe.writes == [b'a body in chunks']
+    assert pipe.calls == ['write', 'cancel', 'close']
 
 
 @pytest.mark.asyncio
@@ -1066,15 +1242,17 @@ async def test_a_pipe_that_opens_after_the_caller_left_is_cancelled_at_once():
 class _UploadThatBreaksOff(UploadFile):
     """A form's text file whose upload breaks off after its first chunk, as a multipart read can fail."""
 
-    def __init__(self, first_chunk):
+    def __init__(self, first_chunk, size):
         """
         Hold the one chunk that arrives before the read fails.
 
         Args:
             first_chunk: The bytes the first read returns.
+            size: The size the form says the file has.
         """
         # A plain-text upload with nothing behind it but the one chunk
-        super().__init__(io.BytesIO(b''), filename='notes.txt', headers=Headers({'content-type': 'text/plain'}))
+        headers = Headers({'content-type': 'text/plain'})
+        super().__init__(io.BytesIO(b''), filename='notes.txt', headers=headers, size=size)
         self._first_chunk = first_chunk
 
     async def read(self, size=-1):
@@ -1124,7 +1302,7 @@ async def test_a_pipe_stays_held_until_the_sdk_exit_has_closed_it():
 
 @pytest.mark.asyncio
 async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_out_cancels_it(monkeypatch):
-    """A form's file read fails after part of a text body: the SDK's exit closes the pipe and the text is worked on there, and a caller who leaves then still cancels it."""
+    """A form's file read fails once the text body is in: the SDK's exit closes the pipe and the text is worked on there, and a caller who leaves then still cancels it."""
     # The node works on the text until the abort has run; the caller leaves
     # once it is working. Its frames reach a real data connection
     _stub_objects(monkeypatch)
@@ -1156,7 +1334,7 @@ async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_ou
 
     # Bounded, so a close that never ends fails the test instead of hanging it
     request = _Request(
-        fields=[('notes', _UploadThatBreaksOff(b'summarise this'))],
+        fields=[('notes', _UploadThatBreaksOff(b'summarise this', size=14))],
         content_type='multipart/form-data; boundary=x',
         leaves=lambda: asyncio.to_thread(working.wait, 10),
     )
@@ -1172,6 +1350,27 @@ async def test_a_caller_who_leaves_while_a_broken_upload_is_closed_on_the_way_ou
     assert results.objectsCompleted == 0
     assert results.objects['notes']['error']['code'] == 'TASK_CANCELLED'
     assert proc._pipes == set()
+
+
+@pytest.mark.asyncio
+async def test_an_upload_that_breaks_off_is_not_worked_on_as_if_it_were_whole(monkeypatch):
+    """A form's file read fails after part of a text body: that part never reaches the lane, and the object fails."""
+    _stub_objects(monkeypatch)
+    engine = _GatedEnginePipe()
+    pipe, completed, failed = _engine_pipe(monkeypatch, engine)
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.docBrain.parsePDF')
+
+    upload = _UploadThatBreaksOff(b'summarise this', size=900)
+    request = _Request(fields=[('notes', upload)], content_type='multipart/form-data; boundary=x')
+    results = await asyncio.wait_for(proc._processMultipart(request), 15)
+
+    assert pipe.calls == ['write', 'close']
+    assert engine.lanes == [] and engine.committed is False
+    assert failed == [len(b'summarise this')] and completed == []
+    assert results.objectsCompleted == 0
+    assert 'incomplete' in results.objects['notes']['error']['message']
 
 
 # ---------------------------------------------------------------------------

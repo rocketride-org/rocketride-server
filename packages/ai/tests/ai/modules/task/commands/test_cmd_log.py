@@ -479,6 +479,36 @@ async def _streams(conn, **extra):
     return (await conn.on_rrext_log({'arguments': args}))['body']['streams']
 
 
+class TestSegmentReadFailure:
+    @pytest.mark.asyncio
+    async def test_a_segment_the_store_fails_to_read_is_an_error_not_an_empty_chunk(
+        self, real_store, tmp_path, monkeypatch
+    ):
+        """Only a missing segment is served as an empty final chunk; the client reads a failed one again later."""
+        # Real writer, store and reader: the segment is stored and listed, and the reader's spool has no copy of it
+        await _write_run('team', real_store, tmp_path)
+        conn = _conn('task.monitor')
+        conn.build_response = lambda request, body=None: body
+        args = {'projectId': PROJECT, 'source': SOURCE, 'teamId': TEAM_UUID, 'segment': 0}
+        assert 'team-run' in (await conn._log_segment({}, args))['data']
+        path = conn._reader_for(args)._segment_path(0)
+        real = FileStore.read
+
+        async def read(self, name, *rest, **named):
+            if name == path:
+                raise StorageError('the read timed out')
+            return await real(self, name, *rest, **named)
+
+        monkeypatch.setattr(FileStore, 'read', read)
+        with pytest.raises(StorageError, match='timed out'):
+            await conn._log_segment({}, args)
+        # A segment the store no longer has is missing: an empty final chunk
+        monkeypatch.setattr(FileStore, 'read', real)
+        await conn._reader_for(args)._store.delete(path)
+        body = await conn._log_segment({}, args)
+        assert (body['data'], body['final']) == ('', True)
+
+
 class TestStreams:
     @pytest.mark.asyncio
     async def test_finds_the_dev_run_and_the_team_run_in_one_call(self, real_store, tmp_path):
