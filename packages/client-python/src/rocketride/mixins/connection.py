@@ -74,10 +74,14 @@ _NO_AUTH_HINT = (
     'A local engine accepts any non-empty value unless RR_APIKEY is set on the engine. '
     'RocketRide Cloud needs a key: run `rocketride login`.'
 )
-# Exact text the server sends once a connection has used up its logins: not a verdict on the key.
-_TOO_MANY_MESSAGE = 'Too many authentication attempts'
-# Exact text the server sends when checking the key failed on its side (an account store it could not reach).
-_BAD_REQUEST_MESSAGE = 'Bad request'
+# How the server's refusals that are no verdict on the key begin: none sent, a connection that used up its
+# logins, a check that failed on the server's side, and a server whose own key is set in the wrong variable.
+_NOT_THE_KEY = (
+    _NO_AUTH_MESSAGE,
+    'Too many authentication attempts',
+    'Bad request',
+    'This server reads its API key from RR_APIKEY',
+)
 # What a refused key leads with, whatever the server's own words (each server words it its own way); theirs follow.
 _KEY_REJECTED_MESSAGE = 'API key rejected (expired, revoked or for another host)'
 _KEY_REJECTED_HINT = (
@@ -422,10 +426,10 @@ class ConnectionMixin(DAPClient):
                 sent
                 and not sent.startswith('cd_')
                 and not response.get('code')
-                and message not in (_NO_AUTH_MESSAGE, _TOO_MANY_MESSAGE, _BAD_REQUEST_MESSAGE)
+                and not message.startswith(_NOT_THE_KEY)
             ):
-                # A refusal with no code is the key's. A coded one (a protocol the server does not speak), too many
-                # attempts, a failure on the server's side and a refused sign-in code (cd_) keep the server's text alone
+                # A refusal with no code is the key's. A coded one (a protocol the server does not speak), the
+                # _NOT_THE_KEY ones and a refused sign-in code (cd_) keep the server's text alone
                 result = {'message': f'{_KEY_REJECTED_MESSAGE}. Server said: {message}', 'hint': _KEY_REJECTED_HINT}
             error = AuthenticationException(result)
             if 'hint' in result and hasattr(error, 'add_note'):

@@ -14,5 +14,15 @@
 				}
 			}
 		}
+	},
+	{
+		"name": "key-rejected-not-the-key",
+		"why": "A server whose own key is set in the wrong variable refuses every key: its words stand alone, with no 'API key rejected' lead and no hint to replace the client's key.",
+		"argv": ["list", "--uri", "{URI}", "--apikey", "rr_local", "--json"],
+		"server": { "auth": { "$error": "This server reads its API key from RR_APIKEY. ROCKETRIDE_APIKEY is the key a client sends; set RR_APIKEY to the key this server requires (or unset both for an open local server)." } },
+		"expect": {
+			"exit": 1,
+			"json": { "error": { "message": "This server reads its API key from RR_APIKEY. ROCKETRIDE_APIKEY is the key a client sends; set RR_APIKEY to the key this server requires (or unset both for an open local server)." } }
+		}
 	}
 ]
