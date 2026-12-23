@@ -31,6 +31,7 @@ import { createSqlSession } from '../src/connect/session';
 import { resolveEndpoint } from '../src/connect/resolver';
 import { setDirectAppId } from '../src/connect';
 import { applySavedDatabases, resetSavedDatabases } from '../src/connect/savedDatabases';
+import { countRecorder, getCachedCount } from '../src/sql/countCache';
 
 // =============================================================================
 // FAKES
@@ -294,5 +295,36 @@ describe('refreshSchema fallback', () => {
 			throw new Error(call.tool === 'get_schema' ? 'reflection is down' : 'no such tool');
 		});
 		await assert.rejects(createSqlSession(fake.client, ENDPOINT).refreshSchema(), /reflection is down/);
+	});
+});
+
+// =============================================================================
+// DATA BROWSER — cached counts
+// =============================================================================
+
+describe('data browser counts', () => {
+	const REQ = { page: 1, size: 50, sort: [], filters: { code: 'x' } };
+
+	it('keeps cached counts across reads and drops them after a write, failed or not', async () => {
+		let fail = false;
+		const fake = fakeClient(() => {
+			if (fail) throw new Error('lock timeout');
+			return { rows: [], affected_rows: 1 };
+		});
+		const session = createSqlSession(fake.client, ENDPOINT);
+		const otherKey = 'acme.p2:db_1';
+		countRecorder(otherKey, 'orders', REQ)(9);
+
+		countRecorder(ENDPOINT.key, 'orders', REQ)(5);
+		await session.execute('SELECT 1', { idempotent: true });
+		assert.equal(getCachedCount(ENDPOINT.key, 'orders', REQ), 5);
+		await session.execute('DELETE FROM orders WHERE id = 1');
+		assert.equal(getCachedCount(ENDPOINT.key, 'orders', REQ), undefined);
+
+		countRecorder(ENDPOINT.key, 'orders', REQ)(4);
+		fail = true;
+		await assert.rejects(session.execute('ALTER TABLE orders ADD c INT'), /lock timeout/);
+		assert.equal(getCachedCount(ENDPOINT.key, 'orders', REQ), undefined);
+		assert.equal(getCachedCount(otherKey, 'orders', REQ), 9);
 	});
 });

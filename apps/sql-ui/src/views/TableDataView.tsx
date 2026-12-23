@@ -33,7 +33,7 @@ import { commonStyles } from 'shell';
 import type { SqlEndpoint } from '../connect';
 import { useSchema } from '../schema/schemaStore';
 import { useSqlEnv } from '../sqlEnv';
-import { buildPageStatements } from '../sql/paging';
+import { fetchPageWithTotal } from '../sql/countCache';
 import { DatabaseIcon } from '../icons';
 
 // =============================================================================
@@ -125,6 +125,11 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 	const seqRef = useRef(0);
 	const newestRef = useRef<Promise<IDataGridPage<Record<string, unknown>>> | null>(null);
 
+	// The connection and table the last page was read for. The first page of
+	// an open counts afresh, so a total cached before rows were written
+	// elsewhere does not outlive the tab.
+	const openedRef = useRef<string | null>(null);
+
 	// The table's reflected schema drives columns, search targets, and the
 	// default sort (primary key).
 	const tableDef = snapshot.schema?.tables?.[table] ?? null;
@@ -146,8 +151,10 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 	}, [tableDef]);
 
 	/**
-	 * REMOTE page fetcher: SELECT + COUNT per request through the session,
-	 * with every filter and search value bound as a `$n` parameter.
+	 * REMOTE page fetcher: SELECT per request through the session, plus a
+	 * COUNT on the first page of an open and when no cached total matches
+	 * the table and filter. Every filter and search value is bound as a `$n`
+	 * parameter.
 	 *
 	 * @param req - The grid's page request.
 	 * @returns The page rows and the matching total.
@@ -163,19 +170,15 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 		const run = (async (): Promise<IDataGridPage<Record<string, unknown>>> => {
 			if (!env.ready || !tableDef) return { rows: [], total: 0 };
 			const session = env.getSession(endpoint);
-			const { select, count, params } = buildPageStatements(dialect, table, tableDef, req);
-
-			// Page rows + total over the same WHERE (drives the pager). The two
-			// statements are independent, so one round trip instead of two.
+			const opened = `${endpoint.key}\0${table}`;
+			const fresh = openedRef.current !== opened;
+			openedRef.current = opened;
+			// Page rows + total over the same WHERE (drives the pager), counted
+			// on open and when no cached total fits (see fetchPageWithTotal).
 			// Both statements are SELECTs: safe to re-run, so they opt in to the
 			// session's one retry with a re-resolved token (the task may have
 			// restarted since this view last paged).
-			const [pageResult, countResult] = await Promise.all([
-				session.execute(select, { params, idempotent: true }),
-				session.execute(count, { params, idempotent: true }),
-			]);
-			const total = Number((countResult.rows[0] as { total?: unknown } | undefined)?.total ?? pageResult.rows.length);
-			return { rows: pageResult.rows, total };
+			return fetchPageWithTotal(session, dialect, table, tableDef, req, fresh);
 		})();
 
 		// `newest` is assigned BEFORE any await settles, so a superseded

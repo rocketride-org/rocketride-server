@@ -47,6 +47,7 @@ import type { RocketRideClient } from 'rocketride';
 import type { ISqlOpsClient } from './ops';
 import { createSqlSession, releaseDirectEndpoint, resolveEndpoint } from './connect';
 import type { SqlEndpoint, SqlSession, SavedDatabase } from './connect';
+import { invalidateCounts } from './sql/countCache';
 
 // =============================================================================
 // THE SEAM
@@ -137,6 +138,7 @@ export function createLocalSqlEnv(client: RocketRideClient | null): SqlEnv {
 		...clientBackedEnv(need),
 		resolveEndpoint: (db) => resolveEndpoint(need(), db),
 		releaseEndpoint: (key) => {
+			invalidateCounts(key);
 			if (client) void releaseDirectEndpoint(client, key);
 		},
 	};
@@ -165,6 +167,9 @@ export function createRemoteSqlEnv(ops: ISqlOpsClient, client: RocketRideClient 
 		ready: client !== null,
 		...clientBackedEnv(need),
 		resolveEndpoint: (db) => ops.resolveEndpoint(db.id),
-		releaseEndpoint: (key) => ops.releaseEndpoint(key),
+		releaseEndpoint: (key) => {
+			invalidateCounts(key);
+			ops.releaseEndpoint(key);
+		},
 	};
 }
