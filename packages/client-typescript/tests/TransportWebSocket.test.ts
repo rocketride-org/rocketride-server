@@ -659,6 +659,20 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 			expect(received).toEqual([failed(3, 'first')]);
 		});
 
+		test('text after the response names no other request', async () => {
+			await deliver('{"type":"response","command":"first","request_seq":5}{"request_seq":99}');
+			expect(received).toEqual([failed(5, 'first')]);
+		});
+
+		test('the scan stops at its token limit: a request named before it fails, one named after it is dropped', async () => {
+			const junk = '1,'.repeat(50_000);
+			await deliver(
+				`{"type":"response","request_seq":5,"command":"early",${junk}"command":"late"}`,
+				`{"type":"response",${junk}"request_seq":6}`,
+			);
+			expect(received).toEqual([failed(5, 'early')]);
+		});
+
 		test('a response cut short fails its request too', async () => {
 			await deliver('{"type":"response","request_seq":4,"command":"cut","body":{"text":"unfinished \\');
 			expect(received).toEqual([failed(4, 'cut')]);

@@ -62,6 +62,9 @@ const JSON_TOKEN = /"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|[[\]{}:,]|[^\s[\]{}:,
 /** The most characters of an unreadable message that are scanned, so the work one costs is bounded. */
 const HEADER_SCAN_CHARS = 1024 * 1024;
 
+/** The most tokens of it that are read, as the Python client's `_HEADER_SCAN_TOKENS`. */
+const HEADER_SCAN_TOKENS = 100_000;
+
 /** What the caller awaiting an answer that is not JSON is failed with. */
 const UNREADABLE_ANSWER = 'The answer is not valid JSON and could not be read';
 
@@ -79,11 +82,15 @@ function failedResponseFor(text: string): DAPMessage | undefined {
 	let depth = 0;
 	let key: string | undefined;
 	let awaitingValue = false;
+	let tokens = 0;
 	for (const [token] of text.slice(0, HEADER_SCAN_CHARS).matchAll(JSON_TOKEN)) {
+		if (++tokens > HEADER_SCAN_TOKENS) break;
 		if (token === '{' || token === '[') {
 			depth += 1;
 		} else if (token === '}' || token === ']') {
 			depth -= 1;
+			// The outermost object closed: what follows is not this message
+			if (depth <= 0) break;
 		} else if (depth !== 1) {
 			continue;
 		} else if (token === ':') {

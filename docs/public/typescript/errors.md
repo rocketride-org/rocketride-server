@@ -17,7 +17,7 @@ What the SDK throws, when, and how to catch it.
 | Data-pipe errors (open / write / close) | `PipeException` |
 | A login superseded, logged out, or detached mid-flight | `LoginAttemptCancelledError` |
 | A command the server refuses: `use()`, `validate()`, `restart()`, `terminate()`, `getTaskStatus()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
-| An answer that is not valid JSON (a node's result holding `NaN` or an infinity) | the same exception as a refusal of that call, with the message `The answer is not valid JSON and could not be read`; the connection stays up |
+| An answer that is not valid JSON (a node's result holding `NaN` or an infinity) | the same exception as a refusal of that call, with the message `The answer is not valid JSON and could not be read`; the connection stays up. The server may already have run the request, and a write may be committed: check before you send a write again |
 | A `submit()` the server refuses | `PipeException`, with the server's `code` |
 | Argument errors | plain `Error` |
 | A pipeline passed to `use()`, `submit()`, `validate()`, `restart()` or `deploy.add()` that holds `NaN`, `Infinity` or `-Infinity` | plain `Error` naming where the number is (`components[0].config.threshold`), before anything is sent: JSON would carry it as `null` |
