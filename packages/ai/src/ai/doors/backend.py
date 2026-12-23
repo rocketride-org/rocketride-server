@@ -47,6 +47,7 @@ that value is the node's own, and the door promises no more.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Protocol, Tuple
 
@@ -162,6 +163,26 @@ MAX_REPLY_BYTES = 16 * 1024 * 1024
 #: batch of about a hundred 1536-dimension chunks was refused whole. The door nodes read this constant and keep
 #: every request they build under it (rocketride_vector's upsert slices, the insert lane's INSERTs).
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
+
+
+def reply_bytes(body: Any) -> int:
+    """
+    The size of a reply's body, as it is held to :data:`MAX_REPLY_BYTES`: its compact JSON, in UTF-8.
+
+    The one measure of a reply. The service measures every reply with it, and a backend measures a result with it
+    before the result's unit commits, so the service never refuses a result whose write a backend has already
+    committed. (They measured differently before: a backend its rows as UTF-8, the service the whole body with
+    every non-ASCII character escaped, so a write returning non-ASCII text could commit and then be answered as an
+    overflow.)
+
+    Args:
+        body: The reply's body, or a part of one.
+
+    Returns:
+        The bytes.
+    """
+    return len(json.dumps(body, separators=(',', ':'), ensure_ascii=False, default=str).encode('utf-8'))
+
 
 #: Seconds a door operation may run: the database ends its statement there.
 OPERATION_SECONDS = 30.0
@@ -471,5 +492,6 @@ __all__ = [
     'Target',
     'hosted_rule',
     'pg_connect_args',
+    'reply_bytes',
     'set_hosted',
 ]

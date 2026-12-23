@@ -782,12 +782,24 @@ def test_a_row_over_the_request_limit_goes_alone_and_the_doors_refusal_is_raised
     """One row larger than a request cannot be split: it is sent by itself and the door's sentence reaches the node."""
     sentence = 'this request is larger than one door request holds: nothing of it ran. Send less at once.'
     recording = _postgres_door([{'name': 'body', 'filled': False, 'pk': False, 'type': 'text'}])
-    recording.replies['execute'] = DoorRefused(sentence)
+
+    def execute(sql, params, **kwargs):
+        # The door's own rule: only a request over its limit is refused
+        if len(json.dumps([_encode_value(value) for value in params], default=str)) > MAX_REQUEST_BYTES:
+            raise DoorRefused(sentence)
+        return {'rows': [], 'affected_rows': 1}
+
+    recording.replies['execute'] = execute
     rows = [{'body': 'small'}, {'body': 'x' * (MAX_REQUEST_BYTES + 1)}, {'body': 'small'}]
     with pytest.raises(Exception, match='Send less at once'):
         DoorSqlSession(recording, name='@org').insert_rows('w', rows)
-    first = [call[1] for call in recording.calls if call[0] == 'execute'][0]
-    assert first[1] == ['small']
+
+    # The first row went by itself and was taken; the oversized row went alone and was refused; the third was never
+    # sent, and the batch's own transaction was rolled back, never committed
+    sent = [call[1][1] for call in recording.calls if call[0] == 'execute']
+    assert sent[0] == ['small'] and len(sent) == 2
+    assert len(sent[1]) == 1 and len(sent[1][0]) == MAX_REQUEST_BYTES + 1
+    assert [call[0] for call in recording.calls] == ['read', 'begin', 'execute', 'execute', 'rollback']
 
 
 def test_a_batch_whose_own_commit_is_answered_busy_is_rolled_back_and_the_next_begins_its_own():

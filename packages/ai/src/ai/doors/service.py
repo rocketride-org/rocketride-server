@@ -286,8 +286,8 @@ class DoorsService:
                 return await self._close(engine, arguments), None
             if _door_of(command):
                 body, payload = await self._operate(engine, door, command.split('.', 1)[1], arguments, data)
-                # Step 3: and so does one reply
-                if len(payload or b'') > MAX_REPLY_BYTES or len(json.dumps(body, default=str)) > MAX_REPLY_BYTES:
+                # Step 3: and one reply holds at most MAX_REPLY_BYTES, measured as its backend measured it
+                if len(payload or b'') > MAX_REPLY_BYTES or door_backend.reply_bytes(body) > MAX_REPLY_BYTES:
                     raise DoorQueryFailure(KIND_OVERFLOW, REPLY_TOO_LARGE.format(door=door))
                 return body, payload
             raise DoorRefusal(f'the doors serve no command {command!r}')
