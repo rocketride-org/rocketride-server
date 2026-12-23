@@ -262,6 +262,17 @@ export interface PipeInterfaceNode {
  */
 export type PipeInterfaceMap = Record<string, Record<string, PipeInterfaceNode[]>>;
 
+/** One store node of a pipeline, as the data of one source is wired to it. */
+export interface PipeSourceStore {
+	/** The store's component id. */
+	nodeId: string;
+	/**
+	 * The store's own input lanes that the source's data arrives on:
+	 * `documents` is the one for adding, `questions` the one for searching.
+	 */
+	lanes: string[];
+}
+
 /**
  * One source of a pipeline, as its service declares it.
  *
@@ -286,6 +297,18 @@ export interface PipeSource {
 	entry: 'data' | 'tool';
 	/** The lanes its service declares on `_source`, in its order. */
 	lanes: string[];
+	/**
+	 * The store nodes (catalog classType `store`, the File Store included)
+	 * its data is wired to, through any number of nodes, in the pipeline's
+	 * order. Read from the wiring and the lanes each node's service declares:
+	 * no proof that anything was stored, since a store can take its input and
+	 * write nothing. Empty when, by those lanes, it is wired to none; another
+	 * node may still keep the data. A store it reaches only as
+	 * an agent's tool is not listed: that is a call, not its data. Absent
+	 * when the server did not say (one that predates it, or a node on the way
+	 * that its catalog cannot describe): not known, not the same as none.
+	 */
+	stores?: PipeSourceStore[];
 }
 
 /** What each source is, by the source's own address (the address the interface map gives it). */

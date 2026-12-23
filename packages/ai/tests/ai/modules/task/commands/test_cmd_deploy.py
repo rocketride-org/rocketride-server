@@ -2501,6 +2501,7 @@ CHAT_SOURCE = {
     'kind': 'request',
     'entry': 'data',
     'lanes': ['questions'],
+    'stores': [],
 }
 
 ARTIFACT = {

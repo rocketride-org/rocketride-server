@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: bb714d2b186302a7ccdeddc420a7fc9b85c9f413
+// Source commit: a051ef6d92f7a898a3fe662032ddd05994d55142
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -2985,6 +2985,16 @@ export interface PipeInterfaceNode {
  * carries (`database`, `tool`, `llm`, ...).
  */
 export type PipeInterfaceMap = Record<string, Record<string, PipeInterfaceNode[]>>;
+/** One store node of a pipeline, as the data of one source is wired to it. */
+export interface PipeSourceStore {
+    /** The store's component id. */
+    nodeId: string;
+    /**
+     * The store's own input lanes that the source's data arrives on:
+     * `documents` is the one for adding, `questions` the one for searching.
+     */
+    lanes: string[];
+}
 /**
  * One source of a pipeline, as its service declares it.
  *
@@ -3009,6 +3019,18 @@ export interface PipeSource {
     entry: "data" | "tool";
     /** The lanes its service declares on `_source`, in its order. */
     lanes: string[];
+    /**
+     * The store nodes (catalog classType `store`, the File Store included)
+     * its data is wired to, through any number of nodes, in the pipeline's
+     * order. Read from the wiring and the lanes each node's service declares:
+     * no proof that anything was stored, since a store can take its input and
+     * write nothing. Empty when, by those lanes, it is wired to none; another
+     * node may still keep the data. A store it reaches only as
+     * an agent's tool is not listed: that is a call, not its data. Absent
+     * when the server did not say (one that predates it, or a node on the way
+     * that its catalog cannot describe): not known, not the same as none.
+     */
+    stores?: PipeSourceStore[];
 }
 /** What each source is, by the source's own address (the address the interface map gives it). */
 export type PipeSourceMap = Record<string, PipeSource>;
@@ -3422,8 +3444,9 @@ export interface LogChapter {
     endTime?: number | null;
     /** 'ok' | 'error' | 'cancelled'; null while the run is live. */
     outcome?: string | null;
-    /** The run's trace level (null/'none' = tracing off; absent on
-        chapters recorded before the stamp existed). */
+    /** The trace level the run was started with, or a higher one that a
+        request in it was recorded at (null/'none' = nothing traced; absent
+        on chapters recorded before the stamp existed). */
     traceLevel?: string | null;
 }
 /** One activity span (segment time range) for the activity bar. */
@@ -8692,7 +8715,8 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address.
+     * from its service's declaration, by the same address, and which
+     * store nodes its data is wired to (`stores`).
      *
      * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
      *                  `submit()`, and the map covers the whole pipe whichever source is named.

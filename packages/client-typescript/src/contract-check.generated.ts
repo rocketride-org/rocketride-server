@@ -309,6 +309,8 @@ import type { PipeInterfaceNode as Frozen_PipeInterfaceNode } from '../contract/
 import type { PipeInterfaceNode as Current_PipeInterfaceNode } from './client/index.js';
 import type { PipeInterfaceMap as Frozen_PipeInterfaceMap } from '../contract/versions/v2.0';
 import type { PipeInterfaceMap as Current_PipeInterfaceMap } from './client/index.js';
+import type { PipeSourceStore as Frozen_PipeSourceStore } from '../contract/versions/v2.0';
+import type { PipeSourceStore as Current_PipeSourceStore } from './client/index.js';
 import type { PipeSource as Frozen_PipeSource } from '../contract/versions/v2.0';
 import type { PipeSource as Current_PipeSource } from './client/index.js';
 import type { PipeSourceMap as Frozen_PipeSourceMap } from '../contract/versions/v2.0';
@@ -1419,6 +1421,12 @@ const _k_PipeInterfaceMap: { [K in _AllKeys<Frozen_PipeInterfaceMap>]-?: K } = {
 void _k_PipeInterfaceMap;
 const _b_PipeInterfaceMap: [_DroppedKeys<Frozen_PipeInterfaceMap, Current_PipeInterfaceMap>] extends [never] ? true : _DroppedKeys<Frozen_PipeInterfaceMap, Current_PipeInterfaceMap> = true;
 void _b_PipeInterfaceMap;
+const _t_PipeSourceStore: Frozen_PipeSourceStore = {} as Current_PipeSourceStore;
+void _t_PipeSourceStore;
+const _k_PipeSourceStore: { [K in _AllKeys<Frozen_PipeSourceStore>]-?: K } = {} as { [K in _AllKeys<Current_PipeSourceStore>]-?: K };
+void _k_PipeSourceStore;
+const _b_PipeSourceStore: [_DroppedKeys<Frozen_PipeSourceStore, Current_PipeSourceStore>] extends [never] ? true : _DroppedKeys<Frozen_PipeSourceStore, Current_PipeSourceStore> = true;
+void _b_PipeSourceStore;
 const _t_PipeSource: Frozen_PipeSource = {} as Current_PipeSource;
 void _t_PipeSource;
 const _k_PipeSource: { [K in _AllKeys<Frozen_PipeSource>]-?: K } = {} as { [K in _AllKeys<Current_PipeSource>]-?: K };

@@ -24,15 +24,17 @@
 address, every other node under the pipe address, one entry per catalog
 classType, ``name`` always present, no reachability, no engine. And what
 each source is (``pipe_sources``): its kind, entry, title and lanes, from its
-provider's declaration, under the same address.
+provider's declaration, under the same address, and the stores its data
+is wired to, lane by lane.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import pytest
 
@@ -68,11 +70,37 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         'sourceKind': 'request',
         'lanes': {'_source': ['text', 'questions']},
     },
-    'rocketride.llm_agent': {'classType': ['llm', 'agent']},
+    'rocketride.llm_agent': {'classType': ['llm', 'agent'], 'lanes': {'questions': ['answers']}},
     'rocketride.db_postgres': {'classType': ['database', 'tool']},
     'rocketride.db_mysql': {'classType': ['database', 'tool']},
     'rocketride.extract_data': {'classType': ['tool']},
     'rocketride.legacy_source': {'classType': 'source'},
+    'rocketride.dropper': {
+        'title': 'Dropper',
+        'classType': ['source', 'dropper'],
+        'sourceKind': 'request',
+        'lanes': {'_source': ['tags']},
+    },
+    'rocketride.webhook': {
+        'title': 'Webhook',
+        'classType': ['source', 'webhook'],
+        'sourceKind': 'request',
+        'lanes': {'_source': ['tags', 'text', 'questions']},
+    },
+    'rocketride.parse': {'classType': ['data'], 'lanes': {'tags': ['text', 'table'], 'text': ['text']}},
+    'rocketride.prep': {'classType': ['preprocessor'], 'lanes': {'text': ['documents'], 'table': ['documents']}},
+    'rocketride.embedding': {
+        'classType': ['embedding'],
+        'lanes': {'documents': ['documents'], 'questions': ['questions']},
+    },
+    'rocketride.vector_db': {
+        'classType': ['store', 'tool'],
+        'lanes': {'documents': [], 'questions': ['documents', 'answers', 'questions']},
+    },
+    'rocketride.file_store': {'classType': ['store'], 'lanes': {'documents': ['json'], 'text': ['json']}},
+    'rocketride.text_output': {'classType': ['target'], 'lanes': {'text': []}},
+    'rocketride.prompt': {'classType': ['text'], 'lanes': {'text': [], 'questions': ['questions']}},
+    'rocketride.no_lanes': {'classType': ['data']},
 }
 
 
@@ -208,6 +236,7 @@ async def test_a_source_is_described_by_what_its_service_declares():
         'kind': 'request',
         'entry': 'data',
         'lanes': ['questions'],
+        'stores': [],
     }
 
 
@@ -270,6 +299,7 @@ async def test_a_source_the_catalog_does_not_know_is_a_scan_titled_by_its_name()
             'kind': 'scan',
             'entry': 'data',
             'lanes': [],
+            'stores': [],
         }
     }
 
@@ -289,6 +319,212 @@ async def test_components_that_are_not_sources_are_not_described():
 
     assert await pipe_sources(pipeline, 'acme', 'p', lookup) == {}
     assert await pipe_sources({}, 'acme', 'p', lookup) == {}
+
+
+# ==== The stores a source is wired to ==========================================
+
+
+def _node(node_id: str, provider: str, *inputs: Tuple[str, str], control: str = '') -> Dict[str, Any]:
+    """One component fed by ``(lane, from)`` pairs, and called as a tool by ``control`` when it names a node."""
+    node: Dict[str, Any] = {'id': node_id, 'provider': f'rocketride.{provider}', 'config': {}}
+    if inputs:
+        node['input'] = [{'lane': lane, 'from': source} for lane, source in inputs]
+    if control:
+        node['control'] = [{'classType': 'tool', 'from': control}]
+    return node
+
+
+async def _stores(*components: Dict[str, Any]) -> Dict[str, Any]:
+    """The ``stores`` of every source of a spec, by the source's id; ``unknown`` for one that has no such field."""
+    sources = await pipe_sources({'schema': 2, 'components': list(components)}, 'acme', 'p', lookup)
+    return {source['nodeId']: source.get('stores', 'unknown') for source in sources.values()}
+
+
+def _fed(store: str, *lanes: str) -> Dict[str, Any]:
+    """One store as a source reports it."""
+    return {'nodeId': store, 'lanes': list(lanes)}
+
+
+def _ingest(name: str) -> list:
+    """A dropper and what turns its files into documents, ending in ``prep_<name>``."""
+    return [
+        _node(f'drop_{name}', 'dropper'),
+        _node(f'parse_{name}', 'parse', ('tags', f'drop_{name}')),
+        _node(f'prep_{name}', 'prep', ('text', f'parse_{name}'), ('table', f'parse_{name}')),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_source_wired_to_a_store_names_it():
+    assert await _stores(_node('hook', 'webhook'), _node('files', 'file_store', ('text', 'hook'))) == {
+        'hook': [_fed('files', 'text')]
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_store_behind_other_nodes_is_named_whatever_the_order_of_the_file():
+    components = [*_ingest('a'), _node('embed', 'embedding', ('documents', 'prep_a'))]
+    components.append(_node('db', 'vector_db', ('documents', 'embed')))
+    assert await _stores(*components) == {'drop_a': [_fed('db', 'documents')]}
+    assert await _stores(*reversed(components)) == {'drop_a': [_fed('db', 'documents')]}
+
+
+@pytest.mark.asyncio
+async def test_of_two_like_sources_only_the_wired_one_names_the_store():
+    # The second dropper ends in a parser that feeds nothing: a file sent to it completes with no error to show
+    assert await _stores(*_ingest('a'), _node('db', 'vector_db', ('documents', 'prep_a')), *_ingest('b')) == {
+        'drop_a': [_fed('db', 'documents')],
+        'drop_b': [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_sources_that_share_a_node_keep_their_lanes_apart():
+    # One embedding serves the files and the questions, as pipelines are drawn: what goes in as a question
+    # does not come out as a document
+    assert await _stores(
+        *_ingest('a'),
+        _node('chat', 'chat'),
+        _node('hook', 'webhook'),
+        _node('embed', 'embedding', ('documents', 'prep_a'), ('questions', 'chat'), ('questions', 'hook')),
+        _node('db', 'vector_db', ('documents', 'embed'), ('questions', 'embed')),
+    ) == {
+        'drop_a': [_fed('db', 'documents')],
+        'chat': [_fed('db', 'questions')],
+        'hook': [_fed('db', 'questions')],
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_enters_a_shared_node_on_both_lanes_names_both():
+    assert await _stores(
+        _node('hook', 'webhook'),
+        _node('prep', 'prep', ('text', 'hook')),
+        _node('embed', 'embedding', ('questions', 'hook'), ('documents', 'prep')),
+        _node('db', 'vector_db', ('questions', 'embed'), ('documents', 'embed')),
+        *_ingest('a'),
+        _node('also', 'embedding', ('documents', 'prep_a'), ('documents', 'prep')),
+        _node('second', 'vector_db', ('documents', 'also')),
+    ) == {
+        'hook': [_fed('db', 'documents', 'questions'), _fed('second', 'documents')],
+        'drop_a': [_fed('second', 'documents')],
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_lanes_of_a_store_come_in_the_order_it_declares_them():
+    # Whatever the order of the connections, and not the order of the alphabet
+    entry = {'classType': ['store'], 'lanes': {'text': [], 'questions': [], 'image': [], 'documents': []}}
+
+    async def with_table_store(provider: str) -> Optional[Dict[str, Any]]:
+        return entry if provider == 'rocketride.table_store' else await lookup(provider)
+
+    components = [
+        _node('hook', 'webhook'),
+        _node('prep', 'prep', ('text', 'hook')),
+        _node('db', 'table_store', ('documents', 'prep'), ('questions', 'hook'), ('text', 'hook')),
+    ]
+    sources = await pipe_sources({'schema': 2, 'components': components}, 'acme', 'p', with_table_store)
+    assert [source['stores'] for source in sources.values()] == [[_fed('db', 'text', 'questions', 'documents')]]
+
+
+@pytest.mark.asyncio
+async def test_a_node_is_taken_at_the_word_of_its_declared_lanes():
+    # The prompt node sends its text on as a question, and declares nothing for text. The answer follows the
+    # declaration, so the store behind it is not named for text, and is for questions
+    assert await _stores(
+        *_ingest('a'),
+        _node('chat', 'chat'),
+        _node('prompt', 'prompt', ('text', 'parse_a'), ('questions', 'chat')),
+        _node('db', 'vector_db', ('questions', 'prompt')),
+    ) == {'drop_a': [], 'chat': [_fed('db', 'questions')]}
+
+
+@pytest.mark.asyncio
+async def test_what_a_store_answers_goes_on_to_the_next_one():
+    # The found documents of a search are data too
+    assert await _stores(
+        _node('chat', 'chat'),
+        _node('db', 'vector_db', ('questions', 'chat')),
+        _node('files', 'file_store', ('documents', 'db')),
+        _node('hook', 'webhook'),
+        _node('prep', 'prep', ('text', 'hook')),
+        _node('own', 'vector_db', ('documents', 'prep')),
+        _node('after', 'file_store', ('documents', 'own')),
+    ) == {'chat': [_fed('db', 'questions'), _fed('files', 'documents')], 'hook': [_fed('own', 'documents')]}
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_ends_and_hides_no_store():
+    assert await _stores(
+        _node('drop', 'dropper'),
+        _node('one', 'parse', ('tags', 'drop'), ('text', 'two')),
+        _node('two', 'parse', ('text', 'one')),
+        _node('files', 'file_store', ('text', 'two')),
+    ) == {'drop': [_fed('files', 'text')]}
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_is_only_called_as_a_tool_is_not_named():
+    # A control connection is a call, with arguments of its own: what the source is sent never arrives there
+    assert await _stores(
+        _node('chat', 'chat'),
+        _node('agent', 'llm_agent', ('questions', 'chat')),
+        _node('db', 'vector_db', control='agent'),
+        _node('tools', 'tools'),
+        _node('fed', 'vector_db', ('questions', 'chat'), control='tools'),
+    ) == {'chat': [_fed('fed', 'questions')], 'tools': []}
+
+
+@pytest.mark.asyncio
+async def test_a_target_is_no_store():
+    # Text Output keeps what it is given and is no store node: the empty list speaks of store nodes only
+    assert await _stores(_node('hook', 'webhook'), _node('out', 'text_output', ('text', 'hook'))) == {'hook': []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'on_the_way',
+    [
+        pytest.param([_node('gone', 'not_served', ('text', 'hook'))], id='a provider the catalog does not know'),
+        pytest.param([_node('mute', 'no_lanes', ('text', 'hook'))], id='a service that declares no lanes'),
+        pytest.param([_node('chat2', 'text_output', ('questions', 'hook'))], id='a lane the node does not take'),
+        pytest.param([_node('two', 'parse', ('audio', 'hook'))], id='a lane the source does not give'),
+        pytest.param([_node('files', 'text_output')], id='two components with one id'),
+    ],
+)
+async def test_what_the_catalog_cannot_follow_is_not_known_never_none_and_never_a_part(on_the_way):
+    # The store beside it is named by nothing: a client that is told a part would take it for the whole
+    components = [_node('hook', 'webhook'), _node('files', 'file_store', ('text', 'hook')), *on_the_way]
+    assert await _stores(*components) == {'hook': 'unknown'}
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_node_leaves_the_other_sources_known():
+    assert await _stores(
+        _node('hook', 'webhook'),
+        _node('gone', 'not_served', ('text', 'hook')),
+        _node('chat', 'chat'),
+        _node('db', 'vector_db', ('questions', 'chat')),
+    ) == {'hook': 'unknown', 'chat': [_fed('db', 'questions')]}
+
+
+@pytest.mark.asyncio
+async def test_a_large_pipeline_with_many_sources_is_answered_at_once():
+    # Every source goes through one long chain. One engine walk per source took minutes here
+    chain = [_node('n0', 'parse', *[('tags', f's{i}') for i in range(100)])]
+    chain += [_node(f'n{i}', 'parse', ('text', f'n{i - 1}')) for i in range(1, 2000)]
+    components = [
+        *(_node(f's{i}', 'dropper') for i in range(100)),
+        *chain,
+        _node('db', 'file_store', ('text', 'n1999')),
+    ]
+
+    started = time.perf_counter()
+    stores = await _stores(*components)
+
+    assert stores == {f's{i}': [_fed('db', 'text')] for i in range(100)}
+    assert time.perf_counter() - started < 10
 
 
 @pytest.mark.parametrize(
