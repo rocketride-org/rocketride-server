@@ -13,8 +13,8 @@
 	--xy-node-boxshadow-selected: var(--rr-shadow-selected);
 
 	/* Edge stroke colour — visible on both light and dark backgrounds */
-	--xy-edge-stroke: var(--rr-text-disabled, #b1b1b7);
-	--xy-edge-stroke-selected: var(--rr-accent, #0078d4);
+	--xy-edge-stroke: var(--rr-text-disabled);
+	--xy-edge-stroke-selected: var(--rr-accent);
 }
 
 /* Suppress native focus ring — our box-shadow is the indicator */
@@ -222,9 +222,9 @@
 	cursor: pointer;
 	border-radius: 1rem 0 0 1rem;
 	box-shadow:
-		0px 2px 1px -1px rgba(0, 0, 0, 0.15),
-		0px 1px 1px 0px rgba(0, 0, 0, 0.1),
-		0px 1px 3px 0px rgba(0, 0, 0, 0.08);
+		0px 2px 1px -1px var(--rr-shadow-widget),
+		0px 1px 1px 0px var(--rr-shadow-widget),
+		0px 1px 3px 0px var(--rr-shadow-widget);
 	border: none;
 	outline: 1px solid var(--rr-border);
 	transition:
@@ -235,15 +235,15 @@
 .rr-run-button-wrapper:hover {
 	left: calc(-3.5rem - 1px);
 	width: 3.5rem;
-	background-color: var(--rr-accent, #007acc);
+	background-color: var(--rr-accent);
 }
 .rr-run-button-wrapper:hover .run-btn-label {
 	opacity: 1;
-	color: #fff;
+	color: var(--rr-fg-button);
 	width: auto;
 }
 .rr-run-button-wrapper:hover svg {
-	fill: #fff;
+	fill: var(--rr-fg-button);
 }
 .rr-run-button-wrapper.stop-button:hover {
 	left: calc(-3.5rem - 1px);

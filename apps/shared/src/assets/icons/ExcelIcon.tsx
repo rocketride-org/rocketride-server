@@ -43,6 +43,7 @@ interface IExcelIconProps extends IIconProps {
  * @param props - Excel icon props including color, secondaryColor, size, style, and opacity.
  */
 const ExcelIcon: FunctionComponent<IExcelIconProps> = ({
+	// Literal: Microsoft Excel's own brand greens (third-party file-type mark); no theme token
 	color = '#388E3C',
 	secondaryColor = '#2E7D32',
 	height = '20',
