@@ -32,6 +32,13 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         ResultBase: A standardized response indicating success or failure.
     """
     from ai.modules.task import node_store
+    from ai.modules.task.component_checks import (
+        chain_depth_problems,
+        declared_problems,
+        named_source,
+        start_sources,
+        with_configs,
+    )
     from ai.modules.task.pipeline import format_marker_problem, without_notes
     from ai.modules.task.types import TaskError
 
@@ -54,7 +61,7 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         # that key and the engine answers "'pipeline.components' must be an array".
         if 'component' in pipeline and 'components' not in pipeline:
             sent = pipeline['component']
-            data = validatePipeline(pipeline, node_store.custom())
+            data = validatePipeline({**pipeline, 'component': with_configs([sent])[0]}, node_store.custom())
             if isinstance(data, dict) and 'component' in data:
                 data = {**data, 'component': sent}
             return response(_with_component_problems(data, [sent]))
@@ -67,21 +74,37 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
 
         # Resolve source: explicit param > pipeline field > implied from components
         # (the task's own resolver, which refuses a component or config that is not an object, naming it)
-        resolved_source = source or pipeline.get('source', None)
-        if not resolved_source:
+        resolved_source, source_problem = named_source(pipeline, source)
+        if not resolved_source and not source_problem:
             from ai.modules.task.pipeline import resolve_implied_source
 
+            # A marked component whose id is no text names none: the engine says what is wrong with the id
             resolved_source = resolve_implied_source(pipeline)
+            resolved_source = resolved_source if isinstance(resolved_source, str) else None
 
-        # Build the C++ payload with resolved source and default version
+        # The caller's pipeline with the resolved source and default version, which the reply answers
         inner = {**pipeline, 'version': pipeline.get('version', 1)}
         if resolved_source:
             inner['source'] = resolved_source
 
-        data = validatePipeline({'pipeline': inner}, node_store.custom())
+        # The C++ payload: a component without a config gets the empty one a start gives it, and a source that is no
+        # text, named on the errors list below in the engine's words, is left out
+        payload = {**inner, 'components': with_configs(pipeline.get('components'))} if 'components' in inner else inner
+        if source_problem:
+            payload = {key: value for key, value in payload.items() if key != 'source'}
+
+        data = validatePipeline({'pipeline': payload}, node_store.custom())
         if isinstance(data, dict) and 'pipeline' in data:
             data = {**data, 'pipeline': {**inner, 'components': written.get('components')}}
-        return response(_with_component_problems(data, pipeline.get('components')))
+        data = _with_component_problems(data, pipeline.get('components'))
+
+        # What a start refuses in the pipeline as a whole, and a chain deeper than the engine calls, as the DAP
+        # validate adds them
+        problems = declared_problems(pipeline, resolved_source, source_problem)
+        problems += chain_depth_problems(pipeline, [resolved_source] if resolved_source else start_sources(pipeline))
+        if problems and isinstance(data, dict):
+            data = {**data, 'errors': list(data.get('errors') or []) + problems}
+        return response(data)
 
     except Exception as e:
         return exception(e)
