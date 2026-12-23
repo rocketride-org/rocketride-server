@@ -713,9 +713,10 @@ class GraphBackend:
         """Each row's agtype values decoded and written as the node reads them; past MAX_REPLY_BYTES an ``overflow``."""
         rows: List[Dict[str, Any]] = []
         # Measured as the service measures the reply, before the plan's transaction commits: the body with no
-        # rows (its columns, and the version warning a first query carries), then each row and the comma after it
+        # rows (its columns, and the version warning when this reply will carry it, as _op_query decides), then
+        # each row and the comma after it
         envelope: Dict[str, Any] = {'columns': list(plan.columns), 'rows': [], 'more': False}
-        if self._version_warning:
+        if self._version_warning and not self._query_warned:
             envelope['warnings'] = [self._version_warning]
         size = reply_bytes(envelope)
         for values in fetched[:max_rows]:

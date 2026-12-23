@@ -124,7 +124,7 @@ most, refused past it, never cut. It
 works with the row cap: one limits execution time and the other limits returned
 data.
 
-The 16 MiB counts the rows as the node receives them: each row as compact
+The 16 MiB counts the reply as the node receives it: its column names and each row as compact
 JSON in UTF-8 (a node or relationship with its id, label and properties).
 
 ### Allow direct query execution

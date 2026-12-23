@@ -59,6 +59,7 @@ from ai.doors.backend import (
     DoorQueryFailure,
     DoorRefusal,
     Target,
+    reply_bytes,
 )
 from ai.doors.graph import SCHEMAS, GraphBackend, libpq_url
 from ai.doors.values import decode_value
@@ -315,6 +316,20 @@ def test_an_age_version_without_rules_is_warned_in_the_reply_on_info_and_the_fir
     second, _ = backend.call('query', {'cypher': READ}, None)
     assert 'warnings' not in second
     assert len(made) == 1
+
+
+def test_the_version_warning_counts_toward_the_reply_cap_only_in_the_reply_that_carries_it(connect, monkeypatch):
+    # The first query's reply carries the warning; a later one does not, so its size is not counted there: a reply
+    # that fits without the warning is answered, though with the warning it would be past the cap
+    connect(('extversion', [('1.4.0',)]), ('cypher(', [('"Ann"',)]))
+    backend = GraphBackend(TARGET)
+    first, _ = backend.call('query', {'cypher': READ}, None)
+    later = {key: value for key, value in first.items() if key != 'warnings'}
+    # The backend counts a comma after every row, so one byte more than the body itself
+    monkeypatch.setattr(graph, 'MAX_REPLY_BYTES', reply_bytes(later) + 1)
+    assert reply_bytes(first) > graph.MAX_REPLY_BYTES
+    second, _ = backend.call('query', {'cypher': READ}, None)
+    assert second == later
 
 
 def test_a_failed_first_query_leaves_the_warning_for_the_next(connect):
