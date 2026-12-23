@@ -165,9 +165,9 @@ test('stops a heavy package at 1,000 requests and reports it once', { timeout: 2
 
 /**
  * A workspace whose view lists `entries` by folder and has nothing staged, and a client that serves every file it is
- * asked for. A file reads as its text in `texts`, else as `{}`.
+ * asked for. A file reads as its text in `texts`, else as `{}`; the view reads one of `unsaved` as an editor's unsaved text.
  */
-function packWorkspace(entries: Record<string, Array<{ name: string; type: 'file' | 'dir' }>>, texts: Record<string, string> = {}): { ws: Workspace; client: RocketRideClient; listed: string[]; read: string[] } {
+function packWorkspace(entries: Record<string, Array<{ name: string; type: 'file' | 'dir' }>>, texts: Record<string, string> = {}, unsaved: Record<string, string> = {}): { ws: Workspace; client: RocketRideClient; listed: string[]; read: string[] } {
 	const listed: string[] = [];
 	const read: string[] = [];
 	const view = {
@@ -175,7 +175,7 @@ function packWorkspace(entries: Record<string, Array<{ name: string; type: 'file
 			listed.push(dir);
 			return entries[dir] ?? [];
 		},
-		read: async (path: string) => texts[path] ?? '{}',
+		read: async (path: string) => unsaved[path] ?? texts[path] ?? '{}',
 		stat: async (path: string) => {
 			if (entries[path]) return 'dir';
 			const cut = path.lastIndexOf('/');
@@ -186,7 +186,7 @@ function packWorkspace(entries: Record<string, Array<{ name: string; type: 'file
 	const client = {
 		fsReadMany: async (paths: string[]) => {
 			read.push(...paths);
-			return paths.map(() => ({ ok: true, data: new TextEncoder().encode('{}') }));
+			return paths.map((path) => ({ ok: true, data: new TextEncoder().encode(texts[path.replace(/^.*\.appdev\//, 'apps/')] ?? '{}') }));
 		},
 	};
 	return { ws: { view, scope: { kind: 'user' }, scopeKey: '' } as unknown as Workspace, client: client as unknown as RocketRideClient, listed, read };
@@ -222,7 +222,21 @@ test('the deploy pack stops at a .env file in the app folder, naming it, before 
 	assert.ok(!packed.listed.includes('apps/x-ui/node_modules'), 'the build trees are never walked');
 });
 
-test('Requirements and Deploy agree: each fault is one failed row, and the same words refuse the deploy before anything is read', async () => {
+test("Deploy checks the committed files it packs, not an editor's unsaved text", async () => {
+	const entries = { 'apps/x-ui': [{ name: 'package.json', type: 'file' as const }, { name: '.npmrc', type: 'file' as const }] };
+	const sound = JSON.stringify({ appManifest: { id: 'x', name: 'X' } });
+	const token = '//registry.npmjs.org/:_authToken=abc';
+
+	// step: the token was deleted in the editor and not saved, so the committed file still holds it
+	const held = packWorkspace(entries, { 'apps/x-ui/package.json': sound, 'apps/x-ui/.npmrc': token }, { 'apps/x-ui/.npmrc': '' });
+	await assert.rejects(packAppSource(held.client, 'x-ui', held.ws), /apps\/x-ui\/\.npmrc holds a registry credential/);
+
+	// step: sound committed files deploy, whatever the editor holds
+	const typing = packWorkspace(entries, { 'apps/x-ui/package.json': sound, 'apps/x-ui/.npmrc': '' }, { 'apps/x-ui/package.json': '{', 'apps/x-ui/.npmrc': token });
+	assert.ok((await packAppSource(typing.client, 'x-ui', typing.ws)).byteLength > 0);
+});
+
+test('Requirements and Deploy agree: each fault is one failed row, and the same words refuse the deploy', async () => {
 	const file = (name: string) => ({ name, type: 'file' as const });
 	const dir = (name: string) => ({ name, type: 'dir' as const });
 	/** Runs both over one app: a sound one, but for the manifest fields and the extra file given. */
@@ -243,7 +257,6 @@ test('Requirements and Deploy agree: each fault is one failed row, and the same 
 			() => null,
 			(err: Error) => err.message
 		);
-		if (refused) assert.deepEqual(app.read, [], 'nothing was read');
 		return { failed: rows.filter((row) => row.state === 'fail' && row.tier === 'package'), rows, refused };
 	};
 

@@ -19,17 +19,28 @@ import type { HistoryTurn } from './send';
 // SHOWN
 // =============================================================================
 
+/** How often a page says, in the stored row, that a request of its own still runs. */
+export const BEAT_MS = 30_000;
+
+/** How long after its last beat a stored request reads as interrupted. A hidden tab's timers run once a minute at worst. */
+export const STALE_MS = 120_000;
+
+/** Whether a stored row's request runs: in this page, or in another that said so lately. */
+function runs(row: ChatMessage, live: ReadonlySet<number>, now: number): boolean {
+	return live.has(row.id) || now - ((row.body?.data as { beatAt?: number } | undefined)?.beatAt ?? 0) < STALE_MS;
+}
+
 /**
- * A stored row whose request was still running when it was saved, and runs
- * no more in this page, is shown as interrupted: nothing here is listening
- * for it.
+ * A stored row whose request was still running when it was saved, and which no
+ * page has said runs since, is shown as interrupted: nothing is listening for it.
  *
  * @param row - The row as stored.
  * @param live - The rows whose request runs in this page.
+ * @param now - Epoch ms.
  * @returns The row as shown.
  */
-function settleStale(row: ChatMessage, live: ReadonlySet<number>): ChatMessage {
-	if (!row.body || live.has(row.id)) return row;
+function settleStale(row: ChatMessage, live: ReadonlySet<number>, now: number): ChatMessage {
+	if (!row.body || runs(row, live, now)) return row;
 	if (row.body.kind === BODY_ANSWER) {
 		const data = row.body.data as AnswerBodyData;
 		return data?.state === 'running' ? { ...row, body: { ...row.body, data: { ...data, state: 'interrupted' } } } : row;
@@ -37,9 +48,21 @@ function settleStale(row: ChatMessage, live: ReadonlySet<number>): ChatMessage {
 	if (row.body.kind === BODY_UPLOAD) {
 		const data = row.body.data as UploadBodyData;
 		const files = (data?.files ?? []).map((f) => (f.state === 'waiting' || f.state === 'uploading' ? { ...f, state: 'failed' as const, reason: 'Interrupted before it finished.' } : f));
-		return { ...row, body: { ...row.body, data: { files } } };
+		return { ...row, body: { ...row.body, data: { ...data, files } } };
 	}
 	return row;
+}
+
+/**
+ * Whether a pane shows an answer another page is still waiting for: only the
+ * store says when that one settles.
+ *
+ * @param rows - The rows the pane shows.
+ * @param live - The rows whose request runs in this page.
+ * @returns True when there is one.
+ */
+export function waitsElsewhere(rows: readonly ChatMessage[], live: ReadonlySet<number>): boolean {
+	return rows.some((row) => row.body?.kind === BODY_ANSWER && (row.body.data as AnswerBodyData).state === 'running' && !live.has(row.id));
 }
 
 /**
@@ -51,12 +74,13 @@ function settleStale(row: ChatMessage, live: ReadonlySet<number>): ChatMessage {
  * @param shown - The rows the pane shows now.
  * @param own - The ids of the rows this pane wrote.
  * @param live - The rows whose request runs in this page.
+ * @param now - Epoch ms.
  * @returns The rows to show.
  */
-export function shownRows(stored: readonly ChatMessage[], shown: readonly ChatMessage[], own: ReadonlySet<number>, live: ReadonlySet<number>): ChatMessage[] {
+export function shownRows(stored: readonly ChatMessage[], shown: readonly ChatMessage[], own: ReadonlySet<number>, live: ReadonlySet<number>, now = Date.now()): ChatMessage[] {
 	const mine = new Map(shown.filter((row) => own.has(row.id)).map((row) => [row.id, row]));
 	const known = new Set(stored.map((row) => row.id));
-	return [...stored.map((row) => mine.get(row.id) ?? settleStale(row, live)), ...[...mine.values()].filter((row) => !known.has(row.id))];
+	return [...stored.map((row) => mine.get(row.id) ?? settleStale(row, live, now)), ...[...mine.values()].filter((row) => !known.has(row.id))];
 }
 
 // =============================================================================

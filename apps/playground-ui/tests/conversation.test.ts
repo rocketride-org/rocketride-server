@@ -12,7 +12,7 @@
  * agents list (core/useRecentAgents.ts) over the same store.
  */
 
-import { afterEach, beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import React from 'react';
@@ -157,6 +157,16 @@ function shows(row: ChatMessage): string {
 	return data.state === 'done' ? row.text : data.queued && data.state === 'running' ? 'queued' : data.state;
 }
 
+/** The clock and the intervals (a page's beats, a pane's reads) are the test's to move. */
+const holdClock = (): void => mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+/** Moves the clock with every interval on it, as time passes in open pages. */
+const pass = async (ms: number): Promise<void> => {
+	await act(() => mock.timers.tick(ms));
+	await settle();
+};
+/** Moves the clock alone, as time passes for a page that is gone. */
+const goneFor = (ms: number): void => mock.timers.setTime(Date.now() + ms);
+
 const path = (id: string): string => `.agents/rocketride.playground/${id}.json`;
 const stored = (id: string): ChatMessage[] => (JSON.parse(files.get(path(id))!.text) as { messages: ChatMessage[] }).messages;
 const ask = async (pane: Pane, text: string): Promise<void> => {
@@ -176,6 +186,12 @@ beforeEach(() => {
 	writesFail = false;
 });
 afterEach(async () => {
+	// a request left unanswered beats on, and holds the process open; one that fails sends the question queued after it
+	for (let n = 0; n < sent.length; n++) {
+		sent[n].fail('the test ended');
+		await settle();
+	}
+	mock.timers.reset();
 	for (const pane of opened.splice(0)) await pane.close();
 });
 
@@ -184,12 +200,14 @@ afterEach(async () => {
 // =============================================================================
 
 test('a question is stored, and its conversation listed, while its answer runs; after the page went it is interrupted and can be sent again', async () => {
+	holdClock();
 	const first = await openPane(null);
 	await ask(first, 'q1');
 	const id = first.api().savedId!;
 	assert.deepEqual(stored(id).map(shows), ['q1', 'running']);
 	assert.equal(first.saved[0].title, 'q1');
 
+	goneFor(120_000);
 	const reloaded = await openPane(id, otherTab());
 	assert.deepEqual(reloaded.rows(), ['q1', 'interrupted']);
 	const again = reloaded.api().sendAgain(reloaded.api().messages[1].id);
@@ -201,9 +219,11 @@ test('a question is stored, and its conversation listed, while its answer runs; 
 });
 
 test('an upload the page left behind shows its files failed, and is not offered again without them', async () => {
+	holdClock();
 	const first = await openPane(null);
 	await act(() => first.api().sendFiles([new File(['x'], 'a.txt', { type: 'text/plain' })]));
 	await settle();
+	goneFor(120_000);
 	const reloaded = await openPane(first.api().savedId, otherTab());
 	assert.deepEqual(reloaded.rows(), ['a.txt failed', 'interrupted']);
 	assert.equal(reloaded.api().sendAgain(reloaded.api().messages[1].id), null);
@@ -233,11 +253,38 @@ test("two tabs of one conversation keep each other's turns, whichever settles la
 	const two = await openPane(id, otherTab());
 	await ask(one, 'q1');
 	await ask(two, 'q2');
-	// the second tab read q1's answer as interrupted; its save must not store that
+	// the second tab read q1's answer as running; its save must not store that
 	await answer('q1');
 	await answer('q2');
 	assert.deepEqual(stored(id).map(shows), ['base', 're base', 'q1', 're q1', 'q2', 're q2']);
 	assert.deepEqual(two.rows(), ['base', 're base', 'q1', 're q1', 'q2', 're q2']);
+});
+
+test('a second tab shows a running answer as running, however long it takes, offers no second send, and shows it once it came', async () => {
+	holdClock();
+	const one = await openPane(null);
+	await ask(one, 'q1');
+	const two = await openPane(one.api().savedId, otherTab());
+	assert.deepEqual(two.rows(), ['q1', 'running']);
+	for (let minute = 0; minute < 5; minute++) await pass(60_000);
+	assert.deepEqual(two.rows(), ['q1', 'running']);
+	assert.deepEqual(await openPane(one.api().savedId, otherTab()).then((late) => late.rows()), ['q1', 'running']);
+	await answer('q1');
+	await pass(15_000);
+	assert.deepEqual(two.rows(), ['q1', 're q1']);
+	assert.equal(one.saved.length, 2, 'a beat does not rewrite the list');
+});
+
+test('a pane opened mid-turn hears an answer its closed pane could not store, and why', async () => {
+	const first = await openPane(null);
+	await ask(first, 'q1');
+	const id = first.api().savedId!;
+	await first.close();
+	const back = await openPane(id);
+	writesFail = true;
+	await answer('q1');
+	assert.deepEqual(back.rows(), ['q1', 're q1']);
+	assert.equal(back.api().saveError, 'Not connected');
 });
 
 test('a question sent while an answer runs waits for it, and its history holds that answer, or none when it failed', async () => {
@@ -328,6 +375,16 @@ test('the list holds every conversation, so the count a removal states is what i
 	files.set(CATALOG, { text: JSON.stringify({ version: 1, sessions: [...sessions, { sessionId: guid(10000), date: 2, title: 'new', group: 'acme.old' }], groups: [] }), version: 2 });
 	await act(() => list.at(-1)!.removeAgent('acme.old', counted));
 	assert.deepEqual(list.at(-1)!.tree.find((node) => node.group.id === 'acme.old')?.conversations.map((c) => c.title), ['new']);
+});
+
+test('removing an agent keeps out the conversations it named, and lists one it did not', async () => {
+	files.set(CATALOG, { text: JSON.stringify({ version: 1, sessions: [{ sessionId: guid(1), date: 1, title: 'named', group: 'acme.desk' }], groups: [] }), version: 1 });
+	const list = await openList();
+	await act(() => list.at(-1)!.removeAgent('acme.desk', [guid(1)]));
+	// both began before the removal, and their last saves land after it
+	await act(() => list.at(-1)!.commit({ sessionId: guid(1), date: 1, title: 'named', group: 'acme.desk' }));
+	await act(() => list.at(-1)!.commit({ sessionId: guid(2), date: 1, title: 'not named', group: 'acme.desk' }));
+	assert.deepEqual(list.at(-1)!.tree.flatMap((node) => node.conversations.map((c) => c.title)), ['not named']);
 });
 
 test('a saved conversation the damaged list cannot take is named, and the list file is left alone', async () => {

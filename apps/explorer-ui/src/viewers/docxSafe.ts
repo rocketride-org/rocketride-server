@@ -31,6 +31,12 @@
 //   - an embedded HTML part (altChunk) becomes a same-origin iframe's srcdoc.
 // Each is taken out of the parsed document BEFORE it is rendered: the last two
 // run with no click, and a link must never be live, not even for a moment.
+//
+// The document's own CSS is written too (style sheets and style attributes),
+// and a url() in it would tell a remote server who opened the file and when.
+// CSS has too many spellings to filter, so the rendered document is never laid
+// out in the page: it is built in an element outside it, then handed over as a
+// page of its own for a sandboxed frame, whose policy loads nothing remote.
 // =============================================================================
 
 import { parseAsync, renderDocument } from 'docx-preview';
@@ -42,7 +48,15 @@ const RENDER_OPTIONS: Partial<Options> = {
 	ignoreWidth: false,
 	ignoreHeight: true,
 	renderAltChunks: false,
+	// Pictures and fonts travel inside the page: the frame can reach no blob of the app's
+	useBase64URL: true,
 };
+
+/** What the frame's page may load: its own style sheets, and the pictures and fonts it carries. */
+const POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+
+/** The frame's sandbox: no script, no access to the app; a link opens a tab of its own. */
+export const DOCX_SANDBOX = 'allow-popups allow-popups-to-escape-sandbox';
 
 /** A symbol's character code: hex digits only. */
 const SYMBOL_CODE = /^[0-9a-f]{1,6}$/i;
@@ -88,15 +102,41 @@ export function disarmDocx(parts: DocxPart[]): void {
 }
 
 /**
- * Renders a stored .docx into a container.
+ * Renders a stored .docx as a page for a frame's `srcdoc`, under {@link DOCX_SANDBOX}.
  *
  * @param data - The file's bytes.
- * @param container - The element it is written to, replacing what it holds.
+ * @returns The page's HTML.
  */
-export async function renderDocx(data: ArrayBuffer, container: HTMLElement): Promise<void> {
+export async function renderDocx(data: ArrayBuffer): Promise<string> {
 	const doc = await parseAsync(data, RENDER_OPTIONS);
 	disarmDocx(doc.parts);
+
+	// Step 1: rendered into an element the page never holds, so its CSS is never applied here
+	const container = document.createElement('div');
 	await renderDocument(doc, container, undefined, RENDER_OPTIONS);
-	// A link with no target is written as href="", which would reload the app: it is plain text
-	for (const link of container.querySelectorAll('a[href=""]')) link.removeAttribute('href');
+
+	for (const link of container.querySelectorAll('a')) {
+		// Step 2: a link with no target is written as href="", which would load the app: it is plain text.
+		// One inside the document stays in the frame; any other opens a tab that knows nothing of the app
+		const href = link.getAttribute('href');
+		if (!href) link.removeAttribute('href');
+		else if (href.startsWith('#')) link.target = '_self';
+		else {
+			link.target = '_blank';
+			link.rel = 'noopener noreferrer';
+		}
+	}
+	// Step 3: a style sheet's text cannot close its element when the page is read back (in CSS `\/` is `/`)
+	for (const sheet of container.querySelectorAll('style')) sheet.textContent = (sheet.textContent ?? '').replace(/<\//g, '<\\/');
+
+	// Comments go: docx-preview puts font names in them, and "-->" in a name would end one early
+	const comments = document.createNodeIterator(container, 128 /* NodeFilter.SHOW_COMMENT */);
+	for (let node = comments.nextNode(); node; node = comments.nextNode()) node.parentNode?.removeChild(node);
+
+	// Step 4: the policy comes first; the base keeps "#mark" in this page, not the app's
+	return (
+		`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}">` +
+		'<meta http-equiv="x-dns-prefetch-control" content="off"><base href="about:srcdoc"><style>body{margin:0;background:#fff}</style></head>' +
+		`<body>${container.innerHTML}</body></html>`
+	);
 }

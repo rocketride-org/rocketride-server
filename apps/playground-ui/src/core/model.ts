@@ -129,6 +129,8 @@ export interface UploadFile {
 /** The caller's upload bubble. */
 export interface UploadBodyData {
 	files: UploadFile[];
+	/** While it runs: epoch ms the page that sent it last said so. */
+	beatAt?: number;
 }
 
 /** A pipeline close body, as returned (the keys `result_types` names hold the lanes). */
@@ -155,6 +157,8 @@ export interface AnswerBodyData {
 	startedAt: number;
 	/** A question not sent yet: it waits for the answer before it. */
 	queued?: boolean;
+	/** While it runs: epoch ms the page that sent it last said so. */
+	beatAt?: number;
 	/** Epoch ms it settled. */
 	endedAt?: number;
 	/** Every thinking message, oldest first (capped). */

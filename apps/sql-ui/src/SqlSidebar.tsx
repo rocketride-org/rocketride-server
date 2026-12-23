@@ -284,10 +284,17 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 	 * Removes a record from the list; one that could not be removed stays, with the reason under the list.
 	 *
 	 * @param entry - The record: a saved database or an outdated one.
+	 * @returns Whether it was removed.
 	 */
-	const removeEntry = useCallback((entry: { id: string; name: string }) => {
+	const removeEntry = useCallback(async (entry: { id: string; name: string }): Promise<boolean> => {
 		setOpenError(null);
-		deleteSavedDatabase(entry.id).catch((err: unknown) => setOpenError({ message: `${entry.name} could not be removed: ${err instanceof Error ? err.message : String(err)}`, databaseId: null }));
+		try {
+			await deleteSavedDatabase(entry.id);
+			return true;
+		} catch (err) {
+			setOpenError({ message: `${entry.name} could not be removed: ${err instanceof Error ? err.message : String(err)}`, databaseId: null });
+			return false;
+		}
 	}, []);
 
 	// The record a refused open is about, while the list still holds it
@@ -453,7 +460,7 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 				active: false,
 				title: `${entry.name} — needs to be set up again`,
 				onOpen: () => bridge.openDatabaseEditor(entry),
-				actions: renderRowActions(entry, () => removeEntry(entry)),
+				actions: renderRowActions(entry, () => void removeEntry(entry)),
 			})}
 			{/* Outside the row, so its action never also opens the row */}
 			<div style={styles.rowNeed}>
@@ -501,11 +508,10 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 							onOpen: () => openDatabase(db),
 							actions: renderRowActions(
 								db,
-								() => {
-									// Best-effort stop of a direct database's temp
-									// pipeline; the idle TTL reaps it otherwise.
-									if (db.mode === 'direct' && isConnected && client) void releaseDirectEndpoint(client, endpointKeyForDatabase(db));
-									removeEntry(db);
+								async () => {
+									// Best-effort stop of a direct database's temp pipeline (the idle TTL reaps it
+									// otherwise), once the record is gone: one that stays keeps its pipeline.
+									if ((await removeEntry(db)) && db.mode === 'direct' && isConnected && client) void releaseDirectEndpoint(client, endpointKeyForDatabase(db));
 								},
 								() => bridge.openDatabaseEditor(db),
 							),

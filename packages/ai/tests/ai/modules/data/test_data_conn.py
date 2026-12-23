@@ -3325,3 +3325,41 @@ async def test_a_frame_for_a_reaped_pipe_says_the_server_took_it_back(monkeypatc
     with pytest.raises(ValueError, match='not found') as refused:
         conn._binding_for(9, {'_caller': {'correlationId': 'req-c'}}, 'Tool')
     assert getattr(refused.value, 'code', None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_frame_for_a_pipe_being_taken_back_is_answered_once_it_is(monkeypatch):
+    """PIPE_RECLAIMED says the pipe's transaction ended, so it waits for the put-back that ends it."""
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    monkeypatch.setattr(data_conn, 'CONST_DATA_SHUTDOWN_TIMEOUT', 0.01)
+    conn = _make_conn()
+    idle = DataConnPipe(pipe_id=1, pipe=MagicMock(pipeId=1), is_open=True, last_activity_time=0.0)
+    idle.correlation_id = 'req-a'
+    conn._pipe_map = {1: idle}
+    conn._open_by_correlation = {'req-a': 1}
+    conn._pipe_sem = asyncio.Semaphore(1)
+    conn._pipe_timeout = 1
+    conn._shutdown_event = asyncio.Event()
+    cleaning, may_end = threading.Event(), threading.Event()
+
+    def cleanup(conn_pipe):
+        """The nodes' endInstance, held until the test lets it end."""
+        cleaning.set()
+        may_end.wait(5)
+
+    conn._cleanup_pipe = cleanup
+    monitor = asyncio.ensure_future(conn._monitor_pipes())
+    try:
+        assert await asyncio.to_thread(cleaning.wait, 5)
+        arguments = {'subcommand': 'cancel', 'pipeId': 1, '_caller': {'correlationId': 'req-a'}}
+        late = asyncio.ensure_future(conn.on_rrext_process({'arguments': arguments}))
+        await asyncio.sleep(0.05)
+        assert not late.done()
+        may_end.set()
+        with pytest.raises(ValueError) as refused:
+            await asyncio.wait_for(late, 5)
+        assert refused.value.code == 'PIPE_RECLAIMED'
+    finally:
+        may_end.set()
+        conn._shutdown_event.set()
+        await monitor

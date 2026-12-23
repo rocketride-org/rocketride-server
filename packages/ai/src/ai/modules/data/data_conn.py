@@ -663,8 +663,9 @@ class DataConn(DAPConn):
         self._closing: Dict[int, DataConnPipe] = {}
 
         # The correlationIds of the pipes the idle reaper took back, newest last, so a late frame for one is
-        # told so (see _binding_for). Capped: a forgotten one reads as a pipe that is not open
-        self._reclaimed: Dict[str, None] = {}
+        # told so (see _binding_for). Each holds the event set once its pipe is put back: only then is what it held
+        # ended (_reclaim_settled). Capped: a forgotten one reads as a pipe that is not open
+        self._reclaimed: Dict[str, asyncio.Event] = {}
 
         # The correlationIds of the one-frame requests running now (_process):
         # a second frame for one of them is refused, never run a second time
@@ -1400,6 +1401,22 @@ class DataConn(DAPConn):
             raise ValueError(f'{verb} pipe with id {pipe_id} is open for another request')
         return conn_pipe
 
+    async def _reclaim_settled(self, args: Dict[str, Any]) -> None:
+        """
+        Wait until the pipe of this frame's request is put back, when the idle reaper is taking it.
+
+        ``PIPE_RECLAIMED`` tells the client that what the pipe held has ended
+        (a database transaction, rolled back). That is so once the nodes'
+        ``endInstance`` ran, which the reaper does in a thread.
+
+        Args:
+            args: The frame's arguments (``_caller`` as the server stamped it).
+        """
+        caller = args.get('_caller')
+        put_back = self._reclaimed.get(caller.get('correlationId')) if isinstance(caller, dict) else None
+        if put_back is not None:
+            await put_back.wait()
+
     @staticmethod
     def _record_hold(hold_started: Optional[float], bytes_in: int, trace_id: Optional[int] = None) -> None:
         """
@@ -1842,9 +1859,10 @@ class DataConn(DAPConn):
                     )
                     conn_pipe = self._pop_binding(pipe_id)
                     if conn_pipe:
-                        # A later frame of its request is answered PIPE_RECLAIMED
+                        # A later frame of its request is answered PIPE_RECLAIMED, once the pipe is back
+                        put_back = asyncio.Event()
                         if conn_pipe.correlation_id:
-                            self._reclaimed[conn_pipe.correlation_id] = None
+                            self._reclaimed[conn_pipe.correlation_id] = put_back
                             if len(self._reclaimed) > MAX_RECLAIMED_PIPES:
                                 del self._reclaimed[next(iter(self._reclaimed))]
                         # Its client went quiet before closing it: failed and
@@ -1854,7 +1872,10 @@ class DataConn(DAPConn):
                             conn_pipe,
                             TimeoutError(f'the pipe was idle for {inactive_time:.0f}s and was reclaimed'),
                         )
-                        await asyncio.to_thread(self._cleanup_pipe, conn_pipe)
+                        try:
+                            await asyncio.to_thread(self._cleanup_pipe, conn_pipe)
+                        finally:
+                            put_back.set()
 
                         # Release semaphore for zombie pipe if it was acquired
                         if conn_pipe.semaphore_acquired:
@@ -1906,6 +1927,9 @@ class DataConn(DAPConn):
         # Get the subcommand to determine which operation to perform
         # This drives the routing to the appropriate handler function
         subcmd = args.get('subcommand', None)
+
+        # A pipe being taken back is answered for once it is
+        await self._reclaim_settled(args)
 
         # Route to the appropriate handler based on subcommand
         if subcmd == 'open':

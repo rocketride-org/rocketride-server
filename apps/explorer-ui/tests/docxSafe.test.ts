@@ -22,11 +22,11 @@
 // =============================================================================
 
 // The Word viewer over a real .docx and docx-preview itself, in jsdom: nothing a
-// stored document holds becomes a script link, injected markup or a live frame.
+// stored document holds becomes a script link, injected markup or a live frame,
+// and what it holds is laid out only in a frame whose policy loads nothing remote.
 
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
-import { crc32 } from 'node:zlib';
 import { JSDOM } from 'jsdom';
 
 import { isSafeLink } from '../src/viewers/safeLink';
@@ -49,6 +49,16 @@ const text = (value: string): string => `<w:r><w:t>${value}</w:t></w:r>`;
 const link = (id: string): string => `<w:hyperlink r:id="${id}">${text(id)}</w:hyperlink>`;
 const symbol = (code: string): string => `<w:r><w:sym w:font="Symbol" w:char="${code}"/></w:r>`;
 const p = (...runs: string[]): string => `<w:p>${runs.join('')}</w:p>`;
+
+/** A zip entry's checksum (node:zlib has crc32 only from 20.15). */
+function crc32(data: Uint8Array): number {
+	let crc = ~0;
+	for (const byte of data) {
+		crc ^= byte;
+		for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+	}
+	return ~crc >>> 0;
+}
 
 /** A stored (uncompressed) zip of text files. */
 function zip(files: Record<string, string>): ArrayBuffer {
@@ -112,10 +122,31 @@ function hostileDocx(): ArrayBuffer {
 	});
 }
 
+const TRACKER = 'http://tracker.test/pixel';
+
+/** A document whose styles name a remote address, and whose color and font name try to end the element they are written in. */
+function trackingDocx(): ArrayBuffer {
+	const color = `red;background:url(${TRACKER})}&lt;/style&gt;&lt;link rel=preconnect href=${TRACKER}&gt;`;
+	return zip({
+		'[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+		'_rels/.rels': rels([part('d', 'officeDocument', 'word/document.xml')]),
+		'word/document.xml': `<w:document ${W}><w:body>${p(`<w:r><w:rPr><w:rFonts w:ascii="x;background:url(${TRACKER})"/></w:rPr><w:t>words</w:t></w:r>`)}</w:body></w:document>`,
+		'word/_rels/document.xml.rels': rels([part('st', 'styles', 'styles.xml'), part('th', 'theme', 'theme1.xml'), part('ft', 'fontTable', 'fontTable.xml')]),
+		'word/styles.xml': `<w:styles ${W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="x;background:url(${TRACKER})"/></w:rPr></w:style></w:styles>`,
+		'word/theme1.xml': `<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="x"><a:dk1><a:srgbClr val="${color}"/></a:dk1></a:clrScheme><a:fontScheme name="x"><a:majorFont><a:latin typeface="${color}"/></a:majorFont><a:minorFont><a:latin typeface="x"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`,
+		'word/fontTable.xml': `<w:fonts ${W}><w:font w:name="--&gt;&lt;img src=${TRACKER}&gt;"><w:embedRegular r:id="f" w:fontKey="{00000000-0000-0000-0000-000000000000}"/></w:font></w:fonts>`,
+		'word/_rels/fontTable.xml.rels': rels([part('f', 'font', 'font1.odttf')]),
+		'word/font1.odttf': 'x'.repeat(64),
+	});
+}
+
+/** A rendered page as a browser reads it back. */
+const parsed = (page: string): Document => new window.DOMParser().parseFromString(page, 'text/html');
+
 // docx-preview reads the page's globals when it is called
 before(() => {
 	const { window } = new JSDOM('<!doctype html><body></body>', { url: 'http://app.test/' });
-	for (const name of ['window', 'document', 'DOMParser', 'XMLSerializer', 'Node', 'DocumentFragment'] as const) {
+	for (const name of ['window', 'document', 'DOMParser', 'XMLSerializer', 'FileReader', 'Blob', 'Node', 'DocumentFragment'] as const) {
 		Object.defineProperty(globalThis, name, { value: name === 'window' ? window : window[name], configurable: true });
 	}
 });
@@ -139,9 +170,9 @@ test('the fixture is real: docx-preview alone writes the script links, the injec
 
 test('a rendered document holds no unsafe link, no injected element and no frame, in the body, header, footer or notes', async () => {
 	const { renderDocx } = await import('../src/viewers/docxSafe');
-	const container = document.createElement('div');
 	// Every href ever set while it renders, so a link that was unsafe only for a moment is caught too
 	const seen: string[] = [];
+	let container!: HTMLElement;
 	const proto = window.HTMLAnchorElement.prototype;
 	const own = Object.getOwnPropertyDescriptor(proto, 'href')!;
 	Object.defineProperty(proto, 'href', {
@@ -152,7 +183,7 @@ test('a rendered document holds no unsafe link, no injected element and no frame
 		},
 	});
 	try {
-		await renderDocx(hostileDocx(), container);
+		container = parsed(await renderDocx(hostileDocx())).body;
 	} finally {
 		Object.defineProperty(proto, 'href', own);
 	}
@@ -164,6 +195,21 @@ test('a rendered document holds no unsafe link, no injected element and no frame
 	const shown = container.textContent ?? '';
 	assert.equal(shown.split('bad0').length - 1, 6);
 	assert.equal(shown.split('A\uFFFD').length - 1, 6);
+});
+
+test('a remote address in the CSS a document writes stays under a policy that loads nothing remote, and no name in it ends its element', async () => {
+	const { renderDocx, DOCX_SANDBOX } = await import('../src/viewers/docxSafe');
+	const page = await renderDocx(trackingDocx());
+	const { head, body } = parsed(page);
+
+	// The fixture is real: the address reached a style sheet
+	assert.ok([...body.querySelectorAll('style')].some((sheet) => sheet.textContent!.includes(TRACKER)), 'in a style sheet');
+	// The policy stands before anything of the document, and grants no address
+	assert.equal(head.children[1]!.getAttribute('http-equiv'), 'Content-Security-Policy');
+	assert.equal(head.children[1]!.getAttribute('content'), "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+	assert.equal(DOCX_SANDBOX.includes('allow-scripts') || DOCX_SANDBOX.includes('allow-same-origin'), false);
+	// Neither the "</style>" of a color nor the "-->" of a font's name made an element when the page was read back
+	assert.deepEqual([...body.querySelectorAll('link, meta, img')].map((el) => el.outerHTML), []);
 });
 
 test('isSafeLink: http(s) and mailto only, read as a browser reads the scheme', () => {

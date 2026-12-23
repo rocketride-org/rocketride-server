@@ -76,15 +76,18 @@ async function listPackFiles(view: IWorkspaceFileSystem, folder: string): Promis
  * `.npmrc` holding a registry credential, is never deployed and never left
  * behind silently.
  *
+ * @param folder - The app's folder name under .appdev.
+ * @param paths - The files the pack carries.
+ * @param read - Reads one of them; omitted, only the names are checked.
  * @returns The refusal, naming the file; null when there is none.
  */
-async function packRefusal(view: IWorkspaceFileSystem, folder: string, paths: readonly string[]): Promise<string | null> {
+async function packRefusal(folder: string, paths: readonly string[], read?: (rel: string) => Promise<Uint8Array>): Promise<string | null> {
 	for (const rel of paths) {
 		const path = `apps/${folder}/${rel}`;
 		const kind = envFileKind(path);
 		if (kind === 'credentials') return `${path} is a credentials file: uploads never include it. Credentials live in Agent Connections; remove the file from the app folder.`;
 		if (kind === 'env') return `${path} is a .env file: deploys never include .env files. Credentials live in Agent Connections; remove the file from the app folder.`;
-		if (isNpmrcFile(path) && npmrcHoldsToken(new TextEncoder().encode(String(await view.read(path))))) {
+		if (read && isNpmrcFile(path) && npmrcHoldsToken(await read(rel))) {
 			return `${path} holds a registry credential (_authToken, _auth or _password): deploys never include one. Credentials live in Agent Connections; remove the line or the file.`;
 		}
 	}
@@ -105,7 +108,7 @@ export function appPackIO(view: IWorkspaceFileSystem, folder: string): Preflight
 	return {
 		fileKind: (rel) => view.stat(`apps/${folder}/${rel}`),
 		packs: async (rel) => (await listed()).includes(rel),
-		packRefusal: async () => packRefusal(view, folder, await listed()),
+		packRefusal: async () => packRefusal(folder, await listed(), async (rel) => new TextEncoder().encode(String(await view.read(`apps/${folder}/${rel}`)))),
 		includeExists: async (entry) => (await view.stat(entry)) !== null,
 		skipsIncludes: true,
 	};
@@ -128,7 +131,7 @@ export async function packAppSource(client: RocketRideClient, folder: string, ws
 	// commit-first gate below holds; one inventory path either way)
 	const view = ws.view;
 	const paths = await listPackFiles(view, folder);
-	const refused = await packRefusal(view, folder, paths);
+	const refused = await packRefusal(folder, paths);
 	if (refused) throw new Error(refused);
 	if (!paths.includes('package.json')) {
 		throw new Error('The app folder has no package.json — nothing deployable.');
@@ -144,11 +147,6 @@ export async function packAppSource(client: RocketRideClient, folder: string, ws
 		throw new Error(`${pendingCount} uncommitted change(s) in this app — commit them first (status bar: Commit all), then deploy.`);
 	}
 
-	// step: the checks Requirements shows, on the committed manifest
-	const pkg = JSON.parse(String(await view.read(`apps/${folder}/package.json`))) as PackageJsonLike;
-	const failed = (await checkAppSource(projectListing(pkg), appPackIO(view, folder))).filter((row) => row.state === 'fail');
-	if (failed.length > 0) throw new Error(failed.map((row) => `${row.label}: ${row.note}`).join(' '));
-
 	const tree: Record<string, Uint8Array> = {};
 	for (let i = 0; i < paths.length; i += 256) {
 		const chunk = paths.slice(i, i + 256);
@@ -158,6 +156,13 @@ export async function packAppSource(client: RocketRideClient, folder: string, ws
 			else throw new Error(`Cannot read ${chunk[idx]}: ${entry.error ?? 'unreadable'}.`);
 		});
 	}
+
+	// step: the checks Requirements shows, on the bytes the zip carries: the view would answer with an editor's
+	// unsaved text, which is not what is deployed. Nothing has been uploaded yet
+	const pkg = JSON.parse(new TextDecoder().decode(tree['package.json'])) as PackageJsonLike;
+	const io: PreflightIO = { ...appPackIO(view, folder), packRefusal: () => packRefusal(folder, paths, async (rel) => tree[rel]) };
+	const failed = (await checkAppSource(projectListing(pkg), io)).filter((row) => row.state === 'fail');
+	if (failed.length > 0) throw new Error(failed.map((row) => `${row.label}: ${row.note}`).join(' '));
 
 	// step: zip + enforce the transport cap BEFORE any upload
 	const zipped = zipSync(tree, { level: 6 });

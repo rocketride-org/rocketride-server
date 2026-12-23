@@ -11,7 +11,10 @@
  * every answer is a bot message whose body carries its progress, thinking
  * and results (BODY_ANSWER). Bodies are plain JSON. A turn is saved when it
  * is sent and again when it settles, so a page that closes meanwhile leaves
- * its question behind, shown as interrupted and sent again from its bubble.
+ * its question behind. While a request runs its page says so in the stored row
+ * now and then: another tab shows it running and reads the store until it
+ * settles, and once nothing has said so for a while it is shown as interrupted
+ * and sent again from its bubble.
  * A save writes only the rows this pane wrote, by id, so another pane or tab
  * of the conversation keeps its turns, and the pane then shows what is
  * stored. A question waits for the answers before it, which its history
@@ -27,7 +30,7 @@ import type { ConsentQuestion } from 'rocketride';
 import { clockTime, titleFromFiles, titleFromQuestion } from './friendly';
 import { openConversation } from './history';
 import type { AgentSession, AgentSessionMeta } from './history';
-import { historyOf, shownRows, storedRow } from './conversationRows';
+import { BEAT_MS, historyOf, shownRows, storedRow, waitsElsewhere } from './conversationRows';
 import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from './model';
 import type { AgentInfo, AgentSource, AnswerBodyData, AnswerFile, RefusalBodyData, ResultBody, UploadBodyData, UploadFile } from './model';
 import { consentActionOf, resendAfterConsent, resendAfterPaneSave } from './refusal';
@@ -112,6 +115,9 @@ export interface ConversationApi {
 // CONSTANTS
 // =============================================================================
 
+/** How often a pane reads the store while another page waits for an answer it shows. */
+const POLL_MS = 15_000;
+
 /** The most thinking rows an answer keeps. */
 const THINKING_MAX = 200;
 
@@ -125,11 +131,14 @@ const UNTITLED = 'New session';
 /** The answers and uploads whose request runs in this page, by row id: a pane closed and opened again shows them running. */
 const live = new Set<number>();
 
-/** The panes showing each conversation in this page, by session id: each hears what another one stored. */
-const panes = new Map<string, Set<(stored: ChatMessage[]) => void>>();
+/** What one pane tells the others of its conversation: what is stored now, or its settled rows that could not be stored, and why. */
+type PaneNews = { stored: ChatMessage[] } | { unsaved: ChatMessage[]; error: string };
 
-/** Hears what is stored of a conversation; returns the unsubscribe. */
-function hear(id: string, pane: (stored: ChatMessage[]) => void): () => void {
+/** The panes showing each conversation in this page, by session id: each hears what another one stored. */
+const panes = new Map<string, Set<(news: PaneNews) => void>>();
+
+/** Hears the news of a conversation; returns the unsubscribe. */
+function hear(id: string, pane: (news: PaneNews) => void): () => void {
 	const set = panes.get(id) ?? new Set();
 	set.add(pane);
 	panes.set(id, set);
@@ -225,7 +234,24 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 	);
 
 	/** Shows what is stored, with this pane's own rows as it holds them. */
-	const showStored = useCallback((stored: ChatMessage[]) => setRows((cur) => shownRows(stored, cur, ownRef.current, live)), [setRows]);
+	const shownRef = useRef(0);
+	const showStored = useCallback(
+		(stored: ChatMessage[]) => {
+			shownRef.current += 1;
+			setRows((cur) => shownRows(stored, cur, ownRef.current, live));
+		},
+		[setRows]
+	);
+
+	/** Shows another pane's settled rows that could not be stored, and why: the store still has them running. */
+	const showUnsaved = useCallback(
+		(unsaved: ChatMessage[], error: string) => {
+			const settledRows = new Map(unsaved.map((row) => [row.id, row]));
+			setRows((cur) => cur.map((row) => (ownRef.current.has(row.id) ? row : (settledRows.get(row.id) ?? row))));
+			setSaveError(error);
+		},
+		[setRows]
+	);
 
 	/** Rewrites one message's body data. */
 	const updateBody = useCallback(
@@ -256,18 +282,21 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 		rowsRef.current = [];
 		rerender();
 		// step: another pane may store a turn while this one reads the file: what it stored is newer
-		let heard: ChatMessage[] | null = null;
-		const onStored = (stored: ChatMessage[]) => {
-			if (sessionRef.current) showStored(stored);
-			else heard = stored;
+		let heard: PaneNews[] = [];
+		const onNews = (news: PaneNews) => {
+			if (!sessionRef.current) heard.push(news);
+			else if ('stored' in news) showStored(news.stored);
+			else showUnsaved(news.unsaved, news.error);
 		};
-		let unhear = sessionId ? hear(sessionId, onStored) : null;
+		let unhear = sessionId ? hear(sessionId, onNews) : null;
 		openConversation(agentId, sessionId)
 			.then((session) => {
 				if (cancelled) return;
 				sessionRef.current = session;
-				unhear ??= hear(session.sessionId, onStored);
-				showStored(heard ?? session.messages);
+				unhear ??= hear(session.sessionId, onNews);
+				showStored(session.messages);
+				for (const news of heard) onNews(news);
+				heard = [];
 				setLoading(false);
 			})
 			.catch((err: unknown) => {
@@ -279,50 +308,102 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			cancelled = true;
 			unhear?.();
 		};
-	}, [agentId, sessionId, showStored]);
+	}, [agentId, sessionId, showStored, showUnsaved]);
+
+	// An answer another page waits for settles in the store alone: read it until it has
+	const waiting = !loading && waitsElsewhere(rowsRef.current, live);
+	useEffect(() => {
+		const id = sessionRef.current?.sessionId;
+		if (!waiting || !id) return;
+		let cancelled = false;
+		const timer = setInterval(() => {
+			const seen = shownRef.current;
+			openConversation(agentId, id)
+				.then((session) => {
+					// step: what was shown since this read began is newer
+					if (!cancelled && seen === shownRef.current) showStored(session.messages);
+				})
+				// step: a read that fails leaves the rows as they are; the next one tries again
+				.catch(() => undefined);
+		}, POLL_MS);
+		return () => {
+			cancelled = true;
+			clearInterval(timer);
+		};
+	}, [waiting, agentId, savedId, showStored]);
 
 	// ── Save ──────────────────────────────────────────────────────────────
 
-	/** Writes this pane's rows into the conversation file, shows what is stored, and hands its row to the host. */
+	/** This pane's rows, as they are stored. */
+	const ownRows = useCallback(() => rowsRef.current.filter((row) => ownRef.current.has(row.id)).map(storedRow), []);
+
+	/**
+	 * Writes this pane's rows into the conversation file, shows what is stored, and hands its row to the host.
+	 *
+	 * @returns Why it could not, or null.
+	 */
 	const save = useCallback(
-		async (firstTitle: string) => {
+		async (firstTitle: string): Promise<string | null> => {
 			const session = sessionRef.current;
-			if (!session) return;
+			if (!session) return null;
 			if (session.title === UNTITLED || !session.title) session.title = firstTitle;
 			try {
-				const stored = await session.saveRows(rowsRef.current.filter((row) => ownRef.current.has(row.id)).map(storedRow));
+				const stored = await session.saveRows(ownRows());
 				if (!stored) {
 					setSaveError('it was deleted.');
-					return;
+					return 'it was deleted.';
 				}
 				setSaveError(null);
 				setSavedId(session.sessionId);
 				// step: every pane showing the conversation shows it; this one may have closed, with another in its place
-				for (const pane of [...(panes.get(session.sessionId) ?? [])]) pane(stored);
+				for (const pane of [...(panes.get(session.sessionId) ?? [])]) pane({ stored });
 				latest.current.onSaved(session.meta(), alive.current);
+				return null;
 			} catch (err) {
-				setSaveError(failureOf(err).message);
+				const why = failureOf(err).message;
+				setSaveError(why);
 				// a pane that closed has nowhere to say it
-				if (!alive.current) console.log('[playground] save failed:', failureOf(err).message);
+				if (!alive.current) console.log('[playground] save failed:', why);
+				return why;
 			}
 		},
-		[]
+		[ownRows]
 	);
+
+	/** The beat of each turn that runs, by its first row's id. */
+	const beatsRef = useRef(new Map<number, ReturnType<typeof setInterval>>());
 
 	/** Saves a turn as it is sent, so its question outlives the page. */
 	const begun = useCallback(
 		(title: string, ...ids: number[]) => {
+			const beat = () => {
+				for (const id of ids) updateBody<{ beatAt?: number }>(id, (d) => ({ ...d, beatAt: Date.now() }));
+			};
 			for (const id of ids) live.add(id);
+			beat();
+			// step: only the file is written, so the host's list is not re-read for a beat; one that fails is made up by the next
+			beatsRef.current.set(
+				ids[0],
+				setInterval(() => {
+					beat();
+					sessionRef.current?.saveRows(ownRows()).catch(() => undefined);
+				}, BEAT_MS)
+			);
 			void save(title);
 		},
-		[save]
+		[save, ownRows, updateBody]
 	);
 
 	/** Saves a turn as it settled; until that is stored, a pane opened meanwhile still shows it running. */
 	const settled = useCallback(
 		async (title: string, ...ids: number[]) => {
-			await save(title);
+			clearInterval(beatsRef.current.get(ids[0]));
+			beatsRef.current.delete(ids[0]);
+			const session = sessionRef.current?.sessionId;
+			const error = await save(title);
 			for (const id of ids) live.delete(id);
+			// step: a pane opened meanwhile hears it from the store; when the store could not take it, from here
+			if (error && session) for (const pane of [...(panes.get(session) ?? [])]) pane({ unsaved: rowsRef.current.filter((row) => ids.includes(row.id)), error });
 		},
 		[save]
 	);
@@ -431,7 +512,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			// step: per-file updates in both bubbles
 			const setUpload = (i: number, patch: Partial<UploadFile>) => {
 				const at = acceptedAt[i];
-				updateBody<UploadBodyData>(uploadId, (d) => ({ files: d.files.map((u, k) => (k === at ? { ...u, ...patch } : u)) }));
+				updateBody<UploadBodyData>(uploadId, (d) => ({ ...d, files: d.files.map((u, k) => (k === at ? { ...u, ...patch } : u)) }));
 			};
 			const setFile = (i: number, patch: Partial<AnswerFile>) => updateBody<AnswerBodyData>(answerId, (d) => ({ ...d, files: (d.files ?? []).map((f, k) => (k === i ? { ...f, ...patch } : f)) }));
 
