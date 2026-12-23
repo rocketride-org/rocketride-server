@@ -65,9 +65,10 @@ from typing import Any, Dict, List
 import json
 import threading
 
-from rocketlib import IInstanceBase, debug, error, monitorUser, warning, tool_function
+from rocketlib import IInstanceBase, debug, error, warning, tool_function
 from sqlalchemy.exc import NoSuchTableError
 
+from ai.common.open_tool import announce_open_tool
 from ai.common.schema import Answer, Question, QuestionType
 from ai.common.table import Table
 from ai.common.utils import parse_bool
@@ -274,43 +275,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
     # ------------------------------------------------------------------
 
     def beginInstance(self) -> None:
-        """Announce this node's front end once per control (plan 3.6).
-
-        An instance lives one binding, so the note is published on the
-        control's FIRST binding that can publish it and guarded on the
-        control's IGlobal: the engine merges notes by node, and a second
-        message from the same node would only replace the first.
-        """
-        self._announceOpenTool()
-
-    def _announceOpenTool(self) -> None:
-        """Publish the ``open-tool`` status note that is this node's Explore button.
-
-        The note names the app that talks to a database node (``rocketride.sql``)
-        and this node's component id; ``{address}`` is filled per control by
-        the server. No URL, no credential. Losing the note costs a button,
-        never a query, so any failure is logged and swallowed; the marker is
-        set only once the note went out, so a binding that could not publish
-        (no identity yet, the monitor refused) leaves the next one to try.
-        """
-        glb = self.IGlobal
-        if glb is None or getattr(glb, 'open_tool_announced', False):
-            return
-        try:
-            node_id = glb.config.node.id
-            if not node_id:
-                return
-            note = {
-                'button-text': 'Explore',
-                'open-tool': 'rocketride.sql',
-                'nodeId': node_id,
-                'address': '{address}',
-            }
-            monitorUser([note])
-        except Exception as e:
-            debug(f'Could not publish the open-tool note: {e}')
-            return
-        glb.open_tool_announced = True
+        """Announce this node's front end, SQL Explorer, once per control (plan 3.6)."""
+        announce_open_tool(self.IGlobal, 'rocketride.sql')
 
     def endInstance(self) -> None:
         """Close this pipe's database session: the pipe has ended.

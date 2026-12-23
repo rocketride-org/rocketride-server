@@ -37,6 +37,7 @@ from typing import Optional
 
 from ai.common.store import StoreInstanceBase
 from ai.common.door_scope_words import door_scope_word
+from ai.common.open_tool import announce_open_tool
 
 from .IGlobal import IGlobal
 
@@ -50,6 +51,15 @@ class IInstance(StoreInstanceBase):
     # one binding and its settings are fixed for that binding, so one Store
     # serves every lane call and tool call of it.
     _rrvector_store: Optional[object] = None
+
+    def beginInstance(self) -> None:
+        """
+        Announce Vector Explorer as this node's front end, once per control, while its tools are on.
+
+        The app reaches the table through the tools alone, so with them off the button would only open an error.
+        """
+        if self._vectordb_expose_tools():
+            announce_open_tool(self.IGlobal, 'rocketride.vector')
 
     def _vectordb_expose_tools(self) -> bool:
         """
