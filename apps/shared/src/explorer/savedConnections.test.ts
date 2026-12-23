@@ -62,21 +62,22 @@ describe('owner realm', () => {
 		const fake = fakeStore([{ id: 'old', name: 'Legacy' }, A]);
 		await store.load(fake.client);
 		assert.deepEqual(store.list(), [A]);
-		store.upsert(B);
-		store.remove('a');
+		void store.upsert(B);
+		await store.remove('a');
 		assert.deepEqual(fake.writes, [[PATH, [A, B]], [PATH, [B]]]);
+		assert.deepEqual(store.list(), [B]);
 	});
 
 	it('treats a missing file as an empty list, and any other read failure as read-only', async () => {
 		const missing = fakeStore(new Error('StorageError: File not found: .workspace/test.json'));
 		await store.load(missing.client);
-		store.upsert(A);
+		await store.upsert(A);
 		assert.deepEqual(missing.writes, [[PATH, [A]]]);
 
 		store.reset();
 		const down = fakeStore(new Error('socket hang up'));
 		await store.load(down.client);
-		store.upsert(A);
+		await assert.rejects(store.upsert(A), /socket hang up/);
 		assert.deepEqual(down.writes, []);
 	});
 
@@ -88,7 +89,7 @@ describe('owner realm', () => {
 		await store.load(newer.client);
 		release();
 		await first;
-		store.upsert(A);
+		await store.upsert(A);
 		assert.deepEqual(older.writes, []);
 		assert.deepEqual(newer.writes, [[PATH, [B, A]]]);
 	});
@@ -111,8 +112,8 @@ describe('owner realm', () => {
 		const previous = fakeStore([A]);
 		await store.load(previous.client);
 		await store.load(fakeStore(new Error('socket hang up')).client);
-		void store.upsert(B);
-		store.remove('a');
+		await assert.rejects(store.upsert(B), /socket hang up/);
+		await assert.rejects(store.remove('a'), /nothing was written/);
 		assert.deepEqual(previous.writes, []);
 	});
 
@@ -179,13 +180,108 @@ describe('saves around a load that fails or a reset', () => {
 	});
 });
 
+describe('a write that fails', () => {
+	const C: Conn = { id: 'c', name: 'C', address: 'acme.p3' };
+
+	/**
+	 * An owner client over a real little file: a write lands in it, or fails
+	 * and leaves it alone.
+	 *
+	 * @param file - What the file holds.
+	 * @returns The client, the file, and a switch that fails the next write.
+	 */
+	function fileStore(file: Conn[]) {
+		const state = { file, failNext: false };
+		const client = {
+			fsMkdir: async () => undefined,
+			fsReadJson: async () => state.file,
+			fsWriteJson: async (_path: string, value: Conn[]) => {
+				const fails = state.failNext;
+				state.failNext = false;
+				await new Promise((resolve) => setImmediate(resolve));
+				if (fails) throw new Error('disk full');
+				state.file = structuredClone(value);
+			},
+		} as unknown as RocketRideClient;
+		return { client, state };
+	}
+
+	it('after a failed save the list is what the file has, and no subscriber saw the record', async () => {
+		const { client, state } = fileStore([A]);
+		await store.load(client);
+		const seen: Conn[][] = [];
+		const off = store.subscribe(() => { seen.push(store.list()); });
+		state.failNext = true;
+		await assert.rejects(store.upsert(B), /disk full/);
+		off();
+		assert.deepEqual(store.list(), [A]);
+		assert.deepEqual(state.file, [A]);
+		assert.deepEqual(seen, []);
+	});
+
+	it('a failed save is not written by the next successful write', async () => {
+		const { client, state } = fileStore([A]);
+		await store.load(client);
+		state.failNext = true;
+		await assert.rejects(store.upsert(B), /disk full/);
+		await store.upsert(C);
+		assert.deepEqual(state.file, [A, C]);
+		assert.deepEqual(store.list(), [A, C]);
+	});
+
+	it('a failed save is not written by a change made before it failed', async () => {
+		const { client, state } = fileStore([A]);
+		await store.load(client);
+		state.failNext = true;
+		const failed = store.upsert(B);
+		const next = store.upsert(C);
+		await assert.rejects(failed, /disk full/);
+		await next;
+		assert.deepEqual(state.file, [A, C]);
+		assert.deepEqual(store.list(), [A, C]);
+	});
+
+	it('a failed delete reaches the caller and leaves the list unchanged', async () => {
+		const { client, state } = fileStore([A, B]);
+		await store.load(client);
+		state.failNext = true;
+		await assert.rejects(store.remove('a'), /disk full/);
+		assert.deepEqual(store.list(), [A, B]);
+		await store.upsert(C);
+		assert.deepEqual(state.file, [A, B, C]);
+	});
+
+	it('a write that settles after a reload leaves the reloaded list alone, and a change queued behind it is refused', async () => {
+		let land!: () => void;
+		const writes: unknown[] = [];
+		await store.load({
+			fsMkdir: async () => undefined,
+			fsReadJson: async () => [A],
+			fsWriteJson: (_path: string, value: unknown) => { writes.push(value); return new Promise<void>((resolve) => { land = resolve; }); },
+		} as unknown as RocketRideClient);
+		const inFlight = store.upsert(B);
+		const queued = store.remove('a');
+		await new Promise((resolve) => setImmediate(resolve));
+		const next = fileStore([C]);
+		await store.load(next.client);
+		// The new load's writer does not wait for the old one's write
+		await store.upsert(A);
+		land();
+		await inFlight;
+		await assert.rejects(queued, /reloaded or closed before this change was written/);
+		assert.deepEqual(writes, [[A, B]]);
+		assert.deepEqual(store.list(), [C, A]);
+		assert.deepEqual(next.state.file, [C, A]);
+	});
+});
+
 describe('replica realm', () => {
-	it('applies the published list, ignores an identical one, never writes, and keeps it while a consumer renders it', () => {
+	it('applies the published list, ignores an identical one, refuses a delete, and keeps it while a consumer renders it', async () => {
 		let notified = 0;
 		store.apply([A]);
 		const off = store.subscribe(() => { notified += 1; });
 		store.apply([{ ...A }]);
-		store.remove('a');
+		await assert.rejects(store.remove('a'), /nothing was written/);
 		store.reset();
 		off();
 		assert.equal(notified, 0);

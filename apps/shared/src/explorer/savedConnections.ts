@@ -23,6 +23,8 @@
  * refused). Mutations always execute in the controller realm — documents hand
  * their saves over as channel events (see bridge.ts), and a save that arrives
  * before the controller's load finishes waits for it, and fails if it fails.
+ * Changes are written one at a time, and one joins the list only once its
+ * write landed: a failed write leaves the list as the file has it.
  *
  * Each app creates ONE store at module scope: in an in-shell host the frame
  * and the devToolSidebar share that instance.
@@ -93,10 +95,11 @@ export interface ISavedConnectionsStore<C extends SavedConnectionBase> {
 	 */
 	upsert(conn: C): Promise<void>;
 	/**
-	 * Remove by id. Only while the status is 'ready': during a load, or after
-	 * one failed, nothing is removed and the caller is not told (it is logged).
+	 * Remove by id. Resolves once the store write landed; rejects, with the
+	 * list unchanged, when it failed or when this realm has no writer: a
+	 * document realm, during a load, or after one failed.
 	 */
-	remove(id: string): void;
+	remove(id: string): Promise<void>;
 	/** Look a record up by id. */
 	get(id: string): C | undefined;
 	/** React hook: the current list. */
@@ -125,8 +128,8 @@ export function newConnectionId(): string {
 // STORE
 // =============================================================================
 
-/** Why a mutation in a realm that does not own the list writes nothing. */
-const NOT_OWNER = 'this document does not own the saved-connection list, so nothing was written';
+/** Why a mutation in a realm that has no writer writes nothing. */
+const NO_WRITER = 'this document has not loaded the saved-connection list as its owner, so nothing was written';
 
 /** An upsert that arrived before this realm's owner load finished, and how to settle its caller. */
 interface PendingUpsert<C> {
@@ -165,10 +168,11 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 	let status: SavedConnectionsStatus = 'idle';
 	let connections: C[] = [];
 	/**
-	 * Writes the list back to the server store (installed by load): resolves
-	 * once the write landed, rejects when it failed.
+	 * Writes a change to the server store, after the changes before it
+	 * (installed by load): resolves once the write landed, rejects when it
+	 * failed.
 	 */
-	let persist: ((list: C[]) => Promise<void>) | null = null;
+	let persist: ((change: (list: C[]) => C[]) => Promise<void>) | null = null;
 	const listeners = new Set<() => void>();
 	/** Upserts that arrived before this realm's owner load finished. */
 	const pendingUpserts: PendingUpsert<C>[] = [];
@@ -187,27 +191,55 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 	};
 
 	/**
-	 * Notifies subscribers and writes the list through to the server store.
+	 * Builds one load's writer. Its writes run one after another, each on the
+	 * list the one before it left, so a change that failed is in no later
+	 * write. A change joins the list once its write landed.
 	 *
-	 * @param next - The new list.
-	 * @returns Resolves once the write landed; rejects when it failed or this
-	 *          realm does not own the list. Callers that need nothing durable
-	 *          may ignore it.
+	 * @param client - The client the list was loaded with.
+	 * @returns The writer.
 	 */
-	const commit = (next: C[]): Promise<void> => {
+	const createWriter = (client: RocketRideClient): NonNullable<typeof persist> => {
+		let last: Promise<void> = Promise.resolve();
+		const write: NonNullable<typeof persist> = (change) => {
+			const written = last.then(async () => {
+				if (persist !== write) throw new Error('the saved-connection list was reloaded or closed before this change was written');
+				const next = change(connections);
+				try {
+					await client.fsWriteJson(storePath, next);
+				} catch (err) {
+					log(`${logPrefix} failed to persist connections`, err);
+					throw err;
+				}
+				// Reloaded or closed meanwhile: the list is no longer this writer's
+				if (persist !== write) return;
+				connections = next;
+				notify();
+			});
+			last = written.catch(() => undefined);
+			return written;
+		};
+		return write;
+	};
+
+	/**
+	 * Writes a change through to the server store.
+	 *
+	 * @param change - The new list, from the current one.
+	 * @returns Resolves once the write landed; rejects when it failed or this
+	 *          realm has no writer. Callers that need nothing durable may
+	 *          ignore it.
+	 */
+	const commit = (change: (list: C[]) => C[]): Promise<void> => {
 		// No writer = not the owner realm, or the owner's load is still in
 		// flight. A commit here could never persist and would be overwritten by
 		// the next load — and a commit onto the empty bootstrap list would WIPE
 		// the file. Refuse; saves go through upsert (which queues), deletes
 		// only exist where the loaded list is on screen.
 		if (!persist) {
-			log(`${logPrefix} connection mutation ignored: this document does not own the saved-connection list`);
-			return observed(Promise.reject(new Error(NOT_OWNER)));
+			log(`${logPrefix} connection mutation ignored: ${NO_WRITER}`);
+			return observed(Promise.reject(new Error(NO_WRITER)));
 		}
-		connections = next;
-		const written = observed(persist(next));
-		notify();
-		return written;
+		return observed(persist(change));
 	};
 
 	/**
@@ -222,8 +254,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			if (loadFailure) return observed(Promise.reject(loadFailure.error));
 			return observed(new Promise<void>((resolve, reject) => { pendingUpserts.push({ conn, resolve, reject }); }));
 		}
-		const at = connections.findIndex((c) => c.id === conn.id);
-		return commit(at < 0 ? [...connections, conn] : connections.map((c) => (c.id === conn.id ? conn : c)));
+		return commit((list) => (list.some((c) => c.id === conn.id) ? list.map((c) => (c.id === conn.id ? conn : c)) : [...list, conn]));
 	};
 
 	/** Looks a record up by id. */
@@ -275,13 +306,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 			}
 			if (seq !== loadSeq) return;
 			connections = list;
-			persist = (next) => client.fsWriteJson(storePath, next).then(
-				() => undefined,
-				(err: unknown) => {
-					log(`${logPrefix} failed to persist connections`, err);
-					throw err;
-				},
-			);
+			persist = createWriter(client);
 			status = 'ready';
 			notify();
 			// Upserts that raced the load (channel saves landing while the file was
@@ -329,9 +354,7 @@ export function createSavedConnectionsStore<C extends SavedConnectionBase>(optio
 		list: () => connections,
 		status: () => status,
 		upsert,
-		remove(id) {
-			void commit(connections.filter((c) => c.id !== id));
-		},
+		remove: (id) => commit((list) => list.filter((c) => c.id !== id)),
 		get,
 		useList: () => useSyncExternalStore(subscribe, () => connections),
 		useStatus: () => useSyncExternalStore(subscribe, () => status),
