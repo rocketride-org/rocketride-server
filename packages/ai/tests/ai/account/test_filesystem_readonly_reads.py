@@ -120,7 +120,7 @@ async def test_windows_read_lock_opens_existing_readonly_lockfile_for_shared_loc
                 raise PermissionError(errno.EACCES, 'read-only lock file')
         return real_open(path, flags, *args, **kwargs)
 
-    async def fake_acquire(lock_fd, shared=False):
+    async def fake_acquire(lock_fd, shared=False, filename=''):
         acquired.append((lock_fd, shared))
 
     async def fake_release(_lock_fd):

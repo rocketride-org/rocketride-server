@@ -29,6 +29,7 @@ def _boot(monkeypatch, *, require_store=None):
         def use(self, name):
             if name == 'task':
                 self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
+                self.app.state.app_build = SimpleNamespace(start=lambda: None)
 
                 async def _shutdown():
                     seen['shutdown'] += 1
@@ -243,6 +244,7 @@ async def test_run_rollback_completes_when_engine_cancel_arrives_during_shutdown
         def use(self, name):
             if name == 'task':
                 self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
+                self.app.state.app_build = SimpleNamespace(start=lambda: None)
 
                 async def _shutdown():
                     steps.append('end_live_runs_start')

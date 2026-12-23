@@ -35,9 +35,13 @@ if _sys.path and (_sys.path[0].endswith('ai') or _sys.path[0].endswith('ai\\') o
 
 import argparse
 import asyncio
+import errno
+import logging
 import os
+import re
+import socket
 import tempfile
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from rocketlib import warning
 
@@ -47,6 +51,64 @@ from ai.modules.task.launcher import RUNTIMES
 from ai.proc_privacy import make_process_private, should_make_private
 from ai.web import WebServer
 from ai.web.server import is_engine_cancelled
+
+
+def _bind_listen_sockets(server: Any) -> List[socket.socket]:
+    """Bind a fixed TCP port before ``init_account`` writes to the store.
+
+    Returns the bound sockets (passed to ``server.serve(sockets=...)`` so there
+    is no TOCTOU gap), or an empty list for ephemeral port 0, UDS/FD configs,
+    or test doubles. Exits with uvicorn's ``STARTUP_FAILURE`` code (3) if a
+    resolved address cannot be bound (e.g. ``EADDRINUSE``).
+    """
+    uvicorn_server = getattr(server, 'server', None)
+    cfg = getattr(uvicorn_server, 'config', None)
+    if cfg is None or cfg.uds is not None or cfg.fd is not None or not cfg.port:
+        return []
+    try:
+        infos = socket.getaddrinfo(cfg.host or None, cfg.port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+    except OSError as exc:
+        detail = exc.strerror.lower() if exc.strerror else str(exc)
+        logging.getLogger('uvicorn.error').error(
+            'error while attempting to bind on address %r: %s', (cfg.host, cfg.port), detail
+        )
+        raise SystemExit(3) from None
+
+    seen = set()
+    sockets: List[socket.socket] = []
+    last_skipped: Optional[OSError] = None
+    for af, socktype, proto, _canonname, sockaddr in infos:
+        key = (af, socktype, proto, sockaddr)
+        if key in seen:
+            continue
+        seen.add(key)
+        sock: Optional[socket.socket] = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if os.name == 'posix':
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if af == socket.AF_INET6 and hasattr(socket, 'IPV6_V6ONLY'):
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind(sockaddr)
+            sock.listen(getattr(cfg, 'backlog', 2048))
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
+            if exc.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+                last_skipped = exc
+                continue
+            for bound in sockets:
+                bound.close()
+            detail = exc.strerror.lower() if exc.strerror else str(exc)
+            logging.getLogger('uvicorn.error').error(
+                'error while attempting to bind on address %r: %s', sockaddr[:2], detail
+            )
+            raise SystemExit(3) from None
+        sockets.append(sock)
+
+    if not sockets and last_skipped is not None:
+        raise last_skipped
+    return sockets
 
 
 def _make_engine_private() -> None:
@@ -156,6 +218,9 @@ def _require_writable_task_data(path: str = CONST_TASK_DATA_PATH) -> None:
         )
 
 
+_STORE_URL_TOKEN = re.compile(r'[^\s"\'<>()\[\]{},]+')
+
+
 async def _require_store() -> None:
     """Refuse to serve when the store RR_STORE_URL names is missing or cannot be reached.
 
@@ -171,8 +236,18 @@ async def _require_store() -> None:
     Raises:
         SystemExit: The store is missing, cannot be reached, or cannot be opened; the message says what to do.
     """
-    from ai.account.store import Store, StoreUnavailable
+    from ai.account.store import Store, StoreUnavailable, store_display_url
     from ai.web.access_log import redact_text
+
+    def redact(text: str) -> str:
+        """Mask userinfo in store URLs even when the secret holds ``/``, ``?`` or ``#`` before ``@``."""
+
+        def mask_token(match: re.Match) -> str:
+            word = match.group(0)
+            return store_display_url(word) if '://' in word else word
+
+        # Mask userinfo before redact_text so a '?' or sensitive query parameter inside a secret cannot hide the '@'
+        return redact_text(_STORE_URL_TOKEN.sub(mask_token, text))
 
     reach = (
         "Check the server's credentials and network for it (RR_STORE_SECRET_KEY, or the server's own cloud "
@@ -181,18 +256,18 @@ async def _require_store() -> None:
     try:
         store = Store.instance()
     except Exception as e:  # noqa: BLE001 - any failure to open the store refuses the start, named
-        raise SystemExit(redact_text(f'The store RR_STORE_URL names could not be opened: {e}. {reach}')) from None
+        raise SystemExit(redact(f'The store RR_STORE_URL names could not be opened: {e}. {reach}')) from None
     try:
         await store.raw_store().probe()
     except StoreUnavailable as e:
         if e.missing:
             raise SystemExit(
-                redact_text(
+                redact(
                     f'{e.what} (RR_STORE_URL) does not exist. The server never creates its store: create it, '
                     'or point RR_STORE_URL at one that exists, then start the server again.'
                 )
             ) from None
-        raise SystemExit(redact_text(f'{e.what} (RR_STORE_URL) could not be reached: {e.reason}. {reach}')) from None
+        raise SystemExit(redact(f'{e.what} (RR_STORE_URL) could not be reached: {e.reason}. {reach}')) from None
 
 
 def _normalize_modelserver(address: str) -> str:
@@ -370,6 +445,12 @@ async def _prepare_server(
     if is_engine_cancelled():
         return None
 
+    from ai.modules.task.run_log import recover_spool_root
+
+    await recover_spool_root()
+    if is_engine_cancelled():
+        return None
+
     try:
         server.use('task')
     except OutboundStartError as e:
@@ -388,9 +469,17 @@ async def _prepare_server(
     # initialises the database schema before the server starts accepting connections.
     from ai.account import account
 
+    # Claim the listening port before seeding/init touches the store so a second
+    # server that loses a port clash exits without writing anything
+    prepared['sockets'] = _bind_listen_sockets(server)
+
     await account.init_account(server)
     if is_engine_cancelled():
         return None
+
+    # Start the build worker after init_account so incomplete-deploy recovery
+    # finishes before the startup build sweep inspects queued rows
+    server.app.state.app_build.start()
 
     # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
     # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
@@ -467,7 +556,7 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     current = asyncio.current_task()
     watcher = asyncio.create_task(_watch_cancel(current)) if current is not None else None
-    prepared: Dict[str, Any] = {'server': None}
+    prepared: Dict[str, Any] = {'server': None, 'sockets': []}
     server: WebServer | None = None
     pending_exc: BaseException | None = None
     try:
@@ -498,18 +587,31 @@ async def run(config: Dict[str, Any] = None) -> None:
                             pass
 
     rollback_target = server or prepared['server']
+    sockets: List[socket.socket] = prepared['sockets']
     if pending_exc is not None:
+        for sock in sockets:
+            sock.close()
         if rollback_target is not None:
             await _shutdown_prepared_server(rollback_target)
         raise pending_exc
 
     if server is None or is_engine_cancelled():
+        for sock in sockets:
+            sock.close()
         if rollback_target is not None:
             await _shutdown_prepared_server(rollback_target)
         return
 
-    # Start the FastAPI server loop (WebServer.serve owns shutdown on early exit or lifespan completion)
-    await server.serve()
+    # Start the FastAPI server loop on the port claimed before init_account (WebServer.serve owns shutdown on
+    # early exit or lifespan completion)
+    try:
+        if sockets:
+            await server.serve(sockets=sockets)
+        else:
+            await server.serve()
+    finally:
+        for sock in sockets:
+            sock.close()
 
 
 def main():

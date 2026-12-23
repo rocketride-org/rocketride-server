@@ -3488,7 +3488,8 @@ class DataConn(DAPConn):
         max_depth = args.get('max_depth', 50)
         min_pct = args.get('min_pct', 0.1)
         include_system = args.get('include_system', True)
-        result = profiler.report_tree(
+        result = await asyncio.to_thread(
+            profiler.report_tree,
             max_depth=max_depth,
             min_pct=min_pct,
             include_system=include_system,
