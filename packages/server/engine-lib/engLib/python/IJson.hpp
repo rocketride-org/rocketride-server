@@ -173,7 +173,7 @@ public:
             // changed under us
             const auto &key = m_keys[m_at++];
             if (!m_value.isMember(key)) throw std::runtime_error(keysChanged());
-            return py::str(std::string(key));
+            return py::str(key.data(), key.size());
         }
 
         throw py::stop_iteration();
@@ -446,7 +446,7 @@ public:
 
         // Obtain the key names and copy them over
         for (const auto &member : m_pjson->getMemberNames())
-            keys.push_back(member);
+            keys.emplace_back(member.data(), member.size());
 
         // Return the ketys
         return keys;
@@ -475,8 +475,7 @@ public:
         auto keys = m_pjson->getMemberNames();
 
         // Enumerate all the keys and get their values
-        for (auto it = keys.begin(); it != keys.end(); ++it) {
-            const std::string key = *it;
+        for (const auto &key : keys) {
             const py::object value = childValue((*m_pjson)[key]);
 
             // Add each (key, value) tuple to the list
@@ -507,12 +506,12 @@ public:
         auto keys = m_pjson->getMemberNames();
 
         // Walk the keys, get the values
-        for (auto it = keys.begin(); it != keys.end(); ++it) {
-            const std::string key = *it;
+        for (const auto &key : keys) {
             const py::object value = childValue((*m_pjson)[key]);
 
             // Add each (key, value) tuple to the list
-            keyValuePairs.append(py::make_tuple(py::str(key), value));
+            keyValuePairs.append(
+                py::make_tuple(py::str(key.data(), key.size()), value));
         }
 
         // Return the tuples of key/value pairs
@@ -596,7 +595,8 @@ public:
                     // Get the item (what we are looking for) and the value
                     // (what this is)
                     std::string itemString = py::str(item);
-                    std::string valueString = arrayItem.asString();
+                    auto rawValue = arrayItem.asString();
+                    std::string valueString(rawValue.data(), rawValue.size());
 
                     // If this is not it, skip it
                     if (valueString == itemString) return true;
@@ -647,8 +647,11 @@ public:
             if (!m_pjson->isMember((Text)key))
                 throw std::invalid_argument("Key not found");
 
-            // Remove the member
-            m_pjson->removeMember((Text)key);
+            // Remove the member (use pointer+end overload so embedded NULs
+            // are preserved; 1-arg removeMember(JSONCPP_STRING) truncates at \0)
+            json::Value removed;
+            m_pjson->removeMember(key.data(), key.data() + key.size(),
+                                  &removed);
             return;
         }
 
@@ -976,8 +979,10 @@ public:
 
         // If this is an object
         if (m_pjson->isObject()) {
-            for (const auto &member : m_pjson->getMemberNames())
-                keys.push_back('\'' + member + '\'');
+            for (const auto &member : m_pjson->getMemberNames()) {
+                auto quoted = '\'' + member + '\'';
+                keys.emplace_back(quoted.data(), quoted.size());
+            }
             return keys;
         }
 
@@ -1063,7 +1068,8 @@ public:
             py::dict result;
             for (const auto &item : json_obj->getMemberNames()) {
                 auto &value = (*json_obj)[item];
-                result[py::str(item)] = toDictRecurse(&value);
+                result[py::str(item.data(), item.size())] =
+                    toDictRecurse(&value);
             }
             return result;
         } else if (json_obj->isArray()) {
