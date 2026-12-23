@@ -8,8 +8,7 @@
  *
  * The pipelines tool re-exports these from its own `types.ts` so existing
  * pipeline consumers are unchanged; the dependency runs tool -> component,
- * never the reverse. A second consumer (the MCP trace-viewer widget) uses
- * them without depending on the pipelines tool at all.
+ * never the reverse.
  */
 
 /** Raw trace event as received from the server/host. */

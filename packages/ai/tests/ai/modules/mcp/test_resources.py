@@ -36,8 +36,7 @@ async def test_read_pipelines_resource_returns_deploy_list(fake_engine):
 
     payload = json.loads(await read_resource(fake_engine, 'rocketride://pipelines'))
 
-    # The deploy_list tool's payload minus `ok`: the SDK's list envelope
-    # unwrapped, so a truncated first page is visible (count < total).
+    # The SDK's list envelope unwrapped, so a truncated first page is visible (count < total).
     assert payload == {
         'deployments': [FAKE_DEPLOYMENT, {**FAKE_DEPLOYMENT, 'teamId': 'team-2'}],
         'count': 2,
@@ -59,18 +58,12 @@ async def test_read_unknown_resource_raises(fake_engine):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('uri', ['rocketride://pipelines', 'rocketride://status'])
 async def test_read_resource_times_out_on_wedged_engine(monkeypatch, uri):
-    """Resource reads honor the same seam bound as the tool handlers: a
-    wedged engine WS fails the read promptly instead of holding the request
-    open indefinitely.
-    """
+    """A wedged engine connection fails the read promptly instead of holding the request open."""
     import ai.modules.mcp.resources as resources_mod
     from ai.modules.mcp.resources import read_resource
 
     class WedgedEngine:
-        async def deploy_list(self):
-            await asyncio.sleep(3600)
-
-        async def list_tasks(self):
+        async def with_sdk(self, call):
             await asyncio.sleep(3600)
 
     monkeypatch.setattr(resources_mod, 'DEFAULT_TIMEOUT_SECONDS', 0.01)
