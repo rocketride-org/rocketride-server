@@ -217,9 +217,10 @@ name, `<namespace>.<name>`. Every node RocketRide ships is `rocketride.<name>`
 (`rocketride.webhook`, `rocketride.llm_openai`); a bare `webhook` is refused. A provider
 not in the catalog does not exist — never guess provider names.
 
-### `config` (object, required)
+### `config` (object)
 
-**Every component must have a `config` object**, even `{}` — a missing `config` is rejected
+Write a `config` object on every component, even `{}`. A component without one, or with
+`null`, is read as having an empty one; any other value that is not an object is rejected
 with `missing 'config' object`. Common shapes:
 
 - LLMs: `{ "connection": "<name>", "model": "<id>" }`; the node holds no key (see Connections). A local model (`llm_ollama`) declares no connection: `{ "serverbase": "<url>", "model": "<id>" }`
@@ -1740,11 +1741,14 @@ Validation errors (pipeline rejected before running):
 | --- | --- |
 | `'pipeline.components' must be an array` | Missing/malformed `components` — provide the array, first |
 | `Component 'id' must be a non-empty string` / `Duplicate component` / `'provider' must be a non-empty string` | Every component needs a unique string id and a catalog provider name |
-| `missing 'config' object` | Add `config` to the component (at minimum `{}`) |
+| `missing 'config' object` | The component's `config` is a text, a list or a number — make it an object (at minimum `{}`) |
 | `config 'profile' must be a non-empty string` / `config missing profile object '<name>'` | `profile` must be a string; a same-named section, if present, must be an object |
 | `input has unknown lane <lane>` | Use a lane name from the catalog |
 | `input references unknown component id:` / `control references unknown component id:` | `from` must name an existing component |
 | `'pipeline.source' references unknown component id:` | Point `source` at a real component id |
+| `'pipeline.source' must be a non-empty string` | `source` is a number, `true` or a non-empty list or object — write one component's id (an empty list or object, like `false`, counts as no `source`) |
+| `"<id>" is not a source: its node ... cannot start a pipeline` | `source` names a component whose node is no source — name a source component |
+| `"roots" must be a list of storage paths` / `roots: '<path>' names no team or org tree` | Write `roots` as a list of `@<team>/...` or `@org/...` paths, or leave it out |
 | `Pipeline has multiple source components, please specify one explicitly` | Two+ `mode: "Source"` components — add top-level `source` (or pass `source` to `client.use()`) |
 | `...must not be shared with the main pipeline or another start` | Sub-pipeline node also reachable from a start — make the sub-pipeline self-contained (ownership rule 3) |
 | `...is reachable from two control roots...a node has exactly one lifecycle owner` | Node shared between two invoke nodes' sub-pipelines — one sub-pipeline per invoke node (rule 2) |
