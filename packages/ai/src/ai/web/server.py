@@ -78,6 +78,8 @@ from ai.constants import (
 )
 from ai.web import exception, error, Result
 from ai.account import account, AccountInfo, Reporter
+from ai.common.retired_tokens import RETIRED_TASK_TOKEN_AUTH_MESSAGE, is_retired_task_token
+from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE
 from ai.modules import ALL as ALLOWED_MODULES
 from .access_log import install_access_log_redaction
 from .middleware import AuthMiddleware
@@ -90,6 +92,7 @@ from .denied import (
 )
 
 __all__ = ['WebServer', 'AccountInfo']
+
 
 # Remove event loop - use default which should be ProactorEventLoop
 # # Check if running on Windows
@@ -693,6 +696,8 @@ class WebServer:
             except PermissionError as e:
                 # Authenticator explicitly denied access (known-bad credential)
                 debug(f'auth: PermissionError from authenticator: {str(e)}')
+                if is_retired_task_token(authorization):
+                    return (401, RETIRED_TASK_TOKEN_AUTH_MESSAGE)
                 return (401, 'Authentication failed')
             except Exception as e:
                 # Authenticator raised an unexpected error — treat as a bad-request failure
@@ -704,7 +709,17 @@ class WebServer:
             account_info = await self.account.authenticate(authorization)
             if not account_info:
                 # Built-in authenticator also rejected the credential
+                if is_retired_task_token(authorization):
+                    return (401, RETIRED_TASK_TOKEN_AUTH_MESSAGE)
                 return (401, 'Invalid authorization provided')
+            if (
+                isinstance(account_info, tuple)
+                and len(account_info) == 2
+                and account_info[0] == 401
+                and is_retired_task_token(authorization)
+                and account_info[1] != CLIENT_KEY_ONLY_MESSAGE
+            ):
+                return (401, RETIRED_TASK_TOKEN_AUTH_MESSAGE)
             return account_info
         except Exception as e:
             # Built-in authenticator raised an unexpected error
@@ -820,10 +835,11 @@ class WebServer:
             Returns:
                 Response with 401 status and formatted error message
             """
+            text_message = CONST_OTHER_TEXT if message == RETIRED_TASK_TOKEN_AUTH_MESSAGE else CONST_ACCESS_DENIED_TEXT
             result = _format_error(
                 message,
                 error_code=401,
-                text_message=CONST_ACCESS_DENIED_TEXT,
+                text_message=text_message,
                 html_message=CONST_ACCESS_DENIED_HTML,
             )
             # _format_error hands back a bare (code, message) tuple when the

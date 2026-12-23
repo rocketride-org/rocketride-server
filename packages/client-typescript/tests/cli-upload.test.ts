@@ -283,3 +283,40 @@ describe('rocketride upload: an entry the system cannot stat costs nothing else'
 		expect(sent.sort()).toEqual(['good.txt', 'linked.txt']);
 	});
 });
+
+describe('rocketride upload: --pipeline cleanup on file preparation failure', () => {
+	it('terminates a started pipeline when preparing upload files throws', async () => {
+		const prevToken = process.env.ROCKETRIDE_TOKEN;
+		delete process.env.ROCKETRIDE_TOKEN;
+		try {
+			const sample = write('sample.txt', 'hello');
+			const pipe = write(
+				'p.pipe',
+				JSON.stringify({ components: [{ id: 'in', provider: 'webhook', config: {} }], source: 'in', schema: 2, project_id: 'p1' })
+			);
+			const terminate = jest.fn(async (_token: string) => undefined);
+			const sendFiles = jest.fn();
+			const use = jest.fn(async () => {
+				fs.unlinkSync(sample);
+				return { token: 'started-tok-123' };
+			});
+			jest.spyOn(common, 'connectClient').mockResolvedValue({
+				use,
+				sendFiles,
+				terminate,
+			} as unknown as RocketRideClient);
+
+			const program = new Command();
+			registerTaskCommands(program);
+			await program.parseAsync(['upload', sample, '--pipeline', pipe], { from: 'user' });
+
+			expect(process.exitCode).not.toBe(0);
+			expect(use).toHaveBeenCalledTimes(1);
+			expect(sendFiles).not.toHaveBeenCalled();
+			expect(terminate).toHaveBeenCalledWith('started-tok-123');
+		} finally {
+			if (prevToken === undefined) delete process.env.ROCKETRIDE_TOKEN;
+			else process.env.ROCKETRIDE_TOKEN = prevToken;
+		}
+	});
+});
