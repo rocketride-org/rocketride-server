@@ -121,6 +121,9 @@ const POLL_MS = 15_000;
 /** The most thinking rows an answer keeps. */
 const THINKING_MAX = 200;
 
+/** Why a save stored nothing: the conversation's file is gone. */
+const DELETED = 'it was deleted.';
+
 /** The stand-in title of a conversation before its first request. */
 const UNTITLED = 'New session';
 
@@ -354,8 +357,8 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			try {
 				const stored = await session.saveRows(ownRows());
 				if (!stored) {
-					setSaveError('it was deleted.');
-					return 'it was deleted.';
+					setSaveError(DELETED);
+					return DELETED;
 				}
 				unsavedRef.current = false;
 				setSaveError(null);
@@ -440,8 +443,12 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			const send = async (): Promise<void> => {
 				if (queued) {
 					updateBody<AnswerBodyData>(answerId, ({ queued: _waited, ...d }) => ({ ...d, startedAt: Date.now() }));
-					// step: other tabs read from the store that it no longer waits
-					void save(title);
+					// step: other tabs read from the store that it no longer waits; a conversation deleted while it waited sends nothing more
+					if ((await save(title)) === DELETED) {
+						updateBody<AnswerBodyData>(answerId, (d) => ({ ...d, state: 'failed', endedAt: Date.now(), error: 'The conversation was deleted before this was sent.' }));
+						void settled(title, answerId);
+						return;
+					}
 				}
 				const rows = rowsRef.current;
 				const history = asks ? historyOf(rows.slice(0, rows.findIndex((row) => row.id === questionId))) : [];

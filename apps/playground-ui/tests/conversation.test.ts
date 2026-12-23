@@ -348,6 +348,19 @@ test('a question sent while an answer runs waits for it, and its history holds t
 	assert.deepEqual(pane.rows(), ['q1', 're q1', 'q2', 'failed', 'q3', 're q3']);
 });
 
+test('a question waiting in a conversation that is deleted is not sent, nor is the one after it', async () => {
+	const pane = await openPane(null);
+	await ask(pane, 'q1');
+	await ask(pane, 'q2');
+	await ask(pane, 'q3');
+	const id = pane.api().savedId!;
+	await deleteConversation(id);
+	await answer('q1');
+	assert.deepEqual(sent.map((s) => s.text), ['q1']);
+	assert.deepEqual(pane.rows(), ['q1', 're q1', 'q2', 'failed', 'q3', 'failed']);
+	assert.equal(files.has(path(id)), false);
+});
+
 test('a conversation that could not be saved says so until a save succeeds; one deleted meanwhile is not brought back', async () => {
 	const pane = await openPane(null);
 	writesFail = true;

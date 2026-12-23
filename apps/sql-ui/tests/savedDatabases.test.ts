@@ -288,6 +288,30 @@ describe('a change made while another tab changed the list', () => {
 		assert.deepEqual(store.writes.at(-1), [{ ...RECORD, id: listed.id }, OLD_DIRECT, PIPELINE]);
 	});
 
+	it('deletes no other outdated record when the one meant, stored exactly like it, was set up again in the other tab', async () => {
+		// Two records with no id that store the same thing
+		const twin = { name: 'Twin', mode: 'pipeline', nodeId: 'db_1' };
+		const store = storeClient([twin, twin]);
+		await saved.loadSavedDatabases(store.client);
+		const first = saved.getOutdatedDatabases()[0]!;
+		otherTabStores(store.file, [RECORD, twin]);
+		await saved.deleteSavedDatabase(first.id);
+		assert.deepEqual(JSON.parse(store.file.json!), [RECORD, twin]);
+
+		// The one left is deleted by the id it is now listed under
+		await saved.deleteSavedDatabase(saved.getOutdatedDatabases()[0]!.id);
+		assert.deepEqual(JSON.parse(store.file.json!), [RECORD]);
+	});
+
+	it('deletes both of two outdated records stored alike, one after the other', async () => {
+		const twin = { name: 'Twin', mode: 'pipeline', nodeId: 'db_1' };
+		const store = storeClient([twin, twin]);
+		await saved.loadSavedDatabases(store.client);
+		const [first, second] = saved.getOutdatedDatabases();
+		await Promise.all([saved.deleteSavedDatabase(first!.id), saved.deleteSavedDatabase(second!.id)]);
+		assert.deepEqual(JSON.parse(store.file.json!), []);
+	});
+
 	it('leaves an unchanged record the same object, so its open document stays as it is', async () => {
 		const store = storeClient([RECORD]);
 		await saved.loadSavedDatabases(store.client);

@@ -301,7 +301,9 @@ interface StoredEntry {
  * The entries of the store file. The first current record holding an id
  * keeps it. An outdated one, or another record of that id, keeps the id this
  * realm already lists it under, else its own when it is free, else gets a new
- * one.
+ * one. When the file holds fewer entries alike than this realm lists, another
+ * tab changed one of them and nothing says which: those left get new ids, so a
+ * change meant for the one that is gone never lands on another.
  *
  * @param file - What the file holds; undefined for no file.
  * @returns The entries, in the file's order.
@@ -321,13 +323,21 @@ function entriesOf(file: unknown): StoredEntry[] {
 	});
 
 	// Step 2: every other entry, by the id it is already listed under when it has one
+	const bytesAt = file.map((stored: unknown, index) => (records[index] ? null : JSON.stringify(stored)));
+	const listedAs = new Map<string, string[]>();
+	for (const [id, was] of outdatedStored) {
+		const bytes = JSON.stringify(was);
+		if (!taken.has(id)) listedAs.set(bytes, [...(listedAs.get(bytes) ?? []), id]);
+	}
 	return file.map((stored: unknown, index) => {
 		const record = records[index] ?? null;
 		if (record) return { id: record.id, stored, record };
-		const bytes = JSON.stringify(stored);
-		const listed = [...outdatedStored].find(([id, was]) => !taken.has(id) && JSON.stringify(was) === bytes)?.[0];
+		const bytes = bytesAt[index]!;
+		const ids = listedAs.get(bytes) ?? [];
+		const unsure = ids.length > bytesAt.filter((other) => other === bytes).length;
+		const listed = ids.find((listedId) => !taken.has(listedId));
 		const own = isObject(stored) && isText(stored.id) && !taken.has(stored.id) ? stored.id : undefined;
-		const id = listed ?? own ?? `outdated-${newDatabaseId()}`;
+		const id = (unsure ? undefined : (listed ?? own)) ?? `outdated-${newDatabaseId()}`;
 		taken.add(id);
 		return { id, stored, record };
 	});
@@ -377,14 +387,20 @@ function change(edit: (entries: StoredEntry[]) => StoredEntry[]): Promise<void> 
 		const client = writer;
 		if (!client) throw whyNoWriter();
 		let written: unknown[] | undefined;
+		let edited: StoredEntry[] = [];
 		try {
-			written = await updateStoredJson(client, STORE_PATH, (file) => edit(entriesOf(file)).map((entry) => entry.record ?? entry.stored));
+			written = await updateStoredJson(client, STORE_PATH, (file) => {
+				edited = edit(entriesOf(file));
+				return edited.map((entry) => entry.record ?? entry.stored);
+			});
 		} catch (err) {
 			console.log('[sql-ui] failed to persist databases', err);
 			throw err;
 		}
 		// The store was reset while the write was on its way
 		if (writer !== client) return;
+		// The outdated entries keep the ids this change knew them by
+		outdatedStored = new Map(edited.filter((entry) => !entry.record).map(({ id, stored }) => [id, stored]));
 		show(entriesOf(written));
 		notify();
 	}));
