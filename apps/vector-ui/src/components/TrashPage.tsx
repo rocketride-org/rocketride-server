@@ -25,7 +25,7 @@ import { READ_ONLY, useWriteAccess } from './useWriteAccess';
 
 const styles = {
 	body: { display: 'flex', flexDirection: 'column', gap: 12, height: '100%' } as CSSProperties,
-	count: { fontSize: 12.5, whiteSpace: 'nowrap', color: 'var(--rr-text-secondary)' } as CSSProperties,
+	count: { alignSelf: 'center', fontSize: 12.5, whiteSpace: 'nowrap', color: 'var(--rr-text-secondary)' } as CSSProperties,
 };
 
 /** No row ticked. */
