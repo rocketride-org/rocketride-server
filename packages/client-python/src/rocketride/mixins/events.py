@@ -436,6 +436,39 @@ class EventMixin(DAPClient):
 
         await super().on_connect_error(error)
 
+    def _account_pushed(self, account: Dict[str, Any]) -> None:
+        """
+        Keep a pushed account as the signed-in one.
+
+        What the server does (``serverFeatures``) is said once, at login: an
+        update keeps it. The pushed ``userToken`` is blank by design, and a
+        blank one never replaces the signed-in ``userToken`` or the key a
+        reconnect signs in with. While signed out there is no account to
+        update, and the push makes none. One that arrives while a login waits
+        for its answer is kept for that login.
+
+        Args:
+            account: The ``apaext_account`` body, a whole ConnectResult.
+        """
+        # A login waiting for its answer applies the newest push once it has
+        # stored the answer (``_internal_login``): applied now, the answer
+        # would replace it, or with no account yet it would be dropped
+        if getattr(self, '_login_pending', False):
+            self._login_push = account
+            return
+        signed_in = getattr(self, '_connect_result', None)
+        if signed_in is None:
+            return
+        updated = dict(account)
+        if 'serverFeatures' in signed_in:
+            updated['serverFeatures'] = signed_in['serverFeatures']
+        if not updated.get('userToken') and 'userToken' in signed_in:
+            updated['userToken'] = signed_in['userToken']
+        self._connect_result = updated
+        # The key comes from the push itself, never from the account a caller was given
+        if account.get('userToken'):
+            self._apikey = account['userToken']
+
     async def on_event(self, message: Dict[str, Any]) -> None:
         """
         Handle incoming events from the RocketRide server.
@@ -487,6 +520,11 @@ class EventMixin(DAPClient):
 
         # Forward to VS Code debugger if available
         self._send_vscode_event(event_type=event_type, body=event_body)
+
+        # The server pushed the whole account again: what get_account_info() answers,
+        # before the caller's own handler below reads it
+        if event_type == 'apaext_account' and isinstance(event_body, dict):
+            self._account_pushed(event_body)
 
         # Dispatch pipe-scoped SSE events to the registered DataPipe callback,
         # by the request tree (never by the slot, which the next pipe reuses)
