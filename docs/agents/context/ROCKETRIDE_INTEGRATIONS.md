@@ -26,8 +26,9 @@ code.
 ## MCP: the built-in MCP server
 
 RocketRide has a built-in MCP server. It uses Streamable HTTP, is stateless, and serves
-33 tools (32 on an engine that is not bound to localhost, because `send_files` is only
-offered on a local engine). Any MCP client that supports Streamable HTTP can connect.
+five tools: `search`, `execute_read`, `execute_write`, `execute_destructive` and
+`upload_file`. `search` finds the RocketRide function or published pipe for a task, and
+the execute tools run it. Any MCP client that supports Streamable HTTP can connect.
 
 | Where | Address |
 |---|---|
@@ -115,8 +116,8 @@ unencrypted. Three rules apply:
    a self-hosted engine it must equal that URL exactly. `MCP_EXPECTED_AUDIENCE` is also
    needed, but only when the engine is not bound to localhost. API key sign-in needs neither
    to sign in.
-4. Upload links follow `MCP_RESOURCE_IDENTIFIER`, never `RR_MCP_ENGINE_URI`. The link a
-   file-drop tool returns (`upload_url`) names the MCP server's own address. With only
+4. Upload links follow `MCP_RESOURCE_IDENTIFIER`, never `RR_MCP_ENGINE_URI`. The link
+   `upload_file` returns (`upload_url`) names the MCP server's own address. With only
    `RR_MCP_ENGINE_URI=wss://<public host>` set, tool calls reach the engine but the link
    still names this machine (for the Docker image, `http://127.0.0.1:5565`), so a client
    elsewhere sends its upload to itself. For clients on other machines also set
@@ -125,9 +126,9 @@ unencrypted. Three rules apply:
    `http://127.0.0.1:<port>`.
 
 A reverse proxy in front of an engine bound to localhost makes remote callers look local:
-`send_files`, which uploads files from the engine host's own disk, is then offered to anyone
-with a valid key. Behind a proxy, run the engine on a bind that is not localhost, so
-`send_files` is not offered. Then limit the engine port to the proxy with a host firewall
+`upload_file` then downloads attached files from any address, private ones included, for anyone
+with a valid key. Behind a proxy, run the engine on a bind that is not localhost, so downloads
+reach public addresses only. Then limit the engine port to the proxy with a host firewall
 or a private network; otherwise clients can reach the engine directly and skip the TLS
 proxy and its access rules.
 
@@ -432,7 +433,7 @@ in on typed lanes, and the pipeline's first answer is automatically sent back to
 3. Author the pipeline with a `telegram` source.
 4. Make sure the person who runs it (or their team, or the workspace) has an OpenAI connection
    named `OpenAI`: the LLM node (`llm_openai_1` below) names it, and its config holds no key.
-   Over MCP, `list_integrations` gives the setup steps. Then start the pipeline.
+   Over MCP, `describe_component` gives the setup steps. Then start the pipeline.
 
 Node configuration (`connection` at the root of `config`; the other fields live under
 `config.parameters`):

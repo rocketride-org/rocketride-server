@@ -57,6 +57,7 @@ Transport security:
 """
 
 import logging
+import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
 # InsecureTransportError is re-exported here: build_providers raises it, so
@@ -112,9 +113,9 @@ def _build_resource(config: Any) -> Any:
 
 
 def _exporter_headers(config: Any) -> Optional[Dict[str, str]]:
-    """Return explicit headers, or None so OTEL_EXPORTER_OTLP_HEADERS applies."""
+    """Return explicit headers with lowercase keys, or None so OTEL_EXPORTER_OTLP_HEADERS applies."""
     headers = getattr(config, 'headers', None)
-    return dict(headers) if headers else None
+    return {k.lower(): v for k, v in headers.items()} if headers else None
 
 
 def _no_redirect_session() -> Any:
@@ -140,6 +141,83 @@ def _no_redirect_session() -> Any:
             return super().send(request, **kwargs)
 
     return _NoRedirectSession()
+
+
+def _compression_header(exporter: Any) -> Optional[str]:
+    """Return the exporter's active compression encoding, or None when uncompressed."""
+    compression = getattr(exporter, '_compression', None)
+    comp_val = getattr(compression, 'value', None)
+    if isinstance(comp_val, str) and comp_val != 'none':
+        return comp_val
+    return None
+
+
+def _default_http_headers(exporter: Any) -> Dict[str, str]:
+    """Return the OTLP/HTTP exporter's built-in transport headers (without env-var headers)."""
+    try:
+        from opentelemetry.exporter.otlp.proto.http import _OTLP_HTTP_HEADERS  # type: ignore[attr-defined]
+
+        defaults = {k.lower(): v for k, v in _OTLP_HTTP_HEADERS.items()}
+    except ImportError:
+        defaults = {'content-type': 'application/x-protobuf'}
+    comp_val = _compression_header(exporter)
+    if comp_val is not None:
+        defaults['content-encoding'] = comp_val
+    return defaults
+
+
+def _replace_http_headers(exporter: Any, explicit_headers: Dict[str, str]) -> None:
+    """Drop ambient OTEL_EXPORTER_OTLP_*HEADERS merged by OTLP/HTTP exporters.
+
+    ``opentelemetry-exporter-otlp-proto-http`` merges constructor ``headers`` on
+    top of ``OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS`` / ``OTEL_EXPORTER_OTLP_HEADERS``,
+    whereas ``opentelemetry-exporter-otlp-proto-grpc`` replaces them and
+    ``validate_transport_security`` assumes replacement. Rebuild the exporter's
+    headers from OTLP's default transport headers plus ``explicit_headers`` only,
+    without mutating ``os.environ``.
+    """
+    client = getattr(exporter, '_client', None)
+    target = getattr(client, '_headers', None) if client is not None else getattr(exporter, '_headers', None)
+    if not isinstance(target, dict):
+        from .config import ENV_OTLP_HEADERS, ENV_OTLP_METRICS_HEADERS, ENV_OTLP_TRACES_HEADERS
+
+        ambient = [
+            v for v in (ENV_OTLP_HEADERS, ENV_OTLP_TRACES_HEADERS, ENV_OTLP_METRICS_HEADERS) if os.environ.get(v)
+        ]
+        if ambient:
+            raise RuntimeError(
+                f'Cannot strip ambient OTLP header env vars ({", ".join(ambient)}) from {type(exporter).__name__}: '
+                'unrecognized header storage layout'
+            )
+        logger.warning('Cannot replace HTTP headers on %s: unrecognized header storage layout', type(exporter).__name__)
+        return
+
+    rebuilt = _default_http_headers(exporter)
+    for key, value in explicit_headers.items():
+        for existing in [ek for ek in rebuilt if ek.lower() == key.lower()]:
+            del rebuilt[existing]
+        rebuilt[key] = value
+    # Preserve the exporter's selected compression encoding: the HTTP exporter
+    # compresses the payload independently of the header, so explicit headers
+    # must not overwrite Content-Encoding and mislabel compressed bytes.
+    comp_val = _compression_header(exporter)
+    if comp_val is not None:
+        for existing in [ek for ek in rebuilt if ek.lower() == 'content-encoding']:
+            del rebuilt[existing]
+        rebuilt['content-encoding'] = comp_val
+
+    old_keys = set(target.keys())
+    target.clear()
+    target.update(rebuilt)
+
+    # Older OTLP/HTTP exporters (< 1.45) also copy merged headers onto exporter._session.headers.
+    if client is None:
+        session = getattr(exporter, '_session', None)
+        session_headers = getattr(session, 'headers', None)
+        if session_headers is not None:
+            for k in old_keys:
+                session_headers.pop(k, None)
+            session_headers.update(rebuilt)
 
 
 def _http_exporter_kwargs(exporter_cls: Any) -> Dict[str, Any]:
@@ -181,8 +259,12 @@ def _build_span_exporter(config: Any) -> Any:
 
     extra = _http_exporter_kwargs(OTLPSpanExporter)
     if config.endpoint:
-        return OTLPSpanExporter(endpoint=_resolve_endpoint(config.endpoint, 'v1/traces'), headers=headers, **extra)
-    return OTLPSpanExporter(headers=headers, **extra)
+        exporter = OTLPSpanExporter(endpoint=_resolve_endpoint(config.endpoint, 'v1/traces'), headers=headers, **extra)
+    else:
+        exporter = OTLPSpanExporter(headers=headers, **extra)
+    if headers:
+        _replace_http_headers(exporter, headers)
+    return exporter
 
 
 def _build_metric_exporter(config: Any) -> Any:
@@ -207,8 +289,14 @@ def _build_metric_exporter(config: Any) -> Any:
 
     extra = _http_exporter_kwargs(OTLPMetricExporter)
     if config.endpoint:
-        return OTLPMetricExporter(endpoint=_resolve_endpoint(config.endpoint, 'v1/metrics'), headers=headers, **extra)
-    return OTLPMetricExporter(headers=headers, **extra)
+        exporter = OTLPMetricExporter(
+            endpoint=_resolve_endpoint(config.endpoint, 'v1/metrics'), headers=headers, **extra
+        )
+    else:
+        exporter = OTLPMetricExporter(headers=headers, **extra)
+    if headers:
+        _replace_http_headers(exporter, headers)
+    return exporter
 
 
 def build_providers(

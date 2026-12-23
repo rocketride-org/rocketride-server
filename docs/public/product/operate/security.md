@@ -160,6 +160,17 @@ whatever `RR_SUBPROCESS_ENV` says:
   or falls inside a variable or family it never passes) is refused: the
   engine does not start, and no task starts, until the entry is replaced by
   the names the tasks need. The error names the entry
+- an `RR_SUBPROCESS_ENV` entry naming a vendor tracing or telemetry switch
+  (`LANGSMITH_*`, `LANGCHAIN_*`, `OTEL_*`, `MISTRAL_OTLP_*`,
+  `MISTRAL_SDK_TELEMETRY`, `ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES`), or a prefix
+  spanning or inside one, refuses server start and every task's start, naming
+  the entry. None of these reaches a task by default on any engine; self-hosted
+  opt-in is unchanged
+- Google Cloud Application Default Credentials on `tool_vertex_search` are
+  refused on managed engines, naming Service Account JSON instead (a
+  self-hosted engine may still use ADC on a permitted host). `db_firestore`
+  always requires a Service Account JSON key on both managed and self-hosted
+  engines
 - a variable that passes only by a prefix does
   not pass when its name looks like a secret: a `_`-separated part of it
   starts or ends with `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`,
@@ -196,6 +207,14 @@ whatever `RR_SUBPROCESS_ENV` says:
   option, never its value. A `--trace` value that is not the engine's own
   trace level names (such as `debugOut`), separated by commas without spaces,
   refuses the run; the same holds for the `trace` parameter of `POST /task`
+
+On every engine, hosted or self-hosted, `HYDRA_DB_BASE_URL`, `REDUCTO_BASE_URL`,
+`TWELVELABS_BASE_URL`, and `LLAMA_CLOUD_BASE_URL` are no longer read by their
+nodes; set the address in the node's connection (Custom endpoint or region).
+While one is set in the engine's environment (for `HYDRA_DB_BASE_URL`, when it
+names an endpoint other than the public API), any pipeline holding its node is
+refused before start, even when the variable is not opted in via
+`RR_SUBPROCESS_ENV`.
 
 On every engine, hosted or self-hosted, a pipeline may not hold the engine's
 `$ENV[...]` macro, which would read the engine's own environment: whatever
@@ -367,8 +386,12 @@ reaches the engine.
 
 A Webhook, Chat, or Dropper source node generates no credential of its own.
 When the pipeline starts, the node's Endpoint Info shows its address,
-`developerId.pipelineId.source`, and its URL, `<server>/webhook/<address>`.
-Every request carries an account API key (`rr_...`) in the
+`developerId.pipelineId.source`, and its URL, `<server>/webhook/<address>`. The
+server's HTTP data doors are `<server>/webhook/<address>` and
+`<server>/task/data/<address>`. A key scoped to one exact endpoint (not a `.*`
+pattern) may also post to the bare `/webhook`. The 3.x paths
+`/webhook/{project_id}/{source}` and `/task/data/{project_id}/{source}` are
+gone. Every request carries an account API key (`rr_...`) in the
 `Authorization: Bearer <key>` header, and the server checks on every call that
 the key's account may send to that address. Whose key is on the request is who
 pays. A URL never carries a credential: `?auth=` is not accepted. The URL may
@@ -379,7 +402,9 @@ key's frozen team refuses every other team root.
 - **Endpoint-scoped key** - minted from the Endpoint Info panel: permission
   `task.data` on that one address, frozen to your home team. Hand this one to
   external systems that can set a request header (n8n, scripts, partners); it
-  reaches nothing else. A native provider webhook that cannot add a header,
+  reaches nothing else. An `endpoints`-scoped key never resolves `@spec` — its
+  name calls start at `@me`, so use a full account key or the IDE to test
+  against a Play'd run. A native provider webhook that cannot add a header,
   such as GitHub's or Stripe's (they sign the request with their own secret),
   needs an HTTPS relay that verifies the provider's signature, then adds the
   key and forwards the request: the server does not check provider signatures.

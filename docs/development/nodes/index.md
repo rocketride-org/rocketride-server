@@ -555,9 +555,9 @@ standalone catalog nodes.
      and raises `aborted_commit` (nothing was committed); `begin()`
      acknowledges it and opens a new transaction. A statement outside any
      transaction is a unit of its own and is not affected.
-   - **Limits.** `max_rows` above 25,000, or a result over 1 MiB (the most
+   - **Limits.** `max_rows` above 25,000, or a result over 16 MiB (the most
      one door reply holds), fails the call (`overflow`) and rolls back its
-     unit; a request over 1 MiB is refused before it runs. Every operation
+     unit; a request over 16 MiB is refused before it runs. Every operation
      runs 30 seconds at most, whatever `timeout` asks for (the larger
      default of `execute` is cut to it), and past that it is stopped as a
      timeout (inside a transaction, the transaction ends: see above). One
@@ -997,8 +997,11 @@ contract above. In order:
    with the license header only.
 3. **Configuration.** Replace `Config.getNodeConfig(...)` and
    `getMultiProviderConfig(...)` (both deleted) with `self.config` in
-   `IGlobal` and `self.settings` in `IInstance`. A `param`-flagged key is read
-   from `self.settings`; `self.config` refuses it.
+   `IGlobal` and `self.settings` in `IInstance`. Both are read-only properties
+   on the base classes: remove any 1.x class attributes (`config = None`,
+   `settings = None`) that would shadow them, and remove assignments such as
+   `self.config = ...` or `self.config = None` in `beginGlobal`/`endGlobal`.
+   A `param`-flagged key is read from `self.settings`; `self.config` refuses it.
 4. **Validation.** Delete the `OPEN_MODE.CONFIG` guards and move semantic
    checks into an import-light `IValidator.py`. Heavy imports may move to the
    top of `IGlobal.py` and `IInstance.py`.

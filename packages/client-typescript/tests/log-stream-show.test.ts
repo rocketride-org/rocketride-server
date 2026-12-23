@@ -284,4 +284,32 @@ describe('LogEventStream disk first', () => {
 		expect(seqsOf(items)).toEqual([8, 10, 11]);
 		session.closeEventStream();
 	});
+
+	it('getChapters() rejects after closeEventStream() without sending RPCs', async () => {
+		// Cold closed session: no chapters RPC sent
+		const coldClient = recordedRun();
+		const { session: cold } = open(coldClient);
+		cold.closeEventStream();
+		await expect(cold.getChapters()).rejects.toThrow('LogEventStream is closed');
+		expect(coldClient.readLog).toEqual([]);
+
+		// Warm closed session: cached timeline does not bypass closed guard
+		const warmClient = recordedRun();
+		const { session: warm } = open(warmClient);
+		expect(await warm.getChapters()).toHaveLength(1);
+		warm.closeEventStream();
+		await expect(warm.getChapters()).rejects.toThrow('LogEventStream is closed');
+		expect(warmClient.readLog).toEqual(['chapters']);
+
+		// Close during an in-flight refresh: late reply does not populate timeline and call rejects
+		const inflightClient = recordedRun();
+		const release = inflightClient.stall();
+		const { session: inflight } = open(inflightClient);
+		const pending = inflight.getChapters();
+		await Promise.resolve();
+		inflight.closeEventStream();
+		release();
+		await expect(pending).rejects.toThrow('LogEventStream is closed');
+		expect((inflight as unknown as { timeline: unknown }).timeline).toBeNull();
+	});
 });

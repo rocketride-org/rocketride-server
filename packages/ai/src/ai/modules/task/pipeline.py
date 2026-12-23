@@ -2,7 +2,7 @@
 
 import math
 import re
-from typing import Any, Callable, Collection, Dict, Optional
+from typing import Any, Callable, Collection, Dict, List, Optional
 
 #: The pipeline format marker: every pipeline document carries it as its root ``schema``.
 PIPELINE_FORMAT_SCHEMA = 2
@@ -143,7 +143,7 @@ def node_name_problem(
         elif source:
             is_source = component_id == source
         else:
-            is_source = str(config.get('mode', '')).lower() == 'source'
+            is_source = str(config.get('mode', '')).lower() == 'source' or is_implicit_source_node(provider)
         source_type = config.get('type') if is_source else None
         if isinstance(source_type, str) and source_type.lower() != provider.lower():
             return (
@@ -452,24 +452,108 @@ def without_notes(pipeline: Dict[str, Any]) -> Dict[str, Any]:
     return {**pipeline, 'components': [component for component in components if not is_note(component)]}
 
 
+_SOURCE_CLASS_TYPE = 'source'
+
+
+def _short_property_name(name: Any) -> Optional[str]:
+    if not isinstance(name, str) or not name:
+        return None
+    return name.rsplit('.', 1)[-1]
+
+
+def _resolved_property_name(prop: Any, prop_defs: Dict[str, Any]) -> Optional[str]:
+    if isinstance(prop, str):
+        original_id: Optional[str] = prop
+        field: Dict[str, Any] = {}
+        next_id: Optional[str] = prop
+    elif isinstance(prop, dict):
+        base = prop.get('base')
+        if isinstance(base, str) and base:
+            original_id = base
+            field = {k: v for k, v in prop.items() if k != 'base'}
+            next_id = base
+        else:
+            return _short_property_name(prop.get('name'))
+    else:
+        return None
+
+    followed = set()
+    while next_id and next_id not in followed:
+        followed.add(next_id)
+        resolved = prop_defs.get(next_id)
+        if not isinstance(resolved, dict):
+            break
+        merged = {k: v for k, v in resolved.items() if k != 'base'}
+        merged.update(field)
+        field = merged
+        parent = resolved.get('base')
+        next_id = parent if isinstance(parent, str) and parent else None
+
+    explicit = field.get('name')
+    return _short_property_name(explicit if isinstance(explicit, str) and explicit else original_id)
+
+
+def _declares_top_level_mode(definition: Dict[str, Any]) -> bool:
+    raw_defs = definition.get('propertyDefinitions')
+    prop_defs = raw_defs if isinstance(raw_defs, dict) else {}
+    return any(_resolved_property_name(prop, prop_defs) == 'mode' for prop in definition.get('properties') or [])
+
+
+def is_implicit_source_node(provider: Any) -> bool:
+    """Whether ``provider`` is a ``source`` node whose schema declares no top-level ``mode`` property."""
+    if not isinstance(provider, str) or not provider:
+        return False
+    from rocketlib import IJson, getServiceDefinition, getServiceSchema
+
+    from . import node_store
+
+    schema: Optional[Dict[str, Any]] = None
+    definition = getServiceDefinition(provider)
+    if definition is not None:
+        definition = IJson.toDict(definition)
+        raw_schema = getServiceSchema(provider)
+        schema = IJson.toDict(raw_schema) if raw_schema is not None else None
+    else:
+        definition = node_store.served(provider)
+        try:
+            schema = node_store.schema(provider)
+        except KeyError:
+            schema = None
+    if not isinstance(definition, dict):
+        return False
+    class_types = definition.get('classType')
+    if isinstance(class_types, str):
+        class_types = [class_types]
+    if not (isinstance(class_types, list) and _SOURCE_CLASS_TYPE in class_types):
+        return False
+    if isinstance(schema, dict) and isinstance(schema.get('properties'), list):
+        return not any(isinstance(prop, dict) and prop.get('name') == 'mode' for prop in schema['properties'])
+    return not _declares_top_level_mode(definition)
+
+
 def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:
     """Find the implied source component from a pipeline's components list.
 
-    Scans components for exactly one with config.mode == 'Source'.
+    Prefers explicit ``config.mode == 'Source'`` markers; when none are marked,
+    falls back to components whose provider is a ``source`` node whose schema
+    declares no top-level ``mode`` property.
 
     Returns:
         The source component ID, or None if no source component found.
 
     Raises:
-        ValueError: If multiple source components are found, or a component or its config is not an object.
+        MultipleSourcesError: If the chosen candidate set has multiple source components.
+        ValueError: If a component or its config is not an object.
     """
-    seen_source = False
-    source_id = None
+    marked: List[Optional[str]] = []
+    implicit: List[Optional[str]] = []
     for position, component in enumerate(pipeline.get('components', []), start=1):
         config = component_config(component, position)
         if config.get('mode', '') == 'Source':
-            if seen_source:
-                raise MultipleSourcesError('Pipeline has multiple source components, please specify one explicitly')
-            seen_source = True
-            source_id = component.get('id', None)
-    return source_id
+            marked.append(component.get('id', None))
+        elif is_implicit_source_node(component.get('provider')):
+            implicit.append(component.get('id', None))
+    candidates = marked or implicit
+    if len(candidates) > 1:
+        raise MultipleSourcesError('Pipeline has multiple source components, please specify one explicitly')
+    return candidates[0] if candidates else None

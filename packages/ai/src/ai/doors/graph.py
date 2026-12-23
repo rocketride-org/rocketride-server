@@ -87,6 +87,7 @@ from .backend import (
     DoorRefusal,
     Target,
     pg_connect_args,
+    reply_bytes,
 )
 from .values import decode_params, encode_value
 
@@ -126,7 +127,7 @@ NO_AGE_EXTENSION = 'the graph database does not have the Apache AGE extension in
 AGE_VERSION_WARNING = 'no Cypher rules for Apache AGE {version}; using the strict AGE {default} rules'
 TIME_OVER = 'the graph operation ran over its timeout of {seconds:g} s and was stopped'
 _TOO_LARGE = (
-    f'The result is larger than {MAX_REPLY_BYTES} bytes (1 MiB), the most one graph door reply holds: nothing of '
+    f'The result is larger than {MAX_REPLY_BYTES} bytes (16 MiB), the most one graph door reply holds: nothing of '
     'it was returned and nothing of it was committed. Ask for fewer rows or smaller values (a LIMIT, or the '
     'properties needed instead of whole nodes, relationships or paths).'
 )
@@ -711,13 +712,18 @@ class GraphBackend:
     def _rows(self, plan: TranslatedQuery, fetched: List[Any], max_rows: int) -> Tuple[List[Dict[str, Any]], bool]:
         """Each row's agtype values decoded and written as the node reads them; past MAX_REPLY_BYTES an ``overflow``."""
         rows: List[Dict[str, Any]] = []
-        # Measured as the rows will travel: "[]", each row's compact JSON and the comma after it
-        size = 2
+        # Measured as the service measures the reply, before the plan's transaction commits: the body with no
+        # rows (its columns, and the version warning when this reply will carry it, as _op_query decides), then
+        # each row and the comma after it
+        envelope: Dict[str, Any] = {'columns': list(plan.columns), 'rows': [], 'more': False}
+        if self._version_warning and not self._query_warned:
+            envelope['warnings'] = [self._version_warning]
+        size = reply_bytes(envelope)
         for values in fetched[:max_rows]:
             # Each value decoded (agtype to Python), then written for the wire (values.py's tags); the decode is
             # held to the operation's time
             row = encode_value(decode_row(plan, values, check=self._check))
-            size += len(json.dumps(row, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) + 1
+            size += reply_bytes(row) + 1
             if size > MAX_REPLY_BYTES:
                 raise DoorQueryFailure(KIND_OVERFLOW, _TOO_LARGE)
             rows.append(row)

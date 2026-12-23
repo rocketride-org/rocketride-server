@@ -80,6 +80,41 @@ MAX_READ_LIMIT = 4 * 1024 * 1024  # 4 MB
 # existing (e.g. a directory, or heavy concurrent writes) can't spin forever.
 MAX_COLLISION_SUFFIX = 100
 
+# The folder ``self.files`` is rooted at, as the caller's own file tree names it
+# (``ai.account.file_store.NODE_STORAGE``). The sink writes relative to it, but
+# reports each file at ``<folder>/<path>``, the path the caller's ``fs_*``
+# calls (SDK, MCP fs_read) take as-is.
+NODE_STORAGE_FOLDER = '.node-storage'
+
+
+def caller_path(store_path: str, org_id: str = '') -> str:
+    """
+    Where the caller's own ``fs_*`` calls find a file the node wrote at ``store_path`` in ``self.files``.
+
+    ``self.files`` is rooted at the ``.node-storage`` folder of the scope its
+    path names (``file_store.node_storage_root``): for a person's own scope
+    (plain path or ``@me/``) when ``org_id`` is set, that folder is
+    ``.node-storage/<org_id>``; for teams, orgs, and org-less servers it is
+    ``.node-storage``. Nothing is widened: the path names the same file in the
+    same scope, in the spelling the caller's file tree uses.
+
+    Args:
+        store_path: The path the node wrote, relative to ``self.files``.
+        org_id: The caller's organization id, included under ``.node-storage``
+            for the caller's own scope (plain path or ``@me/``).
+
+    Returns:
+        The path in the caller's files.
+    """
+    # Step 1: the segments as the server reads them (file_store.normalize_path): '/' only, no empty or '.' ones
+    segments = [part for part in store_path.replace('\\', '/').split('/') if part not in ('', '.')]
+
+    # Step 2: a path beginning with a scope word keeps it first: one '@' word, or '=team/<tid>'
+    word = 1 if segments[0].startswith('@') else 2 if segments[0].startswith('=') else 0
+    is_user_scope = word == 0 or segments[0].lower() == '@me'
+    prefix = [NODE_STORAGE_FOLDER, org_id] if (is_user_scope and org_id) else [NODE_STORAGE_FOLDER]
+    return '/'.join(segments[:word] + prefix + segments[word:])
+
 
 # Map each @tool_function name to the node policy's allow-flag that gates it.
 # Used by ``_collect_tool_methods`` to hide disabled tools from the agent
@@ -471,10 +506,15 @@ class IInstance(IInstanceBase):
     def _sink_emit(self, refs: list[dict]) -> None:
         """Emit one JSON reference per persisted file on the ``json`` lane.
 
-        The payload is ``{'path': <store-relative path>}`` plus a ``'url'`` key
-        when a signed download URL was resolved (``emitUrl`` on). Plain JSON —
-        no Doc/chunkId semantics — so downstream JSON consumers get the refs
-        without vector-store metadata riding along.
+        The payload is ``{'path': <path in the caller's files>}`` plus a ``'url'``
+        key when a signed download URL was resolved (``emitUrl`` on). ``path`` is
+        where the caller's own ``fs_*`` calls find the file
+        (``.node-storage/output/x.md``), not the path relative to
+        ``self.files`` the sink wrote it at (``output/x.md``): a run with a
+        caller writes in that caller's own ``.node-storage``, and their plain
+        paths resolve in their own tree. Plain JSON — no Doc/chunkId
+        semantics — so downstream JSON consumers get the refs without
+        vector-store metadata riding along.
         """
         # A skipped write yields None; dropping those keeps refs to files actually written.
         refs = [ref for ref in refs if ref]
@@ -482,8 +522,10 @@ class IInstance(IInstanceBase):
             return
         if 'json' not in self.instance.getListeners():
             return
+        caller = getattr(self, 'caller', None)
+        org_id = getattr(caller, 'orgId', '') if getattr(caller, 'userId', '') else ''
         for ref in refs:
-            payload = {'path': ref['storePath']}
+            payload = {'path': caller_path(ref['storePath'], org_id)}
             if ref.get('url'):
                 payload['url'] = ref['url']
             self.instance.writeJson(payload)
