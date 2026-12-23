@@ -57,9 +57,6 @@ import type { CredentialScopes, CredentialTypeScope, ServiceProperty } from 'roc
 // LEVELS
 // =============================================================================
 
-/** Who owns a connection: the person, a team, or the workspace (the server's `org`). */
-export type LevelKind = 'user' | 'team' | 'org';
-
 /** One level, addressed: a team level names its team. */
 export type LevelRef = { kind: 'user' } | { kind: 'team'; teamId: string } | { kind: 'org' };
 

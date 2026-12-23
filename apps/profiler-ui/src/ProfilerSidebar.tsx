@@ -122,13 +122,13 @@ const styles = {
 	/** Start button colour. */
 	startButton: {
 		background: 'var(--rr-brand)',
-		color: '#fff',
+		color: 'var(--rr-fg-button)',
 	} as CSSProperties,
 
 	/** Stop button colour. */
 	stopButton: {
-		background: 'var(--rr-error, #f44747)',
-		color: '#fff',
+		background: 'var(--rr-color-error)',
+		color: 'var(--rr-fg-button)',
 	} as CSSProperties,
 
 	/** Quiet secondary button (View Report, Reset Root). */
@@ -145,13 +145,13 @@ const styles = {
 		fontSize: 12,
 		border: '1px solid var(--rr-border)',
 		...(active
-			? { background: 'rgba(40, 167, 69, 0.15)', borderColor: 'rgba(40, 167, 69, 0.4)' }
-			: { background: 'rgba(108, 117, 125, 0.1)', borderColor: 'rgba(108, 117, 125, 0.3)' }),
+			? { background: 'color-mix(in srgb, var(--rr-color-success) 15%, transparent)', borderColor: 'color-mix(in srgb, var(--rr-color-success) 40%, transparent)' }
+			: { background: 'var(--rr-bg-toolbar-hover)', borderColor: 'var(--rr-border-hover)' }),
 	}),
 
 	/** Error text. */
 	error: {
-		color: 'var(--rr-error, #f44747)',
+		color: 'var(--rr-color-error)',
 		fontSize: 12,
 	} as CSSProperties,
 
