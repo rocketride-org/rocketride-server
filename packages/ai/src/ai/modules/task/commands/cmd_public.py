@@ -45,7 +45,7 @@ import os
 import sys
 from typing import TYPE_CHECKING, Dict, Any
 
-from rocketlib import debug, getVersion
+from rocketlib import debug, getVersion, warning
 from ai.common.dap import DAPConn, TransportBase
 from ai.account import account
 from ai.constants import CONST_WIRE_PROTOCOL
@@ -183,9 +183,16 @@ class PublicCommands(DAPConn):
         one it searches the store's ``@public`` rung. The store is never
         listed: there is no request that answers the whole public rung.
 
+        ``'search'`` is the MCP ``search`` tool's mode (MCP plan 4.2), signed-in
+        only: the functions and pipes matching ``query`` that the caller may
+        see, best first, at most ``count`` (``catalog_search``). Who the
+        caller is, and so what they may see, comes from the session alone.
+
         Args:
             request: Raw DAP request dict with optional arguments:
-                kind (str): "app" (default) or "pipe"
+                kind (str): "app" (default), "pipe" or "search"
+                query (str): the search text ("search")
+                count (int): the most hits, 1 to 20 (default 5; "search")
                 action (str): "list" or "get" (default "list"; apps)
                 offset (int): pagination offset (default 0)
                 limit (int): page size (default 20, max 100)
@@ -198,15 +205,53 @@ class PublicCommands(DAPConn):
         Returns:
             DAP response with ``{ apps, total, offset, limit }`` in the body;
             a pipe entry carries ``kind: 'pipe'``, ``pipe`` (the address) and
-            ``rung``.
+            ``rung``. A search answers ``{ results, count, match }``.
         """
         args = request.get('arguments') or {}
         kind = args.get('kind') or 'app'
         if kind == 'pipe':
             return await self._pipe_catalog(request, args)
+        if kind == 'search':
+            return await self._search(request, args)
         if kind != 'app':
-            return self.build_error(request, f'Unknown catalog kind {kind!r} (use "app" or "pipe")')
+            return self.build_error(request, f'Unknown catalog kind {kind!r} (use "app", "pipe" or "search")')
         return await account.handle_public(self, request)
+
+    async def _search(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The MCP search: what the signed-in caller may find for ``query``.
+
+        Args:
+            request: Raw DAP request dict.
+            args: Its arguments (``query``, ``count``); any other is ignored.
+
+        Returns:
+            DAP response with ``{ results, count, match }``, or the refusal
+            (not signed in, a bad argument, the index unreachable).
+        """
+        from ai.modules.task.catalog_search import MAX_COUNT, search_catalog
+
+        # Step 1: a signed-in caller and well-formed arguments
+        info = getattr(self, '_account_info', None)
+        if info is None or not getattr(info, 'userId', None):
+            return self.build_error(request, 'Sign in to search')
+        query = args.get('query')
+        if not isinstance(query, str) or not query.strip():
+            return self.build_error(request, 'query must be a non-empty string')
+        count = args.get('count', 5)
+        if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
+            return self.build_error(request, f'count must be an integer from 1 to {MAX_COUNT}')
+
+        # Step 2: the search, on this engine's own address
+        engine_uri = f'http://localhost:{self._server._server.get_port()}'
+        try:
+            found = await search_catalog(account, info, query.strip(), count, engine_uri)
+        except PermissionError as exc:
+            return self.build_error(request, str(exc))
+        except Exception as exc:
+            warning(f'[public] catalog search failed: {type(exc).__name__}: {exc}')
+            return self.build_error(request, 'Search is unavailable right now')
+        return self.build_response(request, body={**found, 'count': len(found['results'])})
 
     async def _pipe_catalog(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """

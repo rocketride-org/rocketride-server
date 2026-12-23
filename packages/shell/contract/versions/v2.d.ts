@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV2 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T18:37:07.673Z
-// Source commit: bba5724187c2387cfd050b307ec6ff2615b1b212
+// Generated:     2026-12-23T18:51:43.596Z
+// Source commit: 3c41d644f3a97f5ab05fe609bda50c77a7ccf528
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -729,6 +729,8 @@ export interface ServiceSummary {
      * own. Declared by sources only; a source that declares none is a scan.
      */
     sourceKind?: "request" | "listener" | "scan";
+    /** The most the node can do with any settings; a node that declares none counts as `destructive`. */
+    permission?: "read" | "write" | "destructive";
     /** Tile/card rendering hint for the pipeline editor. */
     tile?: Record<string, unknown>;
     /**
@@ -1378,6 +1380,8 @@ export interface DocFilter {
     nodeId?: string;
     /** Filter to documents from a specific parent file or folder path. */
     parent?: string;
+    /** Only return documents whose parent is one of these paths. An empty list returns none. */
+    parents?: string[];
     /** Filter to documents with names matching this pattern. */
     name?: string;
     /** Only return documents the user has these permission levels for. Respects access controls. */
@@ -3084,6 +3088,8 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
+    /** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
+    tool?: boolean;
     /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
     items?: {
         type: string;
@@ -3101,10 +3107,20 @@ export interface PipeInterfaces {
     name?: string;
     /** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
     teamId?: string;
+    /** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
+    app?: AppPipeRef;
+    /** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
+    runKind?: "dev" | "deploy";
     /** The map. */
     interfaces: PipeInterfaceMap;
     /** What each source is, by its address; absent on a server that predates it. */
     sources?: PipeSourceMap;
+    /**
+     * The most the pipeline can do with any settings: the most permissive of its
+     * nodes'. A node that declares none, one you are not served, and a node a
+     * user published count as `destructive`. Absent on a server that predates it.
+     */
+    permission?: "read" | "write" | "destructive";
     /** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
     parameters?: PipeParameter[];
 }
@@ -6569,9 +6585,8 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next statement or commit fails with the code
- * `PIPE_RECLAIMED` and the transaction has ended: nothing of it is committed
- * but what no rollback undoes (above), and `rollback()` answers `ok: true`.
+ * After a reap the next call on the transaction fails with the server's
+ * error, and nothing of it is committed but what no rollback undoes (above).
  */
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
@@ -6614,9 +6629,7 @@ export interface DatabaseTransaction {
      * transaction has ended. A refusal carries the PipeException `code`
      * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
      * statement or insert batch ran in it, savepoint statements aside), so
-     * nothing of it can be in the database. The code `PIPE_RECLAIMED` says the
-     * pipe was reaped idle before the commit, which never ran: nothing was
-     * committed either. Every other failure (any other
+     * nothing of it can be in the database. Every other failure (any other
      * refusal, the database failing the COMMIT, an answer that never came)
      * leaves the outcome unknown: some or all of it may have been committed.
      */
@@ -6627,7 +6640,7 @@ export interface DatabaseTransaction {
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
      * `ok: true` only when it certainly ended without a commit (rolled back,
-     * closed, reaped idle, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
      * once the pipe has closed when another rollback or close is still under
      * way; `ok: false` when it committed or when a commit's outcome is unknown
      * (any other commit failure, or an answer that never came or has not come
@@ -7002,48 +7015,6 @@ export declare class DatabaseApi {
         sequelizeOptions?: import("sequelize").Options;
     }): import("sequelize").Sequelize;
 }
-/**
- * Whether a path's file name is `.npmrc`, the one file a pack is refused for
- * by its content.
- *
- * Read as `isEnvFile` reads a name (any case, either reading of the name,
- * without leading whitespace or trailing dots and whitespace), and by its 8.3
- * short name (`NPMRC~1`). The name alone refuses nothing: an `.npmrc` is
- * refused only when `npmrcHoldsToken` finds a registry credential in it.
- * Mirrors the Python SDK's and the server's `is_npmrc_file`.
- *
- * @param path - A file path, relative or absolute, with `/` or `\` separators.
- * @returns True when the file name is `.npmrc`.
- */
-export declare function isNpmrcFile(path: string): boolean;
-/**
- * Whether an `.npmrc`'s content holds a registry credential, which refuses
- * the pack carrying it.
- *
- * The content is read as npm reads it (UTF-8, ini 2.0.0's `decode`): lines
- * split at `\r` and `\n`; a key is the text before a line's first `=`, the
- * value the text after it; each is trimmed of every whitespace JavaScript's
- * `trim` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
- * spaces), unquoted from a matching pair of `"` or `'` (then JSON-parsed when
- * it parses, and used as `String()` gives it: `'["_authToken"]'` is the key
- * `_authToken`), and otherwise cut at an inline `;` or `#` comment; a key
- * ending `[]` is an array key. A credential is a key whose last
- * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case),
- * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`),
- * quoted or not. A value that is exactly an environment reference after that
- * reading (`${NPM_TOKEN}`, `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret
- * and is not one; `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A
- * commented-out credential ships in the file all the same, so a comment line
- * is read without its markers, and every piece of a line between unescaped
- * comment markers is read as a line too, however many markers stand before
- * it (one pass, linear in the line's length). An `.npmrc` without one is
- * plain registry config and packs. Mirrors the Python SDK's and the server's
- * `npmrc_holds_token`.
- *
- * @param content - The file's bytes.
- * @returns True when a line sets one of the credential keys.
- */
-export declare function npmrcHoldsToken(content: Uint8Array): boolean;
 /** The result of {@link scaffoldPipe}. */
 export interface CreatedPipe {
     /** Workspace-relative POSIX path of the created folder. */
@@ -8818,7 +8789,9 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address.
+     * from its service's declaration, by the same address. `permission` is the
+     * most the pipeline can do (`read`, `write` or `destructive`), the most
+     * permissive of its nodes'.
      *
      * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
      *                  `submit()`, and the map covers the whole pipe whichever source is named.
@@ -10058,51 +10031,6 @@ export declare function resolveTeamArg(input: string, _teams: DeployTeamRef[]): 
  * @returns The basename without its `.pipe` extension.
  */
 export declare function pipelineNameFromPath(filePath: string): string;
-/**
- * The app-folder-relative path the server will look for when a manifest declares an icon or
- * readme, or why it would look for none.
- *
- * Asked of the declaration as the manifest wrote it, before anything is resolved: the pack carries
- * it as written, and the server validates it again (`_safe_asset_rel`) and SKIPS an asset it
- * refuses without a word, so the app publishes without the icon its manifest promises. Resolving
- * first hid two of these: `missing/../icon.png` collapses into a file that does exist, and an
- * absolute path pointing INSIDE the folder resolves to itself.
- *
- * @param declared - The path as the manifest wrote it, with or without a leading `./`.
- * @returns The path as the server reads it, or the reason as a fragment that follows the asset name.
- */
-export declare function appAssetPath(declared: string): {
-    rel: string;
-    why?: undefined;
-} | {
-    rel?: undefined;
-    why: string;
-};
-/**
- * Why what stands at a declared asset's path is not an asset.
- *
- * @param declared - The path as the manifest wrote it.
- * @param rel - The path `appAssetPath` read from it.
- * @param kind - What is there: null for nothing, 'other' for neither a file nor a folder.
- * @returns The reason as a fragment that follows the asset name, or undefined for a file.
- */
-export declare function appAssetProblem(declared: string, rel: string, kind: "file" | "dir" | "other" | null): string | undefined;
-/**
- * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
- *
- * Normalization and validation travel together on purpose. They were split once -- preflight
- * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
- * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
- * checks then asked about the workspace root itself and passed. A preflight that approves what the
- * deploy will reject is worse than one that is merely strict.
- *
- * @param item - The entry exactly as the manifest spells it.
- * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
- */
-export declare function readIncludeEntry(item: string): {
-    entry: string;
-    problem: string | null;
-};
 interface ShellConnectionState {
     /**
      * The realm's RocketRideClient, or `null` while the realm has none yet.

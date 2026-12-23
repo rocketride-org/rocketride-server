@@ -2,6 +2,7 @@
 	"title": "Gmail",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_gmail://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

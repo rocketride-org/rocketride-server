@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from ai.modules.mcp import credentials as creds
+from ai.modules.mcp.redact import clean_text
 
 #: The repository root: packages/ai/tests/ai/modules/mcp/ is six levels below it.
 REPO_ROOT = Path(__file__).resolve().parents[6]
@@ -348,3 +349,38 @@ def test_no_engine_resolved_node_reply_holds_a_placeholder():
         assert '${' not in _catalog_reply(spec), name
         if spec.connection is None:
             assert creds.evaluate(spec)['status'] == creds.SET_ON_NODE, name
+
+
+# A secret field whose name alone is an ordinary word. FalkorDB's url and MongoDB Atlas's host hold a
+# login only as ``user:password@``, which clean_text cuts from any URL; Guild's keyId is the key's id,
+# useless without its keySecret.
+_PLAIN_NAMES = {'url', 'host', 'keyId'}
+
+
+def _secret_fields(value: Any, name: str = '') -> set:
+    """The short name of every property flagged ``secret`` in a services file."""
+    if isinstance(value, dict):
+        own = {name.split('.')[-1]} if value.get('secret') is True and name else set()
+        return own.union(*(_secret_fields(item, key) for key, item in value.items()))
+    if isinstance(value, list):
+        return set().union(*(_secret_fields(item, name) for item in value))
+    return set()
+
+
+def test_errors_clean_every_secret_field_a_connection_holds():
+    """Error text that repeats a connection's fields never shows a secret one's value to the model."""
+    strip_jsonc = _strip_jsonc()
+    fields = set()
+    for path in sorted(NODES_DIR.glob('*/services*.json')):
+        fields |= _secret_fields(json.loads(strip_jsonc(path.read_text(encoding='utf-8'))))
+    assert {'serviceAccountKey', 'grant', 'connectionSshKey', 'webhookUrl'} <= fields, fields
+
+    shown = [
+        text
+        for field in sorted(fields - _PLAIN_NAMES)
+        for text in (f'{field}=hunter2zz', f'"{field}": "hunter2zz"', f"{{'{field}': 'hunter2zz'}}")
+        if 'hunter2zz' in clean_text(text)
+    ]
+    assert shown == []
+    for url in ('redis://default:hunter2zz@db.example:6379', 'mongodb+srv://u:hunter2zz@c0.example.net/x'):
+        assert 'hunter2zz' not in clean_text(f'url={url}') and 'hunter2zz' not in clean_text(f'host: "{url}"')
