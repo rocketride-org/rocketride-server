@@ -4934,7 +4934,7 @@ class TaskEngine(DAPBase):
             copy = {**body, 'controlId': key} if isinstance(body, dict) else body
             writer = writers.get(key)
             if isinstance(copy, dict):
-                self._stamp_control_identity(key, copy)
+                self._stamp_control_identity(key, copy, ended=event_name == 'apaevt_task' and action == 'end')
                 if late:
                     copy['late'] = True
                 # The level its request ran at: one run serves requests at several
@@ -5077,7 +5077,7 @@ class TaskEngine(DAPBase):
             withheld = {**event, 'body': credential_scrub.WITHHELD}
             return withheld, withheld
 
-    def _stamp_control_identity(self, key: str, body: Dict[str, Any]) -> None:
+    def _stamp_control_identity(self, key: str, body: Dict[str, Any], *, ended: bool = False) -> None:
         """
         Stamp the receiving control's identity on its copy of an event.
 
@@ -5089,6 +5089,7 @@ class TaskEngine(DAPBase):
         Args:
             key: The receiving control's registry key.
             body: The control's copy of the body, updated in place.
+            ended: The event says the run ended: it names the version that did (``TaskControl.ended_body``).
         """
         try:
             control = self._server.control_by_key(key)
@@ -5099,6 +5100,8 @@ class TaskEngine(DAPBase):
         # The control's full address, rung and version: what a client matches
         # the run to its own pipeline by (project and source are not unique)
         body.update(control.run_identity())
+        if ended:
+            body.update(control.ended_body(body))
         body['runKind'] = control.run_kind or body.get('runKind')
         if control.teamId:
             body['teamId'] = control.teamId
@@ -5517,6 +5520,29 @@ class TaskEngine(DAPBase):
         )
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
+        """
+        The run-log writer of the control ``key``, opened on first use (``_find_run_log``).
+
+        The version moves the control made while its log was closed are written to it first
+        (``run_log.record_moves``).
+
+        Args:
+            key: The control's registry key.
+
+        Returns:
+            The writer, or None (``_find_run_log``).
+        """
+        writer = await self._find_run_log(key)
+        if writer is not None:
+            try:
+                control = self._server.control_by_key(key)
+            except Exception:
+                control = None
+            if getattr(control, 'unlogged_moves', None):
+                run_log.record_moves(control, writer)
+        return writer
+
+    async def _find_run_log(self, key: str) -> Optional[RunLogWriter]:
         """
         The run-log writer of the control ``key``, opened on first use.
 
