@@ -32,6 +32,11 @@ function listPaths({ input }: ToolCall): unknown {
 	return { success: true, paths: Object.fromEntries(world.paths.slice(offset, offset + limit).map((path) => [path, `id of ${path}`])) };
 }
 
+/** A node with "Allow writes through tools" off: it offers no tool that writes. */
+function refuseWrites({ tool, nodeId }: ToolCall): never {
+	throw new Error(`No handler found for tool "${tool}" on node "${nodeId}"`);
+}
+
 /** What a test reads and sets; each test starts afresh. */
 export const world = {
 	page: undefined as unknown as FakePage,
@@ -41,7 +46,9 @@ export const world = {
 	paths: [] as string[],
 	/** Answers `objdir`, as the tool does over `paths`. */
 	objdir: listPaths as (call: ToolCall) => unknown,
-	/** Answers every tool call but `stats`, `objdir` and the write probe. */
+	/** Answers `soft_delete` and `restore`; a node that takes no writes unless a test says otherwise. */
+	write: refuseWrites as (call: ToolCall) => unknown,
+	/** Answers every other tool call. */
 	answer: (_call: ToolCall): unknown => undefined,
 	/** Answers `stats`. */
 	stats: (): unknown => STATS,
@@ -53,7 +60,7 @@ const CLIENT = {
 		world.calls.push(call);
 		if (call.tool === 'stats') return world.stats();
 		if (call.tool === 'objdir') return world.objdir(call);
-		if (call.tool === 'soft_delete') return { success: false, error: 'writes through tools are off' };
+		if (call.tool === 'soft_delete' || call.tool === 'restore') return world.write(call);
 		return world.answer(call);
 	},
 };
@@ -62,7 +69,7 @@ export const elements = (): FakeElement[] => elementsUnder(world.page.document.b
 export const text = (): string => world.page.document.body.textContent;
 export const role = (name: string): FakeElement[] => elements().filter((e) => e.getAttribute('role') === name);
 /** Each row's cells. */
-export const rows = (): string[][] => role('row').map((row) => elementsUnder(row).map((cell) => cell.textContent));
+export const rows = (): string[][] => role('row').map((row) => elementsUnder(row).filter((e) => e.getAttribute('role') === 'gridcell').map((cell) => cell.textContent));
 /** The calls of one tool. */
 export const callsOf = (tool: string): ToolCall[] => world.calls.filter((c) => c.tool === tool);
 /** The buttons with this name; one that says why it is disabled carries the reason as hidden text after it. */
@@ -89,6 +96,28 @@ export const click = (element: FakeElement): Promise<void> => act(() => element.
 
 /** Types into a field, replacing what it held. */
 export const type = (field: FakeElement, value: string): Promise<void> => act(() => { propsOf(field).onChange!({ target: { value } }); });
+
+/** The nth row of the grid opened last. */
+export const row = (nth: number): FakeElement => elementsUnder(role('grid').at(-1)!).filter((e) => e.getAttribute('role') === 'row')[nth]!;
+
+/** The tick box of the nth row. */
+export const box = (nth: number): FakeElement & { checked?: boolean } => elementsUnder(row(nth)).find((e) => e.tagName === 'INPUT')!;
+
+/** Ticks or unticks the nth row's box, as the mouse does. */
+export const tick = (nth: number): Promise<void> => act(() => {
+	const it = box(nth);
+	it.checked = !it.checked;
+	it.dispatchEvent({ type: 'change' });
+});
+
+/** Presses Space on the nth row, which goes up to what surrounds the grid; says whether the page would still scroll. */
+export async function space(nth: number, target = row(nth)): Promise<boolean> {
+	let scrolls = true;
+	let above = role('grid').at(-1)!.parentNode as FakeElement;
+	while (!propsOf(above).onKeyDown) above = above.parentNode as FakeElement;
+	await act(() => { propsOf(above).onKeyDown!({ key: ' ', target, preventDefault: () => { scrolls = false; } }); });
+	return scrolls;
+}
 
 /** Presses a key on an element. */
 export const key = (element: FakeElement, name: string): Promise<void> => act(() => { propsOf(element).onKeyDown!({ key: name }); });
@@ -123,6 +152,7 @@ export function mountEach(): void {
 		world.calls = [];
 		world.paths = [];
 		world.objdir = listPaths;
+		world.write = refuseWrites;
 		world.stats = () => STATS;
 		connect();
 		const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');

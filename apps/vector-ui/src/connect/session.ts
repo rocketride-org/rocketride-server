@@ -50,6 +50,14 @@ export interface DocumentPage {
 /** The documents asked for per page. */
 export const DOCUMENTS_PER_PAGE = 100;
 
+/** Which documents to list; every one that is not in the trash when nothing is said. */
+export interface DocumentFilter {
+	/** Only those stored under exactly this path. */
+	path?: string;
+	/** Those in the trash instead of the others. */
+	trashed?: boolean;
+}
+
 /** The paths a store's documents were stored under, as far as they were read. */
 export interface PathList {
 	/** The paths, each once. Documents without a path are not in it. */
@@ -131,23 +139,24 @@ function sessionFor(client: ExplorerClient, conn: SavedVectorConnection): Explor
 }
 
 /**
- * Calls a tool that every node with its tools on offers.
+ * Calls a tool that every node with the setting for it on offers.
  *
  * @param client - The realm's client.
  * @param conn - The saved connection.
  * @param tool - The tool's name.
  * @param input - Its arguments.
+ * @param setting - The setting that offers it, by its label.
  * @returns What it answered.
  * @throws The node's sentence when it refuses, what to turn on when it offers
  *         no such tool, or the call's own error.
  */
-async function ask<T>(client: ExplorerClient, conn: SavedVectorConnection, tool: string, input: Record<string, unknown>): Promise<T> {
+async function ask<T>(client: ExplorerClient, conn: SavedVectorConnection, tool: string, input: Record<string, unknown>, setting = 'Expose as tools'): Promise<T> {
 	let answer: T & Refusal;
 	try {
 		answer = await sessionFor(client, conn).invoke(tool, input);
 	} catch (err) {
 		if (!isNoSuchTool(err)) throw err;
-		throw new NodeRefusal(`This node offers no ${tool} tool. Turn on "Expose as tools" in its settings, publish the pipeline again, then try again.`);
+		throw new NodeRefusal(`This node offers no ${tool} tool. Turn on "${setting}" in its settings, publish the pipeline again, then try again.`);
 	}
 	// A tool's own refusal comes back as a value, not as a thrown call.
 	if (!answer.success) throw new NodeRefusal(answer.error || 'The store refused the call.');
@@ -190,14 +199,14 @@ export function readChunks(client: ExplorerClient, conn: SavedVectorConnection, 
  * @param client - The realm's client.
  * @param conn - The saved connection.
  * @param offset - The documents before the page.
- * @param path - Only the documents stored under exactly this path; all of them when left out.
+ * @param filter - Which documents.
  * @returns The page, or null when the store does not list documents.
  * @throws The node's sentence when it refuses, or the call's own error.
  */
-export async function readDocuments(client: ExplorerClient, conn: SavedVectorConnection, offset: number, path?: string): Promise<DocumentPage | null> {
+export async function readDocuments(client: ExplorerClient, conn: SavedVectorConnection, offset: number, { path, trashed }: DocumentFilter = {}): Promise<DocumentPage | null> {
 	let answer: DocumentPage & Refusal;
 	try {
-		answer = await sessionFor(client, conn).invoke('list_documents', { ...(path !== undefined && { parent: path }), offset, limit: DOCUMENTS_PER_PAGE });
+		answer = await sessionFor(client, conn).invoke('list_documents', { ...(path !== undefined && { parent: path }), ...(trashed && { deleted: true }), offset, limit: DOCUMENTS_PER_PAGE });
 	} catch (err) {
 		if (!isNoSuchTool(err)) throw err;
 		// A store that cannot list offers no such tool, and neither does a node whose tools are off: `stats` tells which.
@@ -250,4 +259,19 @@ export async function readWriteAccess(client: ExplorerClient, conn: SavedVectorC
 	if (sentence.includes('requires a non-empty "object_ids"')) return 'writable';
 	if (NO_SUCH_TOOL.test(sentence) || sentence.includes('writes through tools are off')) return 'read-only';
 	return 'unknown';
+}
+
+/**
+ * Takes documents out of the trash, in one call. The ids are sent as they were
+ * listed.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @param ids - The documents' ids.
+ * @returns Whether the store found any of them; true too when it does not say.
+ * @throws As {@link ask}.
+ */
+export async function restoreDocuments(client: ExplorerClient, conn: SavedVectorConnection, ids: string[]): Promise<boolean> {
+	const answer = await ask<{ matched_chunks: number | null }>(client, conn, 'restore', { object_ids: ids }, 'Allow writes through tools');
+	return answer.matched_chunks !== 0;
 }

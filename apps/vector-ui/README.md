@@ -98,3 +98,19 @@ document was moved to the trash or removed meanwhile, the panel shows only what
 the node says. If the call does not get through, it shows why and keeps the
 chunks it had. The node reads 10,000 chunks of a document at most, and the panel
 says when it stopped there. Escape closes the panel.
+
+## Trash
+
+The **Trash** tab lists the documents that were moved to the trash, by this app
+or by anything else that uses the node's `soft_delete` tool: they keep their
+chunks, but no search finds them. Select rows with their boxes, a click, Enter
+or Space, and press **Restore** to put them back, all in one call. The list and
+the Documents tab are then read again; the count on the Overview is read again
+when you press **Refresh** there. Moving to another page starts a new selection.
+If the node refuses or cannot be reached, the tab shows why and keeps the
+selection. Nothing here removes a document for good.
+
+On a read-only node **Restore** is disabled and says which setting to turn on.
+
+The node trims the IDs it is given, so a document whose ID begins or ends with
+a space cannot be restored from here.
