@@ -21,10 +21,10 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 | Tool | Input | Result (key fields) |
 |---|---|---|
-| `list_components` | — | `{ok, components: [{name, category, summary, connection?}], note?}`. **No `lanes`/`invoke`** — wire from the bundled L1 index. `connection` (a credential type) marks a node that runs on an Agent Connections connection; such a node is **hidden** until the caller has a connection of that type, with `note` pointing at `list_integrations`. A node that takes its secret in its own setting is listed: the secret is written in its config. |
-| `describe_component` | `{name}` | Full service definition (the L2 schema), plus `credentials: {status, connection, scopes, setup}` for a node that runs on a connection, or `credentials: {status: "set on the node", setup}` for a node that takes its secret in its own setting (`setup.settings` names each secret setting by `title` and `path`, never a value). |
+| `list_components` | — | `{ok, components: [{name, category, summary, connectionType?, connectionName?}], note?}`. **No `lanes`/`invoke`** — wire from the bundled L1 index. `connectionType` (a connection type) marks a node that takes a connection, and `connectionName` is that type's standard name. Such a node is **hidden** until the standard name finds an active connection of the type for the caller, with `note` pointing at `list_integrations`. Write `"connection": "<connectionName>"` (or another name the user holds) in the node's config. |
+| `describe_component` | `{name}` | Full service definition (the L2 schema), plus `credentials: {status, connectionType, connectionName, scopes, setup}` for a node that takes a connection (`scopes`: the settings the connection narrows). Never a value. |
 | `resolve_config` | `{provider, config?}` | `{ok, provider, resolved, paths, params, paramKeys, hint?}` — what a component config actually becomes at load: schema defaults applied, the selected branch flattened; omit `config` for defaults. `paths` maps each key to where it is stored; `paramKeys` (with a `hint`) names the per-call parameters. A config that does not fit the schema is an error naming the key. |
-| `validate_pipeline` | `{pipeline}` (inline object) | `{ok, errors, warnings}` — the compiler. Zero errors before any run. |
+| `validate_pipeline` | `{pipeline}` (inline object) | `{ok, errors, warnings, credentials}` — the compiler. Zero errors before any run, and every `credentials` entry `bound` (see Integrations / credentials). A deprecated setting or choice in use is a warning. |
 | `describe_pipeline` | `{pipeline}` | Static per-node summary (preflight aid, not a gate). |
 
 ## Execution
@@ -47,9 +47,9 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 ## Run logs (DVR — the debugging evidence)
 
 All keyed by `(projectId, source[, teamId])` **returned by `run_pipeline`/`run_dropper_pipe`** —
-never by task token. Omit `teamId` for your own dev runs. Works for past and live runs.
-Retention: 7 days (dev) / 30 days (deploy). Runs started with `pipelineTraceLevel: "none"` have
-chapters/console but **empty traces**.
+never by task token. Omit `teamId` for your own runs of pipelines you sent. Works for past and live runs.
+Retention: 30 days. A run whose chapter says `traceLevel` `none` has
+chapters/console but usually **empty traces**.
 
 | Tool | Purpose |
 |---|---|
@@ -73,7 +73,7 @@ chapters/console but **empty traces**.
 | `deploy_list` | `{team_id?, page?, page_size?, search?, filters?, sort?}` → `{ok, deployments, count, total, page, pageSize}`. One row per (projectId, teamId); `count` is rows returned, `total` every match. |
 | `deploy_status` | `{project_id, team_id}` → `{ok, deployment}` — version, state, per-source schedules, who deployed it when. |
 | `deploy_versions` | `{project_id, page?, page_size?}` → `{ok, project_id, versions, count, total, page, pageSize}`. Newest first: `version`, `pipelineName`, `comment`, `publishedAt`. |
-| `deploy_set_schedule` | `{project_id, source_id, schedule, team_id, ttl?}` → `{ok, deployment}`. Cron per source (`"manual"` clears); `source_id` must be a source component of the deployed version; schedules fire only while enabled. |
+| `deploy_set_schedule` | `{project_id, source_id, schedule, team_id, ttl?}` → `{ok, deployment}`. Cron per source. To set one, `source_id` must be a source of the deployed version that runs by itself: never a request source (webhook, chat, dropper, tools), and a listener (Telegram, Discord) only with `ttl`. `"manual"` clears, on any component of the deployed version and without `ttl`. Schedules fire only while enabled. |
 | `deploy_enable` | `{project_id, team_id}` → `{ok, deployment}`. Re-arms a disabled deployment's schedules. |
 | `deploy_disable` | `{project_id, team_id}` → `{ok, deployment}`. The kill switch: schedules stop, manual runs refused. |
 | `deploy_remove` | `{project_id, team_id}` → `{ok, deployment}`. Soft remove: leaves listings and its schedules stop firing (running tasks are not terminated); versions and audit history are kept. |
@@ -88,7 +88,8 @@ chapters/console but **empty traces**.
 
 | Tool | Purpose |
 |---|---|
-| `list_integrations` | Bare: per-integration readiness rows. With `{name}`: `{ok, name, title, fields, status, setup}`, plus `connection` and `scopes` for a node that runs on a connection; `fields` lists each secret setting by `path`, `title` and `required`. A row with `connection` runs on an Agent Connections connection of that type (status `connected`/`available`/`unconfirmed`/`unavailable here`, never `configured`): relay its `setup` (add one in Settings > Agent Connections, choose it for the node). A node with no `credentials` block and a secret setting is `set on the node`: its `setup` is `{settings: [{title, path, required}], how, docs}`, and the secret is written in the node's config. Only connection ids, names and levels and secret setting titles and paths are reported. Values never transit MCP, and no reply proposes a placeholder: nothing fills a `${...}` in a pipeline. |
+| `list_integrations` | Bare: per-integration readiness rows `{name, title, status, connectionType?, connectionName?}`. With `{name}`: `{ok, name, title, fields, status, setup}`, plus `connectionType`, `connectionName` and `scopes` for a node that takes a connection. Status: `connected` (the standard name finds an active connection of the type for the user), `not active` (it finds one that is disabled or needs signing in again: a run naming it is refused), `available` (it finds none), `unconfirmed` (a read failed), `unavailable here` (this server does not serve the type). Relay `setup`: the user adds a connection of that type in Settings > Agent Connections, under the standard name or one they choose, and the pipeline writes that name in the node's config, `"connection": "<name>"`. A run finds the name as the user's own, then their home team's, then the workspace's. Connection rows in a reply are `{id, name, level, status}` only. Values never transit MCP, and no reply proposes a placeholder: nothing fills a `${...}` in a pipeline. |
+| `validate_pipeline` (connections) | Its result carries `credentials`: one entry per node that takes a connection, `{node, type, label, name, status: bound \| unbound \| insufficient \| unchecked, reason?, message?, level?, connection?, missing?}`. A tool error from a refused run carries `code`, and for `TASK_AUTH_REQUIRED` its `missing` entries (`{node, type, label, name, reason, level, credentialId, scopes, text}`) and a hint to write `"connection": "<name>"`. |
 
 ## Gaps the skills must compensate for (server-verified, current)
 

@@ -23,7 +23,9 @@
 			"id": "llm_kimi_1",
 			"name": "Kimi (Moonshot)",
 			"provider": "rocketride.llm_kimi",
-			"config": {},
+			"config": {
+				"connection": "Moonshot AI"
+			},
 			"input": [
 				{
 					"lane": "questions",

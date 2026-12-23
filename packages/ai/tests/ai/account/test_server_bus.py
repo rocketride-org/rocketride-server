@@ -30,10 +30,12 @@ import pytest
 
 from ai.account import server_bus
 from ai.account.server_bus import (
+    TOPIC_CONSENT_REVOKED,
     TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_CREDENTIALS_CHANGED,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
+    TOPIC_HOLDS_RELEASE_PUBLISHER,
     TOPIC_HOLDS_RELEASE_TEAM,
     TARGET_KEY_LENGTH,
     TOPICS,
@@ -117,14 +119,30 @@ def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
     assert TOPIC_HOLDS_RELEASE_DEPLOYMENT == 'holds.release_deployment'
     assert TOPIC_HOLDS_RELEASE_TEAM == 'holds.release_team'
     assert TOPIC_HOLDS_RELEASE_ORG == 'holds.release_org'
+    assert TOPIC_HOLDS_RELEASE_PUBLISHER == 'holds.release_publisher'
     assert TOPIC_DOORS_RETIRE_TARGET == 'doors.retire_target'
+    assert TOPIC_CONSENT_REVOKED == 'consent.revoked'
     bound = CONST_SERVER_BUS_MAX_FIELD_LENGTH
     assert {topic: dict(fields) for topic, fields in TOPICS.items()} == {
         TOPIC_CREDENTIALS_CHANGED: {'row_id': bound, 'revoked': 1},
+        # A person who can no longer reach a row: their runs on it end on every process, stamped when heard
+        'credentials.unreachable': {'user_id': bound, 'row_id': bound},
+        TOPIC_CONSENT_REVOKED: {
+            'org_id': bound,
+            'owner_kind': 4,
+            'owner_id': bound,
+            'publisher_org_id': bound,
+            'subject_key': 64,
+        },
         TOPIC_HOLDS_RELEASE_DEPLOYMENT: {'org_id': bound, 'team_id': bound, 'project_id': bound},
         TOPIC_HOLDS_RELEASE_TEAM: {'org_id': bound, 'team_id': bound},
         TOPIC_HOLDS_RELEASE_ORG: {'org_id': bound},
+        TOPIC_HOLDS_RELEASE_PUBLISHER: {'user_id': bound},
         TOPIC_DOORS_RETIRE_TARGET: {'target_key': TARGET_KEY_LENGTH},
+        # A member's waiting consent request was answered or refused: their sessions are refreshed on every process
+        'consent.answered': {'user_id': bound},
+        # A seed wrote node rows: every process reads the types again and its open screens fetch the node list
+        'nodes.changed': {'org_id': bound},
     }
     # read-only: a topic is added in the source, never at run time, and so is a field
     with pytest.raises(TypeError):

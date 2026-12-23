@@ -105,7 +105,7 @@ const styles = {
 		backgroundColor: 'var(--rr-bg-widget)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: '4px',
-		boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+		boxShadow: '0 4px 12px var(--rr-shadow-widget)',
 		zIndex: 51,
 		overflow: 'hidden',
 		fontSize: '12px',

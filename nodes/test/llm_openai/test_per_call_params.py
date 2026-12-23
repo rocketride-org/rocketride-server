@@ -127,7 +127,7 @@ def _replica(server):
     """
     replica = Replica(server, NODE_DIR, 'rocketride.llm_openai', NODE_ID)
     replica._global_class.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
-    replica._global_class.server = StandInServer({'openai': {'apikey': KEY}})
+    replica._global_class.server = StandInServer({'openai': {'apikey': KEY}}, scopes={'openai': {'model': '*'}})
     return replica
 
 
@@ -207,7 +207,7 @@ def test_the_key_is_fetched_once_for_the_iglobal_and_the_clients_closed_at_its_e
         finally:
             replica.end()
 
-    assert fetches == [('openai', ())], 'one fetch, in beginGlobal; none per request'
+    assert fetches == ['openai'], 'one fetch, in beginGlobal; none per request'
     assert [raw.kwargs['api_key'] for raw in BUILT_RAW] == [KEY]
     http_client = BUILT_RAW[0].kwargs['http_client']
     assert BUILT[0].kwargs['http_client'] is http_client, "both clients send through the chat's own HTTP client"

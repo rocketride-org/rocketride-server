@@ -77,11 +77,6 @@ class MaskyError(RuntimeError):
         self.credit_detail = ''  # set on 402s: ' (needs X, available Y)' when Masky says
 
 
-def resolve_api_key(configured: Any) -> str:  # noqa: ANN401
-    """Return the configured key, stripped; the key arrives through the node config only (no process-env fallback)."""
-    return str(configured or '').strip()
-
-
 def _body_text(body: Any) -> str:  # noqa: ANN401
     if isinstance(body, dict):
         for key in ('error', 'message', 'detail'):
@@ -96,7 +91,9 @@ def _body_text(body: Any) -> str:  # noqa: ANN401
 def error_for_status(status: int, body: Any, *, method: str, path: str) -> MaskyError:  # noqa: ANN401
     """Turn a failed Masky response into an actionable MaskyError."""
     if status == 401:
-        return MaskyError("Masky rejected the API key: check the node's API Key.", status=401)
+        return MaskyError(
+            'Masky rejected the API key: check the API key of the Masky connection chosen for this node.', status=401
+        )
     if status == 403:
         text = _body_text(body)
         detail = f' ({text})' if text else ''

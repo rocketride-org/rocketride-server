@@ -10,8 +10,8 @@
 			"id": "tool_n8n_1",
 			"provider": "rocketride.tool_n8n",
 			"config": {
+				"connection": "n8n",
 				"type": "rocketride.tool_n8n",
-				"authMode": "connection",
 				"workflow": "rocketride-demo",
 				"mode": "sync"
 			},

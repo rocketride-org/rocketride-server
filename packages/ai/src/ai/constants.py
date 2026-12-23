@@ -57,6 +57,7 @@ CONST_LAUNCH_LINE_TIMEOUT_MS = 10_000
 # =============================================================================
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
 CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
+CONST_ENGINE_SNAPSHOT_INTERVAL = 5.0  # seconds between a node engine's snapshots while a request is open (split lag)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
 # Usage the ledger could not write is retried with a backoff, never dropped: the longest wait between two
 # retries during an outage (the waits double from one billing report interval up to this)
@@ -95,6 +96,9 @@ CONST_COUNTER_MAX = 2**53
 # Task Engine Configuration
 # =============================================================================
 CONST_DEFAULT_MAX_THREADS = 64  # default thread pool size for task execution
+# The engine argument that asks for an isolated run: an engine of the caller's own, on the caller's threads and
+# args. Passed on to the engine with the rest of the call's args
+CONST_ISOLATED_ARG = '--isolated'
 CONST_CANCEL_WAIT_TIMEOUT_SECONDS = 5  # seconds to wait for graceful task cancellation
 CONST_STOP_WAIT_TIMEOUT = 30.0  # seconds TaskEngine.stop_task waits after its signals; then it lets go of the task
 CONST_STATUS_UPDATE_FREQ = 1.0  # seconds between status broadcast updates
@@ -111,7 +115,7 @@ CONST_STATUS_MESSAGE_CHARS = 8 * 1024
 CONST_DEFAULT_TTL = 15 * 60  # default time-to-live for idle tasks in seconds (15 minutes)
 CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity before it stops (policy default, 15 minutes)
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
-CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per engine key per rolling hour, then it stays stopped
+CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per listener control per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
 CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
 CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)
@@ -154,17 +158,16 @@ CONST_LOG_RETAINED_BYTES = 1024 * 1024 * 1024  # 1 GB retained per stream
 CONST_LOG_SEGMENTS = 4096
 
 # Chapters cap: newest-N run chapters kept in the control file (in addition
-# to horizon trimming) so the control file stays small under rapid dev runs.
+# to horizon trimming) so the control file stays small under rapid short runs.
 CONST_LOG_CHAPTERS = 512
 
 # Per-event payload cap: larger event payload fields are truncated with a
 # marker before logging (metadata + timestamps always survive).
 CONST_LOG_EVENT_PAYLOAD_BYTES = 64 * 1024  # 64 KB
 
-# Stream history age per run kind (seconds): segments wholly older than this
-# are evicted even when the stream is under its byte budget.
-CONST_LOG_HISTORY_SECONDS_DEV = 7 * 24 * 60 * 60  # 7 days
-CONST_LOG_HISTORY_SECONDS_DEPLOY = 30 * 24 * 60 * 60  # 30 days
+# Stream history age (seconds), the same for every run: segments wholly older
+# than this are evicted even when the stream is under its byte budget.
+CONST_LOG_HISTORY_SECONDS = 30 * 24 * 60 * 60  # 30 days
 
 # Status-event sampling: at most one apaevt_status_update is logged per this
 # many seconds (coarse post-hoc metrics without bloating the log).
@@ -198,7 +201,7 @@ CONST_LOG_KF_OPEN_CEILING = 4096
 # Task Server Configuration
 # =============================================================================
 CONST_CLEANUP_DELAY_TIME = 5 * 60  # seconds grace period to keep completed tasks (5 minutes)
-CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds TaskServer.stop_task waits for a @spec run's teardown; then cleanup has it
+CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds TaskServer.stop_task waits for a user stop's teardown; then cleanup has it
 CONST_CLEANUP_SLEEP_TIME = 1 * 60  # seconds between cleanup scans (1 minute)
 
 # =============================================================================
@@ -279,6 +282,25 @@ CONST_PIPE_HOST_APP_ID = 'rocketride.playground'
 # HTTP/Stream Configuration
 # =============================================================================
 CONST_HTTP_CHUNK_SIZE = 64 * 1024  # bytes per chunk for streaming data (64KB)
+# A body sent with gzip is unpacked as it arrives and stopped once BOTH are
+# passed: a small request that unpacks without end is an attack, while a large
+# file that packs very well is still taken.
+# A lane may hold the whole value in memory, so this floor is small
+CONST_HTTP_UNPACK_MAX_BYTES = 1024 * 1024  # bytes a gzip body may always unpack to (1MB)
+CONST_HTTP_UNPACK_MAX_RATIO = 100  # times the bytes received a gzip body may unpack to beyond that
+# A form's fields are held in memory, so a gzip form may always unpack to this much only
+CONST_HTTP_UNPACK_FORM_MAX_BYTES = 1024 * 1024  # bytes a gzip form may always unpack to (1MB)
+# What a gzip form holds in memory at once (parts without a filename, and file parts up to 1MB, which
+# Starlette keeps in memory) is bounded as well, whatever the ratio: data that packs 50 to 1 passes it
+CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES = 16 * 1024 * 1024  # bytes a gzip form may hold in memory (16MB)
+# Zero padding and empty members unpack to nothing, so no ratio stops them: a gzip body may carry this much
+CONST_HTTP_UNPACK_EMPTY_MAX_BYTES = 64 * 1024  # bytes of padding and empty members in a gzip body (64KB)
+# One write of unpacked data, the size an inline submit may have: the small pieces one
+# chunk of a gzip body unpacks to are put together up to it, to save a round trip for each
+CONST_HTTP_UNPACK_WRITE_BYTES = 1024 * 1024  # bytes of a gzip body put together into one write (1MB)
+# A raw body without a usable length (gzip, chunks) is kept until it ends, so its object opens with its size:
+# it may be as large as one message an SDK sends, and is refused (413) past that, its temporary file let go
+CONST_HTTP_KEPT_MAX_BYTES = CONST_WEB_WS_MAX_SIZE  # bytes of a body without a length the server keeps (250MB)
 
 # =============================================================================
 # Chat/LLM Retry Configuration

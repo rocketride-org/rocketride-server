@@ -24,6 +24,14 @@ is not offered (see its entry). This page is the full reference; the
   tools), `Unavailable` (a local-engine-only tool called on a deployed engine),
   `UnknownTool`. Hard failures (lost engine connection, auth) surface
   as MCP protocol errors with the original message preserved.
+- **Refusals carry their code.** A failure the server classifies adds its `code`
+  to the error result. A start refused for want of connections
+  (`TASK_AUTH_REQUIRED`) also carries `missing`, one entry per node,
+  `{node, type, label, name, reason, level, credentialId, scopes, text}` (each
+  member only when the server gives it), and a `hint`: write
+  `"connection": "<name>"` in the node's config, naming a connection of its type
+  the user has (`list_integrations` gives the standard name), or ask the user to
+  add, enable or widen it in Settings > Agent Connections.
 - **Timeouts.** Read-side engine calls are budgeted at 30 seconds; the
   execution tools (`run_pipeline`, `run_dropper_pipe`, `send_data`,
   `send_files`, `terminate`) get 120 seconds per engine call.
@@ -40,36 +48,65 @@ is not offered (see its entry). This page is the full reference; the
   the pipeline defines, and `validate_pipeline`, because its single-component
   form runs the provider's configuration probe.
 
+## Connection readiness
+
+A node that reaches an outside service runs on a **connection**, kept in the
+user's keyring and managed in Settings > Agent Connections. In the pipeline, the
+node names it as the first key of its config: `"connection": "<name>"`. A run
+looks the name up as the user's own connection of the node's type, then their
+home team's, then the workspace's, and uses the first it finds.
+
+The discovery tools describe each such node by:
+
+- `connectionType`: the connection type the node takes (`openai`, `qdrant`);
+- `connectionName`: the type's standard name (`OpenAI`, `Qdrant`), the name to
+  write unless the user has another;
+- `status`, for that standard name and the calling user:
+
+  | `status` | Meaning |
+  | --- | --- |
+  | `connected` | The standard name finds an active connection of the type. |
+  | `not active` | It finds one that is disabled or needs signing in again: a run naming it is refused, and the lookup does not go on to the next level. |
+  | `available` | It finds none: the user can add one. |
+  | `unconfirmed` | The user's connections could not be read; a failure is never read as "none". |
+  | `unavailable here` | This server does not serve the type, so the node cannot run here. |
+
+A connection the standard name finds is listed as a row `{id, name, level, status}`,
+`level` being `user`, `team` or `org`. Nothing else of a connection (its fields,
+what it allows, its owner) is reported, and no value ever transits MCP.
+
 ## Discover components
 
 ### list_components
 
-List the components you can add right now: every engine service definition,
-minus the nodes that run on an Agent Connections connection you do not have one
-of yet (call [`list_integrations`](#list_integrations) to see those and how to
-finish their setup). A node that takes its secret in its own setting is listed,
-but it can still require setup: fill its secret setting in its config
-([`describe_component`](#describe_component) names each one).
+List the components you can use right now: every engine service definition,
+minus the nodes whose standard connection name finds no active connection for
+you (call [`list_integrations`](#list_integrations) to see those and how to
+finish their setup).
 
 - **Parameters:** none.
-- **Returns:** `{ok, components: [{name, category, summary, connection?}], note?}`.
-  `connection` (a credential type) appears for a node that runs on an Agent
-  Connections connection, listed only when you have one of that type; `note`
-  appears when such nodes were omitted.
+- **Returns:** `{ok, components: [{name, category, summary, connectionType?, connectionName?}], note?}`.
+  `connectionType` and `connectionName` appear for a node that runs on a
+  connection, listed only when its status is `connected`; `note` appears when
+  such nodes were omitted.
 
 ### describe_component
 
 Return one component's full service definition (metadata, lanes, and config
-schema) plus a credential-readiness block when the component is a credentialed
-integration.
+schema) plus a connection-readiness block when the component runs on a
+connection.
 
 - **Parameters:** `name` (string, required): a component name from
   `list_components`.
 - **Returns:** the engine's whole service definition at top level, plus
   `ok: true` and, for a node that runs on a connection,
-  `credentials: {status, connection, scopes, setup}`, or for a node that takes
-  its secret in its own setting, `credentials: {status: "set on the node",
-  setup}`, its `setup` naming each secret setting by `title` and `path`.
+  `credentials: {status, connectionType, connectionName, scopes, setup}`.
+  `scopes` names the node's settings a connection may narrow. `setup` is
+  `{connectionType, label, connectionName, how, connections, docs, note?}`:
+  `how` says to write `"connection": "<name>"` in the node's config and how the
+  name is found, `connections` lists the connection the standard name finds as
+  `{id, name, level, status}` rows, and `note` appears when the user's
+  connections could not be read.
 
 ### resolve_config
 
@@ -91,38 +128,34 @@ what the node actually receives.
 
 ### list_integrations
 
-Report credential setup status for integrations. This is the discovery counterpart to
-`list_components`, which hides unready ones. Only integrations with a matching
-node on the connected engine are listed.
+Report connection setup status for integrations. This is the discovery
+counterpart to `list_components`, which hides unready ones. Only integrations
+with a matching node on the connected engine are listed.
 
 - **Parameters:** `name` (string, optional): request full field detail for one
   integration.
 - **Returns (bare call):** `{ok, integrations: [{name, title, status,
-  connection?}], note}`.
+  connectionType?, connectionName?}], note}`.
 - **Returns (with `name`):** `{ok, name, title, fields, status, setup}`, plus
-  `connection` and `scopes` for a node that runs on a connection; `fields`
-  lists each secret setting by `path`, `title` and `required`.
-- **Nodes that take their secret in their own setting:** a node with no
-  `credentials` block and a setting flagged secret is `set on the node`: its
-  secret is written in the node's config and stored with the pipeline. Its
-  `setup` is `{settings: [{title, path, required}], how, docs}`, never a value.
-  It is never `configured`: whether a pipeline sets it is not something the
-  catalog can see. Should the node gain a `credentials` block, it is listed as
-  a node that runs on a connection instead.
+  `connectionType`, `connectionName` and `scopes` for a node that runs on a
+  connection.
 - **Nodes that run on a connection:** a node whose definition has a
-  `credentials` block (the converted LLM providers, Qdrant and others) takes
-  its key from an Agent Connections connection, not a variable. Its row adds
-  `connection` (the credential type), and its status is `connected` (you have
-  at least one usable connection of the type that serves your own runs: your
-  own, your home team's or the workspace's), `available` (none), `unconfirmed` (your connections could not
-  be read) or `unavailable here` (this server does not serve the type). It is
-  never `configured`: the connection is chosen per pipeline. With `name`, it
-  returns `{ok, name, title, fields, status, connection, scopes, setup}`;
-  `setup` says to add a connection of the
-  type in Settings > Agent Connections and choose it for the node, and lists
-  your usable connections by `id`, `name` and `level` only.
-- **Notable:** only connection ids, names and levels and secret setting
-  titles and paths are reported. Values never transit MCP, and no reply
+  `credentials` block takes its key from a connection, never a variable. Its
+  `status` is one of the five in [Connection readiness](#connection-readiness),
+  for its type's standard name. Its `setup` says to write
+  `"connection": "<name>"` in the node's config, how the name is found, and the
+  standard name to add a connection under in Settings > Agent Connections (the
+  user's own, or as an admin their team's or the workspace's). It lists the
+  connection the standard name finds as `{id, name, level, status}` rows. A
+  connection of the type under another name is not reported: a pipeline may still
+  name it.
+- **Nodes that take their secret in their own setting:** a node with no
+  `credentials` block and a setting flagged secret has status `set on the node`.
+  Its `setup` is `{settings: [{title, path, required}], how, docs}`, never a
+  value, and its `fields` list each secret setting by `path`, `title` and
+  `required`.
+- **Notable:** only connection ids, names, levels and statuses and secret
+  setting titles and paths are reported. Values never transit MCP, and no reply
   proposes a placeholder: nothing fills a `${...}` in a pipeline.
 
 ## Author pipelines
@@ -145,9 +178,19 @@ completion request to the configured endpoint and for stores connects to the
 configured database. Validate whole pipelines unless you want that probe.
 
 - **Parameters:** `pipeline` (object, required).
-- **Returns:** `{ok, errors: [], warnings: []}`: `ok` is true only when there
-  are no errors. A rejection (`ok: false`) sets the MCP `isError` flag but is
-  not the shared error envelope.
+- **Returns:** `{ok, errors: [], warnings: [], credentials: []}`: `ok` is true
+  only when there are no errors. A rejection (`ok: false`) sets the MCP
+  `isError` flag but is not the shared error envelope.
+- **`credentials`:** one entry per node that takes a connection with its config
+  as it is, `{node, type, label, name, status, reason?, message?, level?, connection?, missing?}`.
+  `name` is the name the node gives, or `null`. `status` is `bound` (the name
+  finds an active connection that allows what the node asks for),
+  `insufficient` (it finds one that does not: `not_allowed` or
+  `connection_mismatch`), `unchecked` (the server has no keyring) or `unbound`
+  (any other reason, such as `no_connection_name` or `name_not_found`).
+  `message` is the sentence; `connection` is `{id, name}` when the user may see
+  it. A node `unbound` or `insufficient` is also reported in `errors`. A
+  deprecated setting or choice is a warning.
 
 ### describe_pipeline
 
@@ -211,15 +254,20 @@ have content.
 
 Both start tools answer `reused`: `false` when the call started the run,
 `true` when the engine answered with a run you already had. Without
-`use_existing` that is your live run of the same pipeline (the same
-configuration); a different configuration under the same `project_id`
-starts a run of its own. With `use_existing` the engine attaches to your
-live run of that `project_id` whatever its configuration, so when that run's
-configuration (pipeline, threads or roots) differs from the one you passed
-the call fails with a `BadRequest` saying the live run has a different
-configuration and naming its address, sends nothing and leaves that run as it is: call again
-without `use_existing` to run your pipeline, or `terminate` the other run
-first.
+`use_existing`, your live run of the same pipeline answers as it is, and
+your live run of that `project_id` with a different configuration is
+restarted in place with the one you passed (the same address comes back).
+One exception: your debug run of that pipeline (as the builder's Play starts)
+answers every call of yours for it as it runs, until it ends or you terminate
+it. A call that passes a different configuration then fails with a
+`BadRequest` naming that run's address and telling you to terminate it first;
+the pipeline you passed does not run and the debug run is left as it is.
+With `use_existing` the engine attaches to your live run of that
+`project_id` as it runs, so when that run's configuration differs from the
+one you passed the call fails with a `BadRequest` saying the live run has a
+different configuration and naming its address, sends nothing and leaves
+that run as it is: call again without `use_existing` to run your pipeline
+on it (unless it is your debug run, above), or `terminate` the other run first.
 
 ### run_pipeline
 
@@ -305,11 +353,15 @@ Upload files from the engine host's local filesystem to a running task by
 address.
 
 - **Availability:** local engines only: the engine binds a loopback host
-  (`localhost`, `127.0.0.1`, `::1`), so the engine host is your own machine.
-  Any other bind neither lists the tool nor runs it: a call by name returns
-  `Unavailable` without looking at the paths. To get files into a pipeline on
-  a deployed engine (including RocketRide Cloud), use `run_dropper_pipe` and
-  its `upload_url`.
+  (`localhost`, `127.0.0.1`, `::1`), and the request must arrive directly over
+  loopback (loopback peer, literal loopback `Host` (and `Origin`, when
+  present), and no proxy forwarding headers), so the engine host is your own
+  machine. Any other bind or proxied request neither lists the tool nor runs
+  it: a call by name returns `Unavailable` without looking at the paths. See
+  [Self-hosting](/connect/mcp/http/self-hosting#security-notes-for-operators)
+  for proxy and tunnel guidance. To get files into a pipeline on a deployed
+  engine (including RocketRide Cloud), use `run_dropper_pipe` and its
+  `upload_url`.
 - **Parameters:** `address` (string, required); `files` (array of paths on
   the engine host's filesystem, at least one, required).
 - **Returns:** `{ok, result}`: per-file upload results (status, timing,
@@ -482,13 +534,19 @@ are all this call. Deploying to a removed deployment revives it.
 Set or clear the cron schedule of one source on a team's deployment.
 
 - **Parameters:** `project_id` (string, required); `source_id` (string,
-  required: a source component of the deployed version); `schedule` (string,
-  required: a 5-field cron expression, or `"manual"` to clear it); `team_id`
-  (string, required); `ttl` (integer seconds, optional, a fixed run window;
-  omit to run until the pipeline finishes).
+  required: a source of the deployed version that runs by itself; to clear, any
+  component of that version); `schedule` (string, required: a 5-field cron
+  expression, or `"manual"` to clear it); `team_id` (string, required); `ttl`
+  (integer seconds, optional, a fixed run window; omit to run until the pipeline
+  finishes).
 - **Returns:** `{ok, deployment}`.
 - **Notable:** the team must already be deployed (`deploy_to_team`), and
-  schedules fire only while the deployment is enabled.
+  schedules fire only while the deployment is enabled. A request source
+  (webhook, chat, dropper, tools) is started by its callers and takes no
+  schedule. A listener (Telegram, Discord) never finishes by itself, so it takes
+  one only with `ttl`. A component that is not a source takes none. Clearing
+  (`"manual"`) asks none of this: a stored schedule that no longer fits can
+  always be cleared while its component is in the deployed version, without `ttl`.
 
 ### deploy_enable / deploy_disable
 
@@ -514,11 +572,14 @@ versions and audit history are kept, and `deploy_to_team` revives it.
 The run-log (DVR) tools are keyed by **`projectId` + `source`** (the values
 `run_pipeline`/`run_dropper_pipe` return), never by task token, so they work
 for runs that have already finished. All four accept `teamId` (string,
-optional) to address a team's deploy continuum instead of your own dev stream.
+optional): omit it only for a pipeline you sent as a body (`run_pipeline`,
+`run_dropper_pipe`). A published run writes its deploy stream: pass the
+`teamId` of its `deploy_list` row unchanged, a team's id (or `=team/<tid>`)
+for that team's run, `=org/<oid>` for the org's, and `=user/<your uid>` for
+your personal (`@me`) publication.
 
-Retention: runs are evicted after 7 days (dev) / 30 days (deploy), or earlier
-under storage caps. Runs recorded with `pipelineTraceLevel: 'none'` still have
-chapters and console output but empty traces.
+Retention: runs are evicted after 30 days, or earlier under storage caps. A run whose chapter says `traceLevel` `none` still has its
+chapter and console output but usually no traces.
 
 ### log_chapters
 
@@ -577,7 +638,7 @@ does.
 | `list_components` | true | false | false | Reads the engine catalog and the caller's keyring connections (types, list and context); writes nothing; bounded to this engine and account. |
 | `describe_component` | true | false | false | Reads one service definition and its credential readiness; writes nothing. |
 | `resolve_config` | true | false | false | Computes the merged config the engine would load for a component; nothing is saved. |
-| `validate_pipeline` | false | true | true | Whole-pipeline validation is a static engine check, but the accepted single-component form `{version, component}` runs that provider's own configuration probe inside the engine: LLM nodes send a small completion request to the configured endpoint, a charge that cannot be undone, and store nodes connect to the configured database with the supplied credentials. Destinations are caller-configured, so the tool is open-world. No run is started and nothing is saved. |
+| `validate_pipeline` | false | true | true | Whole-pipeline validation is a static engine check, but the accepted single-component form `{version, component}` runs that provider's own configuration probe inside the engine: LLM nodes send a small completion request to the configured endpoint, a charge that cannot be undone, and store nodes connect to the configured database through the connection the node names. Destinations are caller-configured, so the tool is open-world. No run is started and nothing is saved. |
 | `describe_pipeline` | true | false | false | Parses caller-supplied pipeline JSON with best-effort catalog lookups; nothing is saved or run. |
 | `run_pipeline` | false | true | true | Starts a billable task whose nodes run caller-defined logic that can write, delete or send data to any service the pipeline names. |
 | `run_dropper_pipe` | false | true | true | Starts a billable task and returns public upload URLs; the pipeline's nodes can reach any external service it names. |
@@ -606,4 +667,4 @@ does.
 | `log_traces` | true | false | false | Reads trace summaries from the persisted run log. |
 | `log_trace` | true | false | false | Reads one trace's events from the persisted run log. |
 | `scaffold_node` | true | false | false | Renders node file contents for the caller to write; the server writes nothing. |
-| `list_integrations` | true | false | false | Reports credential setup status by connection id, name and level and by secret setting title and path; values never transit MCP; nothing is stored. |
+| `list_integrations` | true | false | false | Reports connection setup status by connection id, name, level and status and by secret setting title and path; values never transit MCP; nothing is stored. |

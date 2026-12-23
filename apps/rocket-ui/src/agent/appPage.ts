@@ -461,8 +461,9 @@ interface Terminator {
 
 /**
  * A client's use() or submit() as the recorder wraps it: the server's answer carries the control id as `token`;
- * use's `reused` is true when it found a control someone else started, and submit's `converged` is 'started'
- * only when the call created its control.
+ * use's `reused` is true whenever a control that already served the caller answered (as it ran, or restarted in
+ * place with the pipeline sent, under the same token), and submit's answer, which has no `reused`, says
+ * `converged: 'started'` only when the call created its control ('none' for the other two).
  */
 type StartCall = (...args: unknown[]) => Promise<{ token?: unknown; reused?: unknown; converged?: unknown } | undefined>;
 
@@ -481,8 +482,9 @@ const STARTS: ReadonlyArray<{ method: 'use' | 'submit'; created: (out: { reused?
  * `__rrShellDev.getShareScope()`, and its own connection builds its client from that same module.
  * Wrapping `RocketRideClient.prototype.use` and `.submit` there catches every client in that realm: the
  * shell's, one it makes again on reconnect, its bus proxy (a subclass that keeps them), and one the app makes
- * itself. A run the server marks `reused` (useExisting found it running), or a submit that landed on a control
- * already up (`converged: 'none'`), is someone else's, maybe the user's own preview's, so it is not recorded.
+ * itself. A run the server marks `reused`, or a submit that landed on a control already up (`converged: 'none'`),
+ * is a run that was up before the call, maybe the user's own preview's, whether the call attached to it or
+ * restarted it in place, so it is not recorded and never stopped here.
  * An app that bundles its own SDK copy isn't seen.
  *
  * Stopping: through the preview's own client first (same connection, so the server's task.control check

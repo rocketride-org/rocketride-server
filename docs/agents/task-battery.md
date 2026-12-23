@@ -309,7 +309,7 @@ fourth pass. Per-item scores in the tables below are the 10/21 measurement.
 | 8 | Long-term user memory across sessions with mem0. |
 | 7 | Swap the LLM provider (OpenAI → Anthropic → Gemini → local Ollama) with a one-line change. |
 | 7 | Which model should I use for quality vs speed vs cost — current guidance. |
-| 9 | Vision Q&A over images (GPT-4o vision, Gemini, Mistral, Ollama). |
+| 9 | Vision Q&A over images (OpenAI GPT-6.1 Terra, Gemini, Mistral, Ollama). |
 | 9 | Batch image cleanup: background removal and thumbnail generation. |
 | 9 | Pose estimation or depth estimation over an image set. |
 | 5 | Build a knowledge graph from documents (Neo4j / FalkorDB) and query it. |

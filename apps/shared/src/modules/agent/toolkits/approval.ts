@@ -31,7 +31,8 @@
  * name the list lacks asks. The model never rates its own risk, and the list's
  * type comes from the client's type, so tsc refuses a missing or extra method and
  * an ask on a sync method (it can't wait for a card). An ask shows a "Needs your
- * OK" card unless Auto or the entry's grant is on. Either runs terminate/restart
+ * OK" card unless Auto or the entry's grant is on; an entry marked `always` (adding,
+ * changing or deleting a connection) shows it whatever they say. Either runs terminate/restart
  * without a card only on a run this conversation started, rechecked right before
  * the call; on any other run Auto refuses and a grant still shows the card.
  * send, chat and tool are free on such a run only after the same recheck. The
@@ -43,10 +44,12 @@
  * per app folder per turn (Approvals.bootApproved).
  */
 
-import { appSlugOf, type RocketRideClient } from 'rocketride';
+import { appSlugOf, type CredentialTypeInfo, type RocketRideClient } from 'rocketride';
+import { connectionWithType } from 'shell';
 import type { ChatAskAnswer, ChatAskCard, ChatAsking } from 'shell';
 
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
+import { cleanName, usedConnection, whoseOf } from '../connections';
 import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } from '../host';
 import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
@@ -89,6 +92,17 @@ interface Names {
 	nextRuns(schedule: string): Promise<string>;
 	/** A pipeline run: `chat_1 (=control/3f1c09ab…)` from its status, or its token, project and source. */
 	run(target: RunTarget): Promise<string>;
+	/** A connection: `Sales DB (MySQL, the organization's)` from its record, or its id. */
+	connection(credentialId: unknown): Promise<string>;
+	/** A connection's name, or its id. */
+	connectionName(credentialId: unknown): Promise<string>;
+	/** A connection type's display name, or the type. */
+	connectionType(type: unknown): Promise<string>;
+	/**
+	 * The connections a pipeline will use, one line per node that names one: `Sales DB · MySQL (yours)`, or
+	 * that no connection of the name is available to the person. None when they cannot be read.
+	 */
+	connectionsOf(pipeline: unknown): Promise<string[]>;
 }
 
 /** What a card shows before the shell adds its buttons. */
@@ -114,6 +128,8 @@ interface AskRule {
 	readonly freeWhen?: (params: readonly unknown[], runs: RunOwnership | undefined) => boolean;
 	/** The pipeline run the call acts on. Auto or the grant lets it through only for a run this conversation started. */
 	readonly target?: (params: readonly unknown[]) => RunTarget;
+	/** True for an ask the user answers every time: neither Auto nor any grant lets it through. */
+	readonly always?: true;
 }
 
 /** How the list rates one name. */
@@ -215,7 +231,6 @@ const FILES = "the fs methods write the store directly, skipping the file tools'
 const ACCOUNT = 'ask the user to make account, team and member changes themselves';
 const BILLING = 'ask the user to go through billing themselves';
 const ACCOUNT_DETAILS = 'use getOrgId, account.getOrg or account.listTeams for account details';
-const CONNECTIONS = 'ask the user to change connections in Settings › Agent Connections';
 const STORED_ENV = "stored environment variables have been removed and nothing reads them; a node takes a secret from its connection (Settings › Agent Connections), and any other value is written in the node's setting";
 const MONITORS = 'monitors belong to the open app; poll getTaskStatus(token) instead';
 /** The methods rocketride_client refuses before this list runs (its NOT_JSON). */
@@ -278,7 +293,7 @@ function never(why: string): NeverRule {
 	return { tier: 'never', why };
 }
 
-function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target'> = {}): AskRule {
+function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target' | 'always'> = {}): AskRule {
 	return { tier: 'ask', card, ...extra };
 }
 
@@ -335,7 +350,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	// rocketride_client refuses a use, submit or restart with an inline pipeline, so they run only workspace files or a deployed app's pipe.
 	// On top of these rows, a use, submit or restart of a file the agent wrote or edited (a user save over it does not clear that), or of an app's pipe by reference, asks (runsCode).
 	// A submit by name runs whatever the address resolves to: a card in Ask, refused in Auto.
-	// A submit of a file that lands on a live run this conversation did not start is rated as that send (Approvals.foreignSend)
+	// A use or submit of a file that lands on a live run this conversation did not start is rated as that run's restart or that send (Approvals.foreignRun)
 	use: FREE,
 	submit: ask(async ([o], n) => ({ title: `Run the pipeline ${await n.run(submitRun([o]))}`, detail: isJsonObject(o) && o.data !== undefined ? `With ${quoted(o.data)}` : undefined }), {
 		target: submitRun,
@@ -425,6 +440,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.listTeams': FREE,
 	'account.getTeamDetail': FREE,
 	'account.deleteOrgPrecheck': FREE,
+	'account.listMyAppRequests': FREE,
+	'account.listAppRequests': FREE,
+	'account.getInbox': FREE,
 	'account.getProfile': never(ACCOUNT_DETAILS),
 	'account.getEnvironmentKeys': never(STORED_ENV),
 	'account.getEnv': never(STORED_ENV),
@@ -441,6 +459,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.invite': never(ACCOUNT),
 	'account.inviteMember': never(ACCOUNT),
 	'account.resendInvite': never(ACCOUNT),
+	'account.askForApp': never(ACCOUNT),
+	'account.cancelAppRequest': never(ACCOUNT),
+	'account.declineAppRequest': never(ACCOUNT),
 	'account.updateMemberRole': never(ACCOUNT),
 	'account.removeMember': never(ACCOUNT),
 	'account.createTeam': never(ACCOUNT),
@@ -450,6 +471,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'account.removeTeamMember': never(ACCOUNT),
 	'account.setEnv': never(STORED_ENV),
 	'account.setTeamOrder': never(ACCOUNT),
+	'account.setDesktop': never(ACCOUNT),
 
 	'billing.getDetails': FREE,
 	'billing.getProductPrices': FREE,
@@ -479,18 +501,22 @@ const CLIENT_POLICY: ClientPolicy = {
 	'billing.cancelSubscription': never(BILLING),
 	'billing.upgradeSubscription': never(BILLING),
 
-	// Agent Connections: the user's connections and which node uses which
+	// Connections: reading them is free; adding, changing and deleting one is the user's to answer every time
 	'credentials.context': FREE,
 	'credentials.types': FREE,
-	'credentials.agents': FREE,
 	'credentials.list': FREE,
 	'credentials.get': FREE,
 	'credentials.test': FREE,
-	'credentials.create': never(CONNECTIONS),
-	'credentials.update': never(CONNECTIONS),
-	'credentials.delete': never(CONNECTIONS),
-	'credentials.allow': never(CONNECTIONS),
-	'credentials.choose': never(CONNECTIONS),
+	'credentials.create': ask(createConnectionCard, { always: true }),
+	'credentials.update': ask(updateConnectionCard, { always: true }),
+	'credentials.delete': ask(async ([credentialId], n) => ({ title: `Delete the connection ${await n.connection(credentialId)}`, detail: 'Pipelines that name it will no longer find it.' }), { always: true }),
+
+	// Consent: reading the answers is free; giving, asking for, revoking or refusing one is the user's every time
+	'consent.list': FREE,
+	'consent.answer': ask(async ([o]) => ({ title: `Allow ${consentWho(o)} to use ${consentUses(o)}`, detail: `${consentKeysHanded(o)}It is not asked again for these uses until the answer is revoked.` }), { always: true }),
+	'consent.request': ask(async ([o]) => ({ title: `Ask an admin to allow ${consentWho(o)} to use ${consentUses(o)}`, detail: 'Nothing runs until an admin answers.' }), { always: true }),
+	'consent.revoke': ask(async ([id]) => ({ title: `Revoke the consent answer ${text(id)}`, detail: 'What it allowed is asked again before its next run.' }), { always: true }),
+	'consent.refuse': ask(async ([id]) => ({ title: `Refuse the consent request ${text(id)}`, detail: 'Nothing it asked for is allowed.' }), { always: true }),
 
 	// database: SQL on a database node of a pipeline the agent runs
 	'database.query': ask(async ([o]) => ({ title: 'Run SQL on a pipeline database', detail: brief(field(o, 'sql')) }), { grant: 'sqlQueries' }),
@@ -515,6 +541,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	'deploy.history': FREE,
 	'deploy.failures': FREE,
 	'deploy.preview': FREE,
+	'deploy.uses': FREE,
 	'deploy.deploy': ask(publishVersionCard),
 	'deploy.delete': ask(async ([projectId, version], n) => ({ title: `Delete v${text(version)} of ${await n.deployment(projectId, undefined)}`, detail: 'The version is gone from the server for good.' })),
 	'deploy.remove': ask(async ([projectId, teamId], n) => ({ title: `Remove ${await n.deployment(projectId, teamId)} from ${(await audience(teamId, n)).words}`, detail: 'Its schedules stop and it no longer runs there.' })),
@@ -612,7 +639,14 @@ function runsCode(name: string, params: readonly unknown[], vfs: IWorkspaceFileS
 	// step: the agent's mark (markAgentPath) stays after a user saves over its edit, since the agent's change is still in the file
 	if (typeof o.filepath === 'string' && vfs && (vfs.lastWriter(o.filepath) === AGENT_ORIGIN || agentMarkedUnder(vfs, o.filepath))) {
 		const file = o.filepath;
-		return { card: async () => ({ title: `Run the pipeline ${file}`, detail: `Rocket wrote or edited ${file}; it runs as you and can call services and change your data.` }) };
+		return {
+			card: async ([given], n) => {
+				// step: the card lists the connections the pipeline will use, one per node that names one
+				const uses = await n.connectionsOf(isJsonObject(given) ? given.pipeline : undefined);
+				const using = uses.length ? ` It will use: ${uses.join('; ')}.` : '';
+				return { title: `Run the pipeline ${file}`, detail: `Rocket wrote or edited ${file}; it runs as you and can call services and change your data.${using}` };
+			},
+		};
 	}
 	return null;
 }
@@ -702,9 +736,26 @@ function listedRule(name: string, acts: boolean): Rule {
 	return (acts && Object.hasOwn(TOOL_LIST, name) ? TOOL_LIST[name] : undefined) ?? (Object.hasOwn(CLIENT_RULES, name) ? CLIENT_RULES[name] : unlisted(name));
 }
 
-/** Whether the settings let an ask run without a card: Auto, or its grant on. */
+/** Whether the settings let an ask run without a card: Auto, or its grant on; never for an ask the user always answers. */
 function allowed(rule: AskRule, prefs: ApprovalPrefs): boolean {
+	if (rule.always) return false;
 	return prefs.mode === 'auto' || (rule.grant !== undefined && prefs.grants[rule.grant]);
+}
+
+/** An ask for running code the agent wrote or deployed (agentMade): no grant covers it, so only Auto lets it through with no card (Approvals.rated). */
+function agentCodeRule(rule: AskRule): AskRule {
+	return { ...rule, grant: undefined };
+}
+
+/**
+ * Whether the settings let the boot of code the agent wrote or deployed through with no card now: the boot
+ * act's rule as Approvals.rated rates it for such code (agentCodeRule), let through as approve() lets any ask
+ * through (allowed). So Auto does, and the appUse grant alone never does. The App Builder's standing approval
+ * of a folder the agent opened (devSession.ts) holds only while this answers true.
+ */
+export function agentBootLetThrough(prefs: ApprovalPrefs): boolean {
+	const rule = listedRule(BOOT_ACT, true);
+	return rule !== FREE && rule.tier === 'ask' && allowed(agentCodeRule(rule), prefs);
 }
 
 // =============================================================================
@@ -729,6 +780,38 @@ async function publishVersionCard([projectId, version, target]: readonly unknown
 	return { title: `Publish v${text(version)} of ${await names.deployment(projectId, target)} to ${to.words}`, detail: `Publishing makes this version available to ${to.words} from now on.` };
 }
 
+/**
+ * credentials.create({ type, scope, teamId, name }): the connection, its type and who it is for; one for a team
+ * or the organization says everyone there can use it. Its fields and secrets are never shown.
+ */
+async function createConnectionCard([o]: readonly unknown[], names: Names): Promise<Card> {
+	const title = `Add the ${await names.connectionType(isJsonObject(o) ? o.type : undefined)} connection ${field(o, 'name')}`;
+	const scope = isJsonObject(o) ? o.scope : undefined;
+	if (scope === 'org') return { title: `${title} for the organization`, detail: 'Everyone in the organization can use this connection in any pipeline they run.' };
+	if (scope === 'team') {
+		const teamId = isJsonObject(o) ? o.teamId : undefined;
+		const team = teamId === undefined ? 'your home team' : `team ${await names.team(teamId)}`;
+		return { title: `${title} for ${team}`, detail: `Everyone in ${team} can use this connection in any pipeline they run.` };
+	}
+	return { title: `${title} for you` };
+}
+
+/** The parts of a connection an update changes, in the user's words, by the update's argument. */
+const CONNECTION_PARTS: Readonly<Record<string, string>> = { name: 'name', fields: 'settings', destination: 'settings', secretFields: 'secrets', clearSecretFields: 'secrets', status: 'status', scopes: 'what it allows' };
+
+/**
+ * credentials.update(credentialId, changes): the connection, and which of its parts change; a rename says that
+ * pipelines naming the old name will no longer find it. No value it sends is shown.
+ */
+async function updateConnectionCard([credentialId, changes]: readonly unknown[], names: Names): Promise<Card> {
+	const title = `Change the connection ${await names.connection(credentialId)}`;
+	const keys = isJsonObject(changes) ? Object.keys(changes) : [];
+	const parts = [...new Set(keys.flatMap((key) => (Object.hasOwn(CONNECTION_PARTS, key) ? [CONNECTION_PARTS[key]] : [])))];
+	const changed = parts.length ? `It changes its ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`}.` : undefined;
+	const renamed = keys.includes('name') ? `Pipelines that name ${await names.connectionName(credentialId)} will no longer find this connection.` : undefined;
+	return { title, detail: [changed, renamed].filter(Boolean).join(' ') || undefined };
+}
+
 /** A one-step deploy and publish (deploy.add, deploy.addPipe with deployTo): the deploy creates a version; publishing makes it available to the audience. */
 async function deployAndPublish(pipeline: string, deployTo: unknown, names: Names): Promise<Card> {
 	const to = await audience(deployTo, names);
@@ -750,7 +833,7 @@ async function scheduleCard([projectId, sourceId, schedule, teamId]: readonly un
 async function audience(target: unknown, names: Names): Promise<{ words: string; effect?: string }> {
 	if (target === '@me' || target === '@user') return { words: 'you', effect: 'Only you can open it.' };
 	if (target === '@public') return { words: 'everyone', effect: 'It is approved, so it goes live to everyone straight away.' };
-	// a team by name (@<name>) or by id (=team/<tid>); @org and @spec are roots, not teams
+	// a team by name (@<name>) or by id (=team/<tid>); @org is a root, and no team is named spec (the word is reserved)
 	const team = typeof target === 'string' && target !== '@org' && target !== '@spec' ? /^(?:@|=team\/)(.+)$/.exec(target)?.[1] : undefined;
 	if (team) return { words: `team ${await names.team(team)}`, effect: 'Everyone on that team can open it.' };
 	return { words: text(target) };
@@ -795,8 +878,65 @@ function shortToken(token: string): string {
 }
 
 /** A message as a quoted, short card detail. */
+/**
+ * Who a consent answer or request is for, as its card names it: the subject's name, or every agent of
+ * its publisher for an answer with `scope: 'publisher'`.
+ *
+ * @param o - The call's parameters object.
+ * @returns The words.
+ */
+function consentWho(o: unknown): string {
+	const subject = isJsonObject(o) ? o.subject : undefined;
+	if (isJsonObject(o) && o.scope === 'publisher') return `every agent of ${field(subject, 'publisher')}`;
+	return field(subject, 'name');
+}
+
+/**
+ * The connections a consent answer or request names, by name, as its card lists them.
+ *
+ * @param o - The call's parameters object.
+ * @returns `A`, `A and B`, or `A, B and C`.
+ */
+function consentUses(o: unknown): string {
+	const uses = isJsonObject(o) && Array.isArray(o.uses) ? o.uses : [];
+	const names = uses.map((use) => field(use, 'name'));
+	if (names.length < 2) return names[0] ?? 'no connection';
+	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * What a consent answer hands over beyond the use itself: each use by a node
+ * that is not a platform node gives that node the connection's key. A use that
+ * does not say it is a platform node counts as one that is not, as the server stores it.
+ *
+ * @param o - The call's parameters object.
+ * @returns One sentence per such use, each ending in a space; empty when there is none.
+ */
+function consentKeysHanded(o: unknown): string {
+	const uses = isJsonObject(o) && Array.isArray(o.uses) ? o.uses : [];
+	return uses
+		.filter((use) => isJsonObject(use) && use.platformNode !== true)
+		.map((use) => `${field(use, 'provider')} is not a platform node: it receives the key of ${field(use, 'name')} itself. `)
+		.join('');
+}
+
 function quoted(message: unknown): string {
 	return `"${brief(text(message))}"`;
+}
+
+/**
+ * Whether a task row is a run another person owns: a user's run whose owner is not the signed-in user.
+ * The server lands a call that sends a pipeline only on a run whose caller is the caller, and a user's
+ * run is called by its owner. A row that names no owner, a run a team or an org owns, and any row while
+ * the signed-in user is not known are not counted as another person's.
+ *
+ * @param row - A row of getTasks.
+ * @param me - The signed-in user's id, or undefined when it is not known.
+ * @returns True when the row is another person's run.
+ */
+function anotherPersonsRun(row: Record<string, unknown>, me: string | undefined): boolean {
+	const kind = row.ownerKind ?? 'user';
+	return !!me && kind === 'user' && typeof row.ownerId === 'string' && row.ownerId !== '' && row.ownerId !== me;
 }
 
 /**
@@ -819,6 +959,29 @@ function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal, l
 }
 
 /**
+ * The connections a pipeline will use, one line per node whose config names one and whose service takes one:
+ * the name, the type's label, and whose the connection the name finds is for the person
+ * (`Sales DB · MySQL (the organization's)`), or that no connection of the name is available to them. Reads
+ * nothing for a pipeline whose nodes name none.
+ */
+async function connectionLines(client: RocketRideClient, pipeline: unknown): Promise<string[]> {
+	const components = isJsonObject(pipeline) && Array.isArray(pipeline.components) ? pipeline.components.filter(isJsonObject) : [];
+	const naming = components.flatMap((component) => {
+		const name = cleanName(isJsonObject(component.config) ? component.config.connection : undefined);
+		return name && typeof component.provider === 'string' ? [{ provider: component.provider, name }] : [];
+	});
+	if (naming.length === 0) return [];
+	const [{ services }, rows] = await Promise.all([client.getServices(), client.credentials.list()]);
+	return naming.flatMap(({ provider, name }) => {
+		const declared = Object.hasOwn(services, provider) ? services[provider].credentials : undefined;
+		if (!declared?.type) return [];
+		const found = usedConnection(rows, declared.type, name);
+		const shown = connectionWithType(found?.name ?? name, declared.label || declared.type);
+		return [`${shown.name}${shown.after} (${found ? whoseOf(found.scope) : 'none of this name is available to you'})`];
+	});
+}
+
+/**
  * The names cards use for one run, read through the real client and the
  * workspace. The team list is kept once a read of it succeeds. Every lookup
  * ends when the run is stopped, so a stopped card is not held up by them.
@@ -832,7 +995,24 @@ function cardNames(client: ClientGetter, vfs: IWorkspaceFileSystem, signal: Abor
 		if (!org) return new Map();
 		return (teams = new Map((await real.account.listTeams(org)).map((team) => [team.id, team.name])));
 	};
+	let types: readonly CredentialTypeInfo[] | undefined;
+	const typeLabel = async (type: string): Promise<string> => {
+		types ??= await requireClient(client).credentials.types();
+		return types.find((known) => known.type === type)?.label || type;
+	};
 	return {
+		connection: (credentialId) =>
+			capped(
+				async () => {
+					const record = await requireClient(client).credentials.get(text(credentialId));
+					return `${record.name} (${await typeLabel(record.type)}, ${whoseOf(record.scope)})`;
+				},
+				text(credentialId),
+				signal
+			),
+		connectionName: (credentialId) => capped(async () => (await requireClient(client).credentials.get(text(credentialId))).name, text(credentialId), signal),
+		connectionType: (type) => capped(() => typeLabel(text(type)), text(type), signal),
+		connectionsOf: (pipeline) => capped(() => connectionLines(requireClient(client), pipeline), [], signal),
 		app: (appId, folder) =>
 			capped(
 				async () => {
@@ -884,8 +1064,12 @@ export class Approvals {
 	/** The checked client view: hand it to every toolkit and the save hook, never to the model call. */
 	readonly client: ClientGetter;
 
-	/** The passes of asked calls let through and still running, by `name(params)`. One pass is one call. */
-	private readonly passes = new Map<string, Set<object>>();
+	/**
+	 * The asked calls let through and still running, by `name(params)`: how many
+	 * such runs there are, and how many passes they hold unused. One pass is one
+	 * call; there is never more than one unused pass per running run.
+	 */
+	private readonly passes = new Map<string, { running: number; left: number }>();
 	/** The app folders whose code was let run in a preview this turn, each with its stamp then; any change under one ends it (bootApproved). */
 	private readonly booted = new Map<string, FolderStamp>();
 	/** The boot approvals still waiting, by folder, so two calls on one app share one card. */
@@ -911,13 +1095,22 @@ export class Approvals {
 	 * @throws The refusal the model reads: blocked, declined, or not answered.
 	 */
 	async approve(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
-		// step: a submit that lands on a live run it did not start is asked as that send, but the call is still the
-		// submit, which starts a run of its pipeline when the live run's configuration differs: so the code ask of
-		// the submit (an agent-written file, an app's pipe) rides on the send's card, built from the submit's params
-		const send = await this.foreignSend(act);
-		if (send) {
+		// step: a use or submit that lands on a live run it did not start is asked as that run's restart or send, but
+		// the call is still the use or submit, which puts its pipeline on that run: so the code ask of the call (an
+		// agent-written file) rides on the card, built from the call's params. Once let through, the call's reply
+		// records the run as one this conversation acts on (RunOwnership.adopt)
+		const foreign = await this.foreignRun(act);
+		if (foreign) {
 			const code = runsCode(act.name, act.params, this.o.vfs);
-			return this.decide(send, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
+			const go = await this.decide(foreign.act, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
+			return async () => {
+				const release = this.o.runs?.adopt(foreign.token);
+				try {
+					return await go();
+				} finally {
+					release?.();
+				}
+			};
 		}
 		// step: a tool that runs an app's code in a preview signed in as the user needs that folder's boot approval first
 		await this.bootApproved(act);
@@ -952,23 +1145,6 @@ export class Approvals {
 	 */
 	confirmBoot(tool: string, appId: string, folder: string): Promise<void> {
 		return this.bootApproved({ name: tool, params: [appId, folder] }, true);
-	}
-
-	/**
-	 * Runs an act only when the approvals let it through with no card: free, or an ask that Auto or its
-	 * grant lets through (on a pipeline run, only one this conversation started, rechecked first). Never
-	 * shows a card, so a call made inside another tool's run (RunLedger's superseded terminate) can use it.
-	 *
-	 * @returns True once `run` ran; false when the act would need a card, or is refused.
-	 * @throws What `run` throws, including the recheck's refusal.
-	 */
-	async runUnasked(act: ToolAct, run: () => Promise<string>): Promise<boolean> {
-		const rule = await this.rated(act);
-		if (rule !== FREE && rule.tier === 'never') return false;
-		const go = rule === FREE ? run : this.letThrough(rule, act, run);
-		if (!go) return false;
-		await go();
-		return true;
 	}
 
 	/**
@@ -1173,7 +1349,7 @@ export class Approvals {
 	 */
 	private async rated(act: ToolAct): Promise<Rule> {
 		const rule = rate(act.name, act.params, true, this.o.runs, this.o.vfs);
-		if (rule !== FREE && rule.tier === 'ask' && rule.grant && (act.name === BOOT_ACT || act.name === USE_APP || PIPELINE_RUNS.has(act.name)) && (await this.agentMade(act))) return { ...rule, grant: undefined };
+		if (rule !== FREE && rule.tier === 'ask' && rule.grant && (act.name === BOOT_ACT || act.name === USE_APP || PIPELINE_RUNS.has(act.name)) && (await this.agentMade(act))) return agentCodeRule(rule);
 		// step: a deploy of a folder whose app id another folder also claims ships this folder as that app's next version, so it asks with no grant
 		if (rule !== FREE && rule.tier === 'ask' && act.name === DEPLOY_APP) {
 			const others = await this.otherClaimants(act.params[0], act.params[1]);
@@ -1221,26 +1397,34 @@ export class Approvals {
 	}
 
 	/**
-	 * A submit with a pipeline sends its data to a live run of the pipeline's
-	 * project and source, and starts a run only when none is up. On a run this
-	 * conversation did not start, or one whose status no longer matches its
-	 * record, it is rated as that send. The engine also
-	 * matches the configuration, which the task list doesn't show, so a live
-	 * run of another configuration counts too.
+	 * A use or submit with a pipeline lands on a live run of the pipeline's project and source when one is up
+	 * (the server restarts it in place with the pipeline sent when that differs from what it runs, keeping its
+	 * token), and starts a run only when none is. On a run this conversation did not start, or one whose status
+	 * no longer matches its record, a use is rated as that run's restart and a submit as the send of its data.
+	 * The server also matches the configuration, which the task list doesn't show, so a live run of another
+	 * configuration counts too. A use with `useExisting` attaches to the run as it runs, so it is not one.
+	 * Only the caller's own runs count: the server lands the call only on a run whose caller is the caller, so
+	 * another person's run the task list shows (an admin sees them) is passed over. A run a team or an org owns
+	 * still counts, since its row doesn't say whose call it serves.
 	 *
-	 * @returns That send; undefined for any other call, and for a submit that starts a run or lands on this conversation's.
+	 * @returns The act it is rated as, and the run's token; undefined for any other call, and for a call that starts a run or lands on this conversation's.
 	 * @throws When the live runs can't be read in time.
 	 */
-	private async foreignSend(act: ToolAct): Promise<ToolAct | undefined> {
+	private async foreignRun(act: ToolAct): Promise<{ act: ToolAct; token: string } | undefined> {
 		const [o] = act.params;
-		if (act.name !== 'submit' || !isJsonObject(o) || !isJsonObject(o.pipeline) || o.pipeline.project_id === undefined) return undefined;
+		if ((act.name !== 'submit' && act.name !== 'use') || !isJsonObject(o) || !isJsonObject(o.pipeline) || o.pipeline.project_id === undefined) return undefined;
+		if (act.name === 'use' && o.useExisting === true) return undefined;
 		const { pipeline } = o;
 		const source = o.source ?? pipeline.source;
 		const tasks = await capped(() => requireClient(this.o.client).getTasks(), null, this.o.signal);
-		if (!tasks) throw new Error("Not done: the live pipeline runs couldn't be read, so it is unknown whether submit would send to a run this conversation did not start. Try again.");
-		const live = tasks.filter((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === pipeline.project_id && (source === undefined || t.source === source));
+		if (!tasks) throw new Error(`Not done: the live pipeline runs couldn't be read, so it is unknown whether ${act.name} would reach a run this conversation did not start. Try again.`);
+		const me = this.o.client()?.getAccountInfo()?.userId;
+		const live = tasks.filter((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === pipeline.project_id && (source === undefined || t.source === source) && !anotherPersonsRun(t, me));
 		for (const t of live) {
-			if (!this.o.runs?.owned(byToken(t.token)) || (await this.moved(byToken(t.token))) !== null) return { name: 'send', params: [t.token, o.data] };
+			const run = byToken(t.token);
+			if (this.o.runs?.owned(run) && (await this.moved(run)) === null) continue;
+			// a row with no token still asks: it names no run a reply could be adopted for
+			return { act: act.name === 'use' ? { name: 'restart', params: [{ token: t.token }] } : { name: 'send', params: [t.token, o.data] }, token: run.token ?? '' };
 		}
 		return undefined;
 	}
@@ -1268,14 +1452,16 @@ export class Approvals {
 	private withPass(act: ToolAct, run: () => Promise<string>): () => Promise<string> {
 		const key = passKey(act.name, callParams(act));
 		return async () => {
-			const pass = {};
-			const held = this.passes.get(key) ?? new Set<object>();
-			this.passes.set(key, held.add(pass));
+			const held = this.passes.get(key) ?? { running: 0, left: 0 };
+			held.running += 1;
+			held.left += 1;
+			this.passes.set(key, held);
 			try {
 				return await run();
 			} finally {
-				held.delete(pass);
-				if (held.size === 0 && this.passes.get(key) === held) this.passes.delete(key);
+				held.running -= 1;
+				held.left = Math.min(held.left, held.running);
+				if (held.running === 0 && this.passes.get(key) === held) this.passes.delete(key);
 			}
 		};
 	}
@@ -1283,9 +1469,25 @@ export class Approvals {
 	/** Takes one pass for a call, if a let-through run holds one. */
 	private take(key: string): boolean {
 		const held = this.passes.get(key);
-		const pass = held?.values().next().value;
-		if (!held || pass === undefined) return false;
-		held.delete(pass);
+		if (!held || held.left === 0) return false;
+		held.left -= 1;
+		return true;
+	}
+
+	/**
+	 * Gives a let-through call that is still running one more use of the
+	 * checked client, for the same call only: its retry once the user answered
+	 * the consent question its first use was refused with. Its pass must be
+	 * spent; a renew that is not used is dropped when the run settles.
+	 *
+	 * @param name - The method's dotted name.
+	 * @param params - The call's arguments, as the client gets them.
+	 * @returns True when a pass was given; false when no let-through run of this call is running or its pass is unused.
+	 */
+	renew(name: string, params: readonly unknown[]): boolean {
+		const held = this.passes.get(passKey(name, params));
+		if (!held || held.left >= held.running) return false;
+		held.left += 1;
 		return true;
 	}
 

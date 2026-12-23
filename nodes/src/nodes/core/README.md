@@ -10,7 +10,7 @@ The directory holds three kinds of content:
 
 - **Concrete service definitions**: `services.filesys.json`, `services.zip.json`, and `services.null.json` each register one engine service (title, protocol, class type, capabilities, lanes, and config shape).
 - **Shared field libraries**: the `services.common*.json` files define reusable field groups (cloud-provider credentials, include/exclude path forms, vector-store settings, LLM access, anonymization, remote processing) that are merged into other service definitions as required.
-- **Shared code and assets**: `google_access.py` (the access/scope resolver used by Google tool nodes), `gcp_auth.py` (ADC and service-account credentials for GCP nodes), and the SVG icons displayed in the UI for connector and processing nodes (Amazon S3, Azure Blob, Google Drive, OneDrive, SharePoint, Gmail, Confluence, Slack, SMB, and others).
+- **Shared code and assets**: `google_access.py` and `microsoft_access.py` (the access/scope resolvers used by the Google Workspace and Microsoft 365 tool nodes), `signin.py` (the access token of a Google or Microsoft 365 sign-in connection, as a node holds it), `gcp_auth.py` (Google Cloud credentials for GCP nodes: ADC, or a service account key the node's connection holds), and the SVG icons displayed in the UI for connector and processing nodes (Amazon S3, Azure Blob, Google Drive, OneDrive, SharePoint, Gmail, Confluence, Slack, SMB, and others).
 
 ---
 
@@ -83,27 +83,50 @@ These files define common fields that are merged into a service definition as re
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `aws.accessKey` | string, secure, optional | Access key used to sign requests to Amazon S3. |
-| `aws.secretKey` | string, secure, optional | Secret key used to access AWS services. |
-| `aws.region` | enum | AWS region (us-east-1 through sa-east-1; default empty "Select Region"). |
+The fields of the **AWS** connection (type `aws`, standard name `AWS`), which every Python node that signs AWS requests with an access key (today Amazon Bedrock) lists in its `credentials` block in this order, so one key serves them all; and the region, which stays each node's setting.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `aws.accessKeyId` | string, required | The access key's ID. It names the key and is not secret. |
+| `aws.secretAccessKey` | string, secret, required | The access key's secret. It signs each request and is never sent. |
+| `aws.sessionToken` | string, secret, optional | For temporary credentials from AWS STS only: the session token issued with them. |
+| `aws.region` | enum | AWS region (us-east-1 through sa-east-1; default empty "Select Region"). A node setting. |
 
 ### Google Cloud Platform credentials (`services.common.gcp.json`)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `gcp.authType` | enum `adc` / `service_account`, default `adc` | Choose how to authenticate to Google Cloud Platform. |
-| `gcp.serviceAccountKey` | data-url (`.json` upload) | Service Account JSON key file (used when authType is `service_account`). |
+| `gcp.authType` | enum `adc` / `service_account`, default `adc` | Choose how to authenticate to Google Cloud Platform: the host's Application Default Credentials, or a service account key held in the node's connection (the choice `service_account` holds no field; the node's `credentials` block asks for its connection under it). |
 | `gcp.projectId` | string, optional | Specify the Google Cloud Project ID explicitly. Leave blank to infer from credentials. |
 
-### Google Workspace credentials (`services.common.google.json`)
+The fields of the **Google Cloud** connection (type `google_cloud`, standard name `Google Cloud`). Every node that signs in with a Google Cloud service account's key (Firestore, Cloud Storage, Vertex AI Vector Search, the Google Workspace (app) services) lists all three in its `credentials` block in this order, so one key serves them all. The endpoint and its CA are Cloud Storage's and the connection owner's, since they decide where the key's token is sent; other nodes ignore them.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `google.authType` | enum `service` / `user`, default `service` | Selects service-account vs user OAuth flow. |
-| `google.adminEmail` | string | Administrator e-mail with admin privileges (service auth). |
-| `google.serviceKey` | data-url (`.json` upload) | Service-account JSON key file (service auth). |
-| `google.oAuthButton` | string, optional | "Login with Google" OAuth widget (user auth). |
-| `google.userToken` | string | Long-term access token used to mint Google API access tokens (user auth). |
+| `gcp.serviceAccountKey` | string, multi-line, secret, required | The service account's JSON key file, its whole text as Google downloads it. |
+| `gcp.storageEndpoint` | URL, optional | Cloud Storage's API at another address (a private deployment or an emulator). |
+| `gcp.storageCaCertificate` | PEM, optional | The CA of that endpoint's certificate, trusted beside the usual roots. |
+
+### Google sign-in connection (`services.common.google.json`)
+
+The field of the **Google** connection (type `google`). Every Google Workspace sign-in service (Gmail, Drive, Docs, Calendar, Sheets) lists it in its `credentials` block, so the connection has one form wherever it is declared. The node names the connection in its config (`"connection": "Google"`) and holds no credential of its own.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `google.grant` | sign-in, secret, required | What Google's sign-in returned: the tokens, as JSON. Set by signing in on the connection screen, never typed. |
+
+The same file defines the (app) services' node setting: `google.actAsUser` (string, optional; required on Gmail (app)), the Google Workspace user an (app) service acts for through its Google Cloud connection's service account and its domain-wide delegation. Empty, the service acts as the service account itself.
+
+The connection also says which levels of each service's access setting it allows (`gmailAccess`, `driveAccess`, `sheetsAccess`, `docsAccess`, `calendarAccess`), for example `{ "driveAccess": ["readonly"], "sheetsAccess": ["write"] }`; signing in asks Google for exactly those. A node whose level the connection does not allow is refused when the pipeline starts (`not_allowed`). The server keeps the grant fresh and serves a node the access token alone (`signin.py`); the refresh token never reaches the node.
+
+### Microsoft 365 connections (`services.common.microsoft.json`)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `microsoft.grant` | sign-in, secret, required | The field of the **Microsoft 365** connection (type `microsoft`): what Microsoft's sign-in returned, as JSON. Set by signing in on the connection screen, never typed. Listed by the sign-in services (Excel, Word, OneDrive, Outlook Mail, Outlook Calendar). |
+| `microsoft.userPrincipalName` | string | The Acting User of an (app) service (OneDrive (app), Outlook Calendar (app), Outlook Mail (app), Word (app)): the user principal name the app acts as (`/users/{upn}`). It must be a user the node's Microsoft 365 users (app) connection allows, spelled exactly as the connection spells it. |
+
+A Microsoft 365 connection says which levels of each service's access setting it allows (`excelAccess`, `wordAccess`, `onedriveAccess`, `outlookMailAccess`, `outlookCalendarAccess`), and signing in asks Microsoft for exactly those. The server keeps the grant fresh and serves a node the access token alone. The (app) services take a Microsoft 365 users (app) connection instead (tenant ID, client ID, client secret, and the users it allows).
 
 ### LLM access (`services.common.llm.json`)
 
@@ -139,13 +162,13 @@ These files define common fields that are merged into a service definition as re
 
 ### Google access helper (`google_access.py`)
 
-A single reader that turns a Google tool node's `access` enum and capability toggles into one resolved object: the OAuth scopes to request, plus the write/destructive gates the node's tool functions check at invoke time.
+A single reader that turns a Google tool node's access setting (`gmailAccess`, `driveAccess`, `sheetsAccess`, `docsAccess`, `calendarAccess`: each spec names its own as `setting`) and capability toggles into one resolved object: the OAuth scopes to request, plus the write/destructive gates the node's tool functions check at invoke time.
 
 `resolve_google_access(config, spec)` resolves a node config against a per-API `AccessSpec` and returns a `GoogleAccess` with the granted tier, scopes, `can_write`, and gate flags. Tool functions then call `require_write(op)` and `require_flag(name, op)`, which raise `GoogleAccessError` when the operation is not enabled.
 
 Behavior to know:
 
-- A blank or omitted `access` value falls back to the spec's default tier; any other non-string value raises.
+- A blank or omitted access setting falls back to the spec's default tier; any other non-string value raises.
 - `can_write` is derived from the granted scopes (a tier is writable if at least one scope does not end in `.readonly`), so it cannot drift from the actual grant.
 - Gate flags are strict: only an explicit boolean `true` enables a gated operation. A present non-bool value (`"false"`, `1`, `"no"`) raises rather than coercing, and a missing flag defaults to off.
 
@@ -153,11 +176,11 @@ Bundled specs:
 
 | Spec | Tiers (default in bold) | Gate flags |
 |------|--------------------------|------------|
-| `GMAIL` | `readonly` / **`modify`** / `send` | none (permanent delete needs the full `https://mail.google.com/` scope, which no tier grants; `gmail.modify` only trashes) |
+| `GMAIL` | `readonly` / **`modify`** / `send` / `settings` / `settings_sharing` / `full` | `allowHardDelete` (permanent delete also needs `full`, the `https://mail.google.com/` scope; `gmail.modify` only trashes) |
 | `DRIVE` | `readonly` / **`write`** | `allowPublicSharing`, `allowHardDelete` |
 | `SHEETS` | `readonly` / **`write`** | none |
 | `DOCS` | `readonly` / **`write`** | none |
-| `CALENDAR` | `readonly` / **`write`** | `allowDelete` |
+| `CALENDAR` | `readonly` / **`write`** | `allowDelete`, `allowPublicSharing` |
 | `SLIDES` | `readonly` / **`write`** | none |
 | `PEOPLE` | `readonly` / **`write`** (contacts write + directory read-only) | `allowDelete` |
 
@@ -184,159 +207,26 @@ The internal Word indexer, ZIP Creation, and null endpoint are protocol-bearing 
 
 ## Schema
 
-### `services.common.anonymize.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `anonymize` | `boolean` | **Anonymize Classified Information**<br/>Enable it if you want to mask any sensitive data in the text. If you leave it disabled, the text will be output as it is.<br/><br/>For example, if you enable it, then the text "SSN: 064 70 6733" will become "SSN: ***********". If you disable it, the text will remain "SSN: 064 70 6733". | `false` |
-| `anonymizeAll` | `boolean` | **Anonymize All Data**<br/>Enable it if you want to collapse to the fixed length any sensitive data in the text.<br/><br/>For example, if you enable it, then the text "SSN: 064 70 6733" will become "SSN: ***". If you disable it, the text will remain "SSN: ***********". | `false` |
-| `anonymizeChar` | `string` | **Anonymization Character**<br/>Specify a character that will mask any sensitive data in the text.<br/><br/>For example, if you specify the characher "*", then the text "SSN: 064 70 6733" will become "SSN: ***********". If you specify the character "?" the text will become "SSN: ???????????". | `"█"` |
-
-### `services.common.aws.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `aws.accessKey` | `string` | **Access key**<br/>This is a key which gives access to your AWS resources. It is provided by the service provider. It is used to sign the requests you send to Amazon S3. |  |
-| `aws.region` | `string` | **Region**<br/>This is defined and provided by the service provider. | `""` |
-| `aws.secretKey` | `string` | **Secret key**<br/>This is a key used to access the AWS services. |  |
-
-### `services.common.gcp.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `gcp.authType` | `string` | **Authentication Type**<br/>Choose how to authenticate to Google Cloud Platform. | `"adc"` |
-| `gcp.projectId` | `string` | **Project ID**<br/>Optional: Specify the Google Cloud Project ID explicitly. Leave blank to infer from credentials. |  |
-| `gcp.serviceAccountKey` | `string` | **Service Account Key JSON**<br/>Upload the JSON key file for your Google Cloud service account. |  |
-
-### `services.common.google.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `google.adminEmail` | `string` | **Administrator E-mail**<br/>Enter the email address of a Google Workspace administrator.<br/><br/>This email should belong to a user with administrative privileges in your Google Workspace domain. |  |
-| `google.authType` | `string` | **Authentication Type** | `"service"` |
-| `google.oAuthButton` | `string` | **Login with Google** |  |
-| `google.serviceKey` | `string` | **Service Account Key File**<br/>Upload the JSON key file for your Google Workspace service account.<br/><br/>This file contains the credentials necessary to authenticate API requests. |  |
-| `google.userToken` | `string` | **Access Token**<br/>It is a long term token that allows you to get new access tokens to access the Google API. |  |
-
-### `services.common.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `DTC.exclude` | `array` | **Provide the path to exclude** |  |
-| `DTC.exclude.path` | `string` | **Exclude path** |  |
-| `DTC.features` | `object` | **What features do you want?**<br/>Please be advised that selecting additional features will increase the time it takes to scan your data. |  |
-| `DTC.include` | `array` | **Provide the path to your data** |  |
-| `DTC.include.path` | `string` | **Include path** |  |
-| `Pipe.exclude` | `array` | **Provide the path to exclude** |  |
-| `Pipe.exclude.path` | `string` | **Exclude path** |  |
-| `Pipe.features` | `object` | **What features do you want?**<br/>Please be advised that selecting additional features will increase the time it takes to scan your data. |  |
-| `Pipe.include` | `array` | **Provide the path to your data** |  |
-| `Pipe.include.path` | `string` | **Include path** |  |
-| `actions` | `object` |  |  |
-| `estimation` |  | **Cost estimations** |  |
-| `estimation.accessCost` | `number` | **Access cost**<br/>The egress cost per MB to recall a file. | `0` |
-| `estimation.accessDelay` | `number` | **Access delay**<br/>Elapsed time before access to a file starts. (For example: S3 could be 0 second delay, while Glacier could be hours. | `0` |
-| `estimation.accessRate` | `number` | **Access rate**<br/>Time required to recall a file in MB per second. | `0` |
-| `estimation.storeCost` | `number` | **Store cost**<br/>The cost per MB to store a file for a month. | `0` |
-| `exclude` | `array` | **Exclude paths** |  |
-| `exclude.path` | `string` | **Exclude path** |  |
-| `hideForm` | `boolean` |  | `true` |
-| `include` | `array` | **Include paths** |  |
-| `include.classify` | `boolean` | **Enable Classification**<br/>Classification will assign each file to one or more classification policies. Once enabled, all supported files will be classified into one or more of the activated classification policies. | `false` |
-| `include.index` | `boolean` | **Enable Indexing**<br/>Indexing will allow for full-text search of all processed files. Once enabled, all supported files will be scanned and indexed as they are processed.<br/>Once Index is enabled, other parameters like OCR and classify could be enabled too. | `false` |
-| `include.ocr` | `boolean` | **Enable OCR**<br/>Optical Character Recognition (OCR) will convert typed or handwritten text found in images into text.Once enabled, all image files such as jpgs will have text extracted for use in classification and search. | `false` |
-| `include.path` | `string` | **Include path** |  |
-| `include.permissions` | `boolean` | **Enable Permissions**<br/>Permissions allow gathering of file ownerships and permissions from all connected and scanned sources. | `false` |
-| `include.signing` | `boolean` | **Content Signature**<br/>Content Signature executes a hash algorithm on the content of every object to generate a "signature". Identical signatures indicate identical content and are an effective method to detect duplicate objects. | `true` |
-| `include.vectorize` | `boolean` | **Enable AI Embeddings**<br/>AI embeddings make text content accessible to AI technologies like semantic relevancy and generative AP chants.<br/>Once AI embeddings are enabled, other parameters like OCR and classify could be enabled too. | `false` |
-| `source.mode` | `string` |  | `"Source"` |
-| `storePath` | `string` | **Store path**<br/>This path defines the exact specific folder in the filesystem.<br/><br/>Format for Windows : C:\foldername (for local filesystem) or \\file.core.net\foldername (for shared folders)<br/><br/>Format for Linux : /file.core.net/foldername<br/><br/>Format for AWS/S3 : bucketname/foldername<br/>Format for Azure blob : containername/foldername<br/>Format for SharePoint: sitename/drivename/foldername<br/>Format for onedrive: account/foldername |  |
-| `sync` | `boolean` |  | `true` |
-| `target.mode` | `string` |  | `"Target"` |
-| `url` | `string` | **URL**<br/>URL to connect to the service. E.g: https://[dnsname].com | `"https://"` |
-
-### `services.common.llm.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `llm.cloud.apikey` | `string` | **API key (Token)**<br/>Enter your API key or token |  |
-| `llm.cloud.location` | `string` | **Location**<br/>LLM server location |  |
-| `llm.cloud.modelSource` | `string` | **Model source** |  |
-| `llm.cloud.project` | `string` | **Project (Organization)**<br/>LLM project or organization name |  |
-| `llm.local.serverbase` | `string` | **LLM URL**<br/>Base url the model is hosted under. | `"http://localhost:11434/v1"` |
-
-### `services.common.microsoft.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `microsoft.authType` | `string` | **Authentication Type** | `"service"` |
-| `microsoft.oAuthButton` | `string` | **Login with Microsoft** |  |
-| `microsoft.userPrincipalName` | `string` | **Acting User (UPN)**<br/>User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}; this is required for App authentication. It must be one of the users the node's Microsoft 365 users connection lists, spelled exactly as the connection spells it (Settings > Agent Connections). |  |
-| `microsoft.userToken` | `string` | **Access Token**<br/>It is a long-term token that allows you to get new access tokens to access the Microsoft Graph API. |  |
-
-### `services.common.remote.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `remote.apikey` | `string` | **API key**<br/>Enter your API key |  |
-| `remote.host` | `string` | **Host** | `"pipe.rocketride.ai"` |
-| `remote.local.mode` | `string` |  | const: `"local"` |
-| `remote.port` | `number` | **Port** | `5565` |
-| `remote.profile` | `string` | **Processing Mode** | `"local"` |
-| `remote.provider` | `string` |  | const: `"remote"` |
-| `remote.remote.mode` | `string` |  | const: `"remote"` |
-
-### `services.common.vector.json`
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `vector.apikey` | `string` | **API key**<br/>Enter your API key |  |
-| `vector.cloud.host` | `string` | **Host**<br/>Enter the server IP address e.g. Localhost |  |
-| `vector.cloud.port` | `number` | **Port**<br/>Enter the port number |  |
-| `vector.collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
-| `vector.host` | `string` | **Host**<br/>Enter the server IP address e.g. Localhost |  |
-| `vector.local.grpc_port` | `number` | **gRPC Port**<br/>Enter the port number |  |
-| `vector.local.host` | `string` | **Host**<br/>Enter the server IP address e.g. Localhost |  |
-| `vector.local.port` | `number` | **Port**<br/>Enter the port number |  |
-| `vector.port` | `number` | **Port**<br/>Enter the port number |  |
-| `vector.score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
-| `vector.top_k` | `integer,string` | **Top K**<br/>Chroma only: overrides the caller's retrieval limit in either direction (raising or lowering it) for semantic and keyword search; an integer or integer string from 1 to 1000, and when left unset the caller's own limit applies. |  |
-
 ### Local File System (`services.filesys.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `Pipe.exclude` |  | Example Path: /Users/usr/Documents/product-images/* |  |
-| `Pipe.filesys.source.parameters` |  |  |  |
-| `Pipe.include` |  | Example Path: /Users/usr/Documents/product-images/* |  |
-| `exclude` |  | This path defines the paths excluded for Scan, Index, Classify and OCR. By default, its empty.<br/><br/>Format for Windows : C:\foldername (for local filesystem) or \\file.core.net\foldername (for shared folders)<br/><br/>Format for Linux : /file.core.net/foldername |  |
-| `excludeEnableGlobal` | `boolean` | **Exclude typical OS files and directories** | `true` |
-| `excludeExternalDrives` | `boolean` | **Exclude external drives** | `true` |
-| `excludeSymlinks` | `boolean` | **Exclude symlinks** | `true` |
-| `filesys.source.parameters` |  | **Parameters** |  |
-| `include` |  | This path defines the paths included for Scan, Index, Classify and OCR. By default, its empty.<br/><br/>Format for Windows : C:\foldername (for local filesystem) or \\file.core.net\foldername (for shared folders)<br/><br/>Format for Linux : /file.core.net/foldername |  |
-
-### Fingerprinter (`services.hash.json`)
-
-_No configuration fields._
-
-### Word indexer (`services.indexer.json`)
-
-_No configuration fields._
+| `parameters.excludeExternalDrives` | `boolean` | **Exclude external drives** | `true` |
+| `parameters.excludeEnableGlobal` | `boolean` | **Exclude typical OS files and directories** | `true` |
+| `parameters.excludeSymlinks` | `boolean` | **Exclude symlinks** | `true` |
+| `include` | `array` | Example Path: /Users/usr/Documents/product-images/* |  |
+| `exclude` | `array` | Example Path: /Users/usr/Documents/product-images/* |  |
 
 ### Local File System (`services.null.json`)
-
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `null.source.parameters` |  | **Parameters** |  |
-
-### Parser (`services.parse.json`)
 
 _No configuration fields._
 
 ### ZIP Creation (`services.zip.json`)
 
-_No configuration fields._
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `parameters.storePath` | `string` | **Store path**<br/>This path defines the exact specific folder in the filesystem.<br/><br/>Format for Windows : C:\foldername (for local filesystem) or \\file.core.net\foldername (for shared folders)<br/><br/>Format for Linux : /file.core.net/foldername<br/><br/>Format for AWS/S3 : bucketname/foldername<br/>Format for Azure blob : containername/foldername<br/>Format for SharePoint: sitename/drivename/foldername<br/>Format for onedrive: account/foldername |  |
+| `parameters.url` | `string` | **URL**<br/>URL to connect to the service. E.g: https://[dnsname].com | `"https://"` |
 
 ## Source
 

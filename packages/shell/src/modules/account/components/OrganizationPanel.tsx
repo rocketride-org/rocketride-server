@@ -4,166 +4,235 @@
 // =============================================================================
 
 /**
- * OrganizationPanel — the Organization tab within AccountView.
+ * OrganizationPanel: every workspace the person belongs to.
  *
- * Currently exposes a single "Organization" Card that lets an org admin rename
- * the organization. Additional settings (billing, SSO, etc.) can be added as
- * Cards beneath the existing one in future iterations.
+ * Switch, Rename, Leave and Delete per workspace, and Add workspace. Drawn
+ * with the Settings classes.
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
-import type { CSSProperties } from 'react';
-import { commonStyles } from '../../../themes/styles';
-import { Card } from '../../../components/card/Card';
+import React, { useState } from 'react';
+import { Check, Plus } from 'lucide-react';
+import { Ask, type IRowMenuItem, RowMenu } from '../../../components/settings/SettingsParts';
+import type { ConnectResult } from '../types';
+import { CHANGE_FAILED } from './shared';
+import { InputField } from '../../../components/input-field/InputField';
 import { Button } from '../../../components/button/Button';
-import type { OrgDetail } from '../types';
-import { S } from './shared';
+import { Card } from '../../../components/card/Card';
 
 // =============================================================================
-// STYLES
+// HELPERS
 // =============================================================================
 
-const styles = {
-	/** Cluster of status text + action buttons in the card header. */
-	headerCluster: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 8,
-	} as CSSProperties,
-
-	/** Inline error message shown next to the header actions. */
-	errorText: {
-		fontSize: 11,
-		color: 'var(--rr-color-error)',
-	} as CSSProperties,
-
-	/** Inline "Saved" confirmation shown next to the header actions. */
-	savedText: {
-		fontSize: 11,
-		color: 'var(--rr-color-success)',
-	} as CSSProperties,
-
-	/** Organization name input — capped width inside the card body. */
-	input: {
-		...commonStyles.inputField,
-		maxWidth: 280,
-	} as CSSProperties,
-
-	/** Read-only treatment for non-admin viewers. */
-	inputReadOnly: {
-		opacity: 0.7,
-		cursor: 'default',
-	} as CSSProperties,
-};
-
-// =============================================================================
-// PROPS
-// =============================================================================
-
-/** Props accepted by the OrganizationPanel component. */
-export interface OrganizationPanelProps {
-	/** The current organization detail, or null while loading. */
-	org: OrgDetail | null;
-	/** Async handler that persists the updated org name. */
-	onSave: (name: string) => Promise<void>;
-	/** True when the current user has org.admin permissions. */
-	isOrgAdmin: boolean;
+/** The workspaces a person belongs to and the one showing. */
+export function workspacesOf(profile: ConnectResult | null, authUser: ConnectResult | null): { list: NonNullable<ConnectResult['memberships']>; currentId: string | undefined } {
+	const org = profile?.organization ?? authUser?.organization ?? null;
+	const list = profile?.memberships ?? authUser?.memberships ?? (org ? [org] : []);
+	return { list, currentId: profile?.defaultOrgId ?? authUser?.defaultOrgId ?? org?.id };
 }
+
+/** A workspace's mark: its first letter on a small ink square. */
+const WorkspaceMark: React.FC<{ name: string }> = ({ name }) => (
+	<span className="rr-set-wsmark" aria-hidden="true">
+		{(name.trim()[0] ?? '?').toUpperCase()}
+	</span>
+);
+
+/** "Current" with a tick, where a button would be. */
+const CurrentMark: React.FC = () => (
+	<span className="rr-set-note is-tick">
+		<Check size={12} />
+		Current
+	</span>
+);
 
 // =============================================================================
 // ORGANIZATION PANEL
 // =============================================================================
 
+/** Why Leave is off for a workspace's last admin. */
+const LAST_ADMIN = 'You are the only admin here. Make someone else an admin first.';
+
+/** Props accepted by the OrganizationPanel component. */
+export interface OrganizationPanelProps {
+	profile: ConnectResult | null;
+	authUser: ConnectResult | null;
+	/** Switches to a workspace. */
+	onSwitch: (orgId: string) => Promise<void>;
+	/** Renames a workspace the person administers. */
+	onRename: (orgId: string, name: string) => Promise<void>;
+	/** Adds a workspace (the server moves the person into it). */
+	onCreate?: ((name: string) => Promise<void>) | undefined;
+	/** Leaves a workspace. */
+	onLeave?: ((orgId: string) => Promise<void>) | undefined;
+	/** Deletes a workspace the person administers. */
+	onDelete?: ((orgId: string) => Promise<void>) | undefined;
+	/** Dry run for Delete: member count and a billing blocker. */
+	onDeletePrecheck?: ((orgId: string) => Promise<{ members: number; subscriptionActive: boolean }>) | undefined;
+}
+
 /**
- * The Organization tab panel.
+ * Every workspace the person belongs to, with Switch, Rename, Leave and
+ * Delete, and Add workspace.
  *
- * Currently exposes a single "Organization" Card that lets an org admin rename
- * the organization. Additional settings (billing, SSO, etc.) can be added as
- * Cards beneath the existing one in future iterations.
+ * @param props - See {@link OrganizationPanelProps}.
+ * @returns The panel.
  */
-export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ org, onSave, isOrgAdmin }) => {
-	const [editName, setEditName] = useState('');
-	const [dirty, setDirty] = useState(false);
-	const [saving, setSaving] = useState(false);
-	const [saved, setSaved] = useState(false);
+export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, authUser, onSwitch, onRename, onCreate, onLeave, onDelete, onDeletePrecheck }) => {
+	const { list, currentId } = workspacesOf(profile, authUser);
+	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+	const [adding, setAdding] = useState<string | null>(null);
+	const [leaving, setLeaving] = useState<{ id: string; name: string } | null>(null);
 
-	// Sync local draft when org data changes externally.
-	useEffect(() => {
-		setEditName(org?.name ?? '');
-		setDirty(false);
-	}, [org?.name]);
-
-	/** Updates the local draft and marks dirty. */
-	const handleChange = useCallback(
-		(e: React.ChangeEvent<HTMLInputElement>) => {
-			if (!isOrgAdmin) return;
-			setEditName(e.target.value);
-			setDirty(true);
-			setSaved(false);
-		},
-		[isOrgAdmin]
-	);
-
-	/** Persists the name and shows the "Saved" indicator. */
-	const handleSave = useCallback(async () => {
-		setSaving(true);
+	/** Runs one action, showing its error above the list. */
+	const run = async (action: () => Promise<void>): Promise<void> => {
+		setBusy(true);
 		setError(null);
 		try {
-			await onSave(editName);
-			setDirty(false);
-			setSaved(true);
-			setTimeout(() => setSaved(false), 5000);
-		} catch (err: any) {
-			setError(err instanceof Error ? err.message : String(err));
+			await action();
+		} catch (err) {
+			setError(err instanceof Error ? err.message : CHANGE_FAILED);
 		} finally {
-			setSaving(false);
+			setBusy(false);
 		}
-	}, [editName, onSave]);
+	};
 
-	/** Discards the local draft and restores the persisted name. */
-	const handleCancel = useCallback(() => {
-		setEditName(org?.name ?? '');
-		setDirty(false);
-		setError(null);
-	}, [org?.name]);
+	/** Deletes a workspace after its dry run and a confirm. */
+	const deleteWorkspace = (orgId: string, name: string): Promise<void> =>
+		run(async () => {
+			if (!onDelete) return;
+			let detail = '';
+			if (onDeletePrecheck) {
+				const pre = await onDeletePrecheck(orgId);
+				if (pre.subscriptionActive) throw new Error('This workspace has an active subscription. Cancel it in Billing first.');
+				detail = pre.members === 1 ? ' You are its only member.' : ` All ${pre.members} people lose access.`;
+			}
+			if (typeof window.confirm === 'function' && !window.confirm(`Delete ${name} for good?${detail} Everything in it goes, and this cannot be undone.`)) return;
+			await onDelete(orgId);
+		});
 
 	return (
-		<section>
-			<Card
-				header="Organization"
-				headerActions={
-					<div style={styles.headerCluster}>
-						{/* Status feedback from the last save attempt. */}
-						{error && <span style={styles.errorText}>{error}</span>}
-						{saved && <span style={styles.savedText}>Saved</span>}
-						{/* Save / Cancel only appear for admins with unsaved edits. */}
-						{isOrgAdmin && dirty && (
-							<>
-								<Button variant="ghost" small onClick={handleCancel} disabled={saving}>
+		<div className="rr-set-stack">
+			<p className="rr-set-lead">Each workspace has its own Desktop, teams and bell. Switch to work in another one.</p>
+			{error && (
+				<p className="rr-set-error" role="alert">
+					{error}
+				</p>
+			)}
+
+			<Card>
+				{list.map((w) => {
+					const admin = w.permissions?.includes('org.admin') ?? false;
+					const isCurrent = w.id === currentId;
+					if (renaming?.id === w.id) {
+						return (
+							<form
+								key={w.id}
+								className="rr-set-inline"
+								onSubmit={(e) => {
+									e.preventDefault();
+									const next = renaming.name.trim();
+									if (next)
+										void run(async () => {
+											await onRename(w.id, next);
+											setRenaming(null);
+										});
+								}}
+							>
+								<InputField value={renaming.name} onChange={(e) => setRenaming({ id: w.id, name: e.target.value })} aria-label="Workspace name" autoFocus />
+								<Button variant="secondary" onClick={() => setRenaming(null)} disabled={busy}>
 									Cancel
 								</Button>
-								<Button variant="primary" small onClick={handleSave} disabled={saving}>
-									{saving ? 'Saving…' : 'Save'}
+								<Button type="submit" variant="primary" disabled={busy || !renaming.name.trim()}>
+									Save
 								</Button>
-							</>
-						)}
-					</div>
-				}
-			>
-				<div style={S.field}>
-					<div style={S.fieldLabel}>Organization Name</div>
-					<input
-						value={editName}
-						onChange={handleChange}
-						onKeyDown={(e) => {
-							if (e.key === 'Enter' && isOrgAdmin && dirty) handleSave();
-						}}
-						readOnly={!isOrgAdmin}
-						style={{ ...styles.input, ...(isOrgAdmin ? {} : styles.inputReadOnly) }}
-					/>
-				</div>
+							</form>
+						);
+					}
+					const items: IRowMenuItem[] = [];
+					if (admin) items.push({ label: 'Rename', onPick: () => setRenaming({ id: w.id, name: w.name }) });
+					if (onLeave) items.push({ label: 'Leave workspace', onPick: () => setLeaving({ id: w.id, name: w.name }), why: w.isLastAdmin ? LAST_ADMIN : undefined });
+					if (admin && onDelete) items.push({ label: 'Delete workspace', onPick: () => void deleteWorkspace(w.id, w.name), divider: items.length > 0 });
+					return (
+						<React.Fragment key={w.id}>
+							<div className="rr-set-row">
+								<div className="rr-set-row-main">
+									<b className="rr-set-wsname">
+										<WorkspaceMark name={w.name} />
+										<span>{w.name}</span>
+									</b>
+									<span>{isCurrent ? 'Showing now. Your Desktop opens here.' : admin ? 'Admin.' : 'Member.'}</span>
+								</div>
+								<div className="rr-set-btns">
+									{isCurrent ? (
+										<CurrentMark />
+									) : (
+										<Button variant="secondary" disabled={busy} onClick={() => void run(() => onSwitch(w.id))}>
+											Switch
+										</Button>
+									)}
+									<RowMenu label={`More for ${w.name}`} items={items} />
+								</div>
+							</div>
+							{leaving?.id === w.id && (
+								<Ask
+									yes="Leave"
+									busy={busy}
+									onYes={() => {
+										const target = leaving;
+										setLeaving(null);
+										if (onLeave) void run(() => onLeave(target.id));
+									}}
+									onNo={() => setLeaving(null)}
+								>
+									Leave <b>{w.name}</b>? Its Desktop, its teams and what was shared with you there go from your account.{list.length === 1 ? ' It is your only workspace.' : ''}
+								</Ask>
+							)}
+						</React.Fragment>
+					);
+				})}
 			</Card>
-		</section>
+
+			{/* Add workspace: unfolds a name field under the list */}
+			{onCreate &&
+				(adding === null ? (
+					<div className="rr-set-actions">
+						<Button variant="primary" onClick={() => setAdding('')}>
+							<Plus size={14} />
+							Add workspace
+						</Button>
+					</div>
+				) : (
+					<Card>
+						<form
+							className="rr-set-form"
+							noValidate
+							onSubmit={(e) => {
+								e.preventDefault();
+								const next = adding.trim();
+								if (next)
+									void run(async () => {
+										await onCreate(next);
+										setAdding(null);
+									});
+							}}
+						>
+							<label className="rr-set-field">
+								<span>Workspace name</span>
+								<InputField value={adding} onChange={(e) => setAdding(e.target.value)} autoFocus />
+							</label>
+							<div className="rr-set-actions">
+								<Button variant="secondary" onClick={() => setAdding(null)} disabled={busy}>
+									Cancel
+								</Button>
+								<Button type="submit" variant="primary" disabled={busy || !adding.trim()}>
+									Add workspace
+								</Button>
+							</div>
+						</form>
+					</Card>
+				))}
+		</div>
 	);
 };

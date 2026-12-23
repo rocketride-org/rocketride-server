@@ -25,9 +25,10 @@
  * shared package tasks.
  *
  * Exposes:
- *   shared:test — runs node:test against script helpers and TSX component
- *                    smoke tests. Test files are co-located with their subject
- *                    and discovered recursively.
+ *   shared:test — builds the TS client SDK (client-typescript:build), then
+ *                    runs node:test against script helpers and TSX component
+ *                    smoke tests (shared:test-run). Test files are co-located
+ *                    with their subject and discovered recursively.
  *
  * Builds run shared:check-gallery-tokens, which is SELF-HEALING locally:
  * a stale token map is regenerated in place and the build continues — a
@@ -121,7 +122,19 @@ module.exports = {
 	name: 'shared',
 	description: 'RocketRide shared source library',
 	actions: [
-		{ name: 'shared:test', action: makeTestAction },
+		// Internal action (no description — not shown in builder --help)
+		{ name: 'shared:test-run', action: makeTestAction },
+		{
+			// Standalone test entry: compile the TS client SDK first, as
+			// shell:test does. 'rocketride' is not stubbed (stub-shell.cjs):
+			// the Desktop suites (DesktopAppCard) and the Assets model load its
+			// runtime entry, which is the SDK's built dist, absent on a fresh clone.
+			name: 'shared:test',
+			action: () => ({
+				description: 'Testing shared',
+				steps: ['client-typescript:build', 'shared:test-run'],
+			}),
+		},
 		{ name: 'shared:gen-gallery-tokens', action: () => makeGenGalleryTokensAction(false) },
 		{ name: 'shared:check-gallery-tokens', action: () => makeGenGalleryTokensAction(true) },
 	],
