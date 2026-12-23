@@ -2,6 +2,7 @@
 	"title": "Google Calendar (app)",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_calendar_app://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
