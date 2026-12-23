@@ -57,6 +57,43 @@ def test_one_scan_makes_the_clients_masked_copy_and_the_stored_sealed_copy_that_
     assert seal._walk(stored, seal.client_text) == client
 
 
+def test_seal_copies_skips_held_spans_for_strings_shorter_than_shortest_form(monkeypatch):
+    """Short protocol keys and values (< min form length) do not invoke held_spans."""
+    calls: list = []
+    real = seal.held_spans
+
+    def counting(text, forms):
+        calls.append(text)
+        return real(text, forms)
+
+    monkeypatch.setattr(seal, 'held_spans', counting)
+    key, aad = os.urandom(32), seal.associated_data(ORG, 'stream-a')
+    event = {'type': 'event', 'event': 'output', 'seq': 1, 'body': {'category': 'console', 'output': f'hit {SECRET}'}}
+    client, stored = seal.seal_copies(event, FORMS, _sealer(key, aad))
+    assert client['body']['output'] == 'hit ***'
+    assert _replay(stored, key, aad) == event
+    # Only strings at least as long as SECRET (len 31) were scanned
+    assert calls == [f'hit {SECRET}']
+
+
+def test_is_safe_masked_output_guards_every_allowed_field():
+    """Only output events with scalar metadata and short category skip redundant _sealed_copies."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    base_body = {'category': 'console', 'output': 'masked ***\n', 'eventTime': 1700000000.5, 'logSeq': 4}
+    base_msg = {'type': 'event', 'event': 'output', 'seq': 1, '__id': 'eng-1', 'body': base_body}
+    assert TaskEngine._is_safe_masked_output(base_msg, base_body)
+
+    # Extra keys, forged seal, long category, or non-scalar seq/eventTime/logSeq/type fall back to _sealed_copies
+    assert not TaskEngine._is_safe_masked_output({**base_msg, 'seal': 1}, base_body)
+    assert not TaskEngine._is_safe_masked_output({**base_msg, 'type': SECRET}, base_body)
+    assert not TaskEngine._is_safe_masked_output({**base_msg, 'seq': SECRET}, base_body)
+    assert not TaskEngine._is_safe_masked_output(base_msg, {**base_body, 'extra': SECRET})
+    assert not TaskEngine._is_safe_masked_output(base_msg, {**base_body, 'category': SECRET})
+    assert not TaskEngine._is_safe_masked_output(base_msg, {**base_body, 'eventTime': SECRET})
+    assert not TaskEngine._is_safe_masked_output(base_msg, {**base_body, 'logSeq': SECRET})
+
+
 def test_a_held_value_used_as_a_key_is_masked_in_both_copies():
     # Failing first: keys were left as they were, so the client's copy and the stored copy both held the value
     key, aad = os.urandom(32), seal.associated_data(ORG, 'stream-a')

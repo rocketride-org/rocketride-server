@@ -32,6 +32,7 @@ PostgreSQL statements, the arguments sent) and for each error kind.
 The door errors come from ``rocketlib``; this module needs that build of rocketlib.
 """
 
+import json
 import os
 import threading
 from contextlib import contextmanager, suppress
@@ -41,6 +42,7 @@ from uuid import uuid4
 
 import pytest
 from rocketlib import DoorError, DoorMemoryError, DoorQueryError, DoorRefused
+from rocketlib.doors import _encode_value
 from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateTable
@@ -60,6 +62,7 @@ from ai.common.database.db_connection import (
 )
 from ai.common.database.db_global_base import _sqlite_begin, _sqlite_driver_leaves_transactions, table_from_data
 from ai.common.database.door_session import DoorSqlSession, compile_statement, compiler, map_schema
+from ai.doors.backend import MAX_REQUEST_BYTES
 from ai.common.database.sql_session import (
     DatabaseBusyError,
     DatabaseStatementError,
@@ -726,6 +729,59 @@ def test_rows_with_nothing_to_bind_are_default_values_and_several_statements_one
     kinds = [call[0] for call in recording.calls]
     assert kinds == ['read', 'begin', 'execute', 'execute', 'commit']
     assert [call[1][0] for call in recording.calls if call[0] == 'execute'] == ['INSERT INTO w DEFAULT VALUES'] * 2
+
+
+def test_a_batch_over_the_doors_request_limit_is_several_inserts_each_within_it():
+    """Rows that bind few values but many bytes are split by bytes: every INSERT is a request the door takes.
+
+    Each row is about 1.4 MiB on the wire: 100,000 non-ASCII characters (six bytes each, as the server's JSON
+    escapes them) and 600,000 bytes (800,000 characters of base64). Forty of them are about 56 MiB.
+
+    Fails before this change: a run was split by bind values alone, so the forty rows were one INSERT, which the
+    door refuses whole (a request holds ``MAX_REQUEST_BYTES`` at most) and nothing of the batch was written.
+    """
+    recording = _postgres_door(
+        [
+            {'name': 'body', 'filled': False, 'pk': False, 'type': 'text'},
+            {'name': 'raw', 'filled': False, 'pk': False, 'type': None},
+        ]
+    )
+    rows = [{'body': 'é' * 100_000, 'raw': bytes(600_000)} for _ in range(40)]
+    DoorSqlSession(recording, name='@org').insert_rows('w', rows)
+
+    kinds = [call[0] for call in recording.calls]
+    executes = [call[1] for call in recording.calls if call[0] == 'execute']
+    assert len(executes) > 1 and kinds == ['read', 'begin', *['execute'] * len(executes), 'commit']
+    # Each request as the server measures it (ai.doors.service): the JSON of its arguments, the values as sent
+    for sql, params in executes:
+        arguments = {'correlationId': '', 'sql': sql, 'params': [_encode_value(value) for value in params]}
+        assert len(json.dumps(arguments, default=str)) <= MAX_REQUEST_BYTES
+    # Every row is in one INSERT, in the batch's order
+    assert sum(len(params) for _, params in executes) == 2 * len(rows)
+
+
+def test_a_row_over_the_request_limit_goes_alone_and_the_doors_refusal_is_raised():
+    """One row larger than a request cannot be split: it is sent by itself and the door's sentence reaches the node."""
+    sentence = 'this request is larger than one door request holds: nothing of it ran. Send less at once.'
+    recording = _postgres_door([{'name': 'body', 'filled': False, 'pk': False, 'type': 'text'}])
+
+    def execute(sql, params, **kwargs):
+        # The door's own rule: only a request over its limit is refused
+        if len(json.dumps([_encode_value(value) for value in params], default=str)) > MAX_REQUEST_BYTES:
+            raise DoorRefused(sentence)
+        return {'rows': [], 'affected_rows': 1}
+
+    recording.replies['execute'] = execute
+    rows = [{'body': 'small'}, {'body': 'x' * (MAX_REQUEST_BYTES + 1)}, {'body': 'small'}]
+    with pytest.raises(Exception, match='Send less at once'):
+        DoorSqlSession(recording, name='@org').insert_rows('w', rows)
+
+    # The first row went by itself and was taken; the oversized row went alone and was refused; the third was never
+    # sent, and the batch's own transaction was rolled back, never committed
+    sent = [call[1][1] for call in recording.calls if call[0] == 'execute']
+    assert sent[0] == ['small'] and len(sent) == 2
+    assert len(sent[1]) == 1 and len(sent[1][0]) == MAX_REQUEST_BYTES + 1
+    assert [call[0] for call in recording.calls] == ['read', 'begin', 'execute', 'execute', 'rollback']
 
 
 def test_a_batch_whose_own_commit_is_answered_busy_is_rolled_back_and_the_next_begins_its_own():

@@ -93,9 +93,6 @@ SERVICE = {
     'properties': ['vector.collection', 'store.access', {'base': 'vector.k', 'param': True}],
 }
 
-#: What a connection of the tests allows: its collection, and every access.
-ALLOWED = {'collection': ['docs'], 'access': '*'}
-
 
 @pytest.fixture
 def stores(catalog, monkeypatch):
@@ -522,6 +519,30 @@ async def test_a_start_refuses_a_connection_on_a_node_whose_declaration_does_not
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'store_1')
     assert str(refused.value) == 'Node "store_1": unknown config key "connection": the node takes no connection here'
     assert ring.called() == []
+
+
+@pytest.mark.asyncio
+async def test_a_validation_and_a_start_read_a_repeated_providers_declaration_once(
+    catalog, engines, moded, ring, monkeypatch
+):
+    """R07-C07-03-b2: check_credentials and resolve_credentials each read one provider's block once per pass."""
+    calls = []
+    real = task_credentials.credential_decl
+
+    def counting(service, schema):
+        calls.append(service.get('protocol'))
+        return real(service, schema)
+
+    monkeypatch.setattr(task_credentials, 'credential_decl', counting)
+    nodes = [_node('store_1'), _node('store_2'), _node('store_3')]
+
+    # Removing the scope from either caller reads the block once per node (3)
+    await check_credentials(nodes, org_id='org-1', user_id='user-a', team_id='team-1', told=_caller('user-a'))
+    assert len(calls) == 1
+
+    calls.clear()
+    await _start(_server(), _stored(*nodes))
+    assert len(calls) == 1
 
 
 # =============================================================================

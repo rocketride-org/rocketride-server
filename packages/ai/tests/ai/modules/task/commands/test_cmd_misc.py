@@ -1701,6 +1701,105 @@ async def test_on_rrext_validate_refuses_a_whole_pipeline_without_its_format_mar
 
 
 @pytest.mark.asyncio
+async def test_unmarked_pipeline_skips_node_store_resolve_and_verify_plans(monkeypatch):
+    """Regression for R07-C07-01-b3: unmarked pipes reject in O(1) before node_store.resolve or BFS plan checks."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from ai.common.account.pipeline_validation import AccountPipelineValidation
+    from ai.modules.pipe.pipe_validate import pipe_Validate
+    from ai.modules.task import node_store
+    from ai.modules.task.commands.cmd_task import TaskCommands
+    from ai.modules.task.types import TaskError
+
+    async def fail_resolve(*args, **kwargs):
+        raise AssertionError('node_store.resolve must not run for unmarked pipes')
+
+    monkeypatch.setattr(node_store, 'resolve', fail_resolve)
+
+    unmarked_dotted = dict(
+        source='c1',
+        components=[{'id': 'c1', 'provider': 'oldorg.legacy_node_1', 'config': {}}],
+    )
+
+    # 1. DAP validate rejects with TASK_INVALID_ARGUMENT format marker, never calling node_store.resolve
+    conn = _make_conn()
+    with pytest.raises(TaskError) as refused:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': unmarked_dotted}})
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
+    assert str(refused.value) == FORMAT_MARKER_MISSING
+
+    # 2. AccountPipelineValidation skips BFS/service lookups when account has no plans OR pipe is unmarked
+    validator = AccountPipelineValidation()
+    monkeypatch.setattr(
+        validator,
+        '_get_pipeline_required_plans',
+        lambda pipe: (_ for _ in ()).throw(AssertionError('BFS plan scan must not run')),
+    )
+    assert validator.validate(SimpleNamespace(), {'schema': 2, 'source': 'c1', 'components': [{'id': 'c1'}]}) is True
+    assert validator.validate(SimpleNamespace(plans=['pro']), unmarked_dotted) is True
+
+    # 3. DAP execute skips node_store.resolve for unmarked pipes before handing off to start_task
+    server = MagicMock()
+    server.start_task = AsyncMock(
+        side_effect=TaskError(TaskError.INVALID_ARGUMENT, FORMAT_MARKER_MISSING, field='pipeline')
+    )
+    exec_conn = SimpleNamespace(
+        _account_info=SimpleNamespace(devTeam='t1', userId='u1'),
+        _trusted_attribution=None,
+        _session_epoch=1,
+        _server=server,
+        verify_plans=lambda info, pipe: validator.validate(info, pipe),
+        verify_team_permission=lambda *a, **kw: None,
+        resolve_org_for_team=AsyncMock(return_value='org1'),
+        debug_message=lambda msg: None,
+    )
+    with pytest.raises(TaskError) as exec_refused:
+        await TaskCommands.on_execute(exec_conn, {'arguments': {'pipeline': unmarked_dotted}})
+    assert (exec_refused.value.code, exec_refused.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
+    assert str(exec_refused.value) == FORMAT_MARKER_MISSING
+
+    # 4. HTTP /pipe/validate rejects before node_store.resolve
+    http_res = await pipe_Validate(None, dict(unmarked_dotted))
+    body = http_res.body if hasattr(http_res, 'body') else http_res
+    parsed = json.loads(body) if isinstance(body, (bytes, str)) else body
+    assert parsed['error']['message'] == FORMAT_MARKER_MISSING
+
+    # 5. A marked schema: 2 pipe with a decoy "pipeline": {} key MUST NOT bypass plan gating
+    decoy_pipe = {
+        'schema': 2,
+        'source': 'c1',
+        'pipeline': {},
+        'components': [{'id': 'c1', 'provider': 'rocketride.paid_node', 'config': {}}],
+    }
+    validator_decoy = AccountPipelineValidation()
+    monkeypatch.setattr(validator_decoy, '_get_pipeline_required_plans', lambda pipe: {'enterprise'})
+    assert validator_decoy.validate(SimpleNamespace(plans=['free']), decoy_pipe) is False
+    assert validator_decoy.validate(SimpleNamespace(plans=['enterprise']), decoy_pipe) is True
+
+    # 6. TaskServer._admit_spec rejects unmarked pipes before without_notes / validate_component_ids
+    from ai.modules.task import task_server
+
+    monkeypatch.setattr(
+        task_server,
+        'validate_component_ids',
+        lambda pipe: (_ for _ in ()).throw(AssertionError('validate_component_ids must not run before format marker')),
+    )
+    ctrl = SimpleNamespace(
+        pipeline={**unmarked_dotted, 'project_id': 'p1'},
+        source='c1',
+        run_kind='dev',
+        by_reference=None,
+        deployment=None,
+    )
+    with pytest.raises(TaskError) as admit_refused:
+        task_server.TaskServer._admit_spec(ctrl)
+    assert (admit_refused.value.code, admit_refused.value.field) == (TaskError.INVALID_ARGUMENT, 'pipeline')
+    assert str(admit_refused.value) == FORMAT_MARKER_MISSING
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_names_the_marker_on_a_root_with_no_components_either(monkeypatch):
     """Only the single-component form goes without the marker: a root with neither key is told, as the HTTP validate tells it."""
     from ai.modules.task.types import TaskError
@@ -2648,6 +2747,140 @@ async def test_on_rrext_validate_names_a_number_json_cannot_hold_inside_a_note(m
     body = await _validate_body(monkeypatch, {'pipeline': {'schema': 2, 'components': [hook, note]}})
 
     assert [e for e in body.get('errors') or [] if 'annotation_1: config.width' in str(e.get('message'))], body
+
+
+@pytest.mark.asyncio
+async def test_dashboard_and_list_connections_project_status_view_once_and_dedup_monitors(monkeypatch):
+    """Dashboard and list_connections call status_view() once per control and match monitors via pre-indexed keys."""
+    from rocketride import EVENT_TYPE
+
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+    caller_account = SimpleNamespace(
+        userId='user-1',
+        auth='ak_caller',
+        userToken='ak_caller_secret',
+        organization={
+            'id': 'org-1',
+            'permissions': [],
+            'teams': [{'id': 'team-1', 'permissions': ['task.monitor']}],
+        },
+    )
+
+    calls = {'c1': 0, 'c2': 0}
+
+    def make_control(cid: str, project_id: str, source: str, name: str):
+        def sv():
+            calls[cid] += 1
+            return {
+                'name': name,
+                'startTime': 900.0,
+                'endTime': 0,
+                'completed': False,
+                'state': 3,
+                'totalCount': 0,
+                'completedCount': 0,
+                'rateCount': 0,
+                'rateSize': 0,
+                'requestsInFlight': 0,
+                'metrics': None,
+            }
+
+        return SimpleNamespace(
+            id=f'acme.{project_id}.{source}',
+            key=f'dev.user-1.{project_id}.{source}',
+            address=f'acme.{project_id}.{source}',
+            userId='user-1',
+            teamId='team-1',
+            source=source,
+            project_id=project_id,
+            run_kind='dev',
+            owner_kind='user',
+            owner_id='user-1',
+            pinned_version=None,
+            provider='rocketride.webhook',
+            ttl=600,
+            idle_seconds=lambda: 0.0,
+            engine_state='running',
+            status_view=sv,
+            task=SimpleNamespace(),
+            launch_type=SimpleNamespace(value='EXECUTE'),
+        )
+
+    c1 = make_control('c1', 'proj-1', 'src', 'Proj1.src')
+    c2 = make_control('c2', 'proj-1', 'src2', 'Proj1.src2')
+    c_torn = make_control('c1', 'proj-1', 'dead', 'Proj1.dead')
+    c_torn.status_view = MagicMock(side_effect=RuntimeError('torn down'))
+    c_dormant = make_control('c2', 'proj-1', 'dormant', 'Proj1.dormant')
+    c_dormant.task = None
+    c_dormant.status_view = lambda: {
+        'name': 'Proj1.dormant',
+        'startTime': 900.0,
+        'endTime': 0,
+        'completed': False,
+        'state': 0,
+        'totalCount': 0,
+        'completedCount': 0,
+        'rateCount': 0,
+        'rateSize': 0,
+        'requestsInFlight': 0,
+        'metrics': None,
+    }
+
+    # Pipe-scoped + exact + project wildcard + global wildcard + non-matching similar prefix
+    conn_pipe_and_wc = SimpleNamespace(
+        _account_info=caller_account,
+        _authenticated=True,
+        _monitors={
+            'p.dev.user-1.proj-1.src.pipeA': EVENT_TYPE.SUMMARY,
+            'p.dev.user-1.proj-1.src.pipeB': EVENT_TYPE.SUMMARY,
+            'p.dev.user-1.proj-1.*': EVENT_TYPE.SUMMARY,
+        },
+    )
+    conn_pipe_only = SimpleNamespace(
+        _account_info=caller_account,
+        _authenticated=True,
+        _monitors={
+            'p.dev.user-1.proj-1.src2.pipe1': EVENT_TYPE.SUMMARY,
+        },
+    )
+    conn_exact = SimpleNamespace(
+        _account_info=caller_account,
+        _authenticated=True,
+        _monitors={'p.dev.user-1.proj-1.src': EVENT_TYPE.SUMMARY},
+    )
+    conn_all = SimpleNamespace(
+        _account_info=caller_account,
+        _authenticated=True,
+        _monitors={'*': EVENT_TYPE.SUMMARY, 'p.dev.user-1.proj-1.src': EVENT_TYPE.SUMMARY},
+    )
+
+    server = MagicMock()
+    server._task_control = {c1.key: c1, c2.key: c2, c_torn.key: c_torn, c_dormant.key: c_dormant}
+    server._connections = {1: conn_pipe_and_wc, 2: conn_pipe_only, 3: conn_exact, 4: conn_all}
+    server._server = SimpleNamespace(_startTime=900.0)
+
+    conn = _make_conn(account_info=caller_account, server=server)
+
+    dash = await MiscCommands.on_rrext_dashboard(conn, {})
+    assert calls == {'c1': 1, 'c2': 1}
+    assert c_torn.status_view.call_count == 1
+    assert len(dash['body']['tasks']) == 3  # c1, c2, and dormant (torn skipped)
+    rows_by_id = {row['id']: row for row in dash['body']['connections']}
+    assert rows_by_id[1]['attachedTasks'] == ['Proj1.src', 'Proj1.src2']
+    # Pipe prefix match is exact on prefix before last dot: src2.pipe1 must NOT match src
+    assert rows_by_id[2]['attachedTasks'] == ['Proj1.src2']
+    assert rows_by_id[3]['attachedTasks'] == ['Proj1.src']
+    assert rows_by_id[3]['monitors'][0]['key'] == 'Proj1.src'
+    assert rows_by_id[4]['attachedTasks'] == ['Proj1.src', 'Proj1.src2']
+
+    calls['c1'] = calls['c2'] = 0
+    lconn = await MiscCommands.on_rrext_list_connections(conn, {'arguments': {'page': 1, 'page_size': 50}})
+    assert calls == {'c1': 1, 'c2': 1}
+    by_id = {row['id']: row['attachedTasks'] for row in lconn['body']['rows']}
+    assert by_id[1] == ['Proj1.src', 'Proj1.src2']
+    assert by_id[2] == ['Proj1.src2']
+    assert by_id[3] == ['Proj1.src']
+    assert by_id[4] == ['Proj1.src', 'Proj1.src2']
 
 
 @pytest.mark.asyncio

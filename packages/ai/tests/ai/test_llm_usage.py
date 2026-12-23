@@ -7,6 +7,7 @@
 
 from ai.llm_usage import (
     CONST_LLM_LABEL_MAX,
+    CONST_LLM_MODEL_NAMES_MAX,
     fold_llm_models,
     llm_model_name_within,
     llm_usage_name,
@@ -61,3 +62,92 @@ def test_the_longest_name_fits_what_the_engine_writes():
     longest = llm_usage_name('llm.cache_write', 'p' * CONST_LLM_LABEL_MAX, 'm' * CONST_LLM_LABEL_MAX)
     assert longest.endswith('m' * CONST_LLM_LABEL_MAX)
     assert len(longest) <= CONST_NAME_MAX
+
+
+def test_precomputed_held_avoids_rescanning_and_matches_full_scan():
+    from ai.llm_usage import count_llm_model_names, is_llm_model_name
+
+    table = {f'llm.input:openai:m{i}': 1 for i in range(3)}
+    table['llm.input:openai:other'] = 9
+    table['pages'] = 2
+    assert is_llm_model_name('llm.input:openai:m0') is True
+    assert is_llm_model_name('llm.input:openai:other') is False
+    assert is_llm_model_name('pages') is False
+    assert count_llm_model_names(table) == 3
+    assert count_llm_model_names(table, limit=2) == 2
+
+    # Explicit held skips scanning the dict (even an empty dict with held=3 overflows)
+    assert llm_model_name_within({}, 'llm.input:openai:new', 3, held=3) == 'llm.input:openai:other'
+    assert llm_model_name_within({}, 'llm.input:openai:new', 3, held=2) == 'llm.input:openai:new'
+
+
+def test_overflow_keys_and_oversized_other_labels_are_bounded():
+    from ai.modules.task import task_metrics
+    from ai.web.metrics.metrics import MetricsManager
+
+    # Oversized provider on an already-:other name must still be bounded to <= 241 chars
+    oversized = f'llm.input:{"p" * 5000}:other'
+    booked = llm_model_name_within({}, oversized)
+    assert booked == 'llm.input:other:other'
+    assert len(booked) <= 241
+
+    # Distinct/unknown/oversized kinds fold into llm.other so :other:other keys stay <= 5
+    kind_table = {}
+    for i in range(200):
+        key = llm_model_name_within(kind_table, f'llm.k{i:04d}:other:other')
+        kind_table[key] = kind_table.get(key, 0) + 1
+    assert kind_table == {'llm.other:other:other': 200}
+    assert llm_model_name_within({}, f'llm.{"k" * 500}:openai:gpt-4o') == 'llm.other:openai:gpt-4o'
+
+    # limit=0 routes straight to :other:other; limit=1 allows 1 per-model and 1 per-provider overflow
+    assert llm_model_name_within({}, 'llm.input:openai:gpt-4o', limit=0) == 'llm.input:other:other'
+    t1 = {'llm.input:openai:m0': 1}
+    assert llm_model_name_within(t1, 'llm.input:openai:m1', limit=1) == 'llm.input:openai:other'
+    t1['llm.input:openai:other'] = 1
+    assert llm_model_name_within(t1, 'llm.input:anthropic:m1', limit=1) == 'llm.input:other:other'
+
+    # Distinct providers past both model cap and per-provider overflow cap fold into llm.<kind>:other:other
+    table = {}
+    for i in range(300):
+        name = llm_usage_name('llm.input', f'prov-{i:04d}', f'model-{i:04d}')
+        key = llm_model_name_within(table, name)
+        table[key] = table.get(key, 0) + 10
+    assert len(table) <= CONST_LLM_MODEL_NAMES_MAX * 2
+    assert 'llm.input:other:other' in table
+    assert sum(table.values()) == 3000
+    assert fold_llm_models({'llm.input:other:other': 42}) == {'llm.input:other': 42}
+
+    # Non-3-part llm.* keys are excluded from TaskMetrics._advisory_counts
+    assert task_metrics.TaskMetrics._advisory_counts({'llm.custom_0': 10, 'llm.input:openai:gpt-4o': 5}) == {
+        'llm.input:openai:gpt-4o': 5
+    }
+
+    # MetricsManager._reset() clears both model and overflow counts
+    mgr = MetricsManager()
+    for i in range(200):
+        mgr._count_engine(llm_usage_name('llm.input', f'prov-{i:04d}', f'model-{i:04d}'), 1)
+    assert len(mgr._counters) <= CONST_LLM_MODEL_NAMES_MAX * 2
+    mgr._reset()
+    mgr._count_engine('llm.input:openai:fresh-model', 7)
+    assert mgr._counters == {'llm.input:openai:fresh-model': 7}
+
+
+def test_oversized_provider_matches_between_usage_name_and_raw_counter_booking():
+    """Oversized providers normalize identically via llm_usage_name and raw llm_model_name_within."""
+    from ai.llm_usage import CONST_LLM_LABEL_MAX, llm_model_name_within, llm_usage_name
+
+    long_provider = 'p' * (CONST_LLM_LABEL_MAX + 1)
+    via_usage = llm_model_name_within({}, llm_usage_name('llm.input', long_provider, 'm1'))
+    via_raw = llm_model_name_within({}, f'llm.input:{long_provider}:m1')
+    assert via_usage == via_raw == 'llm.input:other:m1'
+    # Once per-model slots are full, oversized provider folds to global overflow :other:other
+    full_table = {'llm.input:openai:m0': 1}
+    assert llm_model_name_within(full_table, f'llm.input:{long_provider}:m1', limit=1) == 'llm.input:other:other'
+    assert (
+        llm_model_name_within(full_table, llm_usage_name('llm.input', long_provider, 'm1'), limit=1)
+        == 'llm.input:other:other'
+    )
+    # Oversized model with normal provider still uses provider-level overflow
+    long_model = 'm' * (CONST_LLM_LABEL_MAX + 1)
+    assert llm_usage_name('llm.input', 'openai', long_model) == 'llm.input:openai:other'
+    assert llm_model_name_within({}, llm_usage_name('llm.input', 'openai', long_model)) == 'llm.input:openai:other'

@@ -217,6 +217,62 @@ def test_a_late_response_is_logged_redacted():
     assert traced('RECV', REPLY) == f'RECV: {loggable(REPLY)}'
 
 
+def test_binary_payload_in_received_frame_is_summarized_not_repr_dumped():
+    """Binary fields inside a traced frame summarize as '<N bytes>' without mutating the frame or leaking credential lengths."""
+    payload = bytes(range(256)) * 4
+    frame = {
+        'type': 'request',
+        'seq': 1,
+        'command': 'rrext_process',
+        'arguments': {
+            'data': payload,
+            'buf': bytearray(b'\x00\x01\x02'),
+            'view': memoryview(b'abcd').cast('I'),
+            'secret': b'do-not-leak-length',
+        },
+    }
+    transport, printed = _traced()
+
+    asyncio.run(transport._transport_receive(frame))
+
+    assert len(printed) == 1
+    assert f'<{len(payload)} bytes>' in printed[0]
+    assert '<3 bytes>' in printed[0]
+    assert '<4 bytes>' in printed[0]
+    assert "b'\\x00\\x01" not in printed[0]
+    assert f"'secret': '{WITHHELD}'" in printed[0]
+    assert '<18 bytes>' not in printed[0]
+    # Original frame is never mutated
+    assert frame['arguments']['data'] is payload
+
+
+def test_throwing_protocol_callback_does_not_drop_received_or_sent_frames():
+    """An exception in on_protocol_message never drops an incoming frame or aborts an outgoing send."""
+    received = []
+    debug_lines = []
+    transport = TransportWebSocket('ws://localhost:1')
+    transport._connected = True
+    transport._websocket = _Socket()
+
+    def boom(_line: str) -> None:
+        raise RuntimeError('trace boom')
+
+    async def on_receive(msg):
+        received.append(msg)
+
+    transport.bind(on_debug_protocol=boom, on_debug_message=debug_lines.append, on_receive=on_receive)
+
+    frame = {'type': 'response', 'request_seq': 1, 'command': 'rrext_ping', 'success': True}
+    asyncio.run(transport._transport_receive(frame))
+    assert received == [frame]
+    assert any('trace boom' in line for line in debug_lines)
+
+    # SEND path is also isolated, even when on_debug_message raises too
+    transport.bind(on_debug_protocol=boom, on_debug_message=boom, on_receive=on_receive)
+    asyncio.run(transport.send({'type': 'request', 'seq': 2, 'command': 'rrext_ping'}))
+    assert len(transport._websocket.sent) == 1
+
+
 def test_redaction_rules_match_shared_cross_sdk_fixture():
     """Python and TypeScript SDKs withhold the exact same key and suffix sets."""
     assert sorted(_CREDENTIAL_FIELDS) == sorted(_REDACTION_FIXTURE['sensitive_keys'])

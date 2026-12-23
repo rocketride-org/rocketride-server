@@ -1126,3 +1126,208 @@ def test_an_answer_is_masked_with_the_forms_read_when_it_was_checked(control):
     credential_scrub.release_control(control)
 
     assert credential_scrub.mask_answer({'x': 'sk-held-key-0123456789'}, forms) == {'x': '***'}
+
+
+def test_lines_of_and_handed_forms_mask_full_pem_bundles_and_rsa_8192_keys(control):
+    """Multi-cert PEM bundles and RSA-8192 keys keep every key body line masked past 52 lines."""
+    # 1. Cert + cert + private key PEM bundle where certificates alone exceed 52 lines
+    cert1 = [
+        '-----BEGIN CERTIFICATE-----',
+        *[f'CERT1BODY{i:04d}' + ('A' * 51) for i in range(30)],
+        '-----END CERTIFICATE-----',
+    ]
+    cert2 = [
+        '-----BEGIN CERTIFICATE-----',
+        *[f'CERT2BODY{i:04d}' + ('B' * 51) for i in range(30)],
+        '-----END CERTIFICATE-----',
+    ]
+    key_body = [f'PRIVKEYLN{i:04d}' + ('K' * 51) for i in range(50)]
+    priv_begin = '-----BEGIN ' + 'PRIVATE KEY-----'
+    priv_end = '-----END ' + 'PRIVATE KEY-----'
+    rsa_begin = '-----BEGIN ' + 'RSA PRIVATE KEY-----'
+    rsa_end = '-----END ' + 'RSA PRIVATE KEY-----'
+    priv_key = [priv_begin, *key_body, priv_end]
+    pem_bundle = '\n'.join(cert1 + cert2 + priv_key)
+
+    bundle_values = credential_scrub.handed_forms([pem_bundle], [])
+    credential_scrub.register_values(control, bundle_values)
+    for line in key_body:
+        assert line in bundle_values
+        assert credential_scrub.mask(f'stderr: {line}', [control]) == 'stderr: ***'
+
+    # 2. Standalone RSA-8192-length private key (99 body lines): every body line is masked
+    rsa_body = [f'RSA8192LN{i:04d}' + ('R' * 51) for i in range(99)]
+    rsa_pem = '\n'.join([rsa_begin, *rsa_body, rsa_end])
+    rsa_values = credential_scrub.handed_forms([rsa_pem], [])
+    credential_scrub.register_values(control, rsa_values)
+    for line in rsa_body:
+        assert line in rsa_values
+        assert credential_scrub.mask(f'stderr: {line}', [control]) == 'stderr: ***'
+
+    # 3. Duplicate lines are deduplicated and JSON secret members keep all lines masked
+    padded = '\n'.join(['duplicate-line-0123456789'] * 100 + [f'unique-line-{i:04d}-xyz' for i in range(80)])
+    deduped = credential_scrub.lines_of(padded)
+    assert len(deduped) == 81
+    assert deduped[0] == 'duplicate-line-0123456789'
+    assert deduped[-1] == 'unique-line-0079-xyz'
+
+    pretty = json.dumps(
+        {
+            **{f'meta_{i:03d}': f'public-metadata-value-{i:03d}' for i in range(65)},
+            'private_key': '\n'.join(f'm04-line-{i:04d}-abcdef' for i in range(80)),
+        },
+        indent=2,
+    )
+    pretty_values = credential_scrub.handed_forms([pretty], [])
+    assert 'm04-line-0052-abcdef' in pretty_values
+    assert 'm04-line-0079-abcdef' in pretty_values
+
+
+def test_register_values_keeps_longest_first_order_without_quadratic_insertion(control):
+    """Batching thousands of forms into register_values keeps longest-first order without O(M^2) insort."""
+    batch1 = [f'token-a-{i:04d}-' + ('x' * (i % 40)) for i in range(500)]
+    batch2 = [f'token-b-{i:04d}-' + ('y' * (i % 40)) for i in range(500)]
+    credential_scrub.register_values(control, batch1)
+    credential_scrub.register_values(control, batch2)
+    ordered = credential_scrub._held[control].ordered
+    assert [len(form) for form in ordered] == sorted((len(form) for form in ordered), reverse=True)
+    assert credential_scrub.held_count(control) == len(ordered)
+
+
+def test_matcher_handles_shared_prefixes_shards_metachars_and_surrogate_fallback(control, monkeypatch):
+    """Per-control RE2 matcher handles >24-char shared prefixes, sharding, metachars, NUL, and lone-surrogate fallback."""
+    monkeypatch.setattr(credential_scrub, '_MATCHER_SHARD', 4)
+    shared = 'shared-prefix-0123456789-abcdefgh-'
+    secrets = [
+        shared + 'tail-one',
+        shared + 'tail-two',
+        'regex.*+?[a](b)|c^$\\0123',
+        'nul\x00secret-01234567',
+        'café-äöü-token-01234567',
+    ]
+    credential_scrub.register_values(control, secrets)
+
+    forms = credential_scrub.held_forms([control])
+    if credential_scrub._re2 is not None:
+        assert isinstance(forms, credential_scrub._Forms) and forms._matchers is not None
+        assert len(forms._matchers[0]._shards) > 1
+
+    # Shared prefix false positive (prefix present, neither tail present) leaves text untouched
+    assert credential_scrub.mask(f'seen {shared}other-tail', [control]) == f'seen {shared}other-tail'
+    # Each secret masked accurately
+    for secret in secrets:
+        assert credential_scrub.mask(f'pre {secret} post', [control]) == 'pre *** post'
+    # Lone surrogate in text falls back cleanly to Python substring scan and still masks
+    assert credential_scrub.mask(f'bad \ud800 {shared}tail-two ok', [control]) == 'bad \ud800 *** ok'
+
+    # Registering a new secret invalidates the cached matcher so the new secret is masked immediately
+    credential_scrub.register_values(control, ['brand-new-secret-999999'])
+    assert credential_scrub.mask('got brand-new-secret-999999', [control]) == 'got ***'
+
+
+def test_matcher_falls_back_cleanly_when_re2_is_unavailable(control, monkeypatch):
+    """When RE2 is unavailable, held_spans falls back to the plain substring scan with identical results."""
+    monkeypatch.setattr(credential_scrub, '_re2', None)
+    credential_scrub.register_values(control, [SECRET])
+    assert credential_scrub.mask(f'err: {SECRET}!', [control]) == 'err: ***!'
+
+
+def test_matcher_multi_control_and_eviction(control, monkeypatch):
+    """Multi-control snapshots honor each control's min_len and evictions invalidate the cached matcher."""
+    other = 'control-' + uuid.uuid4().hex
+    monkeypatch.setattr(credential_scrub, 'MAX_GROUPS_PER_CONTROL', 2)
+    try:
+        credential_scrub.register_values(control, ['short-01'])
+        credential_scrub.register_values(other, ['much-longer-secret-0123456789'])
+        assert credential_scrub.mask('short-01', [control, other]) == '***'
+        assert credential_scrub.mask('much-longer-secret-0123456789', [control, other]) == '***'
+
+        # Evicting the first group invalidates control's matcher so evicted values are no longer masked
+        credential_scrub.register_values(control, ['second-02'])
+        credential_scrub.register_values(control, ['third-003'])
+        assert credential_scrub.mask('short-01 and third-003', [control]) == 'short-01 and ***'
+    finally:
+        credential_scrub.release_control(other)
+
+
+def test_snapshot_deduplicates_shared_controls_and_clears_merged_cache_on_drop():
+    """Shared-engine controls holding identical or overlapping keys produce deduplicated forms and drop cleanly."""
+    controls = [f'control-shared-{i}-{uuid.uuid4().hex}' for i in range(50)]
+    extra = f'control-extra-{uuid.uuid4().hex}'
+    try:
+        shared_secrets = [f'shared-rot-{r:02d}-secret-012345' for r in range(20)]
+        for key in controls:
+            for secret in shared_secrets:
+                credential_scrub.register_values(key, [secret])
+
+        one_forms = credential_scrub.held_forms([controls[0]])
+        fifty_forms = credential_scrub.held_forms(controls)
+        assert len(fifty_forms) == len(one_forms)
+        assert len(fifty_forms) == len(set(fifty_forms))
+
+        # Partially overlapping controls also deduplicate and cache cleanly
+        credential_scrub.register_values(extra, [shared_secrets[0], 'extra-only-secret-987654'])
+        merged = credential_scrub.held_forms([*controls, extra])
+        assert len(merged) == len(set(merged))
+        assert [len(f) for f in merged] == sorted((len(f) for f in merged), reverse=True)
+        assert (
+            credential_scrub.mask(f'{shared_secrets[-1]} and extra-only-secret-987654', [*controls, extra])
+            == '*** and ***'
+        )
+        assert len(credential_scrub._merged_cache) == 1
+        # Order-independent cache hit and caller mutation isolation
+        reordered = credential_scrub.held_forms([extra, *controls])
+        assert len(credential_scrub._merged_cache) == 1
+        reordered.clear()
+        assert credential_scrub.mask('extra-only-secret-987654', [*controls, extra]) == '***'
+
+        # Dropping a control clears _merged_cache so no dropped secret lingers
+        credential_scrub.release_control(extra)
+        assert not credential_scrub._merged_cache
+        assert credential_scrub.mask('extra-only-secret-987654', [*controls, extra]) == 'extra-only-secret-987654'
+    finally:
+        for key in controls:
+            credential_scrub.release_control(key)
+        credential_scrub.release_control(extra)
+
+
+def test_holds_any_matches_held_forms_truthiness(control):
+    """holds_any() is a lock-free truthiness check covering single string, iterable, and OPERATOR_KEY."""
+    assert not credential_scrub.holds_any(control)
+    assert not credential_scrub.holds_any([control])
+    credential_scrub.register_values(control, [SECRET])
+    assert credential_scrub.holds_any(control)
+    assert credential_scrub.holds_any([control])
+    credential_scrub.release_control(control)
+    assert not credential_scrub.holds_any([control])
+
+
+def test_mask_answer_does_not_parse_json_when_no_held_form_matches(control, monkeypatch):
+    """Strings starting with '{'/'[' never call json.loads() unless a held form collides with a JSON escape."""
+    held = 'held-value-' + 'x' * 12
+    credential_scrub.register_values(control, [held])
+    forms = credential_scrub.held_forms([control])
+    loads_calls = 0
+    real_loads = json.loads
+
+    def counting_loads(*args, **kwargs):
+        nonlocal loads_calls
+        loads_calls += 1
+        return real_loads(*args, **kwargs)
+
+    monkeypatch.setattr(credential_scrub.json, 'loads', counting_loads)
+
+    payload = {'arr': '[1,2,3]', 'obj': '  {"a": "plain"}', 'hit': f'{{"key": "{held}"}}'}
+    served = credential_scrub.mask_answer(payload, forms)
+    assert served == {'arr': '[1,2,3]', 'obj': '  {"a": "plain"}', 'hit': '{"key": "***"}'}
+    assert loads_calls == 0
+
+    # Even backslash run precedes a literal backslash, not an escape, so no json.loads is needed
+    credential_scrub.register_values(control, ['n12345678'])
+    forms = credential_scrub.held_forms([control])
+    even_served = credential_scrub.mask_answer({'even': '{"a": "\\\\n12345678"}'}, forms)
+    assert even_served == {'even': '{"a": "\\\\***"}'}
+    assert loads_calls == 0
+
+    # Invalid JSON with an escape-adjacent match falls back cleanly to plain masked text without raising
+    assert credential_scrub.mask_answer({'bad': '{not valid "\\n12345678"'}, forms) == {'bad': '{not valid "\\***"'}

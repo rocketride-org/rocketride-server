@@ -109,3 +109,45 @@ async def test_on_receive_handles_none_message_gracefully():
     conn._call_method.assert_not_called()
     conn._transport.send.assert_not_called()
     conn.debug_message.assert_called()
+
+
+# ---------------------------------------------------------------------------
+# send / send_response / send_event / send_error
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'exc',
+    [
+        RecursionError('maximum recursion depth exceeded'),
+        TypeError('Object of type set is not JSON serializable'),
+        ValueError('Out of range float values are not JSON compliant'),
+    ],
+)
+@pytest.mark.asyncio
+async def test_on_receive_sends_dap_error_when_response_serialization_fails(exc):
+    """Regression for R07-C07-02-b2: send_json serialization errors return a DAP error frame instead of hanging."""
+    err_frame = {'type': 'response', 'success': False, 'message': 'err'}
+    conn = _make_conn(call_method_result=(True, {'type': 'response', 'body': {'deep': True}}))
+    conn.build_error.return_value = err_frame
+    conn._transport.send = AsyncMock(side_effect=[exc, None])
+
+    req = {'type': 'request', 'command': 'rrext_validate', 'seq': 9}
+    await conn.on_receive(req)
+
+    assert conn._transport.send.await_count == 2
+    conn.build_error.assert_called_once()
+    assert conn.build_error.call_args[0][0] is req
+    assert str(exc) in conn.build_error.call_args[0][1]
+    assert conn._transport.send.await_args_list[1].args == (err_frame,)
+
+
+@pytest.mark.asyncio
+async def test_on_receive_propagates_connection_error_from_send():
+    """Transport connection errors are not misclassified as serialization failures."""
+    conn = _make_conn(call_method_result=(True, {'type': 'response', 'body': {}}))
+    conn._transport.send = AsyncMock(side_effect=ConnectionError('socket closed'))
+
+    with pytest.raises(ConnectionError, match='socket closed'):
+        await conn.on_receive({'type': 'request', 'command': 'ping', 'seq': 10})
+    conn.build_error.assert_not_called()

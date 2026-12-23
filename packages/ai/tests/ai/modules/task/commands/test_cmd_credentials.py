@@ -2960,7 +2960,7 @@ async def test_an_enable_whose_grant_does_not_open_is_still_told_audited_and_rea
 
     monkeypatch.setattr(keyring, 'secret', does_not_open)
     conn = _conn()
-    monkeypatch.setattr(conn, '_reach_live_controls', lambda row_id, revoked: reached.append((row_id, revoked)))
+    monkeypatch.setattr(conn, '_reach_live_controls', lambda row_id, revoked, **_: reached.append((row_id, revoked)))
 
     body = await _answer(conn, 'update', credentialId='own-google', status='active')
 
@@ -5451,3 +5451,39 @@ async def test_a_receipt_that_fails_still_reaches_the_live_controls(keyring, mon
         await _call(_egress_conn(server), subcommand, credentialId='own', **change)
 
     assert [(told['row_id'], told['revoked']) for told in server.changes] == [('own', True)]
+
+
+@pytest.mark.asyncio
+async def test_credentials_list_reads_rows_and_used_from_one_snapshot_when_a_delete_lands_mid_call(
+    file_keyring, monkeypatch
+):
+    """A delete landing while credentials.list() runs never tears ``used`` from the rows it listed."""
+    conn = _conn()
+    created = {'id': file_keyring.create(ORG, 'user', USER, 'qdrant', 'Alpha', json.dumps({'apikey': APIKEY})).id}
+
+    real_snapshot = file_keyring.snapshot
+    deleted = False
+
+    def racing_snapshot():
+        snap = real_snapshot()
+        real_named = snap.named
+
+        def hooked_named(**kwargs):
+            nonlocal deleted
+            if not deleted:
+                deleted = True
+                # A concurrent delete lands between the listing and its lookups by name
+                file_keyring.delete(created['id'], org_id=ORG)
+            return real_named(**kwargs)
+
+        snap.named = hooked_named
+        return snap
+
+    monkeypatch.setattr(file_keyring, 'snapshot', racing_snapshot)
+
+    listed = {row['id']: row['used'] for row in (await _call(conn, 'list'))['credentials']}
+    assert deleted
+    assert listed == {created['id']: True}
+
+    # The next list() sees the committed delete
+    assert (await _call(conn, 'list'))['credentials'] == []

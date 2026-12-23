@@ -523,3 +523,79 @@ class TestEngineWorkAndEngineEnd:
         traces = m._take_snapshot()['traces']
         assert traces['1']['closed'] and traces['2']['closed']
         assert not m.has_open_traces()
+
+
+class TestIncrementalTraceSnapshots:
+    """Dirty-trace snapshots omit unchanged idle open traces and skip json.dumps when events is empty."""
+
+    def test_build_snapshot_skips_json_dumps_when_events_empty(self, m, monkeypatch):
+        dumps_calls = []
+        orig_dumps = metrics_module.json.dumps
+
+        def counting_dumps(*args, **kwargs):
+            dumps_calls.append(1)
+            return orig_dumps(*args, **kwargs)
+
+        monkeypatch.setattr(metrics_module.json, 'dumps', counting_dumps)
+        m._add_time_to(1, {'cpu_thread': 1.5})
+
+        snap = m._build_snapshot()
+        assert snap['events'] == []
+        assert len(dumps_calls) == 0, 'empty events must not trigger json.dumps under lock'
+
+        m.event({'k': 'v'})  # calls json.dumps once for event size
+        before = len(dumps_calls)
+        snap2 = m._build_snapshot()
+        assert len(snap2['events']) == 1
+        assert len(dumps_calls) == before + 1
+
+    def test_idle_open_traces_omitted_after_written_until_mutated_or_closed(self, m):
+        m._add_time_to(1, {'cpu_thread': 1.0})
+        m._add_time_to(2, {'cpu_thread': 2.0})
+
+        # Unwritten snapshot keeps both traces dirty (failed write retry safety)
+        s0 = m._build_snapshot()
+        assert set(s0['traces']) == {'1', '2'}
+        s1 = m._build_snapshot()
+        assert set(s1['traces']) == {'1', '2'}
+
+        # Book to trace 2 between build and written: trace 1 turns clean, trace 2 stays dirty
+        m._add_time_to(2, {'cpu_thread': 0.5})
+        m._snapshot_written(s1)
+
+        s2 = m._take_snapshot()
+        assert set(s2['traces']) == {'2'}
+        assert s2['traces']['2']['timers']['cpu_thread'] == 2.5
+
+        # Both open traces are now clean: subsequent snapshot sends neither, though both remain open
+        assert m.has_open_traces() is True
+        assert m._has_undelivered_traces() is True
+        assert m._take_snapshot()['traces'] == {}
+
+        # Closing trace 1 emits only trace 1, leaving clean idle trace 2 untouched
+        m._close_trace(1)
+        s3 = m._take_snapshot()
+        assert set(s3['traces']) == {'1'}
+        assert s3['traces']['1']['closed'] is True
+        assert m._take_snapshot()['traces'] == {}
+        assert m.has_open_traces() is True
+
+    def test_close_requested_held_trace_stays_dirty_until_closed(self, m):
+        """A trace held by a child after close_requested stays dirty so periodic snapshots refresh TaskMetrics._ending."""
+        m._add_time_to(9, {'cpu_thread': 1.0})
+        m._hold_trace_open(9)
+        m._take_snapshot()
+        # Non-closing hold change on a clean open trace does not re-dirty it
+        m._hold_trace_open(9)
+        m._release_trace_hold(9)
+        assert m._take_snapshot()['traces'] == {}
+
+        # Once close is requested while a hold remains, trace stays dirty across snapshots
+        m._close_trace(9)
+        assert m._take_snapshot()['traces']['9']['closed'] is False
+        assert m._take_snapshot()['traces']['9']['closed'] is False
+
+        # Releasing final hold closes and delivers it once
+        m._release_trace_hold(9)
+        assert m._take_snapshot()['traces']['9']['closed'] is True
+        assert m._take_snapshot()['traces'] == {}

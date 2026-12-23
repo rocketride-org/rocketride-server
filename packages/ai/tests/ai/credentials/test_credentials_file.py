@@ -287,6 +287,26 @@ def test_the_fields_handed_out_cannot_change_the_keyring(ring):
 # =============================================================================
 
 
+def test_snapshot_reads_consistent_accounts_and_name_lookups_across_concurrent_writes(ring):
+    levels = [('user', USER)]
+    first = ring.create(ORG, 'user', USER, 'openai', 'first', SECRET).id
+
+    snap = ring.snapshot()
+
+    # A write after the snapshot does not tear it: its rows and its lookups by name are one version
+    ring.delete(first, org_id=ORG)
+    second = ring.create(ORG, 'user', USER, 'openai', 'second', SECRET).id
+
+    assert [row.id for row in snap.list(org_id=ORG)] == [first]
+    assert snap.named(org_id=ORG, levels=levels, provider='openai', name='first').row_id == first
+    assert snap.named(org_id=ORG, levels=levels, provider='openai', name='second') is None
+
+    after = ring.snapshot()
+    assert [row.id for row in after.list(org_id=ORG)] == [second]
+    assert after.named(org_id=ORG, levels=levels, provider='openai', name='first') is None
+    assert after.named(org_id=ORG, levels=levels, provider='openai', name='second').row_id == second
+
+
 def test_deleting_an_account_removes_it_alone(ring):
     doomed = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET).id
     kept = ring.create(ORG, 'user', USER, 'openai', 'kept', SECRET).id

@@ -80,7 +80,14 @@ class DAPConn(DAPBase):
 
             # Send response if handler provided one
             if response is not None:
-                await self.send(response)
+                try:
+                    await self.send(response)
+                except (RecursionError, TypeError, ValueError) as e:
+                    # Serialization failure (e.g., an echoed deeply nested payload hitting Python's
+                    # recursion limit in send_json): send a flat DAP error response so the client
+                    # never hangs waiting for a reply that was silently dropped.
+                    self.debug_message(f'Failed to send response for {command}: {e}')
+                    await self.send(self.build_error(message, f'Failed to serialize response: {e}'))
         else:
             # Handle non-request messages (responses, events, etc.)
             self.debug_message(traced(f'Unhandled message type: {message_type}', message))

@@ -39,7 +39,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from rocketride import EVENT_TYPE, TASK_STATE
-from ai.modules.task.commands.cmd_monitor import MonitorCommands
+from ai.modules.task.commands.cmd_monitor import MonitorCommands, owner_key
 from ai.modules.task.task_control import RESOLVE_ATTACH
 
 
@@ -1305,3 +1305,134 @@ def test_the_permission_refusal_rides_the_error_packet_as_code():
     assert packet['success'] is False
     assert packet['code'] == 'TASK_PERMISSION_DENIED'
     assert packet['message'] == 'Access denied: no permissions for this team'
+
+
+@pytest.mark.asyncio
+async def test_prepared_broadcast_event_serializes_once_across_many_subscribers(monkeypatch):
+    """Regression R14-C07-04-b2: fan-out across N TaskConn subscribers serializes JSON
+    and runs run_log_seal.backstop once per protocol instead of N times, produces valid
+    per-connection seq frames, handles body=None, and skips unsubscribed connections.
+    """
+    import json
+    from ai.modules.task import run_log_seal
+    from ai.modules.task.commands import cmd_monitor as cm_mod
+    from ai.modules.task.commands.cmd_monitor import PreparedBroadcastEvent
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.task_server import TaskServer
+
+    control = _control()
+    event = {'event': 'apaevt_flow', 'body': {'pipeId': 1, 'op': 'begin', 'seq': 42}}
+
+    # Verify body=None does not crash for_task() or render()
+    empty_prep = PreparedBroadcastEvent.for_task(control, {'event': 'apaevt_flow', 'body': None})
+    parsed_empty = json.loads(empty_prep.render(2, 9))
+    assert parsed_empty == {'type': 'event', 'seq': 9, 'event': 'apaevt_flow', 'body': {'__id': control.id}}
+
+    # Build a minimal TaskServer with 20 subscribed TaskConns (18 proto-2, 2 proto-1) + 5 unsubscribed
+    ts = TaskServer.__new__(TaskServer)
+    ts._connections = {}
+    ts._task_control = {KEY: control}
+    ts.debug_message = MagicMock()
+    ts.control_by_key = lambda k: control
+
+    sent_raw: list[tuple[int, str]] = []
+    project_key = owner_key(
+        control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+    )
+
+    for idx in range(25):
+        conn = TaskConn.__new__(TaskConn)
+        conn._server = ts
+        conn._account_info = _account_info()
+        conn._protocol = 1 if idx in (18, 19) else 2
+        conn._messages_out = 0
+        conn._last_activity = 0.0
+        conn._task_order = asyncio.Lock()
+        seq_counter = idx * 100
+        conn._next_seq = lambda s=seq_counter: s + 1
+        conn._monitors = {project_key: EVENT_TYPE.FLOW} if idx < 20 else {}
+
+        class _FakeTransport:
+            def __init__(self, cid: int) -> None:
+                self.cid = cid
+
+            def _debug_protocol_on(self) -> bool:
+                return False
+
+            async def send_text_raw(self, text: str) -> None:
+                sent_raw.append((self.cid, text))
+
+        conn._transport = _FakeTransport(idx)
+        ts._connections[idx] = conn
+
+    dumps_calls = 0
+    real_dumps = json.dumps
+
+    def counting_dumps(*args, **kwargs):
+        nonlocal dumps_calls
+        dumps_calls += 1
+        return real_dumps(*args, **kwargs)
+
+    backstop_calls = 0
+    backstop_depth = 0
+    real_backstop = run_log_seal.backstop
+
+    def counting_backstop(val):
+        nonlocal backstop_calls, backstop_depth
+        if backstop_depth == 0:
+            backstop_calls += 1
+        backstop_depth += 1
+        try:
+            return real_backstop(val)
+        finally:
+            backstop_depth -= 1
+
+    monkeypatch.setattr(cm_mod.json, 'dumps', counting_dumps)
+    monkeypatch.setattr(run_log_seal, 'backstop', counting_backstop)
+
+    await TaskServer._fan_out_task_event(ts, EVENT_TYPE.FLOW, KEY, event, opener=None)
+
+    assert len(sent_raw) == 20
+    # Once for protocol 2, once for protocol 1 (2 instead of 20)
+    assert dumps_calls == 2
+    assert backstop_calls == 2
+    # Each subscriber received its own distinct DAP seq and intact body
+    for cid, text in sent_raw:
+        parsed = json.loads(text)
+        assert parsed['type'] == 'event'
+        assert parsed['seq'] == cid * 100 + 1
+        assert parsed['event'] == 'apaevt_flow'
+        assert parsed['body']['__id'] == control.id
+        assert parsed['body']['op'] == 'begin'
+
+    # Verify protocol-1 legacy translation (apaevt_sse adds pipe_id) and binary STREAM_EVENT fallback
+    from ai.modules.task import legacy_wire
+    from rocketride.core.constants import STREAM_EVENT
+
+    sse_prep = PreparedBroadcastEvent.for_task(control, {'event': 'apaevt_sse', 'body': {'pipeId': 7, 'type': 'chunk'}})
+    p1 = json.loads(sse_prep.render(1, 3, encode_wire=legacy_wire.encode))
+    p2 = json.loads(sse_prep.render(2, 4))
+    assert p1['body']['pipe_id'] == 7 and p1['body']['pipeId'] == 7
+    assert 'pipe_id' not in p2['body'] and p2['body']['pipeId'] == 7
+
+    bin_prep = PreparedBroadcastEvent.for_task(control, {'event': STREAM_EVENT, 'body': {'data': b'raw'}})
+    assert bin_prep.is_binary is True
+
+    # Verify a prepared delivery is dropped if the control was removed or replaced before delivery
+    sent_raw.clear()
+    ts._task_control.clear()
+
+    def missing_control(k):
+        raise KeyError(k)
+
+    ts.control_by_key = missing_control
+    with pytest.raises(KeyError):
+        await ts._connections[0].send_task_event(
+            EVENT_TYPE.FLOW, key=KEY, event=event, prepared=PreparedBroadcastEvent.for_task(control, event)
+        )
+    replacement = _control()
+    ts.control_by_key = lambda k: replacement
+    await ts._connections[0].send_task_event(
+        EVENT_TYPE.FLOW, key=KEY, event=event, prepared=PreparedBroadcastEvent.for_task(control, event)
+    )
+    assert sent_raw == []

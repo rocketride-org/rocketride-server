@@ -1579,6 +1579,24 @@ async def test_a_monitor_call_during_a_login_not_yet_accepted_sends_nothing_and_
 
 
 @pytest.mark.asyncio
+async def test_empty_types_add_and_remove_monitor_do_not_leak_or_send():
+    shell = _ClientShell()
+    key = {'project_id': 'proj-empty', 'source': 'webhook_1'}
+    await shell.add_monitor(key, [])
+    assert shell._monitor_keys == {}
+    assert shell._monitor_adds == {}
+    assert shell.calls == []
+
+    # Active key: empty add/remove is also a no-op with no redundant RPC
+    await shell.add_monitor(key, ['summary'])
+    shell.calls.clear()
+    await shell.add_monitor(key, [])
+    await shell.remove_monitor(key, [])
+    assert shell.calls == []
+    assert list(shell._monitor_keys.values()) == [{'summary': 1}]
+
+
+@pytest.mark.asyncio
 async def test_set_events_emits_deprecation_warning_and_syncs_refcounts():
     """set_events() warns DeprecationWarning and updates _monitor_keys so add_monitor() never resurrects cleared types."""
     shell = _ClientShell()

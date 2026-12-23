@@ -830,6 +830,42 @@ class TestFilesystemStore(BaseStoreTest):
                     os.rmdir(linked)
             shutil.rmtree(outside, ignore_errors=True)
 
+    @pytest.mark.asyncio
+    async def test_defer_startup_sweep_waits_for_start_sweep_and_is_idempotent(self, temp_dir):
+        """R13-C07-05-b1: defer_startup_sweep keeps boot O(1); start_sweep launches the sweep once."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        stale = Path(temp_dir) / 'runs' / '.rr-create-deferred1.new'
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_bytes(b'content')
+        self._age(stale, filesystem._STALE_TEMPORARY_SECONDS * 2)
+
+        with filesystem.defer_startup_sweep():
+            deferred = FilesystemStore(f'filesystem://{temp_dir}')
+        assert deferred._sweeper.ident is None and not deferred._sweeper.is_alive()
+        assert stale.exists()
+
+        deferred.start_sweep()
+        deferred.start_sweep()  # idempotent
+        deferred._sweeper.join(timeout=30)
+        assert not deferred._sweeper.is_alive()
+        assert not stale.exists()
+
+        # Explicit defer_sweep overrides the context manager, and context resets on exception
+        with pytest.raises(RuntimeError):
+            with filesystem.defer_startup_sweep():
+                immediate = FilesystemStore(f'filesystem://{temp_dir}', defer_sweep=False)
+                immediate._sweeper.join(timeout=30)
+                assert immediate._sweeper.ident is not None
+                raise RuntimeError('boom')
+        assert not filesystem._DEFER_SWEEP.get()
+
+        explicit_deferred = FilesystemStore(f'filesystem://{temp_dir}', defer_sweep=True)
+        assert explicit_deferred._sweeper.ident is None
+        explicit_deferred.start_sweep()
+        explicit_deferred._sweeper.join(timeout=30)
+        assert not explicit_deferred._sweeper.is_alive()
+
     # ---- write_file and write_file_atomic replace the file whole -----------
 
     @pytest.mark.asyncio
