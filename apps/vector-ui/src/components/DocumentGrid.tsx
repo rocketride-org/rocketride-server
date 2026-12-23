@@ -42,6 +42,9 @@ const GRID_OPTIONS = { index: 'object_id' };
 /** Where a page of documents sits. */
 export const positionOf = (page: DocumentPage): PagePosition => ({ offset: page.offset, count: page.documents.length, total: page.total, hasMore: page.has_more });
 
+/** A number of documents in words. */
+export const countOf = (n: number): string => `${n.toLocaleString()} ${n === 1 ? 'document' : 'documents'}`;
+
 /** What a page of documents is said to be; null is a store that lists none. */
 export const saidOf = (page: DocumentPage | null): string => {
 	if (page === null) return 'This store does not list documents.';

@@ -99,6 +99,23 @@ the node says. If the call does not get through, it shows why and keeps the
 chunks it had. The node reads 10,000 chunks of a document at most, and the panel
 says when it stopped there. Escape closes the panel.
 
+### Moving to the trash
+
+Tick the box of a row, or press Space on it, to stage the document. A bar under
+the list counts what is staged; **Undo** takes the last one back and **Undo
+all** every one. Staged documents stay staged while you page, choose folders,
+filter or look at another tab, and are forgotten when you close the connection.
+Nothing is sent until you press **Move to trash** and confirm: then all of them
+move in one call, the lists are read again, and the documents are on the
+**Trash** tab, where you can restore them. The count on the Overview is read
+again when you press **Refresh** there. If the node refuses or cannot be
+reached, the bar says why and keeps what was staged. The app never removes a
+document for good.
+
+On a read-only node **Move to trash** is disabled and says which setting to turn
+on. The node trims the IDs it is given, so a document whose ID begins or ends
+with a space cannot be moved from here.
+
 ## Trash
 
 The **Trash** tab lists the documents that were moved to the trash, by this app

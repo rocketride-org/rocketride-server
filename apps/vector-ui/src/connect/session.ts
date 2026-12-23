@@ -262,16 +262,17 @@ export async function readWriteAccess(client: ExplorerClient, conn: SavedVectorC
 }
 
 /**
- * Takes documents out of the trash, in one call. The ids are sent as they were
- * listed.
+ * Moves documents to the trash or out of it, in one call. The ids are sent as
+ * they were listed.
  *
  * @param client - The realm's client.
  * @param conn - The saved connection.
+ * @param tool - `soft_delete` to the trash, `restore` out of it.
  * @param ids - The documents' ids.
  * @returns Whether the store found any of them; true too when it does not say.
  * @throws As {@link ask}.
  */
-export async function restoreDocuments(client: ExplorerClient, conn: SavedVectorConnection, ids: string[]): Promise<boolean> {
-	const answer = await ask<{ matched_chunks: number | null }>(client, conn, 'restore', { object_ids: ids }, 'Allow writes through tools');
+export async function moveDocuments(client: ExplorerClient, conn: SavedVectorConnection, tool: 'soft_delete' | 'restore', ids: string[]): Promise<boolean> {
+	const answer = await ask<{ matched_chunks: number | null }>(client, conn, tool, { object_ids: ids }, 'Allow writes through tools');
 	return answer.matched_chunks !== 0;
 }

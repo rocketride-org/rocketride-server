@@ -154,7 +154,7 @@ describe('Restore', () => {
 		await tick(0);
 		await press('Restore');
 		assert.deepEqual(callsOf('restore').map((c) => c.input), [{ object_ids: [' c ', 'b'] }]);
-		assert.deepEqual(rows().slice(-1).map((r) => r[2]), ['d']);
+		assert.deepEqual(rows().slice(-1).map((r) => r[1]), ['d']);
 		assert.match(page(), /1–1 of 1.*0 selected.*2 documents restored\./);
 		assert.match(role('tabpanel')[1]!.textContent, /1–3 of 3/, 'they are back on the Documents page');
 		assert.deepEqual([listed().length, callsOf('objdir').length], [before[0]! + 2, before[1]! + 1]);
