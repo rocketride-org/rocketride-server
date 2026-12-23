@@ -29,6 +29,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | `capabilities`        |    ✓     | Engine behavior flags, validated against a fixed set: `security`, `filesystem`, `substream`, `network`, `datanet`, `sync`, `internal`, `catalog`, `nomonitor`, `noinclude`, `invoke`, `gpu`, `nosaas`, `focus`, `noremote`, `deprecated`, `experimental`, `debug`. An unknown value is a load error. |
 | `register`            |          | `filter`, `endpoint`, or omitted. Registers a factory of that type.      |
 | `sourceKind`          |          | Sources only: how work reaches the source. `request` (every unit of work arrives as a caller's request: webhook, chat, dropper, tools, Pipeline Tool), `listener` (it listens on an outside channel for as long as it runs: Telegram, Discord) or `scan` (it reads a store on its own: S3, Azure, SharePoint, the file system). A source that declares none is a `scan`. A node that declares neither this, nor the class `source`, nor a `_source` lane is no source: a schedule or a run-now of it is refused (a node with a `mode` setting may also be marked `"mode": "Source"` in the pipeline). Any other value is a load error. It reaches clients in the services catalog. |
+| `permission`          |          | The most the node can do with any settings, any mode and any tool it offers an agent: `read` (it changes nothing outside the run; calling a model or reading a store is read), `write` (it adds or changes data outside the run, or sends something out, and never deletes) or `destructive` (it can delete or drop data, or runs code, statements or requests it does not bound). It describes the node, not a user's rights. A pipeline takes the most permissive of its nodes', and `interfaces()` answers it. A node that declares none, and a node a user published, count as `destructive`. Any other value is a load error, so the node's seed or upload is refused. It reaches clients in the services catalog. Every node shipped with the engine declares one (`nodes/test/test_permission.py`). |
 | `path`                |          | Module path of the implementation, e.g. `nodes.llm_openai`.             |
 | `prefix`              |          | Path segment, `source`-mode nodes only. |
 | `description`         |          | A string, or an array of strings concatenated as-is (embed `\n` where a line break is wanted). |
@@ -275,6 +276,7 @@ Each entry is one of:
   `"param": true` is the only value ever written: callers may set the value,
   an agent may not (safety switches, write or delete gates, whitelists,
   budgets). `"tool": true` without `"param": true` is a load error.
+  `interfaces()` tells each exposed parameter's `tool` flag.
 
 ---
 

@@ -369,23 +369,23 @@ export function registerTaskCommands(program: Command): void {
 
 				// step: send the files and collect per-file results
 				const startTime = Date.now();
-				const fileObjects = validFiles.map((filePath) => {
-					const stats = fs.statSync(filePath);
-					const content = fs.readFileSync(filePath);
-					return {
-						file: new File([content], path.basename(filePath), {
-							type: 'application/octet-stream',
-							lastModified: stats.mtimeMs,
-						}),
-						objinfo: { filepath: filePath, size: stats.size },
-					};
-				});
 				let results: UPLOAD_RESULT[];
 				try {
+					const fileObjects = validFiles.map((filePath) => {
+						const stats = fs.statSync(filePath);
+						const content = fs.readFileSync(filePath);
+						return {
+							file: new File([content], path.basename(filePath), {
+								type: 'application/octet-stream',
+								lastModified: stats.mtimeMs,
+							}),
+							objinfo: { filepath: filePath, size: stats.size },
+						};
+					});
 					results = await client.sendFiles(fileObjects, taskToken!, maxConcurrent);
 				} finally {
 					// step: tear down a pipeline this command started — in a
-					// finally so a failed send never strands the pipeline
+					// finally so a failed read or send never strands the pipeline
 					if (managePipeline && taskToken) {
 						try {
 							await client.terminate(taskToken);

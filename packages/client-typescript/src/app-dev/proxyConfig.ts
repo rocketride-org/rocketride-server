@@ -52,7 +52,7 @@
 import * as path from 'path';
 import { randomBytes } from 'crypto';
 import { access, mkdir, readdir, readFile, rm, writeFile } from 'fs/promises';
-import { CONST_DEFAULT_WEB_CLOUD } from '../client/constants';
+import { CONST_DEFAULT_WEB_CLOUD } from '../client/constants.js';
 
 /** The wrapper's file-name shape inside the app's .rocketride directory —
  *  session-unique (owner pid + random token), so concurrent dev servers for
