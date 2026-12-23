@@ -1684,6 +1684,81 @@ def test_the_dap_path_still_refuses_a_string_for_an_integer(knobs):
 
 
 @pytest.mark.asyncio
+async def test_oss_authenticate_headless_skips_registry_scans(monkeypatch):
+    """R02-C07-01-b1: headless HTTP auth validates credentials without assembling apps or desktop tiles."""
+    from ai.account.oss import Account
+
+    monkeypatch.setenv('RR_APIKEY', 'rr_secret')
+    acct = Account.__new__(Account)
+    acct._assemble_apps = AsyncMock(side_effect=AssertionError('must not scan apps'))
+    acct.desktop_pipe_tiles = AsyncMock(side_effect=AssertionError('must not scan desktop tiles'))
+
+    info = await acct.authenticate_headless('rr_secret')
+    assert info.userId == 'local'
+    assert info.apps == []
+    acct._assemble_apps.assert_not_awaited()
+    acct.desktop_pipe_tiles.assert_not_awaited()
+    assert await acct.authenticate_headless('wrong') == (401, 'Invalid API key')
+
+
+@pytest.mark.asyncio
+async def test_loopback_auth_handoff_is_single_use_and_rejects_forged_tokens(monkeypatch):
+    """R02-C07-01-b1: WebServer loopback handoff avoids double auth, cannot be replayed, and rejects forged prefixes."""
+    from ai.web.server import WebServer
+
+    server = WebServer.__new__(WebServer)
+    server._authenticators = []
+    server._loopback_tokens = {}
+    server.account = SimpleNamespace(authenticate=AsyncMock(side_effect=AssertionError('must not re-authenticate')))
+
+    info = SimpleNamespace(userId='u1', auth='rr_real_key', endpoints=['acme.bot.*'])
+    token = server.mint_loopback_auth(info)
+    assert token.startswith(WebServer._LOOPBACK_AUTH_PREFIX)
+
+    # First consumption returns the exact AccountInfo without re-authenticating
+    assert await server.authenticate_credential(token) is info
+    # Replay is rejected with 401
+    assert await server.authenticate_credential(token) == (401, 'Invalid authorization provided')
+    # Forged loopback-prefixed token is rejected with 401 (never falls through to keyless OSS)
+    assert await server.authenticate_credential(f'{WebServer._LOOPBACK_AUTH_PREFIX}forged') == (
+        401,
+        'Invalid authorization provided',
+    )
+    # Revoked token cannot be consumed
+    token2 = server.mint_loopback_auth(info)
+    server.revoke_loopback_auth(token2)
+    assert await server.authenticate_credential(token2) == (401, 'Invalid authorization provided')
+    # Expired token cannot be consumed
+    token3 = server.mint_loopback_auth(info)
+    server._loopback_tokens[token3] = (info, 0.0)
+    assert await server.authenticate_credential(token3) == (401, 'Invalid authorization provided')
+
+    # task_Data mints a loopback token for a WebServer and revokes it in finally if connect() fails
+    from ai.modules.task_http import task_data as task_data_mod
+
+    seen_auths = []
+
+    def fake_client_cls(uri, auth):
+        seen_auths.append(auth)
+        c = MagicMock()
+        c.connect = AsyncMock(side_effect=RuntimeError('boom'))
+        c.disconnect = AsyncMock()
+        return c
+
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', fake_client_cls)
+    server.get_port = MagicMock(return_value=9999)
+    req = MagicMock()
+    req.app.state.server = server
+    req.state.account = info
+    req.path_params = {'address': 'acme.bot'}
+    req.query_params = QueryParams('')
+    req.headers = {'Content-Type': 'text/plain'}
+    await task_Data(req, authorization='Bearer rr_real_key')
+    assert len(seen_auths) == 1 and seen_auths[0].startswith(WebServer._LOOPBACK_AUTH_PREFIX)
+    assert seen_auths[0] not in server._loopback_tokens
+
+
+@pytest.mark.asyncio
 async def test_concurrent_task_data_burst_stays_below_unauthed_cap(monkeypatch):
     """A burst of HTTP-door calls queues connect/disconnect handshakes below the per-IP unauthenticated cap."""
     from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
