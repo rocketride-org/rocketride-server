@@ -38,6 +38,7 @@ import { directAddressFor, revivalFor } from './resolver';
 import type {
 	SqlEndpoint,
 	SqlExecuteResult,
+	SqlGetSqlResult,
 	SqlProbeResult,
 	SqlSchemaResponse,
 	SqlSession,
@@ -113,6 +114,10 @@ class SqlToolSession implements SqlSession {
 	async dialect(): Promise<SqlDialect> {
 		const result = await this.tools.invoke<{ dialect?: string }>('dialect', {});
 		return toDialect(result?.dialect);
+	}
+
+	async getSql(question: string): Promise<SqlGetSqlResult> {
+		return this.tools.invoke<SqlGetSqlResult>('get_sql', { question });
 	}
 }
 
