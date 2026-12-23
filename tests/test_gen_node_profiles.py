@@ -241,3 +241,9 @@ def test_end_marker_below_the_profiles_section_is_refused_before_any_write(tmp_p
     node = make_node(tmp_path, {'a': branch('A'), 'b': branch('B')}, 'a', readme=readme)
     assert GEN.main([str(node)]) == 1
     assert (node / 'README.md').read_text(encoding='utf-8') == readme
+
+
+def test_ampersand_in_a_default_title_is_allowed(tmp_path):
+    node = make_node(tmp_path, {'a': branch('R&D Model'), 'b': branch('B')}, 'a')
+    assert GEN.main([str(node)]) == 0
+    assert 'Default: **R&D Model**' in (node / 'README.md').read_text(encoding='utf-8')

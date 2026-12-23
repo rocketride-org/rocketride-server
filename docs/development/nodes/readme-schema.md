@@ -289,6 +289,13 @@ run `python scripts/gen-node-profiles.py` (or `--check` to only report). The
 script does not generate the two-table layout of an `llm` node with more than
 six profiles, because choosing the newest release groups is a judgement.
 
+Opting in narrows the contract: the script writes a profile title only as plain
+text (one line, no link, HTML, MDX, code, emphasis, `(default)` or e-mail) and
+uses the profile key in the table otherwise. The default title also goes into the
+intro, where the validator needs it unchanged, so a default title that is not
+plain text is refused. To leave the generated layout, delete the two markers and
+write the section by hand.
+
 Profile counts and row parity in a multi-service directory use the combined
 profiles from all protocol-bearing `services*.json` entries. `###` service
 labels may be added when useful, but the combined profile set is validated

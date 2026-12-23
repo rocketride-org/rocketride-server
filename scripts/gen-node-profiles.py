@@ -79,11 +79,13 @@ def cell(text: str) -> str:
 # Titles can come from a provider catalogue. Only plain text goes into the table: no
 # link, image, HTML or MDX, code, emphasis, strikethrough, escape, pipe, e-mail or bare
 # URL that a page would render, and no "(default)" that the validator reads as a mark.
-_MARKUP = re.compile(r'[\[\]<>`*_&\\|!~@{}]|://|www\.|\(default\)', re.IGNORECASE)
+_MARKUP = re.compile(r'[\[\]<>`*_\\|!~@{}]|&(?:#\w+|[A-Za-z]\w*);|://|www\.|\(default\)', re.IGNORECASE)
 
 
 def is_plain_title(title: str) -> bool:
-    return not _MARKUP.search(title)
+    # One line, single spaces: the validator splits rows at every line separator, not
+    # only at a line feed, and matches titles after collapsing whitespace.
+    return title == ' '.join(title.split()) and title.isprintable() and not _MARKUP.search(title)
 
 
 def check_code_text(what: str, value: object) -> str:
