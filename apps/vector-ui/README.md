@@ -71,7 +71,10 @@ it had.
 A store that cannot list its documents says so instead.
 
 Click a row, or press Enter on it, to read the document's chunks: a panel opens
-with their text, 20 to a page, in the order of their numbers. The text is shown
-as the store holds it; HTML and Markdown in it are not drawn. A document that
-was moved to the trash or removed since the page was read says so instead.
-Escape closes the panel.
+with the document's path and ID, and the text of its chunks, 20 to a page, in
+the order of their numbers. The text is shown as the store holds it; HTML and
+Markdown in it are not drawn. If the node refuses, for example because the
+document was moved to the trash or removed meanwhile, the panel shows only what
+the node says. If the call does not get through, it shows why and keeps the
+chunks it had. The node reads 10,000 chunks of a document at most, and the panel
+says when it stopped there. Escape closes the panel.

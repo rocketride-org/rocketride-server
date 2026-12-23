@@ -6,7 +6,7 @@
 /** Connect: the public surface (the rest of the app imports only this barrel). */
 
 export { STORE_CLASS_TYPE, pickerClient } from './pickerClient';
-export { CHUNKS_PER_PAGE, DOCUMENTS_PER_PAGE, readChunks, readDocuments, readStats, readWriteAccess } from './session';
+export { CHUNKS_PER_PAGE, DOCUMENTS_PER_PAGE, isRefusal, readChunks, readDocuments, readStats, readWriteAccess } from './session';
 export type { ChunkPage, DocumentPage, VectorChunk, VectorDocument, VectorStats, WriteAccess } from './session';
 export {
 	connectionFromChoice, deleteSavedConnection, loadSavedConnections,

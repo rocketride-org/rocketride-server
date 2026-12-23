@@ -79,6 +79,18 @@ interface Refusal {
 	error?: string;
 }
 
+/** What a node says about a call it does not carry out, as opposed to a call that did not get through. */
+class NodeRefusal extends Error {}
+
+/**
+ * Whether a call failed because the node refused it, so what was read before no
+ * longer holds.
+ *
+ * @param err - What the call threw.
+ * @returns Whether it did; false when the call did not get through.
+ */
+export const isRefusal = (err: unknown): boolean => err instanceof NodeRefusal;
+
 /** How the server says a node offers no tool of the called name. */
 const NO_SUCH_TOOL = /^No handler found for tool/;
 
@@ -124,10 +136,10 @@ async function ask<T>(client: ExplorerClient, conn: SavedVectorConnection, tool:
 		answer = await sessionFor(client, conn).invoke(tool, input);
 	} catch (err) {
 		if (!isNoSuchTool(err)) throw err;
-		throw new Error(`This node offers no ${tool} tool. Turn on "Expose as tools" in its settings, publish the pipeline again, then try again.`);
+		throw new NodeRefusal(`This node offers no ${tool} tool. Turn on "Expose as tools" in its settings, publish the pipeline again, then try again.`);
 	}
 	// A tool's own refusal comes back as a value, not as a thrown call.
-	if (!answer.success) throw new Error(answer.error || 'The store refused the call.');
+	if (!answer.success) throw new NodeRefusal(answer.error || 'The store refused the call.');
 	return answer;
 }
 
