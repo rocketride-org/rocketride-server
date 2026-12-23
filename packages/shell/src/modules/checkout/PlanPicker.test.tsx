@@ -79,3 +79,12 @@ test('a custom feature font size keeps long feature words wrapping', () => {
 	// The wrapping rule (overflow-wrap:anywhere) is on this class in checkoutStyles
 	assert.match(html, /<span class="rr-co-feat-text">Monthly line<\/span>/);
 });
+
+test('a token pack shows its price per token, with no check marks and no repeat of its name', () => {
+	const pack = { ...plan('one_time', []), nickname: '3,700 tokens', metadata: { kind: 'topup', description: ['3,700 tokens', '$0.027/token'] } };
+	const html = renderToStaticMarkup(<PlanPicker plans={[pack]} />);
+	assert.match(html, /\$0\.027\/token/);
+	assert.doesNotMatch(html, /rr-co-feat-check/);
+	assert.equal(html.match(/3,700 tokens/g)?.length, 1);
+	assert.match(renderToStaticMarkup(<PlanPicker plans={plans} />), /rr-co-feat-check/);
+});
