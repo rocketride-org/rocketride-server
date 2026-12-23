@@ -45,6 +45,6 @@
 		"label": "Microsoft 365",
 		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word) as the Microsoft account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
 		"properties": ["microsoft.grant"],
-		"scopes": [{ "field": "wordAccess" }]
+		"scopes": [{ "field": "wordAccess", "title": "Word access" }]
 	}
 }
