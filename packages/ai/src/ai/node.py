@@ -856,6 +856,14 @@ def _remove_installed() -> None:
                 current = node_packages.digest_of(folder)
             except (OSError, UnicodeDecodeError):
                 current = None
+            if current is None and not os.path.exists(folder):
+                # The folder is gone already (nothing of another run stands there): put the engine's kept copy back
+                if replaced is not None:
+                    _restore_kept(folder, *replaced)
+                    debug(f'restored {folder} from kept copy: the folder was gone at rollback')
+                else:
+                    debug(f'{folder} was gone at rollback: nothing to remove')
+                continue
             if current != sha256:
                 # Another run installed its own version here after this one released the lock (or took it away)
                 debug(f'kept {folder}: another run installed it since')

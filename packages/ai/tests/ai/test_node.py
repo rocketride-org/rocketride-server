@@ -1298,6 +1298,29 @@ def test_a_restore_that_fails_does_not_stop_the_rollback(monkeypatch, tmp_path):
     assert not any(name.startswith('.rrnode-lock-') for name in os.listdir(tmp_path))
 
 
+def test_a_folder_gone_at_rollback_gets_the_engines_kept_copy_back(monkeypatch, tmp_path):
+    """A replaced unmarked folder that is gone when the run is refused is restored from its kept copy, not dropped."""
+    logged = []
+    monkeypatch.setattr(node, 'debug', logged.append)
+    folder = tmp_path / 'acme__a'
+    backup_dir = tmp_path / 'kept'
+    backup_copy = backup_dir / 'acme__a'
+    backup_copy.mkdir(parents=True)
+    (backup_copy / 'IInstance.py').write_text('OLD = True\n')
+    # The folder this run unpacked is gone by the rollback (nothing stands at its name)
+    monkeypatch.setattr(node, '_installed_now', [(str(folder), 'a' * 64)])
+    monkeypatch.setattr(node, '_replaced_now', {str(folder): (str(backup_copy), str(backup_dir))})
+
+    node._remove_installed()
+
+    assert (folder / 'IInstance.py').read_text() == 'OLD = True\n', "the engine's copy is back"
+    assert not backup_dir.exists(), 'the emptied staging folder is dropped'
+    assert any('restored' in line and str(folder) in line for line in logged)
+    assert not any('another run installed' in line for line in logged)
+    assert node._installed_now == [] and node._replaced_now == {}
+    assert not any(name.startswith('.rrnode-lock-') for name in os.listdir(tmp_path))
+
+
 def test_a_compile_that_fails_naming_no_node_refuses_the_run_too(monkeypatch):
     import depends
 
