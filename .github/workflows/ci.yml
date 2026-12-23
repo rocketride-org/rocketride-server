@@ -29,6 +29,9 @@ on:
     branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
   pull_request:
     branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
+    # ready_for_review beside the default three: marking a draft ready starts
+    # the run that builds and tests it (see `build`).
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
   schedule:
@@ -209,6 +212,11 @@ jobs:
             --values deploy/helm/rocketride/tests/values_test.yaml \
             | kubeconform -strict -summary -kubernetes-version 1.29.0
 
+  # A draft pull request does not build or test: its pushes run the quick jobs
+  # only (lint, secrets, the shell contract), so work in progress takes no build
+  # runner. Marking it Ready for review starts the build and every suite, and
+  # each push after that runs them again. GitHub does not merge a draft, so a
+  # pull request cannot merge on the quick jobs alone.
   build:
     name: Build
     needs: [init, changes]
@@ -216,7 +224,8 @@ jobs:
       !cancelled() &&
       needs.init.result == 'success' &&
       github.event_name != 'schedule' &&
-      (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')
+      (github.event_name != 'pull_request' ||
+       (needs.changes.outputs.code == 'true' && !github.event.pull_request.draft))
     uses: ./.github/workflows/_build.yaml
     permissions:
       contents: read
@@ -609,6 +618,7 @@ jobs:
                      || contains(fromJSON('["develop", "stage", "main"]'), github.event.pull_request.base.ref)
                      || startsWith(github.event.pull_request.base.ref, 'release/')
                      || contains(github.event.pull_request.labels.*.name, 'ci:test') }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
         run: |
           if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             echo "❌ One or more CI jobs failed or were cancelled."
@@ -620,6 +630,9 @@ jobs:
           if [[ "${{ needs.build.result }}" == "success" && "$TESTS_RAN" != "true" ]]; then
             echo "❌ Built without tests (pull request into a feature branch). Push to this branch after it targets develop, or add the ci:test label and push, to run the suite."
             exit 1
+          fi
+          if [[ "$DRAFT" == "true" ]]; then
+            echo "::notice::Draft pull request: the quick jobs ran, the build and the test suites did not. Mark it Ready for review to run them."
           fi
           echo "✅ All CI checks passed (or were correctly skipped)."
           echo "Results: init=${{ needs.init.result }}, changes=${{ needs.changes.result }}, build=${{ needs.build.result }}, helm-changes=${{ needs.helm-changes.result }}, helm-lint=${{ needs.helm-lint.result }}, ruff-check=${{ needs['ruff-check'].result }}, eslint-scripts=${{ needs['eslint-scripts'].result }}, gitleaks=${{ needs.gitleaks.result }}, shell-contract=${{ needs['shell-contract'].result }}"
