@@ -57,6 +57,8 @@ import asyncio
 import json
 import copy
 import os
+import sys
+import warnings
 from typing import Dict, Any, List, Optional, Union
 from .._json_numbers import (
     parse_finite_float,
@@ -555,7 +557,8 @@ class ExecutionMixin(DAPClient):
                 trace calls. The result has no '_trace' field.
             env: Deprecated and ignored, never sent: a pipeline reads no
                 environment, so a value is typed into the node or comes from
-                an Agent Connection.
+                an Agent Connection. Passing one warns (``FutureWarning``)
+                and is named in the result's ``ignored``.
             app_id: The app this pipeline is run for: its registry name
                 ``developerId.slug`` (sent as ``appId``). Omit it outside an app
             app: An app's own pipe, by reference, in place of ``pipeline``/
@@ -670,6 +673,20 @@ class ExecutionMixin(DAPClient):
         elif pipeline is None and not filepath:
             raise ValueError('Pipeline configuration or file path is required and must be specified')
 
+        # Asked once: the caller may change the dictionary while the call is awaited
+        env_ignored = bool(env)
+        if env_ignored:
+            # FutureWarning, which Python shows by default: a DeprecationWarning raised
+            # for an imported file is hidden. The message names the caller's line, and the
+            # warning is not raised at it (stacklevel): Python then prints the text of that
+            # line, which may hold the env itself. No name or value of env is printed
+            caller = sys._getframe(1)
+            warnings.warn(
+                f'{caller.f_code.co_filename}:{caller.f_lineno}: use(env=...) is ignored: a pipeline reads no '
+                'environment. Type the value into the node, or use an Agent Connection.',
+                FutureWarning,
+            )
+
         # Build execution request with all parameters: the pipeline (a deep
         # copy, its source overridden when one is passed), or the app pipe the
         # server loads, whose source override rides as an argument
@@ -739,6 +756,9 @@ class ExecutionMixin(DAPClient):
             raise RuntimeError('Server did not return a control id in successful response')
 
         self.debug_message(f'Pipeline execution started successfully, control id: {control_id}')
+        if env_ignored:
+            # It is never sent, so the server cannot name it
+            response_body = {**response_body, 'ignored': [*(response_body.get('ignored') or []), 'env']}
         return response_body
 
     async def terminate(self, token: str) -> None:
