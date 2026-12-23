@@ -69,21 +69,28 @@ def test_a_write_names_its_objects_that_were_in_the_trash(store):
     store.addChunks(_chunks('a', range(150), deleted=True) + _chunks('b', [0], deleted=True))
     store.addChunks(_chunks('b ', [0], deleted=True) + _chunks('live', [0]))
 
-    assert store.addChunks(_chunks('live', [1]) + _chunks('b', [0]) + _chunks('a', [0])) == ['b', 'a']
+    assert store.addChunks(_chunks('live', [1]) + _chunks('b', [0]) + _chunks('a', [0]), reportTrash=True) == ['b', 'a']
     live = [meta['objectId'] for meta in store.collectionObj.rows.values() if not meta['isDeleted']]
     assert sorted(live) == ['a', 'b', 'live', 'live']
 
 
 def test_a_write_with_nothing_in_the_trash_costs_one_read(store):
     """An empty list says the trash was checked; it takes a single get."""
-    assert store.addChunks(_chunks('a', [0, 1]) + _chunks('b', [0])) == []
+    assert store.addChunks(_chunks('a', [0, 1]) + _chunks('b', [0]), reportTrash=True) == []
     assert len(store.collectionObj.get_calls) == 1
+
+
+def test_a_data_lane_write_does_not_read_the_trash(store):
+    """The lane has no use for the answer, so it does not pay the get."""
+    store.addChunks(_chunks('a', [0], deleted=True))
+    assert store.addChunks(_chunks('a', [0])) is None
+    assert store.collectionObj.get_calls == []
 
 
 def test_a_failed_trash_read_does_not_fail_the_write(store):
     """The report is lost (None: not checked), the chunk is written."""
     store.collectionObj.fail_get = True
-    assert store.addChunks(_chunks('a', [0])) is None
+    assert store.addChunks(_chunks('a', [0]), reportTrash=True) is None
     assert len(store.collectionObj.rows) == 1
 
 
