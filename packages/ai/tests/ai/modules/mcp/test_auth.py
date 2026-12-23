@@ -398,3 +398,56 @@ def test_authenticated_upstream_without_a_caller_credential_is_refused():
 
     assert error is not None
     assert 'Authorization header' in error
+
+
+@pytest.mark.parametrize(
+    ('scope', 'expected'),
+    [
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'127.0.0.1:5565')]}, True),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'LOCALHOST:5565')]}, True),
+        ({'client': ('::1', 1), 'headers': [(b'host', b'[::1]:5565')]}, True),
+        ({'client': ('::ffff:127.0.0.1', 1), 'headers': [(b'host', b'localhost')]}, True),
+        (
+            {
+                'client': ('127.0.0.1', 1),
+                'headers': [(b'host', b'localhost:5565'), (b'origin', b'http://localhost:3000')],
+            },
+            True,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'192.168.86.130:25632')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'mcp.example.com')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost.evil.com')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'127.0.0.1@evil.com')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost:bad')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost:80\x0b')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': []}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'host', b'localhost')]}, False),
+        ({'client': ('192.168.86.10', 1), 'headers': [(b'host', b'127.0.0.1:5565')]}, False),
+        ({'client': None, 'headers': [(b'host', b'127.0.0.1:5565')]}, False),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'127.0.0.1:5565'), (b'x-forwarded-for', b'127.0.0.1')]},
+            False,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'forwarded', b'for=127.0.0.1')]}, False),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'x-forwarded-host', b'localhost')]},
+            False,
+        ),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'x-forwarded-server', b'proxy')]},
+            False,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'x-real-ip', b'1.2.3.4')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'cf-connecting-ip', b'1.2.3.4')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'via', b'1.1 proxy')]}, False),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'https://evil.example')]},
+            False,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'null')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'http://local\thost')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'http:// localhost')]}, False),
+    ],
+)
+def test_is_local_request(scope, expected):
+    assert auth.is_local_request(scope) is expected

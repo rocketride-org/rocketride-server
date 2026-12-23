@@ -1079,6 +1079,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         # The origin links back to this server ride the same context: a tool
         # composing /mcp/upload/{nonce} reads it rather than the engine URI.
         origin_token = identity.MCP_ORIGIN.set(mcp_origin)
+        local_token = identity.LOCAL_REQUEST.set(local_engine and auth.is_local_request(scope))
         try:
             await session_manager.handle_request(scope, receive, send)
         finally:
@@ -1101,6 +1102,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
                         logger.warning('per-request MCP engine client close interrupted by %r; continuing drain', exc)
                         pending = exc
             finally:
+                identity.LOCAL_REQUEST.reset(local_token)
                 identity.MCP_ORIGIN.reset(origin_token)
                 identity.REQUEST_CLIENTS.reset(clients_token)
                 identity.CALLER_AUTH.reset(auth_token)

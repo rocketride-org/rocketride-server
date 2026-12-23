@@ -18,6 +18,7 @@ Some functions are ours rather than the SDK's, kept here under the same names (`
 - ``wait_for_app_build``, the SDK's wait with its time limit capped;
 - ``fs_list_dir``, the SDK's listing a page at a time, since a folder such as ``mcp-runs/`` grows
   without end;
+- ``get_tasks``, the SDK's without each task's pipeline, whose node settings can hold secrets;
 - ``get_task_status``, the SDK's with its errors cleaned of credentials as ``monitor``'s are;
 - ``send_files``, which takes paths in the caller's store rather than on the engine's disk, and
   runs through the pipe runner;
@@ -1383,6 +1384,15 @@ def get_account_info(client: Any) -> Dict[str, Any]:
     return {key: value for key, value in (client.get_account_info() or {}).items() if key != 'userToken'}
 
 
+async def get_tasks(client: Any) -> List[Dict[str, Any]]:
+    """Your active tasks.
+
+    Returns:
+        Each task without its ``pipeline``, whose node settings can hold secrets.
+    """
+    return [{key: value for key, value in row.items() if key != 'pipeline'} for row in await client.get_tasks() or []]
+
+
 # The functions that are ours, by the name the model calls. Each takes the caller's SDK client first.
 HELPERS: Dict[str, Callable[..., Any]] = {
     'get_account_info': get_account_info,
@@ -1402,6 +1412,7 @@ HELPERS: Dict[str, Callable[..., Any]] = {
     'log_traces': log_traces,
     'log_trace': log_trace,
     'send_files': send_files,
+    'get_tasks': get_tasks,
     'get_task_status': get_task_status,
     'fs_list_dir': fs_list_dir,
 }

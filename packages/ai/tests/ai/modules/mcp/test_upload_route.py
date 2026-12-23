@@ -188,7 +188,8 @@ async def test_an_app_that_sends_the_file_itself_gets_a_target_then_the_saved_pa
 
 
 @pytest.mark.asyncio
-async def test_a_chatgpt_file_is_downloaded_into_the_store(monkeypatch):
+@pytest.mark.parametrize(('proxied', 'local'), [({}, True), ({'X-Forwarded-For': '203.0.113.5'}, False)])
+async def test_a_chatgpt_file_is_downloaded_into_the_store(monkeypatch, proxied, local):
     class Response:
         def iter_content(self, size):
             return iter([b'chat', b'gpt'])
@@ -200,11 +201,12 @@ async def test_a_chatgpt_file_is_downloaded_into_the_store(monkeypatch):
     monkeypatch.setattr(upload_mod, '_get', lambda url, local: seen.append((url, local)) or (Response(), Response()))
     attached = {'download_url': 'https://files.example/f', 'file_id': 'file-9'}
     async with _mcp_app(monkeypatch) as (app, files):
+        app.headers.update(proxied)
         result = (await _call(app, {'path': 'up/chat.txt', 'chatgpt_file': attached}))['structuredContent']
 
     assert result == {'ok': True, 'saved': True, 'path': 'up/chat.txt', 'bytes': 7}
     assert files['up/chat.txt']['data'] == b'chatgpt'
-    assert seen == [('https://files.example/f', True)]
+    assert seen == [('https://files.example/f', local)]
 
 
 @pytest.mark.asyncio

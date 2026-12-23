@@ -249,6 +249,24 @@ async def test_a_call_checks_its_arguments_then_runs_on_the_callers_sdk():
 
 
 @pytest.mark.asyncio
+async def test_get_tasks_leaves_out_each_pipeline():
+    sdk = FakeSdk()
+    row = {
+        'token': '=control/a',
+        'address': 'dev.p.chat_1',
+        'pipeline': {'components': [{'config': {'key': 'SECRET'}}]},
+    }
+
+    async def rows():
+        return [row]
+
+    sdk.get_tasks = rows
+
+    assert await call('get_tasks', sdk, {}) == [{'token': '=control/a', 'address': 'dev.p.chat_1'}]
+    assert 'pipeline' in row
+
+
+@pytest.mark.asyncio
 async def test_get_account_info_leaves_out_the_durable_sign_in_key():
     info = await call('get_account_info', FakeSdk(), {})
 

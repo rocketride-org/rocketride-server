@@ -168,8 +168,8 @@ class UploadStateBoundary(RequestStateBoundary):
 def register(registry: ToolRegistry, *, local_engine: bool) -> None:
     """Register ``upload_file``, carrying the dropper widget and ChatGPT's file parameter.
 
-    ``local_engine`` lets ChatGPT's download link name any address, as on a laptop; otherwise it
-    must be https to a public address.
+    ``local_engine`` lets ChatGPT's download link name any address, as on a laptop, for a request that
+    came straight over loopback; otherwise it must be https to a public address.
     """
 
     @registry.register(
@@ -201,7 +201,8 @@ def register(registry: ToolRegistry, *, local_engine: bool) -> None:
                 return _saved(args.path, 0)
             await _open_and_close(sdk, args.path, discard=True)
             if args.chatgpt_file is not None:
-                return _saved(args.path, await _download(sdk, args.path, args.chatgpt_file.download_url, local_engine))
+                local = local_engine and identity.LOCAL_REQUEST.get() is not False
+                return _saved(args.path, await _download(sdk, args.path, args.chatgpt_file.download_url, local))
             link = call.tasks.issue_upload_link(
                 args.path, identity.CALLER_AUTH.get(), size=args.file.size if args.file else None
             )

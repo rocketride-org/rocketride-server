@@ -145,10 +145,10 @@ monitor:
   kind: read
   phrasings: [wait for a pipeline to complete, poll a run until it ends]
 get_tasks:
-  description: List your running tasks, each with its full pipeline.
+  description: List your running tasks, each with its token, address and state.
   group: watching
   kind: read
-  phrasings: [currently active runs, active pipelines with their definitions]
+  phrasings: [currently active runs, which pipelines are running now]
 list_tasks:
   description: List one page of your tasks, with search and filters.
   group: watching
