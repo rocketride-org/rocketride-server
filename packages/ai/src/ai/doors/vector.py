@@ -129,9 +129,6 @@ METRIC_ALIASES = {'inner_product': 'ip'}
 #: The HNSW operator class of each metric: it must match the search operator or Postgres ignores the index.
 OPCLASSES = {'cosine': 'vector_cosine_ops', 'l2': 'vector_l2_ops', 'ip': 'vector_ip_ops'}
 
-#: The width of the chunkId window ``render`` reads (``rocketride_vector``'s ``renderChunkSize``).
-RENDER_WINDOW = 32 * 1024 * 1024
-
 #: The most characters one ``render`` page holds: a character is at most 12 bytes of JSON (an astral one, as two
 #: ``\\u`` escapes), so a page always fits one reply.
 RENDER_PAGE_CHARS = MAX_REPLY_BYTES // 16
@@ -246,8 +243,8 @@ PG_SQL = {
     'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId = ANY(%s)',
     'mark_deleted': 'UPDATE {collection} SET isDeleted = TRUE WHERE objectId = ANY(%s)',
     'mark_active': 'UPDATE {collection} SET isDeleted = FALSE WHERE objectId = ANY(%s)',
-    # The rows render joins and versions: every row of the object's chunkId window, in id order
-    'render_rows': 'SELECT id, chunkId, content FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s ORDER BY id',
+    # The rows render joins and versions: every row of the object whose chunkId is 0 or more, in id order
+    'render_rows': 'SELECT id, chunkId, content FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId <= %s ORDER BY id',
     # fmt: off
     'create_hnsw_index': (
         'CREATE INDEX IF NOT EXISTS {index_name} ON {collection} USING hnsw (embedding {opclass}) WITH (m = {m}, ef_construction = {ef_construction});'
@@ -318,7 +315,7 @@ SQLITE_SQL = {
     'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId IN (SELECT value FROM json_each(?))',
     'mark_deleted': 'UPDATE {collection} SET isDeleted = 1 WHERE objectId IN (SELECT value FROM json_each(?))',
     'mark_active': 'UPDATE {collection} SET isDeleted = 0 WHERE objectId IN (SELECT value FROM json_each(?))',
-    'render_rows': 'SELECT id, chunkId, content FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ? ORDER BY id',
+    'render_rows': 'SELECT id, chunkId, content FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId <= ? ORDER BY id',
     # Only a blob of the collection's width is read whole (length() reads no blob)
     'search_embeddings': (
         'SELECT id, CASE WHEN length(embedding) = ? THEN embedding END FROM {collection} {where_clause} ORDER BY id'
@@ -1159,8 +1156,8 @@ class VectorBackend:
         """
         One page of the object's content: ``{text, offset, total, next, version}``.
 
-        The text is ``render``'s: the chunks of the chunkId window ``[0, RENDER_WINDOW)`` joined in chunkId order,
-        a repeated chunkId as its highest id's row, a NULL content as ``''``. ``offset``, ``length`` and ``total``
+        The text is ``render``'s: every chunk whose chunkId is 0 or more, joined in chunkId order, a repeated
+        chunkId as its highest id's row, a NULL content as ``''``. ``offset``, ``length`` and ``total``
         count characters (code points), so a page never splits one. ``next`` is the next page's offset, None on the
         last page. ``version`` is the object's (:func:`_version`); a request that carries another is refused
         (:class:`DocumentChanged`) and its text is not sent.
@@ -1173,11 +1170,11 @@ class VectorBackend:
         offset = _int(args, 'offset', 0, 0)
         length = min(_int(args, 'length', RENDER_PAGE_CHARS, 1), RENDER_PAGE_CHARS)
         asked = _render_version(args)
-        # Step 2: every row of the object's window, in one statement, so text and version are of one snapshot
+        # Step 2: every row the text is made of, in one statement, so text and version are of one snapshot
         rows: List[Tuple[Any, Any, Any]] = []
         with self._unit(write=False) as cur:
             if self._exists(cur, collection):
-                cur.execute(self._format('render_rows', collection), (object_id, 0, RENDER_WINDOW))
+                cur.execute(self._format('render_rows', collection), (object_id, 0, _MAX_INT))
                 rows = cur.fetchall()
         # Step 3: a page of another version than the reader's first is refused
         version = _version(rows)
