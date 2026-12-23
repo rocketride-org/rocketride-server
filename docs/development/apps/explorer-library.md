@@ -127,19 +127,27 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   write re-reads the stored bag and keeps the entries the other realm added
   or removed since this store last read or wrote it, including across a
   detach. Only a realm that flipped a switch writes the switch map.
-- The store is not cleared when the connection moves to another server or
-  user. Under the shell (`useOptionalWorkspace()` is there) the bridge
-  detaches while the workspace is read again, so nothing is written during
-  the read, and attaches when it has loaded: the hydrate reads the new file's
-  entries and switches, drops the entries the store had saved for the earlier
-  one, and a run that was waiting is written to the new file. In a VS Code
-  frame there is no workspace and the bridge stays attached: the list keeps
-  the earlier entries until the store's next write, which drops the saved
-  ones and merges in the new file's. The bag reads empty there while the new
-  file is being read, so a batch that fires then replaces the history saved
-  there. The switches in memory are kept until the bridge next attaches: one
-  absent from the new file stays as it was, and the next switch flipped
-  writes it there.
+- When the connection moves to another server or user, the store drops
+  everything it holds for the earlier one (entries, the batch not yet
+  written, held runs, recording switches) when it next notices: on a
+  connection status, a new bag, a run, a write or a switch flip. A run started
+  before that is not recorded when it ends. The same user at the same server
+  keeps what was waiting; at another address (a local engine restarted on
+  another port) it is dropped, as the shell's workspace store does.
+- The new owner's runs wait for the next bag the bridge is given, then are
+  listed and written with its entries. Under the shell
+  (`useOptionalWorkspace()` is there) the bridge detaches while the workspace
+  is read again, so that bag is the new file's. In a VS Code frame it stays
+  attached: the earlier entries stay listed after the sign-in until the frame
+  hears the connection status, or a new bag if that comes first.
+- Limit, in a frame: the bag is empty while the new file is being read, and
+  the store cannot tell that from a user with no history. If any pref is
+  written in the frame, or a bridge is mounted, during the read, the store
+  takes the empty bag as the new owner's, and any history write of theirs
+  before the file lands replaces what is saved there: a run replaces the
+  history, a recording-switch flip replaces the history and the switches.
+  With no such write the file is left alone and its entries are listed when
+  it lands.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 
@@ -274,7 +282,8 @@ which first typechecks them with `apps/shared/tsconfig.test.json` (the
 package's own `tsconfig.json` excludes test files).
 The shared test stub (`apps/shared/scripts/stub-shell.cjs`) serves the
 shell's identity `typedToolChannel`, its op client and server, and a
-`ConnectionManager` with no client, so the bridge and ops run in node. It
+`ConnectionManager` with no client by default, so the bridge and ops run in
+node. It
 draws `DetailPanel`, `Section` and `LabelValue` in place, so
 `RowInspector.test.tsx` renders the drawer with `renderToStaticMarkup`.
 The runner is tested in `runner/batch.test.ts` with a fake session whose
