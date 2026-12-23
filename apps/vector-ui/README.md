@@ -1,7 +1,7 @@
 # Vector Explorer
 
-Keep a list of the vector stores in your RocketRide pipelines and check that
-each one answers.
+Keep a list of the vector stores in your RocketRide pipelines and see what each
+one holds.
 
 Every call travels through the store node of one of your pipelines, so it
 reaches exactly the collection that node is configured for, with that node's
@@ -24,15 +24,30 @@ have several), then **Save**. Stores that answer no tool calls, such as a file
 store, are not offered. A blank name takes the node's. If the save
 fails, the page stays open and says why.
 
-Click a connection to open it. The app asks the node for its `stats` and says
-**Connected**, or shows the node's error with **Try again**. The buttons on
-the row edit or delete the connection; deleting asks first, and never touches
-the store. If the delete fails, the connection stays in the list with its tab
-open, and the dialog says why, or the sidebar does if you closed the dialog. A
-connection cannot be saved while it is being deleted.
+The buttons on a row edit or delete the connection; deleting asks first, and
+never touches the store. If the delete fails, the connection stays in the list
+with its tab open, and the dialog says why, or the sidebar does if you closed
+the dialog. A connection cannot be saved while it is being deleted.
 
 A connection is a name, the pipeline's address and the store node's id. It
 holds no secret. The list is saved per user on the server you are connected
 to, in `.workspace/rocketride.vector.json`, so it is there after a reload. A
 pipeline published again under another address leaves its connections pointing
 at the old one: edit them and choose the node again.
+
+## Overview
+
+Click a connection to open its Overview: the number of documents (not
+counting the trash), the embedding model and the vector size. The model and
+the size are not set until something is stored; **Not known** means the store
+holds something but could not say. A store that cannot list its
+documents says so instead of showing a count. If the node refuses or cannot be
+reached, the page shows why, with **Try again**.
+
+The figures are read when you open the connection and when you press
+**Refresh**; the page does not poll.
+
+**Read-only** means the node takes no writes through its tools ("Allow writes
+through tools", `allow_write`, is off). The app finds out after each read, by
+calling `soft_delete` with an empty list, which changes nothing. If that call
+fails for another reason, no badge is shown until a **Refresh** finds out.
