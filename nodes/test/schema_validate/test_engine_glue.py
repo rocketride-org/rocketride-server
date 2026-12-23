@@ -223,12 +223,12 @@ def test_prevent_default_and_emit_exactly_once():
     assert captured.answers[1].getText() == 'hello'
 
 
-def test_a_failed_call_goes_on_as_an_error_not_as_empty_text():
+def test_a_failed_call_is_left_for_the_engine_to_forward_unchanged():
     inst, captured = _build_instance()
     inst.open(types.SimpleNamespace())
     inst.writeAnswers(Answer(error=AnswerError(code='provider_error', message='bad key')))
     inst.flush()
-    assert [answer.error.message for answer in captured.answers] == ['bad key']
+    assert (captured.prevented, captured.answers) == (0, [])
 
 
 def test_each_answer_goes_out_once_however_often_the_node_is_flushed():

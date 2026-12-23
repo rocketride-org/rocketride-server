@@ -21,7 +21,6 @@
 # SOFTWARE.
 # =============================================================================
 
-import copy
 from typing import Any, Dict
 
 from rocketlib import Entry, IInstanceBase
@@ -34,8 +33,7 @@ class IInstance(IInstanceBase):
     """Validate fact answers by this call's rules; the control holds nothing (no IGlobal)."""
 
     # Validated payloads collected since the last flush, emitted by flush.
-    # Each entry is (expectJson: bool, payload), or (None, a failed call's copied Answer)
-    # — see writeAnswers/flush.
+    # Each entry is (expectJson: bool, payload) — see writeAnswers/flush.
     pending: list = None
 
     # This call's validation rules, built from its settings in beginInstance
@@ -86,7 +84,7 @@ class IInstance(IInstanceBase):
         suppressed and this node re-emits every record itself in ``flush``, so
         each answer appears exactly once. Fact records (dicts, or lists of them)
         are annotated with a ``validation`` block plus an appended provenance
-        entry; everything else (plain text, a failed call's error, non-fact JSON) is forwarded
+        entry; everything else (plain text, non-fact JSON) is forwarded
         unchanged. Records are never dropped.
 
         Only JSON-lane answers (``isJson()`` — i.e. ``expectJson``) are treated
@@ -96,13 +94,11 @@ class IInstance(IInstanceBase):
         no fact to validate and is re-emitted as text (``expectJson=False``) —
         its content is unchanged but its lane flag flips.
 
-        The payload (or a copy of a failed call's ``Answer``) is kept here, not the
-        object itself, so nothing depends on the engine reusing the object after this call returns.
+        The payload is extracted here (not the ``Answer`` object) so nothing
+        depends on the engine reusing the object after this call returns.
         """
-        # A failed model call or agent run carries an error and no text: it goes on as it came
+        # A failed model call or agent run goes on as it came: with no preventDefault, the engine forwards it
         if answer is not None and answer.error is not None:
-            self.pending.append((None, copy.deepcopy(answer)))
-            self.preventDefault()
             return
 
         payload = None
@@ -133,10 +129,6 @@ class IInstance(IInstanceBase):
 
         # Re-emit each answer on the lane it arrived on: JSON stays JSON, text stays text
         for expect_json, data in pending:
-            if expect_json is None:
-                # A failed call's answer, unchanged
-                self.instance.writeAnswers(data)
-                continue
             out = Answer(expectJson=expect_json)
             out.setAnswer(data)
             self.instance.writeAnswers(out)

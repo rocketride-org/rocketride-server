@@ -32,7 +32,7 @@ export interface AnswerFields {
 	expectJson?: boolean;
 	tokens?: TokenUsage;
 	/** Set instead of `answer` when the model call or agent run failed. */
-	error?: { code?: string; message?: string };
+	error?: { code: string; message: string };
 }
 
 /** Whether an `answers` entry is a failed model call or agent run, as Answer.fromResult reads it. */
@@ -44,7 +44,7 @@ export function isAnswerErrorEntry(v: unknown): v is { error: { code: string; me
 /** Short summary string for the collapsed row — first line of the answer, or the failure. */
 export function summaryAnswerFields(a: AnswerFields | null | undefined): string {
 	let s: string;
-	if (a?.error) s = `Failed: ${a.error.message ?? a.error.code ?? ''}`;
+	if (a?.error) s = `Failed: ${a.error.message}`;
 	else if (!a?.answer) return '';
 	else s = typeof a.answer === 'string' ? a.answer : JSON.stringify(a.answer);
 	return s.length > 60 ? s.slice(0, 60) + '\u2026' : s;
@@ -79,7 +79,7 @@ export function renderAnswerFields(a: AnswerFields | null | undefined): ReactEle
 		<div>
 			{a.error && (
 				<div style={RS.section}>
-					<div style={RS.label}>Error{a.error.code ? ` (${a.error.code})` : ''}</div>
+					<div style={RS.label}>Error ({a.error.code})</div>
 					<div style={RS.sectionContent}>
 						<div style={{ ...RS.textBlock, borderLeft: '3px solid var(--rr-color-error)' }}>{a.error.message}</div>
 					</div>

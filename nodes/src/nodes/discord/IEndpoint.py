@@ -1259,7 +1259,7 @@ class IEndpoint(IEndpointBase):
         """
         failure = answer_error(answer)
         if failure is not None:
-            return f'LLM error: {failure.message or failure.code}'
+            return f'LLM error: {failure.message}'
         text = answer if isinstance(answer, str) else str(answer or '')
         return text if text.strip() else ''
 

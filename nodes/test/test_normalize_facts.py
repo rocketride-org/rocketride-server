@@ -614,13 +614,13 @@ def test_instance_extras_emitted_after_facts_as_text():
     assert emitted[1].getText() == 'a plain note'
 
 
-def test_instance_failed_call_goes_on_as_an_error_not_as_empty_text():
-    inst, emitted, _ = _make_instance()
+def test_instance_failed_call_is_left_for_the_engine_to_forward_unchanged():
+    inst, emitted, prevented = _make_instance()
     failed = _FakeAnswer()
     failed.error = AnswerError(code='provider_error', message='bad key')
     inst.writeAnswers(failed)
     inst.flush()
-    assert [answer.error for answer in emitted] == [failed.error]
+    assert (prevented, emitted) == ([], [])
 
 
 def test_instance_scalar_in_list_emitted_as_text():

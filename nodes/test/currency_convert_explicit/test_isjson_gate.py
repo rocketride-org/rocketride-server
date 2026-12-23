@@ -203,12 +203,14 @@ def test_a_blank_currency_code_passes_answers_through_unchanged(blank):
     assert out.getJson() == {'amount': 10, 'currency': 'EUR'}
 
 
-def test_a_failed_call_goes_on_as_an_error_not_as_empty_text():
+def test_a_failed_call_is_left_for_the_engine_to_forward_unchanged():
     inst, captured = _build_instance(_CFG)
+    prevented = []
+    inst.preventDefault = lambda: prevented.append(True)
     inst.open(types.SimpleNamespace())
     inst.writeAnswers(Answer(error=AnswerError(code='provider_error', message='bad key')))
     inst.flush()
-    assert [answer.error.message for answer in captured.answers] == ['bad key']
+    assert (prevented, captured.answers) == ([], [])
 
 
 def test_each_answer_goes_out_once_however_often_the_node_is_flushed():
