@@ -117,6 +117,9 @@ CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity befor
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
 CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per listener control per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
+CONST_ENGINE_CUT_CODE = 'ENGINE_CUT'  # a task's word for a request its own end cut: it may have run in part
+CONST_CUT_PIPES_KEPT = 1000  # open pipes a withdrawal cut whose openers are still told why, the oldest going first
+CONST_CUT_PIPE_SECONDS = 600.0  # how long each is kept
 CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
 CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)
 # What the login answer names in `serverFeatures`. 'process': a whole small request runs in one rrext_process
