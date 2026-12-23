@@ -141,6 +141,8 @@ def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
         TOPIC_DOORS_RETIRE_TARGET: {'target_key': TARGET_KEY_LENGTH},
         # A member's waiting consent request was answered or refused: their sessions are refreshed on every process
         'consent.answered': {'user_id': bound},
+        # A seed wrote node rows: every process reads the types again and its open screens fetch the node list
+        'nodes.changed': {'org_id': bound},
     }
     # read-only: a topic is added in the source, never at run time, and so is a field
     with pytest.raises(TypeError):
