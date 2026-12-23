@@ -155,6 +155,21 @@ total (a page with rows past it, or a short page that ends before it). Until
 then paging and export stop at the old total. Close and reopen the table for
 a fresh count.
 
+Selecting a row (a click, or Enter on the focused row) opens it in a drawer;
+a click that ends a text selection does not.
+A column that is part of a declared foreign key has **Open parent row in
+...**, which reads the parent row by its key (bound values, every column of a
+composite key) and stacks it on top; the back arrow returns. **Referencing
+rows** lists each key that points at this table and opens the child table
+filtered to this row, shown as `Rows where ...` above the grid with **Show
+all rows** to drop it; a column filter you add there narrows those rows
+further. Only declared keys link, so ClickHouse rows have none. A key with a
+NULL part has no link, nor does one holding a number the app may have
+received rounded (an integer above 2^53, or a decimal), nor does a binary
+key (`BINARY`, `VARBINARY`, `BLOB`, `bytea`), whose bytes reach the app as
+text that cannot match, nor does a key that points to a table in another
+schema. A parent that is gone says so in the drawer.
+
 ## Writing and running queries
 
 A query document is a SQL editor over the results grid.

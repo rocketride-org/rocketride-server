@@ -192,7 +192,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({ endpoint }) => {
 	// On-demand page seeds. Data / design are PAGES of this document (one
 	// surface each, no inner documents); a new seed remounts the page's
 	// content via the seq key, replacing what it showed.
-	const [dataSeed, setDataSeed] = useState<{ table: string; seq: number } | null>(null);
+	const [dataSeed, setDataSeed] = useState<{ table: string; filters?: Record<string, string[]>; seq: number } | null>(null);
 	const [designSeed, setDesignSeed] = useState<{ table: string | null; seq: number } | null>(null);
 	const seedSeqRef = useRef(0);
 
@@ -200,8 +200,8 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({ endpoint }) => {
 	// (in place of opening inner documents).
 	const pageNav = useMemo<SqlPageNav>(() => ({
 		openQuery: addQuery,
-		openTableData: (table: string) => {
-			setDataSeed({ table, seq: ++seedSeqRef.current });
+		openTableData: (table: string, filters?: Record<string, string[]>) => {
+			setDataSeed({ table, filters, seq: ++seedSeqRef.current });
 			selectPage('data');
 		},
 		openDesign: (table: string | null) => {
@@ -363,7 +363,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({ endpoint }) => {
 									),
 								},
 							} : {}),
-							...(dataSeed ? { data: { content: <TableDataView key={dataSeed.seq} endpoint={endpoint} table={dataSeed.table} /> } } : {}),
+							...(dataSeed ? { data: { content: <TableDataView key={dataSeed.seq} endpoint={endpoint} table={dataSeed.table} fixedFilters={dataSeed.filters} onOpenTable={pageNav.openTableData} /> } } : {}),
 							...(designSeed ? { design: { content: <TableDesignView key={designSeed.seq} endpoint={endpoint} table={designSeed.table} /> } } : {}),
 						}}
 					/>

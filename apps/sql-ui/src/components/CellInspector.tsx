@@ -55,6 +55,14 @@ export interface CellInspectorProps {
 	subtitle: string;
 	/** Fired when the drawer is dismissed. */
 	onClose: () => void;
+	/** Drawer title in place of `Row n of m`. */
+	title?: string;
+	/** Extra controls under one column's value, e.g. a foreign-key link. */
+	renderColumnExtra?: (column: string) => React.ReactNode;
+	/** Content after the values, e.g. the referencing rows. */
+	children?: React.ReactNode;
+	/** Open as a modal drawer: a table record is modal (see the shell's DetailPanel `modeless`). */
+	modal?: boolean;
 }
 
 // =============================================================================
@@ -135,16 +143,16 @@ function copy(text: string, what: string): void {
  * @param props - {@link CellInspectorProps}.
  * @returns The drawer element, or null when there is no row.
  */
-export const CellInspector: React.FC<CellInspectorProps> = ({ open, row, rowNumber, rowCount, subtitle, onClose }) => {
+export const CellInspector: React.FC<CellInspectorProps> = ({ open, row, rowNumber, rowCount, subtitle, onClose, title, renderColumnExtra, children, modal }) => {
 	if (!row) return null;
 	const columns = Object.keys(row);
 	return (
 		<DetailPanel
 			open={open}
 			onClose={onClose}
-			title={`Row ${rowNumber} of ${rowCount.toLocaleString()}`}
+			title={title ?? `Row ${rowNumber} of ${rowCount.toLocaleString()}`}
 			subtitle={subtitle}
-			modeless
+			modeless={!modal}
 			width={460}
 			footer={
 				<>
@@ -165,8 +173,10 @@ export const CellInspector: React.FC<CellInspectorProps> = ({ open, row, rowNumb
 							</Button>
 						</div>
 					</LabelValue>
+					{renderColumnExtra?.(column)}
 				</Section>
 			))}
+			{children}
 			<div style={styles.note}>
 				Values as received: decimals arrive as floating point; integers above 2^53 may be rounded.
 			</div>
