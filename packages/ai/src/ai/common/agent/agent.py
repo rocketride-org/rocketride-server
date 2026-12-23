@@ -497,7 +497,7 @@ class AgentBase(ABC):
     # =========================================================================
     # ENGINE UTILITIES
     # =========================================================================
-    def sendSSE(self, context: AgentContext, type: str, **data) -> None:
+    def sendSSE(self, context: AgentContext, type: str, /, **data) -> None:
         """
         Send a real-time SSE status update to the UI for the given run's pipe.
 
