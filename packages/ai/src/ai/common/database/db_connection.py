@@ -1590,6 +1590,7 @@ class PipeConnection:
                     # Step 3: connection() left nothing open after the pipe's last call, so the begin is the
                     # transaction's; nothing of a new transaction can be committed yet
                     self._trans = conn.begin()
+                    durable, ended_as_sql = self._may_be_durable, self._ended_as_sql
                     self._may_be_durable = self._ended_as_sql = False
                     # Step 4: read only, a transaction whose access mode is fixed at its start opens READ ONLY; an
                     # opening the database refuses leaves no transaction open
@@ -1600,7 +1601,9 @@ class PipeConnection:
                         try:
                             exec_as_written(conn, opening)
                         except BaseException:
+                            # No transaction opened, so what the last one may have left in the database still holds
                             self._trans = None
+                            self._may_be_durable, self._ended_as_sql = durable, ended_as_sql
                             self._rollback_quietly(conn)
                             raise
                         self._read_only = True

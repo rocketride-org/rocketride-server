@@ -41,6 +41,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
+from ai.common.database import db_connection as db_connection_module
 from ai.common.database.db_connection import TRANSACTION_NOT_COMMITTED, TransactionAbortedError
 from ai.common.database.door_session import DoorSqlSession
 from ai.common.database.sql_session import several_with_an_end, transaction_control
@@ -379,6 +380,28 @@ def test_a_write_after_an_end_sent_as_sql_takes_the_code_away(glb, end):
     a.endInstance()
 
 
+@pytest.mark.parametrize('end', ['COMMIT', 'ROLLBACK'])
+def test_a_read_only_begin_that_fails_after_an_end_sent_as_sql_keeps_what_the_pipe_knows(glb, monkeypatch, end):
+    """No transaction opened, so the last one's record stands: a refusal after it never says nothing was committed."""
+    a = pipe(glb)
+    _run(a, 'BEGIN')
+    _run(a, _insert('a'))
+    _run(a, end)
+    # The file is SQLite, which has no read-only opening: a statement it refuses stands in for one the server refuses
+    monkeypatch.setitem(db_connection_module._READ_ONLY_OPENING, 'sqlite', 'NOT A STATEMENT')
+    pc = a._sqlSession().pipe_connection
+    with pytest.raises(Exception):
+        pc.begin(read_only=True)
+    assert not pc.in_transaction
+    # A write after it is a unit of its own, committed by itself, as after the end
+    _run(a, _insert('b'))
+    for finish in ('commit', 'rollback'):
+        with pytest.raises(ValueError, match='may be in the database') as refused:
+            getattr(a, finish)({})
+        assert getattr(refused.value, 'code', None) is None
+    a.endInstance()
+
+
 @pytest.mark.parametrize('lost_at', ['rollback', 'statement'])
 def test_a_rollback_sent_as_sql_after_a_lost_connection_still_ends_the_transaction_as_sql(glb, lost_at):
     """The connection went before the ROLLBACK, or under a statement before it: a write after it is a unit."""
@@ -516,28 +539,44 @@ def test_inside_a_transaction_a_text_that_would_end_it_is_refused_and_changes_no
 ESCAPED_QUOTE_END = "SELECT 1; COMMIT; SELECT 'a\\'b'"
 
 
-@pytest.mark.parametrize(
-    ('setting', 'sql', 'refused'),
-    [
-        ('off', ESCAPED_QUOTE_END, True),
-        (None, ESCAPED_QUOTE_END, True),
-        ('on', ESCAPED_QUOTE_END, False),
-        # One statement, or none with a backslash: the setting cannot hide an end in it
-        ('off', "INSERT INTO t (v) VALUES ('a\\'b');", False),
-        ('off', "INSERT INTO t (v) VALUES ('b'); SELECT 1", False),
-    ],
-)
-def test_with_conforming_strings_off_a_text_whose_strings_may_end_elsewhere_is_refused(
-    glb, monkeypatch, setting, sql, refused
-):
-    """A caller can SET standard_conforming_strings off on the pipe; then the reading cannot tell where strings end."""
+#: Read with standard_conforming_strings off, as the server reads them then: True for several statements with an end
+NOT_CONFORMING = [
+    (ESCAPED_QUOTE_END, True),
+    # N'' takes escapes as '' does: off, the string closes after b and the COMMIT is a statement of its own
+    ("SELECT N'a\\'b'; COMMIT", True),
+    # One statement: a ; and a backslash inside a dollar quote, an E'' string, a comment or a '' string
+    ('SELECT $$C:\\tmp;a$$', False),
+    ("SELECT E'C:\\\\tmp;a'", False),
+    ('SELECT 1 /* C:\\tmp; COMMIT */', False),
+    ('SELECT 1 -- C:\\tmp; COMMIT', False),
+    ("SELECT 'a\\'; COMMIT; SELECT 1'", False),
+    ("INSERT INTO t (v) VALUES ('a\\'b');", False),
+    # Several statements, none of which starts or ends a transaction
+    ("SELECT 'C:\\tmp'; SELECT 1", False),
+]
+
+
+@pytest.mark.parametrize(('sql', 'ends'), NOT_CONFORMING)
+def test_the_reader_follows_standard_conforming_strings_off(sql, ends):
+    """Off, a backslash in a '' or N'' string escapes the next character; nowhere else does the setting matter."""
+    assert several_with_an_end(sql, conforming=False) is ends
+
+
+@pytest.mark.parametrize('setting', ['off', None, 'on'])
+@pytest.mark.parametrize(('sql', 'ends'), NOT_CONFORMING)
+def test_inside_a_transaction_a_text_is_read_by_the_sessions_string_setting(glb, monkeypatch, setting, sql, ends):
+    """A caller can SET standard_conforming_strings off on the pipe: the text is read as the server then reads it.
+
+    Unknown, it is read both ways; on, as always.
+    """
     a, sent = _postgres_pipe(glb, monkeypatch)
     _run(a, 'BEGIN')
     session = a._sqlSession()
     monkeypatch.setattr(session.pipe_connection, 'parameter_status', lambda name: setting, raising=False)
     del sent[:]
+    refused = several_with_an_end(sql) or (setting != 'on' and ends)
     if refused:
-        with pytest.raises(ValueError, match='standard_conforming_strings is off') as refusal:
+        with pytest.raises(ValueError, match='several statements') as refusal:
             _run(a, sql)
         assert 'Nothing was sent' in str(refusal.value)
         assert sent == []
@@ -882,8 +921,11 @@ def test_live_inside_a_transaction_a_text_that_would_end_it_is_refused_on_postgr
                 )
             # With standard_conforming_strings off, \' closes no string: the server would run the COMMIT
             _run(a, 'SET standard_conforming_strings = off')
-            with pytest.raises(ValueError, match='standard_conforming_strings is off'):
+            with pytest.raises(ValueError, match='several statements'):
                 _run(a, ESCAPED_QUOTE_END)
+            # One statement still runs, as the server reads it with the setting off
+            assert _run(a, 'SELECT $$C:\\tmp;a$$ AS v')['rows'] == [{'v': 'C:\\tmp;a'}]
+            assert _run(a, "SELECT 'a\\'; COMMIT; SELECT 1' AS v")['rows'] == [{'v': "a'; COMMIT; SELECT 1"}]
             _run(a, 'SET standard_conforming_strings = on')
             # Back on, the pipe reads the server's setting: a backslash in a string is an ordinary character again
             _run(a, "SELECT 'a\\b' AS v; SELECT 1")

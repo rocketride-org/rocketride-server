@@ -211,13 +211,6 @@ _SEVERAL_WITH_AN_END = (
     'transaction is as it was.'
 )
 
-# What such a text gets on a session whose strings take a backslash as an escape, which the reading does not follow
-_NOT_CONFORMING_SEVERAL = (
-    'standard_conforming_strings is off on this session, so a backslash in a string is an escape, and this text of '
-    'several statements cannot be checked for one that starts or ends the transaction open on this pipe. Set it on, '
-    'or send the statements one call each. Nothing was sent, and the transaction is as it was.'
-)
-
 
 def _starts_or_ends(words: List[str]) -> bool:
     """Whether a statement's first words start or end a transaction: savepoint statements and SET TRANSACTION do not."""
@@ -229,17 +222,17 @@ def _starts_or_ends(words: List[str]) -> bool:
     return words[:2] == ['prepare', 'transaction']
 
 
-def several_with_an_end(sql: str) -> bool:
+def several_with_an_end(sql: str, conforming: bool = True) -> bool:
     """Read a PostgreSQL text as the server splits it: several statements, one of which starts or ends a transaction?
 
     Statements are split at a ; outside strings, comments, dollar quotes and parentheses, and outside the body of a
     CREATE FUNCTION or PROCEDURE (BEGIN ATOMIC ... END, CASE ... END inside it), as the server splits them. The
-    text is read as the server reads it with ``standard_conforming_strings`` on, its default; with it off a
-    backslash in a string is an escape, which this reading does not follow (``splits_otherwise_without_conforming``
-    says which texts that can change).
+    text is read as the server reads it with ``standard_conforming_strings`` as ``conforming`` says: on, its
+    default, a backslash in a '' string is an ordinary character; off, it starts an escape.
 
     Args:
         sql: What a caller sent with ``execute``.
+        conforming: The session's ``standard_conforming_strings``, True for on.
 
     Returns:
         True for more than one statement with such a statement among them. False otherwise, and for a text the
@@ -251,7 +244,7 @@ def several_with_an_end(sql: str) -> bool:
     began, routine, depth, parens, last = False, False, 0, 0, ''
     try:
         _check_text(sql)
-        for kind, start, end in _lex(sql, True):
+        for kind, start, end in _lex(sql, True, conforming=conforming):
             # A ; at the top of a statement ends it
             if kind == _SEMI:
                 if began and not (depth or parens):
@@ -287,22 +280,6 @@ def several_with_an_end(sql: str) -> bool:
     if began:
         heads.append(words)
     return len(heads) > 1 and any(_starts_or_ends(head) for head in heads)
-
-
-def splits_otherwise_without_conforming(sql: str) -> bool:
-    """Whether a PostgreSQL text may split into other statements with ``standard_conforming_strings`` off.
-
-    With it off a backslash in a string escapes the next character (``'a\\'b'`` is one string), so where its strings
-    end, and so where its statements end, may differ from what ``several_with_an_end`` reads. Only a text with a
-    backslash can read differently, and only one with a ; before its end can hold more than one statement.
-
-    Args:
-        sql: What a caller sent with ``execute``.
-
-    Returns:
-        True for a text with a backslash and a ; before its end.
-    """
-    return '\\' in sql and ';' in sql.rstrip().rstrip(';')
 
 
 # ============================================================================
@@ -853,8 +830,7 @@ class EngineSqlSession(SqlSession):
         statement by statement with nothing left for ROLLBACK to undo. On PostgreSQL, which runs every statement of
         a text, a text of several that starts or ends a transaction is refused while one is open on the pipe: its
         COMMIT would save the pipe's transaction, and the commit or rollback after it would answer for nothing. The
-        text is read as the server reads it with ``standard_conforming_strings`` on; with it off on the session, a
-        text of several statements with a backslash in it is refused too, since its strings may end elsewhere.
+        text is read as the server reads it, by the session's ``standard_conforming_strings``.
 
         A statement naming a database the node's connection does not allow is refused before anything is sent
         (``DatabaseGlobalBase.check_databases``). On a connection that may not write it runs where the database
@@ -871,15 +847,8 @@ class EngineSqlSession(SqlSession):
         if control is None:
             # Read under the pipe's lock, so no begin on another call lands between the reading and the send
             with self.pipe_connection.held():
-                if self.in_transaction and self.dialect() == 'postgresql':
-                    if several_with_an_end(sql):
-                        raise ValueError(_SEVERAL_WITH_AN_END)
-                    # The reading takes a backslash in a string as an ordinary character, as the server does with
-                    # standard_conforming_strings on; a caller can SET it off on the pipe, so it is read for each text
-                    if splits_otherwise_without_conforming(sql) and (
-                        self.pipe_connection.parameter_status('standard_conforming_strings') != 'on'
-                    ):
-                        raise ValueError(_NOT_CONFORMING_SEVERAL)
+                if self.in_transaction and self.dialect() == 'postgresql' and self._several_with_an_end(sql):
+                    raise ValueError(_SEVERAL_WITH_AN_END)
                 try:
                     return self.pipe_connection.execute(sql, params, row_mode, max_rows, read_only=self._read_only)
                 except ReadOnlyUnavailableError:
@@ -892,6 +861,21 @@ class EngineSqlSession(SqlSession):
         else:
             self.pipe_connection.finish(commit=tool == 'commit', as_sql=True)
         return {'rows': [], 'affected_rows': 0}
+
+    def _several_with_an_end(self, sql: str) -> bool:
+        """``several_with_an_end`` by the session's ``standard_conforming_strings``, read for each text.
+
+        A caller can SET it off on the pipe, and then a backslash in a '' string is an escape, so where the strings
+        end, and with them the statements, can differ. Only a text with a backslash can read differently; with the
+        setting unknown it is read both ways.
+        """
+        if several_with_an_end(sql):
+            return True
+        if '\\' not in sql:
+            return False
+        if self.pipe_connection.parameter_status('standard_conforming_strings') == 'on':
+            return False
+        return several_with_an_end(sql, conforming=False)
 
     @property
     def _read_only(self) -> bool:
