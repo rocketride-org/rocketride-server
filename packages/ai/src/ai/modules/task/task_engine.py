@@ -2632,8 +2632,6 @@ class TaskEngine(DAPBase):
         # was handed, and its stop is signalled again (TaskServer.connection_changed). Not cleared on a restart in
         # place: a row of an earlier launch at most signals again the stop of an engine already stopping
         self.handed_rows: Set[str] = set()
-        # Disconnected proxied profiler owners awaiting remote release on this engine (cmd_cprofile)
-        self.abandoned_profile_owners: Set[str] = set()
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
@@ -7375,10 +7373,13 @@ class TaskEngine(DAPBase):
             else:
                 said = self.masked_log_line(said)
             failure = f'Task startup failed: {said}'
+            os_error = isinstance(e, OSError) and not isinstance(e, TaskError)
+            # Masked before the teardown, as said is; str(e) keeps the path that repr(e) drops
+            launch_line = self.masked_log_line(f'Engine "{self.engine_key}" failed to launch: {e}') if os_error else ''
             await self._terminated()
             self.debug_message(failure)
-            if isinstance(e, OSError) and not isinstance(e, TaskError):
-                warning(f'Engine "{self.engine_key}" failed to launch: {e}')
+            if os_error:
+                warning(launch_line)
                 reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
                 raise TaskError(
                     TaskError.ENGINE_START_FAILED,

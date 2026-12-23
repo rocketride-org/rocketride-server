@@ -6848,3 +6848,42 @@ async def test_start_task_wraps_os_launch_error_as_engine_start_failed_without_h
     assert 'Errno' not in str(exc_info.value)
     assert len(warnings_logged) == 1
     assert secret_path in warnings_logged[0]
+
+
+@pytest.mark.asyncio
+async def test_start_task_masks_holder_value_in_os_launch_error_warning(monkeypatch):
+    """R14-C11-06-b1: the launch-failure warning is masked, before the teardown lets go of the holder's values."""
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import TaskError
+
+    control_key = 'dev.user-1.acme.proj-launch.webhook_1'
+    secret = 'fake-launch-test-' + '0' * 12
+    secret_path = '/srv/internal/host/server/engine'
+    credential_scrub.register_values(control_key, [secret])
+    try:
+        t, _launches = _startable_task(monkeypatch)
+        t._holds = {control_key: True}
+        t._lingering = {}
+
+        async def _teardown():
+            # The teardown ends the output, which lets go of the controls that left meanwhile
+            t._holds = {}
+            credential_scrub.release_control(control_key)
+
+        t._terminated = AsyncMock(side_effect=_teardown)
+        t._launcher.start = AsyncMock(side_effect=ConnectionError(13, f'Stdio connect failed: {secret}', secret_path))
+        warnings_logged = []
+        monkeypatch.setattr(te_mod, 'warning', lambda msg: warnings_logged.append(msg))
+
+        with pytest.raises(TaskError) as exc_info:
+            await TaskEngine.start_task(t)
+
+        assert exc_info.value.code == TaskError.ENGINE_START_FAILED
+        t._terminated.assert_awaited_once()
+        assert len(warnings_logged) == 1
+        assert secret not in warnings_logged[0]
+        assert credential_scrub.MASK in warnings_logged[0]
+        assert secret_path in warnings_logged[0]
+    finally:
+        credential_scrub.release_control(control_key)
