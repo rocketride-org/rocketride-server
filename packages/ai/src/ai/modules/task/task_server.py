@@ -151,6 +151,7 @@ from ai.account.server_bus import (
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_PUBLISHER,
     TOPIC_HOLDS_RELEASE_TEAM,
+    TOPIC_NODES_CHANGED,
     BusMessage,
     check_message,
     server_bus,
@@ -691,6 +692,10 @@ def _require_valid_parameters(pipeline: Dict[str, Any]) -> None:
             field='parameters',
         )
 
+
+#: The event that tells a screen the node list changed, so it fetches the list again (the shell's
+#: ``SERVICES_CHANGED_EVENT``): sent to every open screen once the rail's nodes changed (``push_services_changed``).
+SERVICES_CHANGED_EVENT = 'rrext_servicesChanged'
 
 #: The kinds of scope a deletion releases: a team's runs and an org's runs.
 SCOPE_TEAM = 'team'
@@ -5994,7 +5999,7 @@ class TaskServer(DAPBase):
         command is served, so the subscriptions are on the bus every process
         shares. On OSS the bus is the in-process one: a single process hears
         only its own messages, and skips them. A second call replaces the
-        first. All nine subscriptions or none: when one cannot be taken,
+        first. All ten subscriptions or none: when one cannot be taken,
         those already taken are ended, so the log's "not subscribed" is
         exactly true. A bus that cannot subscribe is a loud error, never a
         stopped boot: this process then keeps a run another process
@@ -6014,7 +6019,10 @@ class TaskServer(DAPBase):
         (``TOPIC_CONSENT_ANSWERED``), whose sessions here are refreshed
         (``_on_bus_consent_answered``). The ninth carries a person who can no
         longer reach a connection row (``TOPIC_CREDENTIALS_UNREACHABLE``), whose
-        runs here on it end (``_on_bus_reach_lost``).
+        runs here on it end (``_on_bus_reach_lost``). The tenth carries a seed's
+        writing of node rows (``TOPIC_NODES_CHANGED``): this process reads its
+        nodes' credential types again and tells its open screens the node list
+        changed (``_on_bus_nodes_changed``).
 
         Raises:
             RuntimeError: Not called on a running event loop.
@@ -6055,6 +6063,13 @@ class TaskServer(DAPBase):
                     TOPIC_CREDENTIALS_UNREACHABLE, self._on_bus_reach_lost, on_gap=self._on_bus_reach_lost_gap
                 )
             )
+            subscribed.append(
+                bus.subscribe(
+                    TOPIC_NODES_CHANGED,
+                    self._on_bus_nodes_changed,
+                    on_gap=lambda topic: self._on_bus_nodes_changed(None),
+                )
+            )
         except Exception as e:
             # Step 3: none, then: the ones taken end (a partial set would release some kinds and not others)
             self._bus_unsubscribes = tuple(subscribed)
@@ -6066,7 +6081,8 @@ class TaskServer(DAPBase):
                 'a door handle open here on a database they retire stays open until it meets the '
                 'retirement at the provisioner; on a connection they write, '
                 f'{CONST_KEPT_CONNECTION}; a run here that rested on a consent grant they revoke, or of a person '
-                'who lost reach to its connection there, runs until it ends'
+                'who lost reach to its connection there, runs until it ends; nodes a seed writes reach the screens '
+                'open here when they load again'
             )
             return
         self._bus_unsubscribes = tuple(subscribed)
@@ -6750,6 +6766,55 @@ class TaskServer(DAPBase):
         except RuntimeError as e:
             # The loop closed: the server is stopping, and its sessions with it
             warning(f'An answered consent request from another server process arrived after the stop: {e}')
+
+    def _on_bus_nodes_changed(self, message: Optional[BusMessage]) -> None:
+        """
+        Another process wrote node rows (a seed), or a gap may have lost such a message: read the types, tell the screens.
+
+        Runs on the bus's thread: the work is handed to the server's loop and not waited for
+        (:meth:`push_services_changed`). Every message is applied, this process's own included: a process that
+        writes node rows serves no screen of its own before it says so (a seed; an OSS server seeds before it
+        subscribes). A message heard twice makes every open screen fetch its list twice, which is harmless. Never
+        raises.
+
+        Args:
+            message: The bus's message on ``TOPIC_NODES_CHANGED``; None after a gap.
+        """
+        loop = self._bus_loop
+        if loop is None:
+            return
+
+        def apply() -> None:
+            """On the loop: the types and the screens, in the background."""
+            self._in_background(self.push_services_changed(), 'Telling the open screens the nodes changed')
+
+        try:
+            loop.call_soon_threadsafe(apply)
+        except RuntimeError as e:
+            # The loop closed: the server is stopping, and its screens with it
+            warning(f'Nodes written by another process were announced after the stop: {e}')
+
+    async def push_services_changed(self) -> None:
+        """
+        The rail's nodes changed: read their credential types again, then tell every open screen to fetch the node list.
+
+        The types first, so a screen that fetches at once is served the new nodes with their types. Each
+        signed-in connection of this process gets one ``rrext_servicesChanged`` event, which the shell answers by
+        fetching the list again after a short random wait (``SERVICES_CHANGED_EVENT``). A connection the event
+        cannot reach is skipped, and one that does not take the event within ``CONST_EVENT_SEND_TIMEOUT`` loses it
+        (``_send_within``), so a stalled one never holds back the rest. Never raises.
+        """
+        from . import node_store
+
+        await node_store.refresh_declarations()
+        what = f'server event {SERVICES_CHANGED_EVENT!r}'
+        for conn_id, conn in list(self._connections.items()):
+            if not getattr(conn, '_account_info', None):
+                continue
+            try:
+                await self._send_within(conn_id, conn.send_event(SERVICES_CHANGED_EVENT, body={}), what)
+            except Exception as e:  # noqa: BLE001 - one connection's failure tells the others still
+                self.debug_message(f'push_services_changed failed for conn {conn_id}: {e}')
 
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""
