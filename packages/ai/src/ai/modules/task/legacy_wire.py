@@ -52,6 +52,7 @@ connection, and nothing below the connection knows protocol 1 exists.
 """
 
 import json
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 # ==== The tables =================================================================
@@ -182,7 +183,16 @@ def _encode_jsonl(text: Any) -> Optional[str]:
             continue
         encoded = _add_old_names(message)
         if encoded is not message:
-            lines[index] = json.dumps(encoded, separators=(',', ':'))
+            # Stay stdlib-only (enforced by test_legacy_wire_imports_only_the_standard_library)
+            try:
+                lines[index] = json.dumps(encoded, separators=(',', ':'), allow_nan=False)
+            except ValueError:
+                clean = json.loads(
+                    line,
+                    parse_constant=lambda _: None,
+                    parse_float=lambda s: x if math.isfinite(x := float(s)) else None,
+                )
+                lines[index] = json.dumps(_add_old_names(clean), separators=(',', ':'), allow_nan=False)
             changed = True
 
     return '\n'.join(lines) if changed else None

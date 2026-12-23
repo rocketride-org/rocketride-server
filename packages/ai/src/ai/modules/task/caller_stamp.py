@@ -248,6 +248,18 @@ def requested_trace_level(arguments: Mapping[str, Any]) -> Optional[str]:
     return level
 
 
+def level_of(arguments: Mapping[str, Any], control: 'TaskControl') -> str:
+    """
+    The trace level a request runs at: the one it names, else its control's own, as ``mint`` stamps it.
+
+    Never raises: a level the engine has not is refused where the frame is stamped (``requested_trace_level``).
+    """
+    asked = arguments.get(TRACE_LEVEL_ARGUMENT)
+    if arguments.get('subcommand') in (OPEN_SUBCOMMAND, PROCESS_SUBCOMMAND) and asked in TRACE_LEVELS:
+        return asked
+    return control.trace_level or 'none'
+
+
 def admit_params(control: 'TaskControl', values: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     """
     Admit a request's per-call params up front, by public name and by value (plan 5.4 item 5).

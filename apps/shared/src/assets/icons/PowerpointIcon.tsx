@@ -32,6 +32,7 @@ import { IIconProps } from './types';
  * @param props - Standard icon props for controlling color, size, style, and opacity.
  */
 const PowerpointIcon: FunctionComponent<IIconProps> = ({
+	// Literal: Microsoft PowerPoint's own brand orange (third-party file-type mark); no theme token
 	color = '#FF5722',
 	height = '20',
 	style,

@@ -20,7 +20,7 @@
 .rr-grid.tabulator {
 	background: transparent;
 	border: none;
-	font-family: var(--rr-ui-font, var(--rr-font-family)); /* platform font (commonStyles); the look's (lookStyles) */
+	font-family: var(--rr-font-family); /* platform font (commonStyles) */
 	font-size: 13px;                    /* old bodyCell font size */
 }
 
@@ -33,7 +33,7 @@
    Old headerCell spec: 11px/700, 0.08em tracking, uppercase,
    --rr-text-secondary, 9px 12px padding, --rr-border separator. */
 .rr-grid.tabulator .tabulator-header {
-	background: var(--rr-ui-head-bg, transparent);
+	background: transparent;
 	border-bottom: 1px solid var(--rr-border); /* header separator (tableHeader) */
 }
 .rr-grid.tabulator .tabulator-header .tabulator-col {
@@ -172,7 +172,7 @@
 	color: var(--rr-text-secondary);    /* select text (old pageSizeSelect) */
 	background: var(--rr-bg-default);   /* select fill (old pageSizeSelect) */
 	border: 1px solid var(--rr-border);
-	border-radius: var(--rr-ui-radius-sm, 6px);
+	border-radius: 6px;
 	cursor: pointer;
 	/* The select's drop-down OPTION LIST is native browser chrome (same
 	   situation as the header popup's date-input calendar panel — see the
@@ -190,16 +190,16 @@
 	padding: 0 8px;
 	margin: 0 2px;
 	border: 1px solid var(--rr-border);
-	border-radius: var(--rr-ui-radius-sm, 6px);
+	border-radius: 6px;
 	font-size: 12px;
 	background: var(--rr-bg-default);   /* page button fill (old pgBtn) */
 	color: var(--rr-text-primary);
 	cursor: pointer;
 }
 .rr-grid.tabulator .tabulator-footer .tabulator-page.active {
-	background: var(--rr-ui-primary-bg, var(--rr-brand)); /* current page (old pgBtn on) */
-	border-color: var(--rr-ui-primary-bg, var(--rr-brand));
-	color: var(--rr-ui-primary-fg, var(--rr-fg-button));
+	background: var(--rr-brand); /* current page (old pgBtn on) */
+	border-color: var(--rr-brand);
+	color: var(--rr-fg-button);
 	font-weight: 700;
 }
 .rr-grid.tabulator .tabulator-footer .tabulator-page:disabled {

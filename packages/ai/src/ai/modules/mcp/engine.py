@@ -9,49 +9,15 @@ without touching any tool code.
 
 import asyncio
 import os
-import weakref
 from typing import Any, Dict, List, Optional, Protocol, Tuple, runtime_checkable
 from urllib.parse import urlsplit
 
+from ai.common.handshake_gate import handshake_gate
 from ai.common.server_env import server_api_key
-from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
 
 # The URI schemes the RocketRide client connects over TLS. It connects every
 # other scheme, and a URI with none, as plain ws://.
 _ENCRYPTED_SCHEMES = ('https', 'wss')
-
-# The engine admits at most CONST_MAX_UNAUTHED_CONNS_PER_IP sockets from one
-# address that have not authenticated yet, and closes any past it (1008). Every
-# per-caller client this module builds connects from this server's one address
-# and holds such a slot from its socket's open until its login is answered, so
-# a burst of concurrent tool calls would trip the guard. Handshakes queue for
-# one of these slots instead; half the engine's allowance leaves the rest to
-# the host's other clients (an IDE, a CLI, another MCP server).
-MAX_CONCURRENT_HANDSHAKES = CONST_MAX_UNAUTHED_CONNS_PER_IP // 2
-
-# One handshake gate per event loop: an asyncio primitive is bound to the loop
-# it first waits on, and the gate dies with its loop.
-_HANDSHAKE_GATES: 'weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]' = (
-    weakref.WeakKeyDictionary()
-)
-
-
-def _handshake_gate() -> asyncio.Semaphore:
-    """Return the running loop's gate on concurrent connect-and-login handshakes.
-
-    Returns:
-        asyncio.Semaphore: ``MAX_CONCURRENT_HANDSHAKES`` slots, shared by every
-        ``WsEngineClient`` on this loop.
-
-    Raises:
-        RuntimeError: No event loop is running.
-    """
-    loop = asyncio.get_running_loop()
-    gate = _HANDSHAKE_GATES.get(loop)
-    # The loop's first handshake creates its gate
-    if gate is None:
-        gate = _HANDSHAKE_GATES[loop] = asyncio.Semaphore(MAX_CONCURRENT_HANDSHAKES)
-    return gate
 
 
 def client_transport(uri: str) -> Tuple[bool, str]:
@@ -264,7 +230,7 @@ class WsEngineClient:
             if not self._connected:
                 # The socket is unauthenticated until connect() returns (its
                 # login answered): hold a gate slot for exactly that window
-                async with _handshake_gate():
+                async with handshake_gate():
                     await self._client.connect()
                 self._connected = True
 
