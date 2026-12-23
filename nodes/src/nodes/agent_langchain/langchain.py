@@ -855,8 +855,9 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
                 if is_final and not closes:
                     continue
                 if unclosed >= _UNCLOSED_READS and not closes:
-                    # Nor is anything else after a few more that never close: what the rest names decides
-                    named_type, names_args = _named(mentions, at, len(text))
+                    # Nor is anything else after a few more that never close: what the rest names decides, up to
+                    # a closed markdown block, which quotes examples as it does for an object that is read
+                    named_type, names_args = _named(mentions, at, len(text), examples_after=True)
                     if named_type in _TOOL_CALL_KINDS or names_args or _unread_tool_call(text, at):
                         yield named_type if named_type in _TOOL_CALL_KINDS else 'tool_call', None, at
                         return
@@ -926,9 +927,12 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
         else:
             mentions = mentions or _mentions(text)
             if own is not None:
-                # Another type, and not read to its closing: a tool call named after its first line still counts.
+                # Another type, and not read to its closing: a tool call named after its first line still counts,
+                # unless a closed markdown block after a parsed final quotes it.
                 line_end = text.find('\n', at)
-                named_type, _names_args = _named(mentions, len(text) if line_end < 0 else line_end, len(text))
+                named_type, _names_args = _named(
+                    mentions, len(text) if line_end < 0 else line_end, len(text), examples_after=bool(final_end)
+                )
                 kind = named_type if named_type in _TOOL_CALL_KINDS else None
             else:
                 named_type, names_args = _named(

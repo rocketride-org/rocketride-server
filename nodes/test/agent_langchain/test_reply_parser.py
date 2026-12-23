@@ -2483,6 +2483,27 @@ def test_an_answer_whose_content_object_breaks_off_is_still_delivered(rest):
     assert_answer_delivered(FINISHED_ANSWER + '\n{"type":"final","content":{"a":1,' + rest)
 
 
+@pytest.mark.parametrize('data', ['{"rows":[\n', '{"type":"record","rows":[\n'], ids=['untyped', 'typed'])
+@pytest.mark.parametrize('data_times', [1, 8, 9, 12, 30])
+@pytest.mark.parametrize('final_times', [0, 1, 12])
+def test_a_markdown_block_after_data_objects_that_never_close_quotes_the_call(final_times, data_times, data):
+    """Also past the objects read to the end, a closed markdown block after data that never closes quotes an example."""
+    raw = (
+        FINISHED_ANSWER
+        + '\n'
+        + (NESTED_FINAL + '\n') * final_times
+        + data * data_times
+        + '```json\n'
+        + TOOL_CALL
+        + '\n```'
+    )
+    assert_answer_delivered(raw)
+    if final_times:
+        # After a broken answer a call after the block is not quoted by it. With none, data that never closes holds
+        # the rest of the reply, as before.
+        assert_asked_again(raw + '\n' + TOOL_CALL)
+
+
 @pytest.mark.parametrize(
     'broken',
     [
