@@ -1031,6 +1031,8 @@ async def task_Data(
         # A key scoped to exactly one endpoint may omit the address
         curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
+    loopback_token: Optional[str] = None
+    server: Optional[WebServer] = None
     address = None
 
     try:
@@ -1049,15 +1051,26 @@ async def task_Data(
             check_endpoint_scope(getattr(request.state.account, 'endpoints', None), target.dotted)
 
         # Get the WebServer instance from application state
-        server: WebServer = request.app.state.server
+        server = request.app.state.server
         port = server.get_port()
+
+        # Hand the already-authenticated AccountInfo across the loopback WebSocket
+        # via a single-use in-process token so the loopback connect never re-runs
+        # full authentication or UI app-manifest scans.
+        mint = getattr(server, 'mint_loopback_auth', None)
+        loopback_auth = mint(request.state.account) if isinstance(server, WebServer) and callable(mint) else None
+        if isinstance(loopback_auth, str):
+            loopback_token = loopback_auth
+            auth_credential = loopback_auth
+        else:
+            auth_credential = request.state.account.auth
 
         # Create RocketRideClient instance for data streaming operations,
         # authenticated as the caller: the DAP side resolves the address
         # under this account and checks task.data on every call
         client = RocketRideClient(
             uri=f'http://localhost:{port}',
-            auth=request.state.account.auth,
+            auth=auth_credential,
         )
 
         # Establish connection to the RocketRide service
@@ -1076,6 +1089,13 @@ async def task_Data(
         refusal_log.write_at_door(request, address, e)
         # Handle any unexpected errors during processing
         result = _refusal(e)
+
+    finally:
+        # The client itself is disconnected by _connected_client; the single-use token is revoked here
+        if loopback_token and server is not None:
+            revoke = getattr(server, 'revoke_loopback_auth', None)
+            if callable(revoke):
+                revoke(loopback_token)
 
     # An answer sent before a body in chunks has all been read (a refusal, a
     # body too large or broken) closes the connection: the server would read

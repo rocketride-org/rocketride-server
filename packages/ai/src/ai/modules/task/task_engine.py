@@ -70,6 +70,7 @@ from typing import (
     Callable,
     Deque,
     Dict,
+    FrozenSet,
     Any,
     Iterable,
     Iterator,
@@ -1334,6 +1335,46 @@ def _arg_macro_refusal(arg: str) -> Optional[str]:
     return None
 
 
+#: Total UTF-8 byte cap on a pipeline's own launch arguments (leaves headroom under Windows' 32,767-char command line).
+CONST_PIPELINE_ARGS_MAX_BYTES = 16 * 1024
+
+#: Maximum number of pipeline launch arguments (prevents argv-count E2BIG via empty/tiny args).
+CONST_PIPELINE_ARGS_MAX_COUNT = 256
+
+
+def _collect_bounded_pipeline_args(args: Iterable[str]) -> Tuple[Optional[List[str]], Optional[str]]:
+    """
+    Validate pipeline launch argument count and total UTF-8 byte size lazily before splitting, scanning, or exec.
+
+    Returns:
+        ``(items, None)`` when within bounds, or ``(None, refusal)`` naming only the cap (never any argument text).
+    """
+    items: List[str] = []
+    total = 0
+    for arg in args:
+        if len(items) >= CONST_PIPELINE_ARGS_MAX_COUNT:
+            return (
+                None,
+                f'The pipeline has more than {CONST_PIPELINE_ARGS_MAX_COUNT} arguments. Reduce the arguments.',
+            )
+        if isinstance(arg, str):
+            if len(arg) > CONST_PIPELINE_ARGS_MAX_BYTES:
+                return (
+                    None,
+                    f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. '
+                    'Shorten the arguments.',
+                )
+            total += len(arg.encode('utf-8'))
+            if total > CONST_PIPELINE_ARGS_MAX_BYTES:
+                return (
+                    None,
+                    f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. '
+                    'Shorten the arguments.',
+                )
+        items.append(arg)
+    return items, None
+
+
 def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
     """
     On EVERY engine, the first pipeline argument that reads an environment, as its refusal, or None.
@@ -1350,7 +1391,12 @@ def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
     Returns:
         The first refusal (``_arg_macro_refusal``), or None.
     """
-    for token in pipeline_arg_tokens(args):
+    items, refusal = _collect_bounded_pipeline_args(args)
+    if refusal:
+        return refusal
+    for count, token in enumerate(pipeline_arg_tokens(items), start=1):
+        if count > CONST_PIPELINE_ARGS_MAX_COUNT:
+            return f'The pipeline has more than {CONST_PIPELINE_ARGS_MAX_COUNT} arguments. Reduce the arguments.'
         refusal = _arg_macro_refusal(token)
         if refusal:
             return refusal
@@ -1376,6 +1422,10 @@ def pipeline_arg_refusal(arg: str) -> Optional[str]:
     Returns:
         The refusal, naming the option, never the token's text; or None.
     """
+    if len(arg) > CONST_PIPELINE_ARGS_MAX_BYTES or len(arg.encode('utf-8')) > CONST_PIPELINE_ARGS_MAX_BYTES:
+        return (
+            f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. Shorten the arguments.'
+        )
     refusal = _arg_macro_refusal(arg)
     if refusal:
         return refusal
@@ -1442,7 +1492,12 @@ def hosted_pipeline_args_refusal(args: Iterable[str]) -> Optional[str]:
     Returns:
         The first refusal, naming the option and never its value, or None.
     """
-    for token in pipeline_arg_tokens(args):
+    items, refusal = _collect_bounded_pipeline_args(args)
+    if refusal:
+        return refusal
+    for count, token in enumerate(pipeline_arg_tokens(items), start=1):
+        if count > CONST_PIPELINE_ARGS_MAX_COUNT:
+            return f'The pipeline has more than {CONST_PIPELINE_ARGS_MAX_COUNT} arguments. Reduce the arguments.'
         refusal = pipeline_arg_refusal(token)
         if refusal:
             return refusal
@@ -2403,6 +2458,8 @@ class TaskEngine(DAPBase):
         nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         platform_nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         node_requirements: Optional[Dict[str, Dict[str, str]]] = None,
+        prechecked_hosted: bool = False,
+        prechecked_args: bool = False,
         **kwargs,
     ) -> None:
         """
@@ -2488,6 +2545,8 @@ class TaskEngine(DAPBase):
         self.org_id = org_id
         self.app_id = app_id
         self.shared = shared
+        self._prechecked_hosted = prechecked_hosted
+        self._prechecked_args = prechecked_args
 
         # Whether its entry source drives itself: work no caller sent runs
         # here, on the configs its task file carries (``started_config``)
@@ -2693,6 +2752,8 @@ class TaskEngine(DAPBase):
         # Status broadcasting
         self._status_update_task: Optional[asyncio.Task] = None
         self._status_updated = False
+        self._status_dirty_controls: Set[str] = set()
+        self._status_broadcast_all: bool = False
 
         # Synchronization
         self._last_event_time = time.time()
@@ -3916,6 +3977,11 @@ class TaskEngine(DAPBase):
         Yields:
             Nothing: the body is the send and its answer.
         """
+        in_flight = getattr(self, '_in_flight_controls', None)
+        if in_flight is None:
+            in_flight = {}
+            self._in_flight_controls = in_flight
+        in_flight[control_key] = in_flight.get(control_key, 0) + 1
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
@@ -3923,18 +3989,25 @@ class TaskEngine(DAPBase):
         zero = getattr(self, '_in_flight_zero', None)
         if zero is not None:
             zero.clear()
-        # The status carries the requests in flight: its next broadcast shows this one
-        self._status_updated = True
+        # The status carries the requests in flight: its next broadcast shows this one.
+        # On a private engine every holder sees the engine-wide in-flight count.
+        dirty_key = control_key if getattr(self, 'shared', False) else None
+        self._mark_status_dirty(dirty_key)
         try:
             yield
         finally:
+            remaining = in_flight.get(control_key, 0) - 1
+            if remaining > 0:
+                in_flight[control_key] = remaining
+            else:
+                in_flight.pop(control_key, None)
             self._in_flight = max(0, getattr(self, '_in_flight', 1) - 1)
             zero = getattr(self, '_in_flight_zero', None)
             if self._in_flight == 0 and zero is not None:
                 zero.set()
             if metrics is not None:
                 metrics.request_ended(control_key)
-            self._status_updated = True
+            self._mark_status_dirty(dirty_key)
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -4844,13 +4917,62 @@ class TaskEngine(DAPBase):
         final = self._final_control_advisory.get(control_key)
         return dict(final) if final is not None else None
 
+    def _mark_controls_dirty(self, keys: Set[str]) -> None:
+        """Mark a non-empty set of controls dirty for the next periodic status update."""
+        if not keys:
+            return
+        dirty = getattr(self, '_status_dirty_controls', None)
+        if dirty is None:
+            dirty = set()
+            self._status_dirty_controls = dirty
+        dirty.update(keys)
+        self._status_updated = True
+
+    def _mark_status_dirty(self, control_key: Optional[str] = None) -> None:
+        """Mark status dirty for one control, or engine-wide when ``control_key`` is None."""
+        if control_key is None:
+            self._status_broadcast_all = True
+            self._status_updated = True
+        else:
+            self._mark_controls_dirty({control_key})
+
+    def _active_status_controls(self) -> Set[str]:
+        """Holding controls that currently have an in-flight request or open binding on this engine."""
+        holds = getattr(self, '_holds', None)
+        if not holds:
+            return set()
+        active: Set[str] = set()
+        for control_key, count in (getattr(self, '_in_flight_controls', None) or {}).items():
+            if count > 0:
+                active.add(control_key)
+        metrics = getattr(self, '_task_metrics', None)
+        if metrics is not None and hasattr(metrics, 'active_control_keys'):
+            active.update(metrics.active_control_keys())
+        for binding in (getattr(self, '_bindings', None) or {}).values():
+            if binding.control_key:
+                active.add(binding.control_key)
+        return active & holds.keys()
+
     def _on_metrics_updated(self) -> None:
         """
         Handle metrics update notification from TaskMetrics.
 
         Sets the status update flag to trigger broadcast on next update cycle.
+        On a multi-holder engine, periodic idle metric samples do not broadcast
+        redundant status updates to idle sibling controls; only active controls
+        or controls whose settled tokens/advisory usage mutated are marked dirty.
         """
-        self._status_updated = True
+        metrics = getattr(self, '_task_metrics', None)
+        mutated = (
+            metrics.drain_dirty_control_keys()
+            if metrics is not None and hasattr(metrics, 'drain_dirty_control_keys')
+            else set()
+        )
+        holds = getattr(self, '_holds', None)
+        if not holds or len(holds) <= 1 or not getattr(self, 'shared', False):
+            self._mark_status_dirty()
+            return
+        self._mark_controls_dirty((self._active_status_controls() | mutated) & holds.keys())
 
     def raise_log_seq_floor(self, floor: int) -> None:
         """
@@ -4945,14 +5067,23 @@ class TaskEngine(DAPBase):
 
         return message
 
-    async def _send_status_update(self) -> None:
+    async def _send_status_update(self, target_keys: Optional[Set[str]] = None) -> None:
         """
-        Send status update to all monitoring clients.
+        Send status update to all monitoring clients (or only ``target_keys`` when given).
 
         Creates comprehensive status message and broadcasts to clients with
         passive monitoring subscriptions.
         """
-        self._status_updated = False
+        dirty = getattr(self, '_status_dirty_controls', None)
+        if target_keys is None:
+            if dirty is not None:
+                dirty.clear()
+            self._status_broadcast_all = False
+            self._status_updated = False
+        else:
+            if dirty is not None:
+                dirty.difference_update(target_keys)
+            self._status_updated = bool(getattr(self, '_status_broadcast_all', False) or dirty)
 
         # Metrics and tokens are updated in-place by TaskMetrics
 
@@ -4976,6 +5107,7 @@ class TaskEngine(DAPBase):
             await self._forward_task_event(
                 EVENT_TYPE.SUMMARY,
                 status_message,
+                target_keys=target_keys,
             )
 
         except Exception as e:
@@ -4992,7 +5124,12 @@ class TaskEngine(DAPBase):
             # Continue until terminal state
             while self._status.state not in [TASK_STATE.COMPLETED.value, TASK_STATE.CANCELLED.value]:
                 if self._status_updated:
-                    await self._send_status_update()
+                    broadcast_all = getattr(self, '_status_broadcast_all', False)
+                    dirty = getattr(self, '_status_dirty_controls', None)
+                    if broadcast_all or not dirty:
+                        await self._send_status_update()
+                    else:
+                        await self._send_status_update(target_keys=set(dirty))
 
                 await asyncio.sleep(CONST_STATUS_UPDATE_FREQ)
 
@@ -5021,11 +5158,76 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f"The step that follows an event's numbering failed; the event is delivered: {e}")
 
+    #: Envelope/body keys carried by an engine ``output`` event before server stamping; when an ``output`` event has
+    #: only these keys with scalar metadata and ``mask_event`` already scrubbed ``body['output']`` for the receiving
+    #: control, ``_sealed_copies`` can skip re-walking the event (``writer.append`` still escapes and stamps ``seal``).
+    _OUTPUT_MESSAGE_KEYS = frozenset({'type', 'event', 'seq', '__id', 'body'})
+    _OUTPUT_BODY_KEYS = frozenset({'category', 'output', 'traceId', 'eventTime', 'logSeq'})
+
+    @classmethod
+    def _is_safe_masked_output(cls, message: Any, body: Any) -> bool:
+        """Whether an ``output`` event carries only already-masked text and scalar protocol/stamp metadata."""
+        if not isinstance(message, dict) or not isinstance(body, dict):
+            return False
+        if not set(message).issubset(cls._OUTPUT_MESSAGE_KEYS) or not set(body).issubset(cls._OUTPUT_BODY_KEYS):
+            return False
+        if message.get('type', 'event') != 'event' or message.get('event') != 'output':
+            return False
+        seq = message.get('seq')
+        if seq is not None and (isinstance(seq, bool) or not isinstance(seq, int)):
+            return False
+        event_time = body.get('eventTime')
+        if event_time is not None and (isinstance(event_time, bool) or not isinstance(event_time, (int, float))):
+            return False
+        log_seq = body.get('logSeq')
+        if log_seq is not None and (isinstance(log_seq, bool) or not isinstance(log_seq, int)):
+            return False
+        category = body.get('category', '')
+        return isinstance(category, str) and len(category) < credential_scrub.MIN_LENGTH
+
+    @staticmethod
+    def _stamped_fields_clean(key: str, body: Any, event: Any = None) -> bool:
+        """Whether envelope and stamped identity strings on an already-masked output event contain no held forms."""
+        forms = credential_scrub.held_forms([key])
+        if not forms:
+            return True
+        if isinstance(event, dict):
+            for field, value in event.items():
+                if field == 'body':
+                    continue
+                if isinstance(value, str):
+                    if len(value) >= credential_scrub.MIN_LENGTH and credential_scrub.held_spans(value, forms):
+                        return False
+                elif value is not None and not isinstance(value, (int, float, bool)):
+                    return False
+        if isinstance(body, dict):
+            for field, value in body.items():
+                if field == 'output':
+                    continue
+                if isinstance(value, str):
+                    if len(value) >= credential_scrub.MIN_LENGTH and credential_scrub.held_spans(value, forms):
+                        return False
+                elif value is not None and not isinstance(value, (int, float, bool)):
+                    return False
+        return True
+
+    def _recipient_stamped_fields_clean(self, key: str, message: Any, body: Any) -> bool:
+        """Whether a recipient's stamped envelope and body fields will pass the already-masked fast path."""
+        probe_body = {**body, 'controlId': key} if isinstance(body, dict) else body
+        if isinstance(probe_body, dict):
+            self._stamp_control_identity(key, probe_body)
+        probe_event = {**message, 'body': probe_body} if isinstance(message, dict) else message
+        if isinstance(probe_event, dict):
+            self._name_control(key, probe_event)
+        return self._stamped_fields_clean(key, probe_body, probe_event)
+
     async def _forward_task_event(
         self,
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
         numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
+        target_keys: Optional[Set[str]] = None,
+        already_masked: FrozenSet[str] = frozenset(),
     ):
         """
         Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
@@ -5070,6 +5272,10 @@ class TaskEngine(DAPBase):
         event_name = message.get('event', '') if isinstance(message, dict) else ''
         action = body.get('action') if isinstance(body, dict) else None
         targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+        if target_keys is not None:
+            targets = [t for t in targets if t[0] in target_keys]
+            if not targets:
+                return
         if not targets:
             self.stamp_log_event(message)
             self._run_numbered(numbered, body)
@@ -5085,7 +5291,13 @@ class TaskEngine(DAPBase):
         # again until every writer is live or this engine's own. Nothing from
         # this check to the appends of Step 5 awaits
         for _pass in range(_RUN_LOG_RESOLVE_PASSES):
-            writers = await self._resolve_run_logs(targets, body.get('traceId') if isinstance(body, dict) else None)
+            writers = await self._resolve_run_logs(
+                targets,
+                body.get('traceId') if isinstance(body, dict) else None,
+                already_masked=already_masked,
+                message=message,
+                body=body,
+            )
             if all(w is None or w.is_live or self._owns_writer(w) for w in writers.values()):
                 break
         else:
@@ -5163,8 +5375,13 @@ class TaskEngine(DAPBase):
             # under another project id holding the engine is not
             self._name_control(key, event)
             # The control's copy and the stored copy, from one scan: each held value of the control ``***`` in the
-            # copy it receives, sealed in place in the copy its run log keeps (run_log_seal)
-            event, stored = self._sealed_copies(key, writer, event)
+            # copy it receives, sealed in place in the copy its run log keeps (run_log_seal). An ``output`` line
+            # already scrubbed by ``mask_event`` for this control has no pipeline data to seal; ``writer.append``
+            # escapes and stamps it.
+            if key in already_masked and self._stamped_fields_clean(key, copy, event):
+                stored = event
+            else:
+                event, stored = self._sealed_copies(key, writer, event)
             if writer is not None and id(writer) not in recorded:
                 recorded.add(id(writer))
                 # A shared engine's status record carries its receiving control's own counts and tokens: the
@@ -5195,7 +5412,13 @@ class TaskEngine(DAPBase):
             )
 
     async def _resolve_run_logs(
-        self, targets: List[Tuple[Any, ...]], trace_id: Any = None
+        self,
+        targets: List[Tuple[Any, ...]],
+        trace_id: Any = None,
+        *,
+        already_masked: FrozenSet[str] = frozenset(),
+        message: Any = None,
+        body: Any = None,
     ) -> Dict[str, Optional[RunLogWriter]]:
         """
         The run-log writer of each receiving control, with the run-log key of each org its copy would be sealed for.
@@ -5213,6 +5436,9 @@ class TaskEngine(DAPBase):
         Args:
             targets: The receiving controls, as ``_route`` gave them.
             trace_id: The event's wire ``traceId``, or None for an engine-level event.
+            already_masked: Control keys whose output body was already scrubbed.
+            message: Event envelope (used to check whether stamped fields require sealing).
+            body: Event body (used to check whether stamped fields require sealing).
 
         Returns:
             The writer per control key (None for a control that runs unlogged).
@@ -5228,9 +5454,11 @@ class TaskEngine(DAPBase):
         # nothing after Step 3 may await, or a later event could be appended first
         for key, _opener, _late in targets:
             writer = writers.get(key)
-            if writer is not None and credential_scrub.held_forms([key]):
+            if writer is not None and credential_scrub.holds_any([key]):
                 org_id = writer.seal_scope[0]
                 if org_id and run_log_seal.KEYS.cached(org_id) is None:
+                    if key in already_masked and self._recipient_stamped_fields_clean(key, message, body):
+                        continue
                     try:
                         await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
                     except Exception as e:  # noqa: BLE001 - no key: the copies below are masked, not sealed
@@ -6246,13 +6474,16 @@ class TaskEngine(DAPBase):
         # data is never masked. A trace is capped first (cap_trace_payload, the same cap the flow below applies,
         # which then passes it through): the scan never walks more than the 1 MB a reader can be shown, and a value
         # the cut splits is masked at the preview's end (credential_scrub.mask_event)
+        masked_keys: FrozenSet[str] = frozenset()
         if event_type in credential_scrub.TEXT_MEMBERS:
             if event_type == 'apaevt_trace' and isinstance(body, dict) and body.get('trace'):
                 body['trace'] = cap_trace_payload(body['trace'])
             # A node line the engine's sink cut arrives in pieces: its output is masked across the cut with this
             # engine's carry
             cuts = self._output_cuts if event_type == 'output' else None
-            credential_scrub.mask_event(event_type, body, self._event_masking_keys(body), cuts)
+            mkeys = self._event_masking_keys(body)
+            credential_scrub.mask_event(event_type, body, mkeys, cuts)
+            masked_keys = frozenset(mkeys)
 
         # A node's failure the engine reports (a status error or warning, its exit text, a traced call's error)
         # is kept and sent as the node's own words: the status, the run log and every watcher see those, and
@@ -6339,11 +6570,33 @@ class TaskEngine(DAPBase):
         # Handle status updates
         elif event_type.startswith('apaevt_status_'):
             self._update_status(message)
-            self._status_updated = True
+            # Subprocess billing metrics (>MET*) are internal server telemetry
+            # consumed by _update_status -> _task_metrics; do not fan out or
+            # persist them in run logs (R14-C07-03-b1).
+            if event_type == 'apaevt_status_metrics':
+                return
+
+            detail_targets: Optional[Set[str]] = None
+            if event_type in ('apaevt_status_object', 'apaevt_status_counts') and len(self._holds) > 1:
+                active = self._active_status_controls()
+                if getattr(self, 'shared', False):
+                    self._mark_controls_dirty(active)
+                else:
+                    # Private holders all see the same engine-wide counts in SUMMARY;
+                    # keep high-frequency DETAIL scoped to active/dirty controls.
+                    self._mark_status_dirty()
+                    detail_targets = active or set(getattr(self, '_status_dirty_controls', None) or ())
+                    if not detail_targets:
+                        return
+            elif not (self.shared and len(self._holds) > 1):
+                # On a shared multi-holder engine, project_status() scrubs engine-wide
+                # status/warnings/errors/notes/info to empty, so skip no-op N-control broadcasts.
+                self._mark_status_dirty()
 
             await self._forward_task_event(
                 EVENT_TYPE.DETAIL,
                 message,
+                target_keys=detail_targets,
             )
 
         elif event_type == 'apaevt_exit':
@@ -6369,7 +6622,7 @@ class TaskEngine(DAPBase):
                 self._crash = exit_message
 
             # Send out a status update when needed
-            self._status_updated = True
+            self._mark_status_dirty()
 
         # Handle pipeline trace events to build summary and flow events
         elif event_type == 'apaevt_trace':
@@ -6412,8 +6665,18 @@ class TaskEngine(DAPBase):
                 # arrive regardless of trace level).
                 'trace': {},
             }
-            # Send out a status update when needed
-            self._status_updated = True
+            trace_raw = body.get('traceId')
+            trace_ref = self.trace_ref(trace_raw) if isinstance(trace_raw, int) else trace_raw
+            trace_owner = (
+                self._server.trace_owners.owner(trace_ref) if isinstance(trace_ref, str) and trace_ref else None
+            )
+            trace_control_key = (
+                trace_owner.control_key if trace_owner is not None and trace_owner.control_key in self._holds else None
+            )
+            # Send out a status update when needed (unowned traces on a shared multi-holder
+            # engine are scrubbed by project_status, so do not broadcast N no-op frames)
+            if trace_control_key is not None or not (self.shared and len(self._holds) > 1):
+                self._mark_status_dirty(trace_control_key)
 
             # A trace arrived because ITS binding asked for one: the engine emits
             # >DBG per binding at the binding's own level (plan 7.4), so there
@@ -6436,7 +6699,8 @@ class TaskEngine(DAPBase):
                 this trace. The status is marked dirty after the fold.
                 """
                 self._accumulate_analytics(operation, pipe_id, component_name, pipes, numbered)
-                self._status_updated = True
+                if trace_control_key is not None or not (self.shared and len(self._holds) > 1):
+                    self._mark_status_dirty(trace_control_key)
 
             # Forward off the event: its delivery may number it again
             # (_forward_task_event, Step 4), and folds it then
@@ -6455,9 +6719,11 @@ class TaskEngine(DAPBase):
             if len(self._status_trace) > 5000:
                 self._status_trace = self._status_trace[-5000:]
 
+            safe_output = bool(masked_keys) and self._is_safe_masked_output(message, body)
             await self._forward_task_event(
                 EVENT_TYPE.OUTPUT,
                 message,
+                already_masked=masked_keys if safe_output else frozenset(),
             )
 
         else:
@@ -6482,7 +6748,7 @@ class TaskEngine(DAPBase):
 
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""
-        self._status_updated = True
+        self._mark_status_dirty()
 
     async def wait_terminated(self) -> None:
         """
@@ -7156,6 +7422,11 @@ class TaskEngine(DAPBase):
             self._status.state = TASK_STATE.STARTING.value
             self.state = EngineState.STARTING
 
+            prechecked_hosted = getattr(self, '_prechecked_hosted', False)
+            self._prechecked_hosted = False
+            prechecked_args = getattr(self, '_prechecked_args', False)
+            self._prechecked_args = False
+
             # The engine's VIEW of the spec for the checks below: a copy, which
             # the source check stamps (``_check_pipeline``) and which is then
             # dropped; what the engine runs is written from a copy of its own
@@ -7170,7 +7441,7 @@ class TaskEngine(DAPBase):
             # which cannot answer a per-config question such as the MCP
             # transport or the HydraDB endpoint; the server checks every
             # control's own config before it holds it
-            if not self.shared:
+            if not self.shared and not prechecked_hosted:
                 refusal = hosted_refusal(checked)
                 if refusal:
                     raise ValueError(refusal)
@@ -7237,12 +7508,13 @@ class TaskEngine(DAPBase):
             # Step 0: on a hosted or shared-host engine the whole policy (hosted_pipeline_args_refusal) refuses
             # the start in words; past it, every token is an option a pipeline may set there. On every other
             # engine its $ENV[...] part does (pipeline_args_macro_refusal)
-            if hosted_or_shared_host:
-                refusal = hosted_pipeline_args_refusal(user_args)
-            else:
-                refusal = pipeline_args_macro_refusal(user_args)
-            if refusal:
-                raise ValueError(refusal)
+            if not (prechecked_args and (not hosted_or_shared_host or _is_saas_engine())):
+                if hosted_or_shared_host:
+                    refusal = hosted_pipeline_args_refusal(user_args)
+                else:
+                    refusal = pipeline_args_macro_refusal(user_args)
+                if refusal:
+                    raise ValueError(refusal)
 
             engine_modelserver = self._server._config.get('modelserver')
             skipped = (

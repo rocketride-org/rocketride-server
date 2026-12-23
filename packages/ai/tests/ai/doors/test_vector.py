@@ -2110,11 +2110,12 @@ def test_a_database_failure_inside_the_transaction_aborts_it_as_postgres_would(l
 # ==== The reply and time limits ==============================================
 
 
-def test_a_result_over_one_mebibyte_is_refused_as_overflow(lite):
-    # Four chunks of 300 KiB: each upsert is within a request, the four together are past MAX_REPLY_BYTES. Nothing of
-    # the result is returned and the words name the limit; a page within it, and every render page, is answered
+def test_a_result_over_the_reply_limit_is_refused_as_overflow(lite):
+    # Four chunks of three tenths of the reply's limit: each upsert is within a request, three of them are within a
+    # reply and the four together are past MAX_REPLY_BYTES. Nothing of the result is returned and the words name the
+    # limit; a page within it, and every render page, is answered
     _call(lite, 'ensure', collection='docs', dims=2)
-    big = 'x' * (300 * 1024)
+    big = 'x' * (MAX_REPLY_BYTES * 3 // 10)
     for i in range(4):
         _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', i, [1, 0], content=big)])
     with pytest.raises(DoorQueryFailure) as failure:
@@ -2133,7 +2134,12 @@ def test_a_result_over_one_mebibyte_is_refused_as_overflow(lite):
 def test_a_render_page_of_the_widest_characters_fits_one_reply(lite):
     # An astral character is 12 bytes of JSON (two \u escapes): a whole page of them is still one reply
     _call(lite, 'ensure', collection='docs', dims=2)
-    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0], content='\U0001f600' * 70_000)])
+    _call(
+        lite,
+        'upsert',
+        collection='docs',
+        chunks=[_chunk('a', 0, [1, 0], content='\U0001f600' * (vector.RENDER_PAGE_CHARS + 1000))],
+    )
     body = _call(lite, 'render', collection='docs', objectId='a')
     assert len(body['text']) == vector.RENDER_PAGE_CHARS and len(json.dumps(body)) <= MAX_REPLY_BYTES
 
@@ -2674,10 +2680,10 @@ def test_live_pgvector_cancel_from_another_thread_stops_a_blocked_read_as_a_time
     assert len(_call(backend, 'get', collection=collection)['rows']) == 2
 
 
-def test_live_pgvector_a_result_over_one_mebibyte_is_refused_as_overflow(live_pgvector):
+def test_live_pgvector_a_result_over_the_reply_limit_is_refused_as_overflow(live_pgvector):
     backend, _, collection = live_pgvector
     _call(backend, 'ensure', collection=collection, dims=2)
-    big = 'x' * (300 * 1024)
+    big = 'x' * (MAX_REPLY_BYTES * 3 // 10)
     for i in range(4):
         _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', i, [1, 0], content=big)])
     with pytest.raises(DoorQueryFailure) as failure:
