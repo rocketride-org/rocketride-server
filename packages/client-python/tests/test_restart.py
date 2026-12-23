@@ -29,6 +29,9 @@ A control the restart moved off its engine says so in its status
 """
 
 import asyncio
+import warnings
+
+import pytest
 
 from rocketride import RocketRideClient
 
@@ -99,9 +102,66 @@ def test_no_start_or_restart_sends_the_clients_environment():
 def test_use_accepts_an_env_and_sends_none():
     """use() kept its released env keyword: code passing one still runs, and nothing of it is sent."""
     client = _client()
-    asyncio.run(client.use(pipeline=PIPELINE, env={'ROCKETRIDE_MODEL': 'large'}))
+
+    async def start():
+        return await client.use(pipeline=PIPELINE, env={'ROCKETRIDE_MODEL': 'large'})
+
+    with pytest.warns(FutureWarning, match='ignored') as told:
+        result = asyncio.run(start())
     ((command, arguments),) = client.sent
     assert command == 'execute' and 'env' not in arguments
+    # It names the caller's line, and the result lists the env
+    (warning,) = told
+    line = start.__code__.co_firstlineno + 1
+    assert str(warning.message).startswith(f'{__file__}:{line}: use(env=...) is ignored')
+    assert result['ignored'] == ['env']
+    # Python prints the text of the line a warning is raised at, and here the env is on the caller's
+    printed = warnings.formatwarning(warning.message, warning.category, warning.filename, warning.lineno)
+    assert 'is ignored' in printed
+    assert 'ROCKETRIDE_MODEL' not in printed and 'large' not in printed
+
+
+@pytest.mark.parametrize('before, after, ignored', [({'A': 'b'}, {}, ['env']), ({}, {'A': 'b'}, None)])
+def test_use_judges_the_env_as_it_was_passed(before, after, ignored):
+    """The caller changes its dictionary while the server answers: the warning and the result still agree."""
+    client, env = _client(), dict(before)
+    real = client.call
+
+    async def call(command, **arguments):
+        env.clear()
+        env.update(after)
+        return await real(command, **arguments)
+
+    client.call = call
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter('always')
+        result = asyncio.run(client.use(pipeline=PIPELINE, env=env))
+    assert len(told) == len(ignored or [])
+    assert result.get('ignored') == ignored
+
+
+def test_use_keeps_what_the_server_ignored():
+    """The server's own list stays, with env after it."""
+    client = _client()
+    real = client.call
+
+    async def call(command, **arguments):
+        return {**await real(command, **arguments), 'ignored': ['threads']}
+
+    client.call = call
+    with pytest.warns(FutureWarning):
+        result = asyncio.run(client.use(pipeline=PIPELINE, env={'A': 'b'}))
+    assert result['ignored'] == ['threads', 'env']
+
+
+@pytest.mark.parametrize('options', [{}, {'env': None}, {'env': {}}])
+def test_use_without_an_env_warns_nothing(options):
+    """No env, or an empty one: no warning, and the reply is the server's own."""
+    client = _client()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        result = asyncio.run(client.use(pipeline=PIPELINE, **options))
+    assert 'ignored' not in result
 
 
 def test_submit_and_restart_take_no_env():
