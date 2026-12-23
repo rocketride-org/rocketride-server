@@ -29,6 +29,9 @@ on:
     branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
   pull_request:
     branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
+    # ready_for_review beside the default three: marking a draft ready starts
+    # the run that builds and tests it (see `build`).
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
   schedule:
@@ -71,6 +74,26 @@ jobs:
   # Skip build entirely for docs-only PRs (no code changed).
   # For all code changes, builder handles engine download-vs-compile
   # internally via hash comparison with nightly builds.
+  #
+  # The test suites of a pull request. scripts/ci/select-tests.mjs picks them
+  # from the files the pull request changes (scripts/ci/test-scope.json gives
+  # every path the suites that read it). The repository variable CI_TEST_SCOPE
+  # says what is done with the pick:
+  #   - unset, or anything but `on` (shadow): the run is as before the pick:
+  #     every suite, or the TypeScript suites when only TypeScript areas
+  #     changed. The pick only goes to the job summary, to compare;
+  #   - `on`: the build runs the picked suites, nodes:test the picked nodes,
+  #     and container:test runs as the pick says. A pick that fails, or a
+  #     base branch with no pick, runs every suite and container:test.
+  # The script and its map come from the base branch (HEAD^1 of the merge
+  # commit), so a pull request that changes them cannot narrow its own run; a
+  # base branch without them has no pick. The pull request's own script never
+  # runs here: it could write this job's outputs.
+  # The labels are read when the job runs, not from the event: add ci:full,
+  # then "Re-run all jobs" (a re-run keeps the event as it was). There is no
+  # `labeled` trigger: its runs for any other label (bug, docs) would have to
+  # skip their jobs, and a skipped CI OK counts as a success, over the red CI
+  # OK of the push before.
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
@@ -79,16 +102,25 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      code: ${{ steps.filter.outputs.code }}
-      container: ${{ steps.filter.outputs.container }}
+      code: ${{ steps.scope.outputs.code }}
+      container: ${{ steps.scope.outputs.container }}
       cpp: ${{ steps.filter.outputs.cpp }}
       tests: ${{ steps.scope.outputs.tests }}
+      nodes: ${{ steps.scope.outputs.nodes }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # HEAD^1, the base branch, holds the pick that is trusted
+          fetch-depth: 2
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: filter
         with:
           filters: |
+            # Every file a suite of `builder test` reads, but the docs
+            # (docs-schemas.yml checks a docs-only pull request) and deploy/
+            # (helm-lint): a test of select-tests.mjs holds the two lists
+            # together
             code:
               - 'packages/**'
               - 'nodes/**'
@@ -99,6 +131,21 @@ jobs:
               - '.github/workflows/**'
               - 'package.json'
               - 'docker/**'
+              - 'testdata/**'
+              - 'tests/**'
+              - 'examples/**'
+              - 'pipelines/**'
+              - 'tools/contract_checks/**'
+              - 'patches/**'
+              - 'pyproject.toml'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig*.json'
+              - 'eslint.config.mjs'
+              - '.gitattributes'
+              - '.gitignore'
+              - '.env.template'
+              - '.config'
             # What the node image is made of beyond the engine itself, and the task launchers
             container:
               - 'docker/**'
@@ -148,18 +195,121 @@ jobs:
               - '!packages/shell/**'
               - '!packages/client-typescript/**'
               - '!apps/**'
-      - name: Pick the test suites
+      # The base branch's script and map over the pull request's files, with
+      # the labels the pull request has now. It writes its outputs (full,
+      # test, targets, nodes, container) and the summary of what it picked and
+      # why. Its failure never fails the job: the next step runs every suite
+      # for it.
+      - name: Pick the test suites from the changed files
+        id: pick
+        continue-on-error: true
+        # A pick that hangs fails here, and the next step runs every suite for it
+        timeout-minutes: 10
+        env:
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          # HEAD is the merge commit: the base branch, then the pull request
+          if [ "$(git rev-parse HEAD^2)" != "$PR_HEAD" ]; then
+            echo "HEAD is not the merge of the base branch and this pull request's head"
+            exit 1
+          fi
+          if ! git cat-file -e HEAD^1:scripts/ci/select-tests.mjs 2>/dev/null; then
+            echo "from=none" >> "$GITHUB_OUTPUT"
+            echo "The base branch has no pick (scripts/ci/select-tests.mjs)." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "from=base" >> "$GITHUB_OUTPUT"
+          dir="$RUNNER_TEMP/select-tests"
+          mkdir -p "$dir"
+          git archive HEAD^1 scripts/ci | tar -x -C "$dir"
+          ci="$dir/scripts/ci"
+          labels=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '[.labels[].name]')
+          echo "Labels: $labels"
+          # It prints the changed files' paths: no line of them is a workflow
+          # command, and the script gets no token
+          stop="stop-$(cat /proc/sys/kernel/random/uuid)"
+          echo "::stop-commands::$stop"
+          status=0
+          env -u GH_TOKEN node "$ci/select-tests.mjs" --root . --map "$ci/test-scope.json" \
+            --base HEAD^1 --labels "$labels" --base-branch "$BASE_REF" || status=$?
+          echo "::$stop::"
+          exit "$status"
+      - name: Apply CI_TEST_SCOPE to the pick
         id: scope
         env:
+          MODE: ${{ vars.CI_TEST_SCOPE }}
           CODE: ${{ steps.filter.outputs.code }}
           OUTSIDE: ${{ steps.typescript.outputs.outside }}
+          CONTAINER: ${{ steps.filter.outputs.container }}
+          PICK: ${{ steps.pick.outcome }}
+          PICK_FROM: ${{ steps.pick.outputs.from }}
+          PICK_TEST: ${{ steps.pick.outputs.test }}
+          PICK_TARGETS: ${{ steps.pick.outputs.targets }}
+          PICK_NODES: ${{ steps.pick.outputs.nodes }}
+          PICK_CONTAINER: ${{ steps.pick.outputs.container }}
+          PICK_BUILD: ${{ steps.pick.outputs.build }}
         run: |
-          if [ "$CODE" = "true" ] && [ "$OUTSIDE" = "false" ]; then
-            echo "tests=shell:test shared:test rocket-ui:test client-typescript:test" >> "$GITHUB_OUTPUT"
-            echo "Only TypeScript areas changed: running the shell, shared, rocket-ui and client-typescript suites. Pushes to develop still run every suite." >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          # As before the pick: every suite, or the TypeScript suites when only TypeScript areas changed
+          if [ "$CODE" = true ] && [ "$OUTSIDE" = false ]; then
+            before="shell:test shared:test rocket-ui:test client-typescript:test"
           else
-            echo "tests=test" >> "$GITHUB_OUTPUT"
+            before=test
           fi
+          tests=$before
+          nodes=
+          container=$CONTAINER
+          code=$CODE
+          if [ "$MODE" != on ]; then
+            note="Shadow mode (the repository variable CI_TEST_SCOPE is not \`on\`): this run runs \`$before\`, as before the pick."
+            if [ "$PICK" != success ]; then
+              note="$note The pick failed: see its step."
+            elif [ "$PICK_FROM" = base ]; then
+              note="$note The pick above is what it would run."
+            fi
+          # A pick this step cannot use builds and runs everything, the node image test too: it may
+          # have been asked for with ci:full, or a file in no area may need it
+          elif [ "$PICK" != success ]; then
+            code=true
+            tests=test
+            container=true
+            note="The pick failed: every suite runs."
+          elif [ "$PICK_FROM" != base ]; then
+            code=true
+            tests=test
+            container=true
+            note="The base branch has no pick: every suite runs."
+          elif ! [[ "$PICK_TEST" =~ ^(true|false)$ ]] \
+            || ! [[ "$PICK_TARGETS" =~ ^(test|[a-z0-9-]+:[a-z0-9-]+( [a-z0-9-]+:[a-z0-9-]+)*)?$ ]] \
+            || ! [[ "$PICK_NODES" =~ ^([a-z0-9][a-z0-9_]*(,[a-z0-9][a-z0-9_]*)*)?$ ]] \
+            || ! [[ "$PICK_CONTAINER" =~ ^(true|false)$ ]] \
+            || ! [[ "$PICK_BUILD" =~ ^(true|false)$ ]]; then
+            code=true
+            tests=test
+            container=true
+            note="The pick wrote outputs this step does not read: every suite runs."
+          else
+            tests=$PICK_TARGETS
+            [ "$PICK_TEST" = true ] || tests=none
+            nodes=$PICK_NODES
+            container=$PICK_CONTAINER
+            note="This run runs the pick above."
+            # A file in no area, or the label, runs every suite: the build starts even where the
+            # code filter finds no code
+            [ "$PICK_BUILD" = false ] || code=true
+          fi
+          [ "$code" = true ] || note="No code changed: no build, no test suite."
+          {
+            echo "code=$code"
+            echo "tests=$tests"
+            echo "nodes=$nodes"
+            echo "container=$container"
+          } >> "$GITHUB_OUTPUT"
+          echo "$note" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
   #  Helm lint + schema validation (only on PRs touching deploy/helm/**)
@@ -209,6 +359,11 @@ jobs:
             --values deploy/helm/rocketride/tests/values_test.yaml \
             | kubeconform -strict -summary -kubernetes-version 1.29.0
 
+  # A draft pull request does not build or test: its pushes run the quick jobs
+  # only (lint, secrets, the shell contract), so work in progress takes no build
+  # runner. Marking it Ready for review starts the build and every suite, and
+  # each push after that runs them again. GitHub does not merge a draft, so a
+  # pull request cannot merge on the quick jobs alone.
   build:
     name: Build
     needs: [init, changes]
@@ -216,7 +371,8 @@ jobs:
       !cancelled() &&
       needs.init.result == 'success' &&
       github.event_name != 'schedule' &&
-      (github.event_name != 'pull_request' || needs.changes.outputs.code == 'true')
+      (github.event_name != 'pull_request' ||
+       (needs.changes.outputs.code == 'true' && !github.event.pull_request.draft))
     uses: ./.github/workflows/_build.yaml
     permissions:
       contents: read
@@ -232,8 +388,10 @@ jobs:
                 || startsWith(github.event.pull_request.base.ref, 'release/')
                 || contains(github.event.pull_request.labels.*.name, 'ci:test') }}
       container_test: ${{ github.event_name != 'pull_request' || needs.changes.outputs.container == 'true' }}
-      # `changes` only runs on pull requests; everything else gets every suite.
+      # `changes` only runs on pull requests; everything else gets every suite
+      # (`none` runs no suite: an empty value would read as `test` here)
       test_targets: ${{ needs.changes.outputs.tests || 'test' }}
+      test_nodes: ${{ needs.changes.outputs.nodes }}
     secrets: inherit
 
   # ---------------------------------------------------------------------------
@@ -281,7 +439,7 @@ jobs:
     uses: ./.github/workflows/_sanitize.yaml
     permissions:
       contents: read
-      packages: read
+      packages: write
 
   # CodeQL: replaced by GitHub's "Default setup" — managed in repo Settings →
   # Code security. Scans Python, JavaScript/TypeScript (and C/C++ via
@@ -375,7 +533,7 @@ jobs:
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint:scripts
@@ -395,6 +553,9 @@ jobs:
       - run: node --test packages/vcpkg/scripts/tasks.test.js
       # Reading nm and readelf for the Linux engine's post-build checks
       - run: node --test packages/server/scripts/runtime-libs.test.js
+      # The test suites a pull request runs, picked from the files it changes;
+      # also that every tracked file is in an area of scripts/ci/test-scope.json
+      - run: node --test scripts/ci/select-tests.test.mjs
 
   # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream
@@ -418,7 +579,9 @@ jobs:
           gitleaks version
       - name: Run gitleaks
         run: |
-          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          # A merge queue run has neither a pull request nor a pushed-from
+          # commit: its base is the commit the queue built this group on.
+          BASE="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
           gitleaks detect --config .gitleaks.toml --verbose --redact --log-opts="${BASE}..HEAD"
 
   # ---------------------------------------------------------------------------
@@ -455,7 +618,7 @@ jobs:
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: shell:check — verify the shell-api contract is current & unbroken
@@ -607,6 +770,7 @@ jobs:
                      || contains(fromJSON('["develop", "stage", "main"]'), github.event.pull_request.base.ref)
                      || startsWith(github.event.pull_request.base.ref, 'release/')
                      || contains(github.event.pull_request.labels.*.name, 'ci:test') }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
         run: |
           if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             echo "❌ One or more CI jobs failed or were cancelled."
@@ -619,19 +783,8 @@ jobs:
             echo "❌ Built without tests (pull request into a feature branch). Push to this branch after it targets develop, or add the ci:test label and push, to run the suite."
             exit 1
           fi
+          if [[ "$DRAFT" == "true" ]]; then
+            echo "::notice::Draft pull request: the quick jobs ran, the build and the test suites did not. Mark it Ready for review to run them."
+          fi
           echo "✅ All CI checks passed (or were correctly skipped)."
           echo "Results: init=${{ needs.init.result }}, changes=${{ needs.changes.result }}, build=${{ needs.build.result }}, helm-changes=${{ needs.helm-changes.result }}, helm-lint=${{ needs.helm-lint.result }}, ruff-check=${{ needs['ruff-check'].result }}, eslint-scripts=${{ needs['eslint-scripts'].result }}, gitleaks=${{ needs.gitleaks.result }}, shell-contract=${{ needs['shell-contract'].result }}"
-
-  # ---------------------------------------------------------------------------
-  #  Discord — update PR embed with final check counts after CI completes.
-  # ---------------------------------------------------------------------------
-  discord-notify:
-    needs: [ci-ok]
-    if: always() && github.event_name == 'pull_request'
-    uses: ./.github/workflows/discord-pr.yml
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
-      checks: read
-    secrets: inherit

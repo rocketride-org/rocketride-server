@@ -49,10 +49,10 @@ import type { ProjectEntry, TaskRunRef } from 'shared/tools/pipelines/sidebar/ty
 import type { IPipelineDiscovery } from 'shared/tools/pipelines/sidebar/discovery';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import { play } from 'shared/tools/pipelines/playClient';
+import { playOptions } from '../playOptions';
 import { developerStateOf } from 'shared/tools/pipelines/developerRequired';
 import type { ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
-import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
-import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
+import { sidebarRefusalOf } from 'shared/tools/pipelines/playRefused';
 import { defaultStoreBlock, PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import type { PipelineConfig } from 'rocketride';
 import type { SidebarMode, ToolTabsSidebar } from 'shared/tools/core/chrome/types';
@@ -75,12 +75,13 @@ import type { IntroMode } from 'shared/tools/introCatalog';
 import { holdConfirm } from './confirmSlot';
 import type { ConfirmResolver } from './confirmSlot';
 import { useRocketMode } from '../mode/rocketMode';
-import { AGENT_PIN_ID, BUILTIN_TOOL_IDS } from 'shared/tools/builtinIds';
+import { BUILTIN_TOOL_IDS } from 'shared/tools/builtinIds';
+import { BUILDER_MODULES } from '../devtools/moduleRail';
 
-/** Builder mode's sidebar: the Agent, and nothing read from the stored module list. */
-const BUILDER_MODE_PINS: readonly string[] = [AGENT_PIN_ID];
-/** Builder mode's strip order: the Agent's container alone. */
-const BUILDER_MODE_TAB_ORDER: string[] = [BUILTIN_TOOL_IDS.agent];
+/** Builder mode's sidebar: the Agent and Pipelines, and nothing read from the stored module list. */
+const BUILDER_MODE_PINS: readonly string[] = BUILDER_MODULES;
+/** Builder mode's strip order: the Agent's container, then Pipelines'. */
+const BUILDER_MODE_TAB_ORDER: string[] = [BUILTIN_TOOL_IDS.agent, BUILTIN_TOOL_IDS.pipelines];
 /** Builder mode never writes the module list. */
 const keepModuleList = (): void => undefined;
 
@@ -152,7 +153,8 @@ const SidebarProvider: React.FC = () => {
 
 	// --- Entries: every .pipe in the workspace (the shared discovery) ---------
 
-	const [entries, setEntries] = useState<ProjectEntry[]>([]);
+	// Null until the first listing answers: the pane then says it is loading, never that there are none
+	const [entries, setEntries] = useState<ProjectEntry[] | null>(null);
 	const feedRef = useRef<IPipelineDiscovery | null>(null);
 
 	// Confirmation dialog — resolve ref avoids state-update cascades
@@ -201,7 +203,7 @@ const SidebarProvider: React.FC = () => {
 	 */
 	useEffect(() => {
 		if (!client || !isConnected) {
-			setEntries([]);
+			setEntries(null);
 			return;
 		}
 		const cm = ConnectionManager.getInstance();
@@ -237,8 +239,8 @@ const SidebarProvider: React.FC = () => {
 	// Task state, folding, and per-source status live in the PIPELINES TOOL
 	// now (shared tools/pipelines) — this host only feeds it the discovered
 	// entry list through the pipelineEntries service below.
-	const entriesCurRef = useRef<ProjectEntry[]>([]);
-	const entrySubsRef = useRef(new Set<(e: ProjectEntry[]) => void>());
+	const entriesCurRef = useRef<ProjectEntry[] | null>(null);
+	const entrySubsRef = useRef(new Set<(e: ProjectEntry[] | null) => void>());
 	useEffect(() => {
 		entriesCurRef.current = entries;
 		entrySubsRef.current.forEach((cb) => cb(entries));
@@ -320,7 +322,7 @@ const SidebarProvider: React.FC = () => {
 			const record = renamedPipeRef.current;
 			renamedPipeRef.current = null;
 			try {
-				const shown = collapseBundles(entriesCurRef.current);
+				const shown = collapseBundles(entriesCurRef.current ?? []);
 				// The pane renames a collapsed folder's pipe first, then the folder.
 				// Until the pipe is renamed, the record says the folder keeps its
 				// name: a first step that fails anywhere, the workspace capture
@@ -454,28 +456,29 @@ const SidebarProvider: React.FC = () => {
 					// the pipe is.
 					const pipeline = (await projectVfs.read(pipelineDocUri(filePath))) as Record<string, unknown>;
 					if (typeof pipeline.name === 'string' && pipeline.name.trim()) name = pipeline.name.trim();
-					const rawTrace = workspaceSettings['rocketride.pipeBuilder.pipelineTraceLevel'];
-					const traceLevel = rawTrace === 'none' || rawTrace === 'metadata' || rawTrace === 'summary' || rawTrace === 'full' ? rawTrace : 'full';
 					// The developer's own pipeline, run as VS Code runs it: the shared
 					// client stamps no appId, so the run carries the account's developer
 					// id. An organization with none has no name to run under: Play
 					// starts nothing there and the error dialog says where the id
-					// is registered (play)
+					// is registered (play). Play asks for an isolated run, with the
+					// options the canvas's Play sends from the builder settings
 					const shared = ConnectionManager.getInstance().getClient();
 					const account = developerStateOf((shared ?? client).getAccountInfo());
 					const runPipeline = pipeline as unknown as PipelineConfig;
+					const options = playOptions(workspaceSettings);
 					await play({
 						appClient: client,
 						sharedClient: shared,
 						developerId: account.developerId,
-						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, pipelineTraceLevel: traceLevel }),
+						start: (runner) => runner.use({ pipeline: runPipeline, source: sourceId, name, ...options }),
 					});
 				} catch (err) {
-					// Nodes with no connection to use offer Settings where the
-					// connections are chosen (the one action), the nodes listed
-					const auth = authOfferOf(err, name);
-					if (auth) {
-						if (await showConfirm(auth.title, <AuthRequiredMessage offer={auth} />, auth.confirmLabel)) openSettingsAt(ConnectionManager.getInstance(), auth.section);
+					// Nodes that cannot run on the connection they name: no canvas is
+					// under the sidebar, so the offer opens the pipeline in the editor,
+					// where Play shows the dialog that fixes each node in place
+					const offer = sidebarRefusalOf(err, name);
+					if (offer) {
+						if (await showConfirm(offer.title, offer.message, offer.action)) handleOpenFile(filePath);
 						return;
 					}
 					// Any other failure is the error dialog
@@ -492,7 +495,7 @@ const SidebarProvider: React.FC = () => {
 				}
 			}
 		},
-		[client, isConnected, projectVfs, workspaceSettings, showConfirm]
+		[client, isConnected, projectVfs, workspaceSettings, showConfirm, handleOpenFile]
 	);
 
 	/**
@@ -631,7 +634,7 @@ const SidebarProvider: React.FC = () => {
 
 	/** Opens an embedded page by key — the tools' generic page surface.
 	 *  Intro keys derive their title from the page table; everything else
-	 *  ('desktop', 'newapp', 'app:<id>', 'agent:<id>') opens at the key. */
+	 *  ('newapp', 'app:<id>', 'agent:<id>') opens at the key. */
 	const openPage = useCallback((key: string, title?: string) => {
 		const docs = getDocs();
 		if (!docs) return;
@@ -670,7 +673,7 @@ const SidebarProvider: React.FC = () => {
 		appdevApps,
 		appdevFrames,
 		pipelineEntries: {
-			subscribe: (cb: (e: ProjectEntry[]) => void) => {
+			subscribe: (cb: (e: ProjectEntry[] | null) => void) => {
 				entrySubsRef.current.add(cb);
 				cb(entriesCurRef.current);
 				return () => { entrySubsRef.current.delete(cb); };
@@ -687,11 +690,11 @@ const SidebarProvider: React.FC = () => {
 		close: (key: string) => getDocs()?.discardDocument(toolDocUri(toolId, key)),
 	}), []);
 	const channelFor = useCallback((toolId: string) => getToolChannel(toolId, 'sidebar'), []);
-	// Builder mode's sidebar is the Agent module alone, in every frame. It is
-	// not Coder mode's list with the rest left out: that list may not hold the
-	// Agent at all (a person can remove it there), and Builder mode would then
-	// have nothing to show. So the strip is given the Agent as its whole list,
-	// and nothing it does in this mode is written back.
+	// Builder mode's sidebar is the Agent and Pipelines modules, in every
+	// frame. It is not Coder mode's list with the rest left out: that list may
+	// not hold them at all (a person can remove them there), and Builder mode
+	// would then have nothing to show. So the strip is given the two as its
+	// whole list, and nothing it does in this mode is written back.
 	const builderMode = useRocketMode().mode === 'builder';
 	const { builtinItems, builtinStoreRows, toggleBuiltin, focusTool: handleFocusTool, deactivateReplacedTab, announceBuiltinSelected } = useToolStrip({
 		host: 'rocket',
@@ -765,9 +768,9 @@ const SidebarProvider: React.FC = () => {
 	/** Narrows a rail container id to the SidebarView mode union. */
 	const isKnownMode = (id: string | undefined): id is SidebarMode =>
 		id === 'agent' || id === 'apps' || id === 'nodes' || id === 'pipelines' || id === 'toolStore' || !!id?.startsWith('tool:');
-	// Builder mode: the Agent is the selection (the compact drawer has no rail,
-	// so the in-panel strip is hidden below too)
-	const effectiveMode = builderMode ? 'agent' : shellView && isKnownMode(shellView.activeViewId) ? shellView.activeViewId : sidebarMode;
+	// Builder mode: the rail's Pipelines when it is selected, else the Agent
+	// (the compact drawer has no rail, so the in-panel strip is hidden below too)
+	const effectiveMode = builderMode ? (shellView?.activeViewId === BUILTIN_TOOL_IDS.pipelines ? 'pipelines' : 'agent') : shellView && isKnownMode(shellView.activeViewId) ? shellView.activeViewId : sidebarMode;
 
 	// Rail → frame: SELECTING a tool's rail/strip container is REVEAL-ONLY —
 	// bring an already-open document of the tool forward, never create one.

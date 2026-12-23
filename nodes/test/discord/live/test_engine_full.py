@@ -34,9 +34,9 @@ the L3 gates, and ``botUserId`` in the engine id block. Optional gates:
   ``_PG_DATABASE`` (plus ``ROCKETRIDE_DISCORD_PG_PASSWORD`` in the test
   environment): a disposable PostgreSQL container for the capture cases
   (F32..F34). The capture node holds no login of its own: each case adds a
-  ``postgres`` connection to the keyring with these values, chooses it for the
-  node at the person's own level, and deletes it after, as the node test
-  framework does for a node that declares a credential. They drop and create
+  ``postgres`` connection to the keyring with these values, names it in the
+  node's config, and deletes it after, as the node test framework does for a
+  node that declares a credential. They drop and create
   the capture table in that database, and F34 stops and starts the container,
   so they also need ``DISCORD_E2E_PG_DISPOSABLE`` set to exactly
   ``<container>/<database>``, and they refuse a database that holds any other
@@ -54,12 +54,17 @@ import wave
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
-import discord
 import pytest
 
-from .fake_llm import ERROR_TEXT, FINAL_CONTENT, RETRY_ANSWER, FakeLLM
-from .live_support import EngineSession, engine_reachable, live_ids, live_only
-from .test_engine_e2e import SKIP_REASON as L3_SKIP_REASON
+# discord.py, imported past the node package of the same name; skips the
+# module without it, fails when DISCORD_LIVE=1 (see live_support.import_discord_py)
+from .live_support import import_discord_py
+
+discord = import_discord_py()
+
+from .fake_llm import ERROR_TEXT, FINAL_CONTENT, RETRY_ANSWER, FakeLLM  # noqa: E402
+from .live_support import EngineSession, engine_reachable, live_ids, live_only  # noqa: E402
+from .test_engine_e2e import SKIP_REASON as L3_SKIP_REASON  # noqa: E402
 
 TASK_STATE_RUNNING = 3
 PROJECT_ID = '5d1f0e2a-7c3b-4e9a-8f21-6b0c9d4e3a17'
@@ -80,9 +85,8 @@ PG_HOST = os.environ.get('DISCORD_E2E_PG_HOST', '')
 PG_USER = os.environ.get('DISCORD_E2E_PG_USER', '')
 PG_DATABASE = os.environ.get('DISCORD_E2E_PG_DATABASE', '')
 PG_PASSWORD = os.environ.get('ROCKETRIDE_DISCORD_PG_PASSWORD', '')
-#: The token of the bot under test, from the tester's environment: the suite writes it into the pipelines it
-#: starts, with the guild and channel ids of the id map's engine block (nothing fills a ${...} on the
-#: server)
+#: The token of the bot under test, from the tester's environment: the suite adds a Discord connection holding it,
+#: which the pipelines it starts name, with the guild and channel ids of the id map's engine block
 BOT_TOKEN = os.environ.get('ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN', '')
 AI_PIPE = os.environ.get('DISCORD_E2E_AI_PIPE', '')
 
@@ -183,7 +187,6 @@ def _params(config: Dict[str, str], **overrides) -> Dict[str, Any]:
     driver bot allowed, events on, typing off (F09 turns it on).
     """
     params: Dict[str, Any] = {
-        'botToken': BOT_TOKEN,
         'guildIds': [config['guildId']],
         'channelIds': [config['supportChannelId']],
         'allowedBotIds': [config['driverBotId']],
@@ -223,18 +226,21 @@ def _echo(params: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-#: The LLM component's id in every fake-model pipeline: the ``fake_llm`` fixture's connection is chosen for it.
+#: The LLM component's id in every fake-model pipeline.
 FAKE_LLM_NODE_ID = 'llm_1'
+
+#: The name of the ``fake_llm`` fixture's connection, which every fake-model pipeline's LLM node names.
+FAKE_LLM_CONNECTION = f'discord-e2e-fake-llm-{uuid.uuid4().hex[:12]}'
 
 
 def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
     """Discord -> prompt -> llm_openai_api (the scripted fake) -> answers.
 
     The LLM node holds neither the fake's URL nor a key: its service declares
-    an ``openai_compatible`` credential, so it runs on the connection to the
-    fake that the ``fake_llm`` fixture added and chose for it. ``fake`` is
-    that fixture's server: passing it keeps each caller on the fixture, so
-    the connection is in place whenever the pipeline runs.
+    an ``openai_compatible`` credential, so its config names the connection to
+    the fake that the ``fake_llm`` fixture added (``FAKE_LLM_CONNECTION``).
+    ``fake`` is that fixture's server: passing it keeps each caller on the
+    fixture, so the connection is in place whenever the pipeline runs.
     """
     return {
         'schema': 2,
@@ -252,6 +258,7 @@ def _fake(params: Dict[str, Any], fake: FakeLLM) -> Dict[str, Any]:
                 'id': FAKE_LLM_NODE_ID,
                 'provider': 'rocketride.llm_openai_api',
                 'config': {
+                    'connection': FAKE_LLM_CONNECTION,
                     'model': 'fake-e2e',
                     'modelTotalTokens': 32768,
                 },
@@ -282,11 +289,10 @@ def _with_capture(
 
     The database node is connected to the Discord source only, as the node
     README requires of a capture database. It holds no login: its service
-    declares a ``postgres`` credential, so a ``postgres`` connection with the
-    test database's address, user and password is added to the keyring and
-    chosen for the node at the person's own level, under the key the
-    pipeline's dev run reads its choices under, as the node test framework's
-    runner does (``framework/runner.py``). Its id is appended to
+    declares a ``postgres`` credential, so a ``postgres`` connection of the
+    person's own with the test database's address, user and password is added
+    to the keyring and the node's config names it, as the node test
+    framework's runner does (``framework/runner.py``). Its id is appended to
     ``connections`` for the ``capture`` fixture to delete. ``user`` replaces
     ``DISCORD_E2E_PG_USER`` as the database user (same password).
     """
@@ -296,7 +302,7 @@ def _with_capture(
     if source:
         params['captureSource'] = source
 
-    # Step 2: the connection, allowing the write tier and the test database, chosen for the node
+    # Step 2: the connection, allowing the write tier and the test database
     address = urlparse(f'//{PG_HOST}')
     created = engine.run(
         engine.client.credentials.create(
@@ -307,43 +313,54 @@ def _with_capture(
                 'host': address.hostname,
                 'port': address.port or 5432,
                 'user': user or PG_USER,
-                'scopes': ['write', PG_DATABASE],
+                'mayWrite': True,
             },
             secret_fields={'password': PG_PASSWORD},
+            scopes={'database': [PG_DATABASE]},
         ),
         timeout=60,
     )
     connections.append(created['id'])
-    engine.run(
-        engine.client.credentials.choose(
-            f'dev:{pipeline["project_id"]}',
-            CAPTURE_NODE_ID,
-            [{'level': {'kind': 'user'}, 'connectionId': created['id']}],
-        ),
-        timeout=60,
-    )
 
-    # Step 3: the node itself names only its database and table
+    # Step 3: the node names the connection, as the first key of its config, then its database and table
     pipeline['components'].append(
         {
             'id': CAPTURE_NODE_ID,
             'provider': 'rocketride.db_postgres',
-            'config': {'database': PG_DATABASE, 'table': 'discord_events', 'allow_execute': True},
+            'config': {
+                'connection': created['name'],
+                'database': PG_DATABASE,
+                'table': 'discord_events',
+                'allow_execute': True,
+            },
             'control': [{'classType': 'tool', 'from': 'discord_1'}],
         }
     )
     return pipeline
 
 
+def _on_bot_connection(engine: EngineSession, pipeline: Dict[str, Any], token: str) -> Dict[str, Any]:
+    """``pipeline`` with its Discord source naming the session's Discord connection holding ``token``.
+
+    The node holds no bot token of its own; the name is the first key of its config.
+    """
+    source = next(c for c in pipeline['components'] if c['provider'] == 'rocketride.discord')
+    source['config'] = {'connection': engine.bot_connection(token), **source['config']}
+    return pipeline
+
+
 def _start(engine: EngineSession, pipeline: Dict[str, Any]) -> str:
-    """(Re)start ``pipeline`` and wait for the node to log in."""
-    engine.start_pipe(pipeline, mode=f'run-{time.time()}', login_timeout=45)
+    """(Re)start ``pipeline`` on the bot under test and wait for the node to log in."""
+    engine.start_pipe(_on_bot_connection(engine, pipeline, BOT_TOKEN), mode=f'run-{time.time()}', login_timeout=45)
     assert 'logged in as' in engine.login_status, f'node did not log in: {engine.login_status!r}'
     return engine.login_status
 
 
-def _start_raw(engine: EngineSession, pipeline: Dict[str, Any], settle: float = 20) -> Dict[str, Any]:
-    """Start a pipe that may fail on purpose; report what the engine says."""
+def _start_raw(
+    engine: EngineSession, pipeline: Dict[str, Any], settle: float = 20, token: str = BOT_TOKEN
+) -> Dict[str, Any]:
+    """Start a pipe that may fail on purpose, on a Discord connection holding ``token``; report what the engine says."""
+    pipeline = _on_bot_connection(engine, pipeline, token)
     engine.terminate()
     engine.events.clear()
     outcome: Dict[str, Any] = {'error': '', 'status': '', 'state': None}
@@ -493,13 +510,13 @@ def fake_llm(engine):
     """The scripted fake model, and the keyring connection every fake-model pipeline's LLM node runs on.
 
     The connection (``openai_compatible``: the fake's URL and a dummy key) is
-    added and chosen for ``FAKE_LLM_NODE_ID`` at the person's own level under
-    the key the pipeline's dev run reads (``dev:<PROJECT_ID>``), as the node
-    test framework's runner does (``framework/runner.py``). One choice serves
-    the module: every ``_fake`` pipeline has the same project id and node id.
-    Plain http to the loopback fake passes the egress proxy on a server of
-    your own (``egress.allow_private``, on by default there). The connection
-    is deleted after the module, also when a case fails.
+    the person's own, added under ``FAKE_LLM_CONNECTION``, the name every
+    ``_fake`` pipeline's LLM node gives in its config, as the node test
+    framework's runner names a connection (``framework/runner.py``). One
+    connection serves the module. Plain http to the loopback fake passes the
+    egress proxy on a server of your own (``egress.allow_private``, on by
+    default there). The connection is deleted after the module, also when a
+    case fails.
     """
     server = FakeLLM().start()
     connection_id = None
@@ -508,21 +525,13 @@ def fake_llm(engine):
             engine.client.credentials.create(
                 type='openai_compatible',
                 scope='user',
-                name=f'discord-e2e-fake-llm-{uuid.uuid4().hex[:12]}',
+                name=FAKE_LLM_CONNECTION,
                 fields={'url': server.base_url},
                 secret_fields={'apikey': 'sk-fake-e2e'},
             ),
             timeout=60,
         )
         connection_id = created['id']
-        engine.run(
-            engine.client.credentials.choose(
-                f'dev:{PROJECT_ID}',
-                FAKE_LLM_NODE_ID,
-                [{'level': {'kind': 'user'}, 'connectionId': connection_id}],
-            ),
-            timeout=60,
-        )
         yield server
     finally:
         # The task first, then the connection, as the node test framework tears down
@@ -1724,7 +1733,7 @@ def test_f38b_bad_json_channel_list(engine, engine_config):
 def test_f39_token_missing_and_invalid(engine, engine_config):
     rows = []
     for label, token in (('invalid token', 'not-a-real-discord-token'),):
-        outcome = _start_raw(engine, _echo(_params(engine_config, botToken=token)), settle=25)
+        outcome = _start_raw(engine, _echo(_params(engine_config)), settle=25, token=token)
         rows.append((label, outcome))
         engine.terminate()
     alive = engine_reachable(engine_config['engineUri'])
@@ -1734,8 +1743,8 @@ def test_f39_token_missing_and_invalid(engine, engine_config):
     ok = all(clear) and all(no_login) and alive is not False
     _check(
         'F39',
-        'botToken',
-        'invalid token',
+        'bot token',
+        'a Discord connection holding an invalid token',
         'invalid: "login failed (invalid token)"; engine keeps serving',
         ok,
         '; '.join(

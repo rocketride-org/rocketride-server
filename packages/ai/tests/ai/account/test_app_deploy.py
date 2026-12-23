@@ -195,6 +195,15 @@ class _FakeRegistry:
         async def deployments_artifact(org_id, project_id, version):
             return self.artifacts[version]
 
+        async def deployments_version_entries(wanted):
+            # The registry entries of many versions in one read, as both real backends answer it
+            return {
+                (org_id, project_id, version): dict(entry)
+                for org_id, project_id, version in wanted
+                for entry in self.versions
+                if org_id in ('org1', 'local') and int(entry.get('version', 0)) == version
+            }
+
         async def deployments_publish(org_id, project_id, artifact, actor, comment='', metadata=None, state=None):
             self.publish_calls.append({'artifact': artifact, 'actor': actor, 'comment': comment, 'metadata': metadata})
             version = len(self.versions) + 1
@@ -247,6 +256,15 @@ class _FakeRegistry:
                 if int(v.get('version', 0)) == int(version):
                     _assert_review_transition(str(v.get('state') or ''), new_state)
                     v['state'] = new_state
+                    return dict(v)
+            raise KeyError(version)
+
+        async def deployments_set_build(org_id, project_id, version, build):
+            for v in self.versions:
+                if int(v.get('version', 0)) == int(version):
+                    meta = dict(v.get('metadata') or {})
+                    meta['build'] = dict(build)
+                    v['metadata'] = meta
                     return dict(v)
             raise KeyError(version)
 
@@ -333,8 +351,10 @@ class _FakeRegistry:
         for name, fn in (
             ('deployments_versions', deployments_versions),
             ('deployments_artifact', deployments_artifact),
+            ('deployments_version_entries', deployments_version_entries),
             ('deployments_publish', deployments_publish),
             ('set_artifact_state', set_artifact_state),
+            ('deployments_set_build', deployments_set_build),
             ('publish_set', publish_set),
             ('publish_get', publish_get),
             ('publish_of_app', publish_of_app),
@@ -1298,16 +1318,109 @@ async def test_add_withdraws_stale_pending_reviews(registry, content_store):
 
 
 @pytest.mark.asyncio
-async def test_add_without_review_ladder_is_born_ready(registry, content_store, monkeypatch):
+async def test_add_without_review_ladder_promotes_to_ready_after_write(registry, content_store, monkeypatch):
     """Without the review ladder (OSS — the deployer IS the approver) a
-    deployment is born 'ready', the same pre-approved state seeded platform
-    apps get, instead of the ladder's 'private' draft.
+    deployment is born 'private' (state omitted) while content is written and
+    promoted to 'ready' only after all bytes land.
     """
+    from ai.account.file_store import FileStore
+
     monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    publish_kwargs = []
+    real_publish = account_singleton.deployments_publish
+
+    async def spy_publish(*args, **kwargs):
+        publish_kwargs.append(kwargs)
+        return await real_publish(*args, **kwargs)
+
+    states_during_write = []
+    real_write = FileStore.write
+
+    async def spy_write(self, path, data):
+        states_during_write.append(registry.versions[0]['state'])
+        return await real_write(self, path, data)
+
+    monkeypatch.setattr(account_singleton, 'deployments_publish', spy_publish)
+    monkeypatch.setattr(FileStore, 'write', spy_write)
     conn = _FakeConn()
     result = await handle_app_add(conn, _add_request(data=_app_zip()))
     assert result['success'] is True
+    assert len(publish_kwargs) == 1 and 'state' not in publish_kwargs[0]
+    assert states_during_write and set(states_during_write) == {'private'}
     assert registry.versions[0]['state'] == 'ready'
+    assert result['body']['artifact']['state'] == 'ready'
+
+
+@pytest.mark.asyncio
+async def test_add_content_write_failure_without_review_ladder_lands_on_failed(registry, content_store, monkeypatch):
+    """With review_ladder=False, a version born 'private' can still transition to 'failed' when content writes fail."""
+    from ai.account.file_store import FileStore
+
+    monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    real_write = FileStore.write
+
+    async def failing_write(self, path, data):
+        if '/source/' in path:
+            raise OSError('disk full')
+        return await real_write(self, path, data)
+
+    monkeypatch.setattr(FileStore, 'write', failing_write)
+    conn = _FakeConn()
+    result = await handle_app_add(conn, _add_request(data=_app_zip()))
+
+    assert result['success'] is False
+    assert 'marked failed' in result['message']
+    assert registry.versions[0]['state'] == 'failed'
+    assert registry.versions[0]['metadata']['build']['status'] == 'failed'
+    assert registry.versions[0]['metadata']['build']['endedAt']
+    assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+async def test_add_holds_the_upload_lease_across_the_content_write(content_store, monkeypatch):
+    """The app door keeps its upload lease open while the content is written.
+
+    A peer's restart scan that runs mid-upload (a rolling update on a shared
+    store) must leave the row 'private', leased and with its content. After
+    the write the row is 'ready' and the lease file is gone.
+    """
+    import asyncio
+
+    from ai.account.deployment_backend import FileDeploymentBackend
+    from ai.account.file_store import FileStore
+
+    monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    # The real file backend over the test store, not the in-memory registry fake
+    monkeypatch.setattr(account_singleton, '_deployments_backend', None, raising=False)
+    writing = asyncio.Event()
+    release = asyncio.Event()
+    real_write = FileStore.write
+
+    async def blocking_write(self, path, data):
+        if '/source/' in path and not release.is_set():
+            writing.set()
+            await release.wait()
+        return await real_write(self, path, data)
+
+    monkeypatch.setattr(FileStore, 'write', blocking_write)
+    door = asyncio.create_task(handle_app_add(_FakeConn(), _add_request(data=_app_zip())))
+    await asyncio.wait_for(writing.wait(), 5)
+
+    peer = FileDeploymentBackend(Store.instance().raw_store())
+    assert await peer.fail_incomplete_deploys('org1', {'userId': 'peer'}) == 0
+    rows = await peer.versions('org1', 'acme.brandy')
+    assert [r['state'] for r in rows] == ['private']
+    assert rows[0].get('uploadLeaseId')
+    leases = list((content_store / 'orgs/org1/files/.deployments').glob('.upload-*.lease'))
+    assert len(leases) == 1
+    assert any('/bundle/' in p for p in _written(content_store))
+
+    release.set()
+    result = await asyncio.wait_for(door, 5)
+    assert result['success'] is True
+    rows = await peer.versions('org1', 'acme.brandy')
+    assert [r['state'] for r in rows] == ['ready']
+    assert not list((content_store / 'orgs/org1/files/.deployments').glob('.upload-*.lease'))
 
 
 @pytest.mark.asyncio
@@ -1364,10 +1477,41 @@ async def test_add_content_write_failure_flips_row_to_failed(registry, content_s
 
     assert result['success'] is False
     assert 'marked failed' in result['message']
-    # The allocated row was compensated to 'failed' — never publishable
+    # The allocated row was compensated to 'failed' — never publishable or left queued
     assert registry.versions[0]['state'] == 'failed'
+    assert registry.versions[0]['metadata']['build']['status'] == 'failed'
     # The partial bundle write was cleaned up
     assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+async def test_add_content_write_failure_reports_unmarked_when_state_flip_fails(registry, content_store, monkeypatch):
+    """If set_artifact_state fails during compensation, the reply must not falsely claim 'marked failed';
+    if only deployments_set_build fails, the row still flips to 'failed'.
+    """
+    from ai.account.file_store import FileStore
+
+    async def failing_write(self, path, data):
+        raise OSError('disk full')
+
+    async def failing_set_build(*args, **kwargs):
+        raise OSError('meta lock failed')
+
+    monkeypatch.setattr(FileStore, 'write', failing_write)
+    monkeypatch.setattr(account_singleton, 'deployments_set_build', failing_set_build)
+    res_build = await handle_app_add(_FakeConn(), _add_request(data=_app_zip()))
+    assert res_build['success'] is False
+    assert '(version 1 marked failed)' in res_build['message']
+    assert registry.versions[0]['state'] == 'failed'
+
+    async def failing_set_state(*args, **kwargs):
+        raise RuntimeError('transition refused')
+
+    monkeypatch.setattr(account_singleton, 'set_artifact_state', failing_set_state)
+    res_state = await handle_app_add(_FakeConn(), _add_request(data=_app_zip()))
+    assert res_state['success'] is False
+    assert 'could not be marked failed: transition refused' in res_state['message']
+    assert '(version 2 marked failed)' not in res_state['message']
 
 
 # =============================================================================
@@ -1709,6 +1853,24 @@ async def test_submit_and_withdraw_take_a_pipe_whose_json_carries_no_kind(regist
     result = await handle_deploy_app(dev, _request('withdraw', version=1, appId='proj-1'))
     assert result['success'] is True, result
     assert registry.versions[0]['state'] == 'private'
+
+
+@pytest.mark.asyncio
+async def test_submit_refuses_inflight_upload_and_ladderless_private(registry, quiet_push, monkeypatch):
+    from ai.account.app_deploy import _UPLOADING_VERSIONS
+
+    registry.add_version(1, '1.0.0', publisher_id='u1', kind='node', state='private', build=None)
+    dev = _FakeConn(teams=_TEAMS, developer_id='acme')
+    key = ('org1', 'proj-1', 1)
+    _UPLOADING_VERSIONS.add(key)
+    try:
+        refused = await handle_deploy_app(dev, _request('submit', version=1, appId='proj-1'))
+        assert refused['success'] is False and 'still uploading' in refused['message']
+    finally:
+        _UPLOADING_VERSIONS.discard(key)
+    monkeypatch.setattr(account_singleton, 'review_ladder', False, raising=False)
+    refused = await handle_deploy_app(dev, _request('submit', version=1, appId='proj-1'))
+    assert refused['success'] is False and 'not ready to submit' in refused['message']
 
 
 @pytest.mark.asyncio
@@ -2501,7 +2663,7 @@ def test_one_rule_says_which_row_needs_a_subscription():
 
 
 def test_a_platform_dev_tool_needs_a_subscription_whatever_its_mode():
-    """One of the platform's own dev tools is served only with a subscription, except to its own publisher."""
+    """One of the platform's own dev tools is served only with a subscription, except to its own publisher, unless it carries freeOnEveryPlan (exact case)."""
     from ai.account.app_rows import needs_subscription
 
     for mode in ('free', 'paywall', None):
@@ -2510,6 +2672,10 @@ def test_a_platform_dev_tool_needs_a_subscription_whatever_its_mode():
         assert needs_subscription(row, 'org1', 'org1') is False
     plain = {'orgId': 'org1', 'snapshot': {'mode': 'free', 'categories': ['tools']}}
     assert needs_subscription(plain, 'org2', 'org1') is False
+    open_tool = {'orgId': 'org1', 'snapshot': {'mode': 'free', 'categories': ['tools', 'devTool', 'freeOnEveryPlan']}}
+    assert needs_subscription(open_tool, 'org2', 'org1') is False
+    wrong_case = {'orgId': 'org1', 'snapshot': {'mode': 'free', 'categories': ['tools', 'devTool', 'freeoneveryplan']}}
+    assert needs_subscription(wrong_case, 'org2', 'org1') is True
 
 
 def test_another_publishers_dev_tool_follows_its_own_mode():
@@ -2772,6 +2938,34 @@ async def test_resolve_app_pins_most_specific_audience_wins(registry):
     # /apps/<appId>/v<N>/remoteEntry.js from registryVersion themselves.
     assert resolved[0]['registryVersion'] == 2
     assert 'entry' not in resolved[0]
+
+
+@pytest.mark.asyncio
+async def test_resolve_names_the_publisher_by_its_organizations_name_beside_its_developer_id(registry, monkeypatch):
+    """The catalog and an app's detail show who published it by name; ``publisher`` keeps the developer id. An
+    organization with no name on record, or a read that fails, leaves the name out and the entry listed.
+    """
+    registry.add_version(1, '1.0.0', state='ready')
+    registry.seed_publish(AUD_PUBLIC, 1)
+    asked = []
+
+    async def org_names(org_ids):
+        asked.append(sorted(org_ids))
+        return {'org1': 'Acme Inc'}
+
+    monkeypatch.setattr(account_singleton, 'org_names', org_names, raising=False)
+
+    [entry] = await resolve_app_pins('org1', 'u1', [])
+
+    assert (entry['publisher'], entry.get('publisherName')) == ('acme', 'Acme Inc')
+    assert asked == [['org1']]
+
+    async def unreadable(org_ids):
+        raise RuntimeError('the organizations table is down')
+
+    monkeypatch.setattr(account_singleton, 'org_names', unreadable, raising=False)
+    [entry] = await resolve_app_pins('org1', 'u1', [])
+    assert entry['publisher'] == 'acme' and 'publisherName' not in entry
 
 
 @pytest.mark.asyncio
@@ -3240,3 +3434,257 @@ async def test_a_deploy_writes_every_row_as_the_deploying_session_and_answers_no
     assert actors == [('org1', 1, 'u1')]
     states = {int(v['version']): str(v['state']) for v in registry.versions}
     assert states == {1: 'private', 2: 'private'}
+
+
+# =============================================================================
+# WHAT A VERSION USES
+# =============================================================================
+
+#: A model node whose service declares an Anthropic connection scoped by its model.
+_LLM = 'rocketride.llm_test'
+
+
+@pytest.fixture
+def connected(monkeypatch):
+    """_LLM takes a connection; every other node takes none."""
+    from ai.modules.task import task_credentials
+    from ai.modules.task.task_credentials import CredentialDecl, ScopeField
+
+    decl = CredentialDecl('anthropic', (ScopeField('model'),))
+    monkeypatch.setattr(task_credentials, 'service_credential', lambda provider: decl if provider == _LLM else None)
+
+
+def _connected_pipe(project_id, connection='Anthropic'):
+    """A webhook -> _LLM pipe in the file's wrapper form; ``connection`` '' names none."""
+    config = {'model': 'claude-haiku-4-5', **({'connection': connection} if connection else {})}
+    hook = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
+    llm = {'id': 'llm_1', 'provider': _LLM, 'config': config, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+    pipeline = {'schema': 2, 'project_id': project_id, 'source': 'webhook_1', 'components': [hook, llm]}
+    return json.dumps({'pipeline': pipeline})
+
+
+@pytest.mark.asyncio
+async def test_add_records_what_each_pipe_uses_and_a_client_sent_record_never_stands(
+    registry, content_store, connected
+):
+    """metadata.uses is the server's: every pipe of the bundle, each entry naming its file; the reply carries it."""
+    forged = [{'node': 'evil', 'type': 'anthropic', 'name': 'Theirs'}]
+    data = _app_zip(
+        files={'pipelines/a.pipe': _connected_pipe('a'), 'shared/b.pipe': _connected_pipe('b', connection='Other')}
+    )
+    result = await handle_app_add(_FakeConn(), _add_request(data=data, metadata={'projectId': 'wc-1', 'uses': forged}))
+
+    assert result['success'] is True
+    uses = registry.publish_calls[0]['metadata']['uses']
+    assert [(use['pipe'], use['node'], use['type'], use['name']) for use in uses] == [
+        ('pipelines/a.pipe', 'llm_1', 'anthropic', 'Anthropic'),
+        ('shared/b.pipe', 'llm_1', 'anthropic', 'Other'),
+    ]
+    assert uses[0]['settings'] == {'model': 'claude-haiku-4-5'} and uses[0]['platformNode'] is True
+    assert result['body']['artifact']['uses'] == uses
+
+
+@pytest.mark.asyncio
+async def test_add_refuses_a_pipe_whose_node_names_no_connection_naming_the_file_and_the_node(
+    registry, content_store, connected
+):
+    """Its first run would refuse the node: the deploy refuses the version, naming the file and the node."""
+    data = _app_zip(files={'pipelines/a.pipe': _connected_pipe('a'), 'pipelines/b.pipe': _connected_pipe('b', '')})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'].startswith('pipelines/b.pipe: Node "llm_1" takes a')
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
+@pytest.fixture
+def rail_connected(monkeypatch):
+    """_LLM is a node the rail alone serves: its declaration is known only once the request resolved it."""
+    from ai.modules.task import node_store, task_credentials
+    from ai.modules.task.task_credentials import CredentialDecl, ScopeField
+
+    decl = CredentialDecl('anthropic', (ScopeField('model'),))
+
+    async def resolve(account_info, pipeline, *, strict=True):
+        named = {component.get('provider') for component in pipeline.get('components') or []}
+        return {_LLM: {'definition': {}, 'entry': {}, 'schema': {}}} if _LLM in named else {}
+
+    monkeypatch.setattr(node_store, 'resolve', resolve)
+    monkeypatch.setattr(
+        task_credentials,
+        'service_credential',
+        lambda provider: decl if provider == _LLM and _LLM in node_store._resolved.get() else None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_add_reads_a_rail_nodes_connection_before_it_checks_and_records_the_pipes(
+    registry, content_store, rail_connected
+):
+    """A node the rail serves is resolved for the bundle's pipes: one naming no connection is refused, one is recorded."""
+    unnamed = _app_zip(files={'pipelines/a.pipe': _connected_pipe('a', '')})
+    named = _app_zip(files={'pipelines/a.pipe': _connected_pipe('a')})
+
+    refused = await handle_app_add(_FakeConn(), _add_request(data=unnamed))
+    added = await handle_app_add(_FakeConn(), _add_request(data=named))
+
+    recorded = [(use['node'], use['name']) for use in registry.publish_calls[0]['metadata']['uses']]
+    assert (refused['success'], len(registry.publish_calls), recorded) == (False, 1, [('llm_1', 'Anthropic')])
+    assert added['success'] is True
+
+
+def test_a_rail_row_carries_the_versions_record_and_none_when_it_has_none():
+    use = {'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'pipe': 'pipelines/a.pipe'}
+
+    assert _rail_entry({'version': 1, 'metadata': {'uses': [use]}}, {})['uses'] == [use]
+    assert 'uses' not in _rail_entry({'version': 1, 'metadata': {}}, {})
+
+
+class _Ring:
+    """A keyring whose only connection is the caller's own Anthropic."""
+
+    def named(self, *, org_id, levels, provider, name):
+        from ai.credentials.keyring import AccountRef
+
+        if ('user', 'u1') in levels and provider == 'anthropic':
+            return AccountRef('row-1', 'user', 'anthropic', name, '', {}, {}, status='active')
+        return None
+
+
+@pytest.fixture
+def keyring():
+    """The registered keyring; removed after."""
+    from ai.credentials.keyring import set_keyring_backend
+
+    set_keyring_backend(_Ring())
+    yield
+    set_keyring_backend(None)
+
+
+@pytest.mark.asyncio
+async def test_publishing_answers_what_the_version_uses_and_what_its_audience_lacks(registry, quiet_push, keyring):
+    """A team is offered the team's and the workspace's connections: the publisher's own does not reach it."""
+    use = {'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'pipe': 'pipelines/a.pipe'}
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+    registry.versions[0]['metadata']['uses'] = [use]
+    conn = _FakeConn(teams=_TEAMS)
+
+    to_team = await handle_deploy_app(conn, _request('publish', version=1, target='@Development'))
+    to_me = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert (to_team['body']['uses'], to_team['body']['unavailable']) == ([use], [{**use, 'reason': 'name_not_found'}])
+    assert (to_me['body']['uses'], to_me['body']['unavailable']) == ([use], [])
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_entry_carries_what_its_version_uses_and_nothing_where_none_was_recorded(registry):
+    """The Catalog and the app's detail read the winning version's record; one recorded before it says nothing."""
+    use = {'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'pipe': 'pipelines/a.pipe'}
+    registry.add_version(1, '1.0.0', state='private')
+    registry.seed_publish({'type': 'org', 'id': 'org1'}, 1)
+    (before,) = await resolve_app_pins('org1', 'u1', [])
+
+    registry.versions[0]['metadata']['uses'] = [use]
+    (after,) = await resolve_app_pins('org1', 'u1', [])
+
+    assert 'uses' not in before and after['uses'] == [use]
+
+
+@pytest.mark.asyncio
+async def test_publishing_a_version_that_records_nothing_answers_neither(registry, quiet_push, keyring):
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+
+    result = await handle_deploy_app(_FakeConn(teams=_TEAMS), _request('publish', version=1, target='@Development'))
+
+    assert result['success'] is True
+    assert 'uses' not in result['body'] and 'unavailable' not in result['body']
+
+
+# =============================================================================
+# THE CHECK BEFORE PUBLISHING (rrext_deploy_app uses)
+# =============================================================================
+
+#: One recorded use of an app version: the Anthropic connection named "Anthropic", in one of its pipes.
+_USE = {'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'pipe': 'pipelines/a.pipe'}
+
+
+def _admin_conn():
+    """The caller, an admin of the organization, in the Development team."""
+    conn = _FakeConn(teams=_TEAMS)
+    conn._account_info.organization['permissions'] = ['org.admin']
+    return conn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('target', 'lacking'),
+    [
+        # A team and the workspace read their own levels: the publisher's own connection reaches neither
+        ('@Development', [{**_USE, 'reason': 'name_not_found'}]),
+        ('@org', [{**_USE, 'reason': 'name_not_found'}]),
+        # A personal space reads the publisher's own levels
+        ('@me', []),
+    ],
+)
+async def test_the_check_answers_what_the_publish_to_that_audience_answers(
+    registry, quiet_push, keyring, target, lacking
+):
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+    registry.versions[0]['metadata']['uses'] = [_USE]
+    conn = _admin_conn()
+
+    check = await handle_deploy_app(conn, _request('uses', version=1, target=target))
+    published = await handle_deploy_app(conn, _request('publish', version=1, target=target))
+
+    assert check == {'success': True, 'body': {'uses': [_USE], 'unavailable': lacking}}
+    assert check['body'] == {key: published['body'][key] for key in ('uses', 'unavailable')}
+
+
+@pytest.mark.asyncio
+async def test_the_check_stores_nothing(registry, quiet_push, keyring):
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+    registry.versions[0]['metadata']['uses'] = [_USE]
+    versions = [dict(entry) for entry in registry.versions]
+
+    check = await handle_deploy_app(_FakeConn(teams=_TEAMS), _request('uses', version=1, target='@Development'))
+
+    assert check == {'success': True, 'body': {'uses': [_USE], 'unavailable': [{**_USE, 'reason': 'name_not_found'}]}}
+    assert (registry.set_calls, registry.publishes, registry.history, quiet_push) == ([], {}, [], [])
+    assert registry.versions == versions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('teams', 'target'),
+    [
+        # A member of the team without the right to publish an app to it
+        ([{'id': 't1', 'name': 'Development', 'permissions': []}], '@Development'),
+        # Not the workspace's admin
+        (_TEAMS, '@org'),
+    ],
+)
+async def test_a_person_who_may_not_publish_there_is_refused_as_the_publish_refuses_them(
+    registry, quiet_push, keyring, teams, target
+):
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='private')
+    registry.versions[0]['metadata']['uses'] = [_USE]
+    conn = _FakeConn(teams=teams)
+
+    check = await handle_deploy_app(conn, _request('uses', version=1, target=target))
+    published = await handle_deploy_app(conn, _request('publish', version=1, target=target))
+
+    assert check == published and check['success'] is False
+    assert registry.set_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_version_the_person_may_not_reach_is_refused_as_the_publish_refuses_it(registry, quiet_push, keyring):
+    # Another developer's version, published to none of the caller's audiences: no personal pin of it
+    registry.add_version(1, '1.0.0', publisher_id='dev1', state='private')
+    conn = _FakeConn(teams=_TEAMS)
+
+    check = await handle_deploy_app(conn, _request('uses', version=1, target='@me'))
+    published = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert check == published and check['success'] is False
+    assert registry.set_calls == []

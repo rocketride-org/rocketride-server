@@ -49,9 +49,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import re
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -59,6 +60,8 @@ import rocketlib
 from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
+import ai.account
+from ai.account.base import OutOfCreditsError
 from ai.account.models import AccountInfo
 from ai.constants import CONST_ENGINE_IDLE_TTL
 from ai.modules.task import task_server as task_server_module
@@ -112,6 +115,13 @@ def _instruction(tone: str) -> str:
 def _toned(tone: str = 'dry') -> Dict[str, Any]:
     """The pipeline whose prompt instructions are one written instruction for ``tone``."""
     return _pipeline(instructions=[_instruction(tone)])
+
+
+def _numbered(size: Any) -> Dict[str, Any]:
+    """The pipeline with one number in the prompt's config."""
+    pipeline = _pipeline()
+    pipeline['components'][1]['config']['size'] = size
+    return pipeline
 
 
 async def _restart(ts, control, pipeline, *, user='user-a', **arguments) -> Dict[str, Any]:
@@ -644,7 +654,7 @@ async def test_a_restart_with_another_written_value_on_a_request_source_keeps_th
     ts = _server()
     control = await _start_toned(ts)
     engine, old_key = control.task, control.global_key
-    assert not engine.shared and not engine.self_driven
+    assert engine.shared and not engine.self_driven
 
     result = await _restart(ts, control, _toned('warm'))
     await global_key_tests._drain(ts)
@@ -1072,9 +1082,11 @@ async def test_a_request_waiting_for_its_engine_when_a_restart_moves_the_spec_is
     await sharing._idle_out(ts, clock)
     assert control.dormant
 
-    async def slow_acquire(key, build, hold, address=''):
+    async def slow_acquire(key, build, hold, address='', before_build=None):
         """The start gate, with a restart landing while the request waits in it."""
-        # The restart lands while this request is in the start gate
+        # The restart lands while this request is in the start gate, after its credit was asked
+        if before_build is not None:
+            await before_build()
         await _restart(ts, control, _rewired())
         engine = build()
         hold(engine)
@@ -1263,7 +1275,8 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
     Start the toned pipeline once per tone, all of them passing the lookup before any registers.
 
     Another project of the same shape holds the engine's start gate while the calls pass the lookup (no control of
-    theirs exists yet) and queue behind it; only then is the gate released.
+    theirs exists yet): the first queues behind it in the gate, the others behind the first in the pipe's
+    admission; only then is the gate released.
 
     Args:
         ts: The server.
@@ -1293,16 +1306,30 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
 
     monkeypatch.setattr(TaskEngine, 'start_task', held_start)
     arrivals = []
+    admissions: List[str] = []
     try_start_lock = ts._engines.try_start_lock
+    control_start_lock = ts._engines.control_start_lock
+
+    def arrived_all() -> None:
+        """Signal once every call waits: at the gate, or behind another call of its pipe in the admission."""
+        queued = len(admissions) - len(set(admissions))
+        if len(arrivals) + queued == expected:
+            all_arrived.set()
 
     async def counting(key):
         """The gate's lock, counting who reached it and signalling when everyone has."""
         arrivals.append(key)
-        if len(arrivals) == expected:
-            all_arrived.set()
+        arrived_all()
         return await try_start_lock(key)
 
+    def admitting(key):
+        """The pipe's admission, counting who reached it and signalling when everyone has."""
+        admissions.append(key)
+        arrived_all()
+        return control_start_lock(key)
+
     monkeypatch.setattr(ts._engines, 'try_start_lock', counting)
+    monkeypatch.setattr(ts._engines, 'control_start_lock', admitting)
 
     # Step 2: the holder, then the calls, every one of them queued at the gate before it opens
     def start(pipeline, tone):
@@ -1399,10 +1426,10 @@ async def test_a_restart_that_shortens_the_ttl_runs_it_from_the_restart(catalog,
     # 59 s on it is still there; at 60 s it goes
     clock.advance(59)
     await ts._ttl_cycle()
-    assert ts._task_control[control.key] is control
+    assert ts._task_control[control.key] is control and control.live
     clock.advance(1)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert not control.live
 
 
 @pytest.mark.asyncio
@@ -1419,12 +1446,12 @@ async def test_a_restart_that_keeps_its_ttl_counts_as_activity(catalog, engines,
     # 20 s on, 610 s after the last request, it is still there: its clock runs from the restart
     clock.advance(20)
     await ts._ttl_cycle()
-    assert ts._task_control.get(control.key) is control
+    assert ts._task_control.get(control.key) is control and control.live
 
     # A whole ttl after the restart it goes
     clock.advance(580)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert not control.live
 
 
 @pytest.mark.asyncio
@@ -1442,12 +1469,12 @@ async def test_a_use_that_attaches_to_the_live_control_counts_as_activity(catalo
     # 20 s on, 610 s after the last request, it is still there: its clock runs from the attach
     clock.advance(20)
     await ts._ttl_cycle()
-    assert ts._task_control.get(control.key) is control
+    assert ts._task_control.get(control.key) is control and control.live
 
     # A whole ttl after the attach it goes
     clock.advance(580)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert not control.live
 
 
 @pytest.mark.asyncio
@@ -1585,7 +1612,7 @@ def _held_stop(monkeypatch) -> SimpleNamespace:
         """The event set once ``engine``'s own stop has finished."""
         return torn_down.setdefault(id(engine), asyncio.Event())
 
-    async def stop(self, reason='user'):
+    async def stop(self, reason='user', graceful=False):
         """A stop held at the gate: the engine reads stopping until the test releases it."""
         held.stopped.append((self, reason))
         self.state = EngineState.STOPPING
@@ -1640,7 +1667,10 @@ async def test_a_restart_while_a_terminate_stops_the_engine_is_refused_and_the_s
 async def test_a_restart_while_an_idle_expiry_stops_the_engine_is_refused_and_the_control_goes(
     catalog, engines, clock, monkeypatch
 ):
-    """The idle expiry stops through the same path: a restart meanwhile cannot keep the expired task alive."""
+    """The idle expiry stops through the same path: a restart meanwhile cannot keep the expired task alive.
+
+    A ttl stop does not wait for the teardown: the ended control is the cleanup pass's to remove.
+    """
     # A control with a 60 s ttl whose engine stop the test holds
     ts = _server()
     control = await _start(ts, _pipeline(), ttl=60)
@@ -1657,13 +1687,13 @@ async def test_a_restart_while_an_idle_expiry_stops_the_engine_is_refused_and_th
         await _restart(ts, control, _pipeline())
     assert err.value.code == TaskError.STOPPED and not control.moved
 
-    # Released, the pass and its stop, which runs as a task of its own (_ttl_stop), end at once: the control
-    # removed and its engine the only one stopped or waited on
+    # Released, the pass and its stop, which runs as a task of its own (_ttl_stop), end at once: its engine the
+    # only one stopped, no teardown waited on, the control ended and no longer marked stopping
     held.gate.set()
     await asyncio.wait_for(cycle, 5)
     await asyncio.wait_for(asyncio.gather(*ts._ttl_stops), 5)
-    assert held.stopped == [(engine, 'ttl')] and held.waited == [engine]
-    assert control.key not in ts._task_control
+    assert held.stopped == [(engine, 'ttl')] and held.waited == []
+    assert not control.live and control.stopping == 0 and control.task is engine
 
 
 @pytest.mark.asyncio
@@ -2356,7 +2386,6 @@ async def _team_run(ts, pipeline, *, person: str = 'user-a'):
         user_id=person,
         team_id='team-1',
         org_id='org-1',
-        run_kind='deploy',
         owner_kind='team',
         rung='team',
         developer_id='acme',
@@ -2396,6 +2425,23 @@ async def test_another_person_restarting_a_persons_team_run_with_another_node_is
 
     assert 'Only the person this run belongs to' in str(err.value)
     assert getattr(err.value, 'code', None) == TaskError.PERMISSION_DENIED
+    assert _snapshot(control) == before and engines == []
+
+
+@pytest.mark.asyncio
+async def test_a_restart_whose_org_may_not_spend_is_refused_and_leaves_the_run_as_it_was(catalog, engines, monkeypatch):
+    """The person restarts their team run with another instruction: the run's paying org is asked, and refuses."""
+    ts = _server()
+    control = await _team_run(ts, _toned('dry'))
+    before = _snapshot(control)
+    check = AsyncMock(return_value='Out of credits')
+    monkeypatch.setattr(ai.account.account, 'check_spend', check, raising=False)
+
+    with pytest.raises(OutOfCreditsError) as err:
+        await _restart_as(ts, control, _toned('warm'), _person('user-a'))
+
+    assert err.value.code == 'OUT_OF_CREDITS'
+    check.assert_awaited_once_with('org-1')
     assert _snapshot(control) == before and engines == []
 
 
@@ -2446,6 +2492,74 @@ async def test_another_person_restarting_with_the_same_pipeline_reordered_is_acc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('person', ['user-a', 'user-b'], ids=['own person', 'teammate'])
+async def test_a_restart_with_the_deployed_file_is_no_change_however_it_spells_whole_numbers(catalog, engines, person):
+    """The version holds 1, the file it was deployed from says 1.0: the run keeps its pipeline and its global key."""
+    ts = _server()
+    control = await _team_run(ts, _numbered(1))
+    stored, key = json.dumps(control.pipeline, sort_keys=True), control.global_key
+
+    await _restart_as(ts, control, _numbered(1.0), _person(person))
+
+    assert (json.dumps(control.pipeline, sort_keys=True), control.global_key) == (stored, key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('person', ['user-a', 'user-b'], ids=['own person', 'teammate'])
+@pytest.mark.parametrize('sent', [[1.0, 1e20], [1, 10**20]], ids=['python', 'typescript'])
+async def test_a_number_the_engine_takes_only_as_a_float_is_no_change_either(catalog, engines, person, sent):
+    """The version holds 1e+20; JavaScript sends its 21 digits, which the engine cannot take as an integer."""
+    ts = _server()
+    control = await _team_run(ts, _numbered([1, 1e20]))
+    stored, key = json.dumps(control.pipeline, sort_keys=True), control.global_key
+
+    await _restart_as(ts, control, _numbered(sent), _person(person))
+
+    assert (json.dumps(control.pipeline, sort_keys=True), control.global_key) == (stored, key)
+
+
+@pytest.mark.asyncio
+async def test_a_restart_with_the_deployed_file_and_an_edit_changes_only_the_edit(catalog, engines):
+    """The file says 1.0 and has one thing more than the version (the store block, a moved view): no number changes."""
+    ts = _server()
+    control = await _team_run(ts, _numbered(1))
+    key = control.global_key
+
+    await _restart_as(ts, control, {**_numbered(1.0), 'viewport': {'x': 5.0}}, _person('user-a'))
+
+    assert control.global_key == key and control.pipeline['viewport'] == {'x': 5}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('number', [2.0, True, 1.5])
+async def test_another_person_restarting_with_another_number_is_still_refused(catalog, engines, number):
+    """Only the spelling is forgiven: another number, or true for 1, is a changed pipeline."""
+    ts = _server()
+    control = await _team_run(ts, _numbered(1))
+    with pytest.raises(PermissionError):
+        await _restart_as(ts, control, _numbered(number), _person('user-b'))
+
+
+@pytest.mark.asyncio
+async def test_a_run_of_a_version_stored_with_1_0_is_compared_as_written(catalog, engines):
+    """A version stored before the rule holds 1.0: a teammate still restarts it with its file, 1.0 and all."""
+    ts = _server()
+    control = await _team_run(ts, _numbered(1.0))
+    await _restart_as(ts, control, _numbered(1.0), _person('user-b'))
+    assert json.dumps(control.pipeline['components'][1]['config']['size']) == '1.0'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('started', 'sent'), [(1, 1.0), (1.0, 1)])
+async def test_a_run_of_a_file_takes_the_number_as_its_person_writes_it(catalog, engines, started, sent):
+    """No version stands behind a development run, so what its person sends is what it runs."""
+    ts = _server()
+    control = await _start(ts, _numbered(started))
+    await _restart(ts, control, _numbered(sent))
+    assert json.dumps(control.pipeline['components'][1]['config']['size']) == json.dumps(sent)
+
+
+@pytest.mark.asyncio
 async def test_another_persons_accepted_restart_leaves_whose_run_it_is_unchanged(catalog, engines):
     """
     A teammate restarts user-a's team run unchanged: the run is still user-a's, and the restarter owns nothing of it.
@@ -2481,29 +2595,6 @@ async def test_another_person_restarting_unchanged_with_an_env_keeps_the_run_exa
 
 
 @pytest.mark.asyncio
-async def test_another_persons_restart_records_no_requirements_and_the_persons_own_restart_does(
-    catalog, engines, monkeypatch
-):
-    """Another person's restart runs the run's own pipeline: it records none, so a refused one cannot overwrite the person's."""
-    calls = []
-    real = task_server_module.resolve_credentials
-
-    async def resolve(control, told=None, *, record=True):
-        calls.append(record)
-        return await real(control, told, record=record)
-
-    monkeypatch.setattr(task_server_module, 'resolve_credentials', resolve)
-    ts = _server()
-    control = await _team_run(ts, _pipeline())
-    calls.clear()
-
-    await _restart_as(ts, control, _pipeline(), _person('user-b'))
-    await _restart_as(ts, control, _pipeline(), _person('user-a'))
-
-    assert calls == [False, True]
-
-
-@pytest.mark.asyncio
 async def test_another_persons_restart_is_refused_when_the_runs_person_restarted_it_meanwhile(
     catalog, engines, monkeypatch
 ):
@@ -2519,8 +2610,8 @@ async def test_another_persons_restart_is_refused_when_the_runs_person_restarted
     entered, gate = asyncio.Event(), asyncio.Event()
 
     async def held(self, candidate, launch_args, **kwargs):
-        # Only another person's restart records no requirements: that one waits in its build
-        if kwargs.get('record') is False:
+        # The teammate's restart, told to them: that one waits in its build
+        if getattr(kwargs.get('told'), 'userId', '') == 'user-b':
             entered.set()
             await gate.wait()
         return await build(self, candidate, launch_args, **kwargs)
@@ -2605,15 +2696,14 @@ async def test_a_run_with_no_person_is_restarted_with_a_change_by_a_teammate(cat
 
 
 @pytest.mark.asyncio
-async def test_a_refused_restart_writes_no_requirement_and_names_no_connection(catalog, engines, monkeypatch):
-    """Refused before anything resolves: the person's requirements are not written and no connection id goes out."""
-    written = []
+async def test_a_refused_restart_looks_no_connection_up_and_names_none(catalog, engines, monkeypatch):
+    """Refused before anything resolves: no connection is looked up and no connection id goes out."""
+    resolved = []
 
-    async def resolve(control):
-        # What the credential step does for a node of the person's: it writes
-        # the pipeline's nodes as the person's requirements, then refuses
+    async def resolve(control, told=None):
+        # What the credential step does for a node of the person's: it looks the node's name up, then refuses
         # naming the person's connection
-        written.append((control.userId, [component['id'] for component in control.pipeline['components']]))
+        resolved.append((control.userId, [component['id'] for component in control.pipeline['components']]))
         raise TaskError(
             TaskError.AUTH_REQUIRED,
             'The pipeline needs a credential for prompt_2',
@@ -2627,15 +2717,15 @@ async def test_a_refused_restart_writes_no_requirement_and_names_no_connection(c
     with pytest.raises(PermissionError) as err:
         await _restart_as(ts, control, _one_more_node(), _person('user-b'))
 
-    assert written == []
+    assert resolved == []
     assert getattr(err.value, 'missing', None) is None and 'row-of-user-a' not in str(err.value)
 
 
 @pytest.mark.asyncio
 async def test_another_persons_restart_keeps_the_runs_threads(catalog, engines):
-    """user-a's @spec run on 8 threads, restarted by sys.admin asking for 2: it stays on its engine of 8."""
+    """user-a's isolated @spec run on 8 threads, restarted by sys.admin asking for 2: it stays on its engine of 8."""
     ts = _server()
-    control = await _start(ts, _pipeline(), user='user-a', threads=8)
+    control = await _start(ts, _pipeline(), user='user-a', threads=8, args=['--isolated'])
     engine = control.task
     assert engine._threads == 8
 
@@ -2646,15 +2736,15 @@ async def test_another_persons_restart_keeps_the_runs_threads(catalog, engines):
 
 @pytest.mark.asyncio
 async def test_another_persons_restart_keeps_the_runs_arguments(catalog, engines):
-    """user-a's @spec run with its own engine arguments, restarted by sys.admin with others: the run's stay."""
+    """user-a's isolated @spec run with its own engine arguments, restarted by sys.admin with others: the run's stay."""
     ts = _server()
-    control = await _start(ts, _pipeline(), user='user-a', args=['--alpha'])
+    control = await _start(ts, _pipeline(), user='user-a', args=['--isolated', '--alpha'])
     engine = control.task
 
     result = await _restart_as(ts, control, _pipeline(), _person('user-z', sys_admin=True), args=['--beta'])
 
     assert result['engineKey'] == engine.engine_key and control.task is engine and not control.moved
-    assert engine._launch_args.get('args') == ['--alpha']
+    assert engine._launch_args.get('args') == ['--isolated', '--alpha']
 
 
 @pytest.mark.asyncio
@@ -2849,3 +2939,81 @@ async def test_a_version_whose_source_drives_itself_as_built_is_not_repointed_by
 
     assert reason == 'superseded'
     assert control.version == 1 and resolve_tests._instructions(control) == ['v1'] and control.restarting is None
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_restart_finishing_checks_late_does_not_overwrite_a_newer_one(catalog, engines):
+    """Two restarts overlap in _build_spec; the earlier one finishes second and leaves the newer spec in place."""
+    ts = _server()
+    control = await _start(ts, _pipeline(instructions=['S1']))
+    listener = _task_listener(ts)
+    entered, release = asyncio.Event(), asyncio.Event()
+    build = ts._build_spec
+
+    async def slow_first(candidate, *args, **kwargs):
+        shape = await build(candidate, *args, **kwargs)
+        if 'S2' in str(candidate.pipeline):
+            entered.set()
+            await release.wait()
+        return shape
+
+    ts._build_spec = slow_first
+    s2 = _rewired()
+    s2['components'][1]['config']['instructions'] = ['S2']
+    first = asyncio.ensure_future(_restart(ts, control, s2, ttl=120))
+    try:
+        await _reach_or_join(entered, first)
+        await _restart(ts, control, _pipeline(instructions=['S3']), ttl=60)
+    finally:
+        release.set()
+    await asyncio.wait_for(first, 5)
+
+    assert 'S3' in str(control.pipeline) and 'S2' not in str(control.pipeline)
+    assert control.ttl == 60 and not control.moved and control.restarting is None
+    assert [action for action, _, _ in _task_events(listener)] == ['restart']
+
+
+@pytest.mark.asyncio
+async def test_a_later_restart_failing_checks_does_not_supersede_an_earlier_one(catalog, engines):
+    """A later restart that fails _build_spec never prevents an earlier in-flight restart from applying."""
+    ts = _server()
+    control = await _start(ts, _pipeline(instructions=['S1']))
+    entered, release = asyncio.Event(), asyncio.Event()
+    build = ts._build_spec
+
+    async def gated_build(candidate, *args, **kwargs):
+        if 'S2' in str(candidate.pipeline):
+            entered.set()
+            await release.wait()
+        elif 'S3' in str(candidate.pipeline):
+            raise ValueError('bad later spec')
+        return await build(candidate, *args, **kwargs)
+
+    ts._build_spec = gated_build
+    first = asyncio.ensure_future(_restart(ts, control, _pipeline(instructions=['S2'])))
+    try:
+        await _reach_or_join(entered, first)
+        with pytest.raises(ValueError, match='bad later spec'):
+            await _restart(ts, control, _pipeline(instructions=['S3']))
+    finally:
+        release.set()
+    await asyncio.wait_for(first, 5)
+
+    assert 'S2' in str(control.pipeline)
+
+
+@pytest.mark.asyncio
+async def test_a_later_restart_failing_settle_drains_still_marks_applied(catalog, engines):
+    """A failure in settle_drains after put_spec commits still records restart_applied."""
+    ts = _server()
+    control = await _start(ts, _pipeline(instructions=['S1']))
+
+    async def fail_drain(_control):
+        raise RuntimeError('drain failed')
+
+    ts.settle_drains = fail_drain
+    s3 = _rewired()
+    s3['components'][1]['config']['instructions'] = ['S3']
+    with pytest.raises(RuntimeError, match='drain failed'):
+        await _restart(ts, control, s3)
+    assert 'S3' in str(control.pipeline) and control.restart_applied == 1

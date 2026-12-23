@@ -77,22 +77,30 @@ the types you want, as in the example above.
 
 ### Subscription scope
 
-Replace `token: "*"` to narrow or widen what you receive. The scope IS the
-kind: adding `teamId` addresses the team's DEPLOYED run of the pipeline;
-omitting it addresses your own dev run (there is no run-kind argument).
+Replace `token: "*"` to narrow or widen what you receive. A `projectId` +
+`source` subscription selects one run by `teamId` and `runKind`:
+
+- With `teamId`, it addresses a DEPLOYED run: a team id (or `=team/<tid>`)
+  is that team's run, `=org/<oid>` the org's (its admins only), and your own
+  `=user/<uid>` your personal (`@me`) published run. A deployment row's
+  `teamId` can be passed back unchanged. `runKind` is ignored.
+- Without `teamId`, it addresses your own runs: omitting `runKind` (or
+  `"dev"`) selects your run of a pipeline you sent, and `runKind: "deploy"`
+  your run of your personal (`@me`) publication.
 
 | Scope                      | Set with                                    | Receives                                       |
 | -------------------------- | ------------------------------------------- | ---------------------------------------------- |
 | One running control        | `token` (the control id; a restart keeps it) | Events for that control only |
-| Your dev run (any restart) | `projectId` + `source`                      | Your own dev run of that pipeline              |
+| Your sent run (any restart) | `projectId` + `source`                     | Your own run of that pipeline, as you sent it  |
+| Your personal published run | `projectId` + `source` + `runKind: "deploy"` | Your run of your `@me` publication of the pipeline |
 | A team's deployed run      | `teamId` + `projectId` + `source`           | That team's deploy run of the pipeline         |
 | One pipe within a pipeline | `projectId` + `source` + `pipeId`           | That one pipe                                  |
-| All sources in a project   | `projectId` + `source: "*"` (+ `teamId`)    | Project-wide within the chosen scope           |
+| All sources in a project   | `projectId` + `source: "*"` (+ `teamId` or `runKind`) | Project-wide within the chosen scope |
 | All your tasks             | `token: "*"`                                | Everything your token owns                     |
 
-A project/source subscription only ever receives YOUR OWN dev runs —
-another user's dev run of the same pipeline is watchable only via its task
-token.
+Without `teamId`, a project/source subscription only ever receives YOUR OWN
+runs — another user's run of the same pipeline is watchable only via its
+task token.
 
 ### Seeded on subscribe
 
@@ -250,6 +258,7 @@ component's entry and exit with its lane data and any error.
   pipes: string[],                         // current component stack for this pipe
   component?: string,                      // component this op refers to (on "leave", the leaving one) — pair enter/leave by identity, not stack position
   traceId: string,                         // the request tree (never reused; opaque)
+  traceLevel?: string,                     // the level this request ran at
   trace: { lane?: string, data?: object, result?: string, error?: string },
   result?: PIPELINE_RESULT,                // on op === "end", level >= summary
   controlId: string,                       // the receiving control
@@ -263,6 +272,15 @@ component's entry and exit with its lane data and any error.
 flatten it. Group frames by `traceId`, not `id`: a slot serves many requests in
 turn. The trace level is per control, so on an engine several controls hold,
 each receives flow only for its own requests and at its own level.
+
+Three places name a trace level, and each says something else:
+
+- `traceLevel` on the `run-begin` event: the level the run was started with. It never changes.
+- `traceLevel` on an event that carries a `traceId`: the level that one request ran at, its own or else the
+  run's. It is left out when the server cannot tell the request: more than five seconds after it closed, or, until
+  it is answered, when its engine was started again just before it was sent.
+- `traceLevel` of a chapter: the level the run was started with, or a higher one that a request in it was recorded
+  at. It rises while the run is live and never falls.
 
 The lifecycle lanes (`open`, `closing`, `close`) are dispatched from the pipe head in
 dependency order — `closing`/`close` upstream-first, `open` downstream-first — so their
@@ -282,7 +300,7 @@ repeats once per invocation, each invocation being its own pass).
 
 Nodes call `self.instance.sendSSE(type, **data)` to send custom updates
 ("thinking", "tool_call", progress, …) to the caller. The body is
-`{ pipeId, traceId, type, data }`, delivered to the control whose request
+`{ pipeId, traceId, traceLevel?, type, data }`, delivered to the control whose request
 produced it and to no other; correlate by `traceId`. The schema of `data` is
 intentionally open: interpret it per node type.
 
@@ -332,7 +350,7 @@ Besides `rrext_monitor`, sent the same way over the socket:
 | Command                 | Uses                                  | Returns       | Purpose                                          |
 | ----------------------- | ------------------------------------- | ------------- | ------------------------------------------------ |
 | `rrext_get_task_status` | `token` (the control id)              | `TASK_STATUS` (carries `controlId` and `address`) | Fetch current status synchronously |
-| `rrext_get_token`       | `projectId` + `source` (+ `teamId`)   | `{ token }`   | Resolve a running task's control id — `teamId` addresses the team's deployed run, omitted = your dev run; finds a control another session started |
+| `rrext_get_token`       | `projectId` + `source` (+ `teamId`)   | `{ token, address }` | Resolve a run's control id; starts nothing and finds a control another session started. With `teamId` (a deployment row's `teamId` passed back unchanged: `=team/<tid>`, your own `=user/<uid>`, your organization's `=org/<oid>` or the store's `@public`; or a team id) it looks only on that row's place: that team's run, your personal (`@me`) one, the organization's, or on `@public` only your own run (one a schedule or a run-now started there is found only on a local install, where you and the organization have one id). `projectId` is the pipeline's own id or its full name `developerId.pipelineId`, as the row has it (needed for your run of another publisher's store pipeline). Without it, it walks your rungs in order (`@me`, each of your teams in team order, `@org`, `@public`) and answers with the first run found: on each rung your own run there (on `@me`, a pipeline you sent or your run of your personal publication), else, on `@me`, a team or `@org`, a run with no caller (a schedule or run-now) you may watch. A live run anywhere on the ladder comes before a run that has just finished, and the id may be a deployment's; nothing found is `TASK_NOT_REGISTERED` |
 | `execute`               | `{ pipeline, pipelineTraceLevel?, … }`| `{ token, address }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`). Sets the trace level that gates `FLOW` |
 | `restart`               | `{ token, projectId, source, pipeline, teamId?, env? }` | `{ token, address, ... }` | Put the pipeline on the same control in place: the same control id comes back in `token`, and `token`-keyed monitors stay; nothing is started, the next request starts the engine the new pipeline needs, or joins it when it already runs (until then the control's status carries `awaitingRequestAfterRestart: true`, and `TASK` listeners get an `end` with `reason: "restart"`). `token`, the control id, is required: a restart without it is refused (`permission_denied`); with only the project and source, read it with `rrext_get_token` first. A run that belongs to a person is restarted with a changed pipeline only by that person (the user, in the run's org); anyone else (a teammate, an org admin, sys.admin) restarts it with the pipeline it runs, compared field by field, or is refused (`permission_denied`). Such a restart keeps the run's own `env` values, threads, args, trace level and ttl: the request's `env`, `threads`, `args`, `pipelineTraceLevel` and `ttl` are ignored, and the reply names the ones it carried in `ignored`. A run with no person (a team, org or public run-now or schedule) is restarted with a change by anyone who may restart it |
 | `rrext_engine_stop`     | `{ engineKey, reason? }`              | -             | Stop an engine outright, whoever holds it: `sys.admin`, or the OWNER of an engine whose key carries their owner id (every rung today). Each holder's next request fails with `engine_unavailable` |

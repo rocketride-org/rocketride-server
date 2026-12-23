@@ -40,10 +40,23 @@
 			"file": "apps/aparavi-ui/src/aparavi.pipe",
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -87,10 +100,23 @@
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -167,10 +193,23 @@
 			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/simple-chat-rag.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -200,9 +239,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -238,10 +283,23 @@
 			"file": "examples/agent-templates/booking.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_anthropic",
-			"ran": {
-				"model": "claude-haiku-4-5",
-				"modelOutputTokens": 64000,
-				"modelTotalTokens": 200000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "claude-haiku-4-5",
+					"now": "claude-haiku-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 64000,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 200000,
+					"now": 1000000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -284,10 +342,23 @@
 			"file": "examples/agent-templates/lead-qualification.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_anthropic",
-			"ran": {
-				"model": "claude-haiku-4-5",
-				"modelOutputTokens": 64000,
-				"modelTotalTokens": 200000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "claude-haiku-4-5",
+					"now": "claude-haiku-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 64000,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 200000,
+					"now": 1000000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -330,10 +401,23 @@
 			"file": "examples/agent-templates/nightly-report.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_anthropic",
-			"ran": {
-				"model": "claude-haiku-4-5",
-				"modelOutputTokens": 64000,
-				"modelTotalTokens": 200000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "claude-haiku-4-5",
+					"now": "claude-haiku-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 64000,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 200000,
+					"now": 1000000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -392,10 +476,23 @@
 			"file": "examples/agent-templates/research-assistant.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_anthropic",
-			"ran": {
-				"model": "claude-haiku-4-5",
-				"modelOutputTokens": 64000,
-				"modelTotalTokens": 200000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "claude-haiku-4-5",
+					"now": "claude-haiku-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 64000,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 200000,
+					"now": 1000000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -471,10 +568,23 @@
 			"file": "examples/agent-templates/review-loop.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_anthropic",
-			"ran": {
-				"model": "claude-haiku-4-5",
-				"modelOutputTokens": 64000,
-				"modelTotalTokens": 200000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "claude-haiku-4-5",
+					"now": "claude-haiku-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 64000,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 200000,
+					"now": 1000000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -550,10 +660,23 @@
 			"file": "examples/agent-templates/support-triage.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_anthropic",
-			"ran": {
-				"model": "claude-haiku-4-5",
-				"modelOutputTokens": 64000,
-				"modelTotalTokens": 200000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "claude-haiku-4-5",
+					"now": "claude-haiku-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 64000,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 200000,
+					"now": 1000000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -595,10 +718,23 @@
 			"file": "examples/agent-workflow.pipe",
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -631,9 +767,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -689,9 +831,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -728,9 +876,15 @@
 			"id": "llm_anthropic_writer_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -764,9 +918,15 @@
 			"id": "llm_anthropic_researcher_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -813,21 +973,29 @@
 			"provider": "rocketride.db_arango",
 			"ran": {
 				"allow_execute": false,
-				"auth_method": "connection",
 				"database": "your-database",
 				"db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection).",
 				"max_attempts": 5,
 				"max_execute_rows": 25000
-			}
+			},
+			"notASettingNow": [
+				"auth_method"
+			]
 		},
 		{
 			"file": "examples/db_arango.pipe",
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -865,9 +1033,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -902,19 +1076,27 @@
 				"max_attempts": 5,
 				"max_execute_rows": 25000,
 				"max_rows": 250,
-				"mode": "connection",
-				"profile": "connection",
 				"query_timeout_ms": 30000
-			}
+			},
+			"notASettingNow": [
+				"mode",
+				"profile"
+			]
 		},
 		{
 			"file": "examples/graph_falkordb.pipe",
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -933,15 +1115,17 @@
 			"provider": "rocketride.tool_guild",
 			"ran": {
 				"agent": "your-agent",
-				"baseUrl": "https://app.guild.ai",
 				"maxSessions": 10,
 				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
 				"type": "rocketride.tool_guild",
-				"verifyTls": true,
 				"workspace": "your-workspace"
-			}
+			},
+			"notASettingNow": [
+				"baseUrl",
+				"verifyTls"
+			]
 		},
 		{
 			"file": "examples/guild-delegate-agent.pipe",
@@ -978,9 +1162,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -989,15 +1179,17 @@
 			"provider": "rocketride.tool_guild",
 			"ran": {
 				"agent": "your-agent",
-				"baseUrl": "https://app.guild.ai",
 				"maxSessions": 10,
 				"owner": "your-guild-owner",
 				"resultMode": "wait",
 				"timeout": 300,
 				"type": "rocketride.tool_guild",
-				"verifyTls": true,
 				"workspace": "your-workspace"
-			}
+			},
+			"notASettingNow": [
+				"baseUrl",
+				"verifyTls"
+			]
 		},
 		{
 			"file": "examples/guild-delegate-agent.pipe",
@@ -1288,10 +1480,23 @@
 			"file": "examples/llm-benchmark.pipe",
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -1299,9 +1504,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -1309,9 +1520,15 @@
 			"id": "llm_gemini_1",
 			"provider": "rocketride.llm_gemini",
 			"ran": {
-				"model": "models/gemini-3.1-pro-preview",
 				"modelOutputTokens": 65536,
 				"modelTotalTokens": 1048576
+			},
+			"equivalent": {
+				"model": {
+					"old": "models/gemini-3.1-pro-preview",
+					"now": "models/gemini-helium",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -1338,18 +1555,18 @@
 			"id": "tool_n8n_1",
 			"provider": "rocketride.tool_n8n",
 			"ran": {
-				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
 				"type": "rocketride.tool_n8n",
-				"verifyTls": true,
 				"webhookAuth": "none",
 				"workflow": "rocketride-demo"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
+				"authMode",
+				"verifyTls",
 				"webhookToken"
 			]
 		},
@@ -1383,10 +1600,23 @@
 			"file": "examples/n8n/n8n-agent.pipe",
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -1403,17 +1633,17 @@
 			"id": "tool_n8n_1",
 			"provider": "rocketride.tool_n8n",
 			"ran": {
-				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"verifyTls": true,
 				"webhookAuth": "none",
 				"workflow": ""
 			},
 			"notASettingNow": [
 				"asyncTimeout",
+				"authMode",
+				"verifyTls",
 				"webhookToken"
 			]
 		},
@@ -1432,17 +1662,17 @@
 			"id": "n8n_sync",
 			"provider": "rocketride.tool_n8n",
 			"ran": {
-				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"verifyTls": true,
 				"webhookAuth": "none",
 				"workflow": "rr-echo"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
+				"authMode",
+				"verifyTls",
 				"webhookToken"
 			]
 		},
@@ -1452,16 +1682,16 @@
 			"provider": "rocketride.tool_n8n",
 			"ran": {
 				"asyncTimeout": 120,
-				"authMode": "connection",
 				"mode": "async",
 				"payloadMode": "simple",
 				"readOnly": true,
-				"verifyTls": true,
 				"webhookAuth": "none",
 				"workflow": "rr-slow"
 			},
 			"notASettingNow": [
+				"authMode",
 				"syncTimeout",
+				"verifyTls",
 				"webhookToken"
 			]
 		},
@@ -1470,17 +1700,17 @@
 			"id": "n8n_seq1",
 			"provider": "rocketride.tool_n8n",
 			"ran": {
-				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"verifyTls": true,
 				"webhookAuth": "none",
 				"workflow": "rr-echo"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
+				"authMode",
+				"verifyTls",
 				"webhookToken"
 			]
 		},
@@ -1489,17 +1719,17 @@
 			"id": "n8n_seq2",
 			"provider": "rocketride.tool_n8n",
 			"ran": {
-				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"verifyTls": true,
 				"webhookAuth": "none",
 				"workflow": "rr-upper"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
+				"authMode",
+				"verifyTls",
 				"webhookToken"
 			]
 		},
@@ -1528,17 +1758,17 @@
 			"id": "tool_n8n_1",
 			"provider": "rocketride.tool_n8n",
 			"ran": {
-				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
 				"syncTimeout": 30,
-				"verifyTls": true,
 				"webhookAuth": "none",
 				"workflow": "rr-callback"
 			},
 			"notASettingNow": [
 				"asyncTimeout",
+				"authMode",
+				"verifyTls",
 				"webhookToken"
 			]
 		},
@@ -1604,10 +1834,23 @@
 			"file": "examples/rag-pipeline.pipe",
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -1693,9 +1936,19 @@
 			"provider": "rocketride.rerank_cohere",
 			"ran": {
 				"min_score": 0.0,
-				"model": "rerank-english-v3.0",
-				"profile": "rerank-english-v3.0",
 				"top_n": 5
+			},
+			"equivalent": {
+				"model": {
+					"old": "rerank-english-v3.0",
+					"now": "rerank-v5.0-pro",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"profile": {
+					"old": "rerank-english-v3.0",
+					"now": "rerank-v5.0-pro",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -1712,10 +1965,23 @@
 			"file": "examples/rag-rerank-pipeline.pipe",
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -1751,10 +2017,23 @@
 			"file": "examples/rocketride-vector-agent.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_anthropic",
-			"ran": {
-				"model": "claude-haiku-4-5",
-				"modelOutputTokens": 64000,
-				"modelTotalTokens": 200000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "claude-haiku-4-5",
+					"now": "claude-haiku-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 64000,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 200000,
+					"now": 1000000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -1829,9 +2108,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -1925,7 +2210,7 @@
 				"instructions": [
 					"You are a Google Sheets assistant. Use the attached Google Sheets tools to read and write spreadsheets for the user.",
 					"Choose the right tool for the requested operation and available identifiers, such as a spreadsheet id, sheet id, or A1 range: spreadsheet_get (metadata + sheet ids), values_get / values_batch_get (read), values_update / values_append / values_clear (write cells), spreadsheet_create, sheet_add / sheet_delete / sheet_duplicate / sheet_copy_to (tabs), or batch_update (formatting/charts/structure). Call check_connection first if a call fails with a scope or permission error.",
-					"Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to check the Google Sheets connection chosen for the node and that the spreadsheet is shared with its service account's email, or to raise the access tier."
+					"Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to check the Google Cloud connection named for the node and that the spreadsheet is shared with its service account's email, or to raise the access tier."
 				],
 				"max_waves": 10,
 				"require_tool_call": false,
@@ -1938,10 +2223,23 @@
 			"file": "examples/tool_sheets_agent.pipe",
 			"id": "llm_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -1956,13 +2254,14 @@
 		{
 			"file": "examples/tool_sheets_agent.pipe",
 			"id": "sheets_1",
-			"provider": "rocketride.tool_sheets",
+			"provider": "rocketride.tool_sheets_app",
 			"ran": {
-				"access": "write",
-				"authType": "connection"
+				"sheetsAccess": "write"
 			},
 			"notASettingNow": [
+				"access",
 				"adminEmail",
+				"authType",
 				"serviceKey",
 				"userToken"
 			]
@@ -2030,9 +2329,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			},
 			"notASettingNow": [
 				"name"
@@ -2069,9 +2374,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -2101,9 +2412,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -2121,9 +2438,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -2141,9 +2464,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -2242,10 +2571,23 @@
 			"file": "nodes/src/nodes/store_qdrant/example.pipe",
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
-			"ran": {
-				"model": "gpt-4o",
-				"modelOutputTokens": 16384,
-				"modelTotalTokens": 128000
+			"ran": {},
+			"equivalent": {
+				"model": {
+					"old": "gpt-4o",
+					"now": "gpt-6.2-sol",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelOutputTokens": {
+					"old": 16384,
+					"now": 128000,
+					"why": "the current model's limits"
+				},
+				"modelTotalTokens": {
+					"old": 128000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{
@@ -2277,9 +2619,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -2335,9 +2683,15 @@
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
 			"ran": {
-				"model": "claude-sonnet-4-6",
 				"modelOutputTokens": 128000,
 				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "claude-sonnet-4-6",
+					"now": "claude-sonnet-5-5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				}
 			}
 		},
 		{
@@ -2358,7 +2712,6 @@
 				"allowedMentionRoleIds": [
 					"your-team-role-id"
 				],
-				"authMode": "connection",
 				"channelIds": [
 					"your-support-channel-id"
 				],
@@ -2376,6 +2729,7 @@
 				"type": "rocketride.discord"
 			},
 			"notASettingNow": [
+				"authMode",
 				"hideForm",
 				"mode"
 			]
@@ -2396,9 +2750,19 @@
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
 			"ran": {
-				"model": "gpt-5.2",
-				"modelOutputTokens": 128000,
-				"modelTotalTokens": 400000
+				"modelOutputTokens": 128000
+			},
+			"equivalent": {
+				"model": {
+					"old": "gpt-5.2",
+					"now": "gpt-5.5",
+					"why": "the model moved to its line's current model; the old one is deprecated"
+				},
+				"modelTotalTokens": {
+					"old": 400000,
+					"now": 1050000,
+					"why": "the current model's limits"
+				}
 			}
 		},
 		{

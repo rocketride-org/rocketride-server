@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 import type { AppListing, AppListingPatch } from 'rocketride/app-pack';
+import type { IPublishCheckHost } from '../../components/deploy/publishCheckHost';
 
 
 // =============================================================================
@@ -272,8 +273,8 @@ export interface AppErrorRow {
 
 /** Watch/build state for the DEV badge over the preview. */
 export interface WatchStatus {
-	/** Watch state word. */
-	state: 'idle' | 'installing' | 'building' | 'ok' | 'error';
+	/** Watch state word. `held`: nothing was built because the preview waits for the user's Reload preview. */
+	state: 'idle' | 'installing' | 'building' | 'ok' | 'held' | 'error';
 	/** Last build duration in ms, when known. */
 	durationMs?: number;
 	/** Where the dev bundle is served from ("localhost:3011"). */
@@ -282,6 +283,7 @@ export interface WatchStatus {
 	 * WHY the state is 'error', human-readable ("Not connected to a
 	 * RocketRide server — ...", the failing pnpm line, ...). Every error
 	 * producer must supply one: "see the log" is not an error message.
+	 * For 'held', what the preview waits for.
 	 */
 	reason?: string;
 }
@@ -419,6 +421,10 @@ export interface IAppBuilderHost {
 	 * update, promote, and rollback. Addressed by the REGISTRY version int
 	 * (display semvers may repeat across deploys). */
 	publish?: (version: number, target: string) => Promise<void>;
+	/** The check the Publish confirmation runs for the chosen audience: what
+	 * the version uses and what that audience lacks (`deploy.uses`). Absent:
+	 * the confirmation checks nothing. */
+	publishCheck?: IPublishCheckHost;
 	/** Remove an audience binding (SOFT — republishing revives it). The
 	 * target is the pin's audience (`RungPin.target`), passed back unchanged. */
 	removePublish?: (target: string) => Promise<void>;

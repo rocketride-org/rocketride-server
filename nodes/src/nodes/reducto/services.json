@@ -91,6 +91,7 @@
 			"role": "ca"
 		},
 		"reducto.parse_mode": {
+			"advanced": true,
 			"param": true,
 			"type": "boolean",
 			"title": "Advanced Mode",
@@ -119,6 +120,7 @@
 			"default": false
 		},
 		"reducto.options": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Options",
@@ -127,6 +129,7 @@
 			"default": ""
 		},
 		"reducto.advanced_options": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Advanced Options",
@@ -135,6 +138,7 @@
 			"default": ""
 		},
 		"reducto.experimental_options": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Experimental Options",

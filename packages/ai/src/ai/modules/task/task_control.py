@@ -23,10 +23,11 @@
 """
 TaskControl: the CALLER's view of a run.
 
-A control is what a request resolves to. Its IDENTITY is ``(owner, rung,
-project_id, hash(resolved config))`` (plan section 1): a spec that differs in
-configuration under the same ``project_id`` is another control on the same
-engine. Its HANDLE is the ``control_id``, ``=control/<32 hex>`` minted when the
+A control is what a request resolves to: ONE per caller and pipe. A pipeline
+the caller sends that differs from the one their control runs is put on that
+control in place; a control of a publication given another pipeline moves to
+the caller's sent-pipeline key (``sent_key``, ``take_identity``). Its HANDLE is
+the ``control_id``, ``=control/<32 hex>`` minted when the
 control is created, returned to the caller in the ``token`` slot and named by
 every verb after that; it dies with the control and is never written to disk
 (plan 15 item 20). A restart keeps both: the control takes the new spec in
@@ -43,10 +44,11 @@ running, leaves the control DORMANT, and the next request through it starts
 the engine again under the same key (plan 7.2).
 
 The registry key is the control id. ``control_key(rung, ownerId, address,
-callerId, version)`` is the owner-filtered INDEX a name resolves through
-(several controls of one owner may share it on ``@spec``: one ``project_id``,
-several configs; on the team and org rungs every caller has a control of
-their own, so the caller is part of it). ``control.task``
+callerId, version)`` is the owner-filtered INDEX a name resolves through (on
+the me, team and org rungs every caller has a control of their own, so the
+caller is part of it). How the pipeline reached the control, sent in the call
+or read from a publication (``deployment``), is fixed for the control's life;
+``run_kind`` is read from it. ``control.task``
 names the held engine, so the many ``control.task.<...>`` call sites read as
 "the engine this control holds".
 """
@@ -173,6 +175,7 @@ def parse_ttl(value: Any) -> float:
 if TYPE_CHECKING:
     from ai.account.file_store import DeclaredRoot
 
+    from .task_consent import ConsentBasis
     from .task_credentials import NodeCredential
     from .task_engine import TaskEngine
 
@@ -268,13 +271,20 @@ def global_key_of(resolved_config: List[Dict[str, Any]]) -> str:
 
 # ==== Rungs ====================================================================
 
-#: The five rungs, in resolution order (plan section 1, 3.2). ``spec`` is the
-#: caller's own runs; the other four serve publications.
-RUNGS = ('spec', 'me', 'team', 'org', 'public')
+#: The four rungs, in resolution order (plan section 1, 3.2). ``me`` is the
+#: caller's own: their personal publication and every pipeline they send.
+RUNGS = ('me', 'team', 'org', 'public')
 
-#: The rungs whose controls are owned by the team or the org but run for ONE
-#: caller each (plan 8.3): the caller is part of their index key (plan 7.5).
-CALLER_RUNGS = ('team', 'org')
+#: The rungs whose controls run for ONE caller each under one owner (plan
+#: 8.3): the caller is part of their index key (plan 7.5), so a person's own
+#: call and a run with no caller (a schedule of their ``@me`` publication)
+#: never share a control.
+CALLER_RUNGS = ('me', 'team', 'org')
+
+#: The rung a pipeline the caller SENDS runs on: the caller's own control of
+#: the pipe, under ``sent_key``. A control of a publication that a request
+#: gives another pipeline moves here.
+SENT_RUNG = 'me'
 
 #: The caller segment of an index key on a caller rung for a run with no caller (plan 7.5).
 NO_CALLER = '-'
@@ -296,13 +306,13 @@ RESOLVE_ATTACH = 'attach'
 #: window is its ttl.
 DEPLOY_RAIL_TRIGGERS = frozenset({'schedule', 'manual'})
 
-#: What sets the app of a ``spec`` run apart in its index key
-#: (``spec.<ownerId>.<address>@<appId>``): a character no address segment
-#: and no app id carries, so the last one in a key always starts the app.
+#: What sets the app of a sent pipeline's run apart in its index key
+#: (``me.<ownerId>.<callerId>.<address>@<appId>``): a character no address
+#: segment and no app id carries, so the last one in a key always starts the app.
 APP_SEPARATOR = '@'
 
 #: What follows the app in the index key of a BY-REFERENCE app pipe run
-#: (``spec.<ownerId>.<address>@<appId>#ref.<version>``, R252): a character no
+#: (``me.<ownerId>.<callerId>.<address>@<appId>#ref.<version>``, R252): a character no
 #: address segment and no app id carries, so a body-sent run of the same app
 #: and address never shares a key, and so never a control, with one the
 #: server loaded from the app's version; the version after it makes each
@@ -322,39 +332,38 @@ def control_key(
     """
     Build the owner-filtered index key a name resolves through (plan 7.5).
 
-    ``<rung>.<ownerId>.<address>`` on ``spec``, ``me`` and ``public``;
-    ``<rung>.<ownerId>.<callerId>.<address>`` on the team and org rungs, where
-    every caller has a control of their own under the one owner (``-`` for a
-    run with no caller); a PINNED version (one other than the rung's
+    ``<rung>.<ownerId>.<callerId>.<address>`` on the me, team and org rungs,
+    where every caller has a control of their own under the one owner (``-``
+    for a run with no caller); ``<rung>.<ownerId>.<address>`` on ``public``,
+    whose owner is the caller. A PINNED version (one other than the rung's
     published version, plan 3.2) appends ``:<version>``, so a pinned run
     never shares an identity with the rung's published-version run. A
-    ``spec`` run started for an app (``appId`` on the call) appends
-    ``@<appId>``: the same spec run for two apps, or for an app and for
+    pipeline sent for an app (``appId`` on the call), on ``me``, appends
+    ``@<appId>``: the same pipeline sent for two apps, or for an app and for
     nobody, is two controls, so their usage never lands in one row, and a
     bare name never attaches to a run an app started. A run of the app's
     OWN pipe, loaded by the server from a version it serves the caller
     (R252), appends :data:`REF_SUFFIX` and the registry version it was
     loaded from (``ref_version``) after the app: a body-sent run of the
     same app and address is another control, so a ``useExisting`` body
-    call never attaches to it and never runs on the app's own connection
-    choices; and a run of another version of the app's pipe is another
+    call never attaches to it and never runs the app's own pipe; and a run
+    of another version of the app's pipe is another
     control too, so a ``useExisting`` call for one version never attaches
     to, and never runs the pipe of, another. The
     registry's primary key is the control id; this is the index a NAME
-    resolves through (several controls of one owner may share it on
-    ``spec``: one ``project_id``, several configs). Internal only: clients
-    send control ids or addresses, never this.
+    resolves through. Internal only: clients send control ids or addresses,
+    never this.
 
     Args:
         rung: One of :data:`RUNGS`.
         owner_id: The owning user, team or org id.
         address: ``developerId.pipelineId.source``.
-        caller_id: The caller on a team or org rung ('' for none); ignored
-            on the other rungs, where the owner is the caller.
+        caller_id: The caller on the me, team and org rungs ('' for none);
+            ignored on ``public``, where the owner is the caller.
         version: The pinned registry version, or None for the rung's
-            published version (and on ``spec``, which has none).
-        app_id: The app a ``spec`` run was started for ('' for none, and on
-            every other rung, where the publication is what earns).
+            published version (and for a sent pipeline, which has none).
+        app_id: The app a pipeline was sent for, on ``me`` ('' for none,
+            and on every other rung, where the publication is what earns).
         ref_version: The registry version a by-reference run loaded the
             app's own pipe from (R252); None for every other run. Only
             with ``app_id``.
@@ -363,27 +372,47 @@ def control_key(
         The index key.
 
     Raises:
-        ValueError: ``rung`` is not one of :data:`RUNGS`, ``spec`` names a
-            version, a rung other than ``spec`` names an app, or a
-            by-reference run names none.
+        ValueError: ``rung`` is not one of :data:`RUNGS`, an app is named
+            on a rung other than ``me`` or with a version, or a
+            by-reference run names no app.
     """
     if rung not in RUNGS:
         raise ValueError(f'invalid rung: {rung!r}')
-    if rung == 'spec' and version is not None:
-        raise ValueError('a spec run has no version')
     if ref_version is not None and not app_id:
         raise ValueError("a by-reference run is an app's")
-    if app_id:
-        if rung != 'spec':
-            raise ValueError('only a spec run is started for an app')
-        key = f'{rung}.{owner_id}.{address}{APP_SEPARATOR}{app_id}'
-        return key if ref_version is None else f'{key}{REF_SUFFIX}.{ref_version}'
     key = (
         f'{rung}.{owner_id}.{caller_id or NO_CALLER}.{address}'
         if rung in CALLER_RUNGS
         else f'{rung}.{owner_id}.{address}'
     )
+    if app_id:
+        if rung != SENT_RUNG or version is not None:
+            raise ValueError('only a pipeline the caller sends is run for an app')
+        key = f'{key}{APP_SEPARATOR}{app_id}'
+        return key if ref_version is None else f'{key}{REF_SUFFIX}.{ref_version}'
     return key if version is None else f'{key}:{version}'
+
+
+def sent_key(user_id: str, address: str, *, app_id: str = '', ref_version: Optional[int] = None) -> str:
+    """
+    The index key of the caller's own control of a pipeline they send: the one control per caller and pipe.
+
+    A control on :data:`SENT_RUNG` owned by its caller and run for them is indexed under exactly this key
+    (its ``index_key``): a sent start registers there and looks there first, and a control of a publication
+    that a request gives another pipeline is re-indexed there by taking the sent identity. The caller's own
+    control of their ``@me`` publication's published version is under the same key: one control per caller
+    and pipe.
+
+    Args:
+        user_id: The caller, who owns the control.
+        address: ``developerId.pipelineId.source``.
+        app_id: The app the pipeline is sent for ('' for none): its control is apart from every bare name.
+        ref_version: The registry version an app's own pipe was loaded from (by reference), or None.
+
+    Returns:
+        The index key, on :data:`SENT_RUNG`.
+    """
+    return control_key(SENT_RUNG, user_id, address, user_id, app_id=app_id, ref_version=ref_version)
 
 
 # ==== Billing attribution ======================================================
@@ -401,8 +430,9 @@ class BillingAttribution:
     Attributes:
         org_id: The paying org.
         team_id: The ledger team: the team whose publication served (the
-            home team on ``@spec``, the billing stamp on ``@me``, the serving
-            team on a team rung); '' on ``@org`` and ``@public``.
+            caller's home team for a pipeline they sent, the billing stamp of
+            an ``@me`` publication, the serving team on a team rung); '' on
+            ``@org`` and ``@public``.
         user_id: The ledger user: the caller, the publisher of an unattended
             ``@me`` run; '' for any other run with no caller.
     """
@@ -457,7 +487,7 @@ class Listing:
 
     Read once from the version's ``metadata.manifest`` when the control is
     created: a version is immutable, so its listing never changes under a
-    control. A dev run, and a publication with no store block, is ``free``.
+    control. A pipeline the caller sent, and a publication with no store block, is ``free``.
 
     Attributes:
         mode: ``'free'``, ``'subscription'`` or ``'paywall'``.
@@ -483,9 +513,9 @@ class AppPipeRef:
     after it found the version in what the caller is served, the pipe in
     the version's ``metadata.pipes`` and the file's digest unchanged; never
     read from a request's arguments. A control that carries one runs
-    exactly the bytes the app's version shipped, so its connection choices
-    are the app's (``task_credentials.pipeline_key``) and its index key is
-    its own (:data:`REF_SUFFIX`).
+    exactly the bytes the app's version shipped, so the connection names its
+    nodes give are the app's, and its index key is its own
+    (:data:`REF_SUFFIX`).
 
     Attributes:
         app_id: The app's registry name.
@@ -502,6 +532,27 @@ class AppPipeRef:
     path: str
     project_id: str
     org_id: str = ''
+
+
+@dataclass(frozen=True)
+class AppOrigin:
+    """
+    The app a run was sent from, and the organization that publishes it (``task_origin.run_origin``).
+
+    Set at the start of a pipeline the caller sent, from the call's ``sentFrom`` (which the shell sets on every run
+    an app's client sends) or from the app pipe the server loaded for a by-reference run; never from ``appId``. The
+    publisher is the server's own record: the org whose store tree serves a loaded version, else the org that owns
+    the app's namespace. A control never changes its origin.
+
+    Attributes:
+        app_id: The app's registry name.
+        publisher_org_id: The publishing organization's id; '' when no organization claims the app's namespace.
+        version: The registry version a by-reference run loaded its pipe from; None for a pipeline the app sent.
+    """
+
+    app_id: str
+    publisher_org_id: str
+    version: Optional[int] = None
 
 
 # ==== The rung table ===========================================================
@@ -541,11 +592,10 @@ def caller_attribution(
     rung: str, account_info: Any, *, deployment: Optional[DeploymentRef] = None, billing_stamp: str = ''
 ) -> Attribution:
     """
-    The rung table's row for a run WITH a caller (plan 8.3, the first table).
+    The rung table's row for a publication's run WITH a caller (plan 8.3, the first table).
 
     | Rung | Owner | Payer | User | Team | Environment |
     |---|---|---|---|---|---|
-    | ``@spec`` | the caller | the caller's org | the caller | the home team | org, home team, user |
     | ``@me`` | the caller | the caller's org | the caller | the billing stamp | org, home team, user |
     | ``@<team>`` | the team | the caller's org | the caller | that team | org, home team, user |
     | ``@org`` | the org | the org | the caller | none | org, home team, user |
@@ -553,7 +603,10 @@ def caller_attribution(
 
     The home team is the first of the caller's team order (a scoped key's
     frozen team stands in for it); the environment is always the caller's,
-    so a user whose keys are only at user level brings them to any pipe.
+    so a user whose keys are only at user level brings them to any pipe. A
+    pipeline the caller sends has no publication: its row (``@me``, the
+    caller, their org, the caller, their home team) is stamped by the start
+    itself (``TaskCommands.on_execute``).
 
     Args:
         rung: The rung that answered.
@@ -574,8 +627,6 @@ def caller_attribution(
     organization = getattr(account_info, 'organization', None) or {}
     org_id = str(organization.get('id') or '')
     home = home_team(account_info)
-    if rung == 'spec':
-        return Attribution(rung, KIND_USER, caller, org_id, caller, home, home, caller)
     if rung == 'me':
         if not billing_stamp:
             raise ValueError('This deployment has no billing team; re-publish it')
@@ -731,7 +782,9 @@ class EngineShape:
         key: The engine key (plan 7.2).
         shared: True for a shared engine (its key names no owner).
         threads: The engine's thread count.
-        launch_args: The launch arguments the engine is built with (``name``, ``args``).
+        launch_args: The launch arguments the engine is built with (``name``,
+            ``args``): an isolated run's own ``args``, the arguments the
+            server set for a deployment's run, and none otherwise.
         self_driven: True when the entry source drives itself (its service
             declares ``sourceKind`` ``listener`` or ``scan``, or none:
             ``EngineContent.self_driven``): the engine runs work no caller
@@ -750,7 +803,8 @@ class EngineShape:
     self_driven: bool = field(default=False, compare=False)
     # The published nodes it unpacks before it starts (``TaskControl.nodes``); the key holds their digests
     nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
-    # The seeded nodes the rail serves its owner (``TaskControl.platform_nodes``), which the run asks for
+    # The seeded nodes the rail serves its owner (``TaskControl.platform_nodes``), which the run asks for; the key
+    # holds their digests too
     platform_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
     # The requirement files of those nodes (``TaskControl.node_requirements``), which its task file carries.
     # Not in the key: they are part of the node versions the key and the rail already name
@@ -795,7 +849,7 @@ class TaskControl:
             creation, what the caller gets in the ``token`` slot and names on
             every verb; the registry key. Transient, never persisted.
         key: The registry key: the control id.
-        client_id: The launching user's id (equal to ``userId`` on every dev run).
+        client_id: The launching user's id (equal to ``userId`` on every run of a sent pipeline).
         developer_id: The address namespace.
         address: ``developerId.pipelineId.source``: the public name a NAME
             call resolves through the caller's rungs.
@@ -807,16 +861,20 @@ class TaskControl:
             ``owner_id``.
         caller_id: The caller this control runs for ('' for a run with no
             caller: a schedule, a run-now, a listener). Every control runs
-            for exactly one caller (plan 8.3); on the team and org rungs it
-            is part of the index key.
+            for exactly one caller (plan 8.3); on the me, team and org rungs
+            it is part of the index key.
         env_team: The environment's team layer: the caller's home team, the
             publication's team for a run with no caller ('' for none).
-        run_kind: ``'dev'`` or ``'deploy'``: the run-log continuum and the
-            storage tree.
+        run_kind: Read-only: ``'deploy'`` for a control that serves a
+            publication (``deployment``), ``'dev'`` for one whose pipeline
+            the call sent. Nothing decides on it; it names the run's
+            continuum on the wire (task events, task rows, the run log, the
+            monitor keys).
         owner_kind: ``'user'``, ``'team'`` or ``'org'``: who owns the run,
             where it lives (its log tree, its files) and who watches it.
-        rung: ``'spec'``, ``'me'``, ``'team'``, ``'org'`` or ``'public'``:
-            stamped from the audience that answered, never derived.
+        rung: ``'me'``, ``'team'``, ``'org'`` or ``'public'``: stamped from
+            the audience that answered, never derived; a pipeline the caller
+            sends is on ``'me'``.
         trigger: What fired a deployment run (``''``, ``'manual'``, ``'schedule'``, or
             ``'submit'`` for a name call started from a published artifact).
         launch_type: How it was started (execute: every start is).
@@ -844,16 +902,19 @@ class TaskControl:
             recomputes it.
         credentials: Each node with a credential, by node id, resolved
             with the spec as one ``NodeCredential``: the
-            keyring row it runs on, the choice the ladder gives its caller
-            (``task_credentials.select_account``); its scopes, the catalog
-            names its label carries and the targets read from its config (a
-            collection) kept for the approval; and the value its config
+            keyring row it runs on, the connection the node's name finds on
+            the run's levels (``task_credentials.look_up``); its scopes, the
+            catalog names its label carries and the targets read from its
+            config (a collection); and the value its config
             carries under the reserved key ``credential`` (``{node,
             control, url, host, port, user, verify, scopes}``, ``scopes``
             the catalog names). Not secret; the credential fetch reads the row
             and scopes for each node of this control. The value names
             this control, so the global key hashes a control of its own for
             a pipeline with one.
+        consent_basis: The consent grants the spec's start rested on and
+            when it read them (``task_consent.ConsentBasis``), or None.
+        spec_checked_at: Monotonic time the spec's start began its checks.
         parameters: The pipeline's ``parameters`` admission map (plan 5.2).
         trace_level: The control's trace level (plan 7.4).
         ttl: The control's idle ttl in seconds; 0 means no idle limit.
@@ -862,8 +923,9 @@ class TaskControl:
         last_pipeline_event: Monotonic time of the last pipeline event of
             THIS control's work on its engine (0.0 = none): an event of one of
             its request trees, or any event of a self-driven engine, which only
-            its one control holds (``TaskEngine._credit_pipeline_event``). A
-            dev run counts it as activity (``idle_seconds``).
+            its one control holds (``TaskEngine._credit_pipeline_event``). It
+            counts as activity unless the run is on the deploy rail
+            (``idle_seconds``).
         expiry_gen: The control's entry in the server's idle-expiry heap
             (0 = not scheduled); a heap entry with another value is stale.
         inflight: Requests running through this control right now. While
@@ -874,19 +936,20 @@ class TaskControl:
             dispatch started it: a deployment revoked after this moment makes
             the control unavailable (plan 7.2, the kill switch).
         deployment: The deployment this control resolved through, if any.
-        version: The artifact version a published rung started from (None on @spec).
-        pinned: True when ``version`` was named by the call (``:<version>``)
-            and is not the rung's published version (plan 3.2): the index
-            key, the monitor key and the run-log stream carry it.
+        version: The artifact version a published rung started from (None for a sent pipeline).
+        pinned: True when ``version`` was named by the call (``:<version>``),
+            the rung's published one included (plan 3.2): the index key, the
+            monitor key and the run-log stream carry it, and a promotion never
+            moves the control.
         roots: The physical roots the pipeline's declared ``roots`` resolved
             to through the run's OWNER when the control started (plan 2.5,
             ``file_store.declared_roots``). They are checked, not used: an
             entry the owner cannot reach refuses the start, and an existing
             control is reused only for the same roots. ``self.files`` does not
             reach them; a node's files live in ``.node-storage`` only.
-        listing: The store listing of that version (``free`` on @spec and
-            for a publication with no store block).
-        app_id: The app a ``@spec`` run was started for (the call's
+        listing: The store listing of that version (``free`` for a sent
+            pipeline and for a publication with no store block).
+        app_id: The app a sent pipeline was started for (the call's
             ``appId``: attribution only, its grammar checked); '' for a run
             started for no app, and on every published rung, where the
             publication is what earns. It rides the trace owner and the
@@ -897,9 +960,17 @@ class TaskControl:
             server loaded it from a version it serves the caller (R252);
             None for every run whose pipeline the call sent. Set by the
             server's resolver only, never from arguments, and never
-            changed: it puts :data:`REF_SUFFIX` and its version on the index key and keys
-            the run's connection choices by the app
-            (``app:<appId>/<project_id>``).
+            changed: it puts :data:`REF_SUFFIX` and its version on the index key.
+        sent_from: The app this control's run was sent from and its
+            publisher (:class:`AppOrigin`); None for a run sent with no mark
+            (the builder, the CLI, an SDK) and on every published rung.
+            Never changed; a request with another origin never reuses the
+            control. Consent reads it through ``task_origin.sent_from_app``.
+        isolated: True when the call asked for an isolated run
+            (``--isolated`` in its ``args``): its engine is the caller's own
+            (``hash+<properties>:<callerId>``) and the caller's ``threads`` and
+            ``args`` apply there. False runs on a shared engine, or on its
+            control's own when the source drives itself, on standard settings.
         subscription_allowed_at: Monotonic time the caller's subscription to
             a paid listing was last confirmed (0.0 = never).
         task: The ONE engine this control holds. It may be an engine that
@@ -924,6 +995,11 @@ class TaskControl:
             attached to one, tells the control's ``begin``, so a later move's
             ``end`` never overtakes it. Only whoever set it clears it: a later
             restart of the control waits for it before setting its own.
+        restart_seq: Monotonic arrival counter bumped before a restart's first
+            await so an earlier restart whose checks finish after a newer one
+            already applied can tell it was superseded (``restart_applied``).
+        restart_applied: Highest ``restart_seq`` whose spec was applied to this
+            control.
         stopping: How many stops are ending the control
             (``TaskServer.stop_task``), set before a stop's first await. While
             it is nonzero a restart, or a submit's values, is refused
@@ -950,6 +1026,12 @@ class TaskControl:
             that began there ends there, even once a request moved the hold
             to a successor. A successor's ``begin`` reaching a control whose
             run there was never told ended tells that ``end`` first.
+        run_version: The version that run was told with, by its ``begin`` or
+            a ``restart``, recorded under ``lifecycle``: what its ``end``
+            names (``ended_body``), since a move puts the new version on the
+            control before its listeners hear that the old run ended.
+        unlogged_moves: The version moves not yet written to the run's log,
+            which was not open when they were made (``run_log.record_moves``).
     """
 
     # Display id: the address
@@ -959,7 +1041,7 @@ class TaskControl:
     control_id: str = ''
     key: str = ''
 
-    # Connection identifier (the launching user's id on every dev run)
+    # Connection identifier (the launching user's id on every run of a sent pipeline)
     client_id: str = ''
 
     # The address. It omits the owner on purpose: the same address names
@@ -977,18 +1059,15 @@ class TaskControl:
     caller_id: str = ''
     env_team: str = ''
 
-    # Run classification ('dev' | 'deploy') and owner scope ('user' | 'team'
-    # | 'org'). owner_kind decides the visibility owner independently of
-    # run_kind: a deployed run may be user-owned (@me, a caller's @public),
-    # team-owned (@team) or org-owned (@org, an unattended @public). Empty
-    # falls back to the run_kind default for a control built before it is
-    # stamped.
-    run_kind: str = 'dev'
+    # Owner scope ('user' | 'team' | 'org'), whatever the run serves: a sent
+    # pipeline is user-owned, a publication's run may be user-owned (@me, a
+    # caller's @public), team-owned (@team) or org-owned (@org, an unattended
+    # @public). Every start stamps it; an unstamped one reads as a user's
     owner_kind: str = ''
 
-    # The rung that answered (stamped from the audience, plan 8.3) and what
-    # fired a deployment run
-    rung: str = 'spec'
+    # The rung that answered (stamped from the audience, plan 8.3; ``me`` for
+    # a sent pipeline) and what fired a deployment run
+    rung: str = 'me'
     trigger: str = ''
 
     # Launch type: every start is execute
@@ -1025,6 +1104,14 @@ class TaskControl:
     # node's row and scopes from it, and one record never pairs a row with
     # another spec's scopes
     credentials: Dict[str, 'NodeCredential'] = field(default_factory=dict, repr=False, compare=False)
+
+    # The consent grants the spec's start rested on and when it read them (task_consent.require_consent); None when
+    # it rested on none. Read once, when the control is registered or a restart puts the spec in place
+    consent_basis: Optional['ConsentBasis'] = field(default=None, repr=False, compare=False)
+
+    # Monotonic time the spec's start began its checks (TaskServer._build_spec): a release stamped after it (a
+    # personal publication's publisher who left) refuses the control's registration or the restart's put-in-place
+    spec_checked_at: float = field(default=0.0, repr=False, compare=False)
 
     # The pipes this control has open, by slot (plan 3.1 P1/P2), and what its
     # bindings did so far (plan 7.5). An engine numbers its own slots, so one
@@ -1089,16 +1176,25 @@ class TaskControl:
     # (plan 2.5): ``self.files`` reaches them and nothing else beyond its anchor
     roots: Tuple['DeclaredRoot', ...] = ()
 
-    # The store listing of that version (plan 8.4); free for a dev run
+    # The store listing of that version (plan 8.4); free for a sent pipeline
     listing: Listing = field(default_factory=Listing)
 
-    # The app a @spec run was started for: who the usage is attributed to
+    # The app a sent pipeline was started for: who the usage is attributed to
     # beside the payer
     app_id: str = ''
 
     # The app pipe the server loaded for a by-reference run (R252); None
     # when the call sent the pipeline
     by_reference: Optional[AppPipeRef] = None
+
+    # The app the run was sent from and its publisher; None for a run with no mark
+    sent_from: Optional[AppOrigin] = None
+
+    # The run asked for an engine of its caller's own (``--isolated`` in its
+    # args): the caller's threads and args apply there. Otherwise the run is
+    # on a shared engine (a self-driven source's is its control's), on
+    # standard settings
+    isolated: bool = False
 
     # The ONE engine this control holds
     task: Optional['TaskEngine'] = None
@@ -1120,6 +1216,8 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+    restart_seq: int = field(default=0, repr=False, compare=False)
+    restart_applied: int = field(default=0, repr=False, compare=False)
 
     # How many stops (a terminate, an idle expiry) are ending this control:
     # while any is, a restart or a submit's values are refused
@@ -1136,10 +1234,28 @@ class TaskControl:
     # The engine whose run the control's listeners last heard begin
     run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
 
+    # The version of the run the control's listeners last heard begin or restart
+    run_version: Optional[int] = field(default=None, repr=False, compare=False)
+
+    # The version moves its run log was not open to take (``run_log.record_moves`` writes them when it next opens)
+    unlogged_moves: List[Dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
+
+    @property
+    def run_kind(self) -> str:
+        """
+        ``'deploy'`` for a control that serves a publication, ``'dev'`` for one whose pipeline the call sent.
+
+        Read from ``deployment``, which a control keeps for its life (a move
+        to the caller's sent-pipeline key drops it with the rest of its
+        identity). It names the run's continuum on the wire: task events,
+        task and running rows, the run-log stream and the monitor keys.
+        """
+        return 'deploy' if self.deployment is not None else 'dev'
+
     @property
     def owner_type(self) -> str:
-        """``'user'``, ``'team'`` or ``'org'``: who owns this control, the run_kind default when unstamped."""
-        return self.owner_kind or ('team' if self.run_kind == 'deploy' else 'user')
+        """``'user'``, ``'team'`` or ``'org'``: who owns this control; a user when no start stamped it."""
+        return self.owner_kind or 'user'
 
     @property
     def owner_id(self) -> str:
@@ -1159,7 +1275,7 @@ class TaskControl:
 
     @property
     def pinned_version(self) -> Optional[int]:
-        """The version a PINNED run serves (plan 3.2, C.36); None for the rung's published version and on ``@spec``."""
+        """The version a PINNED run serves, the one its call named (plan 3.2, C.36); None for a call that named none and a sent pipeline."""
         return self.version if self.pinned else None
 
     @property
@@ -1390,8 +1506,8 @@ class TaskControl:
         A new, unregistered control with this control's identity and none of its spec.
 
         What a restart checks a new spec on: everything that names the run
-        (its id, address, owner, rung, attribution, deployment, launch type)
-        is this control's, and nothing pipeline-derived, held or cached is
+        (its id, address, owner, rung, attribution, deployment, launch type,
+        isolation) is this control's, and nothing pipeline-derived, held or cached is
         shared with it, so a check that fails leaves this control untouched.
 
         Returns:
@@ -1411,7 +1527,6 @@ class TaskControl:
             orgId=self.orgId,
             caller_id=self.caller_id,
             env_team=self.env_team,
-            run_kind=self.run_kind,
             owner_kind=self.owner_kind,
             rung=self.rung,
             trigger=self.trigger,
@@ -1424,9 +1539,45 @@ class TaskControl:
             listing=self.listing,
             app_id=self.app_id,
             by_reference=self.by_reference,
+            sent_from=self.sent_from,
+            isolated=self.isolated,
             ttl=self.ttl,
             trace_level=self.trace_level,
         )
+
+    def take_identity(self, identity: 'TaskControl') -> None:
+        """
+        Take whom ``identity`` runs for and where it lives: its row of the rung table and its publication link.
+
+        What a control of a publication takes when a request gives it another pipeline: the identity a start
+        of that pipeline stamped (``TaskServer.start_task``), so the control becomes the caller's sent one in
+        place. Its id, its address and its pipeline are its own and stay; the spec goes on by ``put_spec``.
+        Only ``ControlRegistry.move`` calls it on a registered control, so every index follows.
+
+        Args:
+            identity: A control carrying the identity to take (the start's checked copy).
+        """
+        # Step 1: the run's row of the rung table: who it runs for, who pays, whom the ledger names
+        self.client_id = identity.client_id
+        self.userId = identity.userId
+        self.teamId = identity.teamId
+        self.orgId = identity.orgId
+        self.caller_id = identity.caller_id
+        self.env_team = identity.env_team
+
+        # Step 2: where it lives: its owner, rung and what started it
+        self.owner_kind = identity.owner_kind
+        self.rung = identity.rung
+        self.trigger = identity.trigger
+
+        # Step 3: the publication it serves through, if any, and that publication's listing
+        self.deployment = identity.deployment
+        self.version = identity.version
+        self.pinned = identity.pinned
+        self.listing = identity.listing
+        self.app_id = identity.app_id
+        self.sent_from = identity.sent_from
+        self.subscription_allowed_at = identity.subscription_allowed_at
 
     def put_spec(self, spec: 'TaskControl') -> None:
         """
@@ -1454,13 +1605,15 @@ class TaskControl:
         self.config_hash = spec.config_hash
         self.global_key = spec.global_key
 
-        # Step 3: what the check resolved for the run: its declared roots and
-        # each node's credential. A spec checked on another control has
+        # Step 3: what the check resolved for the run: its declared roots,
+        # whether it is isolated (its engine key was built on it), its node
+        # versions and each node's credential. A spec checked on another control has
         # credential values that name that control: they are this one's from
         # here, and the key that hashes them is computed again. Each node's
         # row, scopes and value move as one record, in one assignment: the
         # credential fetch reads them
         self.roots = spec.roots
+        self.isolated = spec.isolated
         self.nodes = dict(spec.nodes)
         self.platform_nodes = dict(spec.platform_nodes)
         self.node_requirements = dict(spec.node_requirements)
@@ -1468,6 +1621,8 @@ class TaskControl:
             node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})
             for node, credential in spec.credentials.items()
         }
+        self.consent_basis = spec.consent_basis
+        self.spec_checked_at = spec.spec_checked_at
         if self.credentials and spec.control_id != self.control_id:
             self.global_key = global_key_of(self.resolved_caller_config())
 
@@ -1533,19 +1688,71 @@ class TaskControl:
         The full address (``acme.myPipe.dropper_1``) is what a client matches
         a run to its own pipeline by: ``project_id`` and ``source`` alone are
         not unique across developers (``store.myPipe.dropper_1`` is another
-        run). The rung says which ladder step serves it (``spec`` is the
-        caller's own Play run), and a publication's run adds the registry
-        version it serves and, for a ``:N`` call, that it is pinned.
+        run). The rung says which ladder step serves it (``me`` for a
+        pipeline the caller sent, as for their own publication), and a
+        publication's run adds the registry version it serves and, for a
+        ``:N`` call, that it is pinned.
 
         Returns:
             ``{address, rung, version?, pinned?}``.
         """
         identity: Dict[str, Any] = {'address': self.address or '', 'rung': self.rung or ''}
-        if self.rung != 'spec' and self.version is not None:
+        if self.version is not None:
             identity['version'] = self.version
             if self.pinned:
                 identity['pinned'] = True
         return identity
+
+    @property
+    def place(self) -> str:
+        """
+        Which copy answers through this run, for a sentence a caller reads.
+
+        A publication's run names its rung and version (``@team team-1, version 3``); the caller's own sent
+        pipeline, which answers their calls by name on ``@me`` too, says it is that.
+        """
+        if self.deployment is None:
+            return 'your sent pipeline on @me'
+        team = f' {self.teamId}' if self.rung == 'team' and self.teamId else ''
+        version = f', version {self.version}' if self.version is not None else ''
+        return f'@{self.rung}{team}{version}'
+
+    def ended_body(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        An ``end`` body naming the version whose run ended, not the one the control has moved to since.
+
+        A move puts the new version on the control before its listeners hear
+        that the old run ended, and an engine's own end can arrive later still.
+
+        Args:
+            body: The ``apaevt_task`` ``end`` body.
+
+        Returns:
+            The body; a copy when it named another version.
+        """
+        if self.run_version is None or body.get('version', self.run_version) == self.run_version:
+            return body
+        return {**body, 'version': self.run_version}
+
+    def connections(self) -> Dict[str, Dict[str, str]]:
+        """
+        The connection each credentialed node of the run resolved, by node id: its id, name and level, never a secret.
+
+        Read from ``credentials``, the map the spec's checks resolved (a restart in place replaces it with its
+        spec), so it names what the run runs on now.
+
+        Returns:
+            ``{node id: {id, name, level}}``: the keyring row's id, the connection's name as stored and whose it
+            is (``user``, ``team`` or ``org``); empty when no node of the run is credentialed.
+        """
+        return {
+            node_id: {
+                'id': str(credential.account.row_id),
+                'name': str(credential.account.name),
+                'level': str(credential.account.scope),
+            }
+            for node_id, credential in self.credentials.items()
+        }
 
     def publication(self) -> Tuple[str, Optional[int]]:
         """
@@ -1553,8 +1760,8 @@ class TaskControl:
 
         A request's usage row is keyed by the publication that answered it,
         so a caller who used Staging and then Production on one day holds two
-        rows, not one with a flipping context. A dev run serves through no
-        publication and reports neither part.
+        rows, not one with a flipping context. A sent pipeline's run serves
+        through no publication and reports neither part.
 
         Returns:
             ``(audience, version)``: the deployment's audience
@@ -1565,7 +1772,7 @@ class TaskControl:
 
     @property
     def audience(self) -> str:
-        """The audience of the publication this control serves through; ``''`` for a dev run."""
+        """The audience of the publication this control serves through; ``''`` for a sent pipeline's run."""
         return self.deployment.team_id if self.deployment is not None else ''
 
     @property
@@ -1634,7 +1841,7 @@ class TaskControl:
         if not isinstance(params, Mapping):
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                'params must be a mapping of public name to value',
+                f'params rejected on {self.address!r} ({self.place}): params must be a mapping of public name to value',
                 address=self.address,
                 errors=[{'name': '', 'reason': 'params is not a mapping'}],
             )
@@ -1648,7 +1855,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1690,7 +1897,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1726,6 +1933,7 @@ class TaskControl:
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
         in_flight: Optional[int] = None,
+        notes: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1763,6 +1971,8 @@ class TaskControl:
                 (``TaskEngine.control_in_flight``). The engine passes its own
                 when it emits a status, because the control may have moved to
                 another engine since; None reads the control's current engine.
+            notes: Pre-merged notes list for this control on a private engine;
+                None merges this control's per-control notes from its current engine.
 
         Returns:
             The projected status body.
@@ -1780,7 +1990,14 @@ class TaskControl:
         # controls of one owner may hold one private engine under different
         # addresses; each sees its own door, never the first holder's.
         if isinstance(body.get('notes'), list):
-            body['notes'] = [expand_note(note, self.address, self.project_id) for note in body['notes']]
+            raw_notes = notes
+            if raw_notes is None:
+                raw_notes = body['notes']
+                if not shared and not self.moved:
+                    merge_fn = getattr(self.task, 'notes_for_control', None)
+                    if callable(merge_fn):
+                        raw_notes = merge_fn(self.key, raw_notes)
+            body['notes'] = [expand_note(note, self.address, self.project_id) for note in raw_notes]
         # Step 1d: the body names THIS control's pipeline on every engine. A
         # private engine's own name is the control that started it, and
         # another control of the owner may hold it under its own pipeline
@@ -2042,9 +2259,11 @@ class TaskControl:
         """
         Seconds since the last activity through this control.
 
-        A dev run also counts the pipeline events of its own work as activity
+        The pipeline events of its own work count as activity too
         (``last_pipeline_event``), never those of another holder of its
-        engine; a deployment run uses its ttl as a run window.
+        engine. A run on the deploy rail (``DEPLOY_RAIL_TRIGGERS``: a
+        schedule's fire, a run-now) counts its requests only: its ttl is its
+        run window.
 
         Args:
             now: Monotonic time to measure at (default: now).
@@ -2055,8 +2274,8 @@ class TaskControl:
         # Step 1: the control's own last request
         last = self.last_activity
 
-        # Step 2: a dev run's own pipeline events count as its activity
-        if self.run_kind == 'dev':
+        # Step 2: its own pipeline events count as its activity, off the deploy rail
+        if self.trigger not in DEPLOY_RAIL_TRIGGERS:
             last = max(last, self.last_pipeline_event)
 
         now = time.monotonic() if now is None else now

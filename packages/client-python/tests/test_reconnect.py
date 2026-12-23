@@ -884,3 +884,117 @@ async def test_a_drop_during_an_attach_s_wait_is_not_a_detach_on_a_non_persisten
     assert drained.is_set()
     assert len(made) == 1, 'the attach gave up on a connection nobody had cancelled'
     assert subject.is_attached() is True
+
+
+@pytest.mark.asyncio
+async def test_a_failed_first_connect_on_a_persist_client_logs_in_when_it_reconnects():
+    """A persist=True connect() that fails in attach() must still log in on reconnect."""
+
+    class _ConnectSubject(_Subject):
+        def __init__(self, public: bool = False) -> None:
+            super().__init__()
+            self._persist = True
+            self._public = public
+            self._desired_state = 'detached'
+            self._authenticated = False
+            self._apikey = None
+            self.login_credentials: List[Any] = []
+
+        async def _internal_attach(self, timeout: Any = None) -> None:
+            self.attaches += 1
+            if self.attaches == 1:
+                await self.on_disconnected('refused', has_error=True)
+                raise ConnectionError('server is not up yet')
+            self._transport = _Transport()
+
+        async def _internal_login(self, timeout: Any = None) -> dict:
+            self.logins += 1
+            self.login_credentials.append(self._apikey)
+            self._authenticated = True
+            return {}
+
+    subject = _ConnectSubject()
+    with pytest.raises(ConnectionError):
+        await subject.connect('rr_key')
+
+    assert subject._desired_state == 'authenticated'
+    assert subject._reconnect_timer is not None
+    await asyncio.wait_for(subject._reconnect_timer, timeout=5)
+
+    assert subject.attaches == 2
+    assert subject.logins == 1
+    assert subject.login_credentials == ['rr_key']
+
+    public_subject = _ConnectSubject(public=True)
+    with pytest.raises(ConnectionError):
+        await public_subject.connect()
+
+    assert public_subject._desired_state == 'attached'
+    assert public_subject._reconnect_timer is not None
+    await asyncio.wait_for(public_subject._reconnect_timer, timeout=5)
+
+    assert public_subject.attaches == 2
+    assert public_subject.logins == 0
+
+
+@pytest.mark.asyncio
+async def test_connect_with_new_credential_while_authenticated_still_logs_out_first():
+    """Storing the credential before attach() must not hide an auth change on a live session."""
+
+    class _LiveSubject(_Subject):
+        def __init__(self) -> None:
+            super().__init__()
+            self._transport = _Transport(connected=True)
+            self._authenticated = True
+            self._desired_state = 'authenticated'
+            self._apikey = 'k1'
+            self._login_credential = 'k1'
+            self.events: List[Any] = []
+
+        async def _internal_logout(self) -> None:
+            self.events.append(('logout', self._apikey))
+            self._authenticated = False
+
+        async def _internal_login(self, timeout: Any = None) -> dict:
+            self.events.append(('login', self._apikey))
+            self._authenticated = True
+            return {}
+
+    subject = _LiveSubject()
+    await subject.connect('k2')
+
+    assert subject.events == [('logout', 'k1'), ('login', 'k2')]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_connect_on_a_non_persistent_client_leaves_auth_unchanged():
+    """A persist=False connect() that fails in attach() must not mutate credential or intent."""
+
+    class _NonPersistSubject(_Subject):
+        def __init__(self, error: BaseException) -> None:
+            super().__init__()
+            self._persist = False
+            self._desired_state = 'detached'
+            self._apikey = 'k1'
+            self._login_credential = 'k1'
+            self._error = error
+
+        async def _internal_attach(self, timeout: Any = None) -> None:
+            if isinstance(self._error, Exception):
+                await self.on_disconnected('refused', has_error=True)
+            raise self._error
+
+    failed = _NonPersistSubject(ConnectionError('refused'))
+    with pytest.raises(ConnectionError):
+        await failed.connect('k2')
+    assert failed._apikey == 'k1'
+    assert failed._login_credential == 'k1'
+    assert failed._desired_state == 'detached'
+    assert failed._reconnect_timer is None
+
+    cancelled = _NonPersistSubject(asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled.connect('k2')
+    assert cancelled._apikey == 'k1'
+    assert cancelled._login_credential == 'k1'
+    assert cancelled._desired_state == 'attached'

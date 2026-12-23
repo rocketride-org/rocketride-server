@@ -25,11 +25,13 @@
 // =============================================================================
 
 import React, { useCallback, useEffect, useState } from 'react';
-import type { CSSProperties } from 'react';
-import { commonStyles } from '../../themes/styles';
 import { ConnectionManager } from '../../connection/connection';
 import SettingsProvider from '../../providers/SettingsProvider';
+import { SettingsCloseContext } from '../settings/SettingsCloseContext';
+import { useShellLook } from '../workspace/WorkspaceContext';
+import { injectSettingsStyles } from '../settings/settingsStyles';
 import { takeSettingsLink } from '../../util/settingsLink';
+import { WORKSPACES_SECTION_ID } from '../../modules/account/WorkspaceSettings';
 
 // =============================================================================
 // TYPES
@@ -50,54 +52,12 @@ const isOpenableOverlay = (id: unknown): id is (typeof OPENABLE_OVERLAYS)[number
 /** The Settings section id the legacy 'account' overlay maps to. */
 const ACCOUNT_SECTION_ID = 'account:profile';
 
-/** sessionStorage flag the Profile workspace picker sets before committing a
+/** sessionStorage flag the Workspaces list sets before committing a
  *  switch: a freshly (re)mounted OverlayManager that finds it opens Settings
- *  at the Profile section — continuity for the person who initiated the
+ *  at the Workspaces section — continuity for the person who initiated the
  *  switch there. sessionStorage, not state: the in-process rescope remounts
  *  this component, and the rescope's reload FALLBACK replaces the page. */
 export const WORKSPACE_SWITCH_LAND_KEY = 'rr:workspace-switch-land';
-
-// =============================================================================
-// STYLES
-// =============================================================================
-
-const styles = {
-	backdrop: {
-		position: 'absolute',
-		inset: 0,
-		zIndex: 200,
-		backgroundColor: 'rgba(0, 0, 0, 0.45)',
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
-	} as CSSProperties,
-	dialog: {
-		position: 'relative',
-		width: 'min(940px, 90vw)',
-		height: 'min(85vh, 900px)',
-		backgroundColor: 'var(--rr-bg-default)',
-		borderRadius: 8,
-		boxShadow: '0 8px 40px rgba(0,0,0,0.35)',
-		display: 'flex',
-		flexDirection: 'column',
-		overflow: 'hidden',
-	} as CSSProperties,
-	// Close floats over the dialog's top-right corner. Shared views draw their
-	// own 38px TabControl strip at the top of the dialog, so the button is
-	// vertically centered within that band ((38 - ~24px button) / 2 = 7) and
-	// reads as the strip row's trailing control. Strip entries are left-aligned,
-	// so they never reach the button at standard dialog widths.
-	dialogClose: {
-		...commonStyles.buttonSecondary,
-		position: 'absolute',
-		top: 7,
-		right: 14,
-		zIndex: 10,
-		fontFamily: 'var(--rr-font-family)',
-		lineHeight: 1,
-		padding: '4px 10px',
-	} as CSSProperties,
-};
 
 // =============================================================================
 // COMPONENT
@@ -146,10 +106,10 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 	}, []);
 
 	// --- Post-switch landing ---------------------------------------------------
-	// A workspace switch initiated from the Profile picker remounts this
+	// A workspace switch initiated from Settings > Workspaces remounts this
 	// component (in-process rescope) or reloads the page (fallback); either
 	// way the picker's sessionStorage flag survives into this fresh mount and
-	// reopens Settings at Profile, so the person lands where they left off.
+	// reopens Settings at Workspaces, so the person lands where they left off.
 	useEffect(() => {
 		try {
 			if (window.sessionStorage.getItem(WORKSPACE_SWITCH_LAND_KEY) !== '1') return;
@@ -158,7 +118,7 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 			return; // storage unavailable — land on the workbench
 		}
 		setOverlayState('settings');
-		setSettingsSection(ACCOUNT_SECTION_ID);
+		setSettingsSection(WORKSPACES_SECTION_ID);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only: the flag is consumed once per (re)mount
 	}, []);
 
@@ -202,28 +162,32 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 		return () => window.removeEventListener('keydown', handler);
 	}, [overlay, closeOverlay]);
 
+	// The active app picks how Settings is laid out (the Desktop asks for its
+	// own look: a nav column, a floating window). Colours come from the theme
+	// only; data-rr-look on the scrim is no longer read by any stylesheet.
+	const look = useShellLook();
+	injectSettingsStyles();
+
 	return (
 		<OverlayContext.Provider value={setOverlay}>
 			{children}
 
 			{/* Shell-owned overlays render as modal dialogs over client area.
-			    Pages render directly; views with sub-views draw their own
-			    TabControl strip at the top of the dialog. Dismissal is
-			    deliberate only (design-owner decision 2026-07-08): the ✕ button
-			    or Escape — clicking the backdrop must NOT close the dialog. */}
+			    Dismissal is deliberate only (design-owner decision 2026-07-08):
+			    the close button or Escape — clicking the backdrop must NOT
+			    close the dialog. Settings draws its own close
+			    (SettingsCloseContext). In the Desktop's look the scrim fades
+			    in and the dialog rises, full screen on a phone (settingsStyles). */}
 			{overlay !== null && (
-				<div style={styles.backdrop}>
+				<div className={`rr-ovl-scrim${look === 'desktop' ? ' is-desk' : ''}`} data-rr-look={look}>
 					{/* aria-label carries the overlay id (account/settings/…): the
 					    dialog itself has no visible heading to reference.
 					    data-rr-overlay-root: the dialog IS the owning surface for
 					    every `contained` DetailPanel opened inside it — record
 					    drawers slide over (and dim) the whole dialog, chrome and
 					    nav included. */}
-					<div style={styles.dialog} role="dialog" aria-modal="true" aria-label={overlay} data-rr-overlay-root="1">
-						<button style={styles.dialogClose} onClick={closeOverlay} aria-label="Close" title="Close">
-							✕
-						</button>
-						{overlay === 'settings' && <SettingsProvider initialSectionId={settingsSection} />}
+					<div className="rr-ovl-dialog" role="dialog" aria-modal="true" aria-label={overlay} data-rr-overlay-root="1">
+						<SettingsCloseContext.Provider value={closeOverlay}>{overlay === 'settings' && <SettingsProvider initialSectionId={settingsSection} />}</SettingsCloseContext.Provider>
 					</div>
 				</div>
 			)}
