@@ -67,7 +67,13 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 from rocketlib import debug
 
 from ai.account import account
-from ai.account.app_deploy import _assert_owns_namespace, _developer_id_of, developer_id_required, publish_block_of
+from ai.account.app_deploy import (
+    _UPLOADING_VERSIONS,
+    _assert_owns_namespace,
+    _developer_id_of,
+    developer_id_required,
+    publish_block_of,
+)
 from ai.account.audience import (
     PUBLIC_AUDIENCE,
     Audience,
@@ -80,7 +86,8 @@ from ai.account.audience import (
     team_audience,
     user_audience,
 )
-from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
+from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle, upload_lease
+from ai.account.file_store import roots_problem, roots_text
 from ai.account.store import StorageError
 from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
 from ai.account.pipe_deploy import build_status_of, incomplete_build_refusal
@@ -94,6 +101,7 @@ from ai.account.pipe_bundle import (
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.list_rows import paginate_rows, split_range_suffix
 
+from .artifact_check import look_at_rung, require_not_overtaken, require_whole_artifact
 from .. import connection_uses
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
@@ -531,7 +539,9 @@ class _DeployBase(DAPConn):
                 out.append(team_id)
         return out
 
-    async def _require_store_publishable(self, org_id: str, project_id: str, version: int) -> None:
+    async def _require_store_publishable(
+        self, org_id: str, project_id: str, version: int, *, added: bool = False
+    ) -> None:
         """Refuse pointing the store at ``version`` unless the store gate passes.
 
         The gate is the app door's (``app_deploy.publish_block_of``), read off
@@ -545,10 +555,16 @@ class _DeployBase(DAPConn):
         point ``@public`` calls this first (``rrext_deploy_pipe deploy`` and
         ``add``'s ``deployTo``).
 
+        Args:
+            org_id: The org the version belongs to.
+            project_id: The registry name.
+            version: The version to point the store at.
+            added: The same request added it (``require_whole_artifact``).
+
         Raises:
             ValueError: The version is not on the rail, is an app's, declares
-                roots, records a build that did not end 'ok', or the gate
-                refuses it.
+                roots, records a build that did not end 'ok', has an artifact
+                no start could load, or the gate refuses it.
         """
         entries = await account.deployments_versions(org_id, project_id)
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
@@ -579,10 +595,14 @@ class _DeployBase(DAPConn):
         # A pipeline that declares roots reaches team or org trees of its
         # publisher's org: the store serves callers of every org, so it is
         # refused there (plan 2.5)
-        artifact = await account.deployments_artifact(org_id, project_id, version)
-        if isinstance(artifact, dict) and artifact.get('roots'):
+        artifact = await require_whole_artifact(account, org_id, project_id, version, added=added)
+        roots = artifact.get('roots') if isinstance(artifact, dict) else None
+        problem = roots_problem(roots)
+        if problem:
+            raise ValueError(f'Version {version} of {project_id} can never start: {problem}')
+        if roots:
             raise ValueError(
-                f'Version {version} of {project_id} declares roots ({", ".join(map(str, artifact["roots"]))}): '
+                f'Version {version} of {project_id} declares roots ({roots_text(roots)}): '
                 'a pipeline that reaches team or org files cannot be published to @public'
             )
 
@@ -1030,46 +1050,65 @@ class DeployCommands(_DeployBase):
         # version is promoted to 'ready' below, once its content is stored:
         # born 'private' first so a failed content write can always land on
         # 'failed' (there is no edge out of 'ready').
-        entry = await account.deployments_publish(
-            org_id,
-            project_id,
-            artifact,
-            actor,
-            comment=comment,
-            metadata=metadata,
-        )
-        # The version as stored, its record of what it uses included: a later state change answers its row alone
-        published = entry
-        # The content beside the artifact: the files the block declares and
-        # the readme references, in their layout. The registry row was
-        # allocated first because the version names the content paths; a
-        # declared file the zip lacks, or a failed write, flips the row
-        # 'failed' (the rail refuses to serve that state) and surfaces the
-        # cause by name, as the app door does.
+        # From here on the version exists, whatever becomes of the rest: every
+        # way out tells the org, after its state was marked, so a failed
+        # version shows on every open rail as a good one does
+        published_version = False
         try:
-            await write_content(org_id, user_id, entry)
-        except Exception as exc:
-            try:
-                await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
-                marked = 'marked failed'
-            except Exception as flip_exc:
-                debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
-                marked = f'could not be marked failed: {flip_exc}'
-            raise ValueError(
-                f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
-            ) from exc
-        if not account.review_ladder:
-            # No reviewer exists: the deployer's version is approved as it is
-            # stored, the same posture the app door takes on OSS
-            entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
-        await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
-        await account.audit(
-            user_id,
-            'deploy',
-            'deploy_add',
-            request_data={'projectId': project_id, 'version': entry['version']},
-            org_id=org_id,
-        )
+            async with upload_lease(org_id, account=account):
+                entry = await account.deployments_publish(
+                    org_id,
+                    project_id,
+                    artifact,
+                    actor,
+                    comment=comment,
+                    metadata=metadata,
+                )
+                published_version = True
+                # The version as stored, its record of what it uses included: a later state change answers its row alone
+                published = entry
+                # The content beside the artifact: the files the block declares and
+                # the readme references, in their layout. The registry row was
+                # allocated first because the version names the content paths; a
+                # declared file the zip lacks, or a failed write, flips the row
+                # 'failed' (the rail refuses to serve that state) and surfaces the
+                # cause by name, as the app door does.
+                upload_key = (org_id, project_id, int(entry['version']))
+                _UPLOADING_VERSIONS.add(upload_key)
+                try:
+                    try:
+                        await write_content(org_id, user_id, entry)
+                    except BaseException as exc:
+                        try:
+                            await asyncio.shield(
+                                account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
+                            )
+                            marked = 'marked failed'
+                        except Exception as flip_exc:
+                            debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
+                            marked = f'could not be marked failed: {flip_exc}'
+                        if not isinstance(exc, Exception):
+                            raise
+                        raise ValueError(
+                            f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
+                        ) from exc
+                    if not account.review_ladder:
+                        # No reviewer exists: the deployer's version is approved as it is
+                        # stored, the same posture the app door takes on OSS
+                        entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
+                finally:
+                    _UPLOADING_VERSIONS.discard(upload_key)
+            await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
+            await account.audit(
+                user_id,
+                'deploy',
+                'deploy_add',
+                request_data={'projectId': project_id, 'version': entry['version']},
+                org_id=org_id,
+            )
+        finally:
+            if published_version:
+                await self._notify_deploy_changed(org_id, '', project_id, 'add')
 
         # The resolved org rides every deploy response (B1 transparency):
         # the caller always sees which organization the registry write
@@ -1079,7 +1118,6 @@ class DeployCommands(_DeployBase):
             'orgId': org_id,
             'fullName': full_name,
         }
-        await self._notify_deploy_changed(org_id, '', project_id, 'add')
 
         # The version, its content, its state and its audit row are behind,
         # all under the snapshot's org and actor: the version exists and its
@@ -1098,13 +1136,18 @@ class DeployCommands(_DeployBase):
             # its gate on this door too: on a review-ladder server the version
             # just added is a draft, so it cannot go public
             if deploy_team == PUBLIC_AUDIENCE:
-                await self._require_store_publishable(org_id, project_id, int(entry['version']))
+                version = int(entry['version'])
+                before = await look_at_rung(account, org_id, deploy_team, project_id)
+                await self._require_store_publishable(org_id, project_id, version, added=True)
+                now = await look_at_rung(account, org_id, deploy_team, project_id)
                 require_standing(self, standing, session_changed)
+                require_not_overtaken(project_id, version, before, now, added=True)
             dep = await account.deployments_deploy(
                 org_id, deploy_team, project_id, entry['version'], actor, billing_team
             )
             self._scheduler.sync(org_id, dep)
-            body['deployment'] = self._describe(dep)
+            # Told first, and described last: the row is written for the session that asked, which may have ended
+            # while the pointer moved, and everyone who watches learns of the move all the same
             await self._notify_deploy_changed(org_id, deploy_team, project_id, 'deploy')
             # Which of the connections the version uses the target's people have none of: a warning, never a
             # refusal. Imported here: task_consent imports the task package's modules this one does
@@ -1120,6 +1163,7 @@ class DeployCommands(_DeployBase):
             if 'unavailable' in used:
                 body['unavailable'] = used['unavailable']
             self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
+            body['deployment'] = self._describe(dep)
         return self.build_response(request, body=body)
 
     async def _withdraw_stale_submissions(
