@@ -750,6 +750,8 @@ class TestTools:
 
         def handler(req: httpx.Request) -> httpx.Response:
             seen.append(req)
+            if req.url.params.get('after') == 'cursor_o2':
+                return httpx.Response(200, json={'data': [_sample_org('org_3', 'Gamma')], 'list_metadata': {}})
             return httpx.Response(
                 200,
                 json={
@@ -768,13 +770,149 @@ class TestTools:
         assert res == {
             'success': True,
             'organizations': [{'id': 'org_1', 'name': 'Acme', 'domains': ['acme.test']}],
-            'after': 'cursor_o2',
+            'after': None,
         }
         assert 'verification_token' not in json.dumps(res)
         assert 'stripe_customer_id' not in json.dumps(res)
         assert seen[0].url.params['search'] == 'Ac'
         assert seen[0].url.params['domains'] == 'acme.test'
         assert seen[0].url.params['limit'] == '10'
+        assert len(seen) == 2
+
+    def test_organizations_list_scoped_pagination_scans_past_disallowed_page_and_uses_allowed_cursor(self):
+        seen_cursors: List[str | None] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            cursor = req.url.params.get('after')
+            seen_cursors.append(cursor)
+            if cursor is None:
+                return httpx.Response(
+                    200,
+                    json={
+                        'data': [_sample_org('org_x', 'Excluded')],
+                        'list_metadata': {'after': 'org_x'},
+                    },
+                )
+            if cursor == 'org_x':
+                return httpx.Response(
+                    200,
+                    json={
+                        'data': [_sample_org('org_1', 'Allowed 1'), _sample_org('org_2', 'Allowed 2')],
+                        'list_metadata': {'after': 'org_2'},
+                    },
+                )
+            raise AssertionError(f'unexpected cursor {cursor}')
+
+        client, http_client = _make_client(handler, allowed_orgs=['org_1', 'org_2'])
+        inst = _make_instance(client)
+        try:
+            res = inst.workos_organizations_list({'limit': 1})
+        finally:
+            http_client.close()
+
+        assert seen_cursors == [None, 'org_x']
+        assert res == {
+            'success': True,
+            'organizations': [{'id': 'org_1', 'name': 'Allowed 1', 'domains': ['acme.test']}],
+            'after': 'org_1',
+        }
+
+    def test_scoped_list_reports_incomplete_when_page_bound_exhausted(self):
+        calls = 0
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(
+                200,
+                json={
+                    'data': [_sample_org(f'org_other_{calls}', 'Other')],
+                    'list_metadata': {'after': f'cursor_{calls}'},
+                },
+            )
+
+        client, http_client = _make_client(handler, allowed_orgs=['org_allowed'])
+        inst = _make_instance(client)
+        try:
+            res = inst.workos_organizations_list({'limit': 5})
+        finally:
+            http_client.close()
+
+        assert calls == 10
+        assert res['success'] is False
+        assert 'incomplete_scoped_search' in res['error']
+
+    def test_user_memberships_hides_cursor_when_only_disallowed_items_follow(self):
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.url.params.get('after') == 'om_other':
+                return httpx.Response(
+                    200,
+                    json={
+                        'data': [
+                            {
+                                'id': 'om_other_2',
+                                'organization_id': 'org_2',
+                                'organization_name': 'Other 2',
+                                'role': {'slug': 'member'},
+                                'status': 'active',
+                            }
+                        ],
+                        'list_metadata': {'after': None},
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    'data': [
+                        {
+                            'id': 'om_other',
+                            'organization_id': 'org_2',
+                            'organization_name': 'Other',
+                            'role': {'slug': 'member'},
+                            'status': 'active',
+                        }
+                    ],
+                    'list_metadata': {'after': 'om_other'},
+                },
+            )
+
+        client, http_client = _make_client(handler, allowed_orgs=['org_1'])
+        inst = _make_instance(client)
+        try:
+            res = inst.workos_user_memberships({'user_id': 'user_1'})
+        finally:
+            http_client.close()
+
+        assert res == {'success': True, 'memberships': [], 'after': None}
+
+    def test_sso_connections_hides_cursor_when_subsequent_pages_have_no_allowed_items(self):
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.url.params.get('after') == 'conn_other':
+                return httpx.Response(200, json={'data': [], 'list_metadata': {'after': None}})
+            return httpx.Response(
+                200,
+                json={
+                    'data': [
+                        {
+                            'id': 'conn_other',
+                            'organization_id': 'org_other',
+                            'name': 'Other SSO',
+                            'connection_type': 'OktaSAML',
+                            'state': 'active',
+                        }
+                    ],
+                    'list_metadata': {'after': 'conn_other'},
+                },
+            )
+
+        client, http_client = _make_client(handler, allowed_orgs=['org_1'])
+        inst = _make_instance(client)
+        try:
+            res = inst.workos_sso_connections({'domain': 'acme.test'})
+        finally:
+            http_client.close()
+
+        assert res == {'success': True, 'connections': [], 'after': None}
 
     def test_user_memberships_filters_allowlist_and_trims(self):
         def handler(req: httpx.Request) -> httpx.Response:
@@ -943,6 +1081,50 @@ class TestTools:
 
         assert res == {'success': True, 'users': [], 'after': None}
         assert seen_paths == ['/directories/dir_other']
+
+    def test_directory_users_returns_same_empty_response_for_missing_directory_when_allowlist_set(self):
+        seen_paths: List[str] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            seen_paths.append(req.url.path)
+            return httpx.Response(404, json={'message': 'Directory not found'})
+
+        client, http_client = _make_client(handler, allowed_orgs=['org_1'])
+        inst = _make_instance(client)
+        try:
+            res = inst.workos_directory_users({'directory_id': 'dir_missing'})
+        finally:
+            http_client.close()
+
+        assert res == {'success': True, 'users': [], 'after': None}
+        assert seen_paths == ['/directories/dir_missing']
+
+    def test_directory_users_does_not_mask_credential_or_transport_errors_on_directory_lookup(self):
+        def auth_handler(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(401, json={'message': 'Unauthorized'})
+
+        client, http_client = _make_client(auth_handler, allowed_orgs=['org_1'], environment='staging')
+        inst = _make_instance(client)
+        try:
+            auth_res = inst.workos_directory_users({'directory_id': 'dir_1'})
+        finally:
+            http_client.close()
+
+        assert auth_res['success'] is False
+        assert '401' in auth_res['error']
+
+        def timeout_handler(req: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout('timed out')
+
+        client2, http_client2 = _make_client(timeout_handler, allowed_orgs=['org_1'])
+        inst2 = _make_instance(client2)
+        try:
+            timeout_res = inst2.workos_directory_users({'directory_id': 'dir_1'})
+        finally:
+            http_client2.close()
+
+        assert timeout_res['success'] is False
+        assert 'timed out' in timeout_res['error']
 
     def test_directory_users_requires_directory_id(self):
         client, http_client = _make_client(lambda req: httpx.Response(200, json={}))

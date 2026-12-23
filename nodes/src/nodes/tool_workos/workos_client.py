@@ -651,6 +651,59 @@ class WorkOSClient:
             'narrow workos.organizations or retry with a scoped search',
         )
 
+    def _scoped_list_page(
+        self,
+        path: str,
+        *,
+        params: Mapping[str, Any],
+        target_limit: int,
+        is_allowed: Callable[[Mapping[str, Any]], bool],
+        trim_item: Callable[[Mapping[str, Any]], Dict[str, Any]],
+        max_pages: int = 10,
+    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        """Collect a page of allowlist-scoped items without leaking unfiltered cursors.
+
+        Scans up to ``max_pages`` upstream pages looking for up to
+        ``target_limit + 1`` allowed records so ``after`` is returned only when
+        another allowed record actually exists (and prefers the last returned
+        record's own ID, matching WorkOS's object-ID cursor contract). If the
+        page bound is hit while upstream still has a cursor and fewer than
+        ``target_limit + 1`` allowed records were found, raises
+        ``incomplete_scoped_search`` rather than leaking an unfiltered cursor
+        or falsely claiming the stream ended.
+        """
+        collected: List[Tuple[Dict[str, Any], Optional[str], Optional[str]]] = []
+        cursor: Optional[str] = params.get('after')
+        base_params = {k: v for k, v in params.items() if k != 'after'}
+
+        for _ in range(max_pages):
+            page_params = dict(base_params)
+            if cursor:
+                page_params['after'] = cursor
+            body = self._get(path, params=page_params)
+            page_after = _extract_after(body)
+            for item in body.get('data') or []:
+                if not isinstance(item, Mapping):
+                    continue
+                if is_allowed(item):
+                    raw_id = item.get('id')
+                    item_id = raw_id if isinstance(raw_id, str) and raw_id else None
+                    collected.append((trim_item(item), item_id, page_after))
+                    if len(collected) > target_limit:
+                        page_items = [entry[0] for entry in collected[:target_limit]]
+                        last_id, last_page_after = collected[target_limit - 1][1], collected[target_limit - 1][2]
+                        return page_items, last_id or last_page_after
+            if not page_after:
+                return [entry[0] for entry in collected], None
+            cursor = page_after
+
+        raise WorkOSAPIError(
+            503,
+            'incomplete_scoped_search',
+            'could not complete allowlist-scoped pagination within the page limit; '
+            'narrow the query filters or workos.organizations',
+        )
+
     def organizations_list(
         self,
         *,
@@ -660,7 +713,8 @@ class WorkOSClient:
         after: Optional[str] = None,
     ) -> Dict[str, Any]:
         """List organizations filtered by optional search term, domain, and allowlist."""
-        params: Dict[str, Any] = {'limit': self._limit(limit)}
+        target_limit = self._limit(limit)
+        params: Dict[str, Any] = {'limit': target_limit}
         if search and search.strip():
             params['search'] = search.strip()
         if domain and domain.strip():
@@ -668,13 +722,18 @@ class WorkOSClient:
         if after and after.strip():
             params['after'] = after.strip()
 
+        if self.allowed_orgs:
+            orgs, next_after = self._scoped_list_page(
+                '/organizations',
+                params=params,
+                target_limit=target_limit,
+                is_allowed=lambda item: self._is_org_allowed(item.get('id')),
+                trim_item=_trim_organization,
+            )
+            return {'organizations': orgs, 'after': next_after}
+
         body = self._get('/organizations', params=params)
-        orgs: List[Dict[str, Any]] = []
-        for item in body.get('data') or []:
-            if not isinstance(item, Mapping):
-                continue
-            if self._is_org_allowed(item.get('id')):
-                orgs.append(_trim_organization(item))
+        orgs = [_trim_organization(item) for item in body.get('data') or [] if isinstance(item, Mapping)]
         return {'organizations': orgs, 'after': _extract_after(body)}
 
     def user_memberships(
@@ -688,20 +747,26 @@ class WorkOSClient:
         if not cleaned_id:
             raise WorkOSAPIError(0, 'invalid_argument', 'WorkOS: "user_id" is required', plain=True)
 
-        params: List[Tuple[str, Any]] = [
-            ('user_id', cleaned_id),
-            ('limit', self._limit(None)),
-        ]
+        target_limit = self._limit(None)
+        params: Dict[str, Any] = {
+            'user_id': cleaned_id,
+            'limit': target_limit,
+        }
         if after and after.strip():
-            params.append(('after', after.strip()))
+            params['after'] = after.strip()
+
+        if self.allowed_orgs:
+            memberships, next_after = self._scoped_list_page(
+                '/user_management/organization_memberships',
+                params=params,
+                target_limit=target_limit,
+                is_allowed=lambda item: self._is_org_allowed(item.get('organization_id')),
+                trim_item=_trim_membership,
+            )
+            return {'memberships': memberships, 'after': next_after}
 
         body = self._get('/user_management/organization_memberships', params=params)
-        memberships: List[Dict[str, Any]] = []
-        for item in body.get('data') or []:
-            if not isinstance(item, Mapping):
-                continue
-            if self._is_org_allowed(item.get('organization_id')):
-                memberships.append(_trim_membership(item))
+        memberships = [_trim_membership(item) for item in body.get('data') or [] if isinstance(item, Mapping)]
         return {'memberships': memberships, 'after': _extract_after(body)}
 
     def organization_members(
@@ -757,7 +822,13 @@ class WorkOSClient:
         resolved_limit = self._limit(limit)
 
         if self.allowed_orgs:
-            directory = self._get(f'/directories/{encoded_dir}')
+            try:
+                directory = self._get(f'/directories/{encoded_dir}')
+            except WorkOSAPIError as exc:
+                # Match disallowed directories so callers cannot probe whether a directory ID exists.
+                if exc.status_code == 404:
+                    return {'users': [], 'after': None}
+                raise
             if not self._is_org_allowed(directory.get('organization_id')):
                 return {'users': [], 'after': None}
 
@@ -803,11 +874,20 @@ class WorkOSClient:
         if after and after.strip():
             params['after'] = after.strip()
 
+        if self.allowed_orgs and cleaned_org is None:
+            connections, next_after = self._scoped_list_page(
+                '/connections',
+                params=params,
+                target_limit=resolved_limit,
+                is_allowed=lambda item: self._is_org_allowed(item.get('organization_id')),
+                trim_item=_trim_connection,
+            )
+            return {'connections': connections, 'after': next_after}
+
         body = self._get('/connections', params=params)
-        connections: List[Dict[str, Any]] = []
-        for item in body.get('data') or []:
-            if not isinstance(item, Mapping):
-                continue
-            if self._is_org_allowed(item.get('organization_id')):
-                connections.append(_trim_connection(item))
+        connections = [
+            _trim_connection(item)
+            for item in body.get('data') or []
+            if isinstance(item, Mapping) and self._is_org_allowed(item.get('organization_id'))
+        ]
         return {'connections': connections, 'after': _extract_after(body)}
