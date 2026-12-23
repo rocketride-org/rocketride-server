@@ -976,3 +976,66 @@ async def test_an_old_drain_does_not_clear_a_replacement_that_is_still_handshaki
     b._connected = True
     await b.handlers['on_disconnected']('the held socket closed', False)
     assert client._transport is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stalled_logout', [False, True])
+async def test_disconnect_initiates_transport_teardown_when_cancelled_during_stalled_logout(stalled_logout):
+    """Cancelling disconnect() during a stalled logout still starts transport teardown immediately."""
+
+    class _Socket:
+        def __init__(self) -> None:
+            self.connected = True
+            self.disconnects = 0
+            self.drained = asyncio.Event()
+            self._drain_task = None
+
+        def is_connected(self) -> bool:
+            return self.connected
+
+        def disconnect(self) -> Any:
+            self.disconnects += 1
+
+            async def _drain() -> None:
+                await asyncio.sleep(0)
+                self.connected = False
+                self.drained.set()
+
+            if self._drain_task is None or self._drain_task.done():
+                self._drain_task = asyncio.create_task(_drain())
+            return self._drain_task
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = {'ok': True}
+            self._reconnect_timer = None
+            self._detach_requests = 0
+
+        def _next_seq(self) -> int:
+            return 1
+
+        async def request(self, req: Any, timeout: Any = None) -> Any:
+            if stalled_logout:
+                await asyncio.Event().wait()
+            return {'success': True}
+
+    transport = _Socket()
+    client = _Client(transport)
+
+    if stalled_logout:
+        task = asyncio.create_task(client.disconnect())
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await client.disconnect()
+
+    assert transport.disconnects == 1
+    assert client._desired_state == 'detached'
+    assert client._authenticated is False
+    await asyncio.wait_for(transport.drained.wait(), timeout=1.0)
+    assert transport.connected is False

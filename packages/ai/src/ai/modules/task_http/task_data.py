@@ -8,14 +8,116 @@ from typing import Any, AsyncIterator, Dict, List, Mapping, Union, Optional, Cor
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
-from ai.constants import CONST_HTTP_CHUNK_SIZE
-from ai.web import WebServer, exception, response, Request, Header, formatException
+from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+from ai.common.handshake_gate import handshake_gate
+from ai.constants import CONST_HTTP_UNPACK_WRITE_BYTES
+from ai.web import WebServer, response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
+from ai.modules.task import refusal_log
 from ai.modules.task.types import TaskError
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
+from .body import (
+    BodyTooLarge,
+    FormField,
+    body_of,
+    is_gzip,
+    pieces_of,
+    read_form,
+    spooled,
+    typed_field,
+    unread_without_a_length,
+    write_body,
+)
+
+# The codes the server refuses an object's open with: the target, the caller's
+# rights, the plan and credits, the engine. Raised at the open, no node has
+# seen the object. A refused parameter (TASK_PARAM_REJECTED) is not here: the
+# docs describe it as the object's own failure, in a 200.
+OPEN_REFUSED_CODES = frozenset(
+    {
+        TaskError.NOT_REGISTERED,
+        TaskError.PERMISSION_DENIED,
+        TaskError.INVALID_ARGUMENT,
+        TaskError.SOURCE_REQUIRED,
+        TaskError.AUTH_REQUIRED,
+        TaskError.ENGINE_UNAVAILABLE,
+        TaskError.ENGINE_START_FAILED,
+        TaskError.STOPPED,
+        TaskError.COMPLETED,
+        SubscriptionRequiredError.code,
+        OutOfCreditsError.code,
+    }
+)
+
+
+def _error_envelope(e: Exception) -> Dict[str, Any]:
+    """
+    The error envelope for ``e``, with the server's machine-readable code when it has one.
+
+    The code (SUBSCRIPTION_REQUIRED, OUT_OF_CREDITS, TASK_*) crosses the DAP
+    hop on the exception, so an HTTP caller classifies on it the way an SDK
+    caller does.
+
+    Args:
+        e: The failure.
+
+    Returns:
+        ``{status: 'Error', error: {message, file?, lineno?, code?}}``.
+    """
+    envelope = formatException(e).model_dump()
+    code = getattr(e, 'code', None)
+    if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
+        envelope['error']['code'] = code
+    return envelope
+
+
+def _refusal(e: Exception) -> Response:
+    """
+    The ``400`` a request that cannot be served answers with; ``413`` for a body too large to keep (``BodyTooLarge``).
+
+    Args:
+        e: Why it cannot.
+
+    Returns:
+        The error envelope (``_error_envelope``) as the response.
+    """
+    content = Result(**_error_envelope(e))
+    return JSONResponse(
+        content=content.model_dump(exclude_none=True), status_code=413 if isinstance(e, BodyTooLarge) else 400
+    )
+
+
+@contextlib.asynccontextmanager
+async def _connected_client(client: RocketRideClient) -> AsyncIterator[RocketRideClient]:
+    """Connect and disconnect ``client`` under the shared loopback handshake gate."""
+    gate = handshake_gate()
+    async with gate:
+        try:
+            await client.connect()
+        except BaseException:
+            # Release the unauthenticated socket before freeing the gate slot.
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            raise
+    try:
+        yield client
+    finally:
+        acquired = False
+        try:
+            await gate.acquire()
+            acquired = True
+            await client.disconnect()
+        except asyncio.CancelledError:
+            if not acquired:
+                with contextlib.suppress(Exception):
+                    await client.disconnect()
+            raise
+        finally:
+            if acquired:
+                gate.release()
 
 
 class DataResult(BaseModel):
@@ -65,6 +167,10 @@ class RequestProcessing:
         # (see _abort), because nobody is left to receive what they produce
         self._pipes: Set[Any] = set()
         self._abandoned = False
+
+        # The opens the server refused (OPEN_REFUSED_CODES): when every object
+        # of the request is among them, the request itself is refused
+        self._refused: List[Exception] = []
 
     async def _abort(self) -> None:
         """
@@ -134,6 +240,12 @@ class RequestProcessing:
                     await pipe.cancel()
                     raise ClientDisconnect()
                 yield pipe
+        except Exception as e:
+            # The open itself was refused: no node has seen the object. The
+            # same code on a later write or close is the object's own failure
+            if held is None and getattr(e, 'code', None) in OPEN_REFUSED_CODES:
+                self._refused.append(e)
+            raise
         finally:
             # Step 3: done or failed, and the SDK context manager's close has
             # finished: the pipe is no longer this request's to cancel
@@ -216,51 +328,61 @@ class RequestProcessing:
         # Generate an object for tracking
         obj = getObject(filename)
 
+        # A body whose length is not known before it ends, kept until it does
+        spool: Optional[UploadFile] = None
+
         try:
-            # Get content length if available
+            # The body's length: a packed body's is not the size of the object, and one beside
+            # Transfer-Encoding counts for nothing, since the body ends where its chunks do
+            size: Optional[int] = None
             content_length = request.headers.get('Content-Length')
-            if content_length:
+            if content_length and not is_gzip(request.headers) and 'Transfer-Encoding' not in request.headers:
                 try:
-                    obj.size = int(content_length)
-                    obj.storeSize = obj.size
+                    size = int(content_length)
                 except ValueError:
                     pass
+
+            # Any other body is kept until it ends: the engine takes the object's size at its open,
+            # and the parser skips an object of size 0 as empty
+            pieces = body_of(request, kept=size is None)
+            if size is None:
+                spool = await spooled(pieces)
+                size = spool.size
+                pieces = pieces_of(spool, CONST_HTTP_UNPACK_WRITE_BYTES)
+            obj.size = obj.storeSize = size
 
             # Create object metadata
             obj_metadata = {
                 'name': filename,
                 'objectId': obj.objectId,
-                'size': getattr(obj, 'size', None),
+                'size': size,
             }
 
             self._client.debug_message(f'Starting stream for {filename} with MIME type: {mime_type}')
 
+            # A kept body has been read to its end, so a caller who disconnects
+            # is watched for from here: through the open, the write and the close.
+            # A body still arriving is watched for once it has arrived
+            kept = self._abort_on_disconnect(request) if spool is not None else contextlib.nullcontext()
+            arrived = contextlib.nullcontext() if spool is not None else self._abort_on_disconnect(request)
+
             # Allocate a pipe with context manager
-            async with self._pipe(obj_metadata, mime_type) as pipe:
+            async with kept, self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for stream {filename}')
 
                 # Stream the request body directly through the pipe. A caller
                 # who disconnects mid-body leaves only part of the object: it is
                 # aborted, never closed as if what arrived were the whole of it
-                total_bytes = 0
                 try:
-                    async for chunk in request.stream():
-                        if chunk:
-                            total_bytes += len(chunk)
-                            await pipe.write(chunk)
+                    total_bytes = await write_body(pipe, pieces, size)
                 except ClientDisconnect:
                     await self._abort()
                     raise
 
-                # Update object size if we didn't have it before
-                if not hasattr(obj, 'size') or obj.size is None:
-                    obj.size = total_bytes
-                    obj.storeSize = total_bytes
-
                 # Get result before context manager closes. A text body's
                 # pipeline work runs inside this close, so a caller who
                 # disconnects while it runs aborts it
-                async with self._abort_on_disconnect(request):
+                async with arrived:
                     results = await pipe.close()
 
                 self._client.debug_message(
@@ -269,9 +391,18 @@ class RequestProcessing:
 
                 return (unique_key, results, obj)
 
+        except BodyTooLarge:
+            # Too large to keep: nothing opened, and the request is refused as a whole (413)
+            raise
+
         except Exception as e:
+            # A body that broke off while it was kept (BrokenBody, ClientDisconnect) opened nothing
             self._client.debug_message(f'Error streaming {filename}: {str(e)}')
             return (unique_key, e, obj)
+
+        finally:
+            if spool is not None:
+                await spool.close()
 
     async def _send_file(self, file: UploadFile, unique_key: str = '') -> tuple[str, Union[Dict, Exception], Entry]:
         """
@@ -305,19 +436,8 @@ class RequestProcessing:
             async with self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for file {filename}')
 
-                # Stream the file content directly through the pipe
-                chunk_size = CONST_HTTP_CHUNK_SIZE
-                total_bytes = 0
-
-                while True:
-                    chunk = await file.read(chunk_size)
-                    if not chunk:
-                        break
-
-                    total_bytes += len(chunk)
-
-                    # Write chunk directly to pipe (no intermediate storage)
-                    await pipe.write(chunk)
+                # Stream the file content directly through the pipe (no intermediate storage)
+                total_bytes = await write_body(pipe, pieces_of(file), obj_metadata['size'])
 
                 # Get result before context manager closes
                 results = await pipe.close()
@@ -414,7 +534,7 @@ class RequestProcessing:
 
         # Step 2: the declared charset, read as the standard library reads a Content-Type header: a quoted
         # value is taken whole, so a ';' or a 'charset=' inside another parameter's quotes declares nothing
-        # (as the data path reads it, data_conn._declared_charset)
+        # (as the data path reads it, data_conn.declared_charset)
         header = Message()
         header['content-type'] = mimeType
         value = header.get_param('charset')
@@ -452,14 +572,7 @@ class RequestProcessing:
         """
         if isinstance(result, Exception):
             # For failed uploads, add formatted exception to results dict
-            envelope = formatException(result).model_dump()
-            # A refusal keeps the server's machine-readable code across the
-            # DAP hop (SUBSCRIPTION_REQUIRED, OUT_OF_CREDITS, TASK_*), so an
-            # HTTP caller classifies on it the way an SDK caller does
-            code = getattr(result, 'code', None)
-            if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
-                envelope['error']['code'] = code
-            dataResults.objects[unique_key] = envelope
+            dataResults.objects[unique_key] = _error_envelope(result)
         else:
             # Get the data returned (it was in binary)
             # Handle types if present
@@ -474,6 +587,25 @@ class RequestProcessing:
             # Put the pipe result directly in results dict with unique key
             dataResults.objects[unique_key] = result
             dataResults.objectsCompleted += 1
+
+    async def _typed(self, field: FormField) -> Tuple[str, bytes]:
+        """
+        What a form part without a filename goes on as (``typed_field``).
+
+        Args:
+            field: The part.
+
+        Returns:
+            ``(mime type, bytes)`` for the part's pipe.
+        """
+        # A type that cannot be read names none: the part is text then, as it always was
+        try:
+            declared = self._getDeclaredMimeType(field.content_type)
+        except (LookupError, ValueError):
+            declared = ''
+        # In a thread, so other requests get their turn between the parts of a large form. Parsing one JSON
+        # part holds Python's lock, so a part of the full 1 MiB can still hold them up for a moment
+        return await asyncio.to_thread(typed_field, declared, field.content, field.form_charset)
 
     async def _processMultipart(self, request: Request) -> DataResult:
         """
@@ -490,7 +622,7 @@ class RequestProcessing:
 
         try:
             # Extract form data from the request
-            formData = await request.form()
+            formData = await read_form(request)
 
             # Get all form items in exact submission order using multi_items()
             # This preserves the original order including duplicate keys
@@ -527,6 +659,8 @@ class RequestProcessing:
 
                 if isinstance(value, UploadFile):  # It's a file upload
                     form_items.append(('file', unique_key, value))
+                elif isinstance(value, FormField):  # It's a part without a filename, with the type it names
+                    form_items.append(('field', unique_key, await self._typed(value)))
                 else:  # It's a string value
                     form_items.append(('string', unique_key, str(value)))
 
@@ -540,11 +674,14 @@ class RequestProcessing:
             for item_type, unique_key, value in form_items:
                 if item_type == 'file':
                     coro = self._send_file(value, unique_key)
-                else:  # item_type == 'string'
+                else:
                     # Use the unique key as part of the filename for better identification
                     filename = f'{unique_key}-{str(uuid.uuid4())}'
-                    content_bytes = str(value).encode('utf-8')
-                    coro = self._send_bytes(content_bytes, 'text/plain', filename, unique_key)
+                    if item_type == 'field':
+                        mime_type, content_bytes = value
+                    else:  # item_type == 'string'
+                        mime_type, content_bytes = 'text/plain', str(value).encode('utf-8')
+                    coro = self._send_bytes(content_bytes, mime_type, filename, unique_key)
 
                 send_coroutines.append(coro)
 
@@ -582,6 +719,8 @@ class RequestProcessing:
         try:
             unique_key, result, obj = await self._send_stream(request, 'body')
             self._processSingleResult(result, obj, dataResults, unique_key)
+        except BodyTooLarge:
+            raise
         except Exception as e:
             obj = getObject(filename=f'error-{str(uuid.uuid4())}')
             self._processSingleResult(e, obj, dataResults, 'error')
@@ -600,7 +739,9 @@ class RequestProcessing:
             request: The FastAPI request containing the data to process
 
         Returns:
-            Union[response, Dict]: The response containing processing results with unique key mapping
+            Union[response, Dict]: The response containing processing results with unique key mapping;
+            ``400`` when the server refused every object at its open (``OPEN_REFUSED_CODES``), or
+            when the request cannot be read; ``413`` for a body without a length too large to keep
         """
         try:
             # Get the MIME type from the request to determine processing method
@@ -616,11 +757,19 @@ class RequestProcessing:
                 self._client.debug_message('Routing to single request processing')
                 results = await self._processSingle(request)
 
+            # Every object refused at its open: nothing ran, so the request
+            # answers as a refusal, not as a success whose objects all failed.
+            # The per-object results stay beside the error
+            if self._refused and len(self._refused) == results.objectsRequested:
+                error = next(iter(results.objects.values()))['error']
+                content = Result(status='Error', data=results.model_dump(), error=error)
+                return JSONResponse(content=content.model_dump(exclude_none=True), status_code=400)
+
             return response(results.model_dump())
 
         except Exception as e:
             self._client.debug_message(f'Error in request processing: {e}')
-            return exception(e)
+            return _refusal(e)
 
 
 # Query-string names that are NOT parameters: addressing and credentials
@@ -820,9 +969,9 @@ async def _params_of(client: RocketRideClient, address: str, pairs: List[Tuple[s
         return {}
 
     # Step 2: the declared parameters. A target the caller cannot reach is
-    # refused by the open, which runs the same resolver and every gate, in
-    # the per-object envelope that carries its code; this door does not
-    # answer for it first, and the values go on as text
+    # refused by the open, which runs the same resolver and every gate, and
+    # its refusal carries the code; this door does not answer for it first,
+    # and the values go on as text
     try:
         declared = (await client.interfaces(address)).get('parameters') or []
     except Exception as e:
@@ -879,20 +1028,22 @@ async def task_Data(
         # A key scoped to exactly one endpoint may omit the address
         curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
-    client = None
+    address = None
 
     try:
         # Step 1: the target (path, or the scoped key's one endpoint) and
         # the query string — both refused before any connection opens
         target = _target_of(request)
+        address = format_target(target)
         pairs = _query_of(request)
+        # A body packed in a way this server cannot unpack is refused here too
+        is_gzip(request.headers)
 
         # Step 2: a scoped key is bound to its endpoints here, before the
         # request ever reaches the engine: the dotted address, a root being a
         # selector (a control id is re-checked by its own lookup)
         if target.address is not None:
             check_endpoint_scope(getattr(request.state.account, 'endpoints', None), target.dotted)
-        address = format_target(target)
 
         # Get the WebServer instance from application state
         server: WebServer = request.app.state.server
@@ -907,23 +1058,26 @@ async def task_Data(
         )
 
         # Establish connection to the RocketRide service
-        await client.connect()
+        async with _connected_client(client):
+            # The query string's values as the target's parameters declare them
+            params = await _params_of(client, address, pairs)
 
-        # The query string's values as the target's parameters declare them
-        params = await _params_of(client, address, pairs)
+            # Create request processor
+            process = RequestProcessing(client, address, params)
 
-        # Create request processor
-        process = RequestProcessing(client, address, params)
-
-        # Process it
-        result = await process.process(request)
-        return result
+            # Process it
+            result = await process.process(request)
 
     except Exception as e:
+        # A request this door refused itself leaves its line in the server's log, as the server's own refusals do
+        refusal_log.write_at_door(request, address, e)
         # Handle any unexpected errors during processing
-        return exception(e)
+        result = _refusal(e)
 
-    finally:
-        # Always disconnect the client to clean up resources
-        if client:
-            await client.disconnect()
+    # An answer sent before a body in chunks has all been read (a refusal, a
+    # body too large or broken) closes the connection: the server would read
+    # the rest to keep it, and such a body may never end. The rest of a body
+    # with a length is read, so its caller hears the answer
+    if unread_without_a_length(request):
+        result.headers['Connection'] = 'close'
+    return result

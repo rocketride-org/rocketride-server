@@ -51,6 +51,7 @@ Usage:
 # reconnect-on-disconnect are scheduled via _schedule_reconnect / _attempt_reconnect.
 
 import asyncio
+import inspect
 import os
 import urllib.parse
 from contextvars import ContextVar
@@ -784,7 +785,24 @@ class ConnectionMixin(DAPClient):
 
     async def disconnect(self) -> None:
         """Disconnect (backward compatible). Wraps ``logout()`` + ``detach()``."""
-        await self.logout()
+        try:
+            await self.logout()
+        except BaseException:
+            # Initiate transport teardown synchronously before propagating cancellation
+            # (e.g. a bounded close scope firing before deauth times out) so the open
+            # socket is never abandoned.
+            self._detach_requests += 1
+            self._desired_state = 'detached'
+            self._clear_reconnect_timer()
+            self._monitor_session_ends()
+            self._authenticated = False
+            self._connect_result = None
+            if self._transport and self._transport.is_connected():
+                pending = self._transport.disconnect()
+                if inspect.isawaitable(pending):
+                    task = asyncio.ensure_future(pending)
+                    task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+            raise
         await self.detach()
 
     # =========================================================================

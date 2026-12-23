@@ -71,8 +71,12 @@ public:
         // If an agent lib is passed over, start it
         if (javaDebug) optionStrings.emplace_back(javaDebug);
 
-        // Set heap size at 5GB (defaults to 256MB)
-        optionStrings.emplace_back("-Xmx5000m");
+        // Cap heap at 5GB and configure G1GC to uncommit unused heap back to
+        // the OS when idle (R14-C07-09-b1). Skip default G1 selection when JVM
+        // environment variables already choose a collector.
+        const auto gcSelection = detectJvmGcSelection(
+            {}, plat::env("JAVA_TOOL_OPTIONS"), plat::env("_JAVA_OPTIONS"));
+        appendJvmGcDefaults(optionStrings, gcSelection);
 
         // Reduces the use of operating system signals by the JVM
         optionStrings.emplace_back("-Xrs");
