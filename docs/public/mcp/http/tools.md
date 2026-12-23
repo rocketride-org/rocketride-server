@@ -575,8 +575,8 @@ optional): omit it only for a pipeline you sent as a body (`run_pipeline`,
 for that team's run, `=org/<oid>` for the org's, and `=user/<your uid>` for
 your personal (`@me`) publication.
 
-Retention: runs are evicted after 30 days, or earlier under storage caps. Runs recorded with `pipelineTraceLevel: 'none'` still have
-chapters and console output but empty traces.
+Retention: runs are evicted after 30 days, or earlier under storage caps. A run whose chapter says `traceLevel` `none` still has its
+chapter and console output but usually no traces.
 
 ### log_chapters
 
