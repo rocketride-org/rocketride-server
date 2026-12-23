@@ -65,7 +65,7 @@ every question.
 
 ## As a tool
 
-Pipeline agents address the functions as `<node id>.<function>`. The configured `serverName` (default `qdrant`) labels tool-response messages. The available functions are `search`, `objdir`, `list_documents`, `get`, `stats`, `upsert`, `delete`, `soft_delete`, `restore`, and `purge`. This node has no setting that turns them off (it has neither the `expose_tools` nor the `allow_write` field of RocketRide Vector): an agent it is wired to as a tool gets every function, including the ones that change or permanently delete documents. To limit that, give the agent's node a connection whose API key may only read.
+Pipeline agents address the functions as `<node id>.<function>`. The configured `serverName` (default `qdrant`) labels tool-response messages. The available functions are `search`, `objdir`, `list_documents`, `get`, `stats`, `upsert`, `delete`, `soft_delete`, `restore`, and `purge`. This node has no setting that turns them off (it has neither the `expose_tools` nor the `allow_write` field of RocketRide Vector): an agent it is wired to as a tool gets every function, including the ones that change or permanently delete documents. To limit that, give this node a connection whose API key may only read.
 
 ### `search`
 
