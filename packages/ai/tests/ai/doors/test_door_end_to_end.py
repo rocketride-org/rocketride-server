@@ -325,7 +325,7 @@ def test_the_vector_door_writes_and_searches_a_collection_on_pgvector(rig):
         assert nearest[0]['objectId'] == 'b' and nearest[0]['embedding'] == pytest.approx([0.0, 1.0, 0.0])
         assert {chunk['objectId'] for chunk in vec.keyword(name, 'banana')} == {'b'}
         assert vec.paths(name) == {'/p': 'a', '/q': 'b'}
-        assert 'apple' in vec.render(name, 'a')
+        assert vec.render(name, 'a') == 'apple pie'
 
         # A transaction rolled back leaves nothing; one committed stays
         vec.begin()
