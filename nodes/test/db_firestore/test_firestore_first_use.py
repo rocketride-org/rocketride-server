@@ -10,10 +10,11 @@ the old save-time check said: a key Google refuses, Google out of reach, a
 database that does not exist. Each sentence names the cause and where to fix
 it, never a host, key or the SDK's text, which goes to the debug log only (its
 type and its text as the egress sanitizer leaves it, never raw) and stays on
-the raised error's cause. The node holds no key (it reaches Firestore
-on a ``firestore`` connection), so a refused key points to the connection
-chosen for it in Agent Connections; the shared module's own words for a key on
-the node are tool_vertex_search's, tested here as the module's.
+the raised error's cause. The node holds no key and no project (it reaches
+Firestore on a Google connection's service account, in the project its key
+names), so a refused key points to the connection chosen for it in Agent
+Connections, and so do the shared module's own words, which tool_vertex_search
+says too and which are tested here as the module's.
 
 ``google_errors`` matches the SDK's classes by name, so the classes here are
 stand-ins with the SDK's names and hierarchy (google/api_core/exceptions.py,
@@ -160,7 +161,9 @@ def errors():
     return importlib.import_module('nodes.core.google_errors')
 
 
-_NOT_FOUND = "the database does not exist: check the node's Database ID and Project ID"
+_NOT_FOUND = (
+    "the database does not exist: check the node's Database ID and the project of the connection's service account key"
+)
 _REACH = "could not reach Google ({}): check this server's network access to Google Cloud"
 _SIGN_IN = (
     "Google refused the service account's sign-in (invalid_grant): check the key of the connection chosen for "
@@ -168,6 +171,11 @@ _SIGN_IN = (
 )
 #: The shared module's words for a refused key, which is its connection's.
 _KEY_SHARED = 'Google refused the service account key: check the connection chosen for this node in Agent Connections'
+#: The shared module's words for no usable credentials: the connection's key, the only credentials a node has.
+_NO_CREDENTIALS = (
+    'no usable Google credentials: check the service account key of the connection chosen for this node in Agent '
+    'Connections'
+)
 
 
 @pytest.mark.parametrize(
@@ -195,30 +203,30 @@ _KEY_SHARED = 'Google refused the service account key: check the connection chos
         # The last attempt as RetryError.cause alone (no __cause__) is read too
         (
             RetryError('Timeout of 60.0s exceeded', DefaultCredentialsError(_SECRET)),
-            "no Google credentials: set the node's Authentication Type to Service account connection",
+            _NO_CREDENTIALS,
         ),
         # Retries that ran out on anything else are still a timeout
         (_retried(ServiceUnavailable(_SECRET)), _REACH.format('timed out')),
         (RetryError('Timeout of 60.0s exceeded', None), _REACH.format('timed out')),
         (
             DefaultCredentialsError(_SECRET),
-            "no Google credentials: set the node's Authentication Type to Service account connection",
+            _NO_CREDENTIALS,
         ),
         # The metadata server's failure, wrapped by compute_engine/credentials.py:153, is no refused key
         (
             _caused(RefreshError(TransportError(_SECRET)), TransportError(_SECRET)),
-            "no Google credentials: set the node's Authentication Type to Service account connection",
+            _NO_CREDENTIALS,
         ),
         (
             RefreshError("Unexpected response from metadata server: service account info is missing 'email' field."),
-            "no Google credentials: set the node's Authentication Type to Service account connection",
+            _NO_CREDENTIALS,
         ),
         (
             ServiceUnavailable(
                 'Getting metadata from plugin failed with error: Failed to retrieve the Google Compute Engine '
                 'metadata service. Status: 404'
             ),
-            "no Google credentials: set the node's Authentication Type to Service account connection",
+            _NO_CREDENTIALS,
         ),
         (ServiceUnavailable(_SECRET), _REACH.format('unreachable')),
         (DeadlineExceeded(_SECRET), _REACH.format('timed out')),
@@ -227,8 +235,9 @@ _KEY_SHARED = 'Google refused the service account key: check the connection chos
         (TransportError(_SECRET), _REACH.format('unreachable')),
         (
             PermissionDenied('Cloud Firestore API has not been used in project acme or it is disabled.'),
-            "Google refused access (permission denied): check the node's Project ID and the service account's "
-            'roles in Google Cloud (Cloud Firestore API has not been used in project acme or it is disabled.)',
+            "Google refused access (permission denied): check the project of the connection's service account key "
+            "and the service account's roles in Google Cloud (Cloud Firestore API has not been used in project acme or it "
+            'is disabled.)',
         ),
         (NotFound(_SECRET), _NOT_FOUND),
         (
@@ -252,28 +261,6 @@ def test_each_failure_is_one_fixed_sentence(errors, error, tail):
     assert 'googleapis' not in said and 'PRIVATE KEY' not in said
 
 
-def test_a_refused_default_credential_points_to_a_service_account_connection(errors):
-    said = errors.sentence('Firestore', RefreshError(_SECRET), _NOT_FOUND, auth_type='adc')
-    assert said == (
-        "Firestore: Google refused the default credentials: set the node's Authentication Type to Service account "
-        'connection'
-    )
-
-
-def test_a_refused_default_credential_sign_in_names_the_clock_too(errors):
-    said = errors.sentence('Firestore', RefreshError('invalid_grant: Bad Request'), _NOT_FOUND, auth_type='adc')
-    assert said == (
-        "Firestore: Google refused the default credentials' sign-in (invalid_grant): set the node's Authentication "
-        "Type to Service account connection, and check that this server's clock is right"
-    )
-
-
-def test_a_metadata_server_failure_under_adc_is_no_credentials(errors):
-    error = _caused(RefreshError(TransportError(_SECRET)), TransportError(_SECRET))
-    said = errors.sentence('Firestore', error, _NOT_FOUND, auth_type='adc')
-    assert said == "Firestore: no Google credentials: set the node's Authentication Type to Service account connection"
-
-
 def test_a_400_carries_googles_words_without_url_or_key(errors):
     error = InvalidArgument(
         # A made-up key in Google's shape, for the sanitizer to strip
@@ -286,43 +273,29 @@ def test_a_400_carries_googles_words_without_url_or_key(errors):
 
 
 @pytest.mark.parametrize(
-    ('auth_type', 'error', 'tail'),
+    ('error', 'tail'),
     [
+        (gcp_auth.GCPAuthError('The connection holds no service account key'), _KEY_SHARED),
+        (_chained(gcp_auth.GCPAuthError(f'Failed to parse: {_SECRET}'), ValueError(_SECRET)), _KEY_SHARED),
         (
-            'service_account',
-            gcp_auth.GCPAuthError('The connection holds no service account key'),
-            _KEY_SHARED,
-        ),
-        (
-            'service_account',
-            _chained(gcp_auth.GCPAuthError(f'Failed to parse: {_SECRET}'), ValueError(_SECRET)),
-            _KEY_SHARED,
-        ),
-        (
-            'service_account',
             _chained(gcp_auth.GCPAuthError(f'Invalid Service Account format: {_SECRET}'), MalformedError(_SECRET)),
             _KEY_SHARED,
         ),
         (
-            'adc',
-            _chained(gcp_auth.GCPAuthError(f'Failed to acquire ADC: {_SECRET}'), DefaultCredentialsError(_SECRET)),
-            "no Google credentials: set the node's Authentication Type to Service account connection",
+            _chained(
+                gcp_auth.GCPAuthError(f'Invalid Service Account format: {_SECRET}'), DefaultCredentialsError(_SECRET)
+            ),
+            _NO_CREDENTIALS,
         ),
         (
-            'adc',
-            gcp_auth.GCPAuthError('ADC is refused on this server'),
-            "no Google credentials: set the node's Authentication Type to Service account connection",
-        ),
-        (
-            'adc',
             _chained(gcp_auth.GCPAuthError('google-auth library is not installed'), ImportError('google.auth')),
             'the Google client library is not installed on this server: the service operator must install the '
             "node's requirements",
         ),
     ],
 )
-def test_credentials_that_cannot_be_built_are_one_fixed_sentence(errors, auth_type, error, tail):
-    said = errors.credentials_sentence('Firestore', auth_type, error, _NOT_FOUND)
+def test_credentials_that_cannot_be_built_are_one_fixed_sentence(errors, error, tail):
+    said = errors.credentials_sentence('Firestore', error, _NOT_FOUND)
     assert said == f'Firestore: {tail}'
     assert 'googleapis' not in said and 'PRIVATE KEY' not in said
 
@@ -416,7 +389,11 @@ def _start(monkeypatch, glb, config, failure=None, build=None, opened=None, clie
         key: The connection's service account key JSON.
     """
     monkeypatch.setattr(glb.IGlobal, 'config', property(lambda self: _View(config)), raising=False)
-    monkeypatch.setattr(glb.IGlobal, 'server', StandInServer({'google_cloud': {'serviceAccountKey': key}}))
+    monkeypatch.setattr(
+        glb.IGlobal,
+        'server',
+        StandInServer({'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': key}}),
+    )
     # The SDK's module only needs to be there: the client itself is the stand-in
     monkeypatch.setattr(glb, 'firestore', types.SimpleNamespace(Client=None))
     opened = [] if opened is None else opened
@@ -434,7 +411,7 @@ def _start(monkeypatch, glb, config, failure=None, build=None, opened=None, clie
     return node
 
 
-_CONFIG = {'projectId': 'acme', 'database': '(default)'}
+_CONFIG = {'database': '(default)'}
 
 
 def test_a_refused_key_at_start_names_the_connection_with_the_sdk_error_as_cause(node_module, monkeypatch):
@@ -531,27 +508,29 @@ def test_a_listing_refused_by_iam_only_warns_and_the_node_starts(node_module, mo
     ]
 
 
-def test_a_blank_project_id_takes_the_project_the_service_account_key_names(node_module, monkeypatch):
+def test_the_project_is_the_one_the_service_account_key_names(node_module, monkeypatch):
     glb, _inst, _logs = node_module
     opened = []
-    node = _start(monkeypatch, glb, {'projectId': ' ', 'database': '(default)'}, opened=opened)
+    node = _start(monkeypatch, glb, _CONFIG, opened=opened)
     [client] = opened
     assert client.project == 'acme', "the key's project_id"
     assert node.client is client
 
 
-def test_a_node_whose_project_id_and_key_name_no_project_is_refused_before_any_client(node_module, monkeypatch):
+@pytest.mark.parametrize(
+    'key',
+    ['{"type": "service_account"}', '{"type": "service_account", "project_id": " "}', 'not json'],
+    ids=['no project_id', 'a blank project_id', 'not json'],
+)
+def test_a_key_that_names_no_project_is_refused_before_any_client(node_module, monkeypatch, key):
     glb, _inst, _logs = node_module
     opened = []
     with pytest.raises(RuntimeError) as raised:
-        _start(
-            monkeypatch,
-            glb,
-            {'projectId': ' ', 'database': '(default)'},
-            opened=opened,
-            key='{"type": "service_account"}',
-        )
-    assert str(raised.value) == "Firestore: no Google Cloud project: set the node's Project ID"
+        _start(monkeypatch, glb, _CONFIG, opened=opened, key=key)
+    assert str(raised.value) == (
+        "Firestore: the connection's service account key names no Google Cloud project (its project_id): use the "
+        'key file Google Cloud gave for the service account'
+    )
     assert opened == []
 
 

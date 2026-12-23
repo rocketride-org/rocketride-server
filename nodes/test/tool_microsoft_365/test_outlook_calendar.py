@@ -136,7 +136,7 @@ def _instance(*, tier: str) -> IInstance:
     auth.token.return_value = 'TOK'
     # The control's access (its configured tier and gates), resolved once at its start
     inst.IGlobal = types.SimpleNamespace(
-        auth=auth, cfg={}, access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
+        auth=auth, cfg={}, acting='', access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
     )
     # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
@@ -333,18 +333,19 @@ class TestDeltaSync:
             inst.outlook_calendar_delta_sync({})
 
 
-#: The app mode's acting user, and another user of the same tenant.
+#: The user the connection's app mode acts for, and another user of the same tenant.
 _ALICE = 'alice@contoso.com'
 _BOB = 'bob@contoso.com'
 _GRAPH = 'https://graph.microsoft.com/v1.0'
 
 
 def _app_instance(acting: str = _ALICE) -> IInstance:
-    """A read call in the app mode, acting as ``acting``."""
+    """A read call in the connection's app mode, acting as ``acting`` (the connection's user, as beginGlobal holds it)."""
     inst = _instance(tier='readonly')
     inst.IGlobal = types.SimpleNamespace(
         auth=inst.IGlobal.auth,
-        cfg={'userPrincipalName': acting},
+        cfg={},
+        acting=acting,
         signin=None,
         signed_in=False,
         renew=lambda server: None,

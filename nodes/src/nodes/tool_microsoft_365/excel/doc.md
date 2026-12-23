@@ -51,7 +51,7 @@ The agent discovers the `excel_*` tools and calls them per its instructions.
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `connection` | yes | A Microsoft 365 connection. |
+| `connection` | yes | A Microsoft 365 connection in the user mode (Sign in as a user). |
 | `excelAccess` | no | `readonly` or `write` (default). Resolved by the shared `EXCEL` access spec; scopes are never hand-entered. Both levels ask for delegated `Files.ReadWrite` (the only scope Graph's workbook API accepts, reads included); `readonly` refuses the mutating tools node-side. The connection must allow the level. |
 
 ## Where to get your credentials
@@ -60,8 +60,10 @@ Add a Microsoft 365 connection on the connection screen (Settings > Agent
 Connections), allow the `excelAccess` levels the pipeline needs, and sign in
 with Microsoft. The connection holds the grant; the server keeps it fresh and
 hands the node a short-lived access token only. Graph's workbook API accepts
-only delegated `Files.ReadWrite` (not `Files.Read`) and documents
-application-only tokens as not supported, so Excel has no (app) twin.
+only delegated `Files.ReadWrite` (not `Files.Read`) and documents application
+permissions as not supported, so Excel takes the Microsoft 365 connection in
+its user mode only (`"credentialModes": ["user"]`). A connection in the app
+mode (App registration) is refused.
 
 Never commit credentials: they live in the connection, never in the node's
 config.

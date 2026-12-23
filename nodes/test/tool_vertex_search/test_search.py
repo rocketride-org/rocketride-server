@@ -154,7 +154,7 @@ def _failing_instance(failure):
 
     endpoint = types.SimpleNamespace(find_neighbors=find_neighbors)
     inst = IInstance()
-    inst.IGlobal = types.SimpleNamespace(index_endpoint=endpoint, deployed_index_id='deployed-1', auth_type='adc')
+    inst.IGlobal = types.SimpleNamespace(index_endpoint=endpoint, deployed_index_id='deployed-1')
     return inst
 
 
@@ -164,7 +164,7 @@ def test_search_failure_is_one_sentence_naming_the_fields_not_the_sdk_text():
     assert results == [
         {
             'error': 'Failed to search Vertex AI: Vertex AI Vector Search: the index endpoint does not exist: '
-            "check the node's Index Endpoint ID, Location and Project ID"
+            "check the node's Index Endpoint ID and Location, and the project of the connection's service account key"
         }
     ]
 

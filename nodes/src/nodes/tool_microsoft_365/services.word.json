@@ -11,7 +11,7 @@
 	"prefix": "word",
 	"icon": "word.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/word",
-	"description": ["Exposes Microsoft Word document operations as agent tools.", "Read text, create documents from paragraph lists, append text, find/replace text, and export to PDF. Operates on docx files in the acting user's OneDrive via the Microsoft Graph drive content API, round-tripping through python-docx.", "Signs in with a Microsoft 365 connection."],
+	"description": ["Exposes Microsoft Word document operations as agent tools.", "Read text, create documents from paragraph lists, append text, find/replace text, and export to PDF. Operates on docx files in the acting user's OneDrive via the Microsoft Graph drive content API, round-tripping through python-docx.", "Signs in with a Microsoft 365 connection: as the person who signed in, or as an Entra app for the user the connection names."],
 	"tile": ["Word (${parameters.word.wordAccess})"],
 	"lanes": {},
 	//
@@ -34,18 +34,20 @@
 	"properties": ["type", "word.wordAccess"],
 	//
 	// Required:
-	//		The node's Microsoft 365 sign-in connection: the grant the person
-	//		signed in with and the accesses it allows
-	//		(core/services.common.microsoft.json). beginGlobal reads its token
-	//		with self.server.credentials('microsoft'). What the connection allows
-	//		of wordAccess is held by the connection; a node whose level it does not
-	//		allow is refused when the pipeline starts.
+	//		The node's Microsoft 365 connection (core/services.common.microsoft.json),
+	//		in either mode: a person's sign-in (the node calls Graph as /me), or
+	//		an app registration with the user it acts for (/users/<upn>).
+	//		beginGlobal reads it with self.server.credentials('microsoft') and
+	//		branches on its credentialMode. What the connection allows of
+	//		wordAccess is held by the connection; a node whose level it does
+	//		not allow is refused when the pipeline starts, in either mode.
 	//
 	"credentials": {
 		"type": "microsoft",
 		"label": "Microsoft 365",
-		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word) as the Microsoft account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
-		"properties": ["microsoft.grant"],
-		"scopes": [{ "field": "wordAccess", "title": "Word access" }]
+		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word), one of two ways: as the Microsoft account that signed in (the server keeps the sign-in fresh, and a node is handed a short-lived token alone), or as an app registered in a Microsoft Entra tenant, with a client secret, for the one user the connection names (the app's application permissions, with admin consent, reach every user of its tenant; the connection holds a node to that user). Either way, with the accesses the connection lists.",
+		"properties": ["microsoft.credentialMode"],
+		"scopes": [{ "field": "wordAccess", "title": "Word access" }],
+		"credentialModes": ["user", "app"]
 	}
 }

@@ -24,18 +24,20 @@
 """
 Google Cloud Storage tool node - global (shared) state.
 
-The node reads Cloud Storage through a Google Cloud connection (the
-``google_cloud`` type, which other Google Cloud nodes share): a service
-account's key, Cloud Storage's endpoint and its CA, and the buckets the
-connection may read. The node fetches it when the pipeline starts and builds
-google-cloud-storage from it, read only.
+The node reads Cloud Storage through a Google connection (the ``google``
+type, which the other Google nodes share) in its service account mode, the one
+mode the node takes: a service account's key, Cloud Storage's endpoint and its
+CA, and the buckets the connection may read. The node fetches it when the
+pipeline starts and builds google-cloud-storage from it, read only.
 
 The bucket is a per-call parameter and the setting the connection scopes: a
 call naming a bucket the connection does not allow is refused before anything
 is sent (:meth:`IGlobal.may_read`).
 The prefix and the download cap are per-call parameters too.
-``gcp.projectId`` is kept and passed to the client; none of the calls the
-node makes sends it.
+The client is built on the project the connection's key names (its
+``project_id``), or on none when the key names none: none of the calls the
+node makes (a bucket's listing, an object's download) needs a project, since
+a bucket's name is global, so a key without one is no reason to refuse.
 
 The client is always built with an endpoint (Cloud Storage's, or the
 connection's Cloud Storage endpoint for an emulator or a private deployment),
@@ -194,19 +196,18 @@ def own_session(credentials: Any, ca_file: str = '') -> Any:
     return session
 
 
-def project_of(config: Any) -> Optional[str]:
+def key_project(info: Any) -> Optional[str]:
     """
-    The project the client is built with: the node's ``projectId``, or None.
+    The project the connection's service account key names (its ``project_id``), or None.
 
     Args:
-        config: The node's config.
+        info: The key file's JSON, parsed.
 
     Returns:
-        The trimmed project id, or None when none is set (the client then
+        The trimmed project id, or None when the key names none (the client then
         names no project, and none of the node's calls needs one).
     """
-    value = config.get('projectId') if hasattr(config, 'get') else None
-    text = str(value or '').strip()
+    text = str(info.get('project_id') or '').strip() if isinstance(info, dict) else ''
     return text or None
 
 
@@ -222,7 +223,7 @@ class IGlobal(IGlobalBase):
     connection: Any = None
 
     def beginGlobal(self) -> None:
-        """Fetch the node's Google Cloud connection and build the storage client from its service account key."""
+        """Fetch the node's Google connection and build the storage client from its service account key."""
         if storage is None:
             raise ImportError('google-cloud-storage is not installed.')
 
@@ -230,7 +231,7 @@ class IGlobal(IGlobalBase):
         from google.api_core.client_options import ClientOptions
         from google.oauth2 import service_account
 
-        creds = self.server.credentials('google_cloud')
+        creds = self.server.credentials('google')
         self.connection = creds
         info = json.loads(creds.fields['serviceAccountKey'])
         # The SDK requires token_uri, which the connection's save check does not: Google's endpoint when it is absent
@@ -247,7 +248,7 @@ class IGlobal(IGlobalBase):
             session = own_session(credentials, self._ca_file_for(ca))
             try:
                 self.client = storage.Client(
-                    project=project_of(self.config),
+                    project=key_project(info),
                     credentials=credentials,
                     client_options=ClientOptions(api_endpoint=custom or GCS_API),
                     _http=session,

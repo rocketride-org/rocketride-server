@@ -130,7 +130,7 @@ class IInstance(MicrosoftToolInstanceBase):
     # -----------------------------------------------------------------------
 
     def _base(self) -> str:
-        return graph_client.user_base(self.IGlobal.cfg, self.IGlobal.signed_in)
+        return graph_client.user_base(self.IGlobal.acting, self.IGlobal.signed_in)
 
     def _msg(self, message_id: str) -> str:
         return f'{self._base()}/messages/{path_segment(message_id)}'

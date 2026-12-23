@@ -4,11 +4,11 @@
 # =============================================================================
 
 """
-tool_gcs fetches its service account key when the pipeline starts and builds google-cloud-storage from it.
+tool_gcs fetches its Google connection's service account key when the pipeline starts and builds the client from it.
 
 On the stand-in server: one fetch in beginGlobal, the key in the credentials
-the client is built with, a refused fetch fails beginGlobal, endGlobal closes
-the client, a bucket the connection does not list is refused before anything
+the client is built with and the key's project the client's, a refused fetch
+fails beginGlobal, endGlobal closes the client, a bucket the connection does not list is refused before anything
 is sent, and the node imports nothing of ``ai.credentials``. The client sends on a
 session of the node's own, which takes no ``.netrc`` login, proxy or CA bundle
 from the environment, nor does the token refresh under it; both are closed at
@@ -92,14 +92,14 @@ def gcs(monkeypatch):
 def _iglobal(gcs, monkeypatch, server):
     """An IGlobal whose ``self.server`` is ``server`` (the engine's property, shadowed on the class)."""
     monkeypatch.setattr(gcs.IGlobal.IGlobal, 'server', server)
-    monkeypatch.setattr(gcs.IGlobal.IGlobal, 'config', {'projectId': 'acme-prod'}, raising=False)
+    monkeypatch.setattr(gcs.IGlobal.IGlobal, 'config', {}, raising=False)
     return gcs.IGlobal.IGlobal()
 
 
 def _server():
     return StandInServer(
-        {'google_cloud': {'serviceAccountKey': json.dumps(KEY)}},
-        scopes={'google_cloud': {'bucketName': list(BUCKETS)}},
+        {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(KEY)}},
+        scopes={'google': {'bucketName': list(BUCKETS)}},
     )
 
 
@@ -108,7 +108,7 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(gcs, monkeypat
     iglobal = _iglobal(gcs, monkeypatch, server)
 
     iglobal.beginGlobal()
-    assert server.fetches == ['google_cloud'], 'one fetch, in beginGlobal'
+    assert server.fetches == ['google'], 'one fetch, in beginGlobal'
     # KEY names no token_uri: Google's token endpoint is the one it signs in at
     assert gcs.keys == [
         (
@@ -117,11 +117,36 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(gcs, monkeypat
         )
     ]
     [client] = _Client.built
-    assert (client.project, client.credentials) == ('acme-prod', 'service-account-credentials')
+    # The project is the one the connection's key names
+    assert (client.project, client.credentials) == ('acme', 'service-account-credentials')
     assert client.client_options.api_endpoint == 'https://storage.googleapis.com'
 
     iglobal.endGlobal()
     assert client.closed and iglobal.client is None
+
+
+@pytest.mark.parametrize(
+    ('key', 'project'),
+    [
+        ({**KEY, 'project_id': '  globex  '}, 'globex'),
+        ({'type': 'service_account', 'client_email': 'reader@acme.example'}, None),  # gitleaks:allow
+        ({**KEY, 'project_id': ' '}, None),
+    ],
+    ids=['trimmed', 'no project_id', 'a blank project_id'],
+)
+def test_the_client_is_built_on_the_project_the_key_names_or_on_none(gcs, monkeypatch, key, project):
+    """A key that names no project still starts the node: none of its calls needs one."""
+    server = StandInServer(
+        {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(key)}},
+        scopes={'google': {'bucketName': list(BUCKETS)}},
+    )
+    iglobal = _iglobal(gcs, monkeypatch, server)
+    iglobal.beginGlobal()
+    try:
+        [client] = _Client.built
+        assert client.project == project
+    finally:
+        iglobal.endGlobal()
 
 
 class _Recorder(requests.adapters.BaseAdapter):
@@ -315,10 +340,10 @@ def test_a_custom_endpoints_ca_is_trusted_by_both_sessions_beside_the_usual_root
 
     _with_credentials(monkeypatch, _Credentials())
     ca = private_ca('Cloud Storage connection test CA')
-    fields = {'serviceAccountKey': json.dumps(KEY), 'storageCaCertificate': ca}
+    fields = {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(KEY), 'storageCaCertificate': ca}
 
     iglobal = _iglobal(
-        gcs, monkeypatch, StandInServer({'google_cloud': {**fields, 'storageEndpoint': 'https://gcs.corp.example'}})
+        gcs, monkeypatch, StandInServer({'google': {**fields, 'storageEndpoint': 'https://gcs.corp.example'}})
     )
     iglobal.beginGlobal()
     [client] = _Client.built
@@ -331,7 +356,7 @@ def test_a_custom_endpoints_ca_is_trusted_by_both_sessions_beside_the_usual_root
     assert not Path(path).exists(), 'the CA file outlived the node'
 
     # Cloud Storage's own API: the CA is not used, and both sessions keep requests' own verification
-    iglobal = _iglobal(gcs, monkeypatch, StandInServer({'google_cloud': fields}))
+    iglobal = _iglobal(gcs, monkeypatch, StandInServer({'google': fields}))
     iglobal.beginGlobal()
     try:
         session = _Client.built[-1]._http
@@ -384,8 +409,8 @@ def test_a_key_saved_without_token_uri_signs_in_at_googles_token_endpoint(gcs, m
         ({**KEY, 'token_uri': 'https://oauth2.example/token'}, 'https://oauth2.example/token'),
     ):
         server = StandInServer(
-            {'google_cloud': {'serviceAccountKey': json.dumps(key)}},
-            scopes={'google_cloud': {'bucketName': list(BUCKETS)}},
+            {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(key)}},
+            scopes={'google': {'bucketName': list(BUCKETS)}},
         )
         iglobal = _iglobal(gcs, monkeypatch, server)
         iglobal.beginGlobal()
@@ -397,7 +422,7 @@ def test_a_key_saved_without_token_uri_signs_in_at_googles_token_endpoint(gcs, m
 
 def test_a_refused_fetch_fails_begin_global(gcs, monkeypatch):
     server = _server()
-    server.refuse('google_cloud', 'not_chosen', 'No connection is chosen for this node')
+    server.refuse('google', 'not_chosen', 'No connection is chosen for this node')
     iglobal = _iglobal(gcs, monkeypatch, server)
 
     with pytest.raises(CredentialRefused, match='No connection is chosen'):
@@ -416,7 +441,8 @@ def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by(gcs,
 
     listed = ['docs', 'logs-*', 'bucket[A-z]', 'bucket[^0-9]']
     server = StandInServer(
-        {'google_cloud': {'serviceAccountKey': json.dumps(KEY)}}, scopes={'google_cloud': {'bucketName': listed}}
+        {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(KEY)}},
+        scopes={'google': {'bucketName': listed}},
     )
     iglobal = _iglobal(gcs, monkeypatch, server)
     iglobal.beginGlobal()
@@ -442,8 +468,8 @@ def test_a_name_that_is_not_a_bucket_name_is_refused_before_the_list_is_read(gcs
     from rocketlib.testing.credentials import StandInServer
 
     server = StandInServer(
-        {'google_cloud': {'serviceAccountKey': json.dumps(KEY)}},
-        scopes={'google_cloud': {'bucketName': ['*-public', '*']}},
+        {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(KEY)}},
+        scopes={'google': {'bucketName': ['*-public', '*']}},
     )
     iglobal = _iglobal(gcs, monkeypatch, server)
     iglobal.beginGlobal()
@@ -496,7 +522,8 @@ def test_a_call_naming_no_bucket_reads_the_one_the_connection_allows(gcs, monkey
     from rocketlib.testing.credentials import StandInServer
 
     one = StandInServer(
-        {'google_cloud': {'serviceAccountKey': json.dumps(KEY)}}, scopes={'google_cloud': {'bucketName': ['docs']}}
+        {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(KEY)}},
+        scopes={'google': {'bucketName': ['docs']}},
     )
     iglobal = _iglobal(gcs, monkeypatch, one)
     iglobal.beginGlobal()

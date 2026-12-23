@@ -10,7 +10,7 @@ The directory holds three kinds of content:
 
 - **Concrete service definitions**: `services.filesys.json`, `services.zip.json`, and `services.null.json` each register one engine service (title, protocol, class type, capabilities, lanes, and config shape).
 - **Shared field libraries**: the `services.common*.json` files define reusable field groups (cloud-provider credentials, include/exclude path forms, vector-store settings, LLM access, anonymization, remote processing) that are merged into other service definitions as required.
-- **Shared code and assets**: `google_access.py` and `microsoft_access.py` (the access/scope resolvers used by the Google Workspace and Microsoft 365 tool nodes), `signin.py` (the access token of a Google or Microsoft 365 sign-in connection, as a node holds it), `gcp_auth.py` (Google Cloud credentials for GCP nodes: ADC, or a service account key the node's connection holds), and the SVG icons displayed in the UI for connector and processing nodes (Amazon S3, Azure Blob, Google Drive, OneDrive, SharePoint, Gmail, Confluence, Slack, SMB, and others).
+- **Shared code and assets**: `google_access.py` and `microsoft_access.py` (the access/scope resolvers used by the Google Workspace and Microsoft 365 tool nodes), `signin.py` (the access token of a Google or Microsoft 365 sign-in connection, as a node holds it), `gcp_auth.py` (Google Cloud credentials for GCP nodes, from the service account key the node's Google connection holds), and the SVG icons displayed in the UI for connector and processing nodes (Amazon S3, Azure Blob, Google Drive, OneDrive, SharePoint, Gmail, Confluence, Slack, SMB, and others).
 
 ---
 
@@ -81,58 +81,55 @@ These files define common fields that are merged into a service definition as re
 
 ### AWS credentials (`services.common.aws.json`)
 
-| Field | Type | Description |
-|-------|------|-------------|
-The fields of the **AWS** connection (type `aws`, standard name `AWS`), which every Python node that signs AWS requests with an access key (today Amazon Bedrock) lists in its `credentials` block in this order, so one key serves them all; and the region, which stays each node's setting.
+The fields of the **AWS** connection (type `aws`, standard name `AWS`), which every Python node that signs AWS requests with an access key (today Amazon Bedrock) lists in its `credentials` block in this order, so one key serves them all. The Region is one of them: it differs from one caller's account to the next, so it is the connection's, never a node's setting.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `aws.accessKeyId` | string, required | The access key's ID. It names the key and is not secret. |
 | `aws.secretAccessKey` | string, secret, required | The access key's secret. It signs each request and is never sent. |
 | `aws.sessionToken` | string, secret, optional | For temporary credentials from AWS STS only: the session token issued with them. |
-| `aws.region` | enum | AWS region (us-east-1 through sa-east-1; default empty "Select Region"). A node setting. |
+| `aws.region` | enum, required, default `us-east-1` | The AWS Region the requests go to: every commercial Region of AWS's Regions table (34; no GovCloud (US) or China Region, which an AWS account cannot reach). |
 
-### Google Cloud Platform credentials (`services.common.gcp.json`)
+### Google connection (`services.common.google.json`)
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `gcp.authType` | enum `adc` / `service_account`, default `adc` | Choose how to authenticate to Google Cloud Platform: the host's Application Default Credentials, or a service account key held in the node's connection (the choice `service_account` holds no field; the node's `credentials` block asks for its connection under it). |
-| `gcp.projectId` | string, optional | Specify the Google Cloud Project ID explicitly. Leave blank to infer from credentials. |
+The form of the one **Google** connection (type `google`, standard name `Google`). Every node that takes one lists `google.credentialMode` alone in its `credentials` block, so the connection has one form wherever it is declared, and names the modes it takes in its own `credentialModes`: the Google Workspace services (Gmail, Drive, Docs, Calendar, Sheets) take `user` and `serviceAccount`; Firestore, Cloud Storage and Vertex AI Vector Search take `serviceAccount`; the Gemini model nodes take `apiKey`. A connection in a mode its node does not take is refused at validate and at start. The node names the connection in its config and holds no credential of its own, no project and no acting user: those are the connection's. A connection added for a node is named, by default, the standard name (`"connection": "Google"`) for a node that takes several modes, and the standard name then the title of its one mode for a node that takes exactly one (`Google API key` for the Gemini nodes, `Google Service account` for Firestore, Cloud Storage and Vertex AI Vector Search), so a sign-in and a key never claim one name.
 
-The fields of the **Google Cloud** connection (type `google_cloud`, standard name `Google Cloud`). Every node that signs in with a Google Cloud service account's key (Firestore, Cloud Storage, Vertex AI Vector Search, the Google Workspace (app) services) lists all three in its `credentials` block in this order, so one key serves them all. The endpoint and its CA are Cloud Storage's and the connection owner's, since they decide where the key's token is sent; other nodes ignore them.
+| Field | Mode | Type | Description |
+|-------|------|------|-------------|
+| `google.credentialMode` | all | selector `user` / `serviceAccount` / `apiKey`, default `user` | How the connection reaches Google; stored on the connection. |
+| `google.grant` | `user` | sign-in, secret, required | What Google's sign-in returned: the tokens, as JSON. Set by signing in on the connection screen, never typed. |
+| `google.serviceAccountKey` | `serviceAccount` | string, multi-line, secret, required | The service account's JSON key file, its whole text as Google downloads it. The project the Google Cloud nodes use is the one it names (`project_id`). |
+| `google.actAsUser` | `serviceAccount` | string, optional | The Google Workspace user the Workspace nodes act for through the account's domain-wide delegation; empty, they act as the service account itself. Gmail needs one (a service account has no mailbox). Other nodes ignore it. |
+| `google.storageEndpoint` | `serviceAccount` | URL, optional | Cloud Storage's API at another address (a private deployment or an emulator). The key's token is sent there; other nodes ignore it. |
+| `google.storageCaCertificate` | `serviceAccount` | PEM, optional | The CA of that endpoint's certificate, trusted beside the usual roots. |
+| `google.apikey` | `apiKey` | string, secret, required | A Gemini API key (Google AI Studio). |
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `gcp.serviceAccountKey` | string, multi-line, secret, required | The service account's JSON key file, its whole text as Google downloads it. |
-| `gcp.storageEndpoint` | URL, optional | Cloud Storage's API at another address (a private deployment or an emulator). |
-| `gcp.storageCaCertificate` | PEM, optional | The CA of that endpoint's certificate, trusted beside the usual roots. |
+A node reads the connection flat, by short name (`creds.fields['grant']`, `creds.fields['serviceAccountKey']`, `creds.fields['apikey']`), with its mode in `creds.fields['credentialMode']`; it is never handed another mode's fields.
 
-### Google sign-in connection (`services.common.google.json`)
+The connection also says which levels of each Workspace service's access setting it allows (`gmailAccess`, `driveAccess`, `sheetsAccess`, `docsAccess`, `calendarAccess`), for example `{ "driveAccess": ["readonly"], "sheetsAccess": ["write"] }`; in the `user` mode, signing in asks Google for exactly those. A node whose level the connection does not allow is refused when the pipeline starts (`not_allowed`), in either mode. In the `user` mode the server keeps the grant fresh and serves a node the access token alone (`signin.py`); the refresh token never reaches the node.
 
-The field of the **Google** connection (type `google`). Every Google Workspace sign-in service (Gmail, Drive, Docs, Calendar, Sheets) lists it in its `credentials` block, so the connection has one form wherever it is declared. The node names the connection in its config (`"connection": "Google"`) and holds no credential of its own.
+### Microsoft 365 connection (`services.common.microsoft.json`)
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `google.grant` | sign-in, secret, required | What Google's sign-in returned: the tokens, as JSON. Set by signing in on the connection screen, never typed. |
+The form of the one **Microsoft 365** connection (type `microsoft`, standard name `Microsoft 365`). Every Microsoft 365 service lists `microsoft.credentialMode` alone in its `credentials` block, so the connection has one form wherever it is declared, and names the modes it takes in its own `credentialModes`: OneDrive, Outlook Mail, Outlook Calendar and Word take `user` and `app`; Excel takes `user` alone, since Microsoft Graph refuses app-only Excel access. A connection in a mode its node does not take is refused at validate and at start. The node holds no credential and no acting user of its own: those are the connection's.
 
-The same file defines the (app) services' node setting: `google.actAsUser` (string, optional; required on Gmail (app)), the Google Workspace user an (app) service acts for through its Google Cloud connection's service account and its domain-wide delegation. Empty, the service acts as the service account itself.
+| Field | Mode | Type | Description |
+|-------|------|------|-------------|
+| `microsoft.credentialMode` | all | selector `user` / `app`, default `user` | How the connection reaches Graph; stored on the connection. |
+| `microsoft.grant` | `user` | sign-in, secret, required | What Microsoft's sign-in returned: the tokens, as JSON. Set by signing in on the connection screen, never typed. |
+| `microsoft.tenantId` | `app` | string, required | The Microsoft Entra tenant the app is registered in: its Directory (tenant) ID, or one of its domains. |
+| `microsoft.clientId` | `app` | string, required | The app registration's Application (client) ID. |
+| `microsoft.clientSecret` | `app` | string, secret, required | A client secret of the app registration: its Value, not its Secret ID. |
+| `microsoft.userPrincipalName` | `app` | string, optional | Act as user: the user principal name the app acts for (`/users/{upn}`), that user's mailbox, calendar and OneDrive. OneDrive, Outlook Mail, Outlook Calendar and Word refuse to start on an app registration that names none. |
 
-The connection also says which levels of each service's access setting it allows (`gmailAccess`, `driveAccess`, `sheetsAccess`, `docsAccess`, `calendarAccess`), for example `{ "driveAccess": ["readonly"], "sheetsAccess": ["write"] }`; signing in asks Google for exactly those. A node whose level the connection does not allow is refused when the pipeline starts (`not_allowed`). The server keeps the grant fresh and serves a node the access token alone (`signin.py`); the refresh token never reaches the node.
+A node reads the connection flat, by short name (`creds.fields['grant']`, `creds.fields['clientSecret']`, `creds.fields['userPrincipalName']`), with its mode in `creds.fields['credentialMode']`; it is never handed another mode's fields.
 
-### Microsoft 365 connections (`services.common.microsoft.json`)
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `microsoft.grant` | sign-in, secret, required | The field of the **Microsoft 365** connection (type `microsoft`): what Microsoft's sign-in returned, as JSON. Set by signing in on the connection screen, never typed. Listed by the sign-in services (Excel, Word, OneDrive, Outlook Mail, Outlook Calendar). |
-| `microsoft.userPrincipalName` | string | The Acting User of an (app) service (OneDrive (app), Outlook Calendar (app), Outlook Mail (app), Word (app)): the user principal name the app acts as (`/users/{upn}`). It must be a user the node's Microsoft 365 users (app) connection allows, spelled exactly as the connection spells it. |
-
-A Microsoft 365 connection says which levels of each service's access setting it allows (`excelAccess`, `wordAccess`, `onedriveAccess`, `outlookMailAccess`, `outlookCalendarAccess`), and signing in asks Microsoft for exactly those. The server keeps the grant fresh and serves a node the access token alone. The (app) services take a Microsoft 365 users (app) connection instead (tenant ID, client ID, client secret, and the users it allows).
+A Microsoft 365 connection says which levels of each service's access setting it allows (`excelAccess`, `wordAccess`, `onedriveAccess`, `outlookMailAccess`, `outlookCalendarAccess`), in either mode; in the `user` mode, signing in asks Microsoft for exactly those. In the `user` mode the server keeps the grant fresh and serves a node the access token alone; in the `app` mode the node trades the client secret for a Graph token itself.
 
 ### LLM access (`services.common.llm.json`)
 
 | Field | Type / Default | Description |
 |-------|----------------|-------------|
-| `llm.local.serverbase` | string, default `http://localhost:11434/v1` | Base URL the model is hosted under. |
+| `llm.local.serverbase` | string, default `http://localhost:11434/v1` | Base URL the model is hosted under. The one field of the Ollama connection, which `llm_ollama` and `llm_vision_ollama` both list in their `credentials` block, so the two forms are the same. |
 | `llm.cloud.apikey` | string, secure | API key or token. |
 | `llm.cloud.project` | string | LLM project or organization name. |
 | `llm.cloud.location` | string | LLM server location. |

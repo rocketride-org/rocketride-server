@@ -42,6 +42,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 _NODES_SRC = Path(__file__).resolve().parents[2] / 'src'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
@@ -183,18 +185,18 @@ class TestWordPathEncoding:
 
 
 class TestTheActingUserInThePath:
-    """The one segment a pipeline's author writes: /users/<the acting user>.
+    """The one segment a connection's owner writes: /users/<the user the connection acts for>.
 
-    An app-only call targets ``/users/{upn}``, and a users connection may list the users the app may
-    act as by pattern. So the name the author writes is both checked against that list and put into
-    the path: it must be the SAME name in both, and it must stay inside its own segment.
+    An app-only call targets ``/users/{upn}``, the Act as user of the Microsoft 365 connection's app
+    mode. The name is read once (``acting_user``) and every check and the path use that reading: it
+    must be the SAME name in both, and it must stay inside its own segment.
     """
 
     def test_a_name_that_would_address_another_user_is_encoded_into_its_own_segment(self):
         """A "#" would cut the URL and leave /users/<another name>; encoded, it addresses nobody else."""
         crafted = 'victim@example-other.com#@example.com'
 
-        base = gc.user_base({'userPrincipalName': crafted}, False)
+        base = gc.user_base(crafted, False)
 
         assert base == '/users/victim@example-other.com%23@example.com'
         with mock.patch.object(gc, '_urlopen', return_value=_resp({'id': '1'})) as sent:
@@ -209,7 +211,7 @@ class TestTheActingUserInThePath:
         """A guest's UPN holds "#EXT#", which belongs to the name and must arrive as part of it."""
         guest = 'name_other.com#EXT#@tenant.onmicrosoft.com'
 
-        base = gc.user_base({'userPrincipalName': guest}, False)
+        base = gc.user_base(guest, False)
 
         assert base == '/users/name_other.com%23EXT%23@tenant.onmicrosoft.com'
         assert urllib.parse.unquote(base) == f'/users/{guest}'
@@ -225,25 +227,31 @@ class TestTheActingUserInThePath:
             'user@example.com\x01',
         ):
             try:
-                gc.acting_user({'authType': 'service', 'userPrincipalName': name})
+                gc.acting_user(name)
             except ValueError as refusal:
                 assert 'cannot hold' in str(refusal), name
             else:
                 raise AssertionError(f'{name!r} was not refused')
 
     def test_the_name_checked_is_the_name_used(self):
-        """Padding is not part of a name: the list is checked against what the path is built from.
+        """Padding is not part of a name: every check compares what the path is built from.
 
         Whitespace around the name is dropped, so a padded name is the same name; whitespace inside
         it is refused above, since no directory writes one.
         """
-        assert gc.acting_user({'userPrincipalName': '  u@example.com  '}) == 'u@example.com'
-        assert gc.acting_user({'userPrincipalName': 'u@example.com\n'}) == 'u@example.com'
-        assert gc.user_base({'userPrincipalName': '  u@example.com  '}, False) == '/users/u@example.com'
+        assert gc.acting_user('  u@example.com  ') == 'u@example.com'
+        assert gc.acting_user('u@example.com\n') == 'u@example.com'
+        assert gc.user_base('  u@example.com  ', False) == '/users/u@example.com'
 
     def test_a_user_grant_addresses_itself_and_needs_no_name(self):
-        assert gc.user_base({}, True) == '/me'
-        assert gc.acting_user({'userPrincipalName': ''}) == ''
+        assert gc.user_base('', True) == '/me'
+        assert gc.acting_user('') == ''
+        assert gc.acting_user(None) == ''
+
+    def test_an_app_that_acts_for_no_user_reaches_no_path(self):
+        """The start refuses such a connection first; the path builder refuses it too, never falling back to /me."""
+        with pytest.raises(ValueError, match='names no user to act as'):
+            gc.user_base('', False)
 
 
 class TestNoPathArgumentLeavesItsDrive:

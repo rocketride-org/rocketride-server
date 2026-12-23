@@ -26,10 +26,11 @@
 """
 Firestore node - global (shared) state.
 
-The node holds no key of its own. It reaches Firestore with a Google Cloud
-connection (the ``google_cloud`` type): a Google Cloud service account's key,
-kept in the keyring, which the node fetches when the pipeline starts and signs
-in with (the Datastore scope), as it once did with its own key.
+The node holds no key of its own. It reaches Firestore with a Google
+connection (the ``google`` type) in its service account mode, the one mode
+the node takes: a Google Cloud service account's key, kept in the keyring,
+which the node fetches when the pipeline starts and signs in with (the
+Datastore scope).
 
 ``FIRESTORE_EMULATOR_HOST`` does not reroute the node: the SDK reads it as
 the client is built, and the node takes the client off it and says so at start.
@@ -38,7 +39,10 @@ The key signs its own tokens (:func:`keyed_client`), so no token is fetched
 over HTTP, where the SDK's refresh session would take a proxy, a certificate
 bundle or a ``.netrc`` login from the engine's environment.
 
-The project is the node's ``projectId``.
+The project is the one the connection's key names (its ``project_id``): it is
+the connection's, never a node setting, so one pipeline serves every caller in
+the project of the caller's own connection. A key that names none fails the
+start (:data:`NO_PROJECT`).
 """
 
 from __future__ import annotations
@@ -71,7 +75,9 @@ except ImportError:
 TITLE = 'Firestore'
 
 #: What a NotFound from Firestore means: the documents tools never raise it for a missing document.
-NOT_FOUND = "the database does not exist: check the node's Database ID and Project ID"
+NOT_FOUND = (
+    "the database does not exist: check the node's Database ID and the project of the connection's service account key"
+)
 
 #: A key Google refused: the connection's to fix.
 KEY_REFUSED = (
@@ -84,8 +90,11 @@ SIGN_IN_REFUSED = (
     "chosen for this node in Agent Connections, and that the RocketRide server's clock is right"
 )
 
-#: The start's refusal when the node names no project: the key it could once be read from is the connection's now.
-NO_PROJECT = f"{TITLE}: no Google Cloud project: set the node's Project ID"
+#: The start's refusal when the connection's key names no project: the project is the key's alone.
+NO_PROJECT = (
+    f"{TITLE}: the connection's service account key names no Google Cloud project (its project_id): use the key "
+    'file Google Cloud gave for the service account'
+)
 
 #: The variable the SDK reroutes itself by (google/cloud/firestore_v1/base_client.py:79).
 EMULATOR_VARIABLE = 'FIRESTORE_EMULATOR_HOST'
@@ -147,28 +156,13 @@ def logged(error: BaseException) -> str:
     return f'{type(error).__name__}: {sanitize_provider_message(str(error))}'
 
 
-def project_of(config: Any) -> Optional[str]:
-    """
-    The project the client is built on: the node's ``projectId``, or None.
-
-    Args:
-        config: The node's config.
-
-    Returns:
-        The trimmed project id, or None when none is set.
-    """
-    value = config.get('projectId') if hasattr(config, 'get') else None
-    text = str(value or '').strip()
-    return text or None
-
-
 def key_project(fields: Mapping[str, Any]) -> Optional[str]:
     """
     The project the connection's service account key names (its ``project_id``), or None.
 
-    Used when the node's Project ID is blank, as the node did before it fetched its
-    connection. A key that is not JSON names no project here; the client's own
-    parse of it then fails with its own sentence.
+    The project the node reads and writes: the node names none of its own. A key
+    that is not JSON names no project here, and the start is refused with
+    :data:`NO_PROJECT`.
 
     Args:
         fields: The connection's fields (``serviceAccountKey``: the key file's JSON).
@@ -245,7 +239,7 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """
-        Fetch the node's Google Cloud connection and open the client with its key.
+        Fetch the node's Google connection and open the client with its key, in the project the key names.
 
         The resolver applied the database default. The collection is a
         per-call parameter: the tools read it from the instance's settings
@@ -258,7 +252,7 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ImportError: google-cloud-firestore is not installed.
-            RuntimeError: The node names no project, the client could not be
+            RuntimeError: The connection's key names no project, the client could not be
                 opened, or the collection listing found a refused key or
                 sign-in or no such database (the client is closed first).
         """
@@ -269,11 +263,11 @@ class IGlobal(IGlobalBase):
         self.database = cfg.database.strip()
 
         # Step 1: the connection's key
-        fields = self.server.credentials('google_cloud').fields
+        fields = self.server.credentials('google').fields
 
-        # Step 2: the project, before any client (the SDK would look one up in the environment): the node's
-        # Project ID, or when it is blank the project the service account key names
-        project = project_of(cfg) or key_project(fields)
+        # Step 2: the project, before any client (the SDK would look one up in the environment): the one the
+        # service account key names
+        project = key_project(fields)
         if project is None:
             raise RuntimeError(NO_PROJECT)
 

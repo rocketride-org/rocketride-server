@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""db_firestore fetches its Google Cloud connection when the pipeline starts and signs in with its key."""
+"""db_firestore fetches its Google connection when the pipeline starts and signs in with its key, in the key's project."""
 
 import importlib
 import json
@@ -18,6 +18,12 @@ NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_firestore'
 
 #: The connection's service account key file, as the stand-in server serves it
 KEY = {'type': 'service_account', 'project_id': 'acme', 'private_key': 'test-key'}  # gitleaks:allow
+
+
+def _grant(key=KEY):
+    """The Google connection in its service account mode, as the node reads it: flat fields by short name."""
+    return {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(key)}}
+
 
 #: Every Firestore client the start built
 BUILT: list = []
@@ -101,21 +107,19 @@ def glb(monkeypatch):
 
 
 def _node(glb, monkeypatch, server):
-    """The node's IGlobal on the stand-in server, with a project and the default database."""
+    """The node's IGlobal on the stand-in server, with the default database (the project is the key's)."""
     monkeypatch.setattr(glb.IGlobal, 'server', server)
-    monkeypatch.setattr(
-        glb.IGlobal, 'config', property(lambda self: _View(projectId='acme', database='(default)')), raising=False
-    )
+    monkeypatch.setattr(glb.IGlobal, 'config', property(lambda self: _View(database='(default)')), raising=False)
     return glb.IGlobal()
 
 
 def test_the_key_is_fetched_once_and_signs_the_client_in_and_end_global_closes_it(glb, monkeypatch):
-    server = StandInServer({'google_cloud': {'serviceAccountKey': json.dumps(KEY)}})
+    server = StandInServer(_grant())
     node = _node(glb, monkeypatch, server)
 
     node.beginGlobal()
 
-    assert server.fetches == ['google_cloud'], 'one fetch, in beginGlobal'
+    assert server.fetches == ['google'], 'one fetch, in beginGlobal'
     [client] = BUILT
     assert client.kwargs == {
         'project': 'acme',
@@ -129,8 +133,51 @@ def test_the_key_is_fetched_once_and_signs_the_client_in_and_end_global_closes_i
     assert client.closed and node.client is None
 
 
+def test_the_project_is_the_one_the_connections_key_names(glb, monkeypatch):
+    other = {**KEY, 'project_id': '  globex  '}
+    node = _node(glb, monkeypatch, StandInServer(_grant(other)))
+
+    node.beginGlobal()
+
+    [client] = BUILT
+    assert client.kwargs['project'] == 'globex', 'the key names the project, trimmed'
+
+
+@pytest.mark.parametrize(
+    'key',
+    [
+        {'type': 'service_account', 'private_key': 'test-key'},  # gitleaks:allow
+        {**KEY, 'project_id': '   '},
+    ],
+    ids=['no project_id', 'a blank project_id'],
+)
+def test_a_key_that_names_no_project_fails_the_start_before_any_client(glb, monkeypatch, key):
+    node = _node(glb, monkeypatch, StandInServer(_grant(key)))
+
+    with pytest.raises(RuntimeError) as refused:
+        node.beginGlobal()
+
+    assert str(refused.value) == (
+        "Firestore: the connection's service account key names no Google Cloud project (its project_id): use the "
+        'key file Google Cloud gave for the service account'
+    )
+    assert BUILT == [], 'no client is built'
+
+
+def test_a_project_stored_on_the_node_is_not_read(glb, monkeypatch):
+    """The node's own Project ID is gone: a value left in its config never picks the project."""
+    monkeypatch.setattr(glb.IGlobal, 'server', StandInServer(_grant()))
+    monkeypatch.setattr(
+        glb.IGlobal, 'config', property(lambda self: _View(projectId='elsewhere', database='(default)')), raising=False
+    )
+    glb.IGlobal().beginGlobal()
+
+    [client] = BUILT
+    assert client.kwargs['project'] == 'acme'
+
+
 def test_end_global_closes_the_transport_the_sdk_built(glb, monkeypatch):
-    node = _node(glb, monkeypatch, StandInServer({'google_cloud': {'serviceAccountKey': json.dumps(KEY)}}))
+    node = _node(glb, monkeypatch, StandInServer(_grant()))
     node.beginGlobal()
     [client] = BUILT
     transport = client._firestore_api_internal._transport
@@ -142,7 +189,7 @@ def test_end_global_closes_the_transport_the_sdk_built(glb, monkeypatch):
 
 def test_a_failed_start_closes_the_transport_the_sdk_built(glb, monkeypatch):
     monkeypatch.setattr(_Client, 'failure', NotFound('no such database'))
-    node = _node(glb, monkeypatch, StandInServer({'google_cloud': {'serviceAccountKey': json.dumps(KEY)}}))
+    node = _node(glb, monkeypatch, StandInServer(_grant()))
 
     with pytest.raises(RuntimeError):
         node.beginGlobal()
@@ -163,8 +210,8 @@ def test_a_client_that_made_no_call_has_no_transport_to_close(glb):
 
 
 def test_a_refused_fetch_fails_the_start_with_its_code(glb, monkeypatch):
-    server = StandInServer({'google_cloud': {'serviceAccountKey': json.dumps(KEY)}})
-    server.refuse('google_cloud', 'not_chosen', 'No connection is chosen for this node')
+    server = StandInServer(_grant())
+    server.refuse('google', 'not_chosen', 'No connection is chosen for this node')
 
     with pytest.raises(CredentialRefused) as refused:
         _node(glb, monkeypatch, server).beginGlobal()

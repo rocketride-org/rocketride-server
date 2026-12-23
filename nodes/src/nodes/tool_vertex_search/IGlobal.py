@@ -24,15 +24,23 @@
 """
 Vertex AI Vector Search tool node - global (shared) state.
 
-Reads the region and index ids from the resolved node config, authenticates
-as gcp.authType says (the service account key its Google Cloud
-connection holds, or the host's Application Default Credentials) and holds the
-index endpoint handle every instance call goes through.
+The node reaches Vertex AI with a Google connection (the ``google`` type) in
+its service account mode, the one mode the node takes: the service account's
+key, which it signs in with, and the project the key names (its
+``project_id``), which holds the index. The project is the connection's, never
+a node setting; a key that names none fails the start (:data:`NO_PROJECT`).
+
+The region and the two index ids are settings the connection scopes: each is
+the node's when it names one, else the one value the connection allows, and
+the connection must allow the value used (:meth:`IGlobal.require_allowed`).
+The IGlobal holds the index endpoint handle every instance call goes through.
 """
 
 from __future__ import annotations
 
 import os
+from typing import Any
+
 from rocketlib import IGlobalBase, debug
 
 from depends import depends
@@ -57,7 +65,19 @@ _VERTEX_SCOPES = ['https://www.googleapis.com/auth/cloud-platform']
 TITLE = 'Vertex AI Vector Search'
 
 #: What a NotFound from Vertex means: the endpoint the node names is not there (the old save-time probe said so).
-NOT_FOUND = "the index endpoint does not exist: check the node's Index Endpoint ID, Location and Project ID"
+NOT_FOUND = (
+    "the index endpoint does not exist: check the node's Index Endpoint ID and Location, and the project of the "
+    "connection's service account key"
+)
+
+#: The start's refusal when the connection's key names no project: the project is the key's alone.
+NO_PROJECT = (
+    f"{TITLE}: the connection's service account key names no Google Cloud project (its project_id): use the key "
+    'file Google Cloud gave for the service account'
+)
+
+#: The settings the connection scopes, in the order the start settles them: each the node's, else the connection's.
+SCOPED = ('location', 'indexEndpointId', 'deployedIndexId')
 
 
 class IGlobal(IGlobalBase):
@@ -65,25 +85,47 @@ class IGlobal(IGlobalBase):
 
     index_endpoint = None
     deployed_index_id: str = ''
-    location: str = 'us-central1'
+    location: str = ''
     project_id: str = ''
-    auth_type: str = 'adc'
+
+    #: The node's connection, which says which location, index endpoint and deployed index it may use
+    connection: Any = None
+
+    def require_allowed(self, setting: str, value: Any) -> None:
+        """
+        Refuse a value of a scoped setting the control's connection does not allow.
+
+        Args:
+            setting: The scoped setting (``location``, ``indexEndpointId`` or ``deployedIndexId``).
+            value: The value the node would use.
+
+        Raises:
+            rocketlib.CredentialRefused: ``not_allowed``, in the server's words naming the connection and the value.
+        """
+        self.connection.require(setting, value)
 
     def beginGlobal(self) -> None:
-        """Connect to the configured Vertex Matching Engine index endpoint.
+        """Connect to the Vertex Matching Engine index endpoint the node and its connection name.
+
+        The connection is fetched first and kept (``self.connection``). Each
+        scoped setting is the node's when it names one, else the one value
+        the connection allows, and the connection must allow it: a node that
+        names none on a connection allowing several, or none, or a value the
+        connection does not allow, is refused (``not_allowed``).
 
         Saving the node no longer contacts Google, so this is where a
-        key Google refuses, missing credentials, an index endpoint that does
-        not exist or a deployed index that is not on it is named, in one
-        sentence (see ``google_errors``); the SDK's text goes to the debug log
-        and stays on the raised error's cause.
+        key Google refuses, a key that names no project, an index endpoint
+        that does not exist or a deployed index that is not on it is named,
+        in one sentence (see ``google_errors``); the SDK's text goes to the
+        debug log and stays on the raised error's cause.
 
         Raises:
             ImportError: google-cloud-aiplatform is not installed.
-            ValueError: An index id is blank.
-            CredentialRefused: The server refused the node's connection.
-            RuntimeError: The credentials could not be built, the endpoint
-                could not be opened, or the deployed index is not on it.
+            CredentialRefused: The server refused the node's connection, or the
+                connection does not allow a value the node would use.
+            RuntimeError: The credentials could not be built, the key names no
+                project, the endpoint could not be opened, or the deployed
+                index is not on it.
         """
         if aiplatform is None:
             raise ImportError('google-cloud-aiplatform is not installed.')
@@ -91,30 +133,30 @@ class IGlobal(IGlobalBase):
         # deferred: engine-path import
         from nodes.core.gcp_auth import get_gcp_credentials
 
-        # The resolved config: the index settings, both ids required by the schema
+        # Step 1: the connection, kept before anything that can fail, so each later use is checked against it
+        creds = self.server.credentials('google')
+        self.connection = creds
+
+        # Step 2: the index settings, each the node's, else the one the connection allows; the connection must
+        # allow the value used
         cfg = self.config
-        self.location = cfg.location.strip()
-        index_endpoint_id = cfg.indexEndpointId.strip()
-        self.deployed_index_id = cfg.deployedIndexId.strip()
-        self.auth_type = cfg.authType
-        if not index_endpoint_id or not self.deployed_index_id:
-            raise ValueError(f"{TITLE}: no index to search: set the node's Index Endpoint ID and Deployed Index ID")
+        settled = {}
+        for name in SCOPED:
+            value = str(cfg[name] or '').strip() or creds.only(name)
+            self.require_allowed(name, value)
+            settled[name] = str(value)
+        self.location = settled['location']
+        index_endpoint_id = settled['indexEndpointId']
+        self.deployed_index_id = settled['deployedIndexId']
 
-        # Step 1: a service account's key is its connection's; Application Default Credentials need none
-        key = None
-        if self.auth_type == 'service_account':
-            key = self.server.credentials('google_cloud').fields['serviceAccountKey']
-
-        # Step 2: the credentials, and the project (the node's, else the key's or ADC's)
+        # Step 3: the credentials, and the project the key names
         try:
-            creds, self.project_id = get_gcp_credentials(
-                str(cfg.get('projectId') or '').strip(),
-                key,
-                scopes=_VERTEX_SCOPES,
-            )
+            credentials, self.project_id = get_gcp_credentials(creds.fields['serviceAccountKey'], scopes=_VERTEX_SCOPES)
         except Exception as e:
             debug(f'tool_vertex_search: credentials failed: {type(e).__name__}: {e}')
-            raise RuntimeError(credentials_sentence(TITLE, self.auth_type, e, NOT_FOUND)) from e
+            raise RuntimeError(credentials_sentence(TITLE, e, NOT_FOUND)) from e
+        if not self.project_id:
+            raise RuntimeError(NO_PROJECT)
 
         # Pass project/location/credentials to the endpoint constructor - do not
         # call aiplatform.init(), which mutates process-global SDK state. The
@@ -125,12 +167,12 @@ class IGlobal(IGlobalBase):
                 index_endpoint_name=index_endpoint_id,
                 project=self.project_id,
                 location=self.location,
-                credentials=creds,
+                credentials=credentials,
             )
             deployed = list(getattr(self.index_endpoint, 'deployed_indexes', None) or [])
         except Exception as e:
             debug(f'tool_vertex_search: index endpoint failed: {type(e).__name__}: {e}')
-            raise RuntimeError(sentence(TITLE, e, NOT_FOUND, self.auth_type)) from e
+            raise RuntimeError(sentence(TITLE, e, NOT_FOUND)) from e
 
         deployed_ids = {str(getattr(idx, 'id', '') or '') for idx in deployed}
         if self.deployed_index_id not in deployed_ids:
@@ -141,5 +183,6 @@ class IGlobal(IGlobalBase):
         debug(f'tool_vertex_search: connected to index endpoint {index_endpoint_id}')
 
     def endGlobal(self) -> None:
-        """Drop the index endpoint handle."""
+        """Drop the index endpoint handle and the connection."""
         self.index_endpoint = None
+        self.connection = None

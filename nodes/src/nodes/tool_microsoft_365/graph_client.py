@@ -31,10 +31,10 @@ outlook calendar) declares a :class:`GraphService` profile and calls through
 these functions. This file owns everything that guards credentials and
 requests:
 
-- credential construction: app-only client credentials from a Microsoft 365
-  users connection (:func:`app_auth`), or a Microsoft 365 sign-in
-  connection's access token (:class:`SignedInAuth`, kept fresh by the server
-  and renewed by the calling instance);
+- credential construction from the one Microsoft 365 connection: app-only
+  client credentials in its ``app`` mode (:func:`app_auth`), or its sign-in's
+  access token in its ``user`` mode (:class:`SignedInAuth`, kept fresh by the
+  server and renewed by the calling instance);
 - scope diagnostics (:func:`scope_report`) shared by ``check_connection`` and
   the calls' own check (:func:`require_granted`), so the two cannot drift;
 - request execution with exponential backoff on 429/5xx, while permission
@@ -256,10 +256,10 @@ def require_granted(svc: GraphService, granted: frozenset[str] | set[str], scope
 
 
 def app_auth(svc: GraphService, fields: Any) -> GraphAuth:
-    """App-only Graph auth (client credentials) from a Microsoft 365 users connection's fields."""
+    """App-only Graph auth (client credentials) from the fields of a Microsoft 365 connection in its ``app`` mode."""
     for key, title in (('tenantId', 'Tenant ID'), ('clientId', 'Client ID'), ('clientSecret', 'Client Secret')):
         if not str(fields.get(key) or '').strip():
-            raise ValueError(f'{svc.product}: the Microsoft 365 users connection has no {title} ({key}).')
+            raise ValueError(f"{svc.product}: the Microsoft 365 connection's app registration has no {title} ({key}).")
     return AppOnlyAuth(svc, fields['tenantId'].strip(), fields['clientId'].strip(), fields['clientSecret'].strip())
 
 
@@ -270,24 +270,25 @@ def app_auth(svc: GraphService, fields: Any) -> GraphAuth:
 _UPN_REFUSED = frozenset('/?\\')
 
 
-def acting_user(cfg: dict) -> str:
+def acting_user(name: Any) -> str:
     """
-    The acting user's name, as both the connection's list is checked against and the path is built from.
+    The acting user's name, as the Graph path is built from it and every check compares it.
 
-    One reading for both, so a name can never be admitted in one form and sent in another. It is
+    It is the connection's own ``userPrincipalName`` (its app mode's Act as user). One reading for
+    the start and every call, so a name can never be checked in one form and sent in another. It is
     stripped (a padded name is the same name), and refused when it holds a character that would
     leave the ``/users/<name>`` segment.
 
     Args:
-        cfg: The control's resolved config.
+        name: The connection's ``userPrincipalName``, as served (None or empty where it names none).
 
     Returns:
-        The name, stripped; an empty string where the node names none.
+        The name, stripped; an empty string where the connection names none.
 
     Raises:
         ValueError: The name holds a character no name holds.
     """
-    upn = str(cfg.get('userPrincipalName') or '').strip()
+    upn = str(name or '').strip()
     if not upn:
         return ''
     bad = sorted(
@@ -300,20 +301,30 @@ def acting_user(cfg: dict) -> str:
     if bad:
         shown = ' '.join(repr(character) for character in bad)
         raise ValueError(
-            f'Acting User (userPrincipalName) holds characters a user name cannot hold ({shown}). '
-            'Give the account its own name, as it is written in the directory.'
+            f"The Microsoft 365 connection's Act as user (userPrincipalName) holds characters a user name cannot "
+            f'hold ({shown}). Give the account its own name, as it is written in the directory.'
         )
     return upn
 
 
-def user_base(cfg: dict, signed_in: bool) -> str:
-    """Return the Graph base path for the acting identity: '/me' (a sign-in) or '/users/{upn}' (app-only)."""
+def user_base(acting: str, signed_in: bool) -> str:
+    """
+    Return the Graph base path for the acting identity: '/me' (a sign-in) or '/users/{upn}' (app-only).
+
+    Args:
+        acting: The user an app-mode control acts for, as :func:`acting_user` read it; unused for a sign-in.
+        signed_in: Whether the control calls Graph as the person who signed in.
+
+    Raises:
+        ValueError: An app-mode control that acts for no user (the start refuses one first).
+    """
     if signed_in:
         return '/me'
-    upn = acting_user(cfg)
+    upn = acting_user(acting)
     if not upn:
         raise ValueError(
-            'Acting User (userPrincipalName) is required for App authentication: app-only Graph calls target /users/{upn}.'
+            "The Microsoft 365 connection's app registration names no user to act as (Act as user): "
+            'app-only Graph calls target /users/{upn}.'
         )
     # Encoded as one path segment: a guest's UPN holds "#EXT#", which a URL would otherwise read as
     # the start of a fragment and cut the rest of the path away. "@" is left as it is written, as

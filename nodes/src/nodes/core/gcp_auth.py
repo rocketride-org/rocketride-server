@@ -24,17 +24,16 @@
 # =============================================================================
 
 """
-Google Cloud credentials for a node: a service account key its connection holds, or Application Default Credentials.
+Google Cloud credentials for a node: the service account key its Google connection holds.
 
-The key is never a node setting: the node fetches its connection and hands the key's text here.
+The key is never a node setting: the node fetches its connection and hands the key's text here, and the project
+is the one the key names. The engine host's own identity (Application Default Credentials) is never used: a node
+always signs in with its connection's key.
 """
 
 import importlib.util
 import json
 from typing import Any, Optional, Tuple
-
-from hosting import is_hosted, is_shared_host
-from rocketlib import args as engine_args
 
 #: Why a service-account key that is not a JSON object is refused. Fixed, it names no value.
 SERVICE_ACCOUNT_KEY_NOT_AN_OBJECT = (
@@ -42,20 +41,9 @@ SERVICE_ACCOUNT_KEY_NOT_AN_OBJECT = (
     'service account, its whole text.'
 )
 
-#: The hosted engine's own startup flag, on its server process's arguments.
-SAAS_FLAG = '--saas'
-
-#: Why Application Default Credentials are refused on a hosted engine or the engine's own host: they are the
-#: host's identity, which no pipe may use there. Fixed, it names no value.
-ADC_REFUSED_ON_A_SHARED_HOST = (
-    "Application Default Credentials are the engine host's own Google Cloud identity, which a pipe never uses "
-    "on RocketRide Cloud: set the node's Authentication Type to Service account connection and choose a "
-    'connection holding the key.'
-)
-
 # Default scope when callers omit one. Service-account credentials require an
 # explicit scope set; without it google-auth leaves requires_scopes=True and
-# client refresh fails. ADC also accepts this when passed to google.auth.default.
+# client refresh fails.
 _DEFAULT_SCOPES = ['https://www.googleapis.com/auth/cloud-platform']
 
 
@@ -91,82 +79,44 @@ def parse_service_account_key(key: Any) -> dict:
     except ValueError as e:
         raise GCPAuthError(f'Failed to parse the service account key: {e}')
 
-    # A key that parses to anything but an object (JSON null among them) is no key: it must never read as
-    # "no key" and fall through to the host's Application Default Credentials
+    # A key that parses to anything but an object (JSON null among them) is no key: refused as such, never read
+    # as an empty key
     if not isinstance(key_info, dict):
         raise GCPAuthError(SERVICE_ACCOUNT_KEY_NOT_AN_OBJECT)
     return key_info
 
 
-def _on_a_platform_host() -> bool:
+def get_gcp_credentials(key: str, scopes: Optional[list[str]] = None) -> Tuple[Any, Optional[str]]:
     """
-    Whether this process runs where the host's identity is the platform's, never a pipe's.
-
-    A task of a hosted engine (``--hosted``), a task on the engine's own host
-    (``--shared-host``), or the hosted engine's server process itself, where
-    a node's validator runs: its own startup arguments carry ``--saas``
-    (rocketlib's ``args``, the first signal ``task_engine._is_saas_engine``
-    reads). Flags only, never an environment variable.
-    """
-    return is_hosted() or is_shared_host() or SAAS_FLAG in engine_args()
-
-
-def get_gcp_credentials(
-    project_id: Optional[str], key: Optional[str], scopes: Optional[list[str]] = None
-) -> Tuple[Any, Optional[str]]:
-    """
-    Google Cloud credentials: from a service account key, or the host's Application Default Credentials.
+    Google Cloud credentials from the service account key of a node's connection, and the key's project.
 
     Args:
-        project_id: The node's project id; blank takes the key's (or ADC's) project.
-        key: The service account key text the node's connection holds, or None for ADC. A key that is given is
-            always used: an empty or unreadable one is refused, never read as ADC.
+        key: The service account key text the node's connection holds. An empty or unreadable key is refused.
         scopes: The OAuth scopes; cloud-platform when none.
 
     Returns:
-        tuple[google.auth.credentials.Credentials, str]: The credentials and the resolved project ID.
+        tuple[google.auth.credentials.Credentials, Optional[str]]: The scoped credentials, and the project the
+        key names (its ``project_id``, trimmed), or None when it names none.
 
     Raises:
-        GCPAuthError: The key is unreadable, google-auth is missing, or ADC is refused or unavailable.
+        GCPAuthError: The key is unreadable, or google-auth is missing.
     """
     resolved_scopes = list(scopes) if scopes else list(_DEFAULT_SCOPES)
-    project_id = project_id or None
 
-    # Step 1: a service account builds scoped credentials from its key
-    if key is not None:
-        key_info = parse_service_account_key(key)
-        try:
-            from google.oauth2 import service_account
-        except ImportError:
-            raise _missing_google_auth()
-
-        try:
-            creds = service_account.Credentials.from_service_account_info(key_info)
-            creds = creds.with_scopes(resolved_scopes)
-        except Exception as e:
-            raise GCPAuthError(f'Invalid Service Account format: {e}')
-
-        if not project_id:
-            project_id = key_info.get('project_id')
-
-        return creds, project_id
-
-    # Step 2: otherwise Application Default Credentials, the host's own Google Cloud identity. On a hosted
-    # engine, or in a task on the engine's host, that identity is the platform's, never a pipe's: refused
-    # there (flags, never an environment variable)
-    if _on_a_platform_host():
-        raise GCPAuthError(ADC_REFUSED_ON_A_SHARED_HOST)
+    key_info = parse_service_account_key(key)
     try:
-        import google.auth
+        from google.oauth2 import service_account
     except ImportError:
         raise _missing_google_auth()
+
     try:
-        creds, default_project_id = google.auth.default(scopes=resolved_scopes)
-        if not project_id:
-            project_id = default_project_id
-        return creds, project_id
+        creds = service_account.Credentials.from_service_account_info(key_info)
+        creds = creds.with_scopes(resolved_scopes)
     except Exception as e:
-        raise GCPAuthError(f'Failed to acquire Application Default Credentials: {e}')
+        raise GCPAuthError(f'Invalid Service Account format: {e}')
+
+    project_id = str(key_info.get('project_id') or '').strip() or None
+    return creds, project_id
 
 
 def google_auth_available() -> bool:
