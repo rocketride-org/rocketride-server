@@ -7,12 +7,15 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { ConnectionManager } from 'shell';
 import { elementsUnder, propsOf } from '../../../packages/shell/src/util/testDom';
 import type { FakeElement } from '../../../packages/shell/src/util/testDom';
-import { DOCS, act, buttons, callsOf, connect, described, elements, mountEach, openDocuments, press, reason, show, source, text, world } from './mount';
+import { DOCS, act, buttons, callsOf, described, elements, mountEach, openDocuments, press, reason, show, source, text, world } from './mount';
 import type { SentFile } from './mount';
 
 const ZONE = 'Drop files here, or click to choose them';
+const DONE = 'The pipeline is done with it. The store holds 3 chunks under this name.';
+const PART = 'The store may now hold a part of it, or still what it held under this name before.';
 const ONE = { documents: [{ object_id: 'o1', parent: 'old.txt', chunk_count: 1 }], total: 1, offset: 0, has_more: false };
 
 /** The place to drop files on, if there is one. */
@@ -92,7 +95,7 @@ describe('uploading', () => {
 		await press('Remove c.pdf');
 		await press('Upload 1 file');
 		assert.deepEqual(world.sent, [{ address: 'acme.kb.dropper_1', name: 'a b.txt', steps: ['open', 'write', 'close'] }]);
-		assert.deepEqual(said(), { 'a b.txt': 'In the store, with 3 chunks.' });
+		assert.deepEqual(said(), { 'a b.txt': DONE });
 		assert.deepEqual(callsOf('get').map(({ input }) => input.object_id), ['id of a b.txt']);
 	});
 
@@ -110,6 +113,27 @@ describe('uploading', () => {
 		// Documents and Trash.
 		assert.equal(callsOf('list_documents').length, lists + 2);
 		assert.equal(callsOf('objdir').length, paths + 1);
+	});
+
+	it('names every store the files go to, and the documents that are there already', async () => {
+		const files = { nodeId: 'files_1', lanes: ['text'] };
+		await open(source('dropper_1', { stores: [{ nodeId: 'rrvector_1', lanes: ['documents'] }, files] }), source('hook'));
+		await drop('old.txt', 'new.txt');
+		assert.match(text(), /to every store its source feeds\./);
+		assert.match(text(), /cancelled or fails part-way may leave that document incomplete\. Already in this store: old\.txt\./);
+		await press('dropper_1');
+		assert.match(text(), /as shown here to rrvector_1 and files_1\./);
+		await press('hook');
+		assert.match(text(), /as shown here to rrvector_1\./);
+		await press('Remove old.txt');
+		assert.ok(!text().includes('Already in this store'));
+	});
+
+	it('knows a document by the folders read too, and counts the names past the first five', async () => {
+		world.paths = ['1', '2', '3', '4', '5', '6', '7'];
+		await open(source('dropper_1'));
+		await drop('1', '2', '3', '4', '5', '6', '7', '8');
+		assert.match(text(), /Already in this store: 1, 2, 3, 4, 5 and 2 more\./);
 	});
 
 	it('of several sources that feed the store, waits for one to be chosen', async () => {
@@ -132,7 +156,7 @@ describe('uploading', () => {
 		await act(() => written.get('a.txt')!());
 		assert.match(said()['a.txt']!, /working on it/);
 		await act(() => closed.get('a.txt')!({ objectId: 'a' }));
-		assert.match(said()['a.txt']!, /In the store/);
+		assert.match(said()['a.txt']!, /The store holds 3 chunks/);
 	});
 
 	it('a file that fails says why, and the others go through', async () => {
@@ -144,16 +168,38 @@ describe('uploading', () => {
 		};
 		await drop('bad.txt', 'a.txt');
 		await press('Upload 2 files');
-		assert.deepEqual(said(), { 'bad.txt': 'too large', 'a.txt': 'In the store, with 3 chunks.' });
+		assert.deepEqual(said(), { 'bad.txt': `too large. ${PART}`, 'a.txt': DONE });
 	});
 
-	it('a file the pipeline took and stored nothing of is not called stored', async () => {
+	it('a pipeline that failed on a file says so in its result: that is a failure, and the store is not asked', async () => {
+		await open(source('dropper_1'));
+		const step = world.step;
+		const errors: Record<string, unknown> = { 'a.txt': { message: 'parser exploded', file: 'x.py', line: 3 }, 'b.txt': 'refused', 'c.txt': { code: 3 } };
+		world.step = (file, name) => (name === 'close' && errors[file.name] ? { objectId: 'x', error: errors[file.name] } : step(file, name));
+		await drop('a.txt', 'b.txt', 'c.txt', 'd.txt');
+		await press('Upload 4 files');
+		assert.deepEqual(said(), { 'a.txt': `parser exploded. ${PART}`, 'b.txt': `refused. ${PART}`, 'c.txt': `The pipeline failed on it. ${PART}`, 'd.txt': DONE });
+		assert.deepEqual(callsOf('get').map(({ input }) => input.object_id), ['id of d.txt']);
+	});
+
+	it('a document that is not found yet can be looked for again', async () => {
 		await open(source('dropper_1'));
 		const answer = world.answer;
 		world.answer = (call) => (call.tool === 'get' ? { success: false, error: 'no document with this id' } : answer(call));
-		await drop('empty.png');
-		await press('Upload 1 file');
-		assert.match(said()['empty.png']!, /the store shows no document for it: no document with this id/);
+		await drop('late.txt', 'other.txt');
+		await press('Upload 2 files');
+		assert.match(said()['late.txt']!, /^The pipeline is done with it\. Its document was not found in the store yet: no document with this id/);
+		const lists = callsOf('list_documents').length;
+		await press('Check late.txt again');
+		assert.match(said()['late.txt']!, /not found in the store yet/);
+		assert.equal(callsOf('list_documents').length, lists, 'nothing new to list');
+		world.answer = answer;
+		await press('Check late.txt again');
+		assert.equal(said()['late.txt'], DONE);
+		assert.equal(callsOf('get').at(-1)!.input.object_id, 'id of late.txt');
+		assert.equal(callsOf('list_documents').length, lists + 1, 'the list is read again');
+		assert.equal(buttons('Check late.txt again').length, 0);
+		assert.equal(buttons('Check other.txt again').length, 1);
 	});
 
 	it('a check that does not get through claims neither', async () => {
@@ -178,8 +224,21 @@ describe('uploading', () => {
 		assert.ok(!stepsOf('b.txt').includes('cancel'));
 		await press('Cancel all');
 		await act(() => { for (const go of letGo.values()) go(); });
-		for (const [name, state] of Object.entries(said())) assert.match(state, /^Cancelled\. What was stored of it before stays/, name);
+		for (const [name, state] of Object.entries(said())) assert.match(state, /^Cancelled\. The store may now hold a part of it, or still what it held/, name);
 		assert.equal(callsOf('get').length, 0);
+	});
+
+	it('a file cancelled while the pipeline works on it is cancelled, whatever the server calls it', async () => {
+		await open(source('dropper_1'));
+		const letGo = holdStep('close');
+		await drop('a.txt', 'b.txt');
+		await press('Upload 2 files');
+		await press('Cancel all');
+		await act(() => {
+			letGo.get('a.txt')!(Promise.reject(new Error('request aborted')));
+			letGo.get('b.txt')!({ objectId: 'b', error: { message: 'request aborted' } });
+		});
+		assert.deepEqual(said(), { 'a.txt': `Cancelled. ${PART}`, 'b.txt': `Cancelled. ${PART}` });
 	});
 
 	it('keeps the focus on the panel when the pressed button goes with its file', async () => {
@@ -244,15 +303,31 @@ describe('uploading', () => {
 		assert.deepEqual(said(), {});
 	});
 
-	it('stops when another client takes the place of the one it was started on', async () => {
-		await open(source('dropper_1'));
-		holdStep('write');
-		await drop('a.txt');
-		await press('Upload 1 file');
-		connect(null);
-		await show(DOCS);
-		assert.ok(world.sent[0]!.steps.includes('cancel'));
-	});
+	// The shell keeps one client for all sessions, so only its events tell.
+	const ANN = { userId: 'ann', organization: { id: 'acme' } };
+	const send = (event: string, payload: unknown): Promise<void> => act(() => (ConnectionManager.getInstance() as unknown as { emit: (event: string, payload: unknown) => void }).emit(event, payload));
+	for (const [what, event, payload, stops, at = ANN] of [
+		['another person signs in', 'shell:login', { user: { ...ANN, userId: 'bob' } }, true],
+		['the organization changes', 'shell:accountUpdate', { ...ANN, organization: { id: 'other' } }, true],
+		['the person signs out', 'shell:logout', {}, true],
+		['the same person is signed in again', 'shell:login', { user: { ...ANN } }, false],
+		['the account is updated', 'shell:accountUpdate', { ...ANN, displayName: 'Ann' }, false],
+		['the shell first says who it is', 'shell:accountUpdate', ANN, false, null],
+	] as const) {
+		it(`${stops ? 'stops' : 'goes on'} when ${what}`, async () => {
+			(globalThis as { __shellTestAuthUser?: unknown }).__shellTestAuthUser = at ?? undefined;
+			try {
+				await open(source('dropper_1'));
+				holdStep('write');
+				await drop('1.txt', '2.txt', '3.txt', '4.txt', '5.txt', '6.txt');
+				await press('Upload 6 files');
+				await send(event, payload);
+				assert.deepEqual(world.sent.map(({ steps }) => steps.includes('cancel')), Array(5).fill(stops));
+			} finally {
+				delete (globalThis as { __shellTestAuthUser?: unknown }).__shellTestAuthUser;
+			}
+		});
+	}
 
 	it('an upload cut off before a file was open reads nothing again', async () => {
 		await open(source('dropper_1'));

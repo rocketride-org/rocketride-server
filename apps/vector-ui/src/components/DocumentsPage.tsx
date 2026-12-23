@@ -69,6 +69,7 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 
 	useSaid(page, turn, saidOf);
 
+	const known = useMemo(() => new Set([...(page?.documents ?? []).map((doc) => doc.parent ?? ''), ...(folders.page?.paths ?? [])]), [page, folders.page]);
 	const words = filter.trim().toLowerCase();
 	const documents = useMemo(() => (page?.documents ?? []).filter((doc) => holds(doc, words)), [page, words]);
 
@@ -163,7 +164,7 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 					)}
 					<div style={styles.list}>
 						{error && <Banner variant="error">{error}</Banner>}
-						<UploadPanel feeds={feeds} access={access} uploads={uploads} />
+						<UploadPanel feeds={feeds} access={access} uploads={uploads} known={known} />
 						{content}
 						<StagedRemovals conn={conn} staged={staged} access={access} round={turn + refreshed} moving={moving} onMoving={setMoving} onUnstage={unstage} onMoved={moved} onChanged={onChanged} />
 					</div>

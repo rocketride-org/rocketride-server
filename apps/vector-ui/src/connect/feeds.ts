@@ -24,6 +24,8 @@ export interface FeedingSource {
 	name: string;
 	/** What a file is sent to. */
 	address: string;
+	/** The ids of all the stores its files go to, this one and any other. */
+	stores: string[];
 }
 
 /** The sources that feed a store, or why they are not known. */
@@ -32,8 +34,11 @@ export type Feeds = { sources: FeedingSource[] } | { unknown: string };
 /** The lane any file can enter a pipeline on: its parser reads it. */
 const ANY_FILE = 'tags';
 
-/** The lane on which a store takes what it is to keep; on `questions` it is only searched. */
+/** The lane on which a vector store takes what it is to keep. */
 const TO_KEEP = 'documents';
+
+/** The lane on which a store is only searched. A store of files keeps what comes on any other. */
+const TO_SEARCH = 'questions';
 
 /**
  * Reads which sources feed a connection's store.
@@ -58,6 +63,11 @@ export async function readFeeds(client: Pick<ExplorerClient, 'interfaces'>, conn
 	const shared = (name: string): boolean => feeding.filter((source) => source.name === name).length > 1;
 	return {
 		// At the address the connection's tool calls are made on, so both reach the same publication.
-		sources: feeding.map(({ nodeId, name }) => ({ nodeId, name: shared(name) ? `${name} (${nodeId})` : name, address: `${conn.address}.${nodeId}` })),
+		sources: feeding.map(({ nodeId, name, stores }) => ({
+			nodeId,
+			name: shared(name) ? `${name} (${nodeId})` : name,
+			address: `${conn.address}.${nodeId}`,
+			stores: stores!.filter((store) => store.lanes.some((lane) => lane !== TO_SEARCH)).map((store) => store.nodeId),
+		})),
 	};
 }

@@ -13,7 +13,9 @@
  * source: the app's tabs are the first's state, and a button that says why it
  * is disabled is the last's doing. The grid is a stand-in: the real one draws nothing
  * without a browser. The connected client is the one a test installs on
- * globalThis.__shellTestClient, as in the shared stand-ins. Loaded via
+ * globalThis.__shellTestClient, as in the shared stand-ins, and the signed-in person
+ * the one on globalThis.__shellTestAuthUser; a test sends the shell's events with
+ * ConnectionManager's own emit. Loaded via
  * `--require`, before tsx resolves the test files.
  */
 
@@ -59,7 +61,25 @@ const DataGrid = ({ title, columns, data, emptyTitle, onRowClick, onRowActivate 
 			onKeyDown: (e) => { if (e.key === 'Enter') onRowActivate?.(row); },
 		}, columns.map((c) => h(Cell, { key: c.field, column: c, row })))));
 
+/** Who listens to each of the shell's events. */
+const listeners = new Map();
+const manager = {
+	...shell.ConnectionManager.getInstance(),
+	getAccountInfo: () => globalThis.__shellTestAuthUser,
+	emit: (event, payload) => { for (const listener of [...(listeners.get(event) ?? [])]) listener(payload); },
+	on: (event, listener) => {
+		listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+		return () => { listeners.set(event, listeners.get(event).filter((one) => one !== listener)); };
+	},
+};
+
 Object.assign(shell, {
+	ConnectionManager: { getInstance: () => manager },
+	useShellEvent: (event, handler) => {
+		const latest = React.useRef(handler);
+		latest.current = handler;
+		React.useEffect(() => manager.on(event, (payload) => latest.current(payload)), [event]);
+	},
 	useShellConnection: () => {
 		const client = globalThis.__shellTestClient ?? null;
 		return { client, isConnected: client !== null };

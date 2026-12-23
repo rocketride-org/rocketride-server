@@ -6,20 +6,21 @@
 /**
  * useUploads: the files chosen for a connection's store and what became of
  * each. It lives as long as the connection's Documents page, so going to
- * another tab leaves it running, and closing the connection, or signing in
- * anew, stops it.
+ * another tab leaves it running, and closing the connection, signing out, or
+ * the session becoming another person's or organization's, stops it.
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { useShellConnection } from 'shell';
+import { ConnectionManager, useShellConnection, useShellEvent } from 'shell';
+import type { AuthUser } from 'shell';
 import { announce } from 'shared/explorer';
 import { FILE_CONCURRENCY, runLimited, sendFile } from 'shared/explorer/pipe/send';
 import type { ExplorerClient } from 'shared/explorer';
 import { isRefusal, readChunkCount, readFeeds } from '../connect';
 import type { FeedingSource, SavedVectorConnection } from '../connect';
 
-/** Where a file is: chosen, on its way, or settled. */
-export type UploadState = 'chosen' | 'waiting' | 'sending' | 'working' | 'stored' | 'failed' | 'cancelled';
+/** Where a file is: chosen, on its way, or settled. One that is `sent` went through the pipeline, which does not say that a store holds it. */
+export type UploadState = 'chosen' | 'waiting' | 'sending' | 'working' | 'sent' | 'failed' | 'cancelled';
 
 /** One file. */
 export interface Upload {
@@ -31,6 +32,8 @@ export interface Upload {
 	percent: number;
 	/** What became of it. */
 	note: string;
+	/** The id of its document, while the store has not been seen to hold one and can be asked again. */
+	unseen?: string;
 }
 
 /** The files and what can be done with them. */
@@ -46,6 +49,8 @@ export interface Uploads {
 	remove: (id: number) => void;
 	/** Stops a file, or all of them. */
 	cancel: (id?: number) => void;
+	/** Asks the store again for a file it was not seen to hold. */
+	check: (id: number) => Promise<void>;
 	/** Sends the chosen files. */
 	start: (source: FeedingSource) => Promise<void>;
 }
@@ -58,24 +63,39 @@ export const isOnItsWay = ({ state }: Upload): boolean => ON_ITS_WAY.has(state);
 
 const saidBy = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** What can be said of the store after a file was stopped, or failed, on its way: it can already have dropped what it held. */
+const IN_PART = 'The store may now hold a part of it, or still what it held under this name before.';
+
+/** What a pipeline that failed on a file says in its result; undefined when it did not fail. */
+function errorOf({ error }: Record<string, unknown>): string | undefined {
+	if (!error) return undefined;
+	const { message } = error as { message?: unknown };
+	if (typeof message === 'string' && message) return message;
+	return typeof error === 'string' ? error : 'The pipeline failed on it.';
+}
+
+/** Whose session it is: an address can lead elsewhere for another person or organization. */
+const identityOf = (user: AuthUser | undefined): string => (user ? `${user.userId} ${user.organization?.id ?? ''}` : '');
+
 /**
- * Says what a file that went through left in the store. A pipeline can take a
- * file and store nothing of it, such as a picture without text, and says
- * nothing of that, so the store itself is asked.
+ * Says what the store holds under the name of a file that went through. A
+ * pipeline can take a file and store nothing of it, such as a picture without
+ * text, and says nothing of that. What the store holds can be from an earlier
+ * upload, so this never says that the file was stored.
  *
  * @param client - The realm's client.
  * @param conn - The saved connection.
- * @param objectId - The id the pipeline gave the file.
- * @returns Whether the store holds it, and the sentence.
+ * @param objectId - The id the pipeline gave the file; one name keeps its id.
+ * @returns The sentence, and the id when it is worth asking again.
  */
-async function checkStored(client: ExplorerClient, conn: SavedVectorConnection, objectId: unknown): Promise<Pick<Upload, 'state' | 'note'>> {
-	if (typeof objectId !== 'string' || !objectId) return { state: 'stored', note: 'The pipeline took it. The server did not say which document it is.' };
+async function lookUp(client: ExplorerClient, conn: SavedVectorConnection, objectId: unknown): Promise<Pick<Upload, 'note' | 'unseen'>> {
+	if (typeof objectId !== 'string' || !objectId) return { note: 'The pipeline is done with it. The server did not say which document it is.' };
 	try {
 		const count = await readChunkCount(client, conn, objectId);
-		return { state: 'stored', note: `In the store, with ${count} ${count === '1' ? 'chunk' : 'chunks'}.` };
+		return { note: `The pipeline is done with it. The store holds ${count} ${count === '1' ? 'chunk' : 'chunks'} under this name.` };
 	} catch (err) {
-		if (isRefusal(err)) return { state: 'failed', note: `The pipeline took it, but the store shows no document for it: ${saidBy(err)}` };
-		return { state: 'stored', note: `The pipeline took it. Whether the store holds it could not be read: ${saidBy(err)}` };
+		const found = isRefusal(err) ? 'Its document was not found in the store yet' : 'Whether the store holds it could not be read';
+		return { note: `The pipeline is done with it. ${found}: ${saidBy(err)}`, unseen: objectId };
 	}
 }
 
@@ -100,10 +120,25 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 		mounted.current = true;
 		return () => { mounted.current = false; };
 	}, []);
-	// Nothing goes on for a connection that was closed, or as somebody else.
-	useEffect(() => () => {
-		for (const stop of stops.current.values()) stop.abort();
-	}, [client]);
+
+	const cancel = (id?: number): void => {
+		for (const [at, stop] of stops.current) if (id === undefined || at === id) stop.abort();
+	};
+
+	// Nothing goes on for a connection that was closed.
+	useEffect(() => () => cancel(), []);
+
+	// Nor for somebody else. The shell keeps its client through a sign-in, so the client does not tell.
+	const who = useRef<string | null>(null);
+	who.current ??= identityOf(ConnectionManager.getInstance().getAccountInfo());
+	const nowIs = (user: AuthUser | undefined): void => {
+		const next = identityOf(user);
+		if (who.current && next !== who.current) cancel();
+		who.current = next;
+	};
+	useShellEvent('shell:login', ({ user }) => nowIs(user));
+	useShellEvent('shell:accountUpdate', (user) => nowIs(user));
+	useShellEvent('shell:logout', () => nowIs(undefined));
 
 	const patch = (id: number, change: Partial<Upload>): void => setFiles((all) => all.map((one) => (one.id === id ? { ...one, ...change } : one)));
 
@@ -117,8 +152,15 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 
 	const remove = (id: number): void => setFiles((all) => all.filter((one) => one.id !== id));
 
-	const cancel = (id?: number): void => {
-		for (const [at, stop] of stops.current) if (id === undefined || at === id) stop.abort();
+	const check = async (id: number): Promise<void> => {
+		const objectId = files.find((one) => one.id === id)?.unseen;
+		if (!client || !objectId) return;
+		patch(id, { note: 'Asking the store…', unseen: undefined });
+		const found = await lookUp(client, conn, objectId);
+		patch(id, found);
+		if (!mounted.current) return;
+		announce(found.note);
+		if (!found.unseen) onChanged();
 	};
 
 	/** Sends one file and says what became of it; whether any of it may have reached the store. */
@@ -138,12 +180,14 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 					patch(id, { percent, state: sent >= file.size ? 'working' : 'sending' });
 				},
 			}, signal);
-			const outcome = await checkStored(to, conn, result.objectId);
-			patch(id, outcome);
-			return outcome.state;
+			// A pipeline that fails on a file ends the request like any other, with the error in its result.
+			const failure = errorOf(result);
+			if (failure) throw new Error(failure);
+			patch(id, { state: 'sent', ...(await lookUp(to, conn, result.objectId)) });
+			return 'sent';
 		} catch (err) {
-			if (signal.aborted) patch(id, { state: 'cancelled', note: opened ? 'Cancelled. What was stored of it before stays.' : 'Cancelled before it was sent.' });
-			else patch(id, { state: 'failed', note: saidBy(err) });
+			if (signal.aborted) patch(id, { state: 'cancelled', note: opened ? `Cancelled. ${IN_PART}` : 'Cancelled before it was sent.' });
+			else patch(id, { state: 'failed', note: opened ? `${saidBy(err)}${/[.!?]$/.test(saidBy(err)) ? '' : '.'} ${IN_PART}` : saidBy(err) });
 			if (!opened) return 'untouched';
 			return signal.aborted ? 'cancelled' : 'failed';
 		}
@@ -169,8 +213,8 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 				states.push(await send(client, source.address, one, stops.current.get(one.id)!.signal));
 			});
 			if (mounted.current) {
-				const stored = states.filter((state) => state === 'stored').length;
-				announce(`${stored} of ${batch.length} uploaded.`);
+				const sent = states.filter((state) => state === 'sent').length;
+				announce(`${sent} of ${batch.length} went through the pipeline.`);
 				if (states.some((state) => state !== 'untouched')) onChanged();
 			}
 		} else {
@@ -181,5 +225,5 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 		setRunning(false);
 	};
 
-	return { files, running, problem, choose, remove, cancel, start };
+	return { files, running, problem, choose, remove, cancel, check, start };
 }

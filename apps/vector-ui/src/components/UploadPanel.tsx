@@ -27,6 +27,9 @@ const styles = {
 	failed: { flex: 1, minWidth: 0, overflowWrap: 'anywhere', color: 'var(--rr-color-error)' } as CSSProperties,
 };
 
+/** The files named in the warning; the rest are counted. */
+const NAMED = 5;
+
 /** What a file's row says of it. */
 function sayingOf({ state, percent, note }: Upload): string {
 	if (state === 'chosen') return 'Not sent yet';
@@ -35,12 +38,19 @@ function sayingOf({ state, percent, note }: Upload): string {
 	return state === 'working' ? 'Sent. The pipeline is working on it…' : note;
 }
 
+/** Names, as a sentence lists them; the first few when there are many. */
+function listOf(names: string[]): string {
+	return names.length > NAMED ? `${names.slice(0, NAMED).join(', ')} and ${names.length - NAMED} more` : names.join(', ');
+}
+
 /** What the panel shows. */
 export interface UploadPanelProps {
 	/** The sources that feed the store, or why they are not known; null until that was read. */
 	feeds: Feeds | null;
 	access: WriteAccess;
 	uploads: Uploads;
+	/** The names of documents the page has read; the store can hold others. */
+	known: ReadonlySet<string>;
 }
 
 /**
@@ -49,15 +59,17 @@ export interface UploadPanelProps {
  *
  * @param props - {@link UploadPanelProps}.
  */
-const UploadPanel: React.FC<UploadPanelProps> = ({ feeds, access, uploads }) => {
-	const { files, running, problem, choose, remove, cancel, start } = uploads;
+const UploadPanel: React.FC<UploadPanelProps> = ({ feeds, access, uploads, known }) => {
+	const { files, running, problem, choose, remove, cancel, check, start } = uploads;
 	const [picked, setPicked] = useState('');
 	const root = useRef<HTMLElement>(null);
 
 	const sources = feeds && 'sources' in feeds ? feeds.sources : [];
 	// One source needs no choice; of several none is assumed.
 	const source: FeedingSource | undefined = sources.length === 1 ? sources[0] : sources.find((one) => one.nodeId === picked);
-	const waiting = files.filter((one) => one.state === 'chosen').length;
+	const chosen = files.filter((one) => one.state === 'chosen');
+	const waiting = chosen.length;
+	const replaced = chosen.map((one) => one.file.name).filter((name) => known.has(name));
 	const whyNot = running ? 'Uploading…' : source ? undefined : 'Choose the source to send them through.';
 
 	/** Does something that takes the pressed button away, and keeps the focus here. */
@@ -94,6 +106,7 @@ const UploadPanel: React.FC<UploadPanelProps> = ({ feeds, access, uploads }) => 
 							{one.state === 'sending' && <progress aria-label={`${one.file.name} sent`} max={100} value={one.percent} />}
 							<span style={one.state === 'failed' ? styles.failed : styles.state}>{sayingOf(one)}</span>
 							{one.state === 'chosen' && <Button small variant="secondary" aria-label={`Remove ${one.file.name}`} onClick={() => leaving(() => remove(one.id))}>Remove</Button>}
+							{one.unseen && <Button small variant="secondary" aria-label={`Check ${one.file.name} again`} onClick={() => leaving(() => void check(one.id))}>Check again</Button>}
 							{isOnItsWay(one) && <Button small variant="secondary" aria-label={`Cancel ${one.file.name}`} onClick={() => leaving(() => cancel(one.id))}>Cancel</Button>}
 						</li>
 					))}
@@ -101,7 +114,12 @@ const UploadPanel: React.FC<UploadPanelProps> = ({ feeds, access, uploads }) => 
 			)}
 			{(waiting > 0 || running) && access !== 'read-only' && (
 				<>
-					{waiting > 0 && <div>Each file is stored under its name as shown here. If the store has a document of that name, in the trash too, the file takes its place.</div>}
+					{waiting > 0 && (
+						<div>
+							{`Each file goes under its name as shown here to ${source ? source.stores.join(' and ') : 'every store its source feeds'}. If a store has a document of that name, in the trash too, the file takes its place, and an upload that is cancelled or fails part-way may leave that document incomplete.`}
+							{replaced.length > 0 && <strong>{` Already in this store: ${listOf(replaced)}.`}</strong>}
+						</div>
+					)}
 					<div style={styles.bar}>
 						{sources.length > 1 && <ToggleGroup aria-label="Source" options={sources.map(({ nodeId, name }) => ({ id: nodeId, label: name }))} value={source?.nodeId ?? ''} onChange={setPicked} disabled={running} wrap />}
 						{waiting > 0 && <Button small disabled={!!whyNot} disabledReason={whyNot} onClick={() => { if (source) void start(source); }}>{waiting === 1 ? 'Upload 1 file' : `Upload ${waiting} files`}</Button>}

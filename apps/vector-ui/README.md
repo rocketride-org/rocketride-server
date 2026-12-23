@@ -105,7 +105,9 @@ Above the list you can drop files, or click to choose them. They are listed
 first and sent when you press **Upload**. They go through a source of the
 pipeline, such as its dropper, and are parsed, split and embedded by the nodes
 behind it like any other file. If several sources feed the store, you choose
-one; none is assumed. A folder cannot be dropped.
+one; none is assumed. A source can feed more than one store, and its files go to
+all of them: the note above **Upload** names each by its node ID. A folder
+cannot be dropped.
 
 The app offers only sources that take any file and that the server says feed
 this store. A source that is wired to nothing takes a file all the same and
@@ -116,20 +118,28 @@ so and offers no upload. It asks again when you press **Upload** and on
 
 - **Names**: a file is stored under its name, as listed. If the store has a
   document of that name, in the trash too, the file takes its place under the
-  same object ID and is not in the trash afterwards. Of two chosen files with
-  one name, the later one counts.
+  same object ID and is not in the trash afterwards. The note names the chosen
+  files whose document this page has already read; the store can hold others. Of
+  two chosen files with one name, the later one counts.
 - **Progress**: a few files are sent at a time, and each shows how far it is.
-  When the pipeline is done with a file, the app asks the store for the document
-  and says how many chunks it has, or that there is none, for example because
-  the file held no text.
+  When the pipeline is done with a file, the app asks this store for the document
+  and says how many chunks it holds under that name. That is not proof that this
+  upload stored them: if the store had a document of that name and the file
+  yielded nothing, such as a picture without text, the old chunks are still there
+  and are the ones counted. If the document is not found yet, or could not be
+  read, **Check again** asks once more; some stores show a write only after a
+  moment. Other stores the source feeds are not asked.
 - **Failures**: a file that fails says why, and the others go on. Choose it
   again to send it again.
-- **Cancel** stops one file and **Cancel all** all of them. What was stored of a
-  file before that stays. If the server was already finishing the file, it is
-  stored and says so.
+- **Cancel** stops one file and **Cancel all** all of them. If the server was
+  already finishing the file, it goes through and says so.
+- **Part-way**: a store can drop the old chunks of a document with the first new
+  ones it takes. After an upload that was cancelled or failed part-way it may
+  therefore hold only a part of the file, or still the old document. Send the
+  file again to put that right.
 
-An upload goes on while you look at another tab. Closing the connection, or
-signing in anew, stops it. When all files are through, the lists are read again;
+An upload goes on while you look at another tab. Closing the connection, signing
+out, or a session that becomes another person's or organization's stops it. When all files are through, the lists are read again;
 the count on the Overview is read again when you press **Refresh** there.
 
 On a read-only node **Upload files** is disabled and says which setting to turn

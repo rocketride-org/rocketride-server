@@ -25,8 +25,14 @@ function read(...sources: Array<Record<string, unknown>>) {
 describe('the sources that feed a store', () => {
 	it('is the wired one of two like sources, at the address the connection is called on', async () => {
 		assert.deepEqual(await read(dropper('dropper_1'), dropper('dropper_2', { stores: [] })), {
-			sources: [{ nodeId: 'dropper_1', name: 'Dropper', address: '@Dev/acme.kb.dropper_1' }],
+			sources: [{ nodeId: 'dropper_1', name: 'Dropper', address: '@Dev/acme.kb.dropper_1', stores: ['rrvector_1'] }],
 		});
+	});
+
+	it('names every store the files go to, and not one they only search', async () => {
+		const feeds = await read(dropper('a', { stores: [...FEEDS, { nodeId: 'files_1', lanes: ['text'] }, { nodeId: 'rrvector_2', lanes: ['questions'] }, { nodeId: 'rrvector_3', lanes: ['questions', 'documents'] }] }));
+		assert.ok('sources' in feeds);
+		assert.deepEqual(feeds.sources[0]!.stores, ['rrvector_1', 'files_1', 'rrvector_3']);
 	});
 
 	it('leaves out a source that feeds another store, only searches this one, or takes no file', async () => {
