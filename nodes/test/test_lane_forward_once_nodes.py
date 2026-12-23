@@ -254,7 +254,9 @@ def _make_stubs():
     stubs['rocketlib'].debug = lambda *a, **kw: None
     stubs['rocketlib'].warning = lambda *a, **kw: None
     stubs['rocketlib'].tool_function = lambda **kw: lambda f: f
+    stubs['rocketlib'].invoke_function = lambda f: f
     stubs['rocketlib.types'].IInvokeLLM = type('FakeIInvokeLLM', (), {})
+    stubs['rocketlib.types'].IInvokeConversation = type('FakeIInvokeConversation', (), {})
     stubs['ai.common.schema'].Doc = FakeDoc
     stubs['ai.common.schema'].DocMetadata = FakeMetadata
     stubs['ai.common.schema'].Question = FakeQuestion

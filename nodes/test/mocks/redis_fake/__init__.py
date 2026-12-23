@@ -157,6 +157,11 @@ class FakeRedis:
             return lst[start:]
         return lst[start : stop + 1]
 
+    def ltrim(self, key, start, stop):
+        if key in self._lists:
+            self._lists[key] = self.lrange(key, start, stop)
+        return True
+
     # Pipeline ------------------------------------------------------------
     def pipeline(self, transaction=True):
         return FakePipeline(self)

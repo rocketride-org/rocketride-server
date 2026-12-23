@@ -136,9 +136,9 @@ What the agent remembers depends on where the memory lives:
 | What you want | How it works today |
 | --- | --- |
 | Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. When the run ends, it tries to delete what it stored there. A delete that fails is logged, and that value stays in the node. |
-| Continue a conversation | Send the earlier messages with each question as history (below). The engine does not keep the conversation between messages. |
+| Continue a conversation | Connect [`memory_persistent`](/nodes/memory_persistent) to the agent and send a `session_id` with each question, or send the earlier messages yourself as history (below). |
 | Chat in the chat page (the chat source in VS Code or a browser) | The page sends the current question and up to five earlier messages as history with each question. |
-| Remember across separate chats or after a restart | Keep the history in your application and send it with each question, or let the agent keep notes with a tool (below). The engine has no built-in conversation store yet. |
+| Remember across separate chats or after a restart | The same `memory_persistent` session: the server keeps it up to seven days after its last message, or Redis for as long as you choose. Or let the agent keep notes with a tool (below). |
 
 Send history from the Python SDK:
 
@@ -199,10 +199,6 @@ restarts. Keep in mind:
 The same pattern works with any tool that can store and read data, such as a
 database node or a memory service (`tool_mem0`, `tool_cognee`,
 `tool_xtrace_memory`, `tool_laserdata_memory`). Every agent node accepts tools.
-
-[`memory_persistent`](/nodes/memory_persistent) is experimental and does not
-carry chat history yet: a question cannot carry the session id it needs, so it
-stores nothing.
 
 ## Watch the agent work
 

@@ -160,10 +160,12 @@ export const deepEquals = (left: unknown, right: unknown): boolean => {
  * `classType.includes(channelKey)`), so the tag must stay on the node. Aliasing it
  * onto the `agent` display bucket lists the subagent under AGENT alongside Deep
  * Agent instead of rendering an orphan single-item DEEPAGENT category, without
- * touching the node's real `classType` (so invoke wiring is unaffected).
+ * touching the node's real `classType` (so invoke wiring is unaffected). `conversation`
+ * is the channel of an agent's conversation memory, listed under MEMORY the same way.
  */
 const CATEGORY_DISPLAY_ALIASES: Record<string, string> = {
 	deepagent: 'agent',
+	conversation: 'memory',
 };
 
 /**

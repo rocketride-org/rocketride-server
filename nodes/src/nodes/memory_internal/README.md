@@ -15,8 +15,8 @@ or dependency.
 Creates a new keyed store for each node instance, then clears that store when
 the instance is opened. It has no data lanes: its registered operations store,
 retrieve, list, and clear values for code or an agent using the node. Choose it
-over `memory_persistent` when the desired lifetime is only the current
-instance and an external backend is unnecessary.
+over `memory_persistent` for an agent's working memory during one question;
+`memory_persistent` keeps the conversation between questions.
 
 ## Configuration
 

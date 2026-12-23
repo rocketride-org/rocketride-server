@@ -81,6 +81,7 @@ class _FakeHost:
         self.llm = object()
         self.tools = tools
         self.memory = _DictMemory()
+        self.conversation = None
 
 
 class _FakeInner:

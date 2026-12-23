@@ -52,6 +52,44 @@ def _validate_key(key: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Conversation limits
+# ---------------------------------------------------------------------------
+
+#: The most characters of one message a conversation keeps. A longer one is cut,
+#: so one pasted file or long report cannot push out every other turn.
+MAX_MESSAGE_CHARS = 16_000
+
+#: The most characters of a whole conversation (about 10,000 tokens of English).
+#: Every turn is sent to the model with each question, so a conversation without a
+#: bound would outgrow the model's context and then fail every later question. It
+#: also keeps a session's state value within the state store's 512 KiB, whatever
+#: the text: JSON writes a character in at most 12 bytes.
+MAX_CONVERSATION_CHARS = 40_000
+
+#: What ends a message that was cut.
+_CUT_MARK = '... [cut]'
+
+
+def _cut(text: str) -> str:
+    """A message within ``MAX_MESSAGE_CHARS``, marked where it was cut."""
+    if len(text) <= MAX_MESSAGE_CHARS:
+        return text
+    return text[: MAX_MESSAGE_CHARS - len(_CUT_MARK)] + _CUT_MARK
+
+
+def _newest_exchanges(exchanges: List[Dict[str, str]], max_exchanges: int) -> List[Dict[str, str]]:
+    """The newest exchanges within both limits, oldest first; an exchange is kept whole or left out."""
+    kept: List[Dict[str, str]] = []
+    size = 0
+    for exchange in reversed(exchanges[-max_exchanges:]):
+        size += len(exchange['user']) + len(exchange['assistant'])
+        if size > MAX_CONVERSATION_CHARS:
+            break
+        kept.append(exchange)
+    return kept[::-1]
+
+
+# ---------------------------------------------------------------------------
 # Backend interface
 # ---------------------------------------------------------------------------
 
@@ -98,6 +136,18 @@ class MemoryBackend(ABC):
     @abstractmethod
     def replace_history(self, session_id: str, entries: List[Dict[str, Any]]) -> None:
         """Replace all history entries for a session with the given list."""
+
+    @abstractmethod
+    def get_exchanges(self, session_id: str) -> List[Dict[str, str]]:
+        """The session's conversation as ``{'user', 'assistant'}`` pairs, oldest first; empty for no session."""
+
+    @abstractmethod
+    def append_exchange(self, session_id: str, exchange: Dict[str, str], max_exchanges: int) -> Dict[str, Any]:
+        """Add one exchange to a live session in one atomic write, dropping the oldest past the limit."""
+
+    def make_room(self, session_id: str) -> bool:
+        """Free a place for a new session where the backend limits them. True when one was freed."""
+        return False
 
     def increment(self, session_id: str, key: str, amount: int = 1) -> Dict[str, Any]:
         """Increment a numeric value using a default non-atomic get/put sequence.
@@ -387,6 +437,30 @@ class StateBackend(MemoryBackend):
 
         self._update(session_id, change)
 
+    def get_exchanges(self, session_id: str) -> List[Dict[str, str]]:
+        _validate_session_id(session_id)
+        record = self._record(session_id)
+        # A session saved before conversations were kept has no list
+        return record.get('exchanges', []) if record else []
+
+    def append_exchange(self, session_id: str, exchange: Dict[str, str], max_exchanges: int) -> Dict[str, Any]:
+        _validate_session_id(session_id)
+
+        def change(record):
+            record['exchanges'] = _newest_exchanges([*record.get('exchanges', []), exchange], max_exchanges)
+            record['used_at'] = time.time()
+            return {'ok': True, 'session_id': session_id}
+
+        return self._update(session_id, change)
+
+    def make_room(self, session_id: str) -> bool:
+        """Delete the session used longest ago when the scope is full and ``session_id`` is not in it."""
+        records = {sid: record for sid in self._index() if (record := self._record(sid)) is not None}
+        if session_id in records or len(records) < MAX_STATE_SESSIONS:
+            return False
+        oldest = min(records, key=lambda sid: records[sid].get('used_at', records[sid]['created_at']))
+        return bool(self.delete_session(oldest).get('ok'))
+
     def close(self) -> None:
         """Nothing to release: the state door belongs to the binding."""
 
@@ -416,6 +490,7 @@ class RedisBackend(MemoryBackend):
         {ns}:{session_id}:__keys__     — set of keys in session
         {ns}:{session_id}:__history__  — list of history entries
         {ns}:{session_id}:__meta__     — hash with session metadata
+        {ns}:{session_id}:__turns__    — list of the conversation's exchanges
         {ns}:__sessions__              — set of the namespace's session IDs
     """
 
@@ -474,6 +549,9 @@ class RedisBackend(MemoryBackend):
     def _meta_key(self, session_id: str) -> str:
         return f'{self._prefix}:{session_id}:__meta__'
 
+    def _turns_key(self, session_id: str) -> str:
+        return f'{self._prefix}:{session_id}:__turns__'
+
     def _require_live_session(self, session_id: str) -> tuple[Optional[Dict[str, Any]], Optional[int]]:
         """Return an error and TTL for a missing or expired session."""
         if not self._client.sismember(self._sessions_key, session_id):
@@ -493,6 +571,7 @@ class RedisBackend(MemoryBackend):
             self._keys_key(session_id),
             self._history_key(session_id),
             self._meta_key(session_id),
+            self._turns_key(session_id),
         ]
         # Also expire all data keys
         members = self._client.smembers(self._keys_key(session_id))
@@ -568,6 +647,7 @@ class RedisBackend(MemoryBackend):
                 self._keys_key(session_id),
                 self._history_key(session_id),
                 self._meta_key(session_id),
+                self._turns_key(session_id),
             ]
             pipe = self._client.pipeline()
             for k in keys_to_delete:
@@ -739,6 +819,30 @@ class RedisBackend(MemoryBackend):
                 pipe.pexpire(history_key, remaining_ms)
             pipe.execute()
 
+    def get_exchanges(self, session_id: str) -> List[Dict[str, str]]:
+        _validate_session_id(session_id)
+        with self._lock:
+            err, _ = self._require_live_session(session_id)
+            if err is not None:
+                return []
+            return [json.loads(entry) for entry in self._client.lrange(self._turns_key(session_id), 0, -1)]
+
+    def append_exchange(self, session_id: str, exchange: Dict[str, str], max_exchanges: int) -> Dict[str, Any]:
+        _validate_session_id(session_id)
+        with self._lock:
+            err, remaining_ms = self._require_live_session(session_id)
+            if err is not None:
+                return err
+            # One transaction: two replicas appending at once both keep their exchange
+            turns_key = self._turns_key(session_id)
+            pipe = self._client.pipeline()
+            pipe.rpush(turns_key, json.dumps(exchange))
+            pipe.ltrim(turns_key, -max_exchanges, -1)
+            if remaining_ms and remaining_ms > 0:
+                pipe.pexpire(turns_key, remaining_ms)
+            pipe.execute()
+            return {'ok': True, 'session_id': session_id}
+
     def close(self) -> None:
         """Close the Redis connection explicitly."""
         try:
@@ -761,6 +865,7 @@ class PersistentMemoryStore:
         max_history: Maximum history entries before auto-summarization triggers.
         auto_summarize: Whether to auto-summarize when history exceeds ``max_history``.
         session_ttl_hours: Time to live in hours for sessions this call creates (0 = none).
+        max_exchanges: The most question and answer pairs a conversation keeps.
     """
 
     def __init__(
@@ -769,11 +874,13 @@ class PersistentMemoryStore:
         max_history: int = 100,
         auto_summarize: bool = True,
         session_ttl_hours: float = 0,
+        max_exchanges: int = 20,
     ) -> None:
         """Wrap ``backend`` with one call's settings."""
         self.max_history = max_history
         self.auto_summarize = auto_summarize
         self.session_ttl_hours = session_ttl_hours
+        self.max_exchanges = max_exchanges
         self._ttl_seconds: Optional[float] = session_ttl_hours * 3600 if session_ttl_hours > 0 else None
         self._backend = backend
 
@@ -821,6 +928,52 @@ class PersistentMemoryStore:
 
     def get_history(self, session_id: str, limit: int = 50) -> Dict[str, Any]:
         return self._backend.get_history(session_id, limit)
+
+    # -- Conversation -------------------------------------------------------
+
+    def load_turns(self, session_id: str) -> List[Dict[str, str]]:
+        """
+        The conversation's newest turns within this call's limits.
+
+        Args:
+            session_id: The conversation. One that does not exist yet has no turns.
+
+        Returns:
+            ``{'role', 'content'}`` turns, oldest first.
+
+        Raises:
+            ValueError: ``session_id`` is malformed.
+        """
+        exchanges = _newest_exchanges(self._backend.get_exchanges(session_id), self.max_exchanges)
+        return [{'role': role, 'content': exchange[role]} for exchange in exchanges for role in ('user', 'assistant')]
+
+    def append_turns(self, session_id: str, user: str, assistant: str) -> None:
+        """
+        Add one question and its answer, creating the conversation on its first exchange.
+
+        Args:
+            session_id: The conversation.
+            user: What the user asked.
+            assistant: What was answered.
+
+        Raises:
+            ValueError: ``session_id`` is malformed.
+            RuntimeError: The exchange could not be stored.
+        """
+        exchange = {'user': _cut(user), 'assistant': _cut(assistant)}
+        result = self._backend.append_exchange(session_id, exchange, self.max_exchanges)
+
+        # No such session: create it, and append again. Another call may create it
+        # first, take the place just freed, or see it expire, hence more than one try
+        for _ in range(3):
+            if result.get('ok'):
+                return
+            created = self.create_session(session_id)
+            if not created.get('ok') and self._backend.make_room(session_id):
+                self.create_session(session_id)
+            result = self._backend.append_exchange(session_id, exchange, self.max_exchanges)
+        if not result.get('ok'):
+            raise RuntimeError(f'memory_persistent: the conversation was not saved: {result.get("error")}')
 
     # -- Auto-summarization -------------------------------------------------
 

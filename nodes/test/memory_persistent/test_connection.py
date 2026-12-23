@@ -121,6 +121,8 @@ def test_the_backends_are_memory_and_redis_and_keep_the_session_and_history_sett
     branches = _services()['properties'][0]['enum']
     assert list(branches) == ['memory', 'redis']
     assert branches['redis']['properties'] == [
+        'memory_persistent.session_id',
+        'memory_persistent.max_exchanges',
         'memory_persistent.redis.session_ttl_hours',
         'memory_persistent.max_history',
         'memory_persistent.auto_summarize',

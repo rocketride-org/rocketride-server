@@ -61,6 +61,7 @@ class _FakeHost:
         self.llm = object()
         self.tools = _FakeTools()
         self.memory = None
+        self.conversation = None
 
 
 class _FakeInner:

@@ -23,6 +23,11 @@
 		"tool": {
 			"description": "Cross-cutting tools available to the manager itself (via control-plane invoke)",
 			"min": 0
+		},
+		"conversation": {
+			"description": "Optional conversation memory: the agent sees the earlier questions and answers of the call's session",
+			"min": 0,
+			"max": 1
 		}
 	},
 	"lanes": {
