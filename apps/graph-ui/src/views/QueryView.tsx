@@ -50,7 +50,7 @@ import { probeGraphEndpoint } from '../connect';
 import type { GraphEndpoint, GraphProbe, ReadQueryResult } from '../connect';
 import type { ICompletionModel } from '../cypher/completion';
 import { failureMark, locateFailure } from '../graph/errorPosition';
-import { cellText, resolveResult, truncationText } from '../graph/results';
+import { cellText, countText, resolveResult, truncationText } from '../graph/results';
 import { parseSchema } from '../graph/schemaView';
 import type { SchemaView } from '../graph/schemaView';
 import { useGraphEnv } from '../graphEnv';
@@ -167,7 +167,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 				if (!gate.current.isLatest(ticket)) return;
 				setResult(reply);
 				if (reply.valid) {
-					announce(`${reply.rows.length} rows`);
+					announce(countText(reply.rows.length, 'row'));
 					return;
 				}
 				const error = reply.error ?? '';
@@ -219,7 +219,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 				<Button variant="ghost" pressed={drawer === 'styles'} ariaExpanded={drawer === 'styles'} title="Choose a colour, size and caption per label" onClick={() => setDrawer(drawer === 'styles' ? null : 'styles')}>
 					Styles
 				</Button>
-				{resolved && <span style={styles.count}>{resolved.rows.length} rows · {resolved.entities.nodes.size} nodes · {resolved.entities.relationships.size} relationships</span>}
+				{resolved && <span style={styles.count}>{countText(resolved.rows.length, 'row')} · {countText(resolved.entities.nodes.size, 'node')} · {countText(resolved.entities.relationships.size, 'relationship')}</span>}
 			</div>
 			{runError && <Banner variant="error">{runError}</Banner>}
 			{result && !result.valid && <Banner variant="error">{result.error ?? 'The node refused the query.'}</Banner>}
