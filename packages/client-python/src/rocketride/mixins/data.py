@@ -399,6 +399,49 @@ class DataMixin(DAPClient):
                 response['message'] = msg
                 raise PipeException(response)
 
+        async def _write_part(self, buffer: bytes, last: bool) -> None:
+            """
+            Write one piece of a streamed write whose whole is not in hand, and wait for its answer.
+
+            ``write_streamed`` cuts a buffer it has. This is for a body read as
+            it arrives (the server's data endpoints): each piece is one
+            acknowledged frame of the pipe's stream, so nothing is kept here,
+            and the piece that ends the streamed write says so (``streamEnd``).
+            A lane that takes one value per write gets the pieces as one value
+            then; any other gets each piece as it comes. A close before the
+            last piece fails, and commits nothing.
+
+            For one writer at a time: another write of the pipe between two
+            pieces would land inside the value. Only for a server that names
+            ``FEATURE_STREAM`` in its ``serverFeatures``.
+
+            Args:
+                buffer: The piece (bytes); empty for an end that comes after the last piece.
+                last: Whether the streamed write ends with this piece.
+
+            Raises:
+                RuntimeError: If the pipe is not opened.
+                PipeException: If the server reports a write failure, for this piece or one before it.
+            """
+            if not self._opened:
+                raise RuntimeError('Pipe not opened')
+            async with self._one_write():
+                arguments = {
+                    'subcommand': 'write',
+                    **self._binding_args(),
+                    'streamSeq': self._stream_seq,
+                    'data': buffer,
+                }
+                if last:
+                    arguments['streamEnd'] = True
+                self._stream_seq += 1
+                request = self._client.build_request('rrext_process', arguments=arguments, token=self._token)
+                response = await self._client.request(request)
+            if self._client.did_fail(response):
+                failed = dict(response)
+                failed['message'] = response.get('message') or 'Failed to write to a data pipe.'
+                raise PipeException(failed)
+
         async def write_streamed(self, buffer: bytes) -> None:
             """
             Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
