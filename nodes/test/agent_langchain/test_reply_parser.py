@@ -30,7 +30,8 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, List, Tuple
+import sys
+from typing import Any, Callable, Iterator, List, Tuple
 
 import pytest
 
@@ -2520,6 +2521,114 @@ def test_the_marker_before_any_json_answer_still_decides(call):
     assert len(feedback) == 1
 
 
+#: What the string alternative of ``_TOKEN`` or ``_LOOSE_TOKEN`` reads at a quote before it fails, when that
+#: quote comes back as a token alone: in double quotes to the end of the text, in single quotes to the line's end
+_FAILED_STRING = {
+    '"': re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*', re.S),
+    "'": re.compile(r"'[^'\\\r\n]*(?:\\.[^'\\\r\n]*)*", re.S),
+}
+
+
+class _CountingPattern:
+    """A compiled pattern of the reader that adds to a tally the characters each of its scans covers."""
+
+    def __init__(self, pattern: 're.Pattern[str]', tally: List[int], strings: bool):
+        self._pattern, self._tally, self._strings = pattern, tally, strings
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._pattern, name)
+
+    def search(self, text: str, pos: int = 0, endpos: int = sys.maxsize) -> Any:
+        found = self._pattern.search(text, pos, endpos)
+        # A search that finds nothing has looked at every character up to the end
+        self._tally[0] += max(1, (found.end() if found else min(len(text), endpos)) - pos)
+        return found
+
+    def match(self, text: str, pos: int = 0, endpos: int = sys.maxsize) -> Any:
+        found = self._pattern.match(text, pos, endpos)
+        self._tally[0] += max(1, found.end() - pos) if found else 1
+        return found
+
+    def fullmatch(self, text: str, pos: int = 0, endpos: int = sys.maxsize) -> Any:
+        found = self._pattern.fullmatch(text, pos, endpos)
+        self._tally[0] += max(1, found.end() - pos) if found else 1
+        return found
+
+    def finditer(self, text: str, pos: int = 0, endpos: int = sys.maxsize) -> Iterator[Any]:
+        read_to = pos
+        for found in self._pattern.finditer(text, pos, endpos):
+            self._tally[0] += max(1, found.end() - read_to)
+            if self._strings and found.group() in _FAILED_STRING:
+                # A quote alone: the string that opens there was read to where it fails first
+                self._tally[0] += _FAILED_STRING[found.group()].match(text, found.start()).end() - found.start()
+            read_to = found.end()
+            yield found
+        # Run to its end: the scan looked at the rest of the range. A walk that stops early reads no further.
+        self._tally[0] += max(0, min(len(text), endpos) - read_to)
+
+
+class _CountingJson:
+    """The ``json`` module as the reader sees it, adding to the tally the length of each text it parses."""
+
+    def __init__(self, tally: List[int]):
+        self._tally = tally
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(json, name)
+
+    def loads(self, text: str, **kwargs: Any) -> Any:
+        self._tally[0] += len(text)
+        return json.loads(text, **kwargs)
+
+    def JSONDecoder(self) -> Any:
+        tally = self._tally
+
+        class _Decoder(json.JSONDecoder):
+            def raw_decode(self, text: str, idx: int = 0) -> Any:
+                tally[0] += len(text) - idx
+                return super().raw_decode(text, idx)
+
+        return _Decoder()
+
+
+def characters_read(call: Callable[[], Any]) -> int:
+    """
+    How many characters the reply reader in ``langchain.py`` reads while `call` runs: a count, not a time.
+
+    Every compiled pattern of the module and its ``json`` are swapped for ones that count. A search counts the
+    characters up to the end of what it finds, or to the end of its range; a walk over matches counts as far
+    as it is taken, plus what a string that never closes made the walk read before it gave up; an anchored match
+    counts what it matched; a parse counts the text it is given. Reading the same characters again counts again,
+    so a reader that goes back over the reply shows as a count that grows faster than the reply. Plain string
+    methods (``find``, slicing) are not counted.
+    """
+    module, tally = _Adapter.module, [0]
+    patterns = {name: value for name, value in vars(module).items() if isinstance(value, re.Pattern)}
+    real_json = module.json
+    try:
+        for name, pattern in patterns.items():
+            setattr(module, name, _CountingPattern(pattern, tally, strings=name in ('_TOKEN', '_LOOSE_TOKEN')))
+        module.json = _CountingJson(tally)
+        call()
+    finally:
+        for name, pattern in patterns.items():
+            setattr(module, name, pattern)
+        module.json = real_json
+    return tally[0]
+
+
+def assert_linear_work(read: Callable[[Any], Any], small: Any, large: Any) -> None:
+    """
+    Fail when ``read(large)`` reads the reply close to quadratically more than ``read(small)``.
+
+    ``large`` is four times ``small``. Linear reading counts about 4x the characters, quadratic about 16x; the
+    bound is 8x, as for ``assert_linear_time``. The count is the same on every machine and every run.
+    """
+    small_work = characters_read(lambda: read(small))
+    large_work = characters_read(lambda: read(large))
+    assert large_work < 8 * small_work, (small_work, large_work, large_work / small_work)
+
+
 @pytest.mark.parametrize(
     ('broken', 'join', 'end'),
     [
@@ -2562,7 +2671,7 @@ def test_thousands_of_answers_that_never_close_are_read_in_linear_time(broken, e
         except ValueError:
             pass
 
-    assert_linear_time(read, 2000, 8000)
+    assert_linear_work(read, 500, 2000)
 
 
 @pytest.mark.parametrize('end', ['"]}', ''], ids=['closed', 'cut_off'])
@@ -2575,7 +2684,7 @@ def test_long_data_behind_many_broken_answers_is_read_in_linear_time(end):
         except ValueError:
             pass
 
-    assert_linear_time(read, 250, 1000)
+    assert_linear_work(read, 64, 256)
 
 
 def test_objects_out_of_step_inside_one_another_in_a_broken_answer_are_read_in_linear_time():
@@ -2587,7 +2696,7 @@ def test_objects_out_of_step_inside_one_another_in_a_broken_answer_are_read_in_l
         except ValueError:
             pass
 
-    assert_linear_time(read, 2000, 8000)
+    assert_linear_work(read, 500, 2000)
 
 
 @pytest.mark.parametrize('end', ['', '\n' + TOOL_CALL, "'"])
@@ -2599,7 +2708,7 @@ def test_a_string_in_single_quotes_that_never_closes_is_read_in_linear_time(end)
         except ValueError:
             pass
 
-    assert_linear_time(read, 2000, 8000)
+    assert_linear_work(read, 500, 2000)
 
 
 @pytest.mark.parametrize('end', ['', TOOL_CALL])
@@ -2612,7 +2721,7 @@ def test_escaped_json_after_an_answer_that_never_closes_is_read_in_linear_time(e
         except ValueError:
             pass
 
-    assert_linear_time(read, 1000, 4000)
+    assert_linear_work(read, 250, 1000)
 
 
 #: A tool call in a closed markdown block, as a model shows or sends one
@@ -2643,19 +2752,20 @@ def test_a_long_line_with_no_word_before_many_calls_is_read_in_linear_time(end):
         except ValueError:
             pass
 
-    assert_linear_time(read, 800, 3200)
+    assert_linear_work(read, 200, 800)
 
 
-def test_known_limit_a_python_answer_cut_off_before_a_call_and_a_stray_closing_is_delivered():
+@pytest.mark.parametrize('end', ['\nUse set() not {}.}', '\nUse "x"}'], ids=['closing', 'quote_closing'])
+def test_known_limit_a_python_answer_cut_off_before_a_call_and_a_stray_closing_is_delivered(end):
     """
     Known limit: after a cut-off answer written as a Python dict, a call on its own line and a later stray
     closing end the answer, so the finished answer is delivered and the call is lost. The double-quoted and
     JavaScript forms are asked again.
     """
-    raw = FINISHED_ANSWER + "\n{'type':'final','content':'cut\nNext: " + TOOL_CALL + '\nUse set() not {}.}'
+    raw = FINISHED_ANSWER + "\n{'type':'final','content':'cut\nNext: " + TOOL_CALL + end
     assert_answer_delivered(raw)
     for cut in ['{"type":"final","content":"cut', '{type:"final",content:"cut']:
-        assert_asked_again(FINISHED_ANSWER + '\n' + cut + '\nNext: ' + TOOL_CALL + '\nUse set() not {}.}')
+        assert_asked_again(FINISHED_ANSWER + '\n' + cut + '\nNext: ' + TOOL_CALL + end)
 
 
 def test_known_limit_a_call_in_a_sentence_after_an_object_answer_that_broke_off_is_asked_again():
