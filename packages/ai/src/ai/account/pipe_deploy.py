@@ -812,9 +812,7 @@ async def _with_served_facts(account: Any, rows: List[Dict[str, Any]], org_id: s
     return out
 
 
-async def own_pipe_publications(
-    account: Any, account_info: 'AccountInfo', *, served_facts: bool = True
-) -> List[Dict[str, Any]]:
+async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> List[Dict[str, Any]]:
     """
     The pipe publications the caller reaches in their OWN org, as the picker lists them.
 
@@ -833,8 +831,6 @@ async def own_pipe_publications(
     Args:
         account: The account singleton.
         account_info: The request's account.
-        served_facts: False for a caller that reads the served versions
-            itself (the Catalog): the entries keep the facts stored beside them.
 
     Returns:
         Picker entries: ``@me`` first, then team by team in team order, then
@@ -889,7 +885,7 @@ async def own_pipe_publications(
 
     # Step 4: the listed rows with the facts of the version each serves, read once, every group by display name
     listed = [row for _rung, _team, group in groups for row in group]
-    served = iter(await _with_served_facts(account, listed, org_id) if served_facts else listed)
+    served = iter(await _with_served_facts(account, listed, org_id))
     for rung, team_id, group in groups:
         entries = [_picker_entry(next(served), rung, team_names.get(team_id, '')) for _row in group]
         out.extend(sorted(entries, key=lambda e: (e['name'].lower(), e['id'])))
