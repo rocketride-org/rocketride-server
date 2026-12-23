@@ -578,7 +578,7 @@ standalone catalog nodes.
    | `get(collection, *, filter=None, limit=100, offset=0)` | chunks |
    | `delete(collection, object_ids)` | `{deleted}` |
    | `set_deleted(collection, object_ids, deleted)` | `{updated}` |
-   | `list(collection, *, parent=None, deleted=False, offset=0, limit=100)` | `{items: [{objectId, parent, chunks}], total}` |
+   | `list(collection, *, parent=None, deleted=False, offset=0, limit=100, after=None, path_prefix=None)` | `{items: [{objectId, parent, chunks}], total}`, and `after` and `pathPrefix` when given. `after` starts the page behind that object ID, `path_prefix` keeps the parents that start with exactly that text. A server from before these two raises `DoorRefused` for a call that gives one |
    | `paths(collection, *, parent=None, offset=0, limit=1000)` | `{parent: objectId}` |
    | `render(collection, object_id)` | the chunks' content in chunk order. A long object is read in pages; if it changed between pages on three reads in a row, `render` raises `DoorRefused` with `kind == 'document_changed'`, and the caller may read it again later. That needs a server that answers each page's version; against an older server the pages are read as before, with no restart and no refusal |
    | `drop(collection)` | `None` |

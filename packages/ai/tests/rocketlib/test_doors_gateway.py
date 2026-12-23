@@ -179,6 +179,7 @@ def test_the_vector_and_graph_arguments_go_out_in_camel_case(gateway):
     vec.set_deleted('docs', ['a', 'b'], True)
     vec.delete('docs', ['a'])
     vec.render('docs', 'a')
+    gateway.answer('vec.list', {'items': [], 'total': 0, 'after': 'a', 'pathPrefix': '/x'})
     vec.list('docs', after='a', path_prefix='/x')
     graph = NodeGraph('cid')
     graph.query('MATCH (n) RETURN n', {'x': 1}, graph='g', read_only=False, max_rows=5, timeout=2)

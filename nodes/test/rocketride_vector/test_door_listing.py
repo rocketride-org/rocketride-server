@@ -10,6 +10,8 @@ It is here and not with the door's own tests: ``ai:test`` leaves the ``doors`` f
 this one. It drives the door alone, on a file under ``tmp_path``, and imports no node.
 """
 
+import json
+
 import pytest
 
 from ai.doors.backend import Target
@@ -110,3 +112,45 @@ def test_list_with_an_empty_prefix_keeps_an_object_that_has_no_parent(door):
 def test_list_refuses_a_page_it_cannot_serve(door, args, message):
     with pytest.raises(ValueError, match=message):
         _list(door, **args)
+
+
+def _client(monkeypatch, door, ignored=()):
+    """The nodes' door client on this door; ``ignored`` are the arguments a server from before them does not read."""
+    from rocketlib import doors
+
+    def request(command, arguments, data):
+        if command == 'door.open':
+            return {'handle': 'h', 'dialect': 'sqlite', 'inTransaction': False}, None
+        sent = json.loads(json.dumps(arguments))
+        unread = ('handle', 'correlationId', *ignored)
+        return door.call(command.split('.')[1], {k: v for k, v in sent.items() if k not in unread}, None)
+
+    monkeypatch.setattr(doors, '_channel', request)
+    return doors.NodeVector('binding')
+
+
+PAGINGS = [{'after': 'b'}, {'path_prefix': '/a'}, {'after': 'a', 'path_prefix': '/b'}]
+
+
+@pytest.mark.parametrize('paging', PAGINGS, ids=['after', 'prefix', 'both'])
+@pytest.mark.parametrize('collection', ['docs', 'absent'])
+def test_a_server_from_before_the_cursor_and_the_prefix_is_refused(monkeypatch, door, paging, collection):
+    """It would answer every page with the first one, and any prefix with every document."""
+    from rocketlib import DoorRefused
+
+    _put(door, a='/a', b='/b', c='/c')
+    client = _client(monkeypatch, door, ignored=('after', 'pathPrefix'))
+
+    with pytest.raises(DoorRefused, match='too old for after and path_prefix; update the server'):
+        client.list(collection, **paging)
+    # What it can do it still does
+    assert client.list('docs', offset=1, after='', path_prefix='')['total'] == 3
+
+
+@pytest.mark.parametrize('paging, names', zip(PAGINGS, (['c'], ['a'], ['b'])), ids=['after', 'prefix', 'both'])
+def test_a_server_that_reads_them_is_not_refused(monkeypatch, door, paging, names):
+    _put(door, a='/a', b='/b', c='/c')
+    client = _client(monkeypatch, door)
+
+    assert [item['objectId'] for item in client.list('docs', **paging)['items']] == names
+    assert client.list('absent', **paging)['items'] == []

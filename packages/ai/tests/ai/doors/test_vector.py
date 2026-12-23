@@ -2412,7 +2412,11 @@ def test_live_pgvector_every_read_keeps_its_order_and_its_columns(live_pgvector)
     behind = _call(backend, 'list', collection=collection, after='o03', pathPrefix='/', limit=2)
     assert [item['objectId'] for item in behind['items']] == [name for name in under_p if name > 'o03'][:2]
     assert behind['total'] == len(under_p)
-    assert _call(backend, 'list', collection=collection, pathPrefix='/_') == {'items': [], 'total': 0}
+    assert _call(backend, 'list', collection=collection, pathPrefix='/_') == {
+        'items': [],
+        'total': 0,
+        'pathPrefix': '/_',
+    }
     assert _call(backend, 'paths', collection=collection) == {'paths': {'/p': 'o01', '': 'o00'}}
     assert _call(backend, 'render', collection=collection, objectId='o03')['text'] == 'c3'
     assert _call(backend, 'info', collection=collection, count=True) == {

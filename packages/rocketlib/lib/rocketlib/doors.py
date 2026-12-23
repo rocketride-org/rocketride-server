@@ -2176,9 +2176,12 @@ class NodeVector(_TransactionDoor):
             path_prefix: Only the objects whose parent starts with exactly this text.
 
         Returns:
-            ``{items: [{objectId, parent, chunks}], total}``.
+            ``{items: [{objectId, parent, chunks}], total}``, and ``after`` and ``pathPrefix`` when given.
+
+        Raises:
+            DoorRefused: The server is from before ``after`` and ``path_prefix`` and one was given.
         """
-        return self._call(
+        listing = self._call(
             'list',
             collection=collection,
             parent=parent,
@@ -2188,6 +2191,12 @@ class NodeVector(_TransactionDoor):
             after=after,
             pathPrefix=path_prefix,
         )
+        # Such a server ignores them: every page would be the first one, and every document would match the prefix
+        if any(given and listing.get(name) != given for name, given in (('after', after), ('pathPrefix', path_prefix))):
+            raise DoorRefused(
+                'list: the server this pipeline runs on is too old for after and path_prefix; update the server'
+            )
+        return listing
 
     def paths(
         self, collection: str, *, parent: Optional[str] = None, offset: Optional[int] = 0, limit: int = 1000
