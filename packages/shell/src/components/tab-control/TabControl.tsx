@@ -18,7 +18,7 @@
  */
 
 import React, { CSSProperties, KeyboardEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { cardHeaderChrome } from '../card/Card';
+import { KBD_ATTR } from '../../util/keyboardMode';
 import { BxChevronDown } from '../BoxIcon';
 import { ViewMenu } from '../../types/viewMenu';
 import { ViewMenuBadge } from './ViewMenuBadge';
@@ -57,9 +57,9 @@ export interface ITabControlProps {
 // =============================================================================
 
 const styles = {
-	// The strip — the row of tabs at the very top of the view's content column,
-	// filled with the CARD-HEADER background sourced from Card's exported
-	// chrome (single source, never re-declared) so it reads as header chrome.
+	// The strip — the row of tabs at the very top of the view's content column.
+	// It paints no fill of its own: the surface it sits on shows through, so a
+	// strip inside a window, a drawer or a card matches that surface.
 	// NO margins: the fill runs flush to the host's edge, and the vertical
 	// padding provides the breathing room INSIDE the band. Most of the band's
 	// vertical room lives on the tabs themselves (see `tab`), so the strip only
@@ -71,7 +71,7 @@ const styles = {
 		gap: 2,
 		padding: '12px 10px',
 		borderBottom: '1px solid var(--rr-border)',
-		background: cardHeaderChrome.header.background,
+		background: 'transparent',
 		// Overflow handling is MEASURED (hidden tabs collapse behind the
 		// chevron menu); anything that still spills during a measure pass
 		// must not paint outside the band.
@@ -107,7 +107,7 @@ const styles = {
 		borderRadius: 8,
 		border: '1px solid var(--rr-border)',
 		backgroundColor: 'var(--rr-bg-paper)',
-		boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+		boxShadow: '0 8px 24px var(--rr-shadow-widget)',
 	} as CSSProperties,
 
 	overflowRow: (active: boolean): CSSProperties => ({
@@ -145,7 +145,17 @@ const styles = {
 		color: active ? 'var(--rr-text-primary)' : 'var(--rr-text-secondary)',
 		borderBottom: `2px solid ${active ? 'var(--rr-brand)' : 'transparent'}`,
 		cursor: 'pointer',
+		// The selected state is the underline and the text colour, never the
+		// browser's focus outline; a keyboard focus ring is drawn separately
+		// (focusRing) only while the keyboard is in use.
+		outline: 'none',
 	}),
+
+	// The keyboard focus ring on a tab (data-rr-kbd set, util/keyboardMode).
+	focusRing: {
+		boxShadow: 'inset 0 0 0 2px var(--rr-border-focus)',
+		borderRadius: 4,
+	} as CSSProperties,
 
 	// Right-aligned trailing slot (e.g. expand icon).
 	trailing: {
@@ -173,6 +183,8 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 	// indicator (target entry + which side the insertion lands).
 	const dragIdRef = useRef<string | null>(null);
 	const [dropHint, setDropHint] = useState<{ id: string; side: 'before' | 'after' } | null>(null);
+	// The tab holding keyboard focus, for the focus ring (only while the keyboard is in use).
+	const [kbdFocusId, setKbdFocusId] = useState<string | null>(null);
 
 	// ── Measured overflow ────────────────────────────────────────────────────
 	// When the strip is narrower than its tabs, the tail collapses behind a
@@ -271,6 +283,9 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 		const next = ((index % count) + count) % count;
 		onSelect(menu.entries[next].id);
 		tabRefs.current[next]?.focus();
+		// A key moved it, so the ring shows: Home and End leave no keyboard mark, and
+		// a tab that already had focus (a click, then Home) hears no focus event
+		setKbdFocusId(menu.entries[next].id);
 	};
 
 	/**
@@ -287,6 +302,7 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 			case ' ':
 				e.preventDefault();
 				onSelect(id);
+				setKbdFocusId(id);
 				break;
 			case 'ArrowRight':
 				e.preventDefault();
@@ -333,8 +349,13 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 						// Roving tabIndex: only the active tab sits in the page tab
 						// order; Arrow / Home / End move within the strip.
 						tabIndex={isActive || (activeIndex === -1 && index === 0) ? 0 : -1}
+						onFocus={() => setKbdFocusId(document.documentElement.hasAttribute(KBD_ATTR) ? entry.id : null)}
+						onBlur={() => setKbdFocusId((prev) => (prev === entry.id ? null : prev))}
+						// A press of the pointer on the focused tab takes the ring off, as the keyboard mode does
+						onMouseDown={() => setKbdFocusId(null)}
 						style={{
 							...styles.tab(isActive, asIcon),
+							...(kbdFocusId === entry.id ? styles.focusRing : {}),
 							// Measured overflow: tabs past the fit collapse into
 							// the chevron menu.
 							...(index >= visibleCount ? { display: 'none' } : {}),

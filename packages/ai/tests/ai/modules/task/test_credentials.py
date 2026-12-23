@@ -405,6 +405,8 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
         (_breaking(scopes=['write', {'field': 'collection'}]), r"is \{\"field\": \"<setting>\"\}, not 'write'"),
         (_breaking(scopes=[{'field': 'collection', 'perCall': True}]), 'the unknown member "perCall"'),
         (_breaking(scopes=[{'field': 'access', 'map': {'readonly': ['a']}}]), 'the unknown member "map"'),
+        (_breaking(scopes=[{'field': 'collection', 'title': ''}]), '"title" is text'),
+        (_breaking(scopes=[{'field': 'collection', 'title': 3}]), '"title" is text'),
         (_breaking(scopes=[{'field': 'nosuch'}]), 'no setting of the node'),
         (_breaking(scopes=[{'field': 'collection'}, {'field': 'collection'}]), 'declared twice'),
         (_breaking(scopes=[{'collection': True}]), r'is \{"field": "<setting>"\}'),
@@ -418,6 +420,8 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
         'a fixed word',
         'per call',
         'a map',
+        'a blank title',
+        'a title that is no text',
         'a setting the node does not have',
         'a setting twice',
         'an entry with no field',
@@ -428,6 +432,34 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
 def test_a_block_that_breaks_a_loader_rule_is_refused(service, error):
     with pytest.raises(ValueError, match=error):
         credential_decl(service, SCHEMA)
+
+
+def test_a_process_that_has_not_read_the_declarations_reports_no_type_unknown_and_every_other_problem(monkeypatch):
+    """A seed's engine has no node of its own: a type only the rail's declarations hold is not "unknown" there."""
+    from ai.modules.task import node_store
+    from ai.modules.task.task_credentials import declaration_problems
+
+    # A type only the rail's declarations hold (this test's engine holds every type its node sources declare)
+    services = {'railonly': _breaking(type='railonly'), 'bad': _breaking(type='railonly', scopes=[{'field': 'nosuch'}])}
+    warned: List[str] = []
+    monkeypatch.setattr(node_store, 'warning', warned.append)
+
+    # Not read in this process (the seed): the type is not judged, the scope that is no setting still is
+    monkeypatch.setattr(node_store, '_declarations', None)
+    problems = declaration_problems(services, lambda provider: SCHEMA)
+    assert (
+        len(problems) == 1
+        and problems[0].startswith('The services.json of bad ')
+        and 'no setting of the node' in problems[0]
+    )
+    # The node store's log line on an expansion says the same
+    node_store._report_declaration({**services['railonly'], 'protocol': 'rocketride.railonly://'}, SCHEMA)
+    assert warned == []
+
+    # Read (here: none declared), the server knows its types: one it does not hold is unknown
+    monkeypatch.setattr(node_store, '_declarations', [])
+    problems = declaration_problems(services, lambda provider: SCHEMA)
+    assert [('no credential type the server knows' in problem) for problem in problems] == [True, True]
 
 
 def test_an_unknown_type_names_why_the_declarations_are_not_known_when_they_are_not(monkeypatch):
@@ -553,6 +585,14 @@ def test_a_scoped_setting_may_say_its_value_is_one_path_segment_and_nothing_else
     ]
     with pytest.raises(ValueError, match='"segment" is true or false'):
         credential_decl(_breaking(scopes=[{'field': 'collection', 'segment': 'yes'}]), SCHEMA)
+
+
+def test_a_scoped_setting_may_carry_the_title_its_connection_screen_names_it_by():
+    # One type serving several products (Gmail, Drive...) titles each product's setting on its scope
+    decl = credential_decl(
+        _breaking(scopes=[{'field': 'collection', 'segment': True, 'title': 'Qdrant collection'}]), SCHEMA
+    )
+    assert [scope.field for scope in decl.scopes] == ['collection']
 
 
 def test_off_a_path_segment_a_text_value_holding_a_slash_is_read_and_matched_by_a_pattern():
