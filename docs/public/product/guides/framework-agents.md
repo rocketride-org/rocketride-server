@@ -63,7 +63,8 @@ nodes. The Manager has goal, backstory, `planning` (Crew Planning),
 Observation). It uses `llama-index-core` for the prompt formatter and output
 parser; RocketRide drives the loop and runs the tools. It takes up to 10 steps.
 If it has no final answer by then, it does not fail: it returns the fixed answer
-"Agent stopped after reaching the maximum number of reasoning steps." It works
+"Agent stopped after reaching the maximum number of reasoning steps.", with
+`meta.stop_reason` `error`. It works
 with any model that can follow the format, because it does not need native
 function calling. An example pipeline ships with the node:
 [`example.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/nodes/src/nodes/agent_llamaindex/example.pipe).

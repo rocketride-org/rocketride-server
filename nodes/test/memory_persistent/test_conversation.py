@@ -208,3 +208,26 @@ def test_on_redis_the_conversation_expires_with_its_session(monkeypatch):
     store = PersistentMemoryStore(RedisBackend(), session_ttl_hours=1)
     store.append_turns('s1', 'q', 'a')
     assert 0 < server.pttl('rr:memory:s1:__turns__') <= 3_600_000
+
+
+def test_on_redis_an_exchange_is_not_lost_when_the_session_expires_as_it_is_saved(monkeypatch):
+    server = FakeRedis()
+    redis = ModuleType('redis')
+    redis.Redis = lambda **kwargs: server
+    monkeypatch.setitem(sys.modules, 'redis', redis)
+    backend = RedisBackend()
+    store = PersistentMemoryStore(backend, session_ttl_hours=1)
+    store.append_turns('s1', 'old', 'a')
+    check = backend._require_live_session
+
+    def expires_right_after(session_id):
+        answer = check(session_id)
+        monkeypatch.setattr(backend, '_require_live_session', check)
+        server.delete('rr:memory:s1:__meta__')
+        return answer
+
+    monkeypatch.setattr(backend, '_require_live_session', expires_right_after)
+    store.append_turns('s1', 'new', 'b')
+
+    # A new session holds it, once, and nothing of the expired one
+    assert [turn['content'] for turn in store.load_turns('s1')] == ['new', 'b']

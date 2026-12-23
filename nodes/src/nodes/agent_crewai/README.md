@@ -30,6 +30,7 @@ task and the Manager plus Subagents for explicit division of work.
 | --- | --- | --- |
 | `llm` | yes | LLM used by the standalone agent. |
 | `tool` | no | Tools available to the agent through control-plane invocation. |
+| `conversation` | no | Optional [Persistent Memory](/nodes/memory_persistent) node, at most one: the agent sees the earlier questions and answers of the call's `session_id`. |
 
 ### CrewAI Manager
 
@@ -37,6 +38,7 @@ task and the Manager plus Subagents for explicit division of work.
 | --- | --- | --- |
 | `llm` | yes | LLM used by the manager agent. |
 | `tool` | no | Cross-cutting tools available to the manager itself through control-plane invocation. |
+| `conversation` | no | Optional [Persistent Memory](/nodes/memory_persistent) node, at most one: the manager sees the earlier questions and answers of the call's `session_id`. |
 | `crewai` | yes | Connected CrewAI Subagent nodes to describe and delegate to. |
 
 ### CrewAI Subagent

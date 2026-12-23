@@ -1195,7 +1195,7 @@ Three distinct mechanisms — choose deliberately:
 | Provider | Kind | Wiring |
 | --- | --- | --- |
 | `rocketride.memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
-| `rocketride.memory_persistent` | Conversation memory for an agent, across calls and restarts (experimental) | `control: [{ "classType": "conversation", "from": "<agent id>" }]`, at most 1, any agent node; plus root `"parameters": { "session_id": "<node id>.session_id" }`, sent with each question. `backend`: `memory` (on the server, 15 sessions per caller, default), `redis`. Do not wire its data lanes: they store nothing today |
+| `rocketride.memory_persistent` | Conversation memory for an agent, across calls and restarts (experimental) | `control: [{ "classType": "conversation", "from": "<agent id>" }]`, at most 1, on any agent node except the CrewAI and Deep Agent subagent nodes, and ignored while the agent runs as another agent's tool; plus root `"parameters": { "session_id": "<node id>.session_id" }`, sent with each question. `backend`: `memory` (on the server, 15 sessions per caller, default), `redis`. Do not wire its data lanes: they store nothing today |
 | `rocketride.tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "connection": "Mem0", "type": "rocketride.tool_mem0" }` plus `user_id`; the key is the Mem0 connection's (type `mem0`). Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
 
 Conversation memory: `memory_internal` lasts for one question. To continue a conversation,

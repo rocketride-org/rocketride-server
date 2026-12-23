@@ -840,7 +840,13 @@ class RedisBackend(MemoryBackend):
             pipe.ltrim(turns_key, -max_exchanges, -1)
             if remaining_ms and remaining_ms > 0:
                 pipe.pexpire(turns_key, remaining_ms)
-            pipe.execute()
+            # Read inside the transaction: the session may have expired since the check above,
+            # and an exchange added to an expired session is never read back
+            pipe.pttl(self._meta_key(session_id))
+            if pipe.execute()[-1] == -2:
+                self._client.delete(turns_key)
+                self._client.srem(self._sessions_key, session_id)
+                return {'ok': False, 'error': f'Session {session_id!r} has expired'}
             return {'ok': True, 'session_id': session_id}
 
     def close(self) -> None:

@@ -22,10 +22,43 @@ every question that carries a `session_id`:
    history, which every agent sends to its model.
 2. After it answers, it saves the question and the answer as one exchange.
 
-It works with every agent node: RocketRide Wave, LangChain, CrewAI (agent and
-manager), Deep Agent and LlamaIndex. An agent takes at most one.
+It works with RocketRide Wave, LangChain, CrewAI (agent and manager), Deep
+Agent and LlamaIndex. An agent takes at most one. The CrewAI and Deep Agent
+subagent nodes take none.
 
-## Connect it to an agent
+## Lanes
+
+| Lane in | Lane out | Description |
+| --- | --- | --- |
+| `questions` | `questions` | Attach non-empty session context from memory, then forward the question. |
+| `answers` | `answers` | Store the answer for its session, then forward it. |
+
+## Profiles
+
+Default: `memory` (**In-Memory (testing)**), which keeps the sessions in the
+node's state.
+
+| Profile | Backend | Session lifetime |
+| --- | --- | --- |
+| `memory` *(default)* | The node's state | Up to seven days after the last write. |
+| `redis` | The Redis of a connection chosen in Settings > Agent Connections | 24 hours from the session's first message, by default. |
+
+Start with `memory`, then select `redis` when fifteen sessions per caller are
+not enough, and name a Persistent memory (Redis) connection that holds the
+Redis server's address and login.
+
+## Configuration
+
+Choose a backend first. The default keeps sessions in the node's state, which
+the server stores for the caller, so any engine replica serves the next call;
+it holds at most 15 sessions per caller and keeps a session at most seven days
+after its last write. A new conversation past the fifteenth takes the place of the
+one used longest ago. A Redis deployment needs a Redis connection and a
+retention policy. The history cap, auto-summarization and session TTL are
+per-call parameters. The generated schema below is the complete field
+reference.
+
+### Connect it to an agent
 
 ```json
 {
@@ -63,43 +96,13 @@ Rules worth knowing:
   exchange is still saved.
 - **Failed runs** are not saved: a run that raised, ended in an error, answered
   nothing or was refused by `require_tool_call`.
+- **The answer is saved before it leaves the agent**: one that a later node
+  blocks or changes is remembered as the agent wrote it.
 - **An agent called as another agent's tool** neither reads nor saves the
   conversation, even when it is connected to the node.
 - **A session that cannot be read** (a malformed `session_id`, Redis down)
   fails the question with the reason. One that cannot be saved is logged, and
   the answer is still delivered.
-
-## Lanes
-
-| Lane in | Lane out | Description |
-| --- | --- | --- |
-| `questions` | `questions` | Attach non-empty session context from memory, then forward the question. |
-| `answers` | `answers` | Store the answer for its session, then forward it. |
-
-## Profiles
-
-Default: `memory` (**In-Memory (testing)**), which keeps the sessions in the
-node's state.
-
-| Profile | Backend | Session lifetime |
-| --- | --- | --- |
-| `memory` *(default)* | The node's state | Up to seven days after the last write. |
-| `redis` | The Redis of a connection chosen in Settings > Agent Connections | 24 hours. |
-
-Start with `memory`, then select `redis` when fifteen sessions per caller are
-not enough, and name a Persistent memory (Redis) connection that holds the
-Redis server's address and login.
-
-## Configuration
-
-Choose a backend first. The default keeps sessions in the node's state, which
-the server stores for the caller, so any engine replica serves the next call;
-it holds at most 15 sessions per caller and keeps a session at most seven days
-after its last write. A new conversation past the fifteenth takes the place of the
-one used longest ago. A Redis deployment needs a Redis connection and a
-retention policy. The history cap, auto-summarization and session TTL are
-per-call parameters. The generated schema below is the complete field
-reference.
 
 ### Backend
 
@@ -148,8 +151,10 @@ pipeline's `parameters` map to let each call choose.
 `max_exchanges` is how many of the newest question and answer pairs a
 conversation keeps, 20 by default. Every one is sent to the model with each
 question, so a higher limit costs more input tokens. Two fixed limits also
-apply: a message over 16,000 characters is cut and marked `[cut]`, and a
-conversation holds 40,000 characters, the oldest exchanges leaving first.
+apply: a message over 16,000 characters is cut and marked `[cut]`, and the
+agent is sent at most 40,000 characters of a conversation, the oldest
+exchanges left out first. The state backend stores no more than that; Redis
+stores up to `max_exchanges` whatever their size.
 
 ### Session TTL (hours)
 
