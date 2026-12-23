@@ -1016,6 +1016,51 @@ async def test_stop_on_dev_releases_only_that_hold(catalog, engines):
 
 
 @pytest.mark.asyncio
+async def test_stop_on_a_shared_engine_lets_the_controls_open_request_finish(catalog, engines):
+    """The request open through the control goes on finding it until it ends; a new one is refused meanwhile."""
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _copy(), user='user-a')
+    engine = a.task
+    ts.admit_binding(a, engine, 'open-1', None)
+
+    stop = asyncio.create_task(ts.stop_task(a.key))
+    await asyncio.sleep(0.12)
+    assert not stop.done() and ts._task_control[a.key] is a
+    with pytest.raises(TaskError):
+        ts.admit_binding(a, engine, 'open-2', None)
+    # The other holder is served as before
+    ts.admit_binding(b, engine, 'open-3', None)
+
+    engine.end_binding('open-1')
+    await asyncio.wait_for(stop, timeout=2)
+    assert a.key not in ts._task_control and ts._task_control[b.key] is b
+    assert engine.holds == {b.key} and engines == []
+
+
+@pytest.mark.asyncio
+async def test_a_stop_waits_no_longer_than_its_limit_and_a_revocation_ends_it(catalog, engines, monkeypatch):
+    """A request that never ends does not hold the stop, and one that takes the control away meanwhile acts at once."""
+    monkeypatch.setattr('ai.modules.task.task_server.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.1)
+    ts = _server()
+    a = await _start(ts, _pipeline(), user='user-a')
+    b = await _start(ts, _copy(), user='user-a')
+    ts.admit_binding(a, a.task, 'open-1', None)
+    await asyncio.wait_for(ts.stop_task(a.key), timeout=2)
+    assert a.key not in ts._task_control
+
+    monkeypatch.setattr('ai.modules.task.task_server.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 60)
+    c = await _start(ts, _pipeline(), user='user-a')
+    ts.admit_binding(c, c.task, 'open-2', None)
+    stop = asyncio.create_task(ts.stop_task(c.key))
+    await asyncio.sleep(0.06)
+    await ts.stop_task(c.key, reason='unpublished')
+    assert c.key not in ts._task_control
+    assert await asyncio.wait_for(stop, timeout=2) is True
+    assert ts._task_control[b.key] is b
+
+
+@pytest.mark.asyncio
 async def test_stop_on_the_last_hold_stops_the_engine(catalog, engines):
     """The last hold's Stop takes the engine with it, and a sent run's control is gone."""
     ts = _server()

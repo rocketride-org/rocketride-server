@@ -943,9 +943,8 @@ takes nodes from developers it does not trust runs it with `--runtime=docker`
 or `--runtime=k8s`. A run downloads the version the server resolved for its
 owner, over its own channel to the server, once it has started, unpacks it
 into its `nodes/` folder, and loads the shared core and the nodes its pipeline
-names, and no other folder beside them. Two versions of one node do not run at
-once on runs that share a `nodes/` folder: the second starts once the run using
-the first has stopped.
+names, and no other folder beside them. Each run has a `nodes/` folder of its
+own, so two runs can use two versions of one node at the same time.
 
 - **Upload.** `rocketride deploy add <node>.rrnode --kind node` stores the
   package as the next version of `<developerId>.<name>`, the folder inside it
@@ -973,8 +972,11 @@ the first has stopped.
   a node on `@public`, to everyone.
 - **Run.** A pipeline names the node by its id (`acme.echo`). Each run
   resolves the version its caller's rungs serve, and refuses a node no rung
-  serves them. Two versions of one node never share an engine, and while one
-  runs, a run that needs another version of that node is refused. Before the
+  serves them. Two versions of one node never share an engine: a run on the
+  new version starts beside one still on the old. A run keeps the version it
+  started with, so pointing a rung at a new version changes nothing for a
+  pipeline that is already running: publish the pipeline again, or stop its
+  run and let the next call start it, to move it to the new version. Before the
   node loads, the run solves its requirements against the server's pins
   (`uv pip compile -c`) and refuses, naming them, nodes that cannot be
   installed together. The run's environment holds exact names only.

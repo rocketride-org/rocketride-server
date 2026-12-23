@@ -93,6 +93,15 @@ def test_the_owner_sees_their_run_with_no_caller():
     assert run_view(_person('user-a'), _run(owner_kind='team', caller='')) is None
 
 
+def test_a_key_pinned_to_a_team_never_sees_its_owners_run_on_another():
+    """The pin holds on the views that go by who the person is; their own sent and @me runs stay theirs."""
+    pinned = _person('user-a').model_copy(update={'credentialTeamId': 'team-1'})
+    assert run_view(pinned, _run(caller='user-a', team='team-1')) == RUN_VIEW_OWN
+    assert run_view(pinned, _run(caller='user-a', team='team-2')) is None
+    assert run_view(pinned, _run(owner_kind='user', caller='user-a', team='team-2')) == RUN_VIEW_OWN
+    assert 'credentialTeamId' not in pinned.to_connect_result()
+
+
 # =============================================================================
 # TEAM
 # =============================================================================

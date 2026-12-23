@@ -82,6 +82,9 @@ const styles = {
 	} as CSSProperties,
 };
 
+/** How long the pane waits before it reads again an agent that is not running. */
+const NOT_RUNNING_RETRY_MS = 4_000;
+
 /** The agents whose run was started as they were opened on this page, by pipe (one start each, unless its question was cancelled). */
 const openingsOnPage = new Map<string, Opening>();
 
@@ -133,19 +136,29 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 	const [aboutOpen, setAboutOpen] = useState(false);
 	// Whether this pane has read its agent: only its first read is the open.
 	const readBefore = useRef(false);
+	// Counts the reads made again while the agent is not running; the effect tells one from an open by it
+	const [retry, setRetry] = useState(0);
+	const lastRetry = useRef(0);
 	// The pane's conversation, where the question box is
 	const rootRef = useRef<HTMLDivElement>(null);
 
-	// step: read the agent once per opened agent, when connected
+	// step: read the agent once per opened agent, when connected; one that is not running is read again
+	// until it is (Open in Playground on a stopped run starts it under the address this pane already shows)
 	useEffect(() => {
 		if (!client || !isConnected) return undefined;
 		let cancelled = false;
-		setAgent(null);
-		setAgentError(null);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		// A read made again leaves the card up until it is answered
+		if (lastRetry.current === retry) {
+			setAgent(null);
+			setAgentError(null);
+		}
+		lastRetry.current = retry;
 		loadAgent(client, agentId)
 			.then((info) => {
 				if (cancelled) return;
 				setAgent(info);
+				setAgentError(null);
 				// step: the first read that succeeds is the open (a failed one showed no bar, so
 				// nothing was sent); every later one re-reads after the connection came back
 				const first = !readBefore.current;
@@ -160,13 +173,17 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 				}
 			})
 			.catch((err: unknown) => {
-				if (!cancelled) setAgentError(failureOf(err).message);
+				if (cancelled) return;
+				const failure = failureOf(err);
+				setAgentError(failure.message);
+				if (failure.code === 'TASK_NOT_REGISTERED') timer = setTimeout(() => setRetry((n) => n + 1), NOT_RUNNING_RETRY_MS);
 			});
 		return () => {
 			cancelled = true;
+			clearTimeout(timer);
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- read once per opened agent; the callback is the host's
-	}, [client, isConnected, agentId]);
+	}, [client, isConnected, agentId, retry]);
 
 	// The consent dialog, with the refused answer's row it was opened from (null: asked as the agent was opened); null while closed.
 	// A request refused for consent opens it by itself; one already open stays.

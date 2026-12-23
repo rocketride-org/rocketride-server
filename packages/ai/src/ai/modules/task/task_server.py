@@ -107,6 +107,7 @@ from typing import (
     Union,
 )
 from ai.constants import (
+    CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
     CONST_CLEANUP_DELAY_TIME,
     CONST_CLEANUP_SLEEP_TIME,
     CONST_TEARDOWN_WAIT_TIMEOUT,
@@ -4806,6 +4807,7 @@ class TaskServer(DAPBase):
             self._task_control.get(control.key) is control
             and control.task is engine
             and not control.moved
+            and not control.stopping
             and control.key in engine.holds
         )
         if not current:
@@ -9678,13 +9680,36 @@ class TaskServer(DAPBase):
                 address=control.address,
             )
 
+    async def _await_open_requests(self, control: TaskControl) -> None:
+        """
+        Wait until the requests open through ``control`` have ended, ``CONST_CANCEL_WAIT_TIMEOUT_SECONDS`` at most.
+
+        For a stop that leaves the engine running for its other holders. The control stays registered
+        meanwhile, so every check of a frame still applies to it, and whatever else ends it (its publication
+        disabled, a revoked connection, an operator's stop) ends the wait too. It is marked stopping, so no
+        new request joins (``admit_binding``).
+
+        Args:
+            control: The stopping control.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CONST_CANCEL_WAIT_TIMEOUT_SECONDS
+        while (
+            self._task_control.get(control.key) is control
+            and any(engine.is_live and engine.bindings_of(control.key) for engine in control.held_engines())
+            and loop.time() < deadline
+        ):
+            await asyncio.sleep(0.05)
+
     async def stop_task(self, key: str, reason: str = 'user') -> bool:
         """
         Terminate a control: release its hold, stopping the engine if it was the last.
 
         ``terminate`` is a release (plan 7.2): an engine other controls hold
         keeps serving them and only this control goes. When this was the last
-        hold the engine stops at once: there is no linger. A dormant control
+        hold the engine stops at once: there is no linger. On an engine that
+        keeps running, a ``'user'`` stop first lets the control's open requests
+        finish (``_await_open_requests``). A dormant control
         (its engine already stopped on its inactivity timer) just goes. The
         idle expiry (reason ``'ttl'``) comes through here too. A stop with
         reason ``'user'`` that stops the engine waits for its teardown and
@@ -9737,6 +9762,12 @@ class TaskServer(DAPBase):
             # the engine already stopped: the control goes, that is all
             graceful = reason in ('user', 'ttl')
             if self._shares_engine(control) or control.dormant:
+                # The requests the caller has open there finish first: with the control gone their next
+                # frame would find nothing to run through
+                if reason == 'user':
+                    await self._await_open_requests(control)
+                    if self._task_control.get(control.key) is not control:
+                        return True
                 await self.remove_task(control.key, reason=reason, graceful=graceful)
                 self.debug_message(f'Task "{control.id}" released its engine (reason: {reason})')
                 return True

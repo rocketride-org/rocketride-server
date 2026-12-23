@@ -128,6 +128,11 @@ class AccountInfo(BaseModel):
     # signed out then (``TaskConn``). Server-side only: never sent to a client.
     credentialExpiresAt: Optional[float] = None
 
+    # The team the presented API key is pinned to, or None for a credential
+    # pinned to none. ``teams`` is narrowed to it already; this says so, for the
+    # one rule that goes by who the person is (``run_view``). Server-side only.
+    credentialTeamId: Optional[str] = None
+
     # Persistent per-user credential (rr_<user_token>)
     userToken: str = ''
 
@@ -270,7 +275,7 @@ class AccountInfo(BaseModel):
         """
         # Use pydantic's model_dump with an explicit exclusion set so that the
         # raw authentication credential is never returned to the client.
-        data = self.model_dump(exclude={'auth', 'credentialExpiresAt'})
+        data = self.model_dump(exclude={'auth', 'credentialExpiresAt', 'credentialTeamId'})
 
         # A server that sells no plans says nothing about one: the client reads
         # an absent platformPlan as "no plan gates anything here".
@@ -587,7 +592,8 @@ def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]
 
     - ``'own'``: the run is theirs. It runs for them (``caller_id`` is their
       user id), or it has no caller and they own it (their unattended
-      ``@me`` run).
+      ``@me`` run). A key pinned to one team does not see its owner's runs
+      of another team's publication this way.
     - ``'org'``: they are an admin (``org.admin``) of their active org and the
       run is that org's: an org admin sees every run of the org, a member's
       sent pipelines and ``@me`` runs included, and never a run of another
@@ -624,7 +630,11 @@ def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]
     owner_id = str(getattr(control, 'owner_id', '') or '')
 
     # Step 1: their own run: it runs for them, or it has no caller and is theirs
-    if user_id and (caller_id == user_id or (not caller_id and owner_kind == 'user' and owner_id == user_id)):
+    team_id = str(getattr(control, 'teamId', '') or '')
+    pinned = getattr(account_info, 'credentialTeamId', None)
+    elsewhere = bool(pinned) and owner_kind == 'team' and team_id != pinned
+    own = caller_id == user_id or (not caller_id and owner_kind == 'user' and owner_id == user_id)
+    if user_id and own and not elsewhere:
         return RUN_VIEW_OWN
 
     # Step 2: the platform's operators see every run; an org admin every run of their active org
@@ -638,7 +648,6 @@ def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]
         return RUN_VIEW_ORG
 
     # Step 3: the team view of a run on a team; a personal run is never a team's
-    team_id = str(getattr(control, 'teamId', '') or '')
     if owner_kind != 'user' and team_id:
         perms = resolve_task_permissions(account_info, team_id)
         if 'team.admin' in perms or 'task.monitor' in perms:
