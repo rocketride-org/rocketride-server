@@ -259,11 +259,12 @@ export interface DeployHistoryEntry {
 export interface DeployFailureData {
 	/** What happened. */
 	kind?: 'failed_to_start' | 'stopped_unexpectedly' | 'exited_with_error' | 'schedule_refused';
-	/** The fixed sentence for the kind. */
+	/** The fixed sentence for the kind, or 'A node failed to start for a
+	    request' for a node of a running engine that could not start. */
 	sentence?: string;
 	/** At most 2,048 characters: the engine's own text of a failed start
-	    the publishing side started, or the server's own refusal of a
-	    scheduled run. Absent on a crash and an error exit. */
+	    the publishing side started (or the node's error), or the server's
+	    own refusal of a scheduled run. Absent on a crash and an error exit. */
 	text?: string;
 	/** On a failed start, in place of `text`, when a caller outside the
 	    publishing team started the engine. Absent on every other kind. */
@@ -272,8 +273,9 @@ export interface DeployFailureData {
 	audience?: string;
 	/** The schedule's source, on a schedule refusal. */
 	source?: string;
-	/** How many more failures of the same version and kind were held back
-	    since the last row (a crash loop writes one row, not one per end). */
+	/** How many more failures like it (same version, kind and sentence, with
+	    or without text) were held back since the last row (a crash loop
+	    writes one row, not one per end). */
 	repeated?: number;
 }
 
