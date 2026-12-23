@@ -94,6 +94,7 @@ class Store(DocumentStoreBase):
     # page of documents would mean reading every chunk's metadata.
     exact_object_match: bool = True
     supports_purge: bool = True
+    records_ingestion_time: bool = True
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
@@ -497,6 +498,8 @@ class Store(DocumentStoreBase):
             objectIds = []
             documents = []
 
+        ingestedAt = self.ingestionTime()
+
         # For each document, under its key (chunkKeys): a chunk sent again replaces its stored copy
         for chunk, key in zip(chunks, self.chunkKeys(chunks)):
             # Get the embedding
@@ -515,7 +518,7 @@ class Store(DocumentStoreBase):
                 '_id': str(key),
                 '$vector': DataAPIVector(embedding),
                 'content': chunk.page_content,
-                'meta': chunk.metadata.__dict__,  # Convert metadata to dict
+                'meta': self.storedMetadata(chunk.metadata.__dict__, ingestedAt),
             }
 
             documents.append(document)

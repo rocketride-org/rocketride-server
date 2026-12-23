@@ -367,7 +367,8 @@ class Store(DocumentStoreBase):
     metric: str | None = None
     threshold_search: float = 0.0
     client = None
-    # None of the optional capabilities of DocumentStoreBase is declared here, on purpose. Pinecone is
+    records_ingestion_time: bool = True
+    # The other optional capabilities of DocumentStoreBase are not declared here, on purpose. Pinecone is
     # eventually consistent: a read can miss a write made just before it, so a write cannot tell whether
     # its objects are in the trash (exact_object_match), nor a purge which of them still have chunks
     # (supports_purge). It cannot group vectors by metadata either (supports_document_listing).
@@ -888,6 +889,7 @@ class Store(DocumentStoreBase):
 
         sum_size = 0
         cur_size = 0
+        ingestedAt = self.ingestionTime()
         # For each document, under its key (chunkKeys): a chunk sent again replaces its stored copy
         for chunk, key in zip(chunks, self.chunkKeys(chunks)):
             # Get the embedding
@@ -897,7 +899,7 @@ class Store(DocumentStoreBase):
             if embedding is None:
                 raise Exception('No embedding in document')
 
-            metadata = dict(chunk.metadata)
+            metadata = self.storedMetadata(dict(chunk.metadata), ingestedAt)
             metadata['content'] = chunk.page_content
 
             # Bogus document which is not compatible with pinecone because it can't accept all zeroes

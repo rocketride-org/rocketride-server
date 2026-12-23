@@ -89,6 +89,7 @@ class Store(DocumentStoreBase):
     supports_document_listing: bool = True
     exact_object_match: bool = True
     supports_purge: bool = True
+    records_ingestion_time: bool = True
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: MongoClient):
         """Initialize the MongoDB Atlas vector store on the caller's client.
@@ -304,7 +305,14 @@ class Store(DocumentStoreBase):
         chunks: Dict[str, Any] = {'meta.isDeleted': bool(deleted), 'meta.objectId': {'$ne': CONTROL_OBJECT_ID}}
         if parent is not None:
             chunks['meta.parent'] = parent
-        group = {'_id': '$meta.objectId', 'parent': {'$min': '$meta.parent'}, 'chunk_count': {'$sum': 1}}
+        # The time of the document's chunk 0; every other chunk, and one without a time, counts as null
+        started = {'$cond': [{'$eq': ['$meta.chunkId', 0]}, '$meta.ingestedAt', None]}
+        group = {
+            '_id': '$meta.objectId',
+            'parent': {'$min': '$meta.parent'},
+            'chunk_count': {'$sum': 1},
+            'ingested_at': {'$max': started},
+        }
         return list(self.collection.aggregate([{'$match': chunks}, {'$group': group}, *stages], collation=_EXACT))
 
     def listDocuments(
@@ -312,7 +320,15 @@ class Store(DocumentStoreBase):
     ) -> List[Dict[str, Any]]:
         """List documents one by one, ordered by object ID; see DocumentStoreBase."""
         rows = self._listedDocuments(parent, deleted, {'$sort': {'_id': 1}}, {'$skip': offset}, {'$limit': limit})
-        return [{'object_id': row['_id'], 'parent': row['parent'], 'chunk_count': row['chunk_count']} for row in rows]
+        return [
+            {
+                'object_id': row['_id'],
+                'parent': row['parent'],
+                'chunk_count': row['chunk_count'],
+                **({'ingested_at': row['ingested_at']} if row['ingested_at'] else {}),
+            }
+            for row in rows
+        ]
 
     def countDocuments(self, parent: str | None = None, deleted: bool = False) -> int:
         """Count the documents listDocuments pages through for the same filter."""
@@ -392,6 +408,7 @@ class Store(DocumentStoreBase):
         # Prepare documents for insertion
         documents = []
         sum_size = 0
+        ingestedAt = self.ingestionTime()
 
         # Each chunk under its key (chunkKeys), written over its stored copy: a chunk sent again replaces it
         def write(documents: List[Dict]) -> None:
@@ -405,7 +422,7 @@ class Store(DocumentStoreBase):
                 '_id': str(key),
                 'embedding': chunk.embedding,
                 'content': chunk.page_content,
-                'meta': chunk.metadata.__dict__,
+                'meta': self.storedMetadata(chunk.metadata.__dict__, ingestedAt),
             }
 
             doc_size = sys.getsizeof(doc)

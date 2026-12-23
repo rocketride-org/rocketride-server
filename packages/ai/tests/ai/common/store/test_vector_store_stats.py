@@ -15,7 +15,14 @@ def test_document_count_is_null_on_a_store_without_the_listing():
 
     result = Tools(store).stats({})
 
-    assert result == {'success': True, 'count': 3, 'document_count': None, 'model': 'test-model', 'vector_size': 2}
+    assert result == {
+        'success': True,
+        'count': 3,
+        'document_count': None,
+        'model': 'test-model',
+        'vector_size': 2,
+        'records_ingestion_time': False,
+    }
     store.countDocuments.assert_not_called()
 
 
@@ -74,7 +81,14 @@ def test_a_collection_the_base_refuses_still_gets_its_counts(monkeypatch):
 
     result = Tools(store).stats({})
 
-    assert result == {'success': True, 'count': 3, 'document_count': None, 'model': '', 'vector_size': 0}
+    assert result == {
+        'success': True,
+        'count': 3,
+        'document_count': None,
+        'model': '',
+        'vector_size': 0,
+        'records_ingestion_time': False,
+    }
     assert len(logged) == 1 and 'rrvector.stats' in logged[0] and 'found 0' in logged[0]
 
 
@@ -99,6 +113,7 @@ def test_an_empty_store_reports_empty_values_without_failing():
         'document_count': None,
         'model': '',
         'vector_size': 0,
+        'records_ingestion_time': False,
     }
 
 

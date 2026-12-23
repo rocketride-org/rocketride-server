@@ -863,6 +863,8 @@ class Store(DocumentStoreBase):
                     'content': chunk.page_content,
                 }
                 data.update(chunk.metadata)
+                # A time another store recorded: Weaviate would add a property for it to the collection
+                data.pop('ingestedAt', None)
 
                 # Get the embedding
                 embedding = chunk.embedding

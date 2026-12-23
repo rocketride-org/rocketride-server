@@ -50,6 +50,8 @@ The `parent` of `objdir` and the `parent` and `nodeId` of a `search` filter matc
 
 Collections whose object IDs share words are exposed: file names, titles, numbered names. UUIDs and hashes are in practice safe, since no other ID holds all of their parts. Until this is fixed, which needs a new property or a new collection, use such IDs, and check the `objectId` in the metadata of each chunk that `get` or `search` returns.
 
+The collection has a fixed list of properties and the node adds none to one that exists, so this store does not record when a chunk was written: `stats` says `records_ingestion_time: false`, and a time a document brings along from another store is left out.
+
 Two functions other stores have are not offered here. `purge` would remove the trash of those other documents too. `list_documents`: Weaviate can count chunks per object ID, but only as the largest groups first, without an offset or the parent path, so it cannot answer an ordered page.
 
 `search` requires a bound embedding provider for semantic similarity search. The functions return a failure object when their required input or an embedding cannot be obtained; `get` answers an unknown object ID the same way.

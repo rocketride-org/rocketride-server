@@ -63,6 +63,10 @@ the repository is a chat agent wired to this node's tools.
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash, with the same reply as `soft_delete`. A document removed with `delete` cannot be restored. Offered only while writes are allowed. |
 | `purge` | Deletes for good the documents of a non-empty `object_ids` array that are still in the trash, in one operation on the server; a document restored in the meantime stays. An ID must match exactly, spaces included; an empty or non-string ID refuses the call. A document written again without its chunk 0 can be both live and in the trash: its remaining trashed chunks are then removed for good, its live chunks stay, and it is listed in `kept`. The reply echoes the distinct IDs and lists in `kept` those still stored afterwards; an ID never stored is echoed and not in `kept`, like a purged one. Use it instead of `delete` to empty the trash, since `delete` removes documents whether or not they are trashed. Offered only while writes are allowed. |
 
+The table has a fixed list of columns and the node adds none to one that exists,
+so this store does not record when a chunk was written: `stats` says
+`records_ingestion_time: false`.
+
 The functions return `{"success": false, "error": "..."}` for a missing or
 invalid input, a missing embedding provider, a refused write, or an object ID
 `get` does not find. `upsert` reports database errors the same way. `search`

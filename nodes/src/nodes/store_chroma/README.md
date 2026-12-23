@@ -36,6 +36,8 @@ Pipeline agents address the functions below as `<node id>.<function>`. The confi
 | `soft_delete` | Moves the documents of a non-empty `object_ids` array to the trash, keeping their chunks; the reply echoes the distinct IDs, and `matched_chunks` is the number of chunks the store matched (0 when none exists). |
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash; the reply echoes the distinct IDs and the numeric `matched_chunks` count, as for `soft_delete`. A document removed with `delete` cannot be restored. |
 
+Each new chunk is stored with the time it was written: `ingestedAt`, in UTC, taken from the server that runs the node, once for all chunks of one write, in place of any the document brings along. `get` returns it with each chunk, and `stats` says `records_ingestion_time: true`. Chunks written before the node recorded it have none and show none; the time of a chunk that is written again is the new one, and `soft_delete` and `restore` keep it. Nothing sorts or filters on it.
+
 Two functions other stores have are not offered here. `list_documents`: Chroma can neither group nor order records by `objectId`, so each page would read every chunk's metadata. `purge`: the Chroma server runs a filtered delete as a read of the matching record IDs followed by a delete by ID, so a chunk written live under its ID between the two would be removed with the trash. Use `delete`, which removes documents whether or not they are trashed.
 
 `search` and an `upsert` without a supplied embedding use the node's bound embedding provider. These calls are separate from the data lanes, so a pipeline embedding upstream does not by itself provide vectors to a tool call. Agents distinguish multiple Chroma nodes by their pipeline node IDs.

@@ -58,7 +58,7 @@ class Tools(VectorStoreToolMixin, CallCarrier, Discoverable):
             self._settings['expose_tools'] = expose_tools
 
 
-def make_store(*, lists_documents=False):
+def make_store(*, lists_documents=False, records_ingestion_time=False):
     """A MagicMock driver with the attributes the read tools report.
 
     A MagicMock answers every attribute with another mock, so the listing
@@ -72,6 +72,7 @@ def make_store(*, lists_documents=False):
     store.modelName = 'test-model'
     store.vectorSize = 2
     store.supports_document_listing = lists_documents
+    store.records_ingestion_time = records_ingestion_time
     if lists_documents:
         store.listDocuments.return_value = []
         store.countDocuments.return_value = 0

@@ -67,7 +67,9 @@ class Store(DocumentStoreBase):
 The contract:
 
 - One row per document, `{'object_id': str, 'parent': str | None, 'chunk_count': int}`,
-  ordered by `object_id`, then the requested `offset` and `limit` applied.
+  ordered by `object_id`, then the requested `offset` and `limit` applied. A
+  driver with `records_ingestion_time` adds `ingested_at` where it has one (see
+  [Ingestion time](#ingestion-time-records_ingestion_time)).
 - `deleted=False` lists active documents, `deleted=True` the soft-deleted ones;
   `chunk_count` counts the chunks in the listed state. The control row is never
   listed.
@@ -124,6 +126,40 @@ bounded read to `trashedObjects(chunks, read)` when `reportTrash` is true, which
 objects already found and turns a failed read into `None`; `objectsFound` is
 the same loop for any other filter. As
 with `supports_document_listing`, only the literal `True` counts.
+
+## Ingestion time: `records_ingestion_time`
+
+A driver whose store takes one more metadata field without a change to an
+existing table, collection or index sets `records_ingestion_time = True` and
+stores `ingestedAt` with each new chunk. Its `addChunks` calls
+`ingestionTime()` once per batch (this server's clock, UTC, as
+`2026-01-31T09:05:07.123Z`) and passes each chunk's metadata through
+`storedMetadata(metadata, ingestedAt)`, which replaces an `ingestedAt` the
+document brings along, from another store or a producer, and leaves the control row
+without one. The `Doc` itself is not changed, since another store may be writing
+it too. A chunk written again gets the new time; `markDeleted` and `markActive`
+keep it.
+
+Chunks written before a driver recorded the time keep none: nothing is
+backfilled, and the readers leave the key out. `get` returns it as `ingestedAt`
+beside `chunkId`, `list_documents` as `ingested_at`, the time of the
+document's chunk 0 in the listed state (writing chunk 0 is what starts a document
+over), and `stats` says with `records_ingestion_time` whether the store records it
+at all. Nothing sorts or filters on it, because no store has an index for it:
+Atlas takes it in the grouping it runs anyway, Qdrant in one more read of at most
+a page of first chunks.
+
+A driver that leaves the flag off must not store a time a document brings along.
+Postgres and Elasticsearch write a fixed list of fields; Weaviate drops the
+key, since its server would otherwise add a property to the collection, and so
+does the OpenSearch lane, which writes the whole metadata.
+
+A document written in several batches has several times. `list_documents` shows
+the one of the batch that held chunk 0, so appending chunks later does not change
+it, and shows none for what is left of a document without its chunk 0.
+
+The time adds about 40 bytes to a chunk's metadata. A store that caps the size of
+metadata (Milvus, Pinecone) can refuse a chunk that was just under the cap before.
 
 ## Trash: `markDeleted` and `markActive`
 
@@ -183,16 +219,16 @@ between, so such a driver leaves `supports_purge` off.
 
 ## What each driver declares
 
-| Driver | `supports_document_listing` | `exact_object_match` | `supports_purge` |
-| --- | --- | --- | --- |
-| `store_postgres`, `rocketride_vector` | yes | yes | yes |
-| `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID |
-| `store_chroma` | no: a `get` cannot group or order by metadata | yes | no: a filtered delete reads the IDs, then deletes by ID |
-| `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no, and more than 100,000 matching documents are refused | yes | yes |
-| `store_atlas` | yes | yes, for these capabilities; `delete`, `soft_delete`, `restore` and `get` follow the collection's own collation | yes |
-| `store_astra` | no: the Data API has no grouping | yes | yes |
-| `store_pinecone` | no: no grouping by metadata | no: a read can miss a write made just before it | no: the same, so it could not report what it kept |
-| `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match |
+| Driver | `supports_document_listing` | `exact_object_match` | `supports_purge` | `records_ingestion_time` |
+| --- | --- | --- | --- | --- |
+| `store_postgres`, `rocketride_vector` | yes | yes | yes | no: the table has no column for it |
+| `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID | yes |
+| `store_chroma` | no: a `get` cannot group or order by metadata | yes | no: a filtered delete reads the IDs, then deletes by ID | yes |
+| `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no, and more than 100,000 matching documents are refused | yes | yes | yes |
+| `store_atlas` | yes | yes, for these capabilities; `delete`, `soft_delete`, `restore` and `get` follow the collection's own collation | yes | yes |
+| `store_astra` | no: the Data API has no grouping | yes | yes | yes |
+| `store_pinecone` | no: no grouping by metadata | no: a read can miss a write made just before it | no: the same, so it could not report what it kept | yes |
+| `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match | no: the collection has no property for it |
 
 A driver not in the table declares none of them.
 

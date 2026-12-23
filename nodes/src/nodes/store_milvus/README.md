@@ -39,6 +39,8 @@ The configured tool-server name defaults to `milvus`.
 | `soft_delete` | Moves the documents of a non-empty `object_ids` array to the trash, keeping their chunks; the reply echoes the distinct IDs, and `matched_chunks` is null on this store. |
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash. A document removed with `delete` cannot be restored. |
 
+Each new chunk is stored with the time it was written: `ingestedAt`, in UTC, taken from the server that runs the node, once for all chunks of one write, in place of any the document brings along. `get` returns it with each chunk, and `stats` says `records_ingestion_time: true`. Chunks written before the node recorded it have none and show none; the time of a chunk that is written again is the new one, and `soft_delete` and `restore` keep it. Nothing sorts or filters on it. It adds about 40 bytes to the metadata, so a chunk just under the store's size cap for metadata can now be refused. No field is added to the collection: the time is one more key of the JSON `meta` field.
+
 Two functions other stores have are not offered here. `list_documents`: a Milvus query cannot group or order by the object ID in the JSON `meta` field, so each page would read every chunk's metadata. `purge`: Milvus runs a filtered delete as a read of the matching row IDs followed by a delete by ID, so a chunk written live under its ID between the two would be removed with the trash. Use `delete`, which removes documents whether or not they are trashed.
 
 `search` requires a bound embedding provider for semantic similarity search. The functions return a failure object when their required input or an embedding cannot be obtained; `get` answers an unknown object ID the same way.

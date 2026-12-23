@@ -1527,7 +1527,14 @@ def test_the_tools_round_trip_over_the_door(door):
     assert door.collections['docs']['index'] == {'m': 16, 'ef_construction': 64}
 
     # stats: rows (three documents and the control row), documents, model and width
-    assert inst.stats({}) == {'success': True, 'count': 4, 'document_count': 3, 'model': 'test-model', 'vector_size': 3}
+    assert inst.stats({}) == {
+        'success': True,
+        'count': 4,
+        'document_count': 3,
+        'model': 'test-model',
+        'vector_size': 3,
+        'records_ingestion_time': False,
+    }
 
     # objdir and list_documents
     assert inst.objdir({})['paths'] == {'/a': 'obj-a', '/b': 'obj-b', '/c': 'obj-c'}
@@ -1569,7 +1576,14 @@ def test_the_tools_answer_on_a_collection_with_two_setup_records(door, warnings,
 
     assert inst.get({'object_id': 'a'})['success'] is True
     assert inst.delete({'object_ids': ['b']}) == {'success': True, 'deleted_count': 1, 'object_ids': ['b']}
-    assert inst.stats({}) == {'success': True, 'count': 3, 'document_count': 1, 'model': '', 'vector_size': 0}
+    assert inst.stats({}) == {
+        'success': True,
+        'count': 3,
+        'document_count': 1,
+        'model': '',
+        'vector_size': 0,
+        'records_ingestion_time': False,
+    }
     assert len(warnings) == 1 and "'docs' has 2 setup records" in warnings[0]
     assert len(said) == 1 and 'found 2, expected 1' in said[0]
 

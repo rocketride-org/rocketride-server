@@ -52,6 +52,7 @@ def test_rows_carry_meta_as_plain_json_without_none(monkeypatch):
     A chunk without isDeleted is stored as live, so default reads find it.
     """
     store = _store(monkeypatch)
+    store.ingestionTime = lambda: 'now'
     control = DocMetadata(objectId='schema', chunkId=0, vectorSize=3, modelName='m', isDeleted=True)
     chunk = DocMetadata(objectId='a', chunkId=0, parent='/a', isDeleted=False, extraField='kept')
     unmarked = DocMetadata(objectId='b', chunkId=0, parent='/b')
@@ -61,8 +62,8 @@ def test_rows_carry_meta_as_plain_json_without_none(monkeypatch):
     metas = [row['meta'] for call in store.client.upsert.call_args_list for row in call.kwargs['data']]
     assert [json.loads(json.dumps(meta)) for meta in metas] == [
         {'objectId': 'schema', 'chunkId': 0, 'vectorSize': 3, 'modelName': 'm', 'isDeleted': True},
-        {'objectId': 'a', 'chunkId': 0, 'parent': '/a', 'isDeleted': False, 'extraField': 'kept'},
-        {'objectId': 'b', 'chunkId': 0, 'parent': '/b', 'isDeleted': False},
+        {'objectId': 'a', 'chunkId': 0, 'parent': '/a', 'isDeleted': False, 'extraField': 'kept', 'ingestedAt': 'now'},
+        {'objectId': 'b', 'chunkId': 0, 'parent': '/b', 'isDeleted': False, 'ingestedAt': 'now'},
     ]
 
 
