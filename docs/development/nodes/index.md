@@ -555,9 +555,9 @@ standalone catalog nodes.
      and raises `aborted_commit` (nothing was committed); `begin()`
      acknowledges it and opens a new transaction. A statement outside any
      transaction is a unit of its own and is not affected.
-   - **Limits.** `max_rows` above 25,000, or a result over 1 MiB (the most
+   - **Limits.** `max_rows` above 25,000, or a result over 16 MiB (the most
      one door reply holds), fails the call (`overflow`) and rolls back its
-     unit; a request over 1 MiB is refused before it runs. Every operation
+     unit; a request over 16 MiB is refused before it runs. Every operation
      runs 30 seconds at most, whatever `timeout` asks for (the larger
      default of `execute` is cut to it), and past that it is stopped as a
      timeout (inside a transaction, the transaction ends: see above). One
