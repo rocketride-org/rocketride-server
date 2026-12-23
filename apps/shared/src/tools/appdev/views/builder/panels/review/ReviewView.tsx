@@ -228,7 +228,7 @@ const bubble = (isDeveloper: boolean): React.CSSProperties => ({
 	lineHeight: 1.55,
 	alignSelf: isDeveloper ? 'flex-end' : 'flex-start',
 	background: isDeveloper ? 'var(--rr-brand)' : 'var(--rr-bg-widget)',
-	color: isDeveloper ? '#fff' : 'var(--rr-text-primary)',
+	color: isDeveloper ? 'var(--rr-fg-button)' : 'var(--rr-text-primary)',
 	border: isDeveloper ? 'none' : '1px solid var(--rr-border)',
 	borderBottomRightRadius: isDeveloper ? 4 : 12,
 	borderBottomLeftRadius: isDeveloper ? 12 : 4,
