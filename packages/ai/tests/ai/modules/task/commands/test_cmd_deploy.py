@@ -29,9 +29,13 @@ resolution, scheduler resyncs after every mutation, audit calls, and the
 preview evaluator.
 """
 
+import sys
+from decimal import Decimal
 from types import MethodType, SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import asyncio
 import json
 
 import pytest
@@ -149,6 +153,8 @@ def account_stub(monkeypatch):
         deployments_list=AsyncMock(return_value=[dep]),
         deployments_get=AsyncMock(return_value=dep),
         deployments_versions=AsyncMock(return_value=[{'version': 3}]),
+        # The registry entries the deployment rows point at (their records of what they use)
+        deployments_version_entries=AsyncMock(return_value={}),
         # The artifact carries the source components schedule_set/source_config
         # validate against (and _deploy_run injects its source into).
         deployments_artifact=AsyncMock(
@@ -170,6 +176,12 @@ def account_stub(monkeypatch):
 PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'P', 'components': []}
 # The same pipe with a store block: publishable, listed (plan 9, C.17b)
 LISTED = {**PIPE, 'store': {'tagline': 'Reads invoices', 'categories': ['finance'], 'readme': 'docs/README.md'}}
+
+
+def _javascript_number(raw):
+    """What a TypeScript client sends for a number with a fraction or an exponent (``JSON.parse``, ``JSON.stringify``)."""
+    number = float(raw)
+    return int(Decimal(repr(number))) if number.is_integer() and abs(number) < 1e21 else number
 
 
 def _bundle(pipeline, files=None):
@@ -292,6 +304,8 @@ class TestPublish:
                 'version': '1.0.0',
                 'billing': {'plans': []},
             },
+            # A pipe of no node uses nothing, and says so
+            'uses': [],
         }
         assert is_listed(metadata['manifest'])
         # The content stage runs with no zip and a block that declares no file
@@ -389,6 +403,60 @@ class TestPublish:
         assert resp['body']['artifact']['state'] == 'ready'
 
     @pytest.mark.asyncio
+    async def test_the_upload_lease_is_held_across_the_content_write(self, account_stub, monkeypatch, tmp_path):
+        """A peer's restart scan during the content write leaves the leased 'private' row and its content alone."""
+        from ai.account.deployment_backend import FileDeploymentBackend
+        from ai.account.store_providers.filesystem import FilesystemStore
+        from ai.modules.task.commands import cmd_deploy
+
+        store = FilesystemStore(f'filesystem://{tmp_path}')
+        backend = FileDeploymentBackend(store)
+        account_stub.review_ladder = False
+        account_stub._deployment_backend = lambda: backend
+
+        async def publish(org, project, artifact, actor, comment='', metadata=None):
+            return await backend.publish(org, project, artifact, actor, comment, metadata=metadata)
+
+        account_stub.deployments_publish = AsyncMock(side_effect=publish)
+        account_stub.set_artifact_state = AsyncMock(side_effect=backend.set_artifact_state)
+        account_stub.deployments_versions = AsyncMock(side_effect=backend.versions)
+        content = 'orgs/org-1/files/partial-content.txt'
+        writing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocking_write(*_args, **_kwargs):
+            await store.write_file(content, 'partial')
+            writing.set()
+            await release.wait()
+            return []
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', blocking_write)
+        conn = _make_conn(_account_info())
+        # The real registry checks the pipe: it needs a source to start it
+        webhook = {
+            'id': 'webhook_1',
+            'provider': 'rocketride.webhook',
+            'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+        }
+        pipe = {**LISTED, 'source': 'webhook_1', 'components': [webhook]}
+        door = asyncio.create_task(conn._deploy_add_pipe({}, {'data': _bundle(pipe, {'docs/README.md': '# x'})}))
+        await asyncio.wait_for(writing.wait(), 5)
+
+        peer = FileDeploymentBackend(store)
+        assert await peer.fail_incomplete_deploys('org-1', {'userId': 'peer'}) == 0
+        rows = await peer.versions('org-1', 'acme.proj-1')
+        assert [r['state'] for r in rows] == ['private']
+        assert rows[0].get('uploadLeaseId')
+        assert len(list((tmp_path / 'orgs/org-1/files/.deployments').glob('.upload-*.lease'))) == 1
+        assert (tmp_path / content).exists()
+
+        release.set()
+        resp = await asyncio.wait_for(door, 5)
+        assert resp['body']['artifact']['state'] == 'ready'
+        assert [r['state'] for r in await peer.versions('org-1', 'acme.proj-1')] == ['ready']
+        assert not list((tmp_path / 'orgs/org-1/files/.deployments').glob('.upload-*.lease'))
+
+    @pytest.mark.asyncio
     async def test_a_failed_content_write_lands_on_failed_without_a_review_ladder(self, account_stub, monkeypatch):
         """The real transition table: born 'private' the version can still become 'failed' when its bytes never land."""
         from ai.account.deployment_backend import _assert_review_transition
@@ -428,6 +496,112 @@ class TestPublish:
         conn = _make_conn(_account_info())
         resp = await conn._deploy_add_pipe({}, {'pipeline': sent, 'data': buffer.getvalue()})
         assert resp['body']['artifact']['version'] == 3
+
+    @pytest.mark.parametrize(
+        ('digits', 'kept'),
+        [
+            # What the engine keeps as an integer stays one, up to 2^64 - 1 (its uintValue)
+            (2**63 - 1, 2**63 - 1),
+            (-(2**63), -(2**63)),
+            (2**63, 2**63),
+            (10**19, 10**19),
+            (2**64 - 1, 2**64 - 1),
+            # Beyond, the float that holds exactly these digits
+            (2**64, 2.0**64),
+            (-(2**63) - 2048, -(2.0**63) - 2048),
+            (2**1023, 2.0**1023),
+            (int(sys.float_info.max), sys.float_info.max),
+            # No number changes its value
+            (12345678901234567891, 12345678901234567891),
+            (2**64 + 1, 2**64 + 1),
+            (-(2**63) - 1, -(2**63) - 1),
+            (2**1024, 2**1024),
+            (-(2**1024), -(2**1024)),
+        ],
+    )
+    def test_digits_are_the_integer_the_engine_takes_or_the_float_that_holds_them(self, digits, kept):
+        """Digits beyond the engine's integers become a float only when nothing is lost."""
+        result = cmd_mod._canonical_json([digits])[0]
+        assert (type(result), result) == (type(kept), kept)
+
+    @pytest.mark.asyncio
+    async def test_a_number_of_hundreds_of_digits_is_taken_from_the_web_editor(self, account_stub, monkeypatch):
+        """The zip holds the file's digits, the pipeline beside it JavaScript's 8.98846567431158e+307."""
+        import io
+        import zipfile
+
+        monkeypatch.setattr(cmd_mod, 'write_pipe_content', AsyncMock(return_value=[]))
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as zf:
+            zf.writestr('proj-1.pipe', json.dumps({**PIPE, 'n': 2**1023}))
+        sent = {'pipeline': {**PIPE, 'n': 2.0**1023}, 'data': buffer.getvalue()}
+        await _make_conn(_account_info())._deploy_add_pipe({}, sent)
+        assert account_stub.deployments_publish.await_args.args[2]['n'] == 2.0**1023
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('block', [',"store":{}', ''])
+    @pytest.mark.parametrize(
+        ('written', 'stored'),
+        [
+            # A whole number is one value however it is spelled
+            ('1.0', '1'),
+            ('512', '512'),
+            ('1e2', '100'),
+            ('-0.0', '0'),
+            ('1e16', '10000000000000000'),
+            ('9223372036854774784.0', '9223372036854774784'),
+            ('-9223372036854775808.0', '-9223372036854775808'),
+            # Up to 2^64 - 1 the engine keeps an integer, as a Python node receives it
+            ('9223372036854775808.0', '9223372036854775808'),
+            ('1e19', '10000000000000000000'),
+            ('18446744073709549568.0', '18446744073709549568'),
+            # Below -2^63 and from 2^64 on the engine takes no integer, so the number stays a float
+            ('-9223372036854777856.0', '-9.223372036854778e+18'),
+            ('18446744073709551616.0', '1.8446744073709552e+19'),
+            ('1e20', '1e+20'),
+            ('[1e19, -1e20, 1.0]', '[10000000000000000000, -1e+20, 1]'),
+            ('3.3333333333333333e20', '3.333333333333333e+20'),
+            # Nothing else changes
+            ('1.5', '1.5'),
+            ('1e300', '1e+300'),
+            ('"1.0"', '"1.0"'),
+            ('true', 'true'),
+            ('[1.0, {"a": 2.0}, true, null]', '[1, {"a": 2}, true, null]'),
+        ],
+    )
+    async def test_one_file_is_one_version_from_every_client(self, account_stub, monkeypatch, written, stored, block):
+        """Python sends 1.0 as a float, TypeScript as 1, an old client no pipeline beside the zip: one stored text."""
+        import io
+        import zipfile
+
+        from ai.modules.task.commands import cmd_deploy
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', AsyncMock(return_value=[]))
+        text = f'{{"schema": 2, "project_id": "proj-1", "name": "P", "components": [], "n": {written}{block}}}'
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as zf:
+            zf.writestr('proj-1.pipe', text)
+        python = json.loads(text)
+        # JavaScript writes a whole number below 1e21 as digits: the shortest that name it, then zeros
+        typescript = json.loads(text, parse_float=_javascript_number)
+        bundle = {'data': buffer.getvalue()}
+        doors = [bundle, {'pipeline': python, **bundle}, {'pipeline': python}]
+        # Where those digits name another integer than the file's, TypeScript is refused, as before: no whole
+        # number below 2^53 is such a case
+        if json.dumps(cmd_mod._canonical_json(typescript)) == json.dumps(cmd_mod._canonical_json(python)):
+            doors += [{'pipeline': typescript, **bundle}, {'pipeline': typescript}]
+        else:
+            assert abs(float(written)) > 2**53
+            with pytest.raises(ValueError, match="differs from the bundle's .pipe"):
+                await _make_conn(_account_info())._deploy_add_pipe({}, {'pipeline': typescript, **bundle})
+        for args in doors:
+            await _make_conn(_account_info())._deploy_add_pipe({}, args)
+        texts = {json.dumps(call.args[2]['n']) for call in account_stub.deployments_publish.await_args_list}
+        assert texts == {stored}
+        assert (
+            len({json.dumps(c.args[2], sort_keys=True) for c in account_stub.deployments_publish.await_args_list}) == 1
+        )
+        assert account_stub.deployments_publish.await_count == len(doors)
 
     @pytest.mark.asyncio
     async def test_publish_keeps_a_boolean_apart_from_a_number_in_the_comparison(self, account_stub):
@@ -574,10 +748,255 @@ class TestPipeDoorKeepsToPipes:
         assert 'build' in sent
 
     @pytest.mark.asyncio
-    async def test_absent_metadata_carries_the_manifest_and_no_build(self, account_stub):
+    async def test_absent_metadata_carries_the_manifest_the_uses_and_no_build(self, account_stub):
         conn = _make_conn(_account_info())
         await conn._deploy_add_pipe({}, {'pipeline': PIPE})
-        assert set(account_stub.deployments_publish.await_args.kwargs['metadata']) == {'manifest'}
+        assert set(account_stub.deployments_publish.await_args.kwargs['metadata']) == {'manifest', 'uses'}
+
+
+# ============================================================================
+# what a version uses
+# ============================================================================
+
+#: One recorded use: an Anthropic connection named "Anthropic".
+USE = {'node': 'llm_1', 'type': 'anthropic', 'name': 'Anthropic', 'settings': {}, 'platformNode': True}
+
+
+class _Ring:
+    """A keyring holding one Anthropic connection at each level of ``held``."""
+
+    def __init__(self, *held):
+        self.held = set(held)
+
+    def named(self, *, org_id, levels, provider, name):
+        from ai.credentials.keyring import AccountRef
+
+        for kind, owner in levels:
+            if (kind, owner) in self.held and provider == 'anthropic':
+                return AccountRef(f'{kind}-{owner}', kind, 'anthropic', name, '', {}, {}, status='active')
+        return None
+
+
+@pytest.fixture
+def ring_of():
+    """Register a keyring holding Anthropic at the levels given; removed after."""
+    from ai.credentials.keyring import set_keyring_backend
+
+    def register(*held):
+        set_keyring_backend(_Ring(*held))
+
+    yield register
+    set_keyring_backend(None)
+
+
+class TestWhatAVersionUses:
+    @pytest.mark.asyncio
+    async def test_the_pipe_door_records_what_the_pipe_uses_and_never_a_client_sent_record(
+        self, account_stub, monkeypatch
+    ):
+        from ai.modules.task import connection_uses
+
+        read = []
+        monkeypatch.setattr(connection_uses, 'uses_of', lambda pipeline: read.append(pipeline['project_id']) or [USE])
+        account_stub.deployments_publish = AsyncMock(
+            return_value={'version': 3, 'sha256': 'abc', 'metadata': {'uses': [USE]}}
+        )
+        conn = _make_conn(_account_info())
+        forged = [{'node': 'evil', 'type': 'anthropic', 'name': 'Theirs'}]
+
+        resp = await conn._deploy_add_pipe({}, {'pipeline': PIPE, 'metadata': {'ci': 'run-7', 'uses': forged}})
+
+        stored = account_stub.deployments_publish.await_args.kwargs['metadata']
+        assert (stored['uses'], stored['ci'], read) == ([USE], 'run-7', ['proj-1'])
+        # The reply describes the version with its record
+        assert resp['body']['artifact']['uses'] == [USE]
+
+    @pytest.mark.asyncio
+    async def test_the_version_rail_carries_each_versions_record_and_none_where_none_was_recorded(self, account_stub):
+        account_stub.deployments_versions = AsyncMock(
+            return_value=[{'version': 3, 'metadata': {'uses': [USE]}}, {'version': 2, 'metadata': {}}]
+        )
+        conn = _make_conn(_account_info())
+
+        rows = (await conn._deploy_versions({}, {'projectId': 'proj-1'}))['body']['rows']
+
+        assert rows[0]['uses'] == [USE] and 'uses' not in rows[1]
+
+    @pytest.mark.asyncio
+    async def test_publishing_to_a_team_answers_the_uses_its_people_have_no_connection_for(self, account_stub, ring_of):
+        ring_of(('user', 'user-1'))
+        account_stub.deployments_versions = AsyncMock(
+            return_value=[{'version': 3, 'state': 'private', 'metadata': {'uses': [USE]}}]
+        )
+        conn = _make_conn(_account_info())
+
+        body = (await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-1'}))['body']
+
+        assert (body['uses'], body['unavailable']) == ([USE], [{**USE, 'reason': 'name_not_found'}])
+        assert body['teamId'] == '=team/team-1'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('held', [('team', 'team-1'), ('org', 'org-1')])
+    async def test_publishing_to_a_team_lacks_nothing_the_team_or_the_workspace_has(self, account_stub, ring_of, held):
+        ring_of(held)
+        account_stub.deployments_versions = AsyncMock(
+            return_value=[{'version': 3, 'state': 'private', 'metadata': {'uses': [USE]}}]
+        )
+        conn = _make_conn(_account_info())
+
+        body = (await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-1'}))['body']
+
+        assert body['unavailable'] == []
+
+    @pytest.mark.asyncio
+    async def test_publishing_a_version_that_records_nothing_answers_neither(self, account_stub, ring_of):
+        ring_of()
+        account_stub.deployments_versions = AsyncMock(return_value=[{'version': 3, 'state': 'private'}])
+        conn = _make_conn(_account_info())
+
+        body = (await conn._deploy_deploy({}, {'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-1'}))['body']
+
+        assert 'uses' not in body and 'unavailable' not in body
+
+    @pytest.mark.asyncio
+    async def test_the_deployments_listed_and_read_carry_their_versions_record(self, account_stub):
+        account_stub.deployments_version_entries = AsyncMock(
+            return_value={('org-1', 'proj-1', 1): {'version': 1, 'metadata': {'uses': [USE]}}}
+        )
+        conn = _make_conn(_account_info())
+
+        listed = (await conn._deploy_list({}, {}))['body']['rows']
+        read = (await conn._deploy_get({}, {'projectId': 'proj-1', 'teamId': '=team/team-1'}))['body']
+
+        assert listed[0]['uses'] == [USE] and read['uses'] == [USE]
+
+
+async def _asked(call) -> Any:
+    """What a door answers: the reply's body, or its refusal as ``(the exception's type name, its text)``."""
+    try:
+        return (await call)['body']
+    except Exception as exc:
+        return (type(exc).__name__, str(exc))
+
+
+def _of_connections(body: Any) -> Any:
+    """The part of a publish reply that speaks of connections: its ``uses`` and ``unavailable``."""
+    return {key: body[key] for key in ('uses', 'unavailable') if key in body} if isinstance(body, dict) else body
+
+
+def _check(conn, **args) -> Any:
+    """The check before publishing (``rrext_deploy uses``), through the door's dispatcher."""
+    return _asked(conn.on_rrext_deploy({'arguments': {'subcommand': 'uses', **args}}))
+
+
+class TestTheCheckBeforePublishing:
+    """``rrext_deploy uses``: what a publish of a version, or of a working copy, to an audience would answer."""
+
+    #: The version's record, on a rail of one version
+    RAIL = [{'version': 3, 'state': 'private', 'metadata': {'uses': [USE]}}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('target', 'admin', 'lacking'),
+        [
+            # A team and the workspace read their own levels: the publisher's own connection reaches neither
+            ('=team/team-1', False, [{**USE, 'reason': 'name_not_found'}]),
+            ('@org', True, [{**USE, 'reason': 'name_not_found'}]),
+            # A personal space reads the publisher's own levels
+            ('@me', False, []),
+        ],
+    )
+    async def test_the_check_answers_what_the_publish_to_that_audience_answers(
+        self, account_stub, ring_of, target, admin, lacking
+    ):
+        ring_of(('user', 'user-1'))
+        account_stub.deployments_versions = AsyncMock(return_value=self.RAIL)
+        info = _account_info()
+        if admin:
+            info.organization['permissions'] = ['org.admin']
+        conn = _make_conn(info)
+
+        check = await _check(conn, projectId='proj-1', version=3, teamId=target)
+        published = await _asked(
+            conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'deploy', 'projectId': 'proj-1', 'version': 3, 'teamId': target}}
+            )
+        )
+
+        assert check == {'uses': [USE], 'unavailable': lacking}
+        assert check == _of_connections(published)
+
+    @pytest.mark.asyncio
+    async def test_the_check_stores_nothing(self, account_stub, ring_of):
+        ring_of()
+        account_stub.deployments_versions = AsyncMock(return_value=self.RAIL)
+        conn = _make_conn(_account_info())
+
+        check = await _check(conn, projectId='proj-1', version=3, teamId='=team/team-1')
+
+        assert check == {'uses': [USE], 'unavailable': [{**USE, 'reason': 'name_not_found'}]}
+        for write in (
+            account_stub.deployments_publish,
+            account_stub.deployments_deploy,
+            account_stub.set_artifact_state,
+            account_stub.deployments_set_state,
+            account_stub.audit,
+        ):
+            write.assert_not_awaited()
+        conn._test_scheduler.sync.assert_not_called()
+        conn._server.broadcast_server_event.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_person_who_may_not_publish_there_is_refused_as_the_publish_refuses_them(
+        self, account_stub, ring_of
+    ):
+        ring_of(('user', 'user-1'))
+        account_stub.deployments_versions = AsyncMock(return_value=self.RAIL)
+        # Runs on the team, and no right to publish to it
+        conn = _make_conn(
+            _account_info(teams=[{'id': 'team-1', 'name': 'Development', 'permissions': ['task.control']}])
+        )
+
+        of_version = await _check(conn, projectId='proj-1', version=3, teamId='=team/team-1')
+        of_body = await _check(conn, pipeline=PIPE, teamId='=team/team-1')
+        deployed = await _asked(
+            conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'deploy', 'projectId': 'proj-1', 'version': 3, 'teamId': '=team/team-1'}}
+            )
+        )
+        added = await _asked(
+            conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE, 'deployTo': '=team/team-1'}})
+        )
+
+        assert of_version == deployed and of_version[0] == 'PermissionError'
+        assert of_body == added and of_body[0] == 'PermissionError'
+        account_stub.deployments_publish.assert_not_awaited()
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_working_copy_is_checked_from_its_body_as_its_publish_would_record_it(
+        self, account_stub, ring_of, monkeypatch
+    ):
+        from ai.modules.task import connection_uses
+
+        ring_of(('user', 'user-1'))
+        monkeypatch.setattr(connection_uses, 'uses_of', lambda pipeline: [USE] if pipeline['project_id'] else [])
+
+        # The publish stores what the door recorded, and answers from it
+        async def stored(org_id, project_id, artifact, actor, comment='', metadata=None, **_):
+            return {'version': 3, 'sha256': 'abc', 'metadata': metadata}
+
+        account_stub.deployments_publish = AsyncMock(side_effect=stored)
+        conn = _make_conn(_account_info())
+
+        check = await _check(conn, pipeline=PIPE, teamId='=team/team-1')
+        account_stub.deployments_publish.assert_not_awaited()
+        added = await _asked(
+            conn.on_rrext_deploy({'arguments': {'subcommand': 'add', 'pipeline': PIPE, 'deployTo': '=team/team-1'}})
+        )
+
+        assert check == {'uses': [USE], 'unavailable': [{**USE, 'reason': 'name_not_found'}]}
+        assert check == {'uses': added['artifact']['uses'], 'unavailable': added['unavailable']}
 
 
 class TestDeploy:
@@ -1280,6 +1699,7 @@ class TestPersonalDeploy:
         # the membership here carries ZERO permissions, so any permission
         # path would raise — binding still succeeds into =user/<uid>, and the
         # publisher's dev team is STAMPED as the absolute billing team.
+        account_stub.deployments_versions.return_value = [{'version': 1}]
         conn = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '@me', 'version': 1})
         args = account_stub.deployments_deploy.await_args.args
@@ -1300,6 +1720,7 @@ class TestPersonalDeploy:
     async def test_team_deploy_stamps_its_own_team(self, account_stub):
         # A team audience is unambiguous — it bills itself, stamped at
         # pointer time so every row carries the one absolute answer.
+        account_stub.deployments_versions.return_value = [{'version': 1}]
         conn = _make_conn(_account_info())
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'version': 1})
         args = account_stub.deployments_deploy.await_args.args
@@ -1827,6 +2248,9 @@ class TestWhatTakesASchedule:
         conn = _make_conn(_account_info())
         await conn._deploy_schedule_set({}, _schedule('webhook_1', schedule='manual'))
         assert account_stub.deployments_schedule_set.await_args.args[3:5] == ('webhook_1', None)
+        # A listener's goes without the run window that setting one needs
+        await conn._deploy_schedule_set({}, _schedule('telegram_1', schedule='manual'))
+        assert account_stub.deployments_schedule_set.await_args.args[3:5] == ('telegram_1', None)
         await conn._deploy_schedule_pause(
             {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'webhook_1'}
         )
@@ -1899,6 +2323,72 @@ class TestWhatTakesASchedule:
             await conn._deploy_run({}, target)
         account_stub.deployments_schedule_set.assert_not_awaited()
         account_stub.deployments_schedule_set_paused.assert_not_awaited()
+
+
+class TestNoSourceTakesNoSchedule:
+    """A component that is no source fired every minute, failed every time, and nothing said why when it was set."""
+
+    @pytest.fixture
+    def targets(self, monkeypatch, account_stub):
+        """A deployed version with a scan source and the node that returns its text."""
+        import ai.modules.task.services_catalog as services_catalog
+
+        async def get_service(name, account_info=None):
+            """A file scan and a target, each with what its service declares."""
+            return {
+                'rocketride.filesys': {'classType': ['source'], 'sourceKind': 'scan'},
+                'rocketride.response_text': {'classType': ['target'], 'lanes': {'text': []}},
+            }.get(name)
+
+        account_stub.deployments_artifact.return_value = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'components': [
+                {'id': 'files_1', 'provider': 'rocketride.filesys'},
+                {'id': 'response_1', 'provider': 'rocketride.response_text', 'name': 'Return text'},
+            ],
+        }
+        monkeypatch.setattr(services_catalog, 'get_service', get_service)
+
+    REFUSAL = '"Return text" is not a source: only a source takes a schedule or a run-now'
+
+    @pytest.mark.asyncio
+    async def test_a_set_a_resume_and_a_run_now_are_refused_and_nothing_is_stored_or_started(
+        self, account_stub, targets, monkeypatch
+    ):
+        conn = _make_conn(_account_info())
+        dispatched = AsyncMock()
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatched)
+        target = {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'response_1'}
+        for call in (
+            conn._deploy_schedule_set({}, _schedule('response_1')),
+            conn._deploy_schedule_set({}, _schedule('response_1', ttl=3600)),
+            conn._deploy_schedule_resume({}, target),
+            conn._deploy_run({}, target),
+        ):
+            with pytest.raises(ValueError) as err:
+                await call
+            assert str(err.value) == self.REFUSAL
+        account_stub.deployments_schedule_set.assert_not_awaited()
+        account_stub.deployments_schedule_set_paused.assert_not_awaited()
+        dispatched.assert_not_awaited()
+        conn._test_scheduler.try_reserve_run.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_source_beside_it_takes_one(self, account_stub, targets):
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('files_1'))
+        assert account_stub.deployments_schedule_set.await_args.args[3] == 'files_1'
+
+    @pytest.mark.asyncio
+    async def test_a_stored_one_can_be_cleared_and_paused(self, account_stub, targets):
+        conn = _make_conn(_account_info())
+        await conn._deploy_schedule_set({}, _schedule('response_1', schedule='manual'))
+        assert account_stub.deployments_schedule_set.await_args.args[3:5] == ('response_1', None)
+        await conn._deploy_schedule_pause(
+            {}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'response_1'}
+        )
+        assert account_stub.deployments_schedule_set_paused.await_args.args[3:5] == ('response_1', True)
 
 
 # ============================================================================
@@ -2011,10 +2501,19 @@ def _pin(rung='team', team_id='=team/team-1', version=2, org='org-1', project='d
     return Pin(rung=rung, deployment=DeploymentRef(org, team_id, project), version=version)
 
 
-def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat'):
-    """A registered control holding the spec it submitted, and the nodes it resolved at its start (none on the rail)."""
+def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat', version=None):
+    """A registered control holding the spec it submitted, and the nodes it resolved at its start (none on the rail).
+
+    ``version`` is the publication version it serves; None for a pipeline its caller sent.
+    """
     return SimpleNamespace(
-        rung=rung, owner_id=owner_id, address=address, pipeline=ARTIFACT, nodes={}, platform_nodes={}
+        rung=rung,
+        owner_id=owner_id,
+        address=address,
+        pipeline=ARTIFACT,
+        nodes={},
+        platform_nodes={},
+        version=version,
     )
 
 
@@ -2111,7 +2610,9 @@ class TestInterfaces:
         # registry read (the resolver loads the pinned version: test_resolve_target)
         account_stub.deployments_artifact.assert_not_awaited()
         assert body['address'] == 'acme.docBrain'
-        assert body['rung'] == 'team' and body['teamId'] == 'team-1' and body['version'] == 2
+        # The team as a deployment row names it, and as this reader reads it
+        assert body['rung'] == 'team' and body['version'] == 2
+        assert (body['teamId'], body['handle']) == ('=team/team-1', '@Development')
         assert body['interfaces'] == {
             'acme.docBrain.chat': {
                 'source': [{'nodeId': 'chat', 'name': 'chat'}],
@@ -2126,6 +2627,28 @@ class TestInterfaces:
         assert body['sources'] == {'acme.docBrain.chat': CHAT_SOURCE}
         # Nothing was started
         conn._test_scheduler.try_reserve_run.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_pins_team_is_named_as_it_was_when_the_answer_began(self, monkeypatch, interfaces_stub):
+        """The handle is read before the nodes and the catalog are: a team renamed meanwhile keeps the name it had."""
+        import ai.modules.task.node_store as node_store
+
+        account = _data_account()
+
+        async def resolve(*args, **kwargs):
+            """The rename lands while the nodes are read."""
+            account.organization['teams'][0]['name'] = 'Renamed'
+            return {}
+
+        monkeypatch.setattr(node_store, 'resolve', resolve)
+        conn = _make_conn(account)
+        _answers(conn, _pin())
+        body = (
+            await conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain.chat'}}
+            )
+        )['body']
+        assert (body['teamId'], body['handle']) == ('=team/team-1', '@Development')
 
     @pytest.mark.asyncio
     async def test_a_rooted_address_rides_the_decision(self, interfaces_stub):
@@ -2167,9 +2690,49 @@ class TestInterfaces:
     @pytest.mark.asyncio
     async def test_a_team_control_first_in_the_order_reports_its_team(self, interfaces_stub):
         conn = _make_conn(_data_account())
-        _answers(conn, _control(rung='team', owner_id='team-1'))
+        _answers(conn, _control(rung='team', owner_id='team-1', version=4))
         resp = await conn.on_rrext_deploy_pipe({'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}})
-        assert resp['body']['rung'] == 'team' and resp['body']['teamId'] == 'team-1' and resp['body']['version'] is None
+        # A live control of the team's publication reports the version it serves
+        assert resp['body']['rung'] == 'team' and resp['body']['version'] == 4
+        assert (resp['body']['teamId'], resp['body']['handle']) == ('=team/team-1', '@Development')
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('answer', ['a published version', 'a live run'])
+    @pytest.mark.parametrize(
+        'teams, handle',
+        [
+            # The name this reader knows the team by; one the address grammar cannot carry, or none, is the id form
+            ([{'id': 'team-1', 'name': 'Team One', 'permissions': ['task.data']}], '@Team One'),
+            ([{'id': 'team-1', 'name': 'a/b', 'permissions': ['task.data']}], '=team/team-1'),
+            ([{'id': 'team-1', 'permissions': ['task.data']}], '=team/team-1'),
+        ],
+    )
+    async def test_the_handle_is_this_readers(self, interfaces_stub, answer, teams, handle):
+        conn = _make_conn(_account_info(teams=teams))
+        _answers(conn, _pin() if answer == 'a published version' else _control(rung='team', owner_id='team-1'))
+        resp = await conn.on_rrext_deploy_pipe({'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}})
+        assert (resp['body']['teamId'], resp['body']['handle']) == ('=team/team-1', handle)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('rung, team_id', [('me', '=user/user-1'), ('org', '=org/org-1'), ('public', '@public')])
+    async def test_no_other_place_names_a_team(self, interfaces_stub, rung, team_id):
+        # A sent run is on ``me`` on this branch (the spec rung is retired), so the ``me`` case covers it
+        for candidate in (_pin(rung=rung, team_id=team_id), _control(rung=rung)):
+            conn = _make_conn(_data_account())
+            _answers(conn, candidate)
+            resp = await conn.on_rrext_deploy_pipe(
+                {'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}}
+            )
+            assert 'teamId' not in resp['body'] and 'handle' not in resp['body']
+
+    @pytest.mark.asyncio
+    async def test_the_team_id_passed_back_names_the_same_deployment(self, account_stub, interfaces_stub):
+        """It was the bare id, which every deployment command refuses."""
+        conn = _make_conn(_data_account())
+        _answers(conn, _pin())
+        resp = await conn.on_rrext_deploy_pipe({'arguments': {'subcommand': 'interfaces', 'address': 'acme.docBrain'}})
+        await conn._deploy_get({}, {'projectId': 'proj-1', 'teamId': resp['body']['teamId']})
+        assert account_stub.deployments_get.await_args.args[:2] == ('org-1', '=team/team-1')
 
     @pytest.mark.asyncio
     async def test_no_candidate_is_not_registered(self, account_stub, interfaces_stub):

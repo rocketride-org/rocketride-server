@@ -36,6 +36,12 @@ import type { IPressGate } from 'shared/tools/pipelines/components/pipeline-acti
 interface IRunButtonProps {
 	/** ID of the source node whose pipeline this button controls. */
 	nodeId: string;
+	/**
+	 * A request source's start: ▶ presses it, so the run opens the place to
+	 * ask once it is ready, as Open in Playground does; `busy` while its press
+	 * is out. Absent: ▶ only runs.
+	 */
+	start?: { onStart: () => void; busy: boolean };
 }
 
 // =============================================================================
@@ -59,7 +65,7 @@ const styles = {
 // Component
 // =============================================================================
 
-export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
+export default function RunButton({ nodeId, start }: IRunButtonProps): ReactElement {
 	const [isStopping, setIsStopping] = useState(false);
 
 	const { currentProject, taskStatuses, onStopPipeline, isConnected } = useFlowProject();
@@ -78,15 +84,18 @@ export default function RunButton({ nodeId }: IRunButtonProps): ReactElement {
 	// One press at a time: while the save and run of a press are on their way,
 	// a second click (a double click's) sends nothing; the button reads pending
 	const runGate = useRef<IPressGate>({ out: false });
-	const [isPending, setIsPending] = useState(false);
+	const [ownPending, setIsPending] = useState(false);
+	const isPending = ownPending || !!start?.busy;
 
 	const handleRun = useCallback(
 		(e?: React.MouseEvent) => {
 			e?.stopPropagation();
 			if (isRunning || !runSource) return;
-			void pressOnce<void | boolean>(runGate.current, runSource, setIsPending);
+			// A request source: the start's own gate sends the press and opens the place to ask
+			if (start) start.onStart();
+			else void pressOnce<void | boolean>(runGate.current, runSource, setIsPending);
 		},
-		[isRunning, runSource]
+		[isRunning, runSource, start]
 	);
 
 	const handleStop = useCallback(

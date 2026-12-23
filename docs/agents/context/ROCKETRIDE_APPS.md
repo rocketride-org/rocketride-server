@@ -163,7 +163,7 @@ publications; nothing in the file decides whose it is.
 
 Your organization claims its developer id once (an org admin, self-service:
 letters and underscores only). While connected to RocketRide Cloud with no
-developer id for the organization, Rocket Builder and the VS Code
+developer id for the organization, RocketRide and the VS Code
 extension's tool views (the sidebar's tools, the pipeline editor, the App
 Builder, the dev tools) show a page that asks for it in place of their
 content; a member is told an org admin must set it, with the admins' names
@@ -559,7 +559,8 @@ settings and no token; an `.npmrc` with an `_authToken`, `_auth` or
 `_password` line on any registry is refused the same way, unless its value
 is only an environment reference (`_authToken=${NPM_TOKEN}`). The server build runs rsbuild
 with `.env` loading off, so a `PUBLIC_*` value in a `.env` file never reaches
-the bundle. Credentials live in Agent Connections; public build-time
+the bundle. Keys live in connections, which the app's `.pipe` files name
+(`"connection": "<name>"`); public build-time
 settings (a feature flag, a public endpoint) go in the app's own source — a
 config module such as `src/config.ts` — never in `.env` files.
 
@@ -652,7 +653,8 @@ interface AppLayoutProps {
 	sidebarViews?: SidebarViewContainer[]; // optional: one activity-rail icon per view; REQUIRED for the rail chromes
 	sidebarMode?: 'rocketride' | 'vscode' | 'cursor'; // chrome projection ('vscode' default when sidebarViews is declared; without sidebarViews always the classic column); a non-'default' General > Sidebar user setting overrides it
 	showStatus?: boolean;   // show the status bar (default false)
-	status?: ReactNode;     // status-bar middle slot; implies showStatus
+	status?: ReactNode;     // status-bar app slot, after the connection identity; implies showStatus
+	statusCenter?: ReactNode; // centred status-bar column (e.g. a mode switch); implies showStatus
 	children: ReactNode;    // the client-area content
 }
 ```
@@ -673,13 +675,13 @@ without their own `content` share the `sidebar` node and read
 an explicit opt-in. `sidebarMode: 'cursor'` swaps the vertical rail for a
 horizontal icon strip across the panel top (closed, a slim reopen strip
 remains). The status bar's connection identity is stock; your
-`status` node fills its middle slot.
+`status` node follows it, and a `statusCenter` node sits in a centred column.
 
 | Zone | Owner | Content |
 |---|---|---|
 | **Sidebar** | Shell frame + your `sidebar` node / `sidebarViews` | Activity rail, app-identity panel header, your navigation, account footer |
 | **Client Area** | Your app | Whatever you render inside `AppLayout` |
-| **Status Bar** | Shell (opt-in via `showStatus`/`status`) | Connection status + your middle slot |
+| **Status Bar** | Shell (opt-in via `showStatus`/`status`) | Connection status + your slot, optional centre |
 | **Debug Panel** | Shell (ALT+D) | Live log of every `shell:*` event |
 | **Overlays** | Shell | Account, Settings, Environment (sidebar footer, or `shell:openOverlay`) |
 
@@ -1111,10 +1113,12 @@ connection manager).
 Apps ship pipelines as `.pipe` files (JSON) in their source and run them
 through the shared client by reference: `use({ app: { pipe } })` names the
 file by its path from the app's folder, and the server loads it from the
-app's deployed version. The run is verifiably the app's, so it uses the
-connections chosen for the app in Agent Connections (agent key
-`app:<appId>/<project_id>`); see "Running an app's own pipe by reference" in
-`ROCKETRIDE_typescript_API.md`:
+app's deployed version. Each node that takes a connection names it in the
+pipe (`"connection": "OpenAI"`), and the run finds that name for the person
+running the app: their own, else their home team's, else their workspace's.
+An app published by another organization asks the person (or their admin)
+for consent before its first run. See "Running an app's own pipe by
+reference" in `ROCKETRIDE_typescript_API.md`:
 
 ```typescript
 import { useEffect, useState } from 'react';
@@ -1212,8 +1216,9 @@ wins.
 Instead of sending the imported pipeline, your app can name one of its
 deployed `.pipe` files: `use({ app: { pipe: 'pipelines/summarize.pipe' } })`
 (also `submit` and `validate`). The server loads the pipe from a deployed
-version of your app that it serves the user, so the run uses the connections
-the user's organization chose for your app. In an app loaded from a deployed
+version of your app that it serves the user, so each node finds the
+connection its pipe names among the user's own, their home team's and their
+workspace's. In an app loaded from a deployed
 version, your app's client fills `appId` and the version the shell loaded.
 The full rules are in `ROCKETRIDE_typescript_API.md` ("Running an app's own
 pipe by reference").
@@ -1269,10 +1274,15 @@ scaffold a custom node for a store app.
 
 ### Secrets and configuration
 
-No key ever ships inside your app bundle or `.pipe` file. A node with a
-`credentials` block takes its key from the connection chosen for it in
-Agent Connections; your app's pipe, run by reference, uses the app's
-connection choices. Every other setting (model, URL, collection, prompt) is
+No key ever ships inside your app bundle or `.pipe` file. A node that needs
+a key names its connection in the `.pipe` (`"connection": "<name>"`, by
+convention the type's standard name); your app's pipe, run by reference,
+finds that name for the person running it. Deploying the app refuses a pipe
+in which a node that takes a connection names none, naming the file and the
+node. The server records what the app uses (each connection's type and name,
+per pipe) in the version's `uses`; the app's store page ends with "What this
+agent uses", and publishing answers `unavailable` for the connections the
+audience does not have. Every other setting (model, URL, collection, prompt) is
 written in the node's settings; a value that should vary per request is a
 pipeline parameter, passed per call with `submit`/`pipe`/`send` params, and
 only for a field the node marks as a parameter, never a secret. Nothing fills
@@ -1358,8 +1368,8 @@ it as unreliable.
 
 - Isolation — whatever state the pipeline holds in memory (accumulated
   documents, warm models, conversation state) belongs to that user alone.
-- Cost — each user's task runs and bills under their own identity, on the
-  connections chosen for its nodes.
+- Cost — each user's task runs and bills under their own identity, on its
+  nodes' connections.
 - Cleanup — each instance idles out on its own `ttl`; `terminate(token)`
   ends only that user's instance. Pass `useExisting: true` routinely so a
   reload re-attaches instead of erroring while the previous instance lives.
@@ -1834,16 +1844,19 @@ tokens needs no theme-specific code.
 | Variable | Purpose |
 |---|---|
 | `--rr-bg-default` / `--rr-bg-paper` | Main / card-panel backgrounds |
-| `--rr-bg-surface` / `--rr-bg-surface-alt` | Raised / alternate surfaces |
+| `--rr-bg-panel` / `--rr-bg-card` | Floating panel (sheet, menu) / tile or card inside it |
+| `--rr-bg-surface-alt` | Alternate (recessed) surface |
 | `--rr-bg-widget` / `--rr-bg-input` | Widget-toolbar / input backgrounds |
 | `--rr-bg-list-hover` / `--rr-bg-list-active` | List row hover/active |
 | `--rr-text-primary` / `--rr-text-secondary` / `--rr-text-disabled` / `--rr-text-link` | Text colors |
 | `--rr-brand` / `--rr-accent` / `--rr-accent-faded` | Brand and accent colors |
 | `--rr-border` / `-hover` / `-focus` / `-input` | Border colors |
 | `--rr-color-success` / `-warning` / `-error` / `-info` | Semantic status colors |
+| `--rr-scm-added` / `-modified` / `-deleted` | Source-control change colors (file decorations, diff lines) |
 | `--rr-font-family`, `--rr-font-size` / `-sm` / `-xs` | Primary font and sizes |
 | `--rr-icon-color` | Default icon tint |
 | `--rr-chart-blue` … `--rr-chart-red` | Categorical chart palette (blue, green, yellow, purple, orange, red) |
+| `--rr-chart-1` … `--rr-chart-20` | Numbered series for charts with many categories; series index n takes `--rr-chart-(n mod 20 + 1)` |
 
 There is no monospace token — use a fallback stack:
 `fontFamily: 'var(--rr-font-mono, Consolas, monospace)'`.
@@ -2019,7 +2032,7 @@ audiences at them.
 
 ### Register as a developer (once per organization)
 
-If your org has no developer id yet, Rocket Builder and the VS Code
+If your org has no developer id yet, RocketRide and the VS Code
 extension's tool views show the developer-id page in place of their content
 while connected to RocketRide Cloud (Settings, sign-out and organization
 switching stay available; offline use is not gated): an org admin claims a

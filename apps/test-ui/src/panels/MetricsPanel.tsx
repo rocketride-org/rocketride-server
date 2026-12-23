@@ -42,8 +42,8 @@ const actionStyles = {
 		fontSize: 12,
 		fontWeight: 700,
 		cursor: 'pointer',
-		background: 'linear-gradient(135deg, var(--rr-color-success), #2d8a4e)',
-		color: '#fff',
+		background: 'var(--rr-color-success)',
+		color: 'var(--rr-fg-button)',
 		fontFamily: 'var(--rr-font-family)',
 	} as CSSProperties,
 
@@ -55,7 +55,7 @@ const actionStyles = {
 		fontWeight: 700,
 		cursor: 'default',
 		background: 'var(--rr-color-warning)',
-		color: '#fff',
+		color: 'var(--rr-fg-button)',
 		fontFamily: 'var(--rr-font-family)',
 	} as CSSProperties,
 

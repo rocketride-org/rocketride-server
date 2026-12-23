@@ -277,8 +277,8 @@ Authoritative type definitions ship inside the installed SDK packages:
 Every `begin`, `end` and `restart` a subscriber receives carries `controlId`:
 the server sends one copy per receiving control, stamped with that control.
 One `projectId` + `source` can have several live controls at once (each
-person's development run, a team's deployed run, a control per
-configuration), so `projectId` + `source` names a pipeline, not a run: key a
+person's own run, a team's deployed run), so `projectId` + `source` names a
+pipeline, not a run: key a
 list of running controls by `controlId`. A restart keeps the control, so
 `controlId` does not name one run either: identify a run by the `beginSeq`
 its `begin` carries (the key of its chapter in the control's run log), when
@@ -293,6 +293,12 @@ control's address) with `projectId`, `source` and `controlId`, so a list
 seeded from it keeps up with later events. A server that predates the row's
 `controlId` sends none; to bring a list seeded from it up to date, remove the
 `TASK` subscription and add it again, which sends a new snapshot.
+
+On a published pipe's run the three also carry `version`. A run that a call
+moves to another version keeps its `controlId`. If it stays on its engine, a
+`restart` names the new version; if not, an `end` names the version that ended
+and its next `begin` the new one. Below, such a move counts as a restart: that
+`end` has `reason: "restart"`.
 
 `reason` on an `end` is the stop's reason (`"user"`, `"ttl"`, ...), and
 `"restart"` in two cases: a restart released an engine's last hold, or a
@@ -441,6 +447,7 @@ SHA-256 of those facts; there is no day in it. Nothing per request rides the sta
   pipes: string[],                             // current component stack for this pipe
   component?: string,                          // component this op refers to (on "leave", the leaving one); pair enter/leave by identity, not stack position
   traceId: string,                             // the request tree, `nodeId.engineId.n` (never reused; opaque)
+  traceLevel?: string,                         // the level this request ran at
   trace: {                                     // shape depends on pipelineTraceLevel
     lane?: string,
     data?: object,                             // input/intermediate data
@@ -455,7 +462,16 @@ SHA-256 of those facts; there is no day in it. Nothing per request rides the sta
 }
 ```
 
-This is the data that lets you reconstruct _why_ a pipeline produced what it
+Three places name a trace level, and each says something else:
+
+- `traceLevel` on the `run-begin` event: the level the run was started with. It never changes.
+- `traceLevel` on an event that carries a `traceId`: the level that one request ran at, its own or else the
+  run's. It is left out when the server cannot tell the request: more than five seconds after it closed, or, until
+  it is answered, when its engine was started again just before it was sent.
+- `traceLevel` of a chapter: the level the run was started with, or a higher one that a request in it was recorded
+  at. It rises while the run is live and never falls.
+
+`apaevt_flow` is the data that lets you reconstruct _why_ a pipeline produced what it
 produced: each component entry/exit with its lane data and any error. Group
 by `traceId`, not by `id`: one request's frames share its `traceId`, while a
 slot serves many requests in turn. The engine emits the underlying `>DBG`
@@ -499,6 +515,7 @@ its events would carry that holder's `pipeId` and `traceId`. Body shape:
 {
   pipeId: number,      // the pipe SLOT (reused across bindings)
   traceId: string,     // the request tree, `nodeId.engineId.n` (never reused; opaque)
+  traceLevel?: string, // the level this request ran at (see 5.3)
   type: string,        // node-defined event type
   data: object         // node-defined payload
 }
@@ -563,7 +580,7 @@ runs; the live-broadcast equivalents are the `apaevt_task` begin/end events.
   trigger: string,             // what started the run ("manual", "scheduled", ...)
   user: string,                // display identity of the run owner
   pipelineHash: string,        // hash/version of the pipeline config
-  traceLevel: string | null,   // the run's pipelineTraceLevel
+  traceLevel: string | null,   // the pipelineTraceLevel the run was started with
   orgId: string,
   teamId: string
 }
@@ -576,9 +593,21 @@ runs; the live-broadcast equivalents are the `apaevt_task` begin/end events.
   reason?: "user" | "ttl"      // why a requested stop happened
 }
 
-// Engine restarted mid-run (the run/chapter continues)
-{ action: "restart" }
+// A call put the run on the version its rung publishes now (the chapter
+// continues; a move to another engine ends it as any end does)
+{
+  action: "restart",
+  user: string,                // user id of the caller whose call moved it
+  controlId: string,           // the run, which keeps its id
+  fromVersion: number,
+  toVersion: number
+}
 ```
+
+A `restart` marker is written when the move is made, or, when the log is
+closed then (the run's engine had stopped), when it next opens. One the log
+refuses, or has not taken when the run ends, is said in the server log
+instead, with the same fields.
 
 Like every recorded event, the body also carries `eventTime` (epoch seconds,
 float) and `logSeq` (the per-stream, strictly monotonic continuum sequence,
@@ -594,7 +623,7 @@ Sent the same way as `rrext_monitor`:
 | ----------------------- | -------------------------------------------------------------------------------- | ---------------- | ---------------------------------- |
 | `auth`                  | `{ auth, clientName?, clientVersion? }`                                          | `{ success }`    | Required first message             |
 | `rrext_get_task_status` | - (uses `token`, the control id)                                                 | `TASK_STATUS` (carries `controlId` and `address`) | Fetch current status synchronously |
-| `rrext_get_token`       | `{ projectId, source }`                                                          | `{ token }`      | Resolve a running task's control id (finds a control another session started; a restart keeps the id) |
+| `rrext_get_token`       | `{ projectId, source, teamId? }`                                                          | `{ token }`      | Resolve a running task's control id; `teamId` (a deployment row's, unchanged) finds the run on that row's place and no other (on the store's, `@public`, only your own run; one a schedule or a run-now started there is found only on a local install, where you and the organization have one id), omitted = the first run that answers: your own run of a pipeline you sent, your own deployment's, your teams' in team order, your organization's, then yours on the store, so the id may be a deployment's; `projectId` is the pipeline's own id or its full name `developerId.pipelineId`, as the row has it (needed for your run of another publisher's store pipeline) (finds a control another session started; a restart keeps the id) |
 | `execute`               | `{ pipeline, token?, threads?, args?, useExisting?, ttl?, pipelineTraceLevel?, appId? }` | `{ token, address, appId?, ... }` | Start a pipeline; `token` is the control id (transient, never persist it), `address` the stable identity; `pipeline.project_id` is required (`invalid_argument`). `appId` names the app the spec is run for (attribution only; `invalid_argument` unless it is `developerId.slug`): the spec runs in the app's namespace and the result carries it |
 | `terminate`             | - (uses `token`, the control id)                                                 | -                | Stop a running pipeline; the control is removed at once |
 | `restart`               | `{ token, pipeline, projectId, source, teamId?, env? }`                          | `{ token, address, ... }` | Put the pipeline on the control `token` names in place: the SAME control id comes back in `token` and monitors keyed on it stay; nothing is started (the next request starts the engine the new pipeline needs, or joins it when it already runs; until then the control's status carries `awaitingRequestAfterRestart: true` and `TASK` listeners get an `end` with `reason: "restart"`); `token` is required (a request without one is `permission_denied`; resolve it with `rrext_get_token` first) |
@@ -678,16 +707,17 @@ if (org) {
 ```
 
 - **`streams`** takes only `projectId` + `source` and lists the published-version
-  continuum of that source in each scope you may read (own dev, own `@me` deploy,
-  each team deploy you can monitor, the org's for an org admin), tagged with
-  `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the `chapters` body. A
-  scheduled team run and your dev run log into different places; `chapters` reads
+  continuum of that source in each scope you may read (own `dev` for pipelines you
+  sent, own `@me` deploy, each team deploy you can monitor, the org's for an org
+  admin), tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and carrying the
+  `chapters` body. A scheduled team run and your run of a pipeline you sent log
+  into different places; `chapters` reads
   one, this lists them all. A pinned version's run (`:<version>`) logs into a
   continuum of its own that is not listed: open it with `version`.
 - **`chapters`** returns per-run `beginTime`, `beginSeq`, `endTime` (null
   while the run is live), `outcome` (`"ok" | "error" | "cancelled"`, null
-  while live), and `traceLevel`, plus segment activity spans and the
-  retention horizon.
+  while live), and `traceLevel` (the run's own level, or a higher one that a
+  request in it was recorded at, see 5.3), plus segment activity spans and the retention horizon.
 - **`read`** pages events by seq or time range (`fromSeq`/`toSeq`,
   `fromTime`/`toTime`); a `nextSeq` in the response is your continuation
   cursor, and `truncatedAtSeq` means the range reached below the retention
@@ -743,7 +773,7 @@ await client.deleteLog({ projectId, name });
 Use these to persist a digest your service produced; reading the server's own
 recording is §8.1.
 
-**Retention caveat:** the run log is a window (size + age retention), not an
+**Retention caveat:** the run log is a window (size + age retention: 30 days for every run), not an
 archive: the chapters response carries the horizon, `read` flags
 `truncatedAtSeq` when a range falls below it, and `delete` can advance it.
 For long-term history, copy what you need into your own store — the DVR is

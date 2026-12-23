@@ -585,9 +585,8 @@ def test_readers_hold_a_files_lock_together_and_a_writer_waits_for_them(tmp_path
             os.close(fd)
 
 
-@pytest.mark.skipif(sys.platform != 'win32', reason='only the Windows lock has a bounded wait')
 def test_a_lock_not_granted_in_time_says_so_and_its_release_hides_nothing(tmp_path, monkeypatch):
-    """A reader that never gets the lock reports the wait; releasing the lock it never took is no error of its own."""
+    """A waiter that never gets the lock reports the wait; releasing the lock it never took is no error of its own."""
     monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 0.2)
     lock = str(tmp_path / 'm.lock')
     holder, waiter = _open_lock(lock), _open_lock(lock)
@@ -595,7 +594,7 @@ def test_a_lock_not_granted_in_time_says_so_and_its_release_hides_nothing(tmp_pa
         filesystem._lock_blocking(holder, shared=False)
         with pytest.raises(OSError, match='was not granted') as refused:
             filesystem._lock_blocking(waiter, shared=True)
-        assert refused.value.errno == errno.EDEADLOCK
+        assert refused.value.errno == filesystem._LOCK_TIMEOUT_ERRNO
         filesystem._unlock_blocking(waiter)
         filesystem._unlock_blocking(holder)
 
@@ -605,6 +604,105 @@ def test_a_lock_not_granted_in_time_says_so_and_its_release_hides_nothing(tmp_pa
     finally:
         os.close(holder)
         os.close(waiter)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX flock behavior')
+def test_non_contention_flock_error_fails_immediately(tmp_path, monkeypatch):
+    """A non-contention flock error is raised right away instead of spinning until the lock timeout."""
+    monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 10.0)
+
+    def fail(_fd, _op):
+        raise OSError(errno.EOPNOTSUPP, 'not supported')
+
+    monkeypatch.setattr(filesystem.fcntl, 'flock', fail)
+    fd = _open_lock(str(tmp_path / 'm.lock'))
+    try:
+        started = time.monotonic()
+        with pytest.raises(OSError) as exc_info:
+            filesystem._lock_blocking(fd, shared=False)
+        assert exc_info.value.errno == errno.EOPNOTSUPP
+        assert time.monotonic() - started < 1.0
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX atomic replace makes read_file lock-free')
+async def test_read_file_ignores_held_lock_while_locked_write_times_out_with_warning(tmp_path, monkeypatch):
+    """On POSIX a held exclusive lock does not stall read_file, while write_file_atomic times out and logs a warning."""
+    import rocketlib
+
+    warnings = []
+    monkeypatch.setattr(rocketlib, 'warning', warnings.append)
+    istore = FilesystemStore(f'filesystem://{tmp_path}')
+    await istore.write_file('meta.json', '{"v": 1}')
+    lock_fd = _open_lock(str(istore._lock_path(istore._get_full_path('meta.json'))))
+    try:
+        filesystem._lock_blocking(lock_fd, shared=False)
+
+        # Unversioned read returns immediately even with a long lock timeout
+        monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 10.0)
+        started = time.monotonic()
+        assert await istore.read_file('meta.json') == '{"v": 1}'
+        assert time.monotonic() - started < 1.0
+
+        # Locked write fails once the bounded wait expires and warns naming the file
+        monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 0.15)
+        monkeypatch.setattr(filesystem, '_LOCK_RETRY_SECONDS', 0.01)
+        with pytest.raises(StorageError, match='was not granted'):
+            await istore.write_file_atomic('meta.json', '{"v": 2}')
+        assert any('meta.json' in msg and 'was not granted' in msg for msg in warnings)
+    finally:
+        filesystem._unlock_blocking(lock_fd)
+        os.close(lock_fd)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX flock behavior')
+async def test_cancelling_acquire_lock_waits_for_worker_without_warning(tmp_path, monkeypatch):
+    """Cancelling _acquire_lock waits for the worker thread (even on double cancel) and logs no timeout warning."""
+    import rocketlib
+
+    warnings = []
+    monkeypatch.setattr(rocketlib, 'warning', warnings.append)
+    monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 10.0)
+    monkeypatch.setattr(filesystem, '_LOCK_RETRY_SECONDS', 5.0)
+    istore = FilesystemStore(f'filesystem://{tmp_path}')
+    in_flock = threading.Event()
+    release_flock = threading.Event()
+    calls_after_cancel = []
+    cancelled_done = False
+
+    def fake_flock(fd, _op):
+        if cancelled_done:
+            calls_after_cancel.append(fd)
+        in_flock.set()
+        release_flock.wait(2.0)
+        raise OSError(errno.EAGAIN, 'busy')
+
+    monkeypatch.setattr(filesystem.fcntl, 'flock', fake_flock)
+    lock_fd = _open_lock(str(tmp_path / 'm.lock'))
+    try:
+        task = asyncio.create_task(istore._acquire_lock(lock_fd, shared=False, filename='meta.json'))
+        assert await asyncio.to_thread(in_flock.wait, 2.0)
+        task.cancel()
+        await asyncio.sleep(0.03)
+        assert not task.done()
+        task.cancel()
+        await asyncio.sleep(0.03)
+        assert not task.done()
+        started = time.monotonic()
+        release_flock.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        cancelled_done = True
+        assert time.monotonic() - started < 1.0
+        await asyncio.sleep(0.02)
+        assert not calls_after_cancel
+        assert not warnings
+    finally:
+        release_flock.set()
+        os.close(lock_fd)
 
 
 @pytest.mark.asyncio
@@ -621,3 +719,21 @@ async def test_many_reads_of_one_file_at_once_all_answer_promptly():
         assert time.monotonic() - started < 5.0
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_read_file_with_metadata_maps_unlinked_after_exists_to_not_found(tmp_path, monkeypatch):
+    """If a file vanishes while waiting for its shared lock, read_file_with_metadata raises StorageNotFoundError."""
+    istore = FilesystemStore(f'filesystem://{tmp_path}')
+    await istore.write_object('lock.json', b'{"token": "a"}')
+    target = tmp_path / 'lock.json'
+    real_acquire = istore._acquire_lock
+
+    async def unlink_while_waiting(lock_fd, shared=False, filename=''):
+        await real_acquire(lock_fd, shared=shared, filename=filename)
+        if target.exists():
+            target.unlink()
+
+    monkeypatch.setattr(istore, '_acquire_lock', unlink_while_waiting)
+    with pytest.raises(StorageNotFoundError):
+        await istore.read_file_with_metadata('lock.json')

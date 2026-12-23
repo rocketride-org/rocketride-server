@@ -58,8 +58,8 @@ class Chat(ChatBase):
     Creates a MiniMax chat bot.
 
     One ``ChatOpenAI`` on the region's MiniMax API, built from the
-    connection's key; the model and its output window are the call's
-    (``call_kwargs``), so one client serves every model.
+    connection's key; the model, its output window and the temperature its
+    model accepts are the call's (``call_kwargs``), so one client serves every model.
     """
 
     _llm: ChatOpenAI
@@ -103,13 +103,12 @@ class Chat(ChatBase):
             # environment either; close() closes both clients
             self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
-            # Get the llm: one for every call, each request binds its model and max_tokens;
-            # a stream asks for its usage, so its tokens are counted
+            # Get the llm: one for every call, each request binds its model, max_tokens and
+            # the temperature its model accepts; a stream asks for its usage, so its tokens are counted
             self._llm = ChatOpenAI(
                 model=UNBOUND_MODEL,
                 base_url=base_url,
                 api_key=apikey,
-                temperature=0,
                 stream_usage=True,
                 http_client=self._http_client,
                 http_async_client=self._http_async_client,
@@ -154,6 +153,18 @@ class Chat(ChatBase):
             ``ChatBase.map_exception`` returns.
         """
         return first_use_error(error, 'MiniMax', 'MiniMax') or super().map_exception(error)
+
+    def call_kwargs(self) -> Dict[str, Any]:
+        """
+        Return this call's request values, the temperature its model accepts included.
+
+        MiniMax fixes the temperature of its current models; their branches pin
+        ``fixedTemperature``, so their requests carry none. Every other model gets 0.
+
+        Returns:
+            dict: ``model`` and ``max_tokens`` of the call, and its ``temperature`` unless the model fixes it.
+        """
+        return {**super().call_kwargs(), **self.temperature_kwargs(0)}
 
     def _chat(self, prompt: str) -> str:
         """

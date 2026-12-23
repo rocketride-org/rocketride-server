@@ -71,6 +71,7 @@ engines = sharing.engines
 clock = sharing.clock
 deployments = sharing.deployments
 serving = sharing.serving
+members = sharing.members
 
 # =============================================================================
 # HELPERS
@@ -401,7 +402,7 @@ async def test_unpublishing_releases_the_iglobals_of_the_controls_it_removes(cat
 
 @pytest.mark.asyncio
 async def test_a_control_the_kill_switch_catches_on_its_next_request_lets_its_engine_go(
-    catalog, engines, monkeypatch, released
+    catalog, engines, members, monkeypatch, released
 ):
     """A hold the release pass could not drop is dropped on its next request by the hold rule: its engine was its alone, so it stops."""
     ts = _server()
@@ -431,7 +432,7 @@ async def test_a_control_the_kill_switch_catches_on_its_next_request_lets_its_en
 
 @pytest.mark.asyncio
 async def test_a_control_the_kill_switch_catches_releases_its_iglobals_on_an_engine_another_control_keeps(
-    catalog, engines, monkeypatch, released
+    catalog, engines, members, monkeypatch, released
 ):
     """The engine runs on for its other holder: the caught control's IGlobals are released there."""
     ts = _server()
@@ -644,15 +645,15 @@ HOLDS = ['request', 'binding', 'pipe', 'self-driven']
 
 def _row(row_id: str = 'row-1', revision: str = '1') -> AccountRef:
     """A keyring row at ``revision`` (empty: a keyring that keeps none), as a start resolves it."""
-    return AccountRef(row_id, 'user', 'qdrant', row_id, '', {}, ('read',), revision=revision)
+    return AccountRef(row_id, 'user', 'qdrant', row_id, '', {}, {'collection': ['docs']}, revision=revision)
 
 
 def _on_row(control, row_id: str = 'row-1', revision: str = '1') -> None:
     """Resolve ``control``'s prompt onto ``row_id`` at ``revision``, as a start does, and key it from that value."""
     account = _row(row_id, revision)
-    value = {'node': 'prompt_1', 'control': control.control_id, 'type': 'qdrant', 'scopes': ['read']}
+    value = {'node': 'prompt_1', 'control': control.control_id, 'type': 'qdrant'}
     value = with_connection(value, CONNECTIONS[row_id], account)
-    control.credentials = {'prompt_1': NodeCredential(account, NodeScopes(('read',)), value)}
+    control.credentials = {'prompt_1': NodeCredential(account, NodeScopes((('collection', 'docs'),)), value)}
     control.refresh_global_key()
 
 
@@ -743,8 +744,8 @@ async def test_a_revocation_stops_a_control_whose_work_holds_the_old_secret(
 
 
 @pytest.mark.asyncio
-async def test_a_revocation_releases_an_idle_control_and_stops_nothing(catalog, engines, released, monkeypatch):
-    """No work holds the old IGlobal: releasing it is enough, and the control stays for its next request."""
+async def test_a_revocation_ends_an_idle_control_on_it(catalog, engines, released, monkeypatch):
+    """No work holds the old IGlobal, and the control still goes: kept, its every request would be refused."""
     ts = _server()
     control = await _start(ts, _pipeline())
     _on_row(control)
@@ -754,18 +755,17 @@ async def test_a_revocation_releases_an_idle_control_and_stops_nothing(catalog, 
     result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
     await _drain(ts)
 
-    assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [control.id]}
-    assert stopped == []
+    assert result == {'released': 1, 'stillHeld': 0, 'ended': 1, 'controls': [control.id]}
+    assert stopped == [(control.key, 'connection revoked')]
     assert released == [(engine, control.key)] and released.keys == [None]
-    assert control.key in ts._task_control
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('how', ['stopping', 'moved', 'none'])
-async def test_a_control_with_no_running_engine_is_neither_released_nor_counted(
+@pytest.mark.parametrize('how', ['stopping', 'none'])
+async def test_a_control_with_no_live_engine_is_neither_released_nor_counted(
     catalog, engines, released, monkeypatch, how
 ):
-    """An engine that is not running holds no IGlobal (it ended them), and a moved control runs on none yet."""
+    """An engine whose stop began holds no IGlobal a release reaches, and a control with no engine has none."""
     ts = _server()
     control = await _start(ts, _pipeline())
     _on_row(control)
@@ -774,8 +774,6 @@ async def test_a_control_with_no_running_engine_is_neither_released_nor_counted(
     stopped = _stops(ts, monkeypatch)
     if how == 'stopping':
         control.task.state = EngineState.STOPPING
-    elif how == 'moved':
-        monkeypatch.setattr(type(control), 'moved', property(lambda self: True))
     else:
         monkeypatch.setattr(control, 'task', None)
 
@@ -784,6 +782,52 @@ async def test_a_control_with_no_running_engine_is_neither_released_nor_counted(
 
     assert result == {'released': 0, 'stillHeld': 0, 'ended': 0, 'controls': []}
     assert released == [] and stopped == []
+
+
+def _waiting(control, monkeypatch, how: str) -> None:
+    """Leave ``control`` waiting for its next request: moved by a restart, or dormant on its stopped engine."""
+    if how == 'moved':
+        monkeypatch.setattr(type(control), 'moved', property(lambda self: True))
+    else:
+        control.task.state = EngineState.STOPPED
+        control.task.dormant_reason = 'ttl'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['moved', 'dormant'])
+async def test_a_revocation_ends_a_control_waiting_for_its_next_request(catalog, engines, released, monkeypatch, how):
+    """Its next request would start an engine on the connection its start found, which is gone: it goes now."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    _waiting(control, monkeypatch, how)
+    stopped = _stops(ts, monkeypatch)
+
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
+    await _drain(ts)
+
+    # Nothing to release on an engine that is not running; the control is ended
+    assert result == {'released': 0, 'stillHeld': 0, 'ended': 1, 'controls': [control.id]}
+    assert stopped == [(control.key, 'connection revoked')] and released == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['moved', 'dormant'])
+async def test_an_edit_leaves_a_control_waiting_for_its_next_request_as_it_was(
+    catalog, engines, released, monkeypatch, how
+):
+    """Its next request builds new IGlobals, whose fetch reads the row as it is then: nothing to do now."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    _waiting(control, monkeypatch, how)
+    stopped = _stops(ts, monkeypatch)
+
+    result = ts.connection_changed('row-1', revoked=False, may_see=lambda c: True)
+    await _drain(ts)
+
+    assert result == {'released': 0, 'stillHeld': 0, 'ended': 0, 'controls': []}
+    assert stopped == [] and released == []
 
 
 @pytest.mark.asyncio
@@ -808,8 +852,8 @@ async def test_a_control_that_cannot_be_counted_is_still_released_and_the_others
     await _drain(ts)
 
     assert sorted(key for _, key in released) == sorted([broken.key, fine.key])
-    assert result['released'] == 2 and result['stillHeld'] == 1 and result['ended'] == 1
-    assert stopped == [(fine.key, 'connection revoked')]
+    assert result['released'] == 2 and result['stillHeld'] == 1 and result['ended'] == 2
+    assert sorted(stopped) == sorted([(broken.key, 'connection revoked'), (fine.key, 'connection revoked')])
 
 
 @pytest.mark.asyncio
@@ -827,9 +871,9 @@ async def test_a_control_on_another_row_is_left_as_it_was(catalog, engines, rele
     result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
     await _drain(ts)
 
-    assert result == {'released': 1, 'stillHeld': 0, 'ended': 0, 'controls': [mine.id]}
+    assert result == {'released': 1, 'stillHeld': 0, 'ended': 1, 'controls': [mine.id]}
     assert theirs.global_key == their_key and theirs.credentials is their_credentials
-    assert released == [(mine.task, mine.key)] and stopped == []
+    assert released == [(mine.task, mine.key)] and stopped == [(mine.key, 'connection revoked')]
 
     # A row no control runs on reaches none
     nothing = ts.connection_changed('row-9', revoked=True, may_see=lambda c: True)
@@ -850,9 +894,9 @@ async def test_a_control_the_caller_may_not_see_is_counted_and_never_named(catal
     result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: c is shown)
     await _drain(ts)
 
-    assert result == {'released': 2, 'stillHeld': 1, 'ended': 1, 'controls': [shown.id]}
-    # The hidden control is still reached: its old IGlobals released and a stop of its work started
-    assert stopped == [(hidden.key, 'connection revoked')]
+    assert result == {'released': 2, 'stillHeld': 1, 'ended': 2, 'controls': [shown.id]}
+    # The hidden control is reached too: its old IGlobals released and its stop started
+    assert sorted(stopped) == sorted([(shown.key, 'connection revoked'), (hidden.key, 'connection revoked')])
     assert sorted(key for _, key in released) == sorted([shown.key, hidden.key])
 
     # A caller who may see none of them is told the counts alone
@@ -880,21 +924,16 @@ async def test_a_revocation_stops_a_self_driven_source_that_is_still_starting(ca
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('how', ['an edit of a starting source', 'a revocation of a starting request engine'])
-async def test_a_starting_engine_is_left_alone_but_for_a_revoked_self_driven_source(
-    catalog, engines, released, monkeypatch, how
-):
-    """An edit stops nothing, and an engine of request sources builds no IGlobal before it runs."""
+async def test_an_edit_leaves_a_starting_source_alone(catalog, engines, released, monkeypatch):
+    """An edit stops nothing: the source's next IGlobal reads the row as it is then."""
     ts = _server()
     control = await _start(ts, _pipeline())
     _on_row(control)
     monkeypatch.setattr(control.task, 'state', EngineState.STARTING)
-    revoked = how.startswith('a revocation')
-    if not revoked:
-        monkeypatch.setattr(control.task, 'self_driven', True)
+    monkeypatch.setattr(control.task, 'self_driven', True)
     stopped = _stops(ts, monkeypatch)
 
-    result = ts.connection_changed('row-1', revoked=revoked, may_see=lambda c: True)
+    result = ts.connection_changed('row-1', revoked=False, may_see=lambda c: True)
     await _drain(ts)
 
     assert result == {'released': 0, 'stillHeld': 0, 'ended': 0, 'controls': []}
@@ -902,11 +941,29 @@ async def test_a_starting_engine_is_left_alone_but_for_a_revoked_self_driven_sou
 
 
 @pytest.mark.asyncio
+async def test_a_revocation_ends_a_control_whose_request_engine_is_still_starting(
+    catalog, engines, released, monkeypatch
+):
+    """Its engine holds no IGlobal yet, but every node it starts would fetch the revoked connection: it goes."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    monkeypatch.setattr(control.task, 'state', EngineState.STARTING)
+    stopped = _stops(ts, monkeypatch)
+
+    result = ts.connection_changed('row-1', revoked=True, may_see=lambda c: True)
+    await _drain(ts)
+
+    assert result == {'released': 0, 'stillHeld': 0, 'ended': 1, 'controls': [control.id]}
+    assert stopped == [(control.key, 'connection revoked')] and released == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('revoked', [True, False], ids=['revocation', 'edit'])
 async def test_a_release_the_engine_was_not_told_stops_the_control_only_on_a_revocation(
     catalog, engines, monkeypatch, revoked
 ):
-    """The data channel failed: nothing else retires a revoked secret's slots, so the control goes; an edit waits."""
+    """The data channel failed: a revocation ends the control whatever the release did; an edit waits."""
     ts = _server()
     control = await _start(ts, _pipeline())
     _on_row(control)
@@ -925,3 +982,173 @@ async def test_a_release_the_engine_was_not_told_stops_the_control_only_on_a_rev
     assert tried == [control.key]
     assert result['released'] == 1
     assert stopped == ([(control.key, 'connection revoked')] if revoked else [])
+
+
+# =============================================================================
+# A PERSON WHO CAN NO LONGER REACH A CONNECTION
+# =============================================================================
+
+#: The reason a run of a person who can no longer reach its connection ends with.
+UNREACHABLE = 'connection no longer reachable'
+
+
+@pytest.mark.asyncio
+async def test_a_person_who_lost_reach_to_a_row_has_their_control_on_it_ended_and_no_one_elses(
+    catalog, engines, released, monkeypatch
+):
+    """Failing first: removed from the team that owns a connection, a person's run on it went on using it.
+
+    Only that person's control ends; another person's control on the same row runs on, since the row stays valid.
+    """
+    ts = _server()
+    mine = await _start(ts, _pipeline())
+    theirs = await _start(ts, _pipeline(), user='user-b')
+    _on_row(mine)
+    _on_row(theirs)
+    stopped = _stops(ts, monkeypatch)
+
+    ended = ts.reach_lost('user-a', ['row-1'])
+    await _drain(ts)
+
+    assert ended == 1
+    assert stopped == [(mine.key, UNREACHABLE)]
+    assert released == [(mine.task, mine.key)]
+
+
+@pytest.mark.asyncio
+async def test_a_person_who_lost_reach_to_a_row_keeps_their_control_on_another_row(
+    catalog, engines, released, monkeypatch
+):
+    """Only the rows named: the person's control on a row they still reach is neither released nor stopped."""
+    ts = _server()
+    on_lost = await _start(ts, _pipeline())
+    on_kept = await _start(ts, _other())
+    _on_row(on_lost, 'row-1')
+    _on_row(on_kept, 'row-2')
+    stopped = _stops(ts, monkeypatch)
+
+    ended = ts.reach_lost('user-a', ['row-1'])
+    await _drain(ts)
+
+    assert ended == 1
+    assert stopped == [(on_lost.key, UNREACHABLE)]
+    assert released == [(on_lost.task, on_lost.key)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', HOLDS)
+async def test_a_person_who_lost_reach_has_the_iglobals_of_their_running_control_released(
+    catalog, engines, released, monkeypatch, how
+):
+    """Failing first: the slot built from the row kept serving the person after they lost reach to it."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    _hold_old_global(control, monkeypatch, how)
+    engine = control.task
+    stopped = _stops(ts, monkeypatch)
+
+    assert ts.reach_lost('user-a', ['row-1']) == 1
+    await _drain(ts)
+
+    # None: every configuration of the control, every caller's slot of it
+    assert released == [(engine, control.key)] and released.keys == [None]
+    assert stopped == [(control.key, UNREACHABLE)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['starting', 'moved', 'dormant'])
+async def test_a_person_who_lost_reach_has_their_starting_or_waiting_control_ended(
+    catalog, engines, released, monkeypatch, how
+):
+    """Its engine holds no IGlobal, but its next node or request would fetch the row: it goes, with nothing released."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    if how == 'starting':
+        monkeypatch.setattr(control.task, 'state', EngineState.STARTING)
+    else:
+        _waiting(control, monkeypatch, how)
+    stopped = _stops(ts, monkeypatch)
+
+    assert ts.reach_lost('user-a', ['row-1']) == 1
+    await _drain(ts)
+
+    assert stopped == [(control.key, UNREACHABLE)] and released == []
+
+
+@pytest.mark.asyncio
+async def test_a_control_on_the_row_only_through_another_callers_fetch_is_not_ended(
+    catalog, engines, released, monkeypatch
+):
+    """A row another caller's fetch chose on the person's control (``caller_rows``) is not the control's own."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control, 'row-2')
+    control.caller_rows.add('row-1')
+    stopped = _stops(ts, monkeypatch)
+
+    assert ts.reach_lost('user-a', ['row-1']) == 0
+    await _drain(ts)
+
+    assert stopped == [] and released == []
+
+
+@pytest.mark.asyncio
+async def test_an_empty_row_list_does_nothing(catalog, engines, released, monkeypatch):
+    """No rows named: no control of the person is touched, whatever rows it runs on."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    stopped = _stops(ts, monkeypatch)
+
+    assert ts.reach_lost('user-a', []) == 0
+    await _drain(ts)
+
+    assert stopped == [] and released == []
+    assert ts._task_control[control.key] is control
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'user_id, row_ids',
+    [('', ['row-1']), ('user-a', ['']), ('user-a', ['r' * 257]), ('user-a', 'row-1')],
+    ids=['no-user', 'empty-row', 'long-row', 'one-string'],
+)
+async def test_an_id_the_bus_would_not_carry_is_refused_before_anything_is_done(
+    catalog, engines, released, monkeypatch, user_id, row_ids
+):
+    """Each id is checked as the bus checks it, before any control is touched."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    stopped = _stops(ts, monkeypatch)
+
+    with pytest.raises(ValueError):
+        ts.reach_lost(user_id, row_ids)
+    await _drain(ts)
+
+    assert stopped == [] and released == []
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_found_the_row_before_the_person_lost_reach_is_refused_at_its_registration(
+    catalog, engines, released, monkeypatch
+):
+    """Failing first: the start found the row for the person, who lost reach to it before the control was registered:
+    the event's walk found no control, and the run would have gone on using the row.
+    """
+    ts = _server()
+    limit_of = ts._concurrency_limit_of
+
+    async def lost_meanwhile(control):
+        _on_row(control)
+        assert ts.reach_lost('user-a', ['row-1']) == 0
+        return await limit_of(control)
+
+    ts._concurrency_limit_of = lost_meanwhile
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _pipeline())
+
+    assert getattr(refused.value, 'reason', None) == UNREACHABLE
+    assert not ts._task_control.values()

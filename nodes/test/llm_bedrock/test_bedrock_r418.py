@@ -88,8 +88,6 @@ def _config(**overrides) -> dict:
             'modelTotalTokens': 200000,
             'modelOutputTokens': 1024,
         },
-        'accessKey': 'AKIDEXAMPLE',
-        'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
     config.update(overrides)
@@ -115,18 +113,20 @@ def test_validate_makes_no_call_to_aws(offline, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    'blank, named',
+    'stored, named',
     [
-        ({'accessKey': '   '}, '"accessKey" is required'),
-        ({'secretKey': '   '}, '"secretKey" is required'),
-        ({'accessKey': ' ', 'secretKey': ' '}, '"accessKey" is required; "secretKey" is required'),
+        ({'accessKey': 'AKIDEXAMPLE'}, 'unknown config key "accessKey"'),
+        ({'secretKey': 'secret-example'}, 'unknown config key "secretKey"'),
+        (
+            {'accessKey': 'AKIDEXAMPLE', 'secretKey': 'secret-example'},
+            'unknown config key "accessKey"; unknown config key "secretKey"',
+        ),
     ],
 )
-def test_a_blank_key_is_refused_by_the_schema_and_builds_no_client_or_session(offline, monkeypatch, blank, named):
-    # The schema's required check counts a key of spaces as missing, as it counts an empty one.
-    # Whatever the keys hold, save time builds nothing that could sign with them or with the
-    # server's identity, and a blank key is named by its setting, never by an environment variable
-    validator, warned = _validator(monkeypatch, _config(**blank))
+def test_a_key_stored_in_the_nodes_settings_is_refused_by_name_and_builds_nothing(offline, monkeypatch, stored, named):
+    # The keys are the AWS connection's: a stored pipeline that still holds one in the node's
+    # settings is refused naming the setting, and save time builds nothing that could sign with it
+    validator, warned = _validator(monkeypatch, _config(**stored))
     with pytest.raises(ConfigError, match=named):
         validator.validateConfig(syntaxOnly=False)
     assert warned == []
@@ -187,13 +187,13 @@ class _View(dict):
 
 def test_a_model_that_is_not_text_is_a_warning_and_a_missing_one_is_no_exception(offline, monkeypatch):
     validator, warned = _validator(monkeypatch, _config())
-    validator._config_restricted = _View(accessKey='AKIDEXAMPLE', secretKey='secret-example', customModel=7)
+    validator._config_restricted = _View(customModel=7)
     validator.validateConfig(syntaxOnly=False)
     assert warned == [
         "Enter a full Bedrock model identifier (e.g., 'anthropic.claude-3-7-sonnet-20250219-v1:0') or an ARN"
     ]
 
     validator, warned = _validator(monkeypatch, _config())
-    validator._config_restricted = _View(accessKey='AKIDEXAMPLE', secretKey='secret-example')
+    validator._config_restricted = _View()
     validator.validateConfig(syntaxOnly=False)
     assert warned == []

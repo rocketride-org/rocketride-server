@@ -112,9 +112,9 @@ const styles = {
 
 /** Mark palette per state (the Store card's exact grammar; pending is the hollow ring of mockup 2.10). */
 const MARK: Record<RequirementState, { bg: string; fg: string; glyph: string; ring?: string }> = {
-	pass: { bg: 'rgba(34,153,84,0.14)', fg: 'var(--rr-color-success)', glyph: '✓' },
-	warn: { bg: 'rgba(232,185,49,0.18)', fg: 'var(--rr-color-warning)', glyph: '!' },
-	fail: { bg: 'rgba(244,67,54,0.14)', fg: 'var(--rr-color-error)', glyph: '✕' },
+	pass: { bg: 'color-mix(in srgb, var(--rr-color-success) 14%, transparent)', fg: 'var(--rr-color-success)', glyph: '✓' },
+	warn: { bg: 'color-mix(in srgb, var(--rr-color-warning) 18%, transparent)', fg: 'var(--rr-color-warning)', glyph: '!' },
+	fail: { bg: 'color-mix(in srgb, var(--rr-color-error) 14%, transparent)', fg: 'var(--rr-color-error)', glyph: '✕' },
 	pending: { bg: 'transparent', fg: 'var(--rr-text-disabled)', glyph: '', ring: '1px solid var(--rr-border)' },
 };
 

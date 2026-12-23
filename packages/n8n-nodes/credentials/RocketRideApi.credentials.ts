@@ -67,6 +67,9 @@ export class RocketRideApi implements ICredentialType {
 			// Honor the same `Ignore SSL Issues` toggle a node run applies, so Test
 			// and Run make identical TLS decisions on self-signed HTTPS gateways.
 			skipSslCertificateValidation: '={{$credentials.ignoreSslIssues}}',
+			// Refuse redirects on the authenticated probe: n8n-core 1.94–2.0
+			// re-attaches Authorization across redirected origins.
+			disableFollowRedirect: true,
 		},
 	};
 }

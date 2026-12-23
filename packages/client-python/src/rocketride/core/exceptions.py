@@ -50,74 +50,70 @@ Usage:
         # Handle any other RocketRide errors
 """
 
-from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from typing_extensions import NotRequired, TypedDict
 
-#: The Settings section of the Agent Connections group's landing: where a
-#: ``TASK_AUTH_REQUIRED`` refusal sends a person when it names no agent. The
-#: server's ``CONNECTIONS_LANDING_SECTION``, the same value, so the section an
+from ..types.consent import ConsentQuestion, ConsentReason
+from ..types.credentials import ScopeShortfall
+from ..types.service import CREDENTIAL_BINDING_REASON
+
+#: The Settings section of the Agent Connections page: where a
+#: ``TASK_AUTH_REQUIRED`` refusal's ``authUrl`` sends a person. The server's
+#: ``CONNECTIONS_LANDING_SECTION``, the same value, so the section an
 #: ``authUrl`` names is the one the Settings page lists.
 CONNECTIONS_LANDING_SECTION = 'agent-connections:agents'
 
-#: An agent's section is this prefix and its key (the server's ``CONNECTIONS_AGENT_SECTION``).
-_CONNECTIONS_AGENT_SECTION = 'agent-connections:agent:'
-
-
-def agent_connections_section(pipeline_key: str) -> str:
-    """
-    The Settings section of an agent's Agent Connections page: where a ``TASK_AUTH_REQUIRED`` refusal sends a person for its ``pipelineKey``.
-
-    The key is escaped as ``encodeURIComponent`` escapes it, as the server
-    writes it into ``authUrl``.
-
-    Args:
-        pipeline_key: The agent's key (a refusal's ``pipelineKey``).
-
-    Returns:
-        The section id, such as ``agent-connections:agent:dev%3AdocBrain``.
-    """
-    return _CONNECTIONS_AGENT_SECTION + quote(pipeline_key, safe="!~*'()")
+#: The levels a connection may belong to, as a refusal names them.
+_LEVELS = ('user', 'team', 'org')
 
 
 class MissingCredential(TypedDict):
     """
-    One node a run cannot start for want of a connection: one entry of a ``TASK_AUTH_REQUIRED`` refusal's ``missing``.
+    One node a run cannot start for want of its connection: one entry of a ``TASK_AUTH_REQUIRED`` refusal's ``missing``.
+
+    A node names its connection in its config (``"connection": "<name>"``).
+    The name is found as the caller's own, else their home team's, else the
+    organization's; a connection of that name that is disabled, needs signing
+    in again, or does not allow what the node asks for refuses the run. So
+    does one its owner has not allowed for the run (a ``ConsentReason``), the
+    question then carried by ``DAPException.consent``.
 
     Attributes:
         node: The node's component id in the pipeline.
+        title: The node's title for people: the name the pipeline gives the
+            component, else its service's title.
         type: The credential type the node declares (a provider, such as ``qdrant``).
-        reason: Why it cannot run, in words a person reads.
-        scopes: The scope names and targets the node needs. Beside
-            ``credentialId``: what that connection is missing. Without it:
-            everything the node needs, read from the pipeline, never
-            anything of a connection. A per-call node's can hold
-            ``/per-call``: a marker for any target its connection lists,
-            never a name to allow (``allow`` refuses it); for a connection
-            the person can view that lists no target it is the whole list,
-            and the connection must list a target, or another be chosen.
-        credentialId: For a connection that does not allow enough: that
-            connection's id. Absent when the connection chosen for the node
-            is not one the person can view (their credentials ``list`` does
-            not show it, or the run is another person's), and on every
-            other reason.
-        text: The node's sentence, as the refusal's message words it (the
-            node id, its type and what it lacks, such as
-            ``"db_1" (postgres: ...)``). Absent from an older server.
+        label: The type's display name (``Qdrant``).
+        name: The connection name the node's config gives; absent for
+            ``no_connection_name``.
+        reason: Why the node cannot run (``CREDENTIAL_BINDING_REASON`` or ``ConsentReason``).
+        pipe: For an app's question: the pipeline file the node is in.
+        level: Whose connection the name found: ``user`` (the caller's own),
+            ``team`` (their home team's) or ``org``; present when one was found.
+        credentialId: The connection the name found, when the caller may see it.
+        scopes: For ``not_allowed``: each setting the node asks for a value
+            of that the connection does not allow, with that value.
+        text: One sentence saying why, in the server's words, naming the
+            node's connection (``Sales DB (yours) is disabled``).
     """
 
     node: str
+    title: NotRequired[str]
     type: str
-    reason: str
-    scopes: NotRequired[List[str]]
+    label: str
+    name: NotRequired[str]
+    reason: Union[CREDENTIAL_BINDING_REASON, ConsentReason]
+    pipe: NotRequired[str]
+    level: NotRequired[Literal['user', 'team', 'org']]
     credentialId: NotRequired[str]
-    text: NotRequired[str]
+    scopes: NotRequired[List[ScopeShortfall]]
+    text: str
 
 
 def _missing_in(value: Any) -> Tuple[MissingCredential, ...]:
     """
-    The ``missing`` entries of a packet: each with a string ``node``, ``type`` and ``reason``, copied.
+    The ``missing`` entries of a packet: each with a string ``node``, ``type``, ``label``, ``reason`` and ``text``, copied.
 
     Args:
         value: The packet's ``missing`` (anything).
@@ -135,21 +131,69 @@ def _missing_in(value: Any) -> Tuple[MissingCredential, ...]:
     for raw in value:
         if not isinstance(raw, dict):
             continue
-        node, kind, reason = raw.get('node'), raw.get('type'), raw.get('reason')
-        if not (isinstance(node, str) and isinstance(kind, str) and isinstance(reason, str)):
+        node, kind, label, reason, text = (raw.get(key) for key in ('node', 'type', 'label', 'reason', 'text'))
+        if not all(isinstance(part, str) for part in (node, kind, label, reason, text)):
             continue
-        entry: MissingCredential = {'node': node, 'type': kind, 'reason': reason}
-        scopes = raw.get('scopes')
-        if isinstance(scopes, (list, tuple)):
-            entry['scopes'] = [scope for scope in scopes if isinstance(scope, str)]
+        entry: MissingCredential = {'node': node, 'type': kind, 'label': label, 'reason': reason, 'text': text}
+        title = raw.get('title')
+        if isinstance(title, str):
+            entry['title'] = title
+        name = raw.get('name')
+        if isinstance(name, str):
+            entry['name'] = name
+        pipe = raw.get('pipe')
+        if isinstance(pipe, str):
+            entry['pipe'] = pipe
+        level = raw.get('level')
+        if level in _LEVELS:
+            entry['level'] = level
         credential_id = raw.get('credentialId')
         if isinstance(credential_id, str):
             entry['credentialId'] = credential_id
-        text = raw.get('text')
-        if isinstance(text, str):
-            entry['text'] = text
+        scopes = raw.get('scopes')
+        if isinstance(scopes, (list, tuple)):
+            # A shortfall names its setting; its value is kept as given
+            entry['scopes'] = [
+                {'field': scope['field'], 'value': scope.get('value')}
+                for scope in scopes
+                if isinstance(scope, dict) and isinstance(scope.get('field'), str)
+            ]
         entries.append(entry)
     return tuple(entries)
+
+
+def _consent_in(value: Any) -> Optional[ConsentQuestion]:
+    """
+    The question of a packet: its subject and each well-formed use, kept as the server sent them.
+
+    Args:
+        value: The packet's ``consent`` (anything).
+
+    Returns:
+        The question; None for anything that is not one, or one with no well-formed use.
+    """
+    # Step 1: a subject with its publisher and name
+    if not isinstance(value, dict):
+        return None
+    subject, uses = value.get('subject'), value.get('uses')
+    if not isinstance(subject, dict) or not isinstance(uses, (list, tuple)):
+        return None
+    if subject.get('kind') not in ('pipeline', 'app') or not all(
+        isinstance(subject.get(key), str) for key in ('publisherOrgId', 'name')
+    ):
+        return None
+
+    # Step 2: each use that names its node, its connection, whose it is and where its answer stands
+    kept = [
+        use
+        for use in uses
+        if isinstance(use, dict)
+        and all(isinstance(use.get(key), str) for key in ('node', 'type', 'name', 'connectionId'))
+        and use.get('level') in _LEVELS
+        and isinstance(use.get('answerable'), bool)
+        and isinstance(use.get('granted'), bool)
+    ]
+    return {'subject': subject, 'uses': kept} if kept else None
 
 
 class DAPException(Exception):
@@ -210,8 +254,8 @@ class DAPException(Exception):
 
         Task failures carry one (``TASK_NOT_REGISTERED``, ``TASK_AMBIGUOUS``,
         ``TASK_COMPLETED``, ``TASK_STOPPED``; ``TASK_AUTH_REQUIRED`` when
-        nodes have no connection to use, listed in ``missing``, with
-        ``authUrl`` and ``pipelineKey``);
+        nodes cannot run on the connection they name, listed in ``missing``,
+        with ``authUrl``);
         classify on it rather than on the message text, which is written for
         people.
         """
@@ -232,36 +276,51 @@ class DAPException(Exception):
     @property
     def missing(self) -> Tuple[MissingCredential, ...]:
         """
-        The nodes a ``TASK_AUTH_REQUIRED`` refusal names, so a caller asks for them all at once.
+        The nodes a ``TASK_AUTH_REQUIRED`` refusal names, so a caller fixes them all at once.
 
-        Every node of the pipeline that has no connection it may use, one
-        entry each (:class:`MissingCredential`). Empty for any other failure,
-        or a server that predates the field.
+        Every node of the pipeline that cannot run on the connection it
+        names, one entry each (:class:`MissingCredential`). Empty for any
+        other failure.
         """
         return _missing_in(self.dap_result.get('missing'))
 
     @property
+    def reason(self) -> Optional[str]:
+        """
+        Why a refusal was made when no node is to blame, so ``missing`` is empty, or None.
+
+        ``publisher_left`` on a ``TASK_AUTH_REQUIRED`` refusal of a personal
+        publication's run with no person (a schedule, a webhook, a run-now)
+        whose publisher is no longer a member of the organization. None when
+        the packet carries none.
+        """
+        reason = self.dap_result.get('reason')
+        return reason if isinstance(reason, str) and reason else None
+
+    @property
     def authUrl(self) -> Optional[str]:
         """
-        Where a person chooses the connections a ``TASK_AUTH_REQUIRED`` refusal names, or None.
+        Where a person manages the connections a ``TASK_AUTH_REQUIRED`` refusal names, or None.
 
-        The cloud's Settings, at the agent's Agent Connections page. None on
-        a server with no public web origin (OSS, desktop): open Settings ›
+        The cloud's Settings, at the Agent Connections page. None on a
+        server with no public web origin (OSS, desktop): open Settings ›
         Agent Connections there instead.
         """
         url = self.dap_result.get('authUrl')
         return url if isinstance(url, str) and url else None
 
     @property
-    def pipelineKey(self) -> Optional[str]:
+    def consent(self) -> Optional[ConsentQuestion]:
         """
-        The agent (pipeline) a ``TASK_AUTH_REQUIRED`` refusal is about, or None.
+        The question a ``TASK_AUTH_REQUIRED`` refusal carries, or None.
 
-        Its key as its connections are kept: the ``key`` of its
-        ``AgentConnections`` entry (``client.credentials``).
+        Sent when connections their owners have not allowed would be handed to an agent from another
+        organization or to a node that is not a platform node: the subject and every use that needs consent, each
+        with whether the person may answer for it (``answerable``) and whether it is allowed already
+        (``granted``). Answer it with ``client.consent.answer``, or ``client.consent.request`` for the uses an
+        admin must allow. None on any other failure.
         """
-        key = self.dap_result.get('pipelineKey')
-        return key if isinstance(key, str) and key else None
+        return _consent_in(self.dap_result.get('consent'))
 
     @property
     def field(self) -> Optional[str]:

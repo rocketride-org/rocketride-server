@@ -22,69 +22,63 @@
 
 """A node's credential on its control (egress proxy plan §4; credentials add-on spec §1, §2, §4, §5, §6).
 
-A node whose service declares a ``credentials`` block runs on the keyring row
-a level chose for it: the ``.pipe`` names none. When a spec is put on a
-control the server resolves each such node's row (the person's own choice,
-else their home team's, else the org's; nothing is chosen for anyone), its
-scopes (catalog
-names that travel in the label, and targets read from its config that never
-do) and the value its config carries under the reserved key ``credential``,
-which names the control. The stored config never holds that value, a
-pipeline that writes the key is refused, and every node with no row is named
-in one refusal. What each node needs is recorded as the pipeline's
-requirements, a refused run's too. The global key hashes the value, so a control with a
-credential gets an IGlobal of its own while two controls without one still
-share.
+A node whose service declares a ``credentials`` block names its connection at
+the root of its config (``"connection": "work"``). When a spec is put on a
+control the server looks each such node's name up on the run's levels, and
+resolves its scopes (catalog names that travel in the label, and targets read
+from its config that never do) and the value its config carries under the
+reserved key ``credential``, which names the control. The stored config never
+holds that value, a pipeline that writes the key is refused, and every node
+that cannot run is named in one refusal, told to each person only as far as
+their own credentials list shows the connection. The global key hashes the
+value, so a control with a credential gets an IGlobal of its own while two
+controls without one still share.
 """
 
 from __future__ import annotations
 
 import contextlib
 import copy
+import dataclasses
 import json
-import re
 import threading
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
 import rocketlib
 
 from ai.common import node_config
-from ai.credentials.credential_types import CredentialTypes, load_credential_types
-from ai.credentials.keyring import AccountRef, set_keyring_backend
+from ai.credentials.credential_types import CredentialTypes
+from ai.credentials.keyring import AccountRef, name_key, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
-from ai.modules.task.task_control import TaskControl, global_key_of
+from ai.modules.task.task_control import DeploymentRef, global_key_of
 from ai.modules.task.task_credentials import (
-    PER_CALL_SCOPE,
-    REASON_LISTS_NOTHING,
-    REASON_NEEDS_ACCESS,
-    REASON_NO_KEYRING,
-    REASON_CHOICE_UNUSABLE,
-    REASON_NONE,
-    REASON_NOT_CHOSEN,
+    CONNECTION_DISABLED,
+    CONNECTION_MISMATCH,
     KEYRING_SILENT,
-    MAX_PIPELINE_KEY,
+    NAME_NOT_FOUND,
+    NO_CONNECTION_NAME,
+    NO_KEYRING,
+    NOT_ALLOWED,
+    REASON_CODES,
+    SIGN_IN_NEEDED,
+    UNAVAILABLE,
     CredentialDecl,
-    CredentialMissing,
+    Mismatch,
     NodeCredential,
     NodeScopes,
     ScopeField,
-    ScopeMap,
     check_credentials,
     credential_decl,
-    is_dev_key,
-    ladder_account,
-    needs_beyond,
+    look_up,
+    match_problem,
+    missing_text,
+    node_refusal,
     node_scopes,
-    requirement,
-    pipeline_key,
-    pipeline_key_for,
-    pipeline_requirements,
+    not_allowed,
     read_scopes,
-    record_requirements,
-    select_account,
 )
 from ai.modules.task.types import TaskError
 
@@ -108,15 +102,9 @@ serving = sharing.serving
 #: A vector store whose service declares a qdrant credential.
 STORE = 'rocketride.store_q'
 
-#: Its credentials block, a reference to the shared qdrant type: a fixed name, a field value and a field map.
-BLOCK = {
-    'type': 'qdrant',
-    'scopes': [
-        'read',
-        {'field': 'collection'},
-        {'field': 'access', 'map': {'readonly': ['points_read'], 'write': ['points_read', 'points_write']}},
-    ],
-}
+#: Its credentials block, a reference to the shared qdrant type: two settings a connection narrows, a text one
+#: (the collection) and a choice (the access).
+BLOCK = {'type': 'qdrant', 'scopes': [{'field': 'collection', 'segment': True}, {'field': 'access'}]}
 
 #: Its engine-resolved schema: the collection is configuration, ``k`` a parameter.
 SCHEMA = {
@@ -140,134 +128,134 @@ SERVICE = {
     'properties': ['vector.collection', 'store.access', {'base': 'vector.k', 'param': True}],
 }
 
-#: What the tests' connections allow: every name the node may ask for, and the collections the tests use.
-ALLOWED = ('read', 'points_read', 'points_write', 'docs', 'stinky', 'other')
+#: The org, the person, their home team.
+ORG, USER, HOME = 'org-1', 'user-a', 'team-1'
 
-#: The rows the tests' keyring holds: a person's own, their home team's and the org's.
-ROW = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'https://q.example.com'}, ALLOWED)
-OTHER_ROW = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {'url': 'https://t.example.com'}, ALLOWED)
-ORG_ROW = AccountRef('row-3', 'org', 'qdrant', 'org-store', '', {'url': 'https://o.example.com'}, ALLOWED)
+#: Each level's owner in the tests: a connection the keyring holds belongs to its level's owner unless it says otherwise.
+LEVEL_OWNERS = {'user': USER, 'team': HOME, 'org': ORG}
 
-#: A second row of the person's own, for a choice that changes.
-SECOND_ROW = AccountRef('row-2', 'user', 'qdrant', 'second', '', {'url': 'https://s.example.com'}, ALLOWED)
+#: What the tests' connections allow: the collections the tests use, and every access.
+ALLOWED = {'collection': ['docs', 'stinky', 'other'], 'access': '*'}
 
-#: The key the choices and requirements of a dev run of the tests' pipeline are kept under.
-DEV_KEY = 'dev:docBrain'
+#: The name the tests' nodes give their connection.
+WORK = 'work'
 
-#: The refusal of a node whose own connection, which its person sees, does not list its collection "docs".
-LACKS_DOCS = (
-    'The pipeline needs a credential for "{node}" (qdrant: your Qdrant connection chosen for it does not list '
-    'collection docs; add it to that connection, or choose another)'
-)
+#: The connections the tests use: the person's own, their home team's and the org's, each called "work".
+ROW = AccountRef('row-1', 'user', 'qdrant', WORK, '', {'url': 'https://q.example.com'}, ALLOWED)
+TEAM_ROW = AccountRef('row-2', 'team', 'qdrant', WORK, '', {'url': 'https://t.example.com'}, ALLOWED)
+ORG_ROW = AccountRef('row-3', 'org', 'qdrant', WORK, '', {'url': 'https://o.example.com'}, ALLOWED)
 
-#: The refusal of a node whose connection its team chose, which the person told cannot view (case 6).
+#: A second connection of the person's own, under another name.
+SECOND_ROW = AccountRef('row-4', 'user', 'qdrant', 'second', '', {'url': 'https://s.example.com'}, ALLOWED)
+
+#: The refusal of a node whose own connection, which its person sees, does not allow its collection "docs".
+LACKS_DOCS = 'The pipeline needs a credential for "{node}" (qdrant: work (yours) does not allow collection docs)'
+
+#: The refusal of a node whose team connection the person told cannot view.
 TEAM_HIDDEN = (
-    'The pipeline needs a credential for "store_1" (qdrant: the Qdrant connection your team chose for it does not '
-    "allow everything the node needs; ask that team's admin to change it, or choose a connection of your own)"
+    'The pipeline needs a credential for "store_1" (qdrant: work (your team\'s) does not allow everything the node '
+    'needs)'
 )
 
-#: The refusal told to someone other than the run's person, whatever their ladder found: nothing of it (case 7).
+#: The refusal told to someone other than the run's person, whatever their lookup found.
 ANOTHER_PERSON = (
     'The pipeline needs a credential for "store_1" (qdrant: the node has no connection of this type in this run)'
 )
 
-#: Everything the tests' default node needs, from the .pipe: what a refusal lists to anyone who may not see its row.
-FULL_NEEDS = ['read', 'points_read', 'docs']
+#: Every scoped value the tests' default node stores, from the .pipe: what a refusal lists to anyone who may not see
+#: its row.
+FULL_NEEDS = [{'field': 'collection', 'value': 'docs'}, {'field': 'access', 'value': 'readonly'}]
 
-#: The one entry of a node on another person's ladder, whatever that ladder found.
-UNAVAILABLE = {'node': 'store_1', 'type': 'qdrant', 'reason': 'no connection in this run', 'scopes': FULL_NEEDS}
+
+def _bare(message: str) -> str:
+    """
+    The one node's own sentence a refusal's message wraps: what its validation entry and error say.
+
+    Args:
+        message: ``The pipeline needs a credential for "<node>" (<type>: <sentence>)``.
+
+    Returns:
+        ``<sentence>``.
+    """
+    return message.split(': ', 1)[1][:-1]
+
+
+def _missing_entry(node_id: str = 'store_1', reason: str = NOT_ALLOWED, name: Optional[str] = WORK, **rest) -> Dict:
+    """One ``missing`` entry of a STORE node, its ``text`` set aside (``_entries``); its title is its service's."""
+    entry: Dict[str, Any] = {
+        'node': node_id,
+        'title': STORE,
+        'type': 'qdrant',
+        'label': 'Qdrant',
+        'reason': reason,
+        **rest,
+    }
+    if name is not None:
+        entry['name'] = name
+    return entry
+
+
+#: The one entry of a node on another person's run, whatever their lookup found.
+UNAVAILABLE_ENTRY = _missing_entry(reason=UNAVAILABLE)
 
 
 class _Keyring:
     """
-    An in-memory keyring: rows, each level's choices, requirements, and every call with the thread it ran on.
+    An in-memory keyring: connections by id, each with its owner and org, and every call with the thread it ran on.
 
-    ``everyone`` is a row every person has chosen for every node (the
-    tests that are not about choosing run on it); None for no such choice.
+    ``named`` finds a name at the first level that holds a connection of the type by it, names compared without
+    regard to case, whatever its status, as the protocol says. ``get`` answers active connections only. A
+    connection belongs to the owner ``owners`` names, else its level's owner (:data:`LEVEL_OWNERS`), in the org
+    ``orgs`` names, else org-1. No other keyring call exists here, so a call of one fails the test.
     """
 
-    def __init__(self, *rows: AccountRef, everyone: Any = None) -> None:
+    def __init__(self, *rows: AccountRef, owners: Any = None) -> None:
         self.rows: Dict[str, AccountRef] = {row.row_id: row for row in rows}
-        self.choices: Dict[tuple, str] = {}
-        self.everyone = everyone
-        self.needs: Dict[tuple, List[Dict[str, Any]]] = {}
+        self.owners: Dict[str, str] = dict(owners or {})
+        self.orgs: Dict[str, str] = {}
         self.calls: List[tuple] = []
         self.threads = set()
 
-    def _note(self, name: str, **arguments: Any) -> None:
-        self.calls.append((name, arguments))
+    def _note(self, call: str, **arguments: Any) -> None:
+        self.calls.append((call, arguments))
         self.threads.add(threading.get_ident())
+
+    def add(self, row: AccountRef, owner: Optional[str] = None, org: str = ORG) -> AccountRef:
+        """Hold ``row``, owned by ``owner`` (its level's owner when None) in ``org``."""
+        self.rows[row.row_id] = row
+        if owner is not None:
+            self.owners[row.row_id] = owner
+        self.orgs[row.row_id] = org
+        return row
+
+    def named(self, *, org_id, levels, provider, name):
+        self._note('named', org_id=org_id, levels=list(levels), provider=provider, name=name)
+        for kind, owner in levels:
+            for row in self.rows.values():
+                held = (
+                    row.scope,
+                    self.owners.get(row.row_id, LEVEL_OWNERS.get(row.scope)),
+                    self.orgs.get(row.row_id, ORG),
+                )
+                if held == (kind, owner, org_id) and row.provider == provider and name_key(row.name) == name_key(name):
+                    return row
+        return None
 
     def get(self, row_id):
         self._note('get', row_id=row_id)
-        return self.rows.get(row_id)
-
-    def usable(self, *, org_id, user_id, team_id, provider):
-        self._note('usable', org_id=org_id, user_id=user_id, team_id=team_id, provider=provider)
-        # Another type's row too: the server must never count it
-        return [row for row in self.rows.values()] + [AccountRef('row-x', 'org', 'openai', 'llm', '', {}, ())]
+        row = self.rows.get(row_id)
+        return row if row is not None and row.status == 'active' else None
 
     def secret(self, row_id):
         raise AssertionError('a control never reads a secret: only the proxy does')
 
-    def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
-        self._note('choice', owner_kind=owner_kind, owner_id=owner_id, pipeline_key=pipeline_key, node_id=node_id)
-        chosen = self.choices.get((org_id, owner_kind, owner_id, pipeline_key, node_id))
-        return chosen or (self.everyone if owner_kind == 'user' else None)
+    def called(self) -> List[str]:
+        """The names of every call made, in order."""
+        return [name for name, _ in self.calls]
 
-    def set_choice(self, **arguments):
-        raise AssertionError('a run never keeps a choice: only a person does')
-
-    def choose(self, kind: str, owner: str, node_id: str, row_id: str, key: str = DEV_KEY) -> None:
-        """Keep one level's choice, as ``rrext_credentials`` ``choose`` would have."""
-        self.choices[('org-1', kind, owner, key, node_id)] = row_id
-
-    def put_requirements(self, *, org_id, pipeline_key, nodes, recorded_by=None):
-        self._note('put_requirements', org_id=org_id, pipeline_key=pipeline_key, recorded_by=recorded_by)
-        self.needs[self._needs_key(org_id, pipeline_key, recorded_by)] = [dict(node) for node in nodes]
-
-    def requirements(self, *, org_id, pipeline_key=None):
-        self._note('requirements', org_id=org_id, pipeline_key=pipeline_key)
-        return [
-            {'pipeline_key': held[1], 'recorded_by': held[2] if len(held) > 2 else None, **node}
-            for held, nodes in self.needs.items()
-            if held[0] == org_id and pipeline_key in (None, held[1])
-            for node in nodes
-        ]
-
-    @staticmethod
-    def _needs_key(org_id, pipeline_key, recorded_by):
-        """``(org, key)`` for rows recorded for nobody, ``(org, key, person)`` for a person's."""
-        return (org_id, pipeline_key) if recorded_by is None else (org_id, pipeline_key, recorded_by)
-
-    def named(self, name: str) -> List[Dict[str, Any]]:
-        """The arguments of every call of one name, in order."""
-        return [arguments for called, arguments in self.calls if called == name]
-
-
-class _Egress:
-    """The running egress service, as far as a control reads it: each node's value, and every forget."""
-
-    #: The types it serves: the tests' store's, and the LLM nodes'
-    SERVED = (
-        'qdrant',
-        'openai',
-        'anthropic',
-        'gemini',
-        'mistral',
-        'xai',
-        'perplexity',
-        'deepseek',
-        'dashscope',
-        'openai_compatible',
-        'nebius',
-    )
-
-    def __init__(self) -> None:
-        self.forgotten: List[str] = []
-
-    def forget_control(self, control_id):
-        self.forgotten.append(control_id)
+    def levels_asked(self) -> List[List[tuple]]:
+        """The levels of every ``named`` call, in order."""
+        return [arguments['levels'] for name, arguments in self.calls if name == 'named']
 
 
 @pytest.fixture
@@ -291,37 +279,23 @@ def stores(catalog, monkeypatch):
 
 
 @pytest.fixture
-def keyring(monkeypatch):
-    """
-    The registered keyring, holding ROW, which every person chose for every node; removed after.
-
-    A published or app key's rows are the served-versions recompute's
-    (``served_requirements``), which a run only asks for: each ask is
-    recorded in ``ring.recomputes`` as ``(org, key)``.
-    """
-    from ai.modules.task import served_requirements
-
-    ring = _Keyring(ROW, everyone=ROW.row_id)
-    ring.recomputes = []
-    ring.publishers = []
-
-    async def on_run(org_id, key, served_org=''):
-        ring.recomputes.append((org_id, key))
-        ring.publishers.append(served_org)
-
-    monkeypatch.setattr(served_requirements, 'on_run', on_run)
+def keyring():
+    """The registered keyring, holding ROW (the person's own "work"); removed after."""
+    ring = _Keyring(ROW)
     set_keyring_backend(ring)
     yield ring
     set_keyring_backend(None)
 
 
-def _node(node_id: str = 'store_1', **config: Any) -> Dict[str, Any]:
-    """A STORE component reading the webhook's questions."""
+def _node(node_id: str = 'store_1', connection: Optional[str] = WORK, **config: Any) -> Dict[str, Any]:
+    """A STORE component reading the webhook's questions, naming ``connection`` (no name when None)."""
+    if connection is not None:
+        config = {'connection': connection, **config}
     return {'id': node_id, 'provider': STORE, 'config': config, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
 
 
 def _stored(*nodes: Dict[str, Any], project_id: str = 'docBrain') -> Dict[str, Any]:
-    """The webhook -> prompt pipeline with STORE nodes beside the prompt (one by default)."""
+    """The webhook -> prompt pipeline with STORE nodes beside the prompt (one naming "work" by default)."""
     pipeline = _pipeline(project_id=project_id)
     pipeline['components'].extend(nodes or [_node()])
     return pipeline
@@ -332,25 +306,25 @@ def _proxied():
     return _server()
 
 
-def _wire(error: TaskError) -> Dict[str, Any]:
+def _entries(error: TaskError) -> List[Dict[str, Any]]:
     """
-    A refusal's wire fields, each ``missing`` entry's own sentence checked and set aside.
+    A refusal's ``missing`` entries, each entry's own sentence checked and set aside.
 
-    Every entry carries ``text``, the sentence the message joins for it: checked here to be
-    exactly one of the message's parts, then left out so the entries compare as they did.
+    Every entry carries ``label`` and ``text``, the bare sentence, which names no node: checked here
+    to be, wrapped with its node and type (``node_refusal``), exactly one of the message's parts,
+    then left out so the entries compare by their fields.
     """
-    fields = dict(error.wire_fields())
-    if 'missing' in fields:
-        message = str(error)
-        for entry in fields['missing']:
-            assert entry['text'].startswith(f'"{entry["node"]}" ({entry["type"]}: ') and entry['text'] in message
-        fields['missing'] = [
-            {key: value for key, value in entry.items() if key != 'text'} for entry in fields['missing']
-        ]
-    return fields
+    message = str(error)
+    entries = list(error.wire_fields().get('missing') or [])
+    for entry in entries:
+        assert isinstance(entry.get('label'), str) and entry['label'], entry
+        assert isinstance(entry.get('text'), str) and entry['text'], entry
+        assert entry['node'] not in entry['text'], entry
+        assert node_refusal(entry) in message, entry
+    return [{key: value for key, value in entry.items() if key != 'text'} for entry in entries]
 
 
-async def _start_told(ts, pipeline, told=None, *, user='user-a', team='team-1'):
+async def _start_told(ts, pipeline, told=None, *, user=USER, team=HOME):
     """
     Start a dev control as ``user`` the way on_execute does: the refusal goes to ``told``, by default their own session.
 
@@ -364,24 +338,11 @@ async def _start_told(ts, pipeline, told=None, *, user='user-a', team='team-1'):
         client_id=user,
         user_id=user,
         team_id=team,
-        org_id='org-1',
-        run_kind='dev',
+        org_id=ORG,
         developer_id='acme',
         owner_account=told or _caller(user),
     )
     return ts._task_control[result['token']]
-
-
-def _control(*nodes: Dict[str, Any], user: str = 'user-a') -> TaskControl:
-    """A control of ``user`` (none: a run with no caller) on the STORE pipeline, as select_account reads one."""
-    return TaskControl(
-        developer_id='acme',
-        project_id='docBrain',
-        orgId='org-1',
-        userId=user,
-        env_team='team-1',
-        pipeline=_stored(*nodes),
-    )
 
 
 # =============================================================================
@@ -389,17 +350,10 @@ def _control(*nodes: Dict[str, Any], user: str = 'user-a') -> TaskControl:
 # =============================================================================
 
 
-def test_a_block_reads_into_its_type_and_three_forms_of_scope():
+def test_a_block_reads_into_its_type_and_each_scoped_setting_with_its_kind():
     decl = credential_decl(SERVICE, SCHEMA)
 
-    assert decl == CredentialDecl(
-        'qdrant',
-        (
-            'read',
-            ScopeField('collection'),
-            ScopeMap('access', (('readonly', ('points_read',)), ('write', ('points_read', 'points_write')))),
-        ),
-    )
+    assert decl == CredentialDecl('qdrant', (ScopeField('collection', 'text', True), ScopeField('access', 'choice')))
     assert credential_decl({'properties': []}, SCHEMA) is None and credential_decl(None) is None
 
 
@@ -411,22 +365,18 @@ def test_a_block_declaring_a_type_of_its_own_is_read_for_its_type_and_scopes_onl
         'properties': ['acme.url', 'acme.apikey'],
         'origin': '$url',
         'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
-        'scopes': ['read'],
+        'scopes': [{'field': 'collection'}],
     }
     acme = {
         'label': 'Acme',
-        'properties': [
-            {'name': 'url', 'path': 'url'},
-            {'name': 'apikey', 'path': 'apikey', 'secret': True},
-            {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'item': {'name': 'scope', 'type': 'string'}},
-        ],
+        'properties': [{'name': 'url', 'path': 'url'}, {'name': 'apikey', 'path': 'apikey', 'secret': True}],
         'origin': '$url',
         'auth': declared['auth'],
     }
     types = CredentialTypes.from_mapping({'acme': acme}, strict=True)
 
     assert credential_decl({'credentials': declared}, SCHEMA, types, {'acme': acme}) == CredentialDecl(
-        'acme', ('read',)
+        'acme', (ScopeField('collection'),)
     )
 
 
@@ -451,27 +401,29 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
         ({'credentials': [BLOCK, BLOCK]}, 'at most one credential'),
         (_breaking(type='nosuch'), 'no credential type the server knows'),
         (_breaking(type='Qdrant'), 'lowercase'),
-        (_breaking(scopes=['Read.All']), 'lowercase'),
-        (_breaking(scopes=[{'field': 'access', 'map': {'readonly': ['Bad-Name'], 'write': []}}]), 'lowercase'),
-        (_breaking(scopes=[{'field': 'nosuch'}]), 'no field of the node'),
-        (_breaking(scopes=[{'field': 'k'}]), 'is a parameter'),
-        (_breaking(scopes=[{'field': 'access', 'map': {'readonly': ['points_read']}}]), 'lists nothing for write'),
-        (_breaking(scopes=[{'field': 'collection', 'map': {'docs': ['points_read']}}]), 'not an enum'),
-        (_breaking(scopes=[{'collection': True}]), 'names a "field"'),
-        (_breaking(scopes='read'), 'is a list of scopes'),
-        (_breaking(scopes=1), 'is a list of scopes'),
+        (_breaking(scopes=['write', {'field': 'collection'}]), r"is \{\"field\": \"<setting>\"\}, not 'write'"),
+        (_breaking(scopes=[{'field': 'collection', 'perCall': True}]), 'the unknown member "perCall"'),
+        (_breaking(scopes=[{'field': 'access', 'map': {'readonly': ['a']}}]), 'the unknown member "map"'),
+        (_breaking(scopes=[{'field': 'collection', 'title': ''}]), '"title" is text'),
+        (_breaking(scopes=[{'field': 'collection', 'title': 3}]), '"title" is text'),
+        (_breaking(scopes=[{'field': 'nosuch'}]), 'no setting of the node'),
+        (_breaking(scopes=[{'field': 'collection'}, {'field': 'collection'}]), 'declared twice'),
+        (_breaking(scopes=[{'collection': True}]), r'is \{"field": "<setting>"\}'),
+        (_breaking(scopes='read'), r'is a list of \{"field": "<setting>"\}'),
+        (_breaking(scopes=1), r'is a list of \{"field": "<setting>"\}'),
     ],
     ids=[
         'two blocks',
         'a type the proxy does not know',
         'a type no label carries',
-        'a fixed name no label carries',
-        'a map name no label carries',
-        'a field the node does not have',
-        'a field that is a parameter',
-        'a map that misses an enum value',
-        'a map on a field that is no enum',
-        'an entry that is neither',
+        'a fixed word',
+        'per call',
+        'a map',
+        'a blank title',
+        'a title that is no text',
+        'a setting the node does not have',
+        'a setting twice',
+        'an entry with no field',
         'scopes as one string, never its letters',
         'scopes as a number',
     ],
@@ -479,6 +431,34 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
 def test_a_block_that_breaks_a_loader_rule_is_refused(service, error):
     with pytest.raises(ValueError, match=error):
         credential_decl(service, SCHEMA)
+
+
+def test_a_process_that_has_not_read_the_declarations_reports_no_type_unknown_and_every_other_problem(monkeypatch):
+    """A seed's engine has no node of its own: a type only the rail's declarations hold is not "unknown" there."""
+    from ai.modules.task import node_store
+    from ai.modules.task.task_credentials import declaration_problems
+
+    # A type only the rail's declarations hold (this test's engine holds every type its node sources declare)
+    services = {'railonly': _breaking(type='railonly'), 'bad': _breaking(type='railonly', scopes=[{'field': 'nosuch'}])}
+    warned: List[str] = []
+    monkeypatch.setattr(node_store, 'warning', warned.append)
+
+    # Not read in this process (the seed): the type is not judged, the scope that is no setting still is
+    monkeypatch.setattr(node_store, '_declarations', None)
+    problems = declaration_problems(services, lambda provider: SCHEMA)
+    assert (
+        len(problems) == 1
+        and problems[0].startswith('The services.json of bad ')
+        and 'no setting of the node' in problems[0]
+    )
+    # The node store's log line on an expansion says the same
+    node_store._report_declaration({**services['railonly'], 'protocol': 'rocketride.railonly://'}, SCHEMA)
+    assert warned == []
+
+    # Read (here: none declared), the server knows its types: one it does not hold is unknown
+    monkeypatch.setattr(node_store, '_declarations', [])
+    problems = declaration_problems(services, lambda provider: SCHEMA)
+    assert [('no credential type the server knows' in problem) for problem in problems] == [True, True]
 
 
 def test_an_unknown_type_names_why_the_declarations_are_not_known_when_they_are_not(monkeypatch):
@@ -533,15 +513,19 @@ def _selected(params: List[str], *, nested: bool = False) -> Dict[str, Any]:
     return {'properties': [mode], 'params': [{'field': field} for field in params]}
 
 
+#: The schema with the collection a parameter: a caller names a collection with each request.
+PARAM_SCHEMA = {**SCHEMA, 'params': [{'field': 'k'}, {'field': 'collection'}]}
+
+
 @pytest.mark.parametrize(
-    'schema, selector',
-    [(_selected(['mode']), 'mode'), (_selected(['outer'], nested=True), 'outer')],
-    ids=['the selector over it', 'a selector over that one'],
+    'schema',
+    [PARAM_SCHEMA, _selected(['mode']), _selected(['outer'], nested=True)],
+    ids=['the setting itself', 'the selector over it', 'a selector over that one'],
 )
-def test_a_scope_field_under_a_selector_that_is_a_parameter_is_refused(schema, selector):
-    """A per-call value would switch the leaf read (a.collection or b.collection), not the control's stored scope."""
-    with pytest.raises(ValueError, match=f'"collection", which lies under "{selector}", a parameter'):
-        credential_decl(_breaking(scopes=[{'field': 'collection'}]), schema)
+def test_a_scoped_setting_may_be_a_parameter_or_lie_under_a_selector_that_is_one(schema):
+    """The node checks every value it uses against its connection, so a caller's value never widens what is allowed."""
+    decl = credential_decl(_breaking(scopes=[{'field': 'collection'}]), schema)
+    assert decl.scopes == (ScopeField('collection'),)
 
 
 @pytest.mark.parametrize('schema', [_selected([]), _selected([], nested=True)], ids=['one selector', 'nested'])
@@ -549,79 +533,21 @@ def test_a_scope_field_under_selectors_that_are_configuration_is_read(schema):
     assert credential_decl(_breaking(scopes=[{'field': 'collection'}]), schema).scopes == (ScopeField('collection'),)
 
 
-# ==== Per-call scopes (D3 amended) ======================================================
-
-#: The schema with collection a parameter (the caller chooses it per call) and a second plain field.
-PER_CALL_SCHEMA = {
-    **SCHEMA,
-    'properties': [*SCHEMA['properties'], {'name': 'second', 'path': 'second', 'type': 'string', 'default': 'x'}],
-    'params': [{'field': 'k'}, {'field': 'collection'}],
-}
-
-
-def test_a_per_call_scope_may_read_a_parameter_and_without_per_call_d3_still_refuses_it():
-    decl = credential_decl(_breaking(scopes=['read', {'field': 'collection', 'perCall': True}]), PER_CALL_SCHEMA)
-    assert decl.scopes == ('read', ScopeField('collection', True))
-    with pytest.raises(ValueError, match='"collection", which is a parameter'):
-        credential_decl(_breaking(scopes=['read', {'field': 'collection'}]), PER_CALL_SCHEMA)
-
-
-@pytest.mark.parametrize(
-    'changes, error',
-    [
-        ({'scopes': [{'field': 'collection', 'perCall': 'yes'}]}, 'takes "perCall": true or false'),
-        (
-            {'scopes': [{'field': 'access', 'perCall': True, 'map': {'readonly': ['points_read']}}]},
-            'never with a map',
-        ),
-        (
-            {'scopes': [{'field': 'collection', 'perCall': True}, {'field': 'second'}]},
-            'A per-call scope is the only scope a node reads from a field',
-        ),
-        ({'type': 'openai', 'scopes': [{'field': 'collection', 'perCall': True}]}, 'holds no scopes'),
-    ],
-    ids=['not a boolean', 'with a map', 'beside another field', 'a type with no scopes'],
-)
-def test_a_per_call_scope_that_breaks_a_rule_is_refused(changes, error):
-    with pytest.raises(ValueError, match=error):
-        credential_decl(_breaking(**changes), PER_CALL_SCHEMA)
-
-
-@pytest.mark.parametrize('collection', ['any-bucket', ''], ids=['a value', 'empty'])
-def test_a_per_call_scope_reads_no_value_so_whatever_the_field_holds_is_no_target(collection):
-    decl = credential_decl(_breaking(scopes=['read', {'field': 'collection', 'perCall': True}]), PER_CALL_SCHEMA)
-    scopes = node_scopes(decl, {'collection': collection}, 'store_1')
-    assert scopes == NodeScopes(('read',), (), True)
-
-
-def test_a_per_call_nodes_requirement_and_refusal_say_any_target_its_connection_lists():
-    decl = credential_decl(_breaking(scopes=['read', {'field': 'collection', 'perCall': True}]), PER_CALL_SCHEMA)
-    scopes = NodeScopes(('read',), (), True)
-    assert requirement('store_1', decl, scopes, 'Store', 'Pipe')['scopes'] == ['read', PER_CALL_SCOPE]
-    entry = CredentialMissing('store_1', 'qdrant', REASON_NOT_CHOSEN).asking(scopes)
-    assert entry['scopes'] == ['read', PER_CALL_SCOPE]
-
-
 @pytest.mark.asyncio
-async def test_a_per_call_node_whose_connection_lists_no_target_is_refused_with_its_own_reason(
-    catalog, engines, stores, keyring, monkeypatch
+async def test_a_node_whose_connection_allows_none_of_its_collection_is_refused_naming_it(
+    catalog, engines, stores, keyring
 ):
-    """Not "needs additional access": no target to allow for; the connection's owner must list one."""
-    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read',))
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, {'access': '*'})
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
         await _start_told(ts, _stored())
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_LISTS_NOTHING, 'scopes': [PER_CALL_SCOPE]}
-    assert _wire(refused.value) == {'missing': [{**entry, 'credentialId': 'row-1'}], 'pipelineKey': DEV_KEY}
-    assert str(refused.value) == (
-        'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection chosen for it lists no '
-        'collection, and the node uses only the collections its connection lists; add one to it, or choose '
-        'another connection)'
-    )
+    assert _entries(refused.value) == [
+        _missing_entry(level='user', credentialId='row-1', scopes=[{'field': 'collection', 'value': 'docs'}]),
+    ]
+    assert str(refused.value) == LACKS_DOCS.format(node='store_1')
     assert len(ts._task_control) == 0
 
 
@@ -633,102 +559,79 @@ def test_a_block_with_no_scopes_or_an_empty_list_has_none():
     assert credential_decl(_breaking(scopes=[]), SCHEMA).scopes == ()
 
 
-def _qdrant_taking(**item: Any) -> Dict[str, Any]:
-    """The engine's types, with Qdrant's scopes field's item declaring ``item`` (an enum, a pattern)."""
-    schemas = copy.deepcopy(dict(load_credential_types()))
-    [scopes] = [prop for prop in schemas['qdrant']['properties'] if prop['path'] == 'scopes']
-    scopes['item'].update(item)
-    return schemas
-
-
-@pytest.mark.parametrize(
-    'service, schemas, error',
-    [
-        # A type with no scopes field knows no scope at all
-        (_breaking(type='openai'), None, "names 'read', but the openai type holds no scopes"),
-        # A type whose scopes field lists its scopes knows those alone: a fixed name, then a map value
-        (SERVICE, {'item': {'enum': ['points_read', 'points_write']}}, "A fixed scope names 'read'"),
-        (
-            SERVICE,
-            {'item': {'enum': ['read', 'points_read']}},
-            'The scope map of "access" names \'points_write\', which is no scope the qdrant type knows',
-        ),
-        # One whose scopes field declares a pattern knows the names that match it
-        (SERVICE, {'item': {'pattern': '^points_'}}, "A fixed scope names 'read'"),
-    ],
-    ids=['a type with no scopes', 'a fixed name it does not list', 'a map value it does not list', 'a pattern'],
-)
-def test_a_fixed_name_or_map_value_the_type_does_not_know_is_refused(service, schemas, error):
-    """Spec §2 rule 3: every fixed name and map value is a scope the type knows, one its scopes field takes."""
-    with pytest.raises(ValueError, match=re.escape(error)):
-        credential_decl(service, SCHEMA, schemas=_qdrant_taking(**schemas['item']) if schemas else None)
-
-
-def test_a_scope_field_on_a_type_with_no_scopes_field_is_refused_and_a_block_asking_none_is_read():
-    """Its targets could never be allowed: every run and validation would ask for access no connection can give."""
-    with pytest.raises(ValueError, match='reads the field "collection", but the openai type holds no scopes'):
-        credential_decl(_breaking(type='openai', scopes=[{'field': 'collection'}]), SCHEMA)
-
-    # Asking no scope of such a type stays valid, whether the list is empty or omitted
+def test_a_type_whose_services_scope_nothing_takes_a_block_asking_none():
     without = _breaking(type='openai')
     del without['credentials']['scopes']
     assert credential_decl(_breaking(type='openai', scopes=[]), SCHEMA) == CredentialDecl('openai')
     assert credential_decl(without, SCHEMA) == CredentialDecl('openai')
 
 
-def test_names_a_types_scopes_field_takes_are_read():
-    taking = _qdrant_taking(enum=['read', 'points_read', 'points_write', 'docs'], pattern='^[a-z_]+$')
-
-    decl = credential_decl(SERVICE, SCHEMA, schemas=taking)
-
-    assert decl == credential_decl(SERVICE, SCHEMA)
-    assert decl.rule.values == frozenset({'read', 'points_read', 'points_write', 'docs'})
-    # A type whose scopes field declares neither (Qdrant's collections) takes any name
-    assert credential_decl(SERVICE, SCHEMA).rule.takes('My Collection')
-
-
-@pytest.mark.parametrize('database', ['read', 'write', ['sales', 'write']])
-def test_a_login_types_database_named_as_a_tier_is_refused(database):
-    """E6 D1: a login connection's tiers and databases share one scopes list, so a database named
-    read or write would grant that tier too: refused at the run and the validation alike.
-    """
-    decl = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
-    with pytest.raises(TaskError) as refused:
-        node_scopes(decl, {'database': database}, 'db_1')
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'db_1'
-    assert "read and write are the tier names; a database with that name can't be granted" in str(refused.value)
-
-
-def test_a_login_types_other_databases_and_a_tier_named_target_of_another_type_pass():
-    login = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
-    assert node_scopes(login, {'database': 'sales'}, 'db_1') == NodeScopes(('write',), ('sales',))
-    # Only a login type shares its list with tiers: a collection named write is a collection
-    other = CredentialDecl('qdrant', (ScopeField('collection'),), None, False)
-    assert node_scopes(other, {'collection': 'write'}, 'store_1').targets == ('write',)
-
-
 def test_a_login_types_database_is_the_one_its_login_opens_stripped_as_the_node_strips_it():
-    """Each database node strips its database field before login, so " sales " asks for sales,
-    and " write " is the tier-named database the lane refuses.
-    """
-    login = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
-    assert node_scopes(login, {'database': ' sales '}, 'db_1') == NodeScopes(('write',), ('sales',))
-    with pytest.raises(TaskError, match='tier names'):
-        node_scopes(login, {'database': ' write '}, 'db_1')
-    with pytest.raises(TaskError, match='not a name'):
-        node_scopes(login, {'database': '   '}, 'db_1')
+    """Each database node strips its database setting before login, so " sales " asks for sales."""
+    login = CredentialDecl('postgres', (ScopeField('database'),), True)
+    assert node_scopes(login, {'database': ' sales '}, 'db_1').values == (('database', 'sales'),)
+    # One left blank is no value: the connection decides (exactly one database, or refused)
+    assert node_scopes(login, {'database': '   '}, 'db_1').values == (('database', None),)
+    # The words read and write are databases like any other: no tier shares the map
+    assert node_scopes(login, {'database': 'write'}, 'db_1').values == (('database', 'write'),)
 
 
-def test_a_target_a_types_scopes_field_cannot_hold_is_refused_naming_the_field_never_the_value():
-    """V3: a collection a connection of the type could never allow, refused at the run and the validation alike."""
-    decl = credential_decl(SERVICE, SCHEMA, schemas=_qdrant_taking(pattern='^[a-z_]+$'))
+def test_a_scoped_setting_may_say_its_value_is_one_path_segment_and_nothing_else():
+    decl = credential_decl(_breaking(scopes=[{'field': 'collection', 'segment': True}, {'field': 'access'}]), SCHEMA)
+    assert [(scope.field, getattr(scope, 'segment', None)) for scope in decl.scopes] == [
+        ('collection', True),
+        ('access', False),
+    ]
+    with pytest.raises(ValueError, match='"segment" is true or false'):
+        credential_decl(_breaking(scopes=[{'field': 'collection', 'segment': 'yes'}]), SCHEMA)
 
-    assert node_scopes(decl, {'collection': 'stinky', 'access': 'readonly'}, 'store_1').targets == ('stinky',)
+
+def test_a_scoped_setting_may_carry_the_title_its_connection_screen_names_it_by():
+    # One type serving several products (Gmail, Drive...) titles each product's setting on its scope
+    decl = credential_decl(
+        _breaking(scopes=[{'field': 'collection', 'segment': True, 'title': 'Qdrant collection'}]), SCHEMA
+    )
+    assert [scope.field for scope in decl.scopes] == ['collection']
+
+
+def test_off_a_path_segment_a_text_value_holding_a_slash_is_read_and_matched_by_a_pattern():
+    """A free-text model id holds "/": stored and checked; a pattern names a family of them."""
+    decl = CredentialDecl('openai_api', (ScopeField('model', 'text'),))
+    read = node_scopes(decl, {'model': 'meta-llama/llama-3-70b'}, 'llm_1')
+    assert read.values == (('model', 'meta-llama/llama-3-70b'),)
+    assert not_allowed({'model': ['meta-llama/*']}, read) == []
+    with pytest.raises(TaskError, match='holds a value no connection can allow'):
+        node_scopes(decl, {'model': 'a%2Fb'}, 'llm_1')
+
+
+def test_a_setting_with_no_value_stored_is_not_judged_by_its_declared_default():
+    """The node checks its default at use: the start refuses an unstored setting only where nothing is allowed."""
+    schema = {
+        'properties': [
+            {'name': 'model', 'path': 'model', 'type': 'string', 'enum': ['m1', 'm2', 'm3'], 'default': 'm2'},
+            {'name': 'database', 'path': 'database', 'type': 'string'},
+        ]
+    }
+    decl = CredentialDecl('acme', (ScopeField('model', 'choice'), ScopeField('database', 'text')))
+
+    scopes = node_scopes(decl, {}, 'node_1', schema)
+
+    assert scopes.values == (('model', None), ('database', None))
+    assert scopes.defaulted == frozenset({'model'})
+    assert not_allowed({'model': ['m1', 'm2'], 'database': ['sales']}, scopes) == []
+    assert not_allowed({'model': ['m1', 'm3'], 'database': ['sales']}, scopes) == []
+    assert not_allowed({'model': [], 'database': ['sales']}, scopes) == [{'field': 'model', 'value': None}]
+
+
+def test_a_choice_value_holding_a_slash_is_read_and_a_text_value_holding_one_is_refused():
+    """A choice is the node's own (a model id such as models/gemini-2.5-pro); a path segment's value is one plain name."""
+    decl = CredentialDecl('gemini', (ScopeField('model', 'choice'), ScopeField('collection', 'text', True)))
+
+    read = node_scopes(decl, {'model': 'models/gemini-2.5-pro', 'collection': 'docs'}, 'llm_1')
+    assert read.values == (('model', 'models/gemini-2.5-pro'), ('collection', 'docs'))
     with pytest.raises(TaskError) as refused:
-        node_scopes(decl, {'collection': ['docs', 'My Collection'], 'access': 'readonly'}, 'store_1')
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-    assert 'collection holds a value a qdrant connection cannot allow' in str(refused.value)
-    assert 'My Collection' not in str(refused.value)
+        node_scopes(decl, {'model': 'models/gemini-2.5-pro', 'collection': 'a/b'}, 'llm_1')
+    assert str(refused.value) == f'Node "llm_1": {target_refusal("collection")}'
 
 
 @pytest.mark.parametrize(
@@ -745,246 +648,79 @@ def test_a_target_the_proxy_could_never_match_is_refused_naming_the_field_never_
     assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
 
 
-def test_a_scopes_pattern_re2_does_not_run_refuses_the_block():
-    """The pattern is the type's and the value the pipeline's: only a linear-time pattern runs on it."""
-    with pytest.raises(ValueError, match="qdrant type's scopes pattern cannot be used"):
-        credential_decl(SERVICE, SCHEMA, schemas=_qdrant_taking(pattern=r'(a)\1'))
-
-
-def test_an_app_id_is_never_part_of_a_key():
-    """A spec run naming an app keys as any unpublished run: the app id is the caller's word, and the body the caller's."""
-    control = _control()
-    control.app_id = 'acme.helpdesk'
-    assert pipeline_key(control) == DEV_KEY == pipeline_key_for('docBrain')
-    assert is_dev_key(pipeline_key(control))
-
-    # A publication keys on its registry name, an app id or not
-    control.run_kind = 'deploy'
-    assert pipeline_key(control) == 'acme.docBrain' == pipeline_key_for('docBrain', 'acme')
-
-
-@pytest.mark.asyncio
-async def test_an_apps_run_reads_its_choices_and_records_its_requirements_under_the_callers_dev_key(
-    catalog, engines, stores, keyring
-):
-    """Naming an app reaches no choice made for anyone else: the person's own, as for any unpublished run."""
-    ts = _proxied()
-    request = {'command': 'execute', 'arguments': {'pipeline': _stored()}}
-    result = await ts.start_task(
-        request,
-        MagicMock(),
-        client_id='user-a',
-        user_id='user-a',
-        team_id='team-1',
-        org_id='org-1',
-        developer_id='acme',
-        app_id='acme.helpdesk',
-    )
-
-    control = ts._task_control[result['token']]
-    assert control.app_id == 'acme.helpdesk' and control.credentials['store_1'].account == ROW
-    assert {call['pipeline_key'] for call in keyring.named('choice')} == {DEV_KEY}
-    # Recorded for the caller, as a dev pipeline's are: no row the whole org sees
-    assert set(keyring.needs) == {('org-1', DEV_KEY, 'user-a')}
-
-
-@pytest.mark.asyncio
-async def test_a_key_longer_than_a_keyring_keeps_is_refused_before_any_keyring_read(catalog, engines, stores, keyring):
-    """No choice could ever be kept under it: a configuration error naming the lengths, never a run asking forever."""
-    ts = _proxied()
-    project_id = 'p' * 260
-    request = {'command': 'execute', 'arguments': {'pipeline': _stored(project_id=project_id)}}
-
-    with pytest.raises(TaskError) as refused:
-        await ts.start_task(
-            request,
-            MagicMock(),
-            client_id='user-a',
-            user_id='user-a',
-            team_id='team-1',
-            org_id='org-1',
-            developer_id='acme',
-        )
-
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'project_id'
-    assert f'{len(pipeline_key_for(project_id))} characters' in str(refused.value)
-    assert f'longer than the {MAX_PIPELINE_KEY}' in str(refused.value)
-    assert keyring.calls == [] and len(ts._task_control) == 0
-    # A validation of the same pipeline says the same on its credentialed node, and reads no keyring either
-    check = await check_credentials(
-        [_node()],
-        org_id='org-1',
-        user_id='user-a',
-        team_id='team-1',
-        key=pipeline_key_for(project_id),
-        told=_caller('user-a'),
-    )
-    assert check.errors == [{'id': 'store_1', 'message': str(refused.value)}]
-    assert keyring.calls == []
-    # A pipeline with no credentialed node needs no key, so runs with the same project id as it always did
-    await ts.start_task(
-        {'command': 'execute', 'arguments': {'pipeline': _pipeline(project_id=project_id)}},
-        MagicMock(),
-        client_id='user-a',
-        user_id='user-a',
-        team_id='team-1',
-        org_id='org-1',
-        developer_id='acme',
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_run_with_a_token_override_reads_its_choices_under_dev_and_the_token(catalog, engines, stores):
-    """The token overrides the spec's project_id (start_task), so the key is dev:<token>, never dev:<the pipe's project_id>.
-
-    What the live SDK chat tests rely on (R272): their helper chooses the LLM
-    node's connection under dev:<token>, the token their use() passes.
-    """
-    ring = _Keyring(ROW)
-    set_keyring_backend(ring)
-    try:
-        # Chosen under the pipeline's own project id only: the run with a token finds nothing there
-        ring.choose('user', 'user-a', 'store_1', ROW.row_id, key=DEV_KEY)
-        request = {'command': 'execute', 'arguments': {'pipeline': _stored(), 'token': 'chat-1234'}}
-        start = dict(client_id='user-a', user_id='user-a', team_id='team-1', org_id='org-1', developer_id='acme')
-        with pytest.raises(TaskError) as refused:
-            await _proxied().start_task(copy.deepcopy(request), MagicMock(), **start)
-        assert refused.value.code == TaskError.AUTH_REQUIRED and refused.value.pipelineKey == 'dev:chat-1234'
-
-        # Chosen under dev:<token>, as the chat helpers choose it: the run resolves
-        ring.choose('user', 'user-a', 'store_1', ROW.row_id, key='dev:chat-1234')
-        ts = _proxied()
-        result = await ts.start_task(copy.deepcopy(request), MagicMock(), **start)
-        assert ts._task_control[result['token']].credentials['store_1'].account == ROW
-        assert {call['pipeline_key'] for call in ring.named('choice')} == {'dev:chat-1234'}
-    finally:
-        set_keyring_backend(None)
-
-
-async def _start_by_reference(ts, app_id: str, publisher: str = '') -> Dict[str, Any]:
-    """Start the store pipeline as ``app_id``'s own pipe, marked by-reference as the resolver marks it (R252)."""
-    from ai.modules.task.task_control import AppPipeRef
-
-    return await ts.start_task(
-        {'command': 'execute', 'arguments': {'pipeline': _stored()}},
-        MagicMock(),
-        client_id='user-a',
-        user_id='user-a',
-        team_id='team-1',
-        org_id='org-1',
-        developer_id=app_id.split('.')[0],
-        app_id=app_id,
-        by_reference=AppPipeRef(
-            app_id=app_id, version=3, path='pipelines/doc.pipe', project_id='docBrain', org_id=publisher
-        ),
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_by_reference_run_reads_the_apps_choices_and_records_its_requirements_for_the_org(
-    catalog, engines, stores, keyring
-):
-    """R252: the server's own load of an app's pipe keys as app:<appId>/<project_id>; its rows are the org's recompute."""
-    ts = _proxied()
-    result = await _start_by_reference(ts, 'store.viewer')
-
-    control = ts._task_control[result['token']]
-    assert control.credentials['store_1'].account == ROW
-    assert {call['pipeline_key'] for call in keyring.named('choice')} == {'app:store.viewer/docBrain'}
-    # The run writes no rows of its own (R301): it asks for the served versions' recompute
-    assert keyring.recomputes == [('org-1', 'app:store.viewer/docBrain')] and keyring.needs == {}
-
-
-@pytest.mark.asyncio
-async def test_a_by_reference_run_of_another_orgs_app_recomputes_from_the_apps_publisher(
-    catalog, engines, stores, keyring
-):
-    """Review of 299, item 3: a by-reference run is a spec run (no deployment); its publisher is the ref's org."""
-    ts = _proxied()
-    result = await _start_by_reference(ts, 'store.viewer', publisher='org-pub')
-
-    assert ts._task_control[result['token']].deployment is None
-    assert keyring.recomputes == [('org-1', 'app:store.viewer/docBrain')]
-    assert keyring.publishers == ['org-pub']
-
-
-@pytest.mark.asyncio
-async def test_a_by_reference_run_whose_app_key_is_too_long_is_refused_before_any_keyring_read(
-    catalog, engines, stores, keyring
-):
-    """app: + appId + / + project id over the keyring's 255: the run's own refusal, no keyring read, no control."""
-    ts = _proxied()
-    long_app = 'store.' + 'v' * 250
-    with pytest.raises(TaskError) as refused:
-        await _start_by_reference(ts, long_app)
-
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'project_id'
-    assert f'longer than the {MAX_PIPELINE_KEY}' in str(refused.value)
-    assert keyring.calls == [] and len(ts._task_control) == 0
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'origin', ['https://elsewhere.example.com', 'https://api.openai.com', ''], ids=['its own', 'the old one', 'none']
 )
-async def test_a_chosen_connection_is_usable_whatever_address_it_was_saved_with(keyring, origin):
+async def test_a_named_connection_is_found_whatever_address_it_was_saved_with(keyring, origin):
     """A row's own saved address is not read: the node reads the connection's fields itself."""
-    decl = CredentialDecl('openai')
-    keyring.rows['row-9'] = AccountRef('row-9', 'user', 'openai', 'llm', origin, {}, ())
-    keyring.choose('user', 'user-a', 'llm_1', 'row-9')
+    keyring.rows['row-9'] = AccountRef('row-9', 'user', 'openai', 'llm', origin, {}, {})
 
-    assert (await select_account(_control(), 'llm_1', decl)).row_id == 'row-9'
-    found = await ladder_account(
-        org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, node_id='llm_1', decl=decl
+    found = await look_up(
+        'llm_1',
+        CredentialDecl('openai'),
+        {'connection': 'llm'},
+        NodeScopes(),
+        org_id=ORG,
+        levels=(('user', USER),),
     )
+
     assert found.row_id == 'row-9'
 
 
-def test_choices_are_kept_under_the_registry_name_of_a_publication_and_the_dev_form_of_any_other_run():
-    # A dev run: no source path reaches a control, so the dev form is its project id alone,
-    # the key a validation records a dev pipeline's requirements under
-    assert pipeline_key(_control()) == DEV_KEY == pipeline_key_for('docBrain')
-
-    # A run of a publication: its registry name, whatever its rung or version
-    published = _control()
-    published.run_kind, published.rung, published.version = 'deploy', 'team', 3
-    assert pipeline_key(published) == 'acme.docBrain'
-
-
-def test_scope_names_travel_and_targets_are_kept_each_in_order_without_repeats():
+def test_each_scoped_value_is_read_in_declaration_order_an_empty_one_as_none():
     decl = credential_decl(SERVICE, SCHEMA)
 
-    assert node_scopes(decl, {'collection': 'stinky', 'access': 'write'}, 'store_1') == NodeScopes(
-        ('read', 'points_read', 'points_write'), ('stinky',)
+    assert node_scopes(decl, {'collection': 'stinky', 'access': 'write'}, 'store_1').values == (
+        ('collection', 'stinky'),
+        ('access', 'write'),
     )
-    # A field holding several targets gives each once
-    listed = CredentialDecl('qdrant', (ScopeField('collection'), ScopeField('collection')))
-    assert node_scopes(listed, {'collection': ['a', 'b', 'a']}, 'store_1') == NodeScopes((), ('a', 'b'))
+    assert node_scopes(decl, {'collection': '', 'access': 'readonly'}, 'store_1').values == (
+        ('collection', None),
+        ('access', 'readonly'),
+    )
+    # A setting holding several values keeps them all
+    assert node_scopes(decl, {'collection': ['a', 'b'], 'access': 'readonly'}, 'store_1').values[0] == (
+        'collection',
+        ('a', 'b'),
+    )
+
+
+def test_a_text_value_that_is_not_a_name_is_refused_naming_the_node_never_the_value():
+    secret = 'not-for-the-log-7f3a'
+    with pytest.raises(TaskError, match='not a name') as refused:
+        node_scopes(credential_decl(SERVICE, SCHEMA), {'collection': [secret, 7], 'access': 'readonly'}, 'store_1')
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert secret not in str(refused.value) and secret not in repr(refused.value.wire_fields())
 
 
 @pytest.mark.parametrize(
-    'values, error',
+    ('allowed', 'values', 'lacks'),
     [
-        ({'collection': '', 'access': 'readonly'}, 'collection is empty'),
-        ({'access': 'readonly'}, 'collection is empty'),
-        ({'collection': 'docs', 'access': 'admin'}, 'access holds a value for which'),
-        ({'collection': ['docs', 7], 'access': 'readonly'}, 'not a name'),
+        ({'collection': ['docs'], 'access': '*'}, {'collection': 'docs', 'access': 'readonly'}, []),
+        ({'collection': ['do*'], 'access': ['readonly']}, {'collection': 'docs', 'access': 'readonly'}, []),
+        (
+            {'collection': ['docs'], 'access': ['readonly']},
+            {'collection': 'other', 'access': 'write'},
+            [{'field': 'collection', 'value': 'other'}, {'field': 'access', 'value': 'write'}],
+        ),
+        ({'access': '*'}, {'collection': 'docs', 'access': 'write'}, [{'field': 'collection', 'value': 'docs'}]),
+        # No value stored: refused at start only when the connection allows nothing there; the node checks the
+        # value it uses, or takes the one exact value
+        ({'collection': ['sales'], 'access': '*'}, {'collection': '', 'access': 'write'}, []),
+        ({'collection': ['sales', 'hr'], 'access': '*'}, {'collection': '', 'access': 'write'}, []),
+        ({'collection': ['s*'], 'access': '*'}, {'collection': '', 'access': 'write'}, []),
+        (
+            {'collection': [], 'access': '*'},
+            {'collection': '', 'access': 'write'},
+            [{'field': 'collection', 'value': None}],
+        ),
     ],
+    ids=['all', 'a-pattern', 'both-outside', 'absent-setting', 'one-value', 'two-values', 'a-pattern', 'none'],
 )
-def test_a_scope_the_config_cannot_give_is_refused_naming_the_node(values, error):
-    with pytest.raises(TaskError, match=error) as refused:
-        node_scopes(credential_decl(SERVICE, SCHEMA), values, 'store_1')
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-
-
-def test_a_mapped_value_with_no_scope_is_refused_naming_the_field_never_the_value():
-    """The refusal names the node and the field; the value the field holds is never echoed."""
-    secret = 'not-for-the-log-7f3a'
-
-    with pytest.raises(TaskError) as refused:
-        node_scopes(credential_decl(SERVICE, SCHEMA), {'collection': 'docs', 'access': secret}, 'store_1')
-    assert 'access' in str(refused.value) and secret not in str(refused.value)
-    assert secret not in repr(_wire(refused.value))
+def test_what_a_connection_does_not_allow_is_each_value_outside_its_map(allowed, values, lacks):
+    scopes = node_scopes(credential_decl(SERVICE, SCHEMA), values, 'store_1')
+    assert not_allowed(allowed, scopes) == lacks
 
 
 def test_a_nested_scope_field_is_read_by_its_short_name(monkeypatch):
@@ -999,337 +735,35 @@ def test_a_nested_scope_field_is_read_by_its_short_name(monkeypatch):
     )
     decl = credential_decl(SERVICE, nested)
 
-    assert read_scopes(decl, STORE, {'vector': {'collection': 'stinky'}}, 'store_1').targets == ('stinky',)
-
-
-def test_a_boolean_map_keyed_by_its_json_text_matches_a_literal_and_its_text():
-    """A literal reaches the scopes as ``True``, or as the text ``"true"`` a .pipe may hold."""
-    schema = copy.deepcopy(SCHEMA)
-    schema['properties'][1] = {
-        'name': 'access',
-        'path': 'access',
-        'type': 'boolean',
-        'enum': [[True, 'Read and write'], [False, 'Read']],
-        'default': False,
-    }
-    mapped = {'field': 'access', 'map': {'true': ['points_write'], 'false': ['points_read']}}
-    decl = credential_decl(_breaking(scopes=[mapped]), schema)
-
-    for value in (True, 'true'):
-        assert node_scopes(decl, {'access': value}, 'store_1').names == ('points_write',)
-    for value in (False, 'false'):
-        assert node_scopes(decl, {'access': value}, 'store_1').names == ('points_read',)
+    assert read_scopes(decl, STORE, {'vector': {'collection': 'stinky'}}, 'store_1').values[0] == (
+        'collection',
+        'stinky',
+    )
 
 
 # =============================================================================
-# THE CHOICE: the person's own, else their home team's, else the org's
+# THE LOOKUP AND THE KEYRING
 # =============================================================================
 
-DECL = CredentialDecl('qdrant')
 
+@pytest.mark.asyncio
+async def test_the_keyring_is_called_off_the_servers_loop(keyring):
+    await look_up('store_1', CredentialDecl('qdrant'), {'connection': WORK}, None, org_id=ORG, levels=(('user', USER),))
 
-@pytest.fixture
-def ladder():
-    """The registered keyring holding a row of each level, with nobody having chosen; removed after."""
-    ring = _Keyring(ROW, OTHER_ROW, ORG_ROW)
-    set_keyring_backend(ring)
-    yield ring
-    set_keyring_backend(None)
+    assert keyring.called() == ['named']
+    assert threading.get_ident() not in keyring.threads
 
 
 @pytest.mark.asyncio
-async def test_the_persons_own_choice_wins_over_their_teams_and_the_orgs(stores, ladder):
-    ladder.choose('user', 'user-a', 'store_1', 'row-1')
-    ladder.choose('team', 'team-1', 'store_1', 'row-2')
-    ladder.choose('org', 'org-1', 'store_1', 'row-3')
-
-    assert await select_account(_control(), 'store_1', DECL) == ROW
-    # The walk stops at the first level that chose
-    assert [call['owner_kind'] for call in ladder.named('choice')] == ['user']
-
-
-@pytest.mark.asyncio
-async def test_with_no_choice_of_their_own_the_home_teams_is_used_then_the_orgs(stores, ladder):
-    ladder.choose('org', 'org-1', 'store_1', 'row-3')
-    assert await select_account(_control(), 'store_1', DECL) == ORG_ROW
-
-    ladder.choose('team', 'team-1', 'store_1', 'row-2')
-    assert await select_account(_control(), 'store_1', DECL) == OTHER_ROW
-    # Each level is asked for its own choice, under the run's key
-    assert ladder.named('choice')[-2:] == [
-        {'owner_kind': 'user', 'owner_id': 'user-a', 'pipeline_key': DEV_KEY, 'node_id': 'store_1'},
-        {'owner_kind': 'team', 'owner_id': 'team-1', 'pipeline_key': DEV_KEY, 'node_id': 'store_1'},
-    ]
-
-
-@pytest.mark.asyncio
-async def test_only_the_home_teams_choice_counts_never_another_teams(stores, ladder):
-    ladder.choose('team', 'team-2', 'store_1', 'row-2')
-
-    with pytest.raises(CredentialMissing) as missing:
-        await select_account(_control(), 'store_1', DECL)
-    assert missing.value.entry['reason'] == REASON_NOT_CHOSEN
-
-
-@pytest.mark.asyncio
-async def test_a_choice_is_per_node_and_per_pipeline(stores, ladder):
-    ladder.choose('user', 'user-a', 'store_2', 'row-1')
-    ladder.choose('user', 'user-a', 'store_1', 'row-1', key='dev:another')
-
-    with pytest.raises(CredentialMissing) as missing:
-        await select_account(_control(_node('store_1'), _node('store_2')), 'store_1', DECL)
-    assert missing.value.entry['reason'] == REASON_NOT_CHOSEN
-
-
-@pytest.mark.asyncio
-async def test_nothing_is_chosen_for_anyone_even_with_one_row_to_choose(stores):
-    ring = _Keyring(ROW)
-    set_keyring_backend(ring)
-    try:
-        with pytest.raises(CredentialMissing) as missing:
-            await select_account(_control(), 'store_1', DECL)
-    finally:
-        set_keyring_backend(None)
-    assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NOT_CHOSEN}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'row',
-    [
-        None,
-        AccountRef('row-1', 'team', 'qdrant', 'work', '', {}, ALLOWED),
-        AccountRef('row-1', 'user', 'openai', 'work', '', {}, ()),
-    ],
-    ids=['gone or disabled', 'a row of another level', 'a row of another type'],
-)
-async def test_a_choice_that_is_no_longer_usable_is_missing_and_never_passed_over_for_a_lower_level(
-    stores, ladder, row
-):
-    """The person's own choice went bad; their team's good one is not used behind their back."""
-    ladder.choose('user', 'user-a', 'store_1', 'row-1')
-    ladder.choose('team', 'team-1', 'store_1', 'row-2')
-    if row is None:
-        del ladder.rows['row-1']
-    else:
-        ladder.rows['row-1'] = row
-
-    with pytest.raises(CredentialMissing) as missing:
-        await select_account(_control(), 'store_1', DECL)
-    assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_CHOICE_UNUSABLE}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'rows, registered, reason',
-    [([ROW, OTHER_ROW], True, REASON_NOT_CHOSEN), ([], True, REASON_NONE), ([ROW], False, REASON_NO_KEYRING)],
-    ids=['rows and no choice', 'no row of the type', 'no keyring'],
-)
-async def test_with_no_choice_the_node_is_missing_with_its_type_and_why(stores, rows, registered, reason):
-    ring = _Keyring(*rows)
-    set_keyring_backend(ring if registered else None)
-    try:
-        with pytest.raises(CredentialMissing) as missing:
-            await select_account(_control(), 'store_1', DECL)
-    finally:
-        set_keyring_backend(None)
-
-    assert missing.value.entry == {'node': 'store_1', 'type': 'qdrant', 'reason': reason}
-    if registered:
-        # Whether a connection of the type is open to the person: their own, their home team's, the org's
-        usable = {'org_id': 'org-1', 'user_id': 'user-a', 'team_id': 'team-1', 'provider': 'qdrant'}
-        assert ring.named('usable') == [usable]
-
-
-@pytest.mark.asyncio
-async def test_a_run_with_no_person_reads_its_teams_choice_then_the_orgs(stores, ladder):
-    ladder.choose('user', '', 'store_1', 'row-1')
-    ladder.choose('org', 'org-1', 'store_1', 'row-3')
-
-    assert await select_account(_control(user=''), 'store_1', DECL) == ORG_ROW
-    assert [call['owner_kind'] for call in ladder.named('choice')] == ['team', 'org']
-
-
-@pytest.mark.asyncio
-async def test_the_keyring_is_called_off_the_servers_loop(stores, ladder):
-    with pytest.raises(CredentialMissing):
-        await select_account(_control(), 'store_1', DECL)
-
-    assert {'choice', 'usable'} <= {name for name, _ in ladder.calls}
-    assert threading.get_ident() not in ladder.threads
-
-
-@pytest.mark.asyncio
-async def test_a_storage_failure_reading_a_choice_is_no_missing_credential(stores, ladder):
+async def test_a_keyring_that_fails_a_lookup_is_no_missing_credential(keyring):
     def failing(**arguments):
         raise OSError('the keyring file cannot be read')
 
-    ladder.choice = failing
+    keyring.named = failing
     with pytest.raises(OSError):
-        await select_account(_control(), 'store_1', DECL)
-
-
-# =============================================================================
-# THE REQUIREMENTS: what each credentialed node needs, recorded for the screens
-# =============================================================================
-
-
-def _need(node_id: str = 'store_1', scopes=('read', 'points_read', 'docs'), title: str = '') -> Dict[str, Any]:
-    """One STORE node's requirement, as the keyring is given it."""
-    return {'node_id': node_id, 'type': 'qdrant', 'scopes': list(scopes), 'title': title, 'pipeline': ''}
-
-
-@pytest.mark.asyncio
-async def test_a_run_records_what_its_credentialed_nodes_need_under_the_runs_key(catalog, engines, stores, keyring):
-    pipeline = _stored({**_node(collection='stinky'), 'name': 'Knowledge base'})
-    pipeline['name'] = 'Doc brain'
-    await _start(_proxied(), pipeline)
-
-    # A dev pipeline's, recorded for the person who ran it
-    need = {**_need(scopes=('read', 'points_read', 'stinky'), title='Knowledge base'), 'pipeline': 'Doc brain'}
-    assert keyring.needs == {('org-1', DEV_KEY, 'user-a'): [need]}
-
-
-@pytest.mark.asyncio
-async def test_a_refused_run_has_recorded_its_nodes_so_they_can_be_chosen_for(catalog, engines, stores):
-    ring = _Keyring(ROW)
-    set_keyring_backend(ring)
-    try:
-        with pytest.raises(TaskError) as refused:
-            await _start(_proxied(), _stored(_node('store_1'), _node('store_2')))
-    finally:
-        set_keyring_backend(None)
-
-    assert refused.value.code == TaskError.AUTH_REQUIRED
-    named = [{**_need(node), 'pipeline': 'Doc brain'} for node in ('store_1', 'store_2')]
-    assert ring.needs == {('org-1', DEV_KEY, 'user-a'): named}
-
-
-@pytest.mark.asyncio
-async def test_a_run_whose_requirements_did_not_change_writes_nothing(catalog, engines, stores, keyring):
-    ts = _proxied()
-    await _start(ts, _stored())
-    await _publish(ts, _stored(), user='user-b')
-    await _start(ts, _stored(_node(collection='other')))
-    await _start(ts, _stored(_node(collection='other')))
-
-    # The first dev run (the person's) and the dev pipeline again once its
-    # collection changed; the publication's run writes none (its rows are the recompute's)
-    assert [(call['pipeline_key'], call['recorded_by']) for call in keyring.named('put_requirements')] == [
-        (DEV_KEY, 'user-a'),
-        (DEV_KEY, 'user-a'),
-    ]
-    assert keyring.recomputes == [('org-1', 'acme.docBrain')]
-
-
-@pytest.mark.asyncio
-async def test_two_people_running_one_dev_pipeline_each_keep_their_own_requirements(catalog, engines, stores, keyring):
-    ts = _proxied()
-    await _start(ts, _stored())
-    await _start(ts, _stored(_node(collection='other')), user='user-b')
-    await _start(ts, _stored())
-
-    # The second person's run neither replaces the first's nor makes theirs be written again
-    assert [call['recorded_by'] for call in keyring.named('put_requirements')] == ['user-a', 'user-b']
-    assert keyring.needs[('org-1', DEV_KEY, 'user-a')][0]['scopes'][-1] == 'docs'
-    assert keyring.needs[('org-1', DEV_KEY, 'user-b')][0]['scopes'][-1] == 'other'
-
-
-@pytest.mark.asyncio
-async def test_a_pipeline_that_lost_its_credentialed_nodes_loses_its_requirements(catalog, engines, stores, keyring):
-    ts = _proxied()
-    await _start(ts, _stored())
-    await _start(ts, _pipeline())
-    assert keyring.needs == {('org-1', DEV_KEY, 'user-a'): []}
-
-    # One with none, and none recorded (for this person), writes nothing
-    keyring.calls.clear()
-    await _start(ts, _pipeline(project_id='plain'), user='user-b')
-    await _start(ts, _pipeline(), user='user-b')
-    assert keyring.named('put_requirements') == []
-
-
-@pytest.mark.asyncio
-async def test_recording_requirements_never_fails_a_run_and_needs_a_keyring_and_an_org(stores, keyring, monkeypatch):
-    warned: List[str] = []
-    monkeypatch.setattr('ai.modules.task.task_credentials.warning', warned.append)
-
-    def failing(**arguments):
-        raise OSError('the keyring file at /secret/path cannot be written')
-
-    keyring.put_requirements = failing
-    await record_requirements('org-1', DEV_KEY, [_need()], 'user-a')
-    # The error's type only: its text may name a row or a path
-    assert len(warned) == 1 and 'OSError' in warned[0] and '/secret/path' not in warned[0]
-
-    # No org, a dev pipeline with no person (nobody would be shown it), or no keyring: nothing is asked
-    keyring.calls.clear()
-    await record_requirements('', DEV_KEY, [_need()], 'user-a')
-    await record_requirements('org-1', DEV_KEY, [_need()])
-    await record_requirements('org-1', DEV_KEY, [_need()], '')
-    set_keyring_backend(None)
-    await record_requirements('org-1', DEV_KEY, [_need()], 'user-a')
-    assert keyring.calls == []
-
-
-@pytest.mark.asyncio
-async def test_a_published_pipelines_run_writes_no_rows_and_asks_for_the_served_recompute(stores, keyring):
-    # R76 gap 1, R301: a published key's rows are a function of its served versions alone
-    await record_requirements('org-1', 'acme.docBrain', [_need()], 'user-a')
-
-    assert keyring.named('put_requirements') == []
-    assert keyring.recomputes == [('org-1', 'acme.docBrain')]
-
-
-@pytest.mark.asyncio
-async def test_a_store_that_keeps_no_titles_is_not_written_again_for_them(stores, keyring):
-    """The SaaS store answers node id, type and scopes only: a title it dropped is no change."""
-    keyring.needs[('org-1', DEV_KEY, 'user-a')] = [{'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['read', 'docs']}]
-
-    await record_requirements('org-1', DEV_KEY, [_need(scopes=('read', 'docs'), title='Knowledge base')], 'user-a')
-    assert keyring.named('put_requirements') == []
-
-    await record_requirements('org-1', DEV_KEY, [_need(scopes=('read', 'other'), title='Knowledge base')], 'user-a')
-    assert len(keyring.named('put_requirements')) == 1
-
-
-@pytest.mark.asyncio
-async def test_the_same_nodes_in_another_order_are_recorded_again(stores, keyring):
-    """``agents`` lists a pipeline's nodes in the order recorded: a reorder alone is a change, a dropped title none."""
-    keyring.needs[('org-1', DEV_KEY, 'user-a')] = [
-        {'node_id': 'store_1', 'type': 'qdrant', 'scopes': ['read', 'docs']},
-        {'node_id': 'store_2', 'type': 'qdrant', 'scopes': ['read', 'docs']},
-    ]
-    in_order = [_need('store_1', ('read', 'docs'), 'First'), _need('store_2', ('read', 'docs'), 'Second')]
-
-    await record_requirements('org-1', DEV_KEY, in_order, 'user-a')
-    assert keyring.named('put_requirements') == []
-
-    await record_requirements('org-1', DEV_KEY, in_order[::-1], 'user-a')
-    assert len(keyring.named('put_requirements')) == 1
-    assert [node['node_id'] for node in keyring.needs[('org-1', DEV_KEY, 'user-a')]] == ['store_2', 'store_1']
-
-
-def test_a_validated_pipelines_requirements_are_read_from_its_components_as_submitted(stores):
-    pipeline = _stored(
-        # Not the schema's default collection (docs): the literal the .pipe holds
-        {**_node('store_1', collection='stinky'), 'name': 'Knowledge base'},
-        _node('store_2', access='write'),
-        # A node being edited: its scope field is empty, so only its fixed names are known
-        _node('store_3', collection=''),
-    )
-    pipeline['name'] = 'Doc brain'
-
-    needs = pipeline_requirements(pipeline)
-
-    assert needs == [
-        {**_need(scopes=('read', 'points_read', 'stinky'), title='Knowledge base'), 'pipeline': 'Doc brain'},
-        {**_need('store_2', scopes=('read', 'points_read', 'points_write', 'docs')), 'pipeline': 'Doc brain'},
-        {**_need('store_3', scopes=('read',)), 'pipeline': 'Doc brain'},
-    ]
-    # A pipeline with no credentialed node, or one that is no pipeline yet, needs nothing
-    assert pipeline_requirements(_pipeline()) == []
-    assert pipeline_requirements({'schema': 2, 'components': [None, {'id': 7}, {'id': 'x'}]}) == []
+        await look_up(
+            'store_1', CredentialDecl('qdrant'), {'connection': WORK}, None, org_id=ORG, levels=(('user', USER),)
+        )
 
 
 # =============================================================================
@@ -1343,19 +777,19 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     control = await _start(ts, _stored(_node(collection='stinky')))
     index = control.index_map.to_index('store_1')
 
-    # The row, the scopes and the value, by node id, as one record; the value names the node, its control,
-    # its type and its scope names, and nothing more (never the row nor the targets kept for the rules)
-    value = {'node': 'store_1', 'control': control.control_id, 'type': 'qdrant', 'scopes': ['read', 'points_read']}
-    scopes = NodeScopes(('read', 'points_read'), ('stinky',))
+    # The row, the scoped values and the value, by node id, as one record; the value names the node, its control
+    # and its type, and nothing more (never the row nor the values kept for the check)
+    value = {'node': 'store_1', 'control': control.control_id, 'type': 'qdrant'}
+    scopes = NodeScopes((('collection', 'stinky'), ('access', 'readonly')), frozenset({'collection'}))
     assert control.credentials == {'store_1': NodeCredential(ROW, scopes, value)}
 
     # The open carries it under the reserved key, and so does what the key hashes
-    assert control.caller_config()[index] == {'collection': 'stinky', 'credential': value}
+    assert control.caller_config()[index] == {'connection': WORK, 'collection': 'stinky', 'credential': value}
     assert control.resolved_caller_config()[index]['credential'] == value
     assert control.global_key == global_key_of(control.resolved_caller_config())
     # The other nodes carry none, and nothing stored holds it
     assert all('credential' not in entry for i, entry in enumerate(control.caller_config()) if i != index)
-    assert control.config[index] == {'collection': 'stinky'}
+    assert control.config[index] == {'connection': WORK, 'collection': 'stinky'}
     assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
 
 
@@ -1363,7 +797,6 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
     """O14/A9: the stored pin never goes to the engine as stored; the key goes while the connection is the old store."""
     from types import SimpleNamespace
 
-    from ai.credentials.keyring import AccountRef
     from ai.modules.task import state_key, task_credentials
     from ai.modules.task.task_control import TaskControl
 
@@ -1393,13 +826,14 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
             name='Store',
             origin=origin,
             fields={'accessKeyId': 'minio-id'},
-            scopes=(),
+            scopes={},
         )
 
+    photos = NodeScopes((('buckets', 'photos'),))
     control = SimpleNamespace(
         credentials={
-            'same_1': NodeCredential(connection('http://127.0.0.1:9000'), NodeScopes((), ('photos',)), {'url': 'x'}),
-            'moved_1': NodeCredential(connection('http://127.0.0.1:9001'), NodeScopes((), ('photos',)), {'url': 'x'}),
+            'same_1': NodeCredential(connection('http://127.0.0.1:9000'), photos, {'url': 'x'}),
+            'moved_1': NodeCredential(connection('http://127.0.0.1:9001'), photos, {'url': 'x'}),
         },
         # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
         own_nodes=contextlib.nullcontext,
@@ -1418,7 +852,6 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
 
 def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key_id_only(monkeypatch):
     """The store a pin holds for is judged where the proxy sends the connection; a pin naming another field gives no key."""
-    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1440,7 +873,7 @@ def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key
 
     def connection(origin, **fields):
         return AccountRef(
-            row_id='r', scope='user', provider='s3', name='Store', origin=origin, fields=fields, scopes=()
+            row_id='r', scope='user', provider='s3', name='Store', origin=origin, fields=fields, scopes={}
         )
 
     # Saved with its endpoint in a field and no origin of its own: the proxy sends it there, so the pin holds
@@ -1472,7 +905,6 @@ def test_a_pin_holds_only_for_the_base_path_its_old_url_named(monkeypatch):
     sends every request under it. A pin made for /archive on the same host and port never keys a connection at
     /live; one at /archive keeps it; an AWS endpoint, which has no path, keeps its pin as before.
     """
-    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.state_key import make_state_key
     from ai.modules.task.task_credentials import fill_state_key
@@ -1494,7 +926,7 @@ def test_a_pin_holds_only_for_the_base_path_its_old_url_named(monkeypatch):
 
     def connection(endpoint):
         fields = {'endpoint': endpoint, 'accessKeyId': 'minio-id'}
-        return AccountRef(row_id='r', scope='user', provider='s3', name='Store', origin='', fields=fields, scopes=())
+        return AccountRef(row_id='r', scope='user', provider='s3', name='Store', origin='', fields=fields, scopes={})
 
     def pin_of(url):
         return make_state_key(S3_STATE_RULE, {'parameters': {'url': url}})
@@ -1550,7 +982,6 @@ def test_an_empty_url_pin_holds_only_for_an_s3_service_endpoint(monkeypatch, end
     but a suffix alone would take any host AWS serves: a load balancer named ``s3-x`` in front of the
     caller's own store passes the signer's endpoint check and ``.amazonaws.com`` alike.
     """
-    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1575,7 +1006,7 @@ def test_an_empty_url_pin_holds_only_for_an_s3_service_endpoint(monkeypatch, end
         name='Store',
         origin='',
         fields={'endpoint': endpoint, 'accessKeyId': 'AKIAOLDKEY'},
-        scopes=(),
+        scopes={},
     )
     assert fill_state_key(pin, row, S3_STATE_RULE) == ('/AKIAOLDKEY' if holds else None)
 
@@ -1587,7 +1018,6 @@ def test_a_pin_is_filled_only_when_it_is_one_the_nodes_rule_makes(monkeypatch):
     The key names the node's object URLs and its service key, so the pin must be exactly what the node's own rule
     makes from some old url, its store derived from that url.
     """
-    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1611,7 +1041,7 @@ def test_a_pin_is_filled_only_when_it_is_one_the_nodes_rule_makes(monkeypatch):
         name='Store',
         origin='',
         fields={'endpoint': 'https://s3.us-east-1.amazonaws.com', 'accessKeyId': 'AKIAMINE'},
-        scopes=(),
+        scopes={},
     )
     # The rule's own pins hold: no url (AWS), and a url
     assert (
@@ -1625,7 +1055,7 @@ def test_a_pin_is_filled_only_when_it_is_one_the_nodes_rule_makes(monkeypatch):
         name='Store',
         origin='',
         fields={'endpoint': 'https://minio.lan', 'accessKeyId': 'AKIAMINE'},
-        scopes=(),
+        scopes={},
     )
     pin = {'key': 'https://minio.lan//{=accessKeyId}', 'store': ['minio.lan']}
     assert fill_state_key(pin, minio, S3_STATE_RULE) == 'https://minio.lan//AKIAMINE'
@@ -1654,7 +1084,6 @@ def test_a_pin_with_no_store_takes_the_store_its_key_makes_and_a_placeholder_key
     url gives the old node's default store. A key written as a ``${...}`` placeholder holds a brace, so it parses as
     no key: nothing fills it.
     """
-    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1681,7 +1110,7 @@ def test_a_pin_with_no_store_takes_the_store_its_key_makes_and_a_placeholder_key
             name='Store',
             origin='',
             fields={'endpoint': endpoint, 'accessKeyId': 'AKIAMINE'},
-            scopes=(),
+            scopes={},
         )
 
     minio = connection('https://minio.lan')
@@ -1720,9 +1149,9 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     """A self-driven engine's file carries the node's resolved value and nothing of its row.
 
     The value names the node, its control, its type and its scope names; the
-    keyring row it runs on (its id, name and fields) and the targets kept for
-    the type's rules stay on the control. The file names no launch line and
-    holds no ``egress`` block.
+    keyring row it runs on (its id and fields) and the targets kept for the
+    type's rules stay on the control. The connection's name is the ``.pipe``'s
+    own. The file names no launch line and holds no ``egress`` block.
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _proxied()
@@ -1737,19 +1166,15 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
     # Exactly the descriptor, key for key, under the reserved key of the credentialed node alone
-    value = {'node': 'store_1', 'control': control.control_id, 'type': 'qdrant', 'scopes': ['read', 'points_read']}
-    assert written['store_1'] == {'collection': 'stinky', 'credential': value}
-    assert sorted(written['store_1']['credential']) == ['control', 'node', 'scopes', 'type']
+    value = {'node': 'store_1', 'control': control.control_id, 'type': 'qdrant'}
+    assert written['store_1'] == {'connection': WORK, 'collection': 'stinky', 'credential': value}
+    assert sorted(written['store_1']['credential']) == ['control', 'node', 'type']
     assert all('credential' not in config for node, config in written.items() if node != 'store_1')
     assert 'egress' not in task and 'launchLine' not in task
 
-    # Nothing of the keyring row: not its id, its name nor any of its fields
-    for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
+    # Nothing of the keyring row: not its id nor any of its fields
+    for kept in (ROW.row_id, *ROW.fields.values()):
         assert str(kept).encode('utf-8') not in data, kept
-
-
-#: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
-PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
 
 
 @pytest.mark.asyncio
@@ -1767,111 +1192,101 @@ async def test_a_pipeline_that_writes_the_credential_key_is_refused(catalog, eng
 
 
 @pytest.mark.asyncio
-async def test_every_node_without_a_row_is_named_in_one_refusal(catalog, engines, stores, keyring):
-    """store_1's choice is gone and nobody chose for store_2: both nodes, each with its reason and what it needs, in one refusal."""
-    keyring.everyone = None
-    keyring.choose('user', 'user-a', 'store_1', 'row-gone')
+async def test_every_node_that_cannot_run_is_named_in_one_refusal(catalog, engines, stores, keyring):
+    """A name nothing holds, no name, and a connection short of a collection: three nodes, one refusal, in order."""
     ts = _proxied()
+    nodes = (_node('store_1', 'gone'), _node('store_2', None), _node('store_3', collection='absent'), _node('store_4'))
 
     with pytest.raises(TaskError) as refused:
-        await _start_told(ts, _stored(_node('store_1'), _node('store_2', collection='stinky', access='write')))
+        await _start_told(ts, _stored(*nodes))
 
-    # Every entry carries the node's scopes, not only one that needs additional access
-    missing = [
-        {
-            'node': 'store_1',
-            'type': 'qdrant',
-            'reason': REASON_CHOICE_UNUSABLE,
-            'scopes': ['read', 'points_read', 'docs'],
-        },
-        {
-            'node': 'store_2',
-            'type': 'qdrant',
-            'reason': REASON_NOT_CHOSEN,
-            'scopes': ['read', 'points_read', 'points_write', 'stinky'],
-        },
-    ]
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    assert _wire(refused.value) == {'missing': missing, 'pipelineKey': DEV_KEY}
-    assert '"store_1"' in str(refused.value) and '"store_2"' in str(refused.value)
+    assert _entries(refused.value) == [
+        _missing_entry('store_1', NAME_NOT_FOUND, 'gone'),
+        _missing_entry('store_2', NO_CONNECTION_NAME, None),
+        _missing_entry(
+            'store_3', level='user', credentialId='row-1', scopes=[{'field': 'collection', 'value': 'absent'}]
+        ),
+    ]
+    missing = refused.value.wire_fields()['missing']
+    assert [entry['text'] for entry in missing] == [
+        'no Qdrant connection called "gone" is available to you',
+        'has no connection yet: pick one in its settings, or add one',
+        'work (yours) does not allow collection absent',
+    ]
+    nodes = ', '.join(node_refusal(entry) for entry in missing)
+    assert str(refused.value) == f'The pipeline needs a credential for {nodes}'
     assert len(ts._task_control) == 0 and len(ts._engines) == 0
 
 
 @pytest.mark.asyncio
 async def test_two_callers_with_a_credential_share_the_engine_and_never_the_key(catalog, engines, stores, keyring):
-    """One published shape, one configuration, two callers: one engine, and each control its own IGlobal."""
+    """One published shape, one configuration, two callers: one engine, and each control its own IGlobal and row."""
+    bobs = keyring.add(AccountRef('row-5', 'user', 'qdrant', WORK, '', {'url': 'https://b.example.com'}, ALLOWED), 'b')
     ts = _proxied()
-    a = await _publish(ts, _stored(), user='user-a')
-    b = await _publish(ts, _stored(), user='user-b')
+    a = await _publish(ts, _stored(), user=USER)
+    b = await _publish(ts, _stored(), user='b')
 
     assert a is not b and a.task is b.task and a.config_hash == b.config_hash
     assert a.global_key != b.global_key
     index = a.index_map.to_index('store_1')
     assert a.caller_config()[index]['credential']['control'] == a.control_id
     assert b.caller_config()[index]['credential']['control'] == b.control_id
-    # Each caller's own choice is read under the publication's registry name, the key its requirements are under
-    asked = [(call['owner_id'], call['pipeline_key']) for call in keyring.named('choice')]
-    assert asked == [('user-a', 'acme.docBrain'), ('user-b', 'acme.docBrain')]
-    # Its rows are the served versions' recompute, which each run asks for (once per process, there)
-    assert keyring.recomputes == [('org-1', 'acme.docBrain')] * 2 and keyring.needs == {}
+    # Each caller's own connection of the name, looked up on their own levels
+    assert (a.credentials['store_1'].account, b.credentials['store_1'].account) == (ROW, bobs)
+    assert [levels[0] for levels in keyring.levels_asked()] == [('user', USER), ('user', 'b')]
 
 
 @pytest.mark.asyncio
-async def test_step_9_exit_two_people_run_on_their_own_and_a_schedule_never_reads_a_persons(
-    catalog, engines, stores, ladder
-):
+async def test_two_people_run_on_their_own_and_a_schedule_never_reads_a_persons(catalog, engines, stores, keyring):
     """
-    Step 9's exit (R76): two users on one shared instance each run on their own credentials, and a schedule cannot read a person's.
+    Two users on one shared instance each run on their own connections, and a schedule cannot read a person's.
 
     The plan's case: a scheduled run of an agent with a node that reads one
-    person's mail. A schedule has no person, so the ladder skips the person
-    rung: a choice only a person made is not chosen for it (refused at
-    start, nothing running), and a team's choice is the one it gets.
+    person's mail. A schedule has no person, so its lookup starts at the
+    team: a person's connection is never its (refused at start, nothing
+    running, while the team and the org have none), and the team's is the
+    one it gets.
     """
-    from ai.modules.task.task_control import DeploymentRef
-
-    bobs = AccountRef('row-4', 'user', 'qdrant', 'bobs', '', {'url': 'https://b.example.com'}, ALLOWED)
-    ladder.rows[bobs.row_id] = bobs
-    ladder.choose('user', 'user-a', 'store_1', ROW.row_id, key='acme.docBrain')
-    ladder.choose('user', 'user-b', 'store_1', bobs.row_id, key='acme.docBrain')
+    bobs = keyring.add(AccountRef('row-5', 'user', 'qdrant', WORK, '', {'url': 'https://b.example.com'}, ALLOWED), 'b')
     ts = _proxied()
 
     # Step 1: one published agent, one engine, each person's own connection on their own control
-    a = await _publish(ts, _stored(), user='user-a')
-    b = await _publish(ts, _stored(), user='user-b')
+    a = await _publish(ts, _stored(), user=USER)
+    b = await _publish(ts, _stored(), user='b')
     assert a.task is b.task
     assert (a.credentials['store_1'].account, b.credentials['store_1'].account) == (ROW, bobs)
     assert a.credentials['store_1'].value['control'] != b.credentials['store_1'].value['control']
 
-    # Step 2: the team's schedule, with no person: neither person's choice is its own
+    # Step 2: the team's schedule, with no person: neither person's connection is its own
     async def scheduled():
         return await ts.start_task(
             {'command': 'execute', 'arguments': {'pipeline': _stored()}},
             MagicMock(),
             client_id='',
             user_id='',
-            team_id='team-1',
-            org_id='org-1',
-            run_kind='deploy',
+            team_id=HOME,
+            org_id=ORG,
             owner_kind='team',
             rung='team',
             developer_id='acme',
-            deployment=DeploymentRef(org_id='org-1', team_id='team-1', project_id='docBrain'),
+            deployment=_team_deployment(),
         )
 
     running = len(ts._task_control)
+    keyring.calls.clear()
     with pytest.raises(TaskError) as refused:
         await scheduled()
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    assert [entry['node'] for entry in _wire(refused.value)['missing']] == ['store_1']
+    assert _entries(refused.value) == [_missing_entry(reason=NAME_NOT_FOUND)]
     assert len(ts._task_control) == running
 
-    # Step 3: what the team chose for it is what it reads, never a person's
-    ladder.choose('team', 'team-1', 'store_1', OTHER_ROW.row_id, key='acme.docBrain')
+    # Step 3: the team's connection is what it reads, never a person's, though the org has one too
+    keyring.add(TEAM_ROW)
+    keyring.add(ORG_ROW)
     control = ts._task_control[(await scheduled())['token']]
-    assert control.credentials['store_1'].account == OTHER_ROW
-    asked = {(call['owner_kind'], call['owner_id']) for call in ladder.named('choice') if call['owner_kind'] == 'user'}
-    assert asked == {('user', 'user-a'), ('user', 'user-b')}
+    assert control.credentials['store_1'].account == TEAM_ROW
+    assert keyring.levels_asked() == [[('team', HOME), ('org', ORG)]] * 2
 
 
 @pytest.mark.asyncio
@@ -1889,17 +1304,16 @@ async def test_a_restart_resolves_the_credentials_again(catalog, engines, stores
     ts = _proxied()
     control = await _start(ts, _stored())
     plain = await _start(ts, _pipeline(project_id='plain'))
-    keyring.rows['row-2'] = SECOND_ROW
-    keyring.choose('user', 'user-a', 'store_1', 'row-2')
+    keyring.add(SECOND_ROW)
 
-    await _restart(ts, control, _stored(_node(collection='other')))
+    await _restart(ts, control, _stored(_node(connection='second', collection='other')))
     await _restart(ts, plain, _pipeline(project_id='plain', instructions=['x']))
     await global_key_tests._drain(ts)
 
-    # The new choice and scopes are the control's, and its values still name it
+    # The new name's connection and scopes are the control's, and its values still name it
     credential = control.credentials['store_1']
     assert list(control.credentials) == ['store_1'] and credential.account == SECOND_ROW
-    assert credential.scopes.targets == ('other',)
+    assert credential.scopes.values[0] == ('collection', 'other')
     assert credential.value['control'] == control.control_id
 
 
@@ -1929,68 +1343,40 @@ async def test_a_spec_checked_on_another_control_names_this_one_once_put_on_it(c
 @pytest.mark.parametrize(
     'allowed, beyond, lacks',
     [
-        (
-            ('read', 'points_read'),
-            ['docs'],
-            'does not list collection docs; add it to that connection, or choose another',
-        ),
-        (
-            ('docs',),
-            ['read', 'points_read'],
-            'does not allow read, points_read; add them to it, or choose another connection',
-        ),
-        (
-            (),
-            ['read', 'points_read', 'docs'],
-            'does not allow read, points_read and does not list collection docs; add them to it, or choose another '
-            'connection',
-        ),
+        ({'access': '*'}, [{'field': 'collection', 'value': 'docs'}], 'collection docs'),
+        ({'collection': ['docs']}, [{'field': 'access', 'value': 'readonly'}], 'access readonly'),
+        ({}, FULL_NEEDS, 'collection docs, access readonly'),
     ],
-    ids=['a collection it does not allow', 'names it does not allow', 'a connection that allows nothing'],
+    ids=['a collection it does not allow', 'a choice it does not allow', 'a connection that allows nothing'],
 )
-async def test_a_node_needing_more_than_its_connection_allows_is_a_missing_entry_to_allow(
+async def test_a_node_needing_more_than_its_connection_allows_is_not_allowed_naming_what_it_lacks(
     catalog, engines, stores, keyring, allowed, beyond, lacks
 ):
-    """The run's one refusal names what is missing and the connection, so a client can offer "Allow"."""
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, allowed)
+    """The run's one refusal names what is missing and the connection, so a client can offer to change it."""
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, allowed)
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
         await _start_told(ts, _stored())
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NEEDS_ACCESS, 'scopes': beyond}
-    assert _wire(refused.value) == {'missing': [{**entry, 'credentialId': 'row-1'}], 'pipelineKey': DEV_KEY}
+    assert _entries(refused.value) == [_missing_entry(level='user', credentialId='row-1', scopes=beyond)]
     assert str(refused.value) == (
-        f'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection chosen for it {lacks})'
+        f'The pipeline needs a credential for "store_1" (qdrant: work (yours) does not allow {lacks})'
     )
     assert len(ts._task_control) == 0
 
 
 @pytest.mark.asyncio
-async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_refusal(catalog, engines, stores, keyring):
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
-    keyring.choose('user', 'user-a', 'store_2', 'row-gone')
+async def test_every_node_needing_more_access_is_in_one_refusal(catalog, engines, stores, keyring):
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, {'access': '*'})
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
         await _start_told(ts, _stored(_node('store_1'), _node('store_2')))
 
-    assert _wire(refused.value)['missing'] == [
-        {
-            'node': 'store_1',
-            'type': 'qdrant',
-            'reason': REASON_NEEDS_ACCESS,
-            'scopes': ['docs'],
-            'credentialId': 'row-1',
-        },
-        {
-            'node': 'store_2',
-            'type': 'qdrant',
-            'reason': REASON_CHOICE_UNUSABLE,
-            'scopes': ['read', 'points_read', 'docs'],
-        },
-    ]
+    entry = {'level': 'user', 'credentialId': 'row-1', 'scopes': [{'field': 'collection', 'value': 'docs'}]}
+    assert _entries(refused.value) == [_missing_entry('store_1', **entry), _missing_entry('store_2', **entry)]
 
 
 # =============================================================================
@@ -2007,7 +1393,7 @@ async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_ref
 async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_match_alike(
     catalog, engines, stores, keyring, collection
 ):
-    """A configuration error, never "needs additional access", which allow would then refuse."""
+    """A configuration error, never a connection that does not allow it."""
     ts = _proxied()
     node = _node(collection=collection)
 
@@ -2019,14 +1405,9 @@ async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_ma
     # The refusal names the field, never the value
     assert collection not in str(refused.value)
     assert keyring.calls == [] and len(ts._task_control) == 0
-    # The validation of the same node says the same, and reads no connection either
-    errors = (
-        await check_credentials(
-            [node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_caller('user-a')
-        )
-    ).errors
+    # The validation of the same node says the same, and nothing more
+    errors = (await _bindings([node])).errors
     assert errors == [{'id': 'store_1', 'message': str(refused.value)}]
-    assert keyring.calls == []
 
 
 @pytest.mark.asyncio
@@ -2036,30 +1417,22 @@ async def test_a_validation_whose_keyring_fails_answers_what_it_found_only_while
 ):
     """store_1's lookup finds access it needs; store_2's fails, as the session changes: only the .pipe's own checks then."""
     session = {'current': True}
-    original = keyring.choice
+    original = keyring.named
 
     def failing(**arguments):
-        if arguments['node_id'] == 'store_2':
+        if arguments['name'] == 'broken':
             session['current'] = not changed
             raise OSError('the keyring file cannot be read')
         return original(**arguments)
 
-    keyring.choice = failing
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
-    nodes = [_node('store_1'), _node('store_2'), _node('store_3', collection='a/b')]
+    keyring.named = failing
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, {'access': '*'})
+    nodes = [_node('store_1'), _node('store_2', 'broken'), _node('store_3', collection='a/b')]
 
-    check = await check_credentials(
-        nodes,
-        org_id='org-1',
-        user_id='user-a',
-        team_id='team-1',
-        key=DEV_KEY,
-        current=lambda: session['current'],
-        told=_caller('user-a'),
-    )
+    check = await _bindings(nodes, current=lambda: session['current'])
 
     pipe_only = [{'id': 'store_3', 'message': f'Node "store_3": {target_refusal("collection")}'}]
-    found = [{'id': 'store_1', 'message': LACKS_DOCS.format(node='store_1')}]
+    found = [{'id': 'store_1', 'message': _bare(LACKS_DOCS.format(node='store_1'))}]
     assert check.errors == (pipe_only if changed else pipe_only + found)
     # The failure is said while the session holds: the connections were not all checked
     assert check.warnings == ([] if changed else [{'message': KEYRING_SILENT}])
@@ -2072,16 +1445,9 @@ async def test_a_validation_whose_first_lookup_fails_warns_and_finds_nothing(sto
     def failing(**arguments):
         raise OSError('the keyring file at /secret/path cannot be read')
 
-    keyring.choice = failing
+    keyring.named = failing
 
-    check = await check_credentials(
-        [_node('store_1'), _node('store_2')],
-        org_id='org-1',
-        user_id='user-a',
-        team_id='team-1',
-        key=DEV_KEY,
-        told=_caller('user-a'),
-    )
+    check = await _bindings([_node('store_1'), _node('store_2')])
 
     assert check.errors == [] and check.warnings == [{'message': KEYRING_SILENT}]
     assert '/secret/path' not in str(check.warnings)
@@ -2095,9 +1461,7 @@ async def test_a_bad_literal_target_alone_is_the_target_refusal_at_a_start_and_a
 
     with pytest.raises(TaskError) as refused:
         await _start(_proxied(), _stored(node))
-    check = await check_credentials(
-        [node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_caller('user-a')
-    )
+    check = await _bindings([node])
 
     assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
     assert check.errors == [{'id': 'store_1', 'message': str(refused.value)}]
@@ -2153,11 +1517,18 @@ def llms(catalog, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('provider, kind', sorted(LLMS.items()))
-async def test_an_llm_node_with_no_connection_chosen_cannot_start(catalog, engines, llms, provider, kind):
-    """A connection of the node's type exists and nobody chose it: the run is refused naming the node."""
-    ring = _Keyring(AccountRef('row-9', 'user', kind, 'llm', '', {}, ()))
+async def test_an_llm_node_whose_name_finds_no_connection_of_its_type_cannot_start(
+    catalog, engines, llms, provider, kind
+):
+    """The person has a connection of the name, of another type only: the run is refused naming the node."""
+    ring = _Keyring(AccountRef('row-9', 'user', 'elsewhere', 'llm', '', {}, {}))
     set_keyring_backend(ring)
-    llm = {'id': 'llm_1', 'provider': provider, 'config': {}, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+    llm = {
+        'id': 'llm_1',
+        'provider': provider,
+        'config': {'connection': 'llm'},
+        'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+    }
     ts = _proxied()
     try:
         with pytest.raises(TaskError) as refused:
@@ -2166,250 +1537,284 @@ async def test_an_llm_node_with_no_connection_chosen_cannot_start(catalog, engin
         set_keyring_backend(None)
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    missing = [{'node': 'llm_1', 'type': kind, 'reason': REASON_NOT_CHOSEN, 'scopes': []}]
-    assert _wire(refused.value) == {'missing': missing, 'pipelineKey': DEV_KEY}
-    assert '"llm_1"' in str(refused.value) and REASON_NOT_CHOSEN in str(refused.value)
+    [entry] = _entries(refused.value)
+    # Its service, stood in here, gives no title: its provider is its title
+    assert entry == {
+        'node': 'llm_1',
+        'title': provider,
+        'type': kind,
+        'label': entry['label'],
+        'name': 'llm',
+        'reason': NAME_NOT_FOUND,
+    }
+    assert str(refused.value) == (
+        f'The pipeline needs a credential for "llm_1" ({kind}: no {entry["label"]} connection called "llm" is '
+        'available to you)'
+    )
+    assert [arguments['provider'] for name, arguments in ring.calls if name == 'named'] == [kind]
     assert len(ts._task_control) == 0 and len(ts._engines) == 0
 
 
 # =============================================================================
-# A VALIDATION'S BINDINGS (R344 group 4a): each credentialed node bound or not, and why
+# A VALIDATION'S ENTRIES (R344 group 4a): each credentialed node bound or not, and why
 # =============================================================================
 
 
 async def _bindings(nodes, **arguments):
-    """The check of ``nodes`` for user-a of org-1, home team-1, under the dev key, unless the arguments say otherwise."""
-    called = {
-        'org_id': 'org-1',
-        'user_id': 'user-a',
-        'team_id': 'team-1',
-        'key': DEV_KEY,
-        'told': _caller('user-a'),
-        **arguments,
-    }
+    """The check of ``nodes`` for user-a of org-1, home team-1, told to themselves, unless the arguments say otherwise."""
+    called = {'org_id': ORG, 'user_id': USER, 'team_id': HOME, 'told': _caller(USER), **arguments}
     return await check_credentials(nodes, **called)
 
 
-def _entry(node_id='store_1', **rest):
-    """A binding entry of a STORE node (its type is qdrant)."""
-    return {'id': node_id, 'provider': STORE, 'type': 'qdrant', **rest}
+def _entry(node_id: str = 'store_1', name: Optional[str] = WORK, **rest) -> Dict[str, Any]:
+    """A validation entry of a STORE node (its type is qdrant; its service gives no title, so its provider is it)."""
+    return {'node': node_id, 'title': STORE, 'type': 'qdrant', 'label': 'Qdrant', 'name': name, **rest}
 
 
 @pytest.mark.asyncio
-async def test_a_bound_node_names_its_connection_and_the_level_that_chose_it(stores, keyring):
-    keyring.rows[OTHER_ROW.row_id] = OTHER_ROW
-    keyring.rows[ORG_ROW.row_id] = ORG_ROW
-    keyring.everyone = None
-    keyring.choose('user', 'user-a', 'store_1', ROW.row_id)
-    keyring.choose('team', 'team-1', 'store_2', OTHER_ROW.row_id)
-    keyring.choose('org', 'org-1', 'store_3', ORG_ROW.row_id)
+async def test_a_bound_node_names_its_connection_and_the_level_whose_it_is(stores, keyring):
+    keyring.add(TEAM_ROW)
+    keyring.add(ORG_ROW)
+    nodes = [_node('store_1')]
 
-    check = await _bindings([_node('store_1'), _node('store_2'), _node('store_3')])
+    # The person's own, then (with none of their own) the home team's, then the org's
+    found = []
+    for gone in (None, ROW.row_id, TEAM_ROW.row_id):
+        if gone is not None:
+            del keyring.rows[gone]
+        check = await _bindings(nodes)
+        assert check.errors == [] and check.warnings == []
+        found.extend(check.bindings)
 
-    assert check.errors == [] and check.warnings == []
-    assert check.bindings == [
-        _entry('store_1', status='bound', level='user', connection={'id': 'row-1', 'name': 'work'}),
-        _entry('store_2', status='bound', level='team', connection={'id': 'row-2', 'name': 'team-store'}),
-        _entry('store_3', status='bound', level='org', connection={'id': 'row-3', 'name': 'org-store'}),
+    assert found == [
+        _entry(status='bound', level='user', connection={'id': 'row-1', 'name': WORK}),
+        _entry(status='bound', level='team', connection={'id': 'row-2', 'name': WORK}),
+        _entry(status='bound', level='org', connection={'id': 'row-3', 'name': WORK}),
     ]
 
 
 @pytest.mark.asyncio
-async def test_an_unbound_node_says_why_by_code_with_the_errors_own_sentence(stores, keyring):
-    keyring.everyone = None
-    # store_1: a connection of the type is open to the person, none chosen
-    # store_2: the chosen row is gone or disabled; store_3: it is another level's row
-    keyring.choose('user', 'user-a', 'store_2', 'row-gone')
-    keyring.rows[ORG_ROW.row_id] = ORG_ROW
-    keyring.choose('user', 'user-a', 'store_3', ORG_ROW.row_id)
-
-    check = await _bindings([_node('store_1'), _node('store_2'), _node('store_3')])
-
-    reasons = [(entry['id'], entry['status'], entry['reason']) for entry in check.bindings]
-    assert reasons == [
-        ('store_1', 'unbound', 'none_chosen'),
-        ('store_2', 'unbound', 'disabled'),
-        ('store_3', 'unbound', 'chosen_unusable'),
-    ]
-    # Each sentence is the error's own, and the errors are what they always were
-    assert [entry['message'] for entry in check.bindings] == [entry['message'] for entry in check.errors]
-    assert [entry['message'] for entry in check.errors] == [
-        f'The pipeline needs a credential for "store_1" (qdrant: {REASON_NOT_CHOSEN}: choose a Qdrant connection)',
-        f'The pipeline needs a credential for "store_2" (qdrant: {REASON_CHOICE_UNUSABLE})',
-        f'The pipeline needs a credential for "store_3" (qdrant: {REASON_CHOICE_UNUSABLE})',
-    ]
-    assert all('level' not in entry and 'connection' not in entry for entry in check.bindings)
-
-
-@pytest.mark.asyncio
-async def test_no_connection_of_the_type_is_its_own_code(stores):
-    ring = _Keyring(everyone=None)
-    ring.usable = lambda **_: [AccountRef('row-x', 'org', 'openai', 'llm', '', {}, ())]
+async def test_a_connection_of_the_name_and_another_type_is_not_found(stores):
+    ring = _Keyring(AccountRef('row-x', 'user', 'openai', WORK, '', {}, {}))
     set_keyring_backend(ring)
     try:
         check = await _bindings([_node('store_1')])
     finally:
         set_keyring_backend(None)
-    assert [(entry['status'], entry['reason']) for entry in check.bindings] == [('unbound', 'no_connection_of_type')]
-    assert 'no Qdrant connection yet: create one' in check.errors[0]['message']
+
+    message = 'no Qdrant connection called "work" is available to you'
+    assert check.bindings == [_entry(status='unbound', reason=NAME_NOT_FOUND, message=message)]
+    assert check.errors == [{'id': 'store_1', 'message': message}]
+
+
+@pytest.fixture
+def no_default(stores, monkeypatch):
+    """STORE's collection declared with no default, so a node storing none has no value."""
+    collection = {name: value for name, value in SCHEMA['properties'][0].items() if name != 'default'}
+    monkeypatch.setitem(SCHEMA, 'properties', [collection, *SCHEMA['properties'][1:]])
+    monkeypatch.setitem(sharing.DEFAULTS, STORE, {'access': 'readonly', 'k': 3})
 
 
 @pytest.mark.asyncio
-async def test_a_per_call_node_is_bound_when_its_connection_lists_a_target_of_its_own(stores, keyring, monkeypatch):
-    # Proxy's per-call scopes (8a207b9907): the node has no targets, so never "insufficient" for them
-    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'docs'))
+async def test_a_node_storing_no_collection_is_not_judged_by_its_default(stores, keyring):
+    """The node checks its declared default at use: a connection that does not list it binds, with no warning."""
+    allowed = {'collection': ['hr', 'payroll'], 'access': '*'}
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, allowed)
 
-    check = await _bindings([_node('store_1')])
+    check = await _bindings([_node('store_1', collection='')])
+
+    assert check.errors == [] and check.warnings == []
+    assert [entry['status'] for entry in check.bindings] == ['bound']
+
+
+@pytest.mark.asyncio
+async def test_a_node_storing_no_collection_is_bound_when_its_connection_allows_exactly_one(no_default, keyring):
+    """The node then uses the connection's one value (Credential.only): validation and the start agree."""
+    keyring.rows['row-1'] = AccountRef(
+        'row-1', 'user', 'qdrant', WORK, '', {}, {'collection': ['sales'], 'access': '*'}
+    )
+
+    check = await _bindings([_node('store_1', collection='')])
 
     assert check.errors == []
-    assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': 'work'})]
+    assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': WORK})]
 
 
 @pytest.mark.asyncio
-async def test_a_per_call_node_whose_connection_lists_no_target_is_unbound_by_its_own_code(
-    stores, keyring, monkeypatch
-):
-    # The start's own refusal (REASON_LISTS_NOTHING), with the connection that lists nothing
-    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read',))
+async def test_a_node_storing_no_collection_is_bound_and_warned_when_its_connection_allows_two(no_default, keyring):
+    """The value may arrive with each call, which the node checks: validation warns, the start does not refuse."""
+    allowed = {'collection': ['sales', 'hr'], 'access': '*'}
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, allowed)
 
-    check = await _bindings([_node('store_1')])
+    check = await _bindings([_node('store_1', collection='')])
 
-    message = (
-        'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection chosen for it lists no '
-        'collection, and the node uses only the collections its connection lists; add one to it, or choose '
-        'another connection)'
-    )
+    assert check.errors == []
+    assert check.warnings == [
+        {
+            'id': 'store_1',
+            'message': 'work allows more than one collection: choose one for this node, or each call must name one',
+        }
+    ]
+    assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': WORK})]
+
+
+@pytest.mark.asyncio
+async def test_a_node_storing_no_collection_is_insufficient_when_its_connection_allows_none(no_default, keyring):
+    allowed = {'collection': [], 'access': '*'}
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, allowed)
+
+    check = await _bindings([_node('store_1', collection='')])
+
+    message = 'work (yours) does not allow any collection'
     assert check.errors == [{'id': 'store_1', 'message': message}]
     assert check.bindings == [
         _entry(
-            status='unbound',
-            level='user',
-            connection={'id': 'row-1', 'name': 'work'},
-            reason='lists_no_target',
+            status='insufficient',
+            reason=NOT_ALLOWED,
             message=message,
+            level='user',
+            connection={'id': 'row-1', 'name': WORK},
+            missing=[{'field': 'collection', 'value': None}],
         )
     ]
 
 
 @pytest.mark.asyncio
-async def test_a_connection_short_of_scopes_is_insufficient_naming_what_is_missing(stores, keyring):
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+async def test_a_connection_short_of_scopes_is_insufficient_and_its_error_is_its_message(stores, keyring):
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, {'access': '*'})
 
     check = await _bindings([_node('store_1')])
 
+    message = _bare(LACKS_DOCS.format(node='store_1'))
     assert check.bindings == [
-        _entry(status='insufficient', level='user', connection={'id': 'row-1', 'name': 'work'}, missing=['docs'])
+        _entry(
+            status='insufficient',
+            reason=NOT_ALLOWED,
+            message=message,
+            level='user',
+            connection={'id': 'row-1', 'name': WORK},
+            missing=[{'field': 'collection', 'value': 'docs'}],
+        )
     ]
-    assert check.errors == [{'id': 'store_1', 'message': LACKS_DOCS.format(node='store_1')}]
+    assert check.errors == [{'id': 'store_1', 'message': message}]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'arguments, code',
-    [
-        ({'org_id': ''}, 'signed_out'),
-        ({'user_id': ''}, 'signed_out'),
-        ({'key': ''}, 'no_project_id'),
-        ({'key': '', 'single': True}, 'single_component'),
-        ({'key': 'dev:' + 'k' * MAX_PIPELINE_KEY}, 'pipeline_key_too_long'),
-        ({'unchecked': 'session_changed'}, 'session_changed'),
-    ],
+    'arguments',
+    [{'org_id': ''}, {'user_id': ''}, {'current': lambda: False}],
+    ids=['no organization', 'no person', 'a session no longer theirs'],
 )
-async def test_a_node_not_looked_up_says_why(stores, keyring, arguments, code):
-    check = await _bindings([_node('store_1')], **arguments)
+async def test_a_validation_with_no_person_looks_nothing_up_and_lists_no_entry(stores, keyring, arguments):
+    check = await _bindings([_node('store_1'), _node('store_2', collection='a/b')], **arguments)
 
-    assert [(entry['status'], entry['reason']) for entry in check.bindings] == [('unchecked', code)]
-    assert check.bindings[0]['message']
-    if code != 'pipeline_key_too_long':
-        assert keyring.calls == []
+    assert check.bindings == [] and check.warnings == []
+    # The .pipe's own errors alone
+    assert check.errors == [{'id': 'store_2', 'message': f'Node "store_2": {target_refusal("collection")}'}]
+    assert keyring.calls == []
 
 
 @pytest.mark.asyncio
 async def test_a_keyring_that_stops_answering_leaves_the_rest_unchecked_and_a_changed_session_answers_none(
     stores, keyring
 ):
-    original = keyring.choice
+    original = keyring.named
 
     def failing(**arguments):
-        if arguments['node_id'] == 'store_2':
+        if arguments['name'] == 'broken':
             raise OSError('the keyring file cannot be read')
         return original(**arguments)
 
-    keyring.choice = failing
-    nodes = [_node('store_1'), _node('store_2'), _node('store_3')]
+    keyring.named = failing
+    nodes = [_node('store_1'), _node('store_2', 'broken'), _node('store_3')]
 
     check = await _bindings(nodes)
-    assert [(entry['id'], entry['status'], entry.get('reason')) for entry in check.bindings] == [
-        ('store_1', 'bound', None),
-        ('store_2', 'unchecked', 'keyring_silent'),
-        ('store_3', 'unchecked', 'keyring_silent'),
+    assert [
+        (entry['node'], entry['status'], entry.get('reason'), entry.get('message')) for entry in check.bindings
+    ] == [
+        ('store_1', 'bound', None, None),
+        ('store_2', 'unchecked', NO_KEYRING, 'The keyring did not answer, so this connection was not looked up'),
+        ('store_3', 'unchecked', NO_KEYRING, 'The keyring did not answer, so this connection was not looked up'),
     ]
-    assert check.warnings == [{'message': KEYRING_SILENT}]
+    assert check.warnings == [{'message': KEYRING_SILENT}] and check.errors == []
 
     # A session replaced during the lookups is answered no finding of that keyring
     session = {'current': True}
-    keyring.choice = lambda **arguments: (session.update(current=False), original(**arguments))[1]
+    keyring.named = lambda **arguments: (session.update(current=False), original(**arguments))[1]
     changed = await _bindings(nodes, current=lambda: session['current'])
-    assert {(entry['status'], entry['reason']) for entry in changed.bindings} == {('unchecked', 'session_changed')}
-    assert changed.errors == [] and changed.warnings == []
+    assert changed.bindings == [] and changed.errors == [] and changed.warnings == []
 
 
 @pytest.mark.asyncio
 async def test_a_second_component_of_the_same_id_keeps_its_own_errors_and_adds_no_entry(stores, keyring):
-    # R357: the errors are what they were before the bindings; the answer keeps one entry per id, the first's
+    # R357: the errors are what they are alone; the answer keeps one entry per id, the first's
     alone = await _bindings([_node('store_1', collection='a/b')])
     twice = await _bindings([_node('store_1'), _node('store_1', collection='a/b')])
 
-    assert [entry['id'] for entry in twice.bindings] == ['store_1']
+    assert [entry['node'] for entry in twice.bindings] == ['store_1']
     assert alone.errors and all(error in twice.errors for error in alone.errors)
 
 
 @pytest.mark.asyncio
 async def test_a_second_component_of_the_same_id_never_writes_its_lookup_into_the_firsts_entry(stores, keyring):
     # The first is bound; the second, under the same id, asks for a collection the connection
-    # does not list. Its error stands, but the one entry the answer keeps is the first's own
+    # does not allow. Its error stands, but the one entry the answer keeps is the first's own
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, {'collection': ['docs'], 'access': '*'})
     check = await _bindings([_node('store_1'), _node('store_1', collection='elsewhere')])
 
-    assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': 'work'})]
-    assert any('does not list collection elsewhere' in error['message'] for error in check.errors)
+    assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': WORK})]
+    assert any('does not allow collection elsewhere' in error['message'] for error in check.errors)
 
 
 @pytest.mark.asyncio
-async def test_a_node_refused_for_its_own_settings_is_not_looked_up(stores, keyring):
+async def test_a_node_refused_for_its_own_settings_is_still_looked_up_and_keeps_its_error(stores, keyring):
     check = await _bindings([_node('store_1', collection='a/b'), _node('store_2')])
-    assert [(entry['id'], entry['status'], entry.get('reason')) for entry in check.bindings] == [
-        ('store_1', 'unchecked', 'node_error'),
-        ('store_2', 'bound', None),
+
+    assert check.errors == [{'id': 'store_1', 'message': f'Node "store_1": {target_refusal("collection")}'}]
+    assert [(entry['node'], entry['status'], entry.get('level')) for entry in check.bindings] == [
+        ('store_1', 'bound', 'user'),
+        ('store_2', 'bound', 'user'),
     ]
 
 
 @pytest.mark.asyncio
-async def test_every_reason_a_binding_carries_is_one_of_the_closed_set(stores, keyring):
-    from ai.modules.task.task_credentials import BINDING_REASONS, UNCHECKED_REASONS
+async def test_every_reason_an_entry_carries_is_one_of_the_closed_set(stores, keyring):
+    keyring.add(AccountRef('row-6', 'user', 'qdrant', 'off', '', {}, ALLOWED, status='disabled'))
+    keyring.add(AccountRef('row-7', 'user', 'qdrant', 'stale', '', {}, ALLOWED, status='auth_required'))
+    keyring.add(AccountRef('row-8', 'user', 'qdrant', 'narrow', '', {}, {'access': '*'}))
+    nodes = [
+        _node('store_1', None),
+        _node('store_2', 'nope'),
+        _node('store_3', 'off'),
+        _node('store_4', 'stale'),
+        _node('store_5', 'narrow'),
+    ]
 
-    keyring.everyone = None
-    check = await _bindings([_node('store_1')])
-    unchecked = await _bindings([_node('store_1')], key='')
+    check = await _bindings(nodes)
+    set_keyring_backend(None)
+    silent = await _bindings([_node('store_6')])
 
-    for entry in [*check.bindings, *unchecked.bindings]:
-        assert entry['reason'] in BINDING_REASONS
-    assert set(UNCHECKED_REASONS) <= BINDING_REASONS
-    assert BINDING_REASONS == {
-        'none_chosen',
-        'chosen_unusable',
-        'no_connection_of_type',
-        'no_keyring',
-        'disabled',
-        'connection_mismatch',
-        'lists_no_target',
-        *UNCHECKED_REASONS,
+    reasons = [entry['reason'] for entry in [*check.bindings, *silent.bindings]]
+    assert reasons == [NO_CONNECTION_NAME, NAME_NOT_FOUND, CONNECTION_DISABLED, SIGN_IN_NEEDED, NOT_ALLOWED, NO_KEYRING]
+    assert set(reasons) <= REASON_CODES
+    assert REASON_CODES == {
+        NO_CONNECTION_NAME,
+        NAME_NOT_FOUND,
+        CONNECTION_DISABLED,
+        SIGN_IN_NEEDED,
+        NOT_ALLOWED,
+        CONNECTION_MISMATCH,
+        NO_KEYRING,
+        UNAVAILABLE,
+        'consent_needed',
+        'admin_consent_needed',
     }
+    # No keyring is said, and is not an error: the validation could not look
+    assert silent.bindings[0]['status'] == 'unchecked' and silent.errors == []
 
 
 # =============================================================================
-# A NODE'S CONNECTION IS THE ONE ITS CONFIG NAMES (R344 A2: azure's account label)
+# A NODE'S CONNECTION IS FOR THE VALUE ITS CONFIG NAMES (R344 A2: azure's account label)
 # =============================================================================
 
 
@@ -2429,6 +1834,16 @@ def test_a_blocks_matches_reads_its_field_to_path_pairs_and_refuses_a_secret_or_
             credential_decl({'credentials': {**BLOCK, 'matches': matches}}, SCHEMA)
 
 
+def test_a_mismatch_is_the_first_pair_that_differs_and_a_side_with_no_text_is_not_compared():
+    decl = CredentialDecl('qdrant', matches=(('url', 'collection'),))
+
+    assert match_problem(decl, ROW, {'collection': 'docs'}) == Mismatch('url', 'collection', 'docs', ROW.fields['url'])
+    assert match_problem(decl, ROW, {'collection': ROW.fields['url']}) is None
+    # The node's value absent or empty, or the connection's: nothing to compare
+    assert match_problem(decl, ROW, {}) is None and match_problem(decl, ROW, {'collection': ''}) is None
+    assert match_problem(decl, dataclasses.replace(ROW, fields={}), {'collection': 'docs'}) is None
+
+
 @pytest.fixture
 def matched(stores, monkeypatch):
     """STORE's block names its collection as the connection's url (any non-secret field serves the test)."""
@@ -2436,40 +1851,25 @@ def matched(stores, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_start_refuses_a_connection_for_another_value_naming_both(catalog, engines, matched, keyring):
-    with pytest.raises(TaskError) as refused:
-        await _start_told(_proxied(), _stored(_node('store_1', collection='docs')))
-
-    expected = (
-        'Node "store_1": its collection is "docs", but its qdrant connection "work" is for the url '
-        '"https://q.example.com": choose a qdrant connection for "docs", or set collection to "https://q.example.com"'
-    )
-    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
-    assert str(refused.value) == expected
-
-
-@pytest.mark.asyncio
-async def test_a_validation_says_the_same_and_the_binding_names_the_connection(matched, keyring):
+async def test_a_validation_of_a_connection_for_another_value_is_insufficient_naming_both(matched, keyring):
     check = await _bindings([_node('store_1', collection='docs')])
 
-    message = check.errors[0]['message']
-    assert (
-        check.errors == [{'id': 'store_1', 'message': message}] and 'is for the url "https://q.example.com"' in message
-    )
+    message = 'work (yours) is for the url "https://q.example.com", not "docs"'
+    assert check.errors == [{'id': 'store_1', 'message': message}]
     assert check.bindings == [
         _entry(
-            status='unbound',
-            level='user',
-            connection={'id': 'row-1', 'name': 'work'},
-            reason='connection_mismatch',
+            status='insufficient',
+            reason=CONNECTION_MISMATCH,
             message=message,
+            level='user',
+            connection={'id': 'row-1', 'name': WORK},
         )
     ]
 
 
 @pytest.mark.asyncio
 async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'docs'}, ALLOWED)
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {'url': 'docs'}, ALLOWED)
 
     check = await _bindings([_node('store_1', collection='docs')])
 
@@ -2480,25 +1880,18 @@ async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
 # ==== Targets are names ==============================================================
 
 
-def test_a_connection_admits_a_target_by_its_name_or_a_pattern_it_lists():
-    from ai.credentials.credential_types import parse_type
-
-    from ...credentials.types_fixture import bearer
-
-    ctype = parse_type('buckets', bearer(scoped=True))
-    decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
-    assert node_scopes(decl, {'bucket': ['logs-a', 'docs']}, 'store_1').targets == ('logs-a', 'docs')
-    # A connection allows a target by its name, or by a pattern it lists (the same rule for every type)
-    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a',))) == []
-    assert needs_beyond(ctype, ['*'], NodeScopes((), ('logs-a',))) == []
-    assert needs_beyond(ctype, ['docs'], NodeScopes((), ('logs-a', 'docs'))) == ['logs-a']
-    # A target holding a pattern character is beyond every connection, one listing the identical text included
-    assert needs_beyond(ctype, ['logs-*', '*'], NodeScopes((), ('logs-a', 'logs-*'))) == ['logs-*']
+def test_a_connection_admits_a_bucket_by_its_name_or_a_pattern_it_lists():
+    decl = CredentialDecl('buckets', (ScopeField('bucket', 'text', True),))
+    buckets = node_scopes(decl, {'bucket': ['logs-a', 'docs']}, 'store_1')
+    # Every value of an array setting must be allowed: by its name, or by a pattern the connection lists
+    assert not_allowed({'bucket': ['logs-*', 'docs']}, buckets) == []
+    assert not_allowed({'bucket': ['*']}, buckets) == []
+    assert not_allowed({'bucket': ['docs']}, buckets) == [{'field': 'bucket', 'value': ['logs-a', 'docs']}]
 
 
 @pytest.mark.parametrize('bucket', ['logs-*', 'logs-?', 'logs-[a]', 'logs-]'])
 def test_a_node_that_names_a_target_holding_a_pattern_character_is_refused_naming_the_field(bucket):
-    decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
+    decl = CredentialDecl('buckets', (ScopeField('bucket', 'text', True),))
     with pytest.raises(TaskError) as refused:
         node_scopes(decl, {'bucket': ['docs', bucket]}, 'store_1')
 
@@ -2510,25 +1903,27 @@ def test_a_node_that_names_a_target_holding_a_pattern_character_is_refused_namin
 
 def _acting_user_scopes(user):
     """What a Microsoft 365 node in app mode asks of its users connection: its acting user."""
-    decl = CredentialDecl('microsoft_users', (ScopeField('userPrincipalName'),), None, False)
+    decl = CredentialDecl('microsoft_users', (ScopeField('userPrincipalName', 'text', True),))
     return node_scopes(decl, {'userPrincipalName': user}, 'excel_1')
 
 
 def test_a_microsoft_users_connection_listing_a_pattern_admits_the_acting_users_it_matches():
-    from ...credentials.types_fixture import fixture_types
-
-    users = fixture_types().get('microsoft_users')
-    # A users connection's list is read with the one rule, as every type's: *@contoso.com admits
+    # A users connection's list is read with the one rule, as every setting's: *@contoso.com admits
     # an acting user of that domain and no other, and a listed name admits that user alone
-    assert needs_beyond(users, ['*@contoso.com'], _acting_user_scopes('alice@contoso.com')) == []
-    assert needs_beyond(users, ['*@contoso.com'], _acting_user_scopes('bob@fabrikam.com')) == ['bob@fabrikam.com']
-    assert needs_beyond(users, ['alice@contoso.com'], _acting_user_scopes('alice@contoso.com')) == []
-    assert needs_beyond(users, ['alice@contoso.com'], _acting_user_scopes('eve@contoso.com')) == ['eve@contoso.com']
+    domain, alice = {'userPrincipalName': ['*@contoso.com']}, {'userPrincipalName': ['alice@contoso.com']}
+    assert not_allowed(domain, _acting_user_scopes('alice@contoso.com')) == []
+    assert not_allowed(domain, _acting_user_scopes('bob@fabrikam.com')) == [
+        {'field': 'userPrincipalName', 'value': 'bob@fabrikam.com'}
+    ]
+    assert not_allowed(alice, _acting_user_scopes('alice@contoso.com')) == []
+    assert not_allowed(alice, _acting_user_scopes('eve@contoso.com')) == [
+        {'field': 'userPrincipalName', 'value': 'eve@contoso.com'}
+    ]
 
 
 @pytest.fixture
 def acting_user(stores, keyring, monkeypatch):
-    """STORE as a Microsoft 365 node in app mode, on a users connection listing ``*@contoso.com``."""
+    """STORE as a Microsoft 365 node in app mode, on a users connection "contoso" listing ``*@contoso.com``."""
     block = {'type': 'microsoft_users', 'scopes': [{'field': 'userPrincipalName'}]}
     monkeypatch.setitem(SERVICE, 'credentials', block)
     monkeypatch.setitem(
@@ -2537,12 +1932,13 @@ def acting_user(stores, keyring, monkeypatch):
     monkeypatch.setitem(SCHEMA, 'params', [])
     monkeypatch.setitem(sharing.DEFAULTS, STORE, {'userPrincipalName': ''})
     fields = {'tenantId': 'contoso.onmicrosoft.com', 'clientId': 'app-1'}
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'microsoft_users', 'contoso', '', fields, ('*@contoso.com',))
+    allowed = {'userPrincipalName': ['*@contoso.com']}
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'microsoft_users', 'contoso', '', fields, allowed)
 
 
 @pytest.mark.asyncio
 async def test_a_run_starts_a_node_whose_acting_user_its_users_connections_pattern_matches(acting_user):
-    check = await _bindings([_node('store_1', userPrincipalName='alice@contoso.com')])
+    check = await _bindings([_node('store_1', 'contoso', userPrincipalName='alice@contoso.com')])
 
     assert check.errors == []
     assert [entry['status'] for entry in check.bindings] == ['bound']
@@ -2550,26 +1946,22 @@ async def test_a_run_starts_a_node_whose_acting_user_its_users_connections_patte
 
 @pytest.mark.asyncio
 async def test_a_run_refuses_a_node_whose_acting_user_its_users_connections_pattern_does_not_match(acting_user):
-    check = await _bindings([_node('store_1', userPrincipalName='bob@fabrikam.com')])
+    check = await _bindings([_node('store_1', 'contoso', userPrincipalName='bob@fabrikam.com')])
 
     [error] = check.errors
-    assert error['message'] == (
-        'The pipeline needs a credential for "store_1" (microsoft_users: your Microsoft 365 users (app) connection '
-        'chosen for it does not list user principal name bob@fabrikam.com; add it to that connection, or choose '
-        'another)'
-    )
+    assert error['message'] == 'contoso (yours) does not allow user principal name bob@fabrikam.com'
 
 
 # ==== What a node needs of its database ("needs", postgres item 14) ==================
 
 
 def test_a_nodes_declared_need_of_its_database_is_read_and_one_its_type_cannot_meet_refused():
-    from ai.credentials.credential_types import CredentialTypes, parse_type
+    from ai.credentials.credential_types import parse_type
 
     from ...credentials.types_fixture import login
 
     postgres = parse_type('postgres', login())
-    service = {'credentials': {'type': 'postgres', 'scopes': ['write', {'field': 'database'}], 'needs': ['pgvector']}}
+    service = {'credentials': {'type': 'postgres', 'scopes': [{'field': 'database'}], 'needs': ['pgvector']}}
     schema = {'properties': [{'name': 'database', 'path': 'database', 'type': 'string'}]}
     decl = credential_decl(service, schema, CredentialTypes([postgres]), schemas={'postgres': login()})
     assert decl.needs == ('pgvector',)
@@ -2588,39 +1980,23 @@ def test_a_nodes_declared_need_of_its_database_is_read_and_one_its_type_cannot_m
 
 
 def _database_node_scopes(database):
-    """What a converted database node asks of its connection: the write tier and its database."""
-    decl = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+    """What a database node asks of its connection: its database."""
+    decl = CredentialDecl('postgres', (ScopeField('database'),), True)
     return node_scopes(decl, {'database': database}, 'db_1')
 
 
-def test_a_database_node_whose_connection_does_not_list_its_database_needs_additional_access():
-    from ai.credentials.credential_types import parse_type
-
-    from ...credentials.types_fixture import login
-
-    postgres = parse_type('postgres', login())
+def test_a_database_node_whose_connection_does_not_list_its_database_is_not_allowed():
     scopes = _database_node_scopes('sales')
     # The run start refuses it: the database is not among those the connection lists
-    assert needs_beyond(postgres, ['write', 'reports'], scopes) == ['sales']
+    assert not_allowed({'database': ['reports']}, scopes) == [{'field': 'database', 'value': 'sales'}]
     # Listed by name, it starts. A pattern in the connection's database list admits the names it
-    # matches, as on every type: sa* admits sales and not reports, and * admits any database
-    assert needs_beyond(postgres, ['write', 'sales'], scopes) == []
-    assert needs_beyond(postgres, ['write', 'sa*'], scopes) == []
-    assert needs_beyond(postgres, ['write', 'sa*'], _database_node_scopes('reports')) == ['reports']
-    assert needs_beyond(postgres, ['write', '*'], scopes) == []
-
-
-def test_a_read_only_connection_cannot_start_a_node_that_declares_write():
-    from ai.credentials.credential_types import parse_type
-
-    from ...credentials.types_fixture import login
-
-    postgres = parse_type('postgres', login())
-    scopes = _database_node_scopes('sales')
-    # The node declares write; a connection granting only read does not start it, and never falls back to read
-    assert needs_beyond(postgres, ['read', 'sales'], scopes) == ['write']
-    assert needs_beyond(postgres, ['sales'], scopes) == ['write']
-    assert needs_beyond(postgres, ['read', 'write', 'sales'], scopes) == []
+    # matches, as on every setting: sa* admits sales and not reports, and * admits any database
+    assert not_allowed({'database': ['sales']}, scopes) == []
+    assert not_allowed({'database': ['sa*']}, scopes) == []
+    assert not_allowed({'database': ['sa*']}, _database_node_scopes('reports')) == [
+        {'field': 'database', 'value': 'reports'}
+    ]
+    assert not_allowed({'database': ['*']}, scopes) == []
 
 
 # ==== The connection a node runs on (R377) ===========================================
@@ -2643,27 +2019,53 @@ async def test_the_connection_id_comes_from_the_keyring_and_none_without_one(mon
     assert await task_credentials.connection_id_of('row-1') is None
 
 
-@pytest.mark.parametrize(
-    ('reason', 'said'),
-    [
-        # The two a person fixes by choosing or creating a connection: what to do, by the type's label
-        (REASON_NOT_CHOSEN, 'no connection chosen: choose a Qdrant connection'),
-        (REASON_NONE, 'no Qdrant connection yet: create one'),
-        # The rest as they are
-        (REASON_CHOICE_UNUSABLE, REASON_CHOICE_UNUSABLE),
-        (REASON_NEEDS_ACCESS, REASON_NEEDS_ACCESS),
-        (REASON_NO_KEYRING, REASON_NO_KEYRING),
-    ],
-)
-def test_the_refusal_says_what_to_do_by_the_types_label_and_names_no_place(reason, said):
+# ==== The refusal's words ==============================================================
+
+#: The tests' store node, as its refusals are worded.
+QDRANT = CredentialDecl('qdrant', (ScopeField('collection', 'text', True), ScopeField('access', 'choice')))
+
+#: Every reason, with what its sentence is given and the sentence, to one who may see the connection.
+SENTENCES = [
+    (NO_CONNECTION_NAME, {}, 'has no connection yet: pick one in its settings, or add one'),
+    (NAME_NOT_FOUND, {'name': WORK}, 'no Qdrant connection called "work" is available to you'),
+    (CONNECTION_DISABLED, {'name': WORK, 'level': 'user'}, 'work (yours) is disabled'),
+    (SIGN_IN_NEEDED, {'name': WORK, 'level': 'team'}, "work (your team's) needs signing in again"),
+    (
+        NOT_ALLOWED,
+        {
+            'name': WORK,
+            'level': 'org',
+            'lacks': [{'field': 'access', 'value': 'write'}, {'field': 'collection', 'value': 'docs'}],
+        },
+        "work (the organization's) does not allow access write, collection docs",
+    ),
+    (
+        CONNECTION_MISMATCH,
+        {'name': WORK, 'level': 'user', 'mismatch': Mismatch('url', 'collection', 'docs', 'https://q.example.com')},
+        'work (yours) is for the url "https://q.example.com", not "docs"',
+    ),
+    (NO_KEYRING, {'name': WORK}, 'no keyring on this server'),
+    (UNAVAILABLE, {'name': WORK}, 'the node has no connection of this type in this run'),
+]
+
+
+@pytest.mark.parametrize('reason, given, said', SENTENCES, ids=[reason for reason, _, _ in SENTENCES])
+def test_each_reason_is_one_short_sentence_naming_the_nodes_connection_and_no_place(reason, given, said):
     """The sentence a person reads; the entry's reason stays machine-readable, and no menu path is named."""
-    from ai.modules.task import task_credentials
+    text = missing_text(QDRANT, reason, shown=True, **given)
 
-    entry = {'node': 'store_1', 'type': 'qdrant', 'reason': reason}
+    assert text == said
+    assert node_refusal({'node': 'store_1', 'type': 'qdrant', 'text': text}) == f'"store_1" (qdrant: {said})'
+    assert 'Settings' not in text and 'Agent Connections' not in text
 
-    assert task_credentials.missing_text(entry) == f'"store_1" (qdrant: {said})'
-    assert entry['reason'] == reason
-    assert 'Settings' not in task_credentials.missing_text(entry)
+
+def test_every_reason_has_its_sentence():
+    """A lookup's reasons are said by ``missing_text``; the two consent reasons by the consent check's own words."""
+    from ai.modules.task import task_consent
+
+    consent = {'consent_needed', 'admin_consent_needed'}
+    assert {reason for reason, _, _ in SENTENCES} == REASON_CODES - consent
+    assert set(task_consent._SENTENCES) == consent
 
 
 def test_a_type_with_no_label_is_named_by_its_own_name(monkeypatch):
@@ -2671,211 +2073,121 @@ def test_a_type_with_no_label_is_named_by_its_own_name(monkeypatch):
 
     monkeypatch.setattr(task_credentials, 'credential_types', lambda: {})
 
-    assert task_credentials.missing_text({'node': 'x_1', 'type': 'nosuchtype', 'reason': REASON_NOT_CHOSEN}) == (
-        '"x_1" (nosuchtype: no connection chosen: choose a nosuchtype connection)'
+    assert missing_text(CredentialDecl('nosuchtype'), NAME_NOT_FOUND, name='X') == (
+        'no nosuchtype connection called "X" is available to you'
     )
 
 
 # ==== What a refusal says of a connection, and to whom ================================
 
-#: A database node that writes: the write tier and the database it names.
-PG_WRITE = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
-
-#: A database node that reads.
-PG_READ = CredentialDecl('postgres', ('read', ScopeField('database')), None, True)
-
-#: A store whose collection is chosen per call.
-QDRANT_PER_CALL = CredentialDecl('qdrant', ('read', ScopeField('collection', True)))
+#: A database node: the database it names.
+PG = CredentialDecl('postgres', (ScopeField('database'),), True)
 
 
 @pytest.mark.parametrize(
-    ('decl', 'database', 'reason', 'beyond', 'level', 'shown', 'said'),
+    ('lacks', 'level', 'shown', 'reason', 'said'),
     [
+        ([{'field': 'database', 'value': 'hr'}], 'user', True, NOT_ALLOWED, 'pg (yours) does not allow database hr'),
         (
-            PG_WRITE,
-            'hr',
-            REASON_NEEDS_ACCESS,
-            ['write', 'hr'],
-            'user',
-            True,
-            '"db_1" (postgres: your PostgreSQL connection chosen for it does not allow write and does not list '
-            'database hr; add them to it, or choose another connection)',
-        ),
-        (
-            PG_WRITE,
-            'hr',
-            REASON_NEEDS_ACCESS,
-            ['write'],
+            [{'field': 'database', 'value': ['hr', 'sales']}],
             'team',
             True,
-            '"db_1" (postgres: your team\'s PostgreSQL connection chosen for it does not allow write; add it to that '
-            'connection, or choose another)',
+            NOT_ALLOWED,
+            "pg (your team's) does not allow database hr, sales",
         ),
         (
-            PG_READ,
-            'hr',
-            REASON_NEEDS_ACCESS,
-            ['read'],
+            [{'field': 'database', 'value': None}],
             'org',
             True,
-            '"db_1" (postgres: the organization\'s PostgreSQL connection chosen for it does not allow read; add it to '
-            'that connection, or choose another)',
+            NOT_ALLOWED,
+            "pg (the organization's) does not allow any database",
         ),
         (
-            PG_WRITE,
-            ['hr', 'sales'],
-            REASON_NEEDS_ACCESS,
-            ['hr', 'sales'],
-            'user',
-            True,
-            '"db_1" (postgres: your PostgreSQL connection chosen for it does not list database hr, sales; add them to '
-            'it, or choose another connection)',
-        ),
-        (
-            QDRANT_PER_CALL,
-            None,
-            REASON_LISTS_NOTHING,
-            [],
-            'user',
-            True,
-            '"db_1" (qdrant: your Qdrant connection chosen for it lists no collection, and the node uses only the '
-            'collections its connection lists; add one to it, or choose another connection)',
-        ),
-        (
-            PG_WRITE,
-            'hr',
-            REASON_NEEDS_ACCESS,
-            ['write'],
+            [{'field': 'database', 'value': 'hr'}],
             'team',
             False,
-            '"db_1" (postgres: the PostgreSQL connection your team chose for it does not allow everything the node '
-            "needs; ask that team's admin to change it, or choose a connection of your own)",
+            NOT_ALLOWED,
+            "pg (your team's) does not allow everything the node needs",
         ),
-        (
-            PG_WRITE,
-            'hr',
-            REASON_NEEDS_ACCESS,
-            ['write'],
-            'org',
-            False,
-            '"db_1" (postgres: the PostgreSQL connection your organization chose for it does not allow everything the '
-            'node needs; ask an organization admin to change it, or choose a connection of your own)',
-        ),
-        (
-            PG_WRITE,
-            'hr',
-            'no connection in this run',
-            [],
-            'user',
-            False,
-            '"db_1" (postgres: the node has no connection of this type in this run)',
-        ),
+        ([], None, False, UNAVAILABLE, 'the node has no connection of this type in this run'),
     ],
-    ids=[
-        '1 own: a tier and a database',
-        '2 a team connection they see',
-        '3 the orgs, read',
-        '4 several databases',
-        '5 per-call: no collection listed',
-        '6 a team connection they cannot see',
-        '6 the orgs, which they cannot see',
-        '7 another persons ladder',
-    ],
+    ids=['own', 'a team connection they see, several values', 'no value', 'one they cannot see', 'another persons'],
 )
-def test_the_refusal_says_what_the_connection_lacks_only_to_one_who_sees_it(
-    decl, database, reason, beyond, level, shown, said
-):
-    """The approved sentences, word for word: what a row lacks to one who sees it, its level to others, nothing on another's ladder."""
+def test_the_refusal_says_what_the_connection_lacks_only_to_one_who_sees_it(lacks, level, shown, reason, said):
+    """The sentences, word for word: what a connection lacks to one who sees it, its level to others, nothing on another's run."""
+    assert missing_text(PG, reason, name='pg', level=level, shown=shown, lacks=lacks) == said
+
+
+def test_a_settings_name_is_said_in_words():
     from ai.modules.task import task_credentials
 
-    scopes = node_scopes(decl, {} if database is None else {'database': database}, 'db_1')
-    entry = {'node': 'db_1', 'type': decl.type, 'reason': reason}
-    detail = task_credentials.missing_detail(decl, scopes, beyond, level, shown=shown)
-
-    assert task_credentials.missing_text(entry, detail) == said
-    # The server names no place: the client says where connections are changed
-    assert 'Agent Connections' not in said and entry['reason'] == reason
-
-
-def test_a_targets_noun_is_its_one_scope_fields_name_in_words():
-    from ai.modules.task import task_credentials
-
-    assert task_credentials.target_noun(CredentialDecl('s3', (ScopeField('bucketName'),))) == 'bucket name'
-    assert task_credentials.target_noun(PG_WRITE) == 'database'
-    two = CredentialDecl('s3', (ScopeField('bucket'), ScopeField('prefix')))
-    assert task_credentials.target_noun(two) == 'target'
+    assert task_credentials.setting_words('bucketName') == 'bucket name'
+    assert task_credentials.setting_words('user_principal_name') == 'user principal name'
 
 
 def _no_home_team():
-    """user-a through a key scoped to no one team: no home team, so the ladder's team is their dev team, team-1."""
-    return _caller('user-a', dev_team='team-1', teams=('team-1', 'team-2'), endpoints=['acme.*'])
+    """user-a through a key scoped to no one team: no home team, so their own list shows no team's connections."""
+    return _caller(USER, dev_team=HOME, teams=(HOME, 'team-2'), endpoints=['acme.*'])
 
 
-#: The team's connection, which allows the node's names but not its collection.
-TEAM_SHORT = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {}, ('read', 'points_read'))
+#: The team's connection, which allows the node's names but not its collection. Its own spelling of the name
+#: differs from the node's ("work"), so a sentence that names it shows whose words it uses.
+TEAM_SHORT = AccountRef('row-2', 'team', 'qdrant', 'Work', '', {}, {'access': '*'})
+
+
+def _team_short(keyring) -> None:
+    """TEAM_SHORT the only connection the name finds: the person holds none of their own."""
+    keyring.rows = {TEAM_SHORT.row_id: TEAM_SHORT}
 
 
 @pytest.mark.asyncio
 async def test_a_start_names_a_home_team_connection_its_caller_sees(catalog, engines, stores, keyring):
-    """Case 2 end to end: the caller's home team chose it, so their own list shows it, and the refusal says what it lacks."""
-    keyring.everyone = None
-    keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
+    """Their own list shows their home team's connection, so the refusal says what it lacks, in the node's words."""
+    _team_short(keyring)
 
     with pytest.raises(TaskError) as refused:
         await _start_told(_proxied(), _stored())
 
-    assert _wire(refused.value)['missing'] == [
-        {
-            'node': 'store_1',
-            'type': 'qdrant',
-            'reason': REASON_NEEDS_ACCESS,
-            'scopes': ['docs'],
-            'credentialId': 'row-2',
-        }
-    ]
+    docs = [{'field': 'collection', 'value': 'docs'}]
+    assert _entries(refused.value) == [_missing_entry(level='team', credentialId='row-2', scopes=docs)]
     assert str(refused.value) == (
-        'The pipeline needs a credential for "store_1" (qdrant: your team\'s Qdrant connection chosen for it does not '
-        'list collection docs; add it to that connection, or choose another)'
+        'The pipeline needs a credential for "store_1" (qdrant: work (your team\'s) does not allow collection docs)'
     )
 
 
 @pytest.mark.asyncio
-async def test_a_team_connection_reached_through_the_dev_team_its_caller_cannot_see_is_reduced(
-    catalog, engines, stores, keyring
-):
-    """No home team: the ladder reads the dev team, whose connections the caller's own list does not show."""
-    keyring.everyone = None
-    keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
+async def test_a_team_connection_its_caller_cannot_see_is_named_by_its_level_alone(catalog, engines, stores, keyring):
+    """No home team on the key: the run still looks in team-1, whose connections the caller's own list does not show."""
+    _team_short(keyring)
 
     with pytest.raises(TaskError) as refused:
         await _start_told(_proxied(), _stored(), _no_home_team())
 
-    entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NEEDS_ACCESS, 'scopes': FULL_NEEDS}
-    assert _wire(refused.value) == {'missing': [entry], 'pipelineKey': DEV_KEY}
+    assert _entries(refused.value) == [_missing_entry(level='team', scopes=FULL_NEEDS)]
     assert str(refused.value) == TEAM_HIDDEN
-    assert 'team-store' not in str(refused.value) and 'row-2' not in str(refused.value)
+    assert 'Work' not in str(refused.value) and 'row-2' not in str(refused.value)
+
+
+def _team_deployment() -> DeploymentRef:
+    """The team publication the tests' team runs resolve through."""
+    return DeploymentRef(org_id=ORG, team_id=f'=team/{HOME}', project_id='docBrain')
 
 
 async def _team_run(ts, *, user='', trigger='', pipeline=None):
     """A team-owned run of ``pipeline`` (the tests' by default): a caller's on the team rung, or one no person is told of."""
-    from ai.modules.task.task_control import DeploymentRef
-
     result = await ts.start_task(
         {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline) if pipeline else _stored()}},
         MagicMock(),
         client_id=user,
         user_id=user,
-        team_id='team-1',
-        org_id='org-1',
-        run_kind='deploy',
+        team_id=HOME,
+        org_id=ORG,
         owner_kind='team',
         rung='team',
         developer_id='acme',
         caller_id=user,
         trigger=trigger,
-        deployment=DeploymentRef(org_id='org-1', team_id='team-1', project_id='docBrain'),
+        deployment=_team_deployment(),
     )
     return ts._task_control[result['token']]
 
@@ -2884,64 +2196,56 @@ async def _team_run(ts, *, user='', trigger='', pipeline=None):
 async def test_a_restart_by_another_member_names_nothing_of_the_callers_own_connection(
     catalog, engines, stores, keyring, released
 ):
-    """user-b restarts user-a's team control: the ladder is user-a's, so user-b is told nothing of its connection."""
+    """user-b restarts user-a's team control: the lookup is user-a's, so user-b is told nothing of its connection."""
     ts = _proxied()
-    control = await _team_run(ts, user='user-a')
-    # user-a's own connection, which only user-a's list shows, no longer lists the collection
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+    control = await _team_run(ts, user=USER)
+    # user-a's own connection, which only user-a's list shows, no longer allows the collection
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, {'access': '*'})
 
     with pytest.raises(TaskError) as refused:
         await _restart(ts, control, _stored(), user='user-b')
 
-    assert _wire(refused.value) == {'missing': [UNAVAILABLE], 'pipelineKey': 'acme.docBrain'}
+    assert _entries(refused.value) == [UNAVAILABLE_ENTRY]
     assert str(refused.value) == ANOTHER_PERSON
     # The run's own person restarting it is told what their own connection lacks
     with pytest.raises(TaskError) as own:
-        await _restart(ts, control, _stored(), user='user-a')
-    assert _wire(own.value)['missing'][0]['credentialId'] == 'row-1'
+        await _restart(ts, control, _stored(), user=USER)
+    assert _entries(own.value)[0]['credentialId'] == 'row-1'
     assert str(own.value) == LACKS_DOCS.format(node='store_1')
-
-
-def _team_short(keyring) -> None:
-    """A team connection short of the collection, chosen for store_1 at team-1: one a person told may not see."""
-    keyring.everyone = None
-    keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id, key='acme.docBrain')
 
 
 @pytest.mark.asyncio
 async def test_the_runs_own_person_signed_into_another_org_is_told_as_another_person(
     catalog, engines, stores, keyring, released
 ):
-    """user-a restarts their own org-1 dev run while signed into org-2: that org's list shows nothing of org-1's."""
+    """user-a restarts their own org-1 sent run while signed into org-2: that org's list shows nothing of org-1's."""
     ts = _proxied()
     control = await _start_told(ts, _stored())
-    assert control.owner_kind == 'user' and control.orgId == 'org-1'
-    # user-a's own org-1 connection, which their org-1 list shows, no longer lists the collection
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+    assert control.owner_kind == 'user' and control.orgId == ORG
+    # user-a's own org-1 connection, which their org-1 list shows, no longer allows the collection
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, {'access': '*'})
     conn = MagicMock()
-    conn._account_info = _caller('user-a', org='org-2', teams=('team-9',), dev_team='team-9')
+    conn._account_info = _caller(USER, org='org-2', teams=('team-9',), dev_team='team-9')
     request = {'arguments': {'token': control.control_id, 'pipeline': copy.deepcopy(_stored())}}
 
     with pytest.raises(TaskError) as refused:
         await ts.restart_task(request, conn=conn)
 
-    assert _wire(refused.value) == {'missing': [UNAVAILABLE], 'pipelineKey': DEV_KEY}
+    assert _entries(refused.value) == [UNAVAILABLE_ENTRY]
     assert str(refused.value) == ANOTHER_PERSON
     # Signed into org-1, the same person is told what their own connection lacks
     own = MagicMock()
-    own._account_info = _caller('user-a')
+    own._account_info = _caller(USER)
     with pytest.raises(TaskError) as told:
         await ts.restart_task(request, conn=own)
-    assert _wire(told.value)['missing'][0]['credentialId'] == 'row-1'
+    assert _entries(told.value)[0]['credentialId'] == 'row-1'
 
 
 async def _run_refusal(path: str, ts, keyring) -> TaskError:
     """The refusal a run path gives for a connection its person told may not see, as raised."""
     if path == 'restart':
-        control = await _team_run(ts, user='user-a')
-        keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+        control = await _team_run(ts, user=USER)
+        keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, {'access': '*'})
         with pytest.raises(TaskError) as refused:
             await _restart(ts, control, _stored(), user='user-b')
         return refused.value
@@ -2955,33 +2259,34 @@ async def _run_refusal(path: str, ts, keyring) -> TaskError:
 
 
 async def _refused_entry(path: str, ts, keyring) -> tuple:
-    """The structured entry one path gives for a connection its person told may not see, and the refusal's text."""
+    """The structured entry one path gives for a connection its person told may not see, and the node's sentence."""
     if path != 'validation':
         refusal = await _run_refusal(path, ts, keyring)
-        return _wire(refusal)['missing'][0], str(refusal)
+        return _entries(refusal)[0], _bare(str(refusal))
 
     # A validation: the same team connection, for a person whose own list does not show it
     _team_short(keyring)
-    check = await check_credentials(
-        [_node('store_1')], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_no_home_team()
-    )
+    check = await _bindings([_node('store_1')], told=_no_home_team())
     binding = dict(check.bindings[0])
-    # The validation's entry names the row by ``connection``, and what it needs by ``missing``
+    # The validation's entry names the connection by ``connection``, and what it needs by ``missing``
     binding['scopes'] = binding.pop('missing')
+    assert binding['message'] == check.errors[0]['message']
     return binding, check.errors[0]['message']
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('path', ['start', 'restart', 'run-now', 'scheduled', 'validation'])
-async def test_a_refusal_for_one_who_cannot_see_the_connection_carries_no_id_and_nothing_of_the_row(
+async def test_a_refusal_for_one_who_cannot_see_the_connection_carries_no_id_and_nothing_it_lacks(
     catalog, engines, stores, keyring, released, path
 ):
-    """Cases 6 and 7 on every path: no connection id, and the node's whole needs from the .pipe, never what the row lacks."""
+    """No connection id on any path; the node's whole needs from the .pipe, or on another's run no scopes at all."""
     entry, text = await _refused_entry(path, _proxied(), keyring)
 
     assert 'credentialId' not in entry and 'connection' not in entry
-    assert entry['scopes'] == FULL_NEEDS
-    assert text == (ANOTHER_PERSON if path == 'restart' else TEAM_HIDDEN)
+    if path == 'restart':
+        assert entry == UNAVAILABLE_ENTRY and text == _bare(ANOTHER_PERSON)
+    else:
+        assert entry['scopes'] == FULL_NEEDS and entry['level'] == 'team' and text == _bare(TEAM_HIDDEN)
 
 
 @pytest.mark.asyncio
@@ -2989,12 +2294,13 @@ async def test_a_refusal_for_one_who_cannot_see_the_connection_carries_no_id_and
 async def test_a_hidden_connections_entry_text_is_the_message_sentence_and_names_nothing_of_the_row(
     catalog, engines, stores, keyring, released, path
 ):
-    """The entry's own sentence is built from the same reduced entry: no connection id or name, and no scope at all."""
+    """The entry's own sentence is built from the same reduced entry: no connection id, its own name, or any scope."""
     refusal = await _run_refusal(path, _proxied(), keyring)
     [entry] = refusal.wire_fields()['missing']
 
-    assert str(refusal) == f'The pipeline needs a credential for {entry["text"]}'
-    for hidden in ('row-1', 'row-2', 'work', 'team-store', *FULL_NEEDS):
+    assert str(refusal) == f'The pipeline needs a credential for {node_refusal(entry)}'
+    assert entry['label'] == 'Qdrant' and 'store_1' not in entry['text']
+    for hidden in ('row-1', 'row-2', 'Work', *(need['value'] for need in FULL_NEEDS)):
         assert hidden not in entry['text'], hidden
 
 
@@ -3012,11 +2318,11 @@ async def test_a_submit_by_name_through_the_trusted_dispatch_tells_its_caller_wh
     _team_short(keyring)
 
     with pytest.raises(TaskError) as refused:
-        await sharing._resolve(_proxied(), sharing.ADDRESS, _caller('user-a'), 'task.data')
+        await sharing._resolve(_proxied(), sharing.ADDRESS, _caller(USER), 'task.data')
 
-    [entry] = _wire(refused.value)['missing']
+    [entry] = _entries(refused.value)
     assert entry['credentialId'] == TEAM_SHORT.row_id
-    assert 'docs' in entry['scopes'] and 'points_read' not in entry['scopes']
+    assert entry['scopes'] == [{'field': 'collection', 'value': 'docs'}]
 
 
 @pytest.mark.asyncio
@@ -3031,7 +2337,7 @@ async def test_a_run_through_the_trusted_dispatch_with_no_caller_names_no_connec
     is told: even the team's own connection is named by its level alone, and the entry asks the node's
     whole needs.
     """
-    from ai.modules.task.task_control import DeploymentRef, unattended_attribution
+    from ai.modules.task.task_control import unattended_attribution
     from ai.modules.task.task_server_facade import start_server_task_as_team
 
     _team_short(keyring)
@@ -3042,13 +2348,12 @@ async def test_a_run_through_the_trusted_dispatch_with_no_caller_names_no_connec
         await start_server_task_as_team(
             _proxied(),
             pipeline,
-            attribution=unattended_attribution('=team/team-1', org_id='org-1', billing_stamp='team-1'),
-            deployment=DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.docBrain'),
+            attribution=unattended_attribution('=team/team-1', org_id=ORG, billing_stamp=HOME),
+            deployment=DeploymentRef(org_id=ORG, team_id='=team/team-1', project_id='acme.docBrain'),
             trigger=trigger,
         )
 
-    [entry] = _wire(refused.value)['missing']
-    assert 'credentialId' not in entry and entry['scopes'] == FULL_NEEDS
+    assert _entries(refused.value) == [_missing_entry(level='team', scopes=FULL_NEEDS)]
     assert str(refused.value) == TEAM_HIDDEN
 
 
@@ -3059,51 +2364,44 @@ async def test_a_key_scoped_to_endpoints_is_told_no_connection_since_it_may_list
     """A key whose endpoints scope may not send rrext_credentials lists nothing, so its refusal names nothing."""
     from ai.modules.task import task_credentials
 
-    scoped = _caller('user-a', endpoints=['acme.docBrain.*'])
+    scoped = _caller(USER, endpoints=['acme.docBrain.*'])
     assert await task_credentials.levels_seen(scoped) == frozenset()
-    # Its submit by name of a team publication, the run its scope admits: the home team's row, which the same
-    # person's unscoped session is told of (the submit-by-name test above), is named by its level alone
+    # Its submit by name of a team publication, the run its scope admits: the home team's connection, which the
+    # same person's unscoped session is told of (the submit-by-name test above), is named by its level alone
     deployments.deploy('=team/team-1', pipeline=_stored())
     _team_short(keyring)
 
     with pytest.raises(TaskError) as refused:
         await sharing._resolve(_proxied(), sharing.ADDRESS, scoped, 'task.data')
 
-    [entry] = _wire(refused.value)['missing']
-    assert 'credentialId' not in entry and entry['scopes'] == FULL_NEEDS
+    assert _entries(refused.value) == [_missing_entry(level='team', scopes=FULL_NEEDS)]
     assert str(refused.value) == TEAM_HIDDEN
 
 
-#: A team row for a per-call node that lists no target, and one that lists a target but lacks the fixed name.
-TEAM_NO_TARGET = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {}, ('read',))
-TEAM_NO_READ = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {}, ('points_read', 'docs'))
+#: Two team connections short of the node's values: one lacks its collection, the other its access.
+TEAM_NO_TARGET = AccountRef('row-2', 'team', 'qdrant', WORK, '', {}, {'access': '*'})
+TEAM_NO_READ = AccountRef('row-2', 'team', 'qdrant', WORK, '', {}, {'collection': ['docs']})
 
 
 @pytest.mark.asyncio
-async def test_a_hidden_row_that_lists_no_target_is_told_as_any_hidden_row_short_of_the_nodes_needs(
-    catalog, engines, stores, keyring, released, monkeypatch
-):
-    """Whether a row the person cannot view lists a target is the row's: the same refusal and binding either way."""
-    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
+async def test_a_hidden_connection_is_told_alike_whatever_it_lacks(catalog, engines, stores, keyring, released):
+    """What a connection the person cannot view lacks is the connection's: the same refusal either way."""
 
     async def told(row: AccountRef) -> tuple:
-        keyring.everyone = None
         keyring.rows = {row.row_id: row}
-        keyring.choose('team', 'team-1', 'store_1', row.row_id)
         with pytest.raises(TaskError) as refused:
             await _start_told(_proxied(), _stored(), _no_home_team())
-        check = await check_credentials(
-            [_node('store_1')], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_no_home_team()
-        )
+        check = await _bindings([_node('store_1')], told=_no_home_team())
         return refused.value.wire_fields(), str(refused.value), check.bindings, check.errors
 
     no_target, no_read = await told(TEAM_NO_TARGET), await told(TEAM_NO_READ)
 
     assert no_target == no_read
-    wire, _message, bindings, _errors = no_target
-    assert wire['missing'][0]['reason'] == 'needs additional access' and 'credentialId' not in wire['missing'][0]
+    wire, message, bindings, _errors = no_target
+    assert wire['missing'][0]['reason'] == NOT_ALLOWED and 'credentialId' not in wire['missing'][0]
+    assert wire['missing'][0]['scopes'] == FULL_NEEDS
     assert bindings[0]['status'] == 'insufficient' and 'connection' not in bindings[0]
-    assert 'lists_no_target' not in json.dumps(no_target) and REASON_LISTS_NOTHING not in json.dumps(no_target)
+    assert 'collection docs' not in message and 'access readonly' not in message
 
 
 @pytest.mark.asyncio
@@ -3111,17 +2409,17 @@ async def test_a_validation_told_no_person_names_no_connection(catalog, engines,
     """``told`` left out is no one: even the validating user's home-team connection is named by its level alone."""
     _team_short(keyring)
 
-    check = await check_credentials([_node('store_1')], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)
+    check = await check_credentials([_node('store_1')], org_id=ORG, user_id=USER, team_id=HOME)
 
     [binding] = check.bindings
-    assert binding['status'] == 'insufficient' and 'connection' not in binding
+    assert binding['status'] == 'insufficient' and binding['level'] == 'team' and 'connection' not in binding
     assert binding['missing'] == FULL_NEEDS
-    assert 'row-2' not in json.dumps(check.errors) and 'team-store' not in json.dumps(check.errors)
+    assert 'row-2' not in json.dumps(check.errors) and 'Work' not in json.dumps(check.errors)
 
 
 def _two_team_session():
     """user-a, home team-1, and admin of team-2 by the team's stored permission."""
-    session = _caller('user-a', teams=('team-1', 'team-2'))
+    session = _caller(USER, teams=(HOME, 'team-2'))
     for team in session.organization['teams']:
         if team['id'] == 'team-2':
             team['permissions'] = [*team['permissions'], 'team.admin']
@@ -3146,7 +2444,7 @@ async def test_levels_seen_are_the_list_commands_reach_under_an_accounts_own_sco
     seen = await task_credentials.levels_seen(session)
 
     assert ('team', 'team-2') not in seen
-    assert {('user', 'user-a'), ('team', 'team-1'), ('org', 'org-1')} <= seen
+    assert {('user', USER), ('team', HOME), ('org', ORG)} <= seen
 
 
 @pytest.mark.asyncio
@@ -3164,59 +2462,53 @@ async def test_a_scope_rule_that_fails_names_no_connection_and_says_so_in_the_se
     warned: List[str] = []
     monkeypatch.setattr('ai.modules.task.task_credentials.warning', warned.append)
     # The caller's own home-team connection, which they would see by name
-    keyring.everyone = None
-    keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
-    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
+    _team_short(keyring)
 
-    assert await task_credentials.levels_seen(_caller('user-a')) == frozenset()
+    assert await task_credentials.levels_seen(_caller(USER)) == frozenset()
     with pytest.raises(TaskError) as refused:
         await _start_told(_proxied(), _stored())
 
-    [entry] = refused.value.wire_fields()['missing']
-    assert 'credentialId' not in entry and entry['scopes'] == FULL_NEEDS
+    assert _entries(refused.value) == [_missing_entry(level='team', scopes=FULL_NEEDS)]
     assert warned and all(
         line == 'The connections a refusal may name were not read: ConnectionError' for line in warned
     )
     assert not any('row-2' in line or 'db-host' in line for line in warned)
 
 
-# ==== Another person's ladder: one entry, whatever it found ===========================
+# ==== Another person's run: one entry, whatever their lookup found ====================
 
 #: user-a's own connection, for the collection their node names (``matched`` compares its url with it).
-FOR_DOCS = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'docs'}, ALLOWED)
+FOR_DOCS = AccountRef('row-1', 'user', 'qdrant', WORK, '', {'url': 'docs'}, ALLOWED)
 
-#: What each outcome of user-a's ladder makes of FOR_DOCS once their team control runs.
-LADDER_OUTCOMES = ['none chosen', 'none at all', 'chosen no longer usable', 'needs access', 'wrong connection']
+#: What each outcome of user-a's lookup makes of FOR_DOCS once their team control runs.
+OUTCOMES = {
+    'none at all': None,
+    'disabled': dataclasses.replace(FOR_DOCS, status='disabled'),
+    'needs signing in': dataclasses.replace(FOR_DOCS, status='auth_required'),
+    'not allowed': dataclasses.replace(FOR_DOCS, scopes={'access': '*'}),
+    'wrong connection': dataclasses.replace(FOR_DOCS, fields={'url': 'https://q.example.com'}),
+}
 
 
-def _docs(node_id: str = 'store_1') -> Dict[str, Any]:
+def _docs(node_id: str = 'store_1', name: str = WORK) -> Dict[str, Any]:
     """A STORE node that writes its collection out, so ``matched`` compares it with its connection's url."""
-    return _node(node_id, collection='docs')
+    return _node(node_id, name, collection='docs')
 
 
-def _come_to(keyring, outcome: str, node_id: str = 'store_1') -> None:
-    """user-a's ladder for ``node_id``, which ran on FOR_DOCS, as it stands after ``outcome``."""
-    if outcome == 'none chosen':
-        keyring.everyone = None
-    elif outcome == 'none at all':
-        keyring.everyone = None
-        keyring.usable = lambda **_: []
-    elif outcome == 'chosen no longer usable':
-        keyring.choose('user', 'user-a', node_id, 'row-gone', key='acme.docBrain')
-    elif outcome == 'needs access':
-        keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {'url': 'docs'}, ('read',))
+def _come_to(keyring, outcome: str) -> None:
+    """user-a's "work", which ran as FOR_DOCS, as it stands after ``outcome``."""
+    row = OUTCOMES[outcome]
+    if row is None:
+        keyring.rows.pop('row-1', None)
     else:
-        keyring.rows['row-1'] = AccountRef(
-            'row-1', 'user', 'qdrant', 'work', '', {'url': 'https://q.example.com'}, ALLOWED
-        )
+        keyring.rows['row-1'] = row
 
 
 async def _another_persons_refusal(keyring, outcome: str) -> TaskError:
-    """user-b restarts user-a's team control once user-a's ladder came to ``outcome``: the refusal user-b gets."""
-    keyring.rows, keyring.choices, keyring.everyone = {'row-1': FOR_DOCS}, {}, 'row-1'
-    keyring.__dict__.pop('usable', None)
+    """user-b restarts user-a's team control once user-a's lookup came to ``outcome``: the refusal user-b gets."""
+    keyring.rows = {'row-1': FOR_DOCS}
     ts = _proxied()
-    control = await _team_run(ts, user='user-a', pipeline=_stored(_docs()))
+    control = await _team_run(ts, user=USER, pipeline=_stored(_docs()))
     _come_to(keyring, outcome)
     with pytest.raises(TaskError) as refused:
         await _restart(ts, control, _stored(_docs()), user='user-b')
@@ -3224,188 +2516,168 @@ async def _another_persons_refusal(keyring, outcome: str) -> TaskError:
 
 
 @pytest.mark.asyncio
-async def test_on_another_persons_ladder_every_outcome_is_one_byte_identical_entry(
+async def test_on_another_persons_run_every_outcome_is_one_byte_identical_entry(
     catalog, engines, matched, keyring, released
 ):
-    """None chosen, none at all, a choice gone, too little access and the wrong connection: user-b cannot tell them apart."""
-    refusals = {outcome: await _another_persons_refusal(keyring, outcome) for outcome in LADDER_OUTCOMES}
+    """None at all, disabled, signed out, too little access and another value: user-b cannot tell them apart."""
+    refusals = {outcome: await _another_persons_refusal(keyring, outcome) for outcome in OUTCOMES}
 
-    told = {outcome: (error.code, str(error), json.dumps(_wire(error))) for outcome, error in refusals.items()}
+    told = {
+        outcome: (error.code, str(error), json.dumps(error.wire_fields(), sort_keys=True))
+        for outcome, error in refusals.items()
+    }
     assert len(set(told.values())) == 1, told
     error = refusals['wrong connection']
     assert error.code == TaskError.AUTH_REQUIRED
-    assert _wire(error) == {'missing': [UNAVAILABLE], 'pipelineKey': 'acme.docBrain'}
+    assert _entries(error) == [UNAVAILABLE_ENTRY]
     assert str(error) == ANOTHER_PERSON
-    # Nothing of user-a's connection: not its name, its field or its value
-    assert not any(word in str(error) for word in ('work', 'url', 'q.example.com', 'row-1'))
+    # Nothing of user-a's connection: not its field or its value, or its id
+    assert not any(word in str(error) for word in ('url', 'q.example.com', 'row-1'))
 
 
 @pytest.mark.asyncio
-async def test_on_another_persons_ladder_a_wrong_connection_joins_the_refusal_and_the_rest_are_checked(
+async def test_on_another_persons_run_a_wrong_connection_joins_the_refusal_and_the_rest_are_checked(
     catalog, engines, matched, keyring, released
 ):
-    """A wrong connection no longer stops the run's checks there: every node is one entry, the same but for its id."""
+    """A wrong connection does not stop the run's checks there: every node is one entry, the same but for its id."""
     second = AccountRef('row-4', 'user', 'qdrant', 'second', '', {'url': 'docs'}, ALLOWED)
     keyring.rows = {'row-1': FOR_DOCS, 'row-4': second}
-    keyring.everyone = None
-    keyring.choose('user', 'user-a', 'store_1', 'row-1', key='acme.docBrain')
-    keyring.choose('user', 'user-a', 'store_2', 'row-4', key='acme.docBrain')
-    pipeline = _stored(_docs('store_1'), _docs('store_2'))
+    pipeline = _stored(_docs('store_1'), _docs('store_2', 'second'))
     ts = _proxied()
-    control = ts._task_control[
-        (
-            await ts.start_task(
-                {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline)}},
-                MagicMock(),
-                client_id='user-a',
-                user_id='user-a',
-                team_id='team-1',
-                org_id='org-1',
-                run_kind='deploy',
-                owner_kind='team',
-                rung='team',
-                developer_id='acme',
-                caller_id='user-a',
-                deployment=_team_deployment(),
-            )
-        )['token']
-    ]
+    control = await _team_run(ts, user=USER, pipeline=pipeline)
     # store_1's connection is for another url now; store_2's no longer allows its collection
     _come_to(keyring, 'wrong connection')
-    keyring.rows['row-4'] = AccountRef('row-4', 'user', 'qdrant', 'second', '', {'url': 'docs'}, ('read',))
+    keyring.rows['row-4'] = dataclasses.replace(second, scopes={'access': '*'})
 
     with pytest.raises(TaskError) as refused:
         await _restart(ts, control, pipeline, user='user-b')
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    assert _wire(refused.value)['missing'] == [UNAVAILABLE, {**UNAVAILABLE, 'node': 'store_2'}]
-
-
-def _team_deployment():
-    """The team publication the tests' team runs resolve through."""
-    from ai.modules.task.task_control import DeploymentRef
-
-    return DeploymentRef(org_id='org-1', team_id='team-1', project_id='docBrain')
+    assert _entries(refused.value) == [UNAVAILABLE_ENTRY, _missing_entry('store_2', UNAVAILABLE, 'second')]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('outcome', ['none chosen', 'none at all', 'chosen no longer usable'])
-async def test_a_run_no_one_is_told_of_gives_the_one_entry_for_every_outcome_with_no_usable_choice(
-    catalog, engines, stores, keyring, outcome
+@pytest.mark.parametrize(
+    'outcome, reason, level',
+    [
+        ('a person holds one', NAME_NOT_FOUND, None),
+        ('none at all', NAME_NOT_FOUND, None),
+        ('the teams disabled', CONNECTION_DISABLED, 'team'),
+    ],
+)
+async def test_a_team_run_no_one_is_told_of_names_the_teams_connection_by_its_level_alone(
+    catalog, engines, stores, keyring, outcome, reason, level
 ):
-    """A run-now of a team publication: the runner learns nothing of whether the team holds or chose a connection."""
-    keyring.everyone = None
+    """A run-now of a team publication: a person's connection is never looked at; the team's keeps its own reason."""
     if outcome == 'none at all':
-        keyring.usable = lambda **_: []
-    elif outcome == 'chosen no longer usable':
-        keyring.choose('team', 'team-1', 'store_1', 'row-gone', key='acme.docBrain')
+        keyring.rows = {}
+    elif outcome == 'the teams disabled':
+        keyring.rows = {TEAM_ROW.row_id: dataclasses.replace(TEAM_ROW, status='disabled')}
 
     with pytest.raises(TaskError) as refused:
         await _team_run(_proxied(), trigger='manual')
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    assert _wire(refused.value) == {'missing': [UNAVAILABLE], 'pipelineKey': 'acme.docBrain'}
-    assert str(refused.value) == ANOTHER_PERSON
+    assert _entries(refused.value) == [_missing_entry(reason=reason, **({'level': level} if level else {}))]
+    assert 'row-' not in str(refused.value)
 
 
 @pytest.mark.asyncio
 async def test_a_person_run_no_one_is_told_of_gives_the_one_entry_for_their_own_connection(
-    catalog, engines, stores, keyring
+    catalog, engines, stores, keyring, deployments, monkeypatch
 ):
-    """An @me run started with no one told: its person's own connection is no one else's to hear of."""
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+    """An @me publication's run started with no one told: its person's own connection is no one else's to hear of."""
+
+    async def member_home_team(org_id, user_id):
+        return HOME if (org_id, user_id) == (ORG, USER) else ''
+
+    monkeypatch.setattr(deployments, 'member_home_team', member_home_team, raising=False)
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', WORK, '', {}, {'access': '*'})
     ts = _proxied()
-    from ai.modules.task.task_control import DeploymentRef
 
     with pytest.raises(TaskError) as refused:
         await ts.start_task(
             {'command': 'execute', 'arguments': {'pipeline': _stored()}},
             MagicMock(),
-            client_id='user-a',
-            user_id='user-a',
-            team_id='team-1',
-            org_id='org-1',
-            run_kind='deploy',
+            client_id=USER,
+            user_id=USER,
+            team_id=HOME,
+            org_id=ORG,
             owner_kind='user',
             rung='me',
             developer_id='acme',
-            deployment=DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain'),
+            deployment=DeploymentRef(org_id=ORG, team_id=f'=user/{USER}', project_id='docBrain'),
         )
 
-    assert _wire(refused.value) == {'missing': [UNAVAILABLE], 'pipelineKey': 'acme.docBrain'}
+    assert _entries(refused.value) == [UNAVAILABLE_ENTRY]
     assert str(refused.value) == ANOTHER_PERSON
 
 
 @pytest.mark.asyncio
 async def test_no_keyring_on_the_server_is_said_to_anyone(catalog, engines, stores, keyring):
-    """A guard: a server with no keyring is no one's ladder, so even a run no one is told of says so."""
+    """A server with no keyring is no one's lookup, so even a run no one is told of says so."""
     set_keyring_backend(None)
 
     with pytest.raises(TaskError) as refused:
         await _team_run(_proxied(), trigger='manual')
 
-    assert [entry['reason'] for entry in _wire(refused.value)['missing']] == [REASON_NO_KEYRING]
+    assert [entry['reason'] for entry in _entries(refused.value)] == [NO_KEYRING]
 
 
 #: The team's connection, for another url than the collection the node names.
-TEAM_ELSEWHERE = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {'url': 'https://t.example.com'}, ALLOWED)
+TEAM_ELSEWHERE = AccountRef('row-2', 'team', 'qdrant', 'Work', '', {'url': 'https://t.example.com'}, ALLOWED)
 
-#: The wrong-connection refusal that names the level that chose it alone (the middle tier).
-TEAM_CHOSE_ELSEWHERE = (
-    'Node "store_1": its collection is "docs", but the Qdrant connection your team chose for it is for another url: '
-    'ask that team\'s admin to change it, or choose a Qdrant connection of your own for "docs"'
-)
+#: The mismatch refusal that names the connection's level alone.
+TEAM_ELSEWHERE_SAID = 'The pipeline needs a credential for "store_1" (qdrant: work (your team\'s) is for another url)'
 
 
-def _team_chose_elsewhere(keyring, key: str) -> None:
-    """team-1 chose TEAM_ELSEWHERE for store_1 under ``key``, and no person chose anything."""
-    keyring.everyone = None
-    keyring.rows[TEAM_ELSEWHERE.row_id] = TEAM_ELSEWHERE
-    keyring.choose('team', 'team-1', 'store_1', TEAM_ELSEWHERE.row_id, key=key)
+def _team_elsewhere(keyring) -> None:
+    """TEAM_ELSEWHERE the only connection the name finds: the person holds none of their own."""
+    keyring.rows = {TEAM_ELSEWHERE.row_id: TEAM_ELSEWHERE}
 
 
 def _names_nothing_of_the_row(text: str) -> bool:
-    """Whether a refusal holds neither the team connection's name nor its value."""
-    return 'team-store' not in text and 't.example.com' not in text
+    """Whether a refusal holds neither the team connection's own spelling of its name nor its value."""
+    return 'Work' not in text and 't.example.com' not in text
 
 
 @pytest.mark.asyncio
-async def test_a_run_no_one_is_told_of_names_the_level_that_chose_a_wrong_connection_alone(
+async def test_a_run_no_one_is_told_of_names_the_level_of_a_connection_for_another_value_alone(
     catalog, engines, matched, keyring
 ):
-    _team_chose_elsewhere(keyring, 'acme.docBrain')
+    _team_elsewhere(keyring)
 
     with pytest.raises(TaskError) as refused:
         await _team_run(_proxied(), trigger='manual', pipeline=_stored(_docs()))
 
-    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'store_1')
-    assert str(refused.value) == TEAM_CHOSE_ELSEWHERE and _names_nothing_of_the_row(str(refused.value))
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    assert _entries(refused.value) == [_missing_entry(reason=CONNECTION_MISMATCH, level='team')]
+    assert str(refused.value) == TEAM_ELSEWHERE_SAID and _names_nothing_of_the_row(str(refused.value))
 
 
 @pytest.mark.asyncio
-async def test_a_start_through_a_dev_team_its_caller_cannot_view_names_the_level_alone(
+async def test_a_start_whose_caller_cannot_view_the_team_connection_names_its_level_alone(
     catalog, engines, matched, keyring
 ):
-    _team_chose_elsewhere(keyring, DEV_KEY)
+    _team_elsewhere(keyring)
 
     with pytest.raises(TaskError) as refused:
         await _start_told(_proxied(), _stored(_docs()), _no_home_team())
 
-    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'store_1')
-    assert str(refused.value) == TEAM_CHOSE_ELSEWHERE and _names_nothing_of_the_row(str(refused.value))
+    assert _entries(refused.value) == [_missing_entry(reason=CONNECTION_MISMATCH, level='team')]
+    assert str(refused.value) == TEAM_ELSEWHERE_SAID and _names_nothing_of_the_row(str(refused.value))
 
 
 @pytest.mark.asyncio
-async def test_a_validation_through_a_dev_team_its_person_cannot_view_names_the_level_alone(matched, keyring):
-    """The binding keeps its code, connection_mismatch, so a client reads it as before; its words name the level alone."""
-    _team_chose_elsewhere(keyring, DEV_KEY)
+async def test_a_validation_whose_person_cannot_view_the_team_connection_names_its_level_alone(matched, keyring):
+    """The entry keeps its code, connection_mismatch; its words name the level alone."""
+    _team_elsewhere(keyring)
 
     check = await _bindings([_docs()], told=_no_home_team())
 
-    assert check.errors == [{'id': 'store_1', 'message': TEAM_CHOSE_ELSEWHERE}]
-    assert check.bindings == [
-        _entry(status='unbound', level='team', reason='connection_mismatch', message=TEAM_CHOSE_ELSEWHERE)
-    ]
+    said = _bare(TEAM_ELSEWHERE_SAID)
+    assert check.errors == [{'id': 'store_1', 'message': said}]
+    assert check.bindings == [_entry(status='insufficient', reason=CONNECTION_MISMATCH, message=said, level='team')]
 
 
 @pytest.mark.asyncio
@@ -3414,30 +2686,31 @@ async def test_a_publication_whose_scheduled_run_is_refused_for_credentials_stil
 ):
     """
     R590: the scheduler pauses a schedule its unattended run cannot start for credentials, and leaves the
-    deployment serving, because a caller's run reads the caller's own connections.
+    deployment serving, because a caller's run looks the name up on the caller's own levels.
 
-    The team chose no connection, so the run a schedule starts (no caller) is refused; the same publication,
-    called by name by a person whose own connection the node can use, starts.
+    The team holds no connection of the name, so the run a schedule starts (no caller) is refused; the same
+    publication, called by name by a person whose own connection the node can use, starts.
     """
-    from ai.modules.task.task_control import DeploymentRef, unattended_attribution
+    from ai.modules.task.task_control import unattended_attribution
     from ai.modules.task.task_server_facade import start_server_task_as_team
 
     deployments.deploy('=team/team-1', pipeline=_stored())
     pipeline = _stored()
     pipeline['source'] = 'webhook_1'
 
-    # The scheduled run: no person, the team's ladder holds nothing
+    # The scheduled run: no person, the team and the org hold nothing of the name
     with pytest.raises(TaskError) as refused:
         await start_server_task_as_team(
             _proxied(),
             pipeline,
-            attribution=unattended_attribution('=team/team-1', org_id='org-1', billing_stamp='team-1'),
-            deployment=DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.docBrain'),
+            attribution=unattended_attribution('=team/team-1', org_id=ORG, billing_stamp=HOME),
+            deployment=DeploymentRef(org_id=ORG, team_id='=team/team-1', project_id='acme.docBrain'),
             trigger='schedule',
         )
     assert refused.value.code == TaskError.AUTH_REQUIRED
-    assert 'row-1' not in str(refused.value)
+    assert _entries(refused.value) == [_missing_entry(reason=NAME_NOT_FOUND)]
 
     # A caller of the same publication, with a connection of their own: it runs
-    control = await sharing._resolve(_proxied(), sharing.ADDRESS, _caller('user-a'), 'task.data')
+    control = await sharing._resolve(_proxied(), sharing.ADDRESS, _caller(USER), 'task.data')
     assert control is not None and control.live
+    assert control.credentials['store_1'].account == ROW

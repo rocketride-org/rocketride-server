@@ -34,7 +34,7 @@ publish refuses in a pipe's content, the one check every deployment backend
 runs.
 """
 
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from rocketlib import ConfigError, reserved_problems, resolveConfig
 
@@ -42,11 +42,13 @@ from ai.common.node_config import node_schema
 from ai.common.parameters import validate_parameters
 
 from .address import validate_segment
+from .interfaces import CONST_SOURCE_CLASS_TYPE, SOURCE_KINDS
 from .pipeline import (
     engine_env_macro_errors,
     format_marker_problem,
     node_name_problem,
     non_finite_number_errors,
+    resolve_implied_source,
     without_notes,
 )
 from .types import TaskError
@@ -110,6 +112,41 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
             resolveConfig(schema, config, provider=provider)
         except ConfigError as error:
             problems.append({'id': component_id or provider, 'message': f'{provider}: {error}'})
+    return problems
+
+
+def stray_connection_problems(components: Any) -> List[Dict[str, Any]]:
+    """
+    One ``{id, message}`` entry per component naming a connection where its node takes none, in order.
+
+    The start's own check, in its words: a node whose service declares no credential, or whose declaration's ``when``
+    does not hold on its config (``task_credentials.node_credential``), refused for holding a ``connection`` key
+    (``task_credentials.stray_connection``). Validate names the same through its connection check, so only publish
+    asks this. A component whose declaration cannot be read is left to the start, which names that.
+
+    Args:
+        components: The pipeline's ``components`` list.
+
+    Returns:
+        The entries, each the start's refusal.
+    """
+    from .task_credentials import node_credential, stray_connection
+
+    problems: List[Dict[str, Any]] = []
+    for component in components if isinstance(components, list) else []:
+        if not isinstance(component, dict):
+            continue
+        component_id, provider, config = component.get('id'), component.get('provider'), component.get('config')
+        if not isinstance(provider, str) or not provider or not isinstance(config, dict):
+            continue
+        try:
+            if node_credential(provider, config) is not None:
+                continue
+        except ValueError:
+            continue
+        stray = stray_connection(str(component_id or ''), config)
+        if stray is not None:
+            problems.append({'id': component_id, 'message': stray})
     return problems
 
 
@@ -262,6 +299,27 @@ def node_rule_problems(components: Any, reached: Optional[Set[str]]) -> List[Dic
     return problems
 
 
+def with_configs(components: Any) -> Any:
+    """
+    The components, each with no ``config`` (or a null one) given an empty one, as a start's task file gives it.
+
+    The engine's own checks refuse a component without one, which no start ever hands it. Any other value is left
+    for the engine to judge.
+
+    Args:
+        components: The pipeline's ``components``; left as it is.
+
+    Returns:
+        A list of the components, or ``components`` as given when it is no list.
+    """
+    if not isinstance(components, list):
+        return components
+    return [
+        {**component, 'config': {}} if isinstance(component, dict) and component.get('config') is None else component
+        for component in components
+    ]
+
+
 def engine_problems(pipeline: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
     The shape error the engine's validate names in a whole pipeline, read as a start reads it: what no start can load.
@@ -287,16 +345,8 @@ def engine_problems(pipeline: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     from . import node_store
 
-    # Each component with no config gets the empty one a start's task file writes it; any other value is left for
-    # the engine to judge, as validate leaves it
-    components = pipeline.get('components')
-    if isinstance(components, list):
-        components = [
-            {**component, 'config': {}}
-            if isinstance(component, dict) and component.get('config') is None
-            else component
-            for component in components
-        ]
+    # Each component with no config gets the empty one a start's task file writes it, as validate gives it
+    components = with_configs(pipeline.get('components'))
     started = {**pipeline, 'components': components} if components is not None else dict(pipeline)
 
     # The engine reads the file form of a pipeline ({'pipeline': <config>}), as validate hands it over
@@ -317,6 +367,11 @@ def engine_problems(pipeline: Dict[str, Any]) -> List[Dict[str, Any]]:
 #: engLib/store/core/endpoint/endpoint.pipes.cpp), so a component N lanes down from the source is called at level N.
 MAX_BIND_DEPTH = 64
 
+#: The definition ``path`` of every response node. One never stops the lane it is called on, so the engine makes one
+#: call more from it, past the node itself, whether or not anything listens (``Binder::callMethods`` counts the call
+#: before it looks for a listener). Whether another node passes its last call on is its own code's to say
+_RESPONSE_NODE_PATH = 'nodes.response'
+
 #: The most components and lane inputs the depth check measures. Far past any pipeline a canvas draws, they bound
 #: the work the publish and validate checks do on the server's request loop; a pipeline past either is refused whole
 MAX_CHECKED_COMPONENTS = 2000
@@ -330,8 +385,9 @@ def chain_depth_problems(pipeline: Dict[str, Any], sources: Iterable[str]) -> Li
     A component's depth from a source is the longest run of ``input`` lanes from the source to it: the engine calls
     every consumer of every lane, so the longest path is the one taken. A component past :data:`MAX_BIND_DEPTH` is
     never called, and the object that reaches it fails; the first component past the limit on each path is named,
-    with the source whose data reaches it there. Every source is measured in one walk, as though one entry fed them
-    all: a component's depth is its longest from any of them, so the cost is that of one walk whatever their number.
+    with the source whose data reaches it there. A response node at the limit itself is refused too, for the one call
+    more it always makes (:data:`_RESPONSE_NODE_PATH`). Every source is measured in one walk, as though one entry fed
+    them all: a component's depth is its longest from any of them, so the cost is that of one walk whatever their number.
     A depth only grows and stops one past the limit, so a cycle of lanes is followed until it passes the limit too,
     which is what the engine does with one, and the walk ends there.
 
@@ -395,19 +451,35 @@ def chain_depth_problems(pipeline: Dict[str, Any], sources: Iterable[str]) -> Li
                         reached[consumer] = level + 1
         frontier = reached
 
-    # Step 5: the first component past the limit on each path sits one past it exactly; one entry per component,
-    # in the pipeline's order, naming the source whose data reaches it there
+    # Step 5: the first component past the limit on each path sits one past it exactly, and a response node at the
+    # limit is past it by its own call; one entry per component, in the pipeline's order, naming the source whose
+    # data reaches it there
+    providers = {
+        component['id']: component.get('provider')
+        for component in (components if isinstance(components, list) else [])
+        if isinstance(component, dict) and depth.get(_text(component.get('id'))) == MAX_BIND_DEPTH
+    }
+    last_call = {
+        component_id
+        for component_id, provider in providers.items()
+        if (_definition(provider) or {}).get('path') == _RESPONSE_NODE_PATH
+    }
     return [
         {
             'id': component_id,
             'message': (
-                f'{component_id}: the data of source {origin[component_id]} reaches it through more than '
+                f'{component_id}: the data of source {origin[component_id]} reaches it through '
+                f'{MAX_BIND_DEPTH} nested lane calls, and a response node makes one more; '
+                f'{MAX_BIND_DEPTH} is the most the engine makes in one request, so every object that reaches it '
+                'that way fails; shorten the chain'
+                if component_id in last_call
+                else f'{component_id}: the data of source {origin[component_id]} reaches it through more than '
                 f'{MAX_BIND_DEPTH} nested lane calls, the most the engine makes in one request, so every object '
                 'that reaches it fails; shorten the chain'
             ),
         }
         for component_id in order
-        if depth.get(component_id) == MAX_BIND_DEPTH + 1
+        if depth.get(component_id) == MAX_BIND_DEPTH + 1 or component_id in last_call
     ]
 
 
@@ -418,13 +490,15 @@ NO_SOURCE_REFUSED = (
     '"<component id>" at the top level'
 )
 
-#: The classType word that makes a node a source (the engine's single-component validate reads the same word)
-_SOURCE_CLASS_TYPE = 'source'
+
+def _text(value: Any) -> str:
+    """``value`` when it is a text, else ``''`` (an id that is none names no component)."""
+    return value if isinstance(value, str) else ''
 
 
-def _is_source_node(provider: Any) -> bool:
+def _definition(provider: Any) -> Optional[Mapping[str, Any]]:
     """
-    Whether a provider's node is a source by its definition's ``classType``.
+    A provider's node definition, or None when neither the engine nor the rail knows the node.
 
     The engine's own definition first, else the one of a node the request being served resolved from the rail, as
     ``node_config.node_schema`` reads a schema.
@@ -433,20 +507,153 @@ def _is_source_node(provider: Any) -> bool:
         provider: The component's provider.
 
     Returns:
-        True when its definition carries the ``source`` classType.
+        The definition, or None.
     """
     from rocketlib import IJson, getServiceDefinition
 
     from . import node_store
 
     if not isinstance(provider, str) or not provider:
-        return False
+        return None
     definition = getServiceDefinition(provider)
     definition = IJson.toDict(definition) if definition is not None else node_store.served(provider)
-    class_types = definition.get('classType') if isinstance(definition, dict) else None
+    return definition if isinstance(definition, Mapping) else None
+
+
+def _class_type_words(definition: Optional[Mapping[str, Any]]) -> List[Any]:
+    """The ``classType`` words of a definition (one word may stand alone); none for a malformed or unknown one."""
+    class_types = (definition or {}).get('classType')
     if isinstance(class_types, str):
         class_types = [class_types]
-    return isinstance(class_types, list) and _SOURCE_CLASS_TYPE in class_types
+    return class_types if isinstance(class_types, list) else []
+
+
+def _is_source_node(provider: Any) -> bool:
+    """
+    Whether a provider's node is a source by its definition's ``classType``.
+
+    What an address may name as an entry nobody marked, so a node of the class only. What a run can start from when
+    the pipeline names it is wider (:func:`_loads_as_source`).
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        True when its definition carries the ``source`` classType.
+    """
+    return CONST_SOURCE_CLASS_TYPE in _class_type_words(_definition(provider))
+
+
+def _loads_as_source(definition: Mapping[str, Any]) -> bool:
+    """
+    Whether the engine can load a node as the source a run starts from, by what its definition declares.
+
+    A node of the class ``source``; one that registers as an endpoint, which is what the engine makes a source of;
+    or one that is no filter and declares a ``sourceKind`` or a ``_source`` lane (Azure and SharePoint carry no
+    classType at all). A filter is none, whatever else it declares, the Pipeline Tool among them: most have no
+    endpoint to load, and a run from one of the few that do ends at once, having read nothing.
+
+    Whether a run can START from the node is asked here. What KIND of source one is, and so what may take a schedule,
+    is another question (``interfaces.source_kind``).
+
+    Args:
+        definition: The node's definition.
+
+    Returns:
+        True when a run can start from the node.
+    """
+    register = definition.get('register')
+    if CONST_SOURCE_CLASS_TYPE in _class_type_words(definition) or register == 'endpoint':
+        return True
+    if register == 'filter':
+        return False
+    lanes = definition.get('lanes')
+    return definition.get('sourceKind') in SOURCE_KINDS or (isinstance(lanes, Mapping) and '_source' in lanes)
+
+
+def not_a_source_sentence(source: Any, components: Any, shown: str = '') -> Optional[str]:
+    """
+    Why a component is no source to start from, or None when it may be one: its node is known and is not a source.
+
+    Args:
+        source: The id of the component a run starts from.
+        components: The pipeline's ``components``.
+        shown: What the sentence calls the component; its id when empty.
+
+    Returns:
+        The sentence validate, publish and a failed start all give; None for a source, for a component the
+        pipeline does not hold and for a node this server does not know, which other checks name.
+    """
+    for component in components if isinstance(components, list) else []:
+        if not isinstance(component, dict) or not source or component.get('id') != source:
+            continue
+        definition = _definition(component.get('provider'))
+        if definition is None or _loads_as_source(definition):
+            return None
+        name = shown or f'"{source}"'
+        return (
+            f'{name} is not a source: its node {component["provider"]} cannot start a pipeline. '
+            'Name a source component as the source'
+        )
+    return None
+
+
+#: The engine's own refusal of a ``source`` that is not a text
+SOURCE_NOT_TEXT = "'pipeline.source' must be a non-empty string"
+
+
+def named_source(pipeline: Dict[str, Any], requested: Any = None) -> Tuple[Optional[str], Optional[str]]:
+    """
+    The source a pipeline names for a run, and why what it names instead cannot be one.
+
+    The request's source first, as a start reads it: one it names is the only one judged. Nothing, an empty text,
+    false, an empty list and an empty object name none, so the run's source is then the one the pipeline marks. A
+    0 in the pipeline is a number, which no component is called.
+
+    Args:
+        pipeline: The whole pipeline.
+        requested: The source the request names, or None.
+
+    Returns:
+        ``(source, problem)``: the named id, or None; and :data:`SOURCE_NOT_TEXT`, or None.
+    """
+    named = requested or pipeline.get('source')
+    if isinstance(named, str):
+        return named or None, None
+    return None, None if named is None or named is False or named in ([], {}) else SOURCE_NOT_TEXT
+
+
+def declared_problems(pipeline: Dict[str, Any], source: Any, source_problem: Optional[str]) -> List[Dict[str, Any]]:
+    """
+    What publish refuses in what a pipeline says of itself, as validate lists it: its source and its ``roots``.
+
+    Args:
+        pipeline: The whole pipeline.
+        source: The resolved source of the run validated, or None.
+        source_problem: Why the source named cannot be one (:func:`named_source`), or None.
+
+    Returns:
+        ``{message}`` entries, with the component's ``id`` for a source whose node is none.
+    """
+    from ai.account.file_store import roots_problem
+
+    problems = [{'message': text} for text in (source_problem, roots_problem(pipeline.get('roots'))) if text]
+    refused = not_a_source_sentence(source, pipeline.get('components'))
+    if refused:
+        problems.append({'id': source, 'message': refused})
+    return problems
+
+
+def _default_source(pipeline: Dict[str, Any]) -> Optional[str]:
+    """The component a start by the pipeline's plain name enters at: its ``source``, else the one it marks."""
+    source, _ = named_source(pipeline)
+    if source:
+        return source
+    try:
+        return resolve_implied_source(pipeline)
+    except ValueError:
+        # Several marked sources: an address names one, and its own start says what is wrong with it
+        return None
 
 
 def no_source_problem(pipeline: Dict[str, Any]) -> Optional[str]:
@@ -522,12 +729,14 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     The one check every deployment backend runs on a pipe before it writes a version, so the file and database
     registries refuse alike. What a pipe's name and project decide (``validate_pipe_name``, the file id, the
     component id grammar) is the caller's, which holds them. In order: the format marker; the engine's ``$ENV[...]``
-    macro, which every start refuses; a NaN or an infinity, which no JSON reader takes; what a start refuses in a
-    component (no provider, one no node serves, a config its node's schema refuses); the shape the engine's validate
-    refuses (a duplicate id, an input, a control or a source naming no component); a pipe nothing can enter; one of
-    its sources whose type is not its node's full name; a component one of its sources reaches deeper than the
-    engine calls; a node's own rule (a reserved value) on a node one of them reaches; and the parameters map, which
-    is frozen into the artifact. A wiring fault only validate names (a lane a node does not take) is not refused: it
+    macro, which every start refuses; a NaN or an infinity, which no JSON reader takes; a ``source`` that is no text
+    and ``roots`` no run could declare; what a start refuses in a component (no provider, one no node serves, a config
+    its node's schema refuses, a connection name on a node that takes none, a node that takes a connection and names
+    none); the shape the engine's validate refuses (a duplicate id, an input, a control or a source naming no
+    component); a pipe nothing can enter; one of its sources whose type is not its node's full name; a default source
+    whose node is no source; a component one of its sources reaches deeper than the engine calls; a node's own rule (a
+    reserved value) on a node one of them reaches; and the parameters map, which is frozen into the artifact. A wiring
+    fault only validate names (a lane a node does not take) is not refused: it
     never stops a start.
 
     Args:
@@ -554,9 +763,23 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     if numbers:
         return '; '.join(entry['message'] for entry in numbers)
 
-    # What its first start would refuse in a component, in validate's words, then the shape the engine's validate
-    # refuses: every start runs that pass, and refuses what it refuses
+    # A source that is a number, true or a non-empty list or object is stored as it is and names no component,
+    # though a call by the address of a source component runs the pipe; declared roots no owner could declare fail
+    # every start
+    from ai.account.file_store import roots_problem
+
+    problem = named_source(pipeline)[1] or roots_problem(pipeline.get('roots'))
+    if problem:
+        return problem
+
+    # What its first start would refuse in a component, in validate's words (a connection name on a node that takes
+    # none in the start's; a node that takes one and names none), then the shape the engine's validate refuses: every
+    # start runs that pass, and refuses what it refuses
+    from .connection_uses import unnamed_problems
+
     refused = component_problems(pipeline.get('components'), structural=True)
+    refused += stray_connection_problems(pipeline.get('components'))
+    refused += unnamed_problems(pipeline)
     if not refused:
         refused = engine_problems(pipeline)
     # A pipe nothing can enter is no publication
@@ -566,9 +789,13 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     # A published pipe is entered by any of its sources: a source whose type is not its node's full name (the
     # marker check above read only the default's), a component one of them reaches deeper than the engine calls,
     # then a node's own rules on every node one of them reaches (the depth check bounds the size first)
+    # A default source whose node is none is refused too, though an address naming another source starts the pipe:
+    # a call by the plain name cannot
     if not refused:
         sources = start_sources(pipeline)
-        named = source_type_problem(pipeline)
+        named = source_type_problem(pipeline) or not_a_source_sentence(
+            _default_source(pipeline), pipeline.get('components')
+        )
         refused = [{'message': named}] if named else []
         refused = refused or chain_depth_problems(pipeline, sources)
         refused = refused or node_rule_problems(pipeline.get('components'), reached_ids(pipeline, sources))
