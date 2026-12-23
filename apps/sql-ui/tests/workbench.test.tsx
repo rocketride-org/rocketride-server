@@ -30,6 +30,10 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SqlEndpoint } from '../src/connect';
 import CellInspector from '../src/components/CellInspector';
+import HistoryPanel from '../src/components/HistoryPanel';
+import { attachPrefs } from '../src/history/historyStore';
+import { SqlPageNavProvider } from '../src/pageNav';
+import type { SqlPageNav } from '../src/pageNav';
 import { SqlEnvProvider } from '../src/sqlEnv';
 import type { SqlEnv } from '../src/sqlEnv';
 import DiagramView from '../src/views/DiagramView';
@@ -52,5 +56,20 @@ describe('CellInspector', () => {
 		const row = { aaa: 1, note: null, bbb: undefined, ccc: undefined };
 		const html = renderToStaticMarkup(<CellInspector open row={row} rowNumber={1} rowCount={1} subtitle="" onClose={() => undefined} />);
 		assert.deepEqual([...html.matchAll(/<section aria-label="([^"]*)"/g)].map((m) => m[1]), ['aaa', 'note']);
+	});
+});
+
+describe('HistoryPanel', () => {
+	it('titles an entry by its SQL, not by the comment above it', () => {
+		const stored = { titled: [{ id: 't', sql: '-- note\nSELECT 1 AS aaa', at: 1 }] };
+		const detach = attachPrefs({ getPref: (key: string) => (key === 'sql.history' ? stored : undefined), setPref: () => undefined } as Parameters<typeof attachPrefs>[0]);
+		const html = renderToStaticMarkup(
+			<SqlPageNavProvider value={{} as SqlPageNav}>
+				<HistoryPanel endpoint={{ key: 'titled', nodeName: 'db' } as SqlEndpoint} open onClose={() => undefined} onLoadIntoEditor={() => undefined} onRerun={() => undefined} />
+			</SqlPageNavProvider>,
+		);
+		detach();
+		assert.match(html, />SELECT 1 AS aaa<\/span>/);
+		assert.doesNotMatch(html, /-- note/);
 	});
 });
