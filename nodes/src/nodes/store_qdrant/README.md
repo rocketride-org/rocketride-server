@@ -65,7 +65,7 @@ every question.
 
 ## As a tool
 
-Pipeline agents address the functions as `<node id>.<function>`. The configured `serverName` (default `qdrant`) labels tool-response messages. The available functions are `search`, `objdir`, `get`, `stats`, `upsert`, `delete`, `soft_delete`, and `restore`; write functions require `allow_write`, and all functions require `expose_tools`.
+Pipeline agents address the functions as `<node id>.<function>`. The configured `serverName` (default `qdrant`) labels tool-response messages. The available functions are `search`, `objdir`, `list_documents`, `get`, `stats`, `upsert`, `delete`, `soft_delete`, `restore`, and `purge`; write functions require `allow_write`, and all functions require `expose_tools`.
 
 ### `search`
 
@@ -83,21 +83,27 @@ Requires an embedding provider bound to the node (the embedding sub-block in the
 
 List the distinct parent paths of active documents in the collection as a map of parent path to one object ID each. Takes optional `parent` (a text match on the stored parent, not an exact path), `offset` and `limit` (default and cap 1000). `offset` and `limit` count documents, not paths: documents that share a parent path appear as one entry, so a page can hold fewer than `limit` entries while more follow. Qdrant's scroll offset is a point-ID cursor, so each page reads `offset + limit` points from the start of the collection, in requests of at most 1,000 points, and skips the first `offset`.
 
+### `list_documents`
+
+List the documents one by one, ordered by object ID, each with its `parent` and `chunk_count`. Takes optional `parent` (an exact path, unlike `objdir`), `deleted` (true lists the trash; default false), `offset` and `limit` (default 100, cap 1000), and returns `total` and `has_more` beside the page.
+
+Qdrant counts the chunks per object ID on the server (a facet) but cannot skip or order them by ID, so every page takes one entry per document of the collection and is cut in the node: ask for large pages. The function needs a Qdrant server of 1.12 or newer and the keyword index on `meta.objectId` that this node creates with a collection. It is not offered, and `document_count` in `stats` is null, on a collection without them, or on one whose strict mode caps the size of a request (`max_query_limit`) at or below its number of points; the node changes neither.
+
 ### `get`
 
 Return the chunks of one document. Takes a required `object_id` and optional `offset` and `limit` (default and cap 100); chunks come ordered by chunk ID with `total`, `has_more` and `truncated`. An object ID the collection does not hold, or one in the trash, returns `{"success": false, "error": "..."}`.
 
 ### `stats`
 
-Return the collection's point count as Qdrant reports it, `document_count` (null on this store, which does not list documents), the embedding model name and the vector size.
+Return the collection's point count as Qdrant reports it, `document_count` (the active documents; null where `list_documents` is not offered), the embedding model name and the vector size.
 
 ### `upsert`
 
 Add or update documents in the collection.
 
-Each item in the `documents` array requires `content` and `object_id` (used for deduplication) and may include `metadata` (keys `nodeId`/`parent`/`chunkId` are stored; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the position among the chunks sent for that object ID in the call, 0 for the first; an explicit `chunkId` may not repeat within the call), plus optional pre-computed `embedding` and `embedding_model` to skip automatic embedding. Without a pre-computed vector the node's bound embedding provider is used; if none is configured the call fails. Returns `{"success": true, "count": n, "skipped": n, "trash_checked": false}`.
+Each item in the `documents` array requires `content` and `object_id` (used for deduplication) and may include `metadata` (keys `nodeId`/`parent`/`chunkId` are stored; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the position among the chunks sent for that object ID in the call, 0 for the first; an explicit `chunkId` may not repeat within the call), plus optional pre-computed `embedding` and `embedding_model` to skip automatic embedding. Without a pre-computed vector the node's bound embedding provider is used; if none is configured the call fails. Returns `{"success": true, "count": n, "skipped": n}`, with `"was_trashed": [...]` when a document was in the trash.
 
-Each chunk is written under a point ID made from its object ID and chunk ID, so a batch without chunk 0 that repeats a stored chunk number replaces that chunk; chunks written before this keying have random IDs, and such a batch adds a second copy beside them until the object is written again from chunk 0. A batch is written in several requests, not in one transaction, so a write that fails part way can leave old and new chunks of an object mixed. The trash is not checked on write: a chunk of a soft-deleted object is written live, which the reply says with `"trash_checked": false`.
+Each chunk is written under a point ID made from its object ID and chunk ID, so a batch without chunk 0 that repeats a stored chunk number replaces that chunk; chunks written before this keying have random IDs, and such a batch adds a second copy beside them until the object is written again from chunk 0. A batch is written in several requests, not in one transaction, so a write that fails part way can leave old and new chunks of an object mixed. A chunk of a soft-deleted object is written live, and `was_trashed` names the object: each write first asks Qdrant which of its objects are in the trash. Written from chunk 0 the object comes back whole; without chunk 0 its other chunks stay in the trash. When the read of the trash fails, the write goes on and the reply carries `"trash_checked": false` instead.
 
 ### `delete`
 
@@ -107,7 +113,11 @@ Takes a required `object_ids` string array and removes all points whose `meta.ob
 
 ### `soft_delete` and `restore`
 
-Move documents to the trash and back by object ID. Both take a required `object_ids` string array; `soft_delete` marks every point whose `meta.objectId` matches as deleted, so it leaves search and the read tools until `restore` clears the mark. Both return `{"success": true, "object_ids": [...], "matched_chunks": null}`, since this store does not count the points it marks. A document removed with `delete` cannot be restored. Both need a Qdrant server of 1.8 or newer, since they update only the nested `meta.isDeleted` field.
+Move documents to the trash and back by object ID. Both take a required `object_ids` string array; `soft_delete` marks every point whose `meta.objectId` matches as deleted, so it leaves search and the read tools until `restore` clears the mark. Both return `{"success": true, "object_ids": [...], "matched_chunks": null}`, since this store does not count the points it marks. A document removed with `delete` or `purge` cannot be restored. Both need a Qdrant server of 1.8 or newer, since they update only the nested `meta.isDeleted` field.
+
+### `purge`
+
+Remove for good the documents of a required, non-empty `object_ids` string array that are still in the trash. This cannot be undone. An ID must match exactly, spaces included. The node sends one filtered delete, which Qdrant runs in order with every other write, so a document restored or written again first stays: `kept` in the reply lists every ID that still has chunks. Returns `{"success": true, "object_ids": [...], "kept": [...]}`.
 
 ## Configuration
 
@@ -116,7 +126,7 @@ Name the collection and, if needed, the retrieval score. Both are per-call param
 ### Tool Server Name
 
 The name defaults to `qdrant` and labels this store in tool-response messages.
-Pipeline agents address all eight functions documented above by node ID, for
+Pipeline agents address all the functions documented above by node ID, for
 example `<node id>.search` or `<node id>.restore`; changing this label does not
 change those addresses.
 

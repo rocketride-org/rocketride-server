@@ -178,6 +178,7 @@ between, so such a driver leaves `supports_purge` off.
 | `store_postgres`, `rocketride_vector` | yes | yes | yes |
 | `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID |
 | `store_chroma` | no: a `get` cannot group or order by metadata | yes | no: a filtered delete reads the IDs, then deletes by ID |
+| `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no | yes | yes |
 | `store_astra` | no: the Data API has no grouping | yes | yes |
 | `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match |
 
