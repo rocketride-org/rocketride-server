@@ -282,6 +282,25 @@ CONST_PIPE_HOST_APP_ID = 'rocketride.playground'
 # HTTP/Stream Configuration
 # =============================================================================
 CONST_HTTP_CHUNK_SIZE = 64 * 1024  # bytes per chunk for streaming data (64KB)
+# A body sent with gzip is unpacked as it arrives and stopped once BOTH are
+# passed: a small request that unpacks without end is an attack, while a large
+# file that packs very well is still taken.
+# A lane may hold the whole value in memory, so this floor is small
+CONST_HTTP_UNPACK_MAX_BYTES = 1024 * 1024  # bytes a gzip body may always unpack to (1MB)
+CONST_HTTP_UNPACK_MAX_RATIO = 100  # times the bytes received a gzip body may unpack to beyond that
+# A form's fields are held in memory, so a gzip form may always unpack to this much only
+CONST_HTTP_UNPACK_FORM_MAX_BYTES = 1024 * 1024  # bytes a gzip form may always unpack to (1MB)
+# What a gzip form holds in memory at once (parts without a filename, and file parts up to 1MB, which
+# Starlette keeps in memory) is bounded as well, whatever the ratio: data that packs 50 to 1 passes it
+CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES = 16 * 1024 * 1024  # bytes a gzip form may hold in memory (16MB)
+# Zero padding and empty members unpack to nothing, so no ratio stops them: a gzip body may carry this much
+CONST_HTTP_UNPACK_EMPTY_MAX_BYTES = 64 * 1024  # bytes of padding and empty members in a gzip body (64KB)
+# One write of unpacked data, the size an inline submit may have: the small pieces one
+# chunk of a gzip body unpacks to are put together up to it, to save a round trip for each
+CONST_HTTP_UNPACK_WRITE_BYTES = 1024 * 1024  # bytes of a gzip body put together into one write (1MB)
+# A raw body without a usable length (gzip, chunks) is kept until it ends, so its object opens with its size:
+# it may be as large as one message an SDK sends, and is refused (413) past that, its temporary file let go
+CONST_HTTP_KEPT_MAX_BYTES = CONST_WEB_WS_MAX_SIZE  # bytes of a body without a length the server keeps (250MB)
 
 # =============================================================================
 # Chat/LLM Retry Configuration
