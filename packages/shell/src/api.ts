@@ -109,22 +109,19 @@ import { useAppState, AppStateProvider } from './components/contexts/AppStateCon
 // Tool framework values — imported here so the shellApi aggregator can carry
 // them as lazy getters (the freeze fingerprints VALUE names off shellApi's
 // members; a standalone re-export is invisible to it).
-import { createToolChannel, asToolStateMessage, asToolEventMessage } from './components/workspace/toolChannel';
-import { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyMessage, DEFAULT_OP_TIMEOUT_MS } from './components/workspace/toolOps';
-import { typedToolChannel, useToolState, useConnectionReady, publishHostConnectionState, HOST_CONNECTION_TOPIC } from './components/workspace/toolProtocol';
-import { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub } from './components/workspace/prefsStore';
+import { createToolChannel } from './components/workspace/toolChannel';
+import { createToolOpClient, createToolOpServer } from './components/workspace/toolOps';
+import { typedToolChannel, useToolState, useConnectionReady, HOST_CONNECTION_TOPIC } from './components/workspace/toolProtocol';
+import { typedPrefs, scopedPrefs, createMirroredPrefsStore, realmPrefsHub } from './components/workspace/prefsStore';
 import { usePref } from './components/workspace/usePref';
 import { containerIdOf, readModuleList, writeModuleList, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
 import { appPartition } from './workspace/workspaceStore';
 import { ToolHostProvider, useToolHost, createLoopbackPeer } from './components/workspace/toolHost';
-import { createOpBus, typedBusOps, registerOpHandlers, BusNoHandlerError, DEFAULT_BUS_REQUEST_TIMEOUT_MS } from './ops/busOps';
-import { attachRealmToRoot, createBusRouter, createLocalEndpointPair, DEFAULT_SUMMON_TIMEOUT_MS } from './ops/busBridge';
-import { createRetainedRegistry, localRetainedPort } from './ops/retained';
-import { registerClientOps } from './ops/clientOps';
+import { registerOpHandlers } from './ops/busOps';
+import { attachRealmToRoot } from './ops/busBridge';
 import { useGridConfigAnswering } from './components/data-grid/gridConfigAnswering';
-import { hostConnectionPayload, TOOL_RELAY_BUFFER_LIMIT } from './components/workspace/toolRelay';
 import { createSidebarBusPeer, createFrameBusPeer, announceFramePresence } from './components/workspace/busPeer';
-import { toolDocUri, parseToolDocUri, activeDocKeyFor, TOOL_DOC_PREFIX } from './components/workspace/toolDocUri';
+import { toolDocUri, parseToolDocUri, activeDocKeyFor } from './components/workspace/toolDocUri';
 
 // Auth providers
 import { CloudAuthProvider } from './auth/CloudAuthProvider';
@@ -155,7 +152,6 @@ import { DocExplorer } from './components/docs/DocExplorer';
 import Shell from './components/layout/Shell';
 import Sidebar from './components/layout/Sidebar';
 import BottomPanel from './components/layout/BottomPanel';
-import DebugPanel from './components/layout/DebugPanel';
 
 // The one app-root layout — apps render it as the root of their `app` mount
 // and declare their layout with props (sidebar, showStatus, status).
@@ -174,7 +170,6 @@ import { AnchoredPopup } from './components/AnchoredPopup';
 
 // Shell-owned overlay pages
 import AccountProvider from './providers/AccountProvider';
-import SettingsProvider from './providers/SettingsProvider';
 import { CheckoutFlow } from './components/layout/CheckoutFlow';
 
 // Icons — a DELIBERATE subset of ./icons/BoxIcon: only the glyphs shell chrome
@@ -213,32 +208,30 @@ export type { SettingsSectionSource } from './components/workspace/settingsSecti
 export type { TelemetryProviderProps, ConsentApi } from './telemetry/TelemetryContext';
 export type { ConsentState, ConsentChoice, ConsentOrigin } from './telemetry/consent';
 export type { ConsentedCapture, ConsentedReporter } from './telemetry/host';
-export { buildSettingsRegistry, effectiveSettings, settingStoreOf, labelFromKey, SHELL_SECTION_ID } from './components/workspace/settingsRegistry';
+export { buildSettingsRegistry, settingStoreOf, SHELL_SECTION_ID } from './components/workspace/settingsRegistry';
 export type { SettingsRegistry, RegistrySection, RegistryEntry, RegistryBuildOptions, ShellKind } from './components/workspace/settingsRegistry';
 // The ONE settings surface: the cloud overlay wraps it (SettingsProvider);
 // VS Code renders it as an editor tab over its mirrored stores, with its
 // Connections sections injected as self-managed rich sections.
 export { SettingsPage } from './providers/SettingsProvider';
-export type { SettingsPageProps, SettingsRichSection, SettingsHostStore, ISettingsProviderProps, ISettingsRichContext } from './providers/SettingsProvider';
+export type { SettingsPageProps, SettingsRichSection, SettingsHostStore, ISettingsRichContext } from './providers/SettingsProvider';
 
 // Tool channel — the typed state/event surface between a tool's controller
 // (devToolSidebar) and its document views (devToolFrame). Hosts construct it
 // over the peer transport; tools receive it as DevToolProps.channel.
-export { createToolChannel, asToolStateMessage, asToolEventMessage } from './components/workspace/toolChannel';
+export { createToolChannel } from './components/workspace/toolChannel';
 export type { ToolChannel, ToolChannelUnsubscribe, IToolStateMessage, IToolEventMessage, IToolPeer } from './components/workspace/toolChannel';
 
 // Tool protocol — typed protocol maps over the tool channel (the ShellEventMap
 // pattern per tool): the host-owned base state map (`host:*` reserved), each
 // tool's private extension, the typed channel view, and the hooks tools read
 // system topics with.
-export { typedToolChannel, useToolState, useConnectionReady, publishHostConnectionState, HOST_CONNECTION_TOPIC } from './components/workspace/toolProtocol';
+export { typedToolChannel, useToolState, useConnectionReady, HOST_CONNECTION_TOPIC } from './components/workspace/toolProtocol';
 export type { ToolStateMap, ToolEventMap, TypedToolChannel, IHostConnectionState } from './components/workspace/toolProtocol';
 
 // Tool ops — the correlated request/reply lane between a tool's frames and
-// its sidebar controller, typed by the tool's op map. The call/reply wire
-// guards are for host relays (calls are never retained, replies never
-// buffered or summoning).
-export { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyMessage, DEFAULT_OP_TIMEOUT_MS } from './components/workspace/toolOps';
+// its sidebar controller, typed by the tool's op map.
+export { createToolOpClient, createToolOpServer } from './components/workspace/toolOps';
 export type { ToolOpMap, ToolOpSpec, ToolOpParams, ToolOpResult, ToolControllerFn, IToolOpServer, IToolCallOptions, IToolCallMessage, IToolReplyMessage } from './components/workspace/toolOps';
 
 export { useLatest } from './hooks/useLatest';
@@ -255,10 +248,10 @@ export type { IChoiceOption, IChoiceDialogProps } from './components/modal/Choic
 // the shell types its SYSTEM partition (ShellPrefsMap); each app privately
 // types its own keys and receives a pre-scoped partition (scopedPrefs) —
 // isolation by construction, no shared flat bag.
-export { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, prefsTopic } from './components/workspace/prefsStore';
+export { typedPrefs, scopedPrefs, createMirroredPrefsStore, realmPrefsHub } from './components/workspace/prefsStore';
 export { usePref } from './components/workspace/usePref';
 export type { IPrefsBus, IPrefsHub } from './components/workspace/prefsStore';
-// The retained topic carrying one partition's setting overrides (prefsTopic's twin)
+// The retained topic carrying one partition's setting overrides
 export { settingsTopic } from './components/workspace/prefsStore';
 export { useGridConfigAnswering } from './components/data-grid/gridConfigAnswering';
 export type { PrefsStore, ShellPrefsMap, TypedPrefsStore } from './components/workspace/prefsStore';
@@ -274,7 +267,7 @@ export type { IGuidedTourProps, IGuidedTourStop, IGuidedTourCard } from './compo
 // The sidebar's one module list (workspace/devToolPins): its one reader, its
 // one writer and the edits it applies, and an app's prefs partition name
 export { containerIdOf, readModuleList, writeModuleList, storeToolIds, DEV_TOOL_PINS_KEY, BUILTIN_PIN_PREFIX } from './workspace/devToolPins';
-export { saveModuleList, offerModule, addModule, removeModule, moveModule, DEFAULT_MODULE_LIST, FILES_MODULE, MODULES_MODULE } from './workspace/devToolPins';
+export { saveModuleList, offerModule, addModule, removeModule, moveModule } from './workspace/devToolPins';
 export type { ModuleListStore, ModuleListEdit } from './workspace/devToolPins';
 export { appPartition } from './workspace/workspaceStore';
 // A strip entry's pin id from its container id, and whether a pin names a store tool
@@ -295,32 +288,24 @@ export { StaleWriteError, globToRegExp } from './workspace/workspaceFs';
 export { createWorkspaceFs } from './ops/workspaceFsClient';
 export type { IWorkspaceFsBus } from './ops/workspaceFsClient';
 
-// Tool relay — the ONE relay policy between a tool's two mounts (hosts wire
-// transport + scheduling; the relay decides retention/buffering/summon).
-export { hostConnectionPayload, TOOL_RELAY_BUFFER_LIMIT } from './components/workspace/toolRelay';
+// Tool bus peers — a tool's two mounts on the shell bus.
 export { createSidebarBusPeer, createFrameBusPeer, announceFramePresence } from './components/workspace/busPeer';
 
 // Tool document URIs — the `tool:<appId>[/<docKey>]` convention, spelled once.
-export { toolDocUri, parseToolDocUri, activeDocKeyFor, TOOL_DOC_PREFIX } from './components/workspace/toolDocUri';
+export { toolDocUri, parseToolDocUri, activeDocKeyFor } from './components/workspace/toolDocUri';
 
-// Shell bus OPS — the addressed-operation lane (request/handle/emitOp) and
-// its cross-realm plumbing: hub-and-spoke with the framework root as the
-// router; hosts supply only transport endpoints. Registration is the
-// allowlist is the routing entry; summon wakes installed-but-dormant
-// owners and never installs.
-export { createOpBus, typedBusOps, registerOpHandlers, BusNoHandlerError, DEFAULT_BUS_REQUEST_TIMEOUT_MS } from './ops/busOps';
+// Shell bus OPS — the addressed-operation lane (request/handle/emitOp):
+// registering a realm's handlers and attaching a realm to the root. The
+// host-side plumbing (the bus, the router, the retained registry, the
+// client ops) is the Node host's, through 'shell/core'.
+export { registerOpHandlers } from './ops/busOps';
 export type { ShellOpMap, ShellOpSpec, ShellOpParams, ShellOpResult, IOpBus, IBusForwarder, IBusRequestOptions, ITypedBusOps, BusOpHandler, OpImplTable } from './ops/busOps';
-export { attachRealmToRoot, createBusRouter, createLocalEndpointPair, DEFAULT_SUMMON_TIMEOUT_MS } from './ops/busBridge';
-export { createRetainedRegistry, localRetainedPort } from './ops/retained';
-export type { IRetainedRegistry, IRetainedPort, RetainedSubscriber } from './ops/retained';
-export { registerClientOps } from './ops/clientOps';
-export type { ClientOpMap, ClientMonitorKey, IClientOpsSource, IClientOpsOptions } from './ops/clientOps';
+export { attachRealmToRoot } from './ops/busBridge';
 export type { IBusEndpoint, IBusRouter, IBusRouterOptions, SummonLookup, IRealmAttachment } from './ops/busBridge';
 
 // Top-level shell + sidebar component prop types
 export type { ShellProps } from './components/layout/Shell';
 export type { SidebarProps, NavButtonProps } from './components/layout/Sidebar';
-export type { IConfirmDialogProps as ConfirmDialogProps } from './components/modal/ConfirmDialog';
 export type { AnchoredPopupProps } from './components/AnchoredPopup';
 export type { FixedPopupOptions } from './hooks/useFixedPopupPosition';
 
@@ -437,8 +422,8 @@ import { Modal, CLOSE_GLYPH, acquireOverlayLayer, isTopOverlayLayer, releaseOver
 import { SaveFileDialog } from './components/save-file-dialog/SaveFileDialog';
 import { SidebarMenu } from './components/sidebar-menu/SidebarMenu';
 import { SidebarCollapsedProvider, SidebarCollapsedGate, useSidebarCollapsed } from './components/sidebar-menu/SidebarCollapsedContext';
-import { SidebarActiveViewProvider, useSidebarActiveView } from './components/sidebar-menu/SidebarActiveViewContext';
-import { viewsFromMenu, menuSectionEntries } from './components/sidebar-menu/viewsFromMenu';
+import { useSidebarActiveView } from './components/sidebar-menu/SidebarActiveViewContext';
+import { viewsFromMenu } from './components/sidebar-menu/viewsFromMenu';
 import { SidebarFooter, SidebarFooterExtras } from './components/sidebar-footer/SidebarFooter';
 import { DataGrid } from './components/data-grid/DataGrid';
 import { CardDataGrid } from './components/data-grid/CardDataGrid';
@@ -471,18 +456,18 @@ import { useHideWatermark } from './components/layout/HostChromeContext';
 import { isInVSCode } from './themes/vscode';
 import { OAUTH_ROOT_URL } from './auth/oauth';
 import { ITaskState, IServiceCapabilities, DEFAULT_TOOLCHAIN_STATE } from './types/project';
-import { getAppVersionOverride, applyAppVersionOverride, versionedEntryUrl } from './util/versionOverride';
+import { getAppVersionOverride, applyAppVersionOverride } from './util/versionOverride';
 export type { AppVersionOverride } from './util/versionOverride';
 // How a launcher opens an entry: an app by its id, an agent (a published
 // pipeline, plan 9.1) through its host app with `params: { pipe }`. The one
-// rule the shell's own desktop and picker launch by, for hosts that draw
-// their own tiles (home-ui).
-import { isAgent, switchAppRequestOf } from './modules/desktop/launch';
-export type { LaunchableEntry } from './modules/desktop/launch';
+// rule the Desktop, the bell, the catalog and Settings > Requests launch and
+// label by.
+import { isAgent, switchAppRequestOf } from './modules/tiles/launch';
+export type { LaunchableEntry } from './modules/tiles/launch';
 // The label a person reads for a stored catalog category: the one formatter
 // the desktop's tiles and the catalog picker both read (the stored value
 // stays the key; only the label changes).
-import { formatCategory } from './modules/desktop/formatCategory';
+import { formatCategory } from './modules/tiles/formatCategory';
 // Whether the server withholds a subscription app's bundle from this account
 // (never subscribed, past due, canceled, first payment not made): the one
 // test the shell's load, its checkout gate and the catalog's action share;
@@ -524,10 +509,10 @@ export {
 	useSidebarCollapsed, SidebarFooter, SidebarFooterExtras,
 	// Workbench sidebar modes ('vscode'/'cursor'): the active-view channel
 	// shared sidebar content reads when the shell rail owns the selection.
-	SidebarActiveViewProvider, useSidebarActiveView,
+	useSidebarActiveView,
 	// Opt-in projection of a menu-shaped sidebar onto the activity rail
 	// (sections -> rail views); never applied automatically by the shell.
-	viewsFromMenu, menuSectionEntries,
+	viewsFromMenu,
 	DataGrid, CardDataGrid, FilterStrip, createActionsColumn, autoFormatter,
 	badgeEl, buttonEl, avatarEl, monoEl, mutedEl, matchesSearch,
 	createMessageGridPersistence, GRID_CONFIG_GET, GRID_CONFIG_SET,
@@ -590,7 +575,7 @@ export type { IEmptyStateProps } from './components/empty-state/EmptyState';
 export type { IBannerProps, BannerVariant } from './components/banner/Banner';
 export type { IConnectionTestViewProps } from './modules/agent-connections/ConnectionTestView';
 export type { IConnectionTestResult, IConnectionTestRow } from './modules/agent-connections/api';
-export type { IConnection, IConnectionType, ConnectionReason, IConnectionProblem, ConnectionPaneRequest, IAgentConnectionsContext, LevelRef, LevelKind, ITeamRef } from './modules/agent-connections/api';
+export type { IConnection, IConnectionType, ConnectionReason, IConnectionProblem, ConnectionPaneRequest, IAgentConnectionsContext, LevelRef } from './modules/agent-connections/api';
 export type { IConnectionPaneProps } from './modules/agent-connections/ConnectionPane';
 export type { IConsentDialogProps } from './modules/connection-consent/ConsentDialog';
 export type { IConnectionFieldProps } from './modules/agent-connections/ConnectionField';
@@ -618,7 +603,7 @@ export type { IConfirmDialogProps } from './components/modal/ConfirmDialog';
 export type { ISaveFileDialogProps, ISaveFileType } from './components/save-file-dialog/SaveFileDialog';
 export type { ISidebarMenuProps } from './components/sidebar-menu/SidebarMenu';
 export type { ISidebarCollapsedProviderProps, ISidebarCollapsedGateProps } from './components/sidebar-menu/SidebarCollapsedContext';
-export type { SidebarActiveView, ISidebarActiveViewProviderProps } from './components/sidebar-menu/SidebarActiveViewContext';
+export type { SidebarActiveView } from './components/sidebar-menu/SidebarActiveViewContext';
 // Sidebar chrome declaration types (AppLayout's sidebarMode/sidebarViews).
 export type { ShellSidebarMode, SidebarViewContainer } from './types/sidebarChrome';
 export type { ViewsFromMenuOptions } from './components/sidebar-menu/viewsFromMenu';
@@ -651,38 +636,60 @@ export type { IConfigProblem, IConfigProblems, IConfigWarning } from './componen
 
 import { formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime } from './util/formatters';
 import AccountView from './modules/account';
-import { DesktopView, TileIcon, DesktopAppearanceCards, ShareConfirm, shareTargets } from './modules/desktop';
-import { EnvironmentView } from './modules/environment';
+import { TileIcon, tileToneOf } from './modules/tiles/TileIcon';
+import { AGENT_LABEL } from './modules/tiles/launch';
+import { shareTargets } from './modules/tiles/teamShare';
 import { CheckoutModal, PlanPicker } from './modules/checkout';
 import { UpgradeModal, PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './modules/billing';
-import { Bell, BellPanel, useInbox } from './modules/bell';
 import { requestsActions } from './modules/requests/requestsActions';
 import { showToast, ToastHost } from './components/toast/Toast';
 
 export {
 	formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime,
-	AccountView, DesktopView, TileIcon, DesktopAppearanceCards, EnvironmentView,
+	AccountView, TileIcon,
 	CheckoutModal, PlanPicker, UpgradeModal,
 	PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId,
-	Bell,
 };
 
-// The bell's pieces for a host that draws the panel in its own box, and the toast
-export type { BellProps, BellPanelProps, IInbox, BellLine } from './modules/bell';
+// The toast, and the answers to a member's request for an app
 export type { ToastAction, ToastHostProps } from './components/toast/Toast';
 export type { ApproveResult } from './modules/requests/requestsActions';
 
 // The org's platform plan as the sign-in reply carries it (what holdsPlatformPlan takes).
 export type { PlanAllowance, PlatformPlan } from './modules/billing';
 
-// The shared desktop page's type surface (the component itself is exported
-// above and on shellApi; its default server adapter stays internal).
-export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, DesktopTourWho, DesktopQuote, DesktopVersionRow, DesktopVersionOverride, TileIconProps, TileIconTone, ShareConfirmProps, ShareTarget, ShareIdentity } from './modules/desktop';
+// An app's or agent's icon as every surface draws it, and the lists a person
+// may share an app with (Settings > Teams, the Desktop's tiles, the Catalog).
+export type { TileIconProps, TileIconTone } from './modules/tiles/TileIcon';
+export type { ShareTarget, ShareIdentity } from './modules/tiles/teamShare';
+
+// The shell's pieces the launcher surfaces in shared draw with (the Desktop,
+// the bell and the request button, which hello-ui and home-ui mount): the
+// sheet the checkout's summary shares with the Desktop's Info and Share
+// sheets; the request rule and its wording, the Requests section's id and the
+// identity events a member's requests reload on; the plan box, the billing
+// section and the plan as shown; the viewport, keyboard-mode and scroll-root
+// seams; the motion and lift of the theme's surfaces; the focus trap; the
+// first-use reset; the Appearance section's tiles; the home app's id.
+import { SHEET, injectSheetStyles } from './components/sheet/sheetStyles';
+import { isOrgAdminOf, requestsOn, needsAppRequest, requestedLabel, dayOf, firstNameOf } from './modules/requests/requestRule';
+import { REQUESTS_SECTION_ID } from './modules/requests/RequestsSettings';
+import { onIdentityEvents, onSignOutEvent } from './modules/agent-connections/useConnections';
+import { PlanBox, BILLING_SECTION_ID, openBillingSettings } from './modules/billing/components/PlanTokensCard';
+import { PB } from './modules/billing/components/planBoxStyles';
+import { shownPlan } from './modules/billing/platform';
+import { useViewportSize } from './hooks/useViewportSize';
+import { installKeyboardMode } from './util/keyboardMode';
+import { SCROLL_ROOT } from './telemetry/config';
+import { EASE, LIFT_LG } from './themes/styles';
+import { trapFocus, FOCUSABLE_SELECTOR } from './components/modal/Modal';
+import { forgetFirstUse } from './components/workspace/firstUse';
+import { ChoiceTile, themeArt, themeIcon } from './components/settings/AppearanceCards';
+import { HOME_APP_ID } from './constants';
+export type { RequestEntry } from './modules/requests/requestRule';
+export type { ViewportSize } from './hooks/useViewportSize';
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
-export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
-// Stored environment variables are removed: EnvironmentView renders nothing and savedEnv throws
-export { savedEnv } from './modules/environment';
 
 // The FULL pipeline-schema type family — shared's project module and the
 // vscode Project webview consume all of it, so the whole set is surface.
@@ -753,7 +760,6 @@ export const shellApi = {
 	get SidebarCollapsedProvider() { return SidebarCollapsedProvider; },
 	get SidebarCollapsedGate() { return SidebarCollapsedGate; },
 	get useSidebarCollapsed() { return useSidebarCollapsed; },
-	get SidebarActiveViewProvider() { return SidebarActiveViewProvider; },
 	get useSidebarActiveView() { return useSidebarActiveView; },
 	get SidebarFooter() { return SidebarFooter; },
 	get SidebarFooterExtras() { return SidebarFooterExtras; },
@@ -799,22 +805,15 @@ export const shellApi = {
 
 	// Tool framework — channel, protocol maps, ops, prefs store, tool host.
 	get createToolChannel() { return createToolChannel; },
-	get asToolStateMessage() { return asToolStateMessage; },
-	get asToolEventMessage() { return asToolEventMessage; },
 	get createToolOpClient() { return createToolOpClient; },
 	get createToolOpServer() { return createToolOpServer; },
-	get asToolCallMessage() { return asToolCallMessage; },
-	get asToolReplyMessage() { return asToolReplyMessage; },
-	get DEFAULT_OP_TIMEOUT_MS() { return DEFAULT_OP_TIMEOUT_MS; },
 	get typedToolChannel() { return typedToolChannel; },
 	get useToolState() { return useToolState; },
 	get useConnectionReady() { return useConnectionReady; },
-	get publishHostConnectionState() { return publishHostConnectionState; },
 	get HOST_CONNECTION_TOPIC() { return HOST_CONNECTION_TOPIC; },
 	get typedPrefs() { return typedPrefs; },
 	get scopedPrefs() { return scopedPrefs; },
 	get createMirroredPrefsStore() { return createMirroredPrefsStore; },
-	get createPrefsHub() { return createPrefsHub; },
 	get realmPrefsHub() { return realmPrefsHub; },
 	get usePref() { return usePref; },
 	get useFirstUse() { return useFirstUse; },
@@ -831,27 +830,14 @@ export const shellApi = {
 	get useToolHost() { return useToolHost; },
 	get createLoopbackPeer() { return createLoopbackPeer; },
 	get useGridConfigAnswering() { return useGridConfigAnswering; },
-	get hostConnectionPayload() { return hostConnectionPayload; },
-	get TOOL_RELAY_BUFFER_LIMIT() { return TOOL_RELAY_BUFFER_LIMIT; },
 	get createSidebarBusPeer() { return createSidebarBusPeer; },
 	get createFrameBusPeer() { return createFrameBusPeer; },
 	get announceFramePresence() { return announceFramePresence; },
 	get toolDocUri() { return toolDocUri; },
 	get parseToolDocUri() { return parseToolDocUri; },
 	get activeDocKeyFor() { return activeDocKeyFor; },
-	get TOOL_DOC_PREFIX() { return TOOL_DOC_PREFIX; },
-	get createOpBus() { return createOpBus; },
-	get typedBusOps() { return typedBusOps; },
 	get registerOpHandlers() { return registerOpHandlers; },
-	get BusNoHandlerError() { return BusNoHandlerError; },
-	get DEFAULT_BUS_REQUEST_TIMEOUT_MS() { return DEFAULT_BUS_REQUEST_TIMEOUT_MS; },
 	get attachRealmToRoot() { return attachRealmToRoot; },
-	get createBusRouter() { return createBusRouter; },
-	get createLocalEndpointPair() { return createLocalEndpointPair; },
-	get DEFAULT_SUMMON_TIMEOUT_MS() { return DEFAULT_SUMMON_TIMEOUT_MS; },
-	get createRetainedRegistry() { return createRetainedRegistry; },
-	get localRetainedPort() { return localRetainedPort; },
-	get registerClientOps() { return registerClientOps; },
 	get useIframeBridge() { return useIframeBridge; },
 	get useSubscriptions() { return useSubscriptions; },
 	get usePolling() { return usePolling; },
@@ -880,13 +866,11 @@ export const shellApi = {
 	get Shell() { return Shell; },
 	get Sidebar() { return Sidebar; },
 	get BottomPanel() { return BottomPanel; },
-	get DebugPanel() { return DebugPanel; },
 	get NavButton() { return NavButton; },
 	get ConfirmDialog() { return ConfirmDialog; },
 	get PopupRow() { return PopupRow; },
 	get AnchoredPopup() { return AnchoredPopup; },
 	get AccountProvider() { return AccountProvider; },
-	get SettingsProvider() { return SettingsProvider; },
 	get CheckoutFlow() { return CheckoutFlow; },
 	get BxPlus() { return BxPlus; },
 	get BxEditAlt() { return BxEditAlt; },
@@ -907,42 +891,25 @@ export const shellApi = {
 	get BxChevronRight() { return BxChevronRight; },
 	get BxFolderOpen() { return BxFolderOpen; },
 	get AppLayout() { return AppLayout; },
-	// The shared desktop page (greeting + quote + app-card grid) — consumed
-	// by every launcher host (hello, home, rocket-ui's Desktop page).
-	get DesktopView() { return DesktopView; },
-	// An app's or agent's icon as the Desktop draws it, for every surface that shows one.
+	// An app's or agent's icon as every surface draws it (the Desktop, the bell, Settings, the checkout)
 	get TileIcon() { return TileIcon; },
-	// Settings > Appearance on the Desktop (Theme, Desktop tiles): the
-	// Desktop's host registers it as its own account:appearance section.
-	get DesktopAppearanceCards() { return DesktopAppearanceCards; },
-	// The org's plan and tokens, which a cloud desktop host places above its
-	// apps (DesktopView's aboveApps), and the platform app's id, name and
+	// The org's plan and tokens, and the platform app's id, name and
 	// "holds a plan" test for a host that gates on the plan.
 	get PlanTokensCard() { return PlanTokensCard; },
 	get PLATFORM_APP_ID() { return PLATFORM_APP_ID; },
 	get PLATFORM_APP_NAME() { return PLATFORM_APP_NAME; },
 	get holdsPlatformPlan() { return holdsPlatformPlan; },
 	get isPlatformAppId() { return isPlatformAppId; },
-	get Bell() { return Bell; },
-	// The bell's panel and lines, for a host that owns the box (Bell's onToggle)
-	get BellPanel() { return BellPanel; },
-	get useInbox() { return useInbox; },
 	// One toast at a time, drawn by the first mounted ToastHost
 	get showToast() { return showToast; },
 	get ToastHost() { return ToastHost; },
 	// Approve and Decline a member's request for an app
 	get requestsActions() { return requestsActions; },
-	// Sharing an app with a team or the whole workspace: the lists a person may share with, and the box that asks first
+	// Sharing an app with a team or the whole workspace: the lists a person may share with
 	get shareTargets() { return shareTargets; },
-	get ShareConfirm() { return ShareConfirm; },
-	// The catalog picker (Open / Add / Adding tiles over rrext_public_catalog
-	// + rrext_app desktop_add) — the one picker both launcher hosts mount.
 	// Desktop version selector — session override read + apply/clear
 	get getAppVersionOverride() { return getAppVersionOverride; },
 	get applyAppVersionOverride() { return applyAppVersionOverride; },
-	// Stable versioned entry URL (constructed, never minted — the server
-	// enforces entitlement per request on the /apps/<id>/v<N>/ route)
-	get versionedEntryUrl() { return versionedEntryUrl; },
 	// Launching an entry: the agent test and the shell:switchApp request
 	// (an agent opens its host app bound to its pipe)
 	get isAgent() { return isAgent; },
@@ -1032,6 +999,37 @@ export const shellApi = {
 	// alone, and adding the person's own from the key
 	get keyFieldOf() { return keyFieldOf; },
 	get addKeyConnection() { return addKeyConnection; },
+	// The shell's pieces the launcher surfaces in shared draw with (see the imports above)
+	get tileToneOf() { return tileToneOf; },
+	get AGENT_LABEL() { return AGENT_LABEL; },
+	get SHEET() { return SHEET; },
+	get injectSheetStyles() { return injectSheetStyles; },
+	get isOrgAdminOf() { return isOrgAdminOf; },
+	get requestsOn() { return requestsOn; },
+	get needsAppRequest() { return needsAppRequest; },
+	get requestedLabel() { return requestedLabel; },
+	get dayOf() { return dayOf; },
+	get firstNameOf() { return firstNameOf; },
+	get REQUESTS_SECTION_ID() { return REQUESTS_SECTION_ID; },
+	get onIdentityEvents() { return onIdentityEvents; },
+	get onSignOutEvent() { return onSignOutEvent; },
+	get PlanBox() { return PlanBox; },
+	get BILLING_SECTION_ID() { return BILLING_SECTION_ID; },
+	get openBillingSettings() { return openBillingSettings; },
+	get PB() { return PB; },
+	get shownPlan() { return shownPlan; },
+	get useViewportSize() { return useViewportSize; },
+	get installKeyboardMode() { return installKeyboardMode; },
+	get SCROLL_ROOT() { return SCROLL_ROOT; },
+	get EASE() { return EASE; },
+	get LIFT_LG() { return LIFT_LG; },
+	get trapFocus() { return trapFocus; },
+	get FOCUSABLE_SELECTOR() { return FOCUSABLE_SELECTOR; },
+	get forgetFirstUse() { return forgetFirstUse; },
+	get ChoiceTile() { return ChoiceTile; },
+	get themeArt() { return themeArt; },
+	get themeIcon() { return themeIcon; },
+	get HOME_APP_ID() { return HOME_APP_ID; },
 } as const;
 
 // =============================================================================
@@ -1061,11 +1059,11 @@ export {
 	// Document component library
 	Documents, NOOP_VFS, CachedVfs, Explorer, DocTabs, DocSplitLayout, DocExplorer,
 	// Top-level shell frame + zone components
-	Shell, Sidebar, BottomPanel, DebugPanel,
+	Shell, Sidebar, BottomPanel,
 	// Layout building blocks
 	NavButton, ConfirmDialog, PopupRow, AnchoredPopup,
 	// Shell-owned overlay pages (framework pages in any host realm)
-	AccountProvider, SettingsProvider, CheckoutFlow,
+	AccountProvider, CheckoutFlow,
 	// Icons
 	BxPlus, BxEditAlt, BxTrash, BxDesktop, BxGridAlt, BxCog, BxListUl,
 	BxStop, BxPlay, BxHome, BxNote, BxComponent, BxUser, BxRocket,
@@ -1073,7 +1071,7 @@ export {
 	// The one app-root layout
 	AppLayout,
 	// Desktop version selector — session override read + apply/clear
-	getAppVersionOverride, applyAppVersionOverride, versionedEntryUrl,
+	getAppVersionOverride, applyAppVersionOverride,
 	// Telemetry: the provider + hook the reporter is handed through, consent surface, banner reopen
 	TelemetryProvider, useReport, useConsent, openConsentBanner,
 	// Module-level consent/experiment seams (roulette, signup attribution, replay resume)
@@ -1098,10 +1096,18 @@ export {
 	// A connection that is nothing but its key: whether a type takes a key
 	// alone, and adding the person's own from the key
 	keyFieldOf, addKeyConnection,
-	// The bell's panel and lines, the toast, and the answers to a request
-	BellPanel, useInbox, showToast, ToastHost, requestsActions,
+	// The toast, and the answers to a request
+	showToast, ToastHost, requestsActions,
 	// Sharing an app with a team or the whole workspace
-	shareTargets, ShareConfirm,
+	shareTargets,
+	// The shell's pieces the launcher surfaces in shared draw with
+	tileToneOf, AGENT_LABEL, SHEET, injectSheetStyles,
+	isOrgAdminOf, requestsOn, needsAppRequest, requestedLabel, dayOf, firstNameOf,
+	REQUESTS_SECTION_ID, onIdentityEvents, onSignOutEvent,
+	PlanBox, BILLING_SECTION_ID, openBillingSettings, PB, shownPlan,
+	useViewportSize, installKeyboardMode, SCROLL_ROOT, EASE, LIFT_LG,
+	trapFocus, FOCUSABLE_SELECTOR, forgetFirstUse,
+	ChoiceTile, themeArt, themeIcon, HOME_APP_ID,
 };
 
 /**

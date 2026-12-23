@@ -29,14 +29,15 @@
  */
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
+import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { Button } from '../button/Button';
 import { find, shallow } from '../../util/testShallow';
 import { OAuthEnvProvider } from './OAuthEnvContext';
 import type { ISignInResult } from './signIn';
-import { coveredAccesses, deliverSignInReturn, grantFromReturn, isReturnFor, onSignInReturn, requestedScopes, returnFromUrl, signInResult, signInState } from './signIn';
+import { brokerRefusesReturn, coveredAccesses, deliverSignInReturn, grantFromReturn, isReturnFor, onSignInReturn, requestedScopes, returnFromUrl, returnOrigin, signInResult, signInState } from './signIn';
 import SignInControl, { signInUrl } from './widgets/SignInControl';
 import type { ISignInControlProps } from './widgets/SignInControl';
 
@@ -176,3 +177,105 @@ test('an access taken away while the sign-in waits stays away: the result covers
 		context._currentValue = was;
 	}
 });
+
+// =============================================================================
+// A SIGN-IN THAT DOES NOT COME BACK
+// =============================================================================
+
+test('the hosted broker refuses a local return address, known from the two addresses alone', () => {
+	for (const local of ['http://localhost:5565/', 'http://127.0.0.1:5565/x', 'http://127.4.5.6/', 'http://[::1]:5565/', 'http://app.localhost/']) assert.equal(brokerRefusesReturn(ROOT, local), true, local);
+	// A hosted address, another broker (a developer's own), or no address at all: nothing is known
+	assert.equal(brokerRefusesReturn(ROOT, 'https://cloud.rocketride.ai/pipelines'), false);
+	assert.equal(brokerRefusesReturn('http://localhost:8080', 'http://localhost:5565/'), false);
+	assert.equal(brokerRefusesReturn(ROOT, ''), false);
+	assert.equal(returnOrigin('http://localhost:5565/settings?x=1'), 'http://localhost:5565');
+});
+
+/**
+ * Draws the control on the web with a sign-in window stood in, its timers mocked.
+ *
+ * @param page - The page's own address, which the sign-in returns to.
+ * @returns The control, its window, and a tick of the timers.
+ */
+function onTheWeb(page: string) {
+	const url = new URL(page);
+	const popup = { closed: false, location: { href: 'about:blank' }, close: () => undefined };
+	const was = (globalThis as { window?: unknown }).window;
+	(globalThis as { window?: unknown }).window = { location: { origin: url.origin, pathname: url.pathname }, open: () => popup };
+	const context = (OAuthEnvProvider as unknown as { _context: { _currentValue: unknown } })._context;
+	const env = context._currentValue;
+	context._currentValue = { oauth2RootUrl: ROOT, oauthReturnUrl: '' };
+	mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+	const control = shallow(SignInControl, { type: 'google', allowed: { driveAccess: ['readonly'] }, signedIn: false, onSignedIn: () => undefined } as ISignInControlProps);
+	const restore = () => {
+		mock.timers.reset();
+		context._currentValue = env;
+		(globalThis as { window?: unknown }).window = was;
+	};
+	return { control, popup, restore, click: () => (find(control.render(), (element) => element.type === Button)!.props as { onClick: () => void }).onClick() };
+}
+
+/** Every string a tree draws, in order. */
+function textOf(node: React.ReactNode): string[] {
+	if (typeof node === 'string') return [node];
+	if (Array.isArray(node)) return node.flatMap(textOf);
+	if (React.isValidElement(node)) return textOf((node.props as { children?: React.ReactNode }).children);
+	return [];
+}
+
+test('from a local address on the hosted broker, a line beside the button says the sign-in will be refused; the button stays', () => {
+	const { control, restore } = onTheWeb('http://localhost:5565/settings');
+	try {
+		const tree = control.render();
+		assert.ok(textOf(tree).includes('The sign-in service does not accept a local address (http://localhost:5565): signing in from here shows invalid_redirect_url.'));
+		assert.equal((find(tree, (element) => element.type === Button)!.props as { disabled?: boolean }).disabled, false);
+	} finally {
+		restore();
+	}
+	// A hosted address says nothing beside the button
+	const hosted = onTheWeb('https://cloud.rocketride.ai/settings');
+	try {
+		assert.equal(textOf(hosted.control.render()).some((text) => text.includes('invalid_redirect_url')), false);
+	} finally {
+		hosted.restore();
+	}
+});
+
+test('a sign-in window closed with no return says so in words, naming the address the broker may have refused; Cancel says nothing', () => {
+	const { control, popup, restore, click } = onTheWeb('https://cloud.rocketride.ai/settings');
+	try {
+		click();
+		assert.ok(textOf(control.render()).join('').includes('Waiting for Google…'));
+		// The person closes the window that showed the broker's JSON
+		popup.closed = true;
+		mock.timers.tick(500);
+		const tree = control.render();
+		assert.ok(textOf(tree).includes("The sign-in window closed without signing in. If it showed invalid_redirect_url, the sign-in service does not accept this server's address (https://cloud.rocketride.ai)."));
+		assert.equal(textOf(tree).join('').includes('Waiting for Google…'), false);
+	} finally {
+		restore();
+	}
+	// Cancel ends the wait the person chose to end: no sentence
+	const cancelled = onTheWeb('https://cloud.rocketride.ai/settings');
+	try {
+		cancelled.click();
+		(find(cancelled.control.render(), (element) => element.type === Button)!.props as { onClick: () => void }).onClick();
+		cancelled.popup.closed = true;
+		mock.timers.tick(500);
+		assert.equal(textOf(cancelled.control.render()).some((text) => text.includes('sign-in window closed')), false);
+	} finally {
+		cancelled.restore();
+	}
+});
+
+test('a sign-in that waits too long ends, saying why it may not have come back', () => {
+	const { control, restore, click } = onTheWeb('http://127.0.0.1:5565/');
+	try {
+		click();
+		mock.timers.tick(10 * 60 * 1000);
+		assert.ok(textOf(control.render()).includes("The sign-in took too long and was stopped. If its window showed invalid_redirect_url, the sign-in service does not accept this server's address (http://127.0.0.1:5565)."));
+	} finally {
+		restore();
+	}
+});
+

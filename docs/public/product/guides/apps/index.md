@@ -1143,10 +1143,10 @@ Features:
 
 ## DesktopView: The Shared Desktop Page
 
-`DesktopView` renders the RocketRide desktop content — a time-aware greeting, a rotating quote, and the responsive app-card grid (launch, version switcher, remove/unsubscribe, subscription badges). It is the one desktop implementation shared by the OSS and SaaS home apps; a launcher app renders it and supplies only the app list and chrome (nav, footer, padding).
+`DesktopView` renders the RocketRide desktop content — a time-aware greeting, a rotating quote, and the responsive app-card grid (launch, version switcher, remove/unsubscribe, subscription badges). It is the one desktop implementation shared by the OSS and SaaS home apps (hello-ui and home-ui), the only apps that mount a Desktop. It is not part of the shell API: it lives in the in-repo shared library (`apps/shared/src/components/desktop`), beside the Catalog and the notifications bell (`shared/components/bell`). Any app reaches Settings and the checkout from the shell; the Desktop is the launcher's. A launcher app renders it and supplies only the app list and chrome (nav, footer, padding).
 
 ```tsx
-import { DesktopView } from 'shell';     // or getShellApi().DesktopView
+import { DesktopView } from 'shared/components/desktop';
 
 <DesktopView
 	apps={apps}                            // AppManifestEntry[], pre-filtered/sorted
@@ -1167,7 +1167,7 @@ Server interactions (version rails, session overrides, desktop remove, unsubscri
 | `popoverBoundarySelector` | Host sticky-header selector for drop-list placement |
 | `emptyMessage` | Zero-apps text |
 
-Types: `DesktopViewProps`, `DesktopAdapter`, `DesktopQuote`, `DesktopVersionRow`, `DesktopVersionOverride`. Animations (card cascade, greeting reveal, icon fade) honor `prefers-reduced-motion`. Theming uses the standard `--rr-*` CSS variables.
+Types (from `shared/components/desktop`): `DesktopViewProps`, `DesktopAdapter`, `DesktopQuote`, `DesktopVersionRow`, `DesktopVersionOverride`. Animations (card cascade, greeting reveal, icon fade) honor `prefers-reduced-motion`. Theming uses the standard `--rr-*` CSS variables.
 
 ### Dev Tools
 

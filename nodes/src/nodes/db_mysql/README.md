@@ -228,8 +228,9 @@ or dialect-specific SQL; use `get_data` for ordinary read-only retrieval.
 The node has no host, user or password field. Its service declares a `mysql`
 credential (`db_mariadb` a `mariadb` one), so the password lives in an
 **Agent Connections** connection of that type, kept encrypted in the server's
-keyring: add one in Settings → Agent Connections with the server's host, port,
-user and password and the databases it may open, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches the connection when
+keyring: add one in Settings → Agent Connections with the server's host, user
+and password and the databases it may open (the port, 3306 unless you change
+it, the read-only login and the TLS settings are under More options), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches the connection when
 the pipeline starts and logs in to the server with its user and password, and
 its TLS settings and certificates.
 
