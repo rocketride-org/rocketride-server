@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 import fnmatch
 from ...store import (
     PROBE_TIMEOUT_SECONDS,
@@ -1257,7 +1257,9 @@ class FilesystemStore(IStore):
         The per-file default would leave the directories themselves (and
         any lock files) behind; a deleted version's content dir must be
         gone entirely. Runs off the event loop like the other blocking
-        filesystem calls. A prefix that is not a directory is a no-op.
+        filesystem calls. A prefix that is not a directory is a no-op, and
+        so is an entry another delete of the same tree removed first: the
+        walk goes on with what is left, and ends only when the tree is gone.
         """
         if not prefix:
             raise StorageError('delete_tree requires a non-empty prefix')
@@ -1269,8 +1271,18 @@ class FilesystemStore(IStore):
             """Count the files, then remove the tree — one blocking unit off the loop."""
             if not full_path.is_dir():
                 return 0
-            count = sum(1 for entry in full_path.rglob('*') if entry.is_file())
-            shutil.rmtree(full_path)
+            # os.walk passes over a folder that is gone by the time it is read
+            count = sum(len(names) for _folder, _folders, names in os.walk(full_path))
+
+            def failed(_function: Any, path: Any, error: BaseException) -> None:
+                """Carry on past an entry that is not there any more; any other failure ends the removal."""
+                try:
+                    os.lstat(path)
+                except FileNotFoundError:
+                    return
+                raise error
+
+            shutil.rmtree(full_path, onexc=failed)
             return count
 
         try:

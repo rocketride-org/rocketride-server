@@ -139,7 +139,7 @@ from ai.account.models import (
 )
 from ai.account.pipe_deploy import Pin, listing_of, resolve_pins, team_root, teams_to_probe, version_deploy_failed
 from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PUBLIC, KIND_TEAM
-from ai.account.file_store import declared_roots
+from ai.account.file_store import declared_roots, roots_text
 from ai.account.store import StorageError, Store
 from ai.account.server_bus import (
     TOPIC_CONSENT_ANSWERED,
@@ -194,6 +194,7 @@ from .engine_key import (
     written_config_digest,
 )
 from .node_id import node_id
+from .component_checks import SOURCE_NOT_TEXT
 from .task_engine import (
     TaskEngine,
     _is_saas_engine,
@@ -253,8 +254,10 @@ def _apply_source_defaults(pipeline: Dict[str, Any], source: str) -> Dict[str, A
         The same pipeline.
 
     Raises:
-        ValueError: If the source component is not in the components list.
+        ValueError: If the source is no text, or the component is not in the components list.
     """
+    if not isinstance(source, str):
+        raise ValueError(SOURCE_NOT_TEXT)
     pipeline['source'] = source
     for component in pipeline.get('components', []):
         if component.get('id') == source:
@@ -3285,7 +3288,8 @@ class TaskServer(DAPBase):
         if not source:
             return None, False
         components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
-        return source, source in {c.get('id') for c in components}
+        # One that is no text is the id of no component; a version stored before publish refused it answers so
+        return source, isinstance(source, str) and source in {c.get('id') for c in components}
 
     @staticmethod
     def _drives_itself(
@@ -3469,7 +3473,7 @@ class TaskServer(DAPBase):
         if pin.rung == 'public' and pipeline.get('roots'):
             raise PermissionError(
                 f'Version {pin.version} of {deployment.project_id} declares roots '
-                f'({", ".join(map(str, pipeline["roots"]))}): @public does not run a pipeline that reaches team or org files'
+                f'({roots_text(pipeline["roots"])}): @public does not run a pipeline that reaches team or org files'
             )
         components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
         source, present = self._artifact_source(pipeline, parsed)
@@ -7756,7 +7760,7 @@ class TaskServer(DAPBase):
         if control.rung == 'public' and control.pipeline.get('roots'):
             raise PermissionError(
                 f'{control.address!r} runs on @public, which does not run a pipeline that declares roots '
-                f'({", ".join(map(str, control.pipeline["roots"]))}): it would reach team or org files'
+                f'({roots_text(control.pipeline["roots"])}): it would reach team or org files'
             )
         if roots is not None:
             # Resolved as the run's person by the start (or that person's own
