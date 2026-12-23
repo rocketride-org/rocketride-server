@@ -317,9 +317,7 @@ describe('rocketride upload --pipeline: preserves project_id for connection choi
 					used.push(opts);
 					return { token: '=control/test-upload', converged };
 				}),
-				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) =>
-					files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))
-				),
+				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) => files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))),
 				buildRequest: jest.fn((command: string, opts: Record<string, unknown>) => ({ command, ...opts })),
 				request: jest.fn(async (msg: Record<string, unknown>) => {
 					released.push(msg);
@@ -606,9 +604,7 @@ describe('rocketride start and upload: --threads default and explicit flag', () 
 					used.push(opts);
 					return { token: '=control/test-threads', converged: 'started' };
 				}),
-				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) =>
-					files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))
-				),
+				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) => files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))),
 				terminate: jest.fn(async () => undefined),
 			} as unknown as RocketRideClient;
 		});
@@ -640,9 +636,7 @@ describe('rocketride start and upload: --threads default and explicit flag', () 
 		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
 			return {
 				use: jest.fn(async () => ({ token: '=control/test-warn', converged: 'started' })),
-				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) =>
-					files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))
-				),
+				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) => files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))),
 				buildRequest: jest.fn((command: string, opts: Record<string, unknown>) => ({ command, ...opts })),
 				request: jest.fn(async () => ({ success: false, message: 'permission denied' })),
 			} as unknown as RocketRideClient;
@@ -663,9 +657,7 @@ describe('rocketride start and upload: --threads default and explicit flag', () 
 		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
 			return {
 				use: jest.fn(async () => ({ token: '=control/test-warn', converged: 'started' })),
-				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) =>
-					files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))
-				),
+				sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) => files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }))),
 				buildRequest: jest.fn((command: string, opts: Record<string, unknown>) => ({ command, ...opts })),
 				request: jest.fn(async () => ({ success: false, message: 'permission denied' })),
 			} as unknown as RocketRideClient;
@@ -675,5 +667,64 @@ describe('rocketride start and upload: --threads default and explicit flag', () 
 		expect(process.exitCode).toBe(0);
 		expect(errors.join('\n')).toContain('Warning: failed to release upload pipeline: permission denied');
 		expect(lines.join('\n')).not.toContain('failed to release');
+	});
+});
+
+describe('rocketride upload: --pipeline cleanup on file preparation failure', () => {
+	async function failPreparation(pipeline: Record<string, unknown>) {
+		const sample = write('sample.txt', 'hello');
+		const pipe = write('p.pipe', JSON.stringify(pipeline));
+		const terminate = jest.fn(async (_token: string) => undefined);
+		const sendFiles = jest.fn();
+		const buildRequest = jest.fn((command: string, opts: Record<string, unknown>) => ({ command, ...opts }));
+		const request = jest.fn(async () => ({ success: true }));
+		const use = jest.fn(async () => {
+			fs.unlinkSync(sample);
+			return { token: 'started-tok-123', converged: 'started' };
+		});
+		jest.spyOn(common, 'connectClient').mockResolvedValue({
+			use,
+			sendFiles,
+			terminate,
+			buildRequest,
+			request,
+		} as unknown as RocketRideClient);
+
+		const program = new Command();
+		registerTaskCommands(program);
+		await program.parseAsync(['upload', sample, '--pipeline', pipe], { from: 'user' });
+
+		expect(process.exitCode).not.toBe(0);
+		expect(use).toHaveBeenCalledTimes(1);
+		expect(sendFiles).not.toHaveBeenCalled();
+		return { terminate, buildRequest, request };
+	}
+
+	let prevToken: string | undefined;
+	beforeEach(() => {
+		prevToken = process.env.ROCKETRIDE_TOKEN;
+		delete process.env.ROCKETRIDE_TOKEN;
+	});
+	afterEach(() => {
+		if (prevToken === undefined) delete process.env.ROCKETRIDE_TOKEN;
+		else process.env.ROCKETRIDE_TOKEN = prevToken;
+	});
+
+	it('terminates the private upload control it started when preparing upload files throws', async () => {
+		const { terminate, request } = await failPreparation({ components: [{ id: 'in', provider: 'webhook', config: {} }], source: 'in', schema: 2 });
+		expect(terminate).toHaveBeenCalledWith('started-tok-123');
+		expect(request).not.toHaveBeenCalled();
+	});
+
+	it("releases its attachment to the pipeline's project_id control when preparing upload files throws", async () => {
+		const { terminate, buildRequest, request } = await failPreparation({
+			components: [{ id: 'in', provider: 'webhook', config: {} }],
+			source: 'in',
+			schema: 2,
+			project_id: 'p1',
+		});
+		expect(terminate).not.toHaveBeenCalled();
+		expect(buildRequest).toHaveBeenCalledWith('rrext_release_task', { token: 'started-tok-123', arguments: { created: true } });
+		expect(request).toHaveBeenCalledTimes(1);
 	});
 });

@@ -197,16 +197,17 @@ def test_s1_task_server_registers_no_token_authenticator():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('credential', ['tk_0123456789abcdef', 'pk_0123456789abcdef'])
 async def test_s1_legacy_token_strings_are_an_auth_error(credential):
-    """A tk_/pk_ string fails the credential chain outright (hard break, no flag)."""
+    """A tk_/pk_ string fails the credential chain with a retired-token migration hint (no raw token echo)."""
     from ai.web.server import WebServer
 
     web = WebServer.__new__(WebServer)
     web._authenticators = []
     web.account = SimpleNamespace(authenticate=AsyncMock(return_value=None))
 
-    result = await web.authenticate_credential(credential)
+    status, message = await web.authenticate_credential(credential)
 
-    assert result == (401, 'Invalid authorization provided')
+    assert status == 401
+    assert credential not in message and 'retired' in message.lower() and 'rr_' in message
 
 
 def test_s1_control_carries_no_token_fields():
@@ -558,7 +559,8 @@ async def test_s6_terminating_one_source_leaves_the_others_monitors():
             owner_key('dev', 'user-a', 'docBrain', 'parsePDF') + '.3': 1,
             owner_key('dev', 'user-a', 'docBrain', 'webhook_1'): 1,
             owner_key('dev', 'user-a', 'docBrain', 'webhook_1') + '.7': 1,
-        }
+        },
+        _continuum_monitors=set(),
     )
     ts._connections = {1: conn}
 

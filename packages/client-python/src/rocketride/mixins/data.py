@@ -78,11 +78,11 @@ from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
 # `_PIPE_OPEN_RETRY_ATTEMPTS = 2` (one retry), worst case is two ~1.5s engine
 # cycles plus one short backoff, roughly 3.2s, before `open()` raises.
 _PIPE_OPEN_RETRY_ATTEMPTS = 2
+_PIPE_OPEN_RETRY_BACKOFF_SECONDS = 0.25
 
 # The trace id and token sizes a write's header is sized for (client.ts WRITE_HEADER_*_BYTES)
 _WRITE_HEADER_TRACE_ID_BYTES = 64
 _WRITE_HEADER_TOKEN_BYTES = 64
-_PIPE_OPEN_RETRY_BACKOFF_SECONDS = 0.25
 
 
 def _is_transient_pipe_open_error(message: str) -> bool:
@@ -1308,8 +1308,20 @@ class DataMixin(DAPClient):
                 # A .json file goes in one write (Step 3): one the transport would refuse is refused
                 # here, before any pipe opens or byte is sent, as client.ts sendFiles does
                 is_json = mimetype.split(';', 1)[0].strip().lower() == 'application/json'
+                payload = b''
                 if is_json:
                     self._refuse_oversized_json(filepath, file_size, token)
+                    # Read the bytes now, at most one past the limit, so a file that grew since
+                    # its size was read is refused before its pipe opens and is never read whole
+                    limit = self._max_json_upload_bytes(token)
+                    with open(filepath, 'rb') as f:
+                        payload = f.read(limit + 1)
+                        if len(payload) > limit:
+                            self._refuse_oversized_json(
+                                filepath, max(len(payload), os.fstat(f.fileno()).st_size), token
+                            )
+                    # The pipe's size and the progress events give the bytes that go out
+                    file_size = len(payload)
 
                 # Step 1: Create and open pipe (waits for server to allocate)
                 pipe = await self.pipe(token, self._objinfo_with_size(objinfo, file_size), mimetype)
@@ -1331,10 +1343,6 @@ class DataMixin(DAPClient):
                 # write (a stream of frames on a server that takes them), never
                 # in chunk_size pieces; one over the transport limit is refused
                 if is_json:
-                    with open(filepath, 'rb') as f:
-                        payload = f.read()
-                    # The file may have grown since its size was read
-                    self._refuse_oversized_json(filepath, len(payload), token)
                     if payload:
                         if self._streams() and len(payload) > constants.STREAM_CHUNK:
                             await pipe.write_streamed(payload)

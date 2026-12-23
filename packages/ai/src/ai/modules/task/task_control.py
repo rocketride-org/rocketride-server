@@ -2301,16 +2301,16 @@ def control_identity_stamps(control: 'TaskControl', version: Optional[int]) -> D
     ``control.version``).
     """
     stamps: Dict[str, Any] = {}
-    rung = getattr(control, 'rung', None)
+    rung = control.rung
     if isinstance(rung, str) and rung:
         stamps['resolved'] = f'@{rung}'
         if rung == 'team':
-            owner_id = getattr(control, 'owner_id', '')
+            owner_id = control.owner_id
             if isinstance(owner_id, str) and owner_id:
                 stamps['team'] = owner_id
     if isinstance(version, int) and not isinstance(version, bool):
         stamps['version'] = version
-    app_id = getattr(control, 'app_id', '')
+    app_id = control.app_id
     if isinstance(app_id, str) and app_id:
         stamps['appId'] = app_id
     return stamps

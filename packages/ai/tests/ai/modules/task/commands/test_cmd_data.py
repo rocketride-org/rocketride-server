@@ -2326,3 +2326,22 @@ async def test_data_frames_stamp_resolved_rung_and_version(catalog, engines, res
     assert processed['team'] == 'team-1'
     assert processed['version'] == 4
     assert processed['controlId'] == control.control_id and processed['address'] == control.address
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['process', 'open', 'tool', 'write', 'close', 'cancel'])
+async def test_rrext_process_rejects_retired_pipe_id_on_protocol_2(catalog, engines, results_log, subcommand):
+    """Protocol 1 renames pipe_id to pipeId in legacy_wire.decode; a bare pipe_id reaching on_rrext_process is refused."""
+    from ai.modules.task.types import TaskError
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _conn_as(ts, control, _caller('user-a'), 1)
+
+    with pytest.raises(TaskError) as raised:
+        await _frame(conn, subcommand=subcommand, pipe_id=99)
+    assert raised.value.code == TaskError.INVALID_ARGUMENT
+    assert raised.value.field == 'pipe_id'
+    assert 'pipeId' in str(raised.value)
+    assert results_log == []
+    assert control.open_pipes == {}

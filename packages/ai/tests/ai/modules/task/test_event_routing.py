@@ -617,6 +617,7 @@ async def test_the_opener_is_delivered_first_and_skipped_in_the_fan_out():
 @pytest.mark.asyncio
 async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission():
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._continuum_monitors = set()
     conn._task_order = asyncio.Lock()
     conn._monitors = {}
     conn._server = SimpleNamespace(control_by_key=lambda key: SimpleNamespace(id='t', address='acme.p.s'))
@@ -652,6 +653,7 @@ async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission(
 @pytest.mark.asyncio
 async def test_ops_is_masked_at_delivery_for_a_non_operator():
     conn = MonitorCommands.__new__(MonitorCommands)
+    conn._continuum_monitors = set()
     conn._task_order = asyncio.Lock()
     conn._monitors = {'*': EVENT_TYPE.OPS | EVENT_TYPE.SUMMARY}
     conn._account_info = AccountInfo(userId='u', sysPermissions=[])

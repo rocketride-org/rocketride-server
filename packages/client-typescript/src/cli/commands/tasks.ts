@@ -401,9 +401,10 @@ export function registerTaskCommands(program: Command): void {
 					});
 					results = await client.sendFiles(fileObjects, taskToken!, maxConcurrent);
 				} finally {
-					// step: clean up a private upload-<uuid> control directly, or release
-					// this command's attachment to a shared project_id control so overlapping
-					// uploads never terminate each other's unfinished transfers
+					// step: in a finally so a failed read or send never strands it, clean up
+					// a private upload-<uuid> control directly, or release this command's
+					// attachment to a shared project_id control so overlapping uploads never
+					// terminate each other's unfinished transfers
 					if (managePipeline && taskToken) {
 						try {
 							if (mintedUploadToken && createdControl) {

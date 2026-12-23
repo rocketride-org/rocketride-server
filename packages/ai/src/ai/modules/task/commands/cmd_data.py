@@ -33,7 +33,6 @@ This module works in conjunction with TaskServer to:
 """
 
 import asyncio
-from collections.abc import Mapping
 import time
 import uuid
 from dataclasses import dataclass
@@ -334,6 +333,12 @@ class DataCommands(DAPConn):
             arguments = request.get('arguments')
             if not isinstance(arguments, dict):
                 raise ValueError('arguments must be an object')
+            if 'pipe_id' in arguments:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "Argument 'pipe_id' is retired on protocol 2: use 'pipeId'",
+                    field='pipe_id',
+                )
             subcommand = arguments.get('subcommand')
             pipe_id = arguments.get('pipeId')
 
@@ -405,8 +410,7 @@ class DataCommands(DAPConn):
             # while the open still runs already finds its owner (on a shared
             # engine it went to ops until the open was answered)
             claimed = None
-            controls = getattr(self._server, '_task_control', None)
-            registered_before = isinstance(controls, Mapping) and controls.get(control.key) is control
+            registered_before = self._server._task_control.get(control.key) is control
             if pipe_id is None and frame.trace_number is not None:
                 claimed = frame.engine.trace_ref(frame.trace_number)
                 # A one-frame request's opener learns the tree's id only from
@@ -501,7 +505,7 @@ class DataCommands(DAPConn):
                 raise ConnectionError(
                     f'The connection closed before the open was answered: pipe {body["pipeId"]} was released'
                 )
-            if kept and registered_before and controls.get(control.key) is not control:
+            if kept and registered_before and self._server._task_control.get(control.key) is not control:
                 self._release_unanswered_open(control, frame, body)
                 raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
 

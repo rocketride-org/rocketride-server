@@ -2674,6 +2674,29 @@ async def test_send_files_refuses_an_oversized_json_file_before_the_pipe_opens(t
 
 
 @pytest.mark.asyncio
+async def test_send_files_refuses_a_json_file_that_grew_past_the_limit_before_the_pipe_opens(
+    tmp_path, monkeypatch
+) -> None:
+    """A .json file whose bytes exceed the limit despite a smaller stat size opens no pipe, as client.ts does."""
+    from rocketride.core import constants as rr_constants
+    from rocketride.mixins import data as data_mixin
+
+    payload = json.dumps({'rows': ['x' * 100] * 20}).encode()
+    (tmp_path / 'big.json').write_bytes(payload)
+    monkeypatch.setattr(rr_constants, 'CONST_WS_MAX_SIZE', len(payload) - 1)
+    monkeypatch.setattr(data_mixin.os.path, 'getsize', lambda _path: 1)
+    pipe = _RecordingPipe()
+    client = _client_with_pipe(pipe, streams=True)
+
+    results = await client.send_files([str(tmp_path / 'big.json')], 'task-token')
+
+    assert results[0]['action'] == 'error' and 'maximum supported JSON upload size' in results[0]['error']
+    assert f'is {len(payload)} bytes' in results[0]['error']
+    client.pipe.assert_not_called()
+    assert pipe.writes == [] and pipe.streamed == []
+
+
+@pytest.mark.asyncio
 async def test_send_files_keeps_room_for_the_write_header_on_a_server_that_does_not_stream(
     tmp_path, monkeypatch
 ) -> None:

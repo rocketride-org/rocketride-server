@@ -73,6 +73,7 @@ def _bodies(listener) -> list:
 def _second_listener(ts) -> MonitorCommands:
     """Another connection of user-a on every run's task channel, beside the one ``_task_listener`` installed."""
     listener = MonitorCommands.__new__(MonitorCommands)
+    listener._continuum_monitors = set()
     listener._task_order = asyncio.Lock()
     listener._server = ts
     listener._monitors = {'*': EVENT_TYPE.TASK}
