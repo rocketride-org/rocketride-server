@@ -1,0 +1,46 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+// =============================================================================
+// WORKBENCH — what its components draw, as markup
+// =============================================================================
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { SqlEndpoint } from '../src/connect';
+import { SqlEnvProvider } from '../src/sqlEnv';
+import type { SqlEnv } from '../src/sqlEnv';
+import DiagramView from '../src/views/DiagramView';
+
+describe('DiagramView', () => {
+	it('gives the canvas a definite height, which its block parent does not', () => {
+		const html = renderToStaticMarkup(
+			<SqlEnvProvider value={{ ready: false } as SqlEnv}>
+				<DiagramView endpoint={{ key: 'k', nodeName: 'db' } as SqlEndpoint} />
+			</SqlEnvProvider>,
+		);
+		const root = /^<div style="([^"]*)"/.exec(html)?.[1] ?? '';
+		assert.ok(root.split(';').includes('height:100%'), root);
+	});
+});
