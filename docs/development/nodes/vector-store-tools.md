@@ -74,10 +74,12 @@ The contract:
   pick one deterministically (the Postgres drivers take the lowest).
 - `after` keeps only the documents whose `object_id` follows it in the listing's
   own order, before `limit` applies. The tool refuses it together with a
-  non-zero `offset`, so a driver is never asked for both.
+  non-zero `offset`, so a driver is never asked for both. Writes during a walk
+  do not shift its pages, but it is not a snapshot: a document added meanwhile
+  with an ID before the cursor is not listed.
 - `path_prefix` keeps only the documents whose parent starts with exactly that
   text: case counts and no character is a wildcard, so a driver that matches
-  with `LIKE` or a pattern must escape it (the Postgres drivers compare
+  with `LIKE` or a pattern must escape it (`store_postgres` compares
   `substr`). An empty prefix filters nothing. It knows no folders: `docs/sub`
   also matches `docs/subway/x` and `docs/sub.txt`, so a caller listing a folder
   ends the prefix with the separator (`docs/sub/`).

@@ -1137,9 +1137,11 @@ class VectorBackend:
                 where_sql += f' AND parent = {self._ph}'
                 params.append(parent)
             if path_prefix:
-                # Not LIKE: % and _ are plain characters here, and SQLite's LIKE ignores ASCII case
-                where_sql += f' AND substr(parent, 1, {self._ph}) = {self._ph}'
-                params += [len(path_prefix), path_prefix]
+                # Not LIKE: % and _ are plain characters here, and SQLite's LIKE ignores ASCII case. Not substr:
+                # SQLite's stops at a NUL, which its text may hold
+                position = 'strpos' if self._postgres else 'instr'
+                where_sql += f' AND {position}(parent, {self._ph}) = 1'
+                params.append(path_prefix)
             # Step 2: the page, behind the cursor when there is one, then the count of the whole filter
             page_sql, page_params = where_sql, params
             if after:

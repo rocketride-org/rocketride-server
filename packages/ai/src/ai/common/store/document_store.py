@@ -1503,8 +1503,9 @@ class VectorStoreToolMixin:
                     'type': 'string',
                     'description': (
                         'Optional object ID; the page starts with the document that follows it. Pass the last '
-                        'object_id of a page to get the next one: unlike offset, documents added or removed in '
-                        'between make it neither repeat nor skip any. Not together with offset.'
+                        'object_id of a page to get the next one: unlike with offset, documents added or removed in '
+                        'between do not shift the pages. It is not a snapshot: a document added meanwhile with an '
+                        'object ID before the cursor is not listed. Not together with offset.'
                     ),
                 },
                 'limit': {

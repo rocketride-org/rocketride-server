@@ -76,6 +76,15 @@ def test_list_path_prefix_stops_at_a_folder_only_with_its_separator(door):
     assert _list(door, pathPrefix='docs/sub/') == (['a'], 1)
 
 
+def test_list_pages_through_paths_and_ids_that_hold_a_nul(door):
+    """SQLite stores a NUL in text, so an id a page ends on is a cursor, and a path is matched past it."""
+    _put(door, **{'a\0a': 'p\0q/x', 'a\0b': 'p\0q/y', 'b': 'p\0r', 'c': 'p'})
+
+    assert _list(door, pathPrefix='p\0q') == (['a\0a', 'a\0b'], 2)
+    assert _list(door, pathPrefix='p\0') == (['a\0a', 'a\0b', 'b'], 3)
+    assert _list(door, pathPrefix='p\0q', after='a\0a') == (['a\0b'], 2)
+
+
 def test_list_takes_an_empty_after_as_not_given(door):
     _put(door, a='/p', b='/p')
 
