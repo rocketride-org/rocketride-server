@@ -37,11 +37,13 @@ import tempfile
 import pytest
 
 from ai.account.deployment_backend import (
+    BuildWriteRefused,
     FileDeploymentBackend,
     artifact_content_dir,
     artifact_path,
     audience_display,
     audience_handle,
+    build_fingerprint,
     delete_block_of,
 )
 from ai.account.store import StorageError, StorageNotFoundError
@@ -1937,3 +1939,94 @@ class TestAMetaStoredUnderAnotherName:
         await store.write_file(path, json.dumps(meta))
 
         assert [v['version'] for v in await backend.versions('org-1', 'acme.mypipe')] == [1]
+
+
+# ============================================================================
+# set_build: the build worker's owner check, inside the write
+# ============================================================================
+
+
+def _claim(worker: str, read: dict, lease: float = 300.0) -> dict:
+    """A claim's precondition: the row ``worker`` read, and the lease another worker's hold lasts."""
+    return {'claim': {'workerId': worker, 'leaseSeconds': lease, 'read': build_fingerprint(read)}}
+
+
+def _job(worker: str, started_at: float) -> dict:
+    """A running job's precondition: the row still carries it as its owner."""
+    return {'owner': {'workerId': worker, 'startedAt': started_at}}
+
+
+def _building(worker: str, started_at: float, heartbeat: float, attempt: int = 1) -> dict:
+    return {
+        'status': 'building',
+        'attempt': attempt,
+        'startedAt': started_at,
+        'phase': 'materialize',
+        'owner': {'host': 'h', 'pid': 1, 'workerId': worker, 'heartbeatAt': heartbeat},
+    }
+
+
+class TestSetBuildOwnerCheck:
+    """``set_build`` checks the build worker's ``expect`` against the row it reads again in the CAS cycle."""
+
+    async def _row(self, backend) -> dict:
+        rows = await backend.versions('org-1', 'acme.brandy')
+        return rows[0]['metadata']['build']
+
+    @pytest.mark.asyncio
+    async def test_two_claims_from_one_queued_read_land_once(self, backend):
+        """Both workers read the row ``queued``: the first claim lands, the second is refused, not landed too."""
+        import time
+
+        await backend.publish('org-1', 'acme.brandy', APP, ACTOR)
+        await backend.set_build('org-1', 'acme.brandy', 1, {'status': 'queued', 'attempt': 0})
+        queued = await self._row(backend)
+        now = time.time()
+
+        await backend.set_build('org-1', 'acme.brandy', 1, _building('a', now, now), expect=_claim('a', queued))
+        with pytest.raises(BuildWriteRefused, match='another worker holds the build lease'):
+            await backend.set_build('org-1', 'acme.brandy', 1, _building('b', now, now), expect=_claim('b', queued))
+        assert (await self._row(backend))['owner']['workerId'] == 'a'
+
+    @pytest.mark.asyncio
+    async def test_a_claim_takes_a_lapsed_lease_or_the_row_it_judged_but_never_a_finished_build(self, backend):
+        import time
+
+        await backend.publish('org-1', 'acme.brandy', APP, ACTOR)
+        now = time.time()
+        # Another worker's lease ran out: the claim lands even though the row is not the one read
+        await backend.set_build('org-1', 'acme.brandy', 1, _building('a', now - 400, now - 400))
+        await backend.set_build('org-1', 'acme.brandy', 1, _building('b', now, now, 2), expect=_claim('b', {}))
+        # A fresh lease of a worker judged gone (a same-host owner whose process ended): the row is still the
+        # one read, so the claim lands
+        judged = await self._row(backend)
+        await backend.set_build('org-1', 'acme.brandy', 1, _building('c', now, now, 2), expect=_claim('c', judged))
+        assert (await self._row(backend))['owner']['workerId'] == 'c'
+        # The build finished since the row was read: never taken back to building
+        await backend.set_build('org-1', 'acme.brandy', 1, {'status': 'ok', 'attempt': 2}, expect=_job('c', now))
+        with pytest.raises(BuildWriteRefused, match='finished'):
+            await backend.set_build('org-1', 'acme.brandy', 1, _building('d', now, now, 3), expect=_claim('d', judged))
+        assert (await self._row(backend))['status'] == 'ok'
+
+    @pytest.mark.asyncio
+    async def test_a_jobs_write_lands_only_while_the_row_carries_it(self, backend):
+        """A heartbeat or outcome of a job whose row another worker took is refused; the new owner's row stays."""
+        import time
+
+        await backend.publish('org-1', 'acme.brandy', APP, ACTOR)
+        now = time.time()
+        await backend.set_build('org-1', 'acme.brandy', 1, _building('a', now, now))
+        await backend.set_build('org-1', 'acme.brandy', 1, _building('a', now, now + 1), expect=_job('a', now))
+        taken = _building('b', now + 5, now + 5, 2)
+        await backend.set_build('org-1', 'acme.brandy', 1, taken)
+
+        for late in (_building('a', now, now + 6), {'status': 'ok', 'attempt': 1, 'startedAt': now}):
+            with pytest.raises(BuildWriteRefused, match='no longer carries this job'):
+                await backend.set_build('org-1', 'acme.brandy', 1, late, expect=_job('a', now))
+        # The same worker's earlier claim of the row is not this job either
+        with pytest.raises(BuildWriteRefused):
+            await backend.set_build('org-1', 'acme.brandy', 1, _building('b', now, now + 6), expect=_job('b', now))
+        assert await self._row(backend) == taken
+        # A writer that is not the build worker (the deploy receipt, the seeds) names no precondition
+        await backend.set_build('org-1', 'acme.brandy', 1, {'status': 'queued', 'attempt': 0})
+        assert (await self._row(backend))['status'] == 'queued'

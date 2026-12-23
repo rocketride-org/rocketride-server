@@ -68,6 +68,7 @@ pnpm, and alias-guarded at preflight.
 
 import asyncio
 import glob
+import hashlib
 import json
 import os
 import re
@@ -84,7 +85,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from rocketlib import debug, error
 
-from ai.account.deployment_backend import artifact_content_dir
+from ai.account.deployment_backend import BuildWriteRefused, artifact_content_dir, build_fingerprint
 
 # =============================================================================
 # CONFIGURATION — env knobs, phase timeouts, toolchain pins
@@ -1058,6 +1059,11 @@ class AppBuildWorker:
         # to _OWNER_LEASE_SECONDS old, another worker may reclaim the row, so the job writes nothing more
         # and stops (_fence)
         self._leases: Dict[Tuple[str, str, int], float] = {}
+        # A running job the store refused a write of (another worker took its row): it writes nothing more (_fence)
+        self._revoked: set = set()
+        # A job that ended with nothing left to look at again: the row is terminal, or this job's ok/failed
+        # landed, or it is not an app build. Every other end of a job that does not requeue looks again (_run_guard)
+        self._settled: set = set()
         # A claim stamp whose write raised, by its startedAt: the store may still have kept it. When the next
         # look finds exactly that claim in the row, its attempt never ran, so it is built as that attempt
         self._unconfirmed_claims: Dict[Tuple[str, str, int], float] = {}
@@ -1136,16 +1142,21 @@ class AppBuildWorker:
 
         self._recheck_tasks[key] = asyncio.create_task(_delayed())
 
-    async def _has_harvested_artifact(self, content_root: str, expected_attempt: int) -> Optional[bool]:
-        """Return True only when an explicit completed-harvest marker for ``expected_attempt`` matches ``dist/remoteEntry.js``.
+    async def _has_harvested_artifact(
+        self, content_root: str, expected_attempt: int, expected_started_at: Any = None
+    ) -> Optional[bool]:
+        """Return True only when a completed-harvest marker of this attempt matches every file it names in ``dist/``.
 
-        A missing, malformed or mismatched marker or entry returns False. A store error that leaves the
-        answer unknown returns None: the caller must not take it for an unharvested build.
+        The marker must name ``expected_attempt`` and the claim it ran under (``expected_started_at``,
+        the row's ``startedAt``), and each file it lists must still hold the bytes it recorded
+        (``sha256``): an upload of an earlier owner that landed after this attempt's makes a tree that is
+        rebuilt, not adopted. A missing, malformed or mismatched marker or file returns False. A store
+        error that leaves the answer unknown returns None: the caller must not take it for an
+        unharvested build.
         """
         if not content_root or expected_attempt < 1:
             return False
         marker_path = f'{content_root}/.harvest-complete.json'
-        entry_path = f'{content_root}/dist/remoteEntry.js'
         try:
             from ai.account.store import StorageNotFoundError, Store
 
@@ -1163,35 +1174,42 @@ class AppBuildWorker:
             not isinstance(marker, dict)
             or marker.get('complete') is not True
             or marker.get('attempt') != expected_attempt
-            or not isinstance(marker.get('entryBytes'), int)
-            or isinstance(marker.get('entryBytes'), bool)
-            or marker['entryBytes'] <= 0
+            or marker.get('startedAt') != expected_started_at
         ):
             return False
-        try:
-            opened = await store.open_read(entry_path)
-        except (StorageNotFoundError, FileNotFoundError):
+        digests = marker.get('sha256')
+        if (
+            not isinstance(digests, dict)
+            or 'remoteEntry.js' not in digests
+            or marker.get('files') != len(digests)
+            or not all(isinstance(rel, str) and isinstance(digest, str) for rel, digest in digests.items())
+        ):
             return False
-        except Exception as exc:
-            debug(f'[app_build] harvest probe failed for {entry_path}: {exc}')
-            return None
-        context = opened.get('context')
-        size = int(opened.get('size') or 0)
-        try:
-            return size == marker['entryBytes']
-        finally:
+        for rel, digest in digests.items():
+            if rel.startswith('/') or '\\' in rel or '..' in rel.split('/'):
+                return False
+            entry_path = f'{content_root}/dist/{rel}'
             try:
-                await store.close_read(entry_path, context)
-            except Exception:
-                pass
+                data = await store.read_bytes(entry_path)
+            except (StorageNotFoundError, FileNotFoundError):
+                return False
+            except Exception as exc:
+                debug(f'[app_build] harvest probe failed for {entry_path}: {exc}')
+                return None
+            if hashlib.sha256(bytes(data)).hexdigest() != digest:
+                return False
+        return True
 
     def _fence(self, org_id: str, app_id: str, version: int) -> None:
         """Raise ``_OwnershipLost`` when this job's lease is too old for it to write to the row or its artifacts.
 
         Other workers reclaim the row once its ``owner.heartbeatAt`` is ``_OWNER_LEASE_SECONDS`` old. The
         job stops writing a margin before that (a beat, at most a quarter of the lease), so a worker that
-        stalled or lost the store never writes over the row a new owner took.
+        stalled or lost the store never writes over the row a new owner took. A job whose write the store
+        refused (``BuildWriteRefused``: another worker took the row) writes nothing more either.
         """
+        if (org_id, app_id, version) in self._revoked:
+            raise _OwnershipLost(f'{app_id} v{version}: another worker owns the build')
         renewed = self._leases.get((org_id, app_id, version))
         if renewed is None:
             return
@@ -1300,8 +1318,14 @@ class AppBuildWorker:
         The requeue (infra retry) happens HERE, after the pending-set
         discard — requeueing inside the job would race its own cleanup and
         break the duplicate guard for the re-enqueued key.
+
+        Every end of the job that neither requeues nor leaves a landed ``ok`` or ``failed`` (``_settled``)
+        looks at the row again once a lease has passed: a job stopped on a lost lease or a refused write,
+        a failed registry read, an outcome stamp that did not land. This runs in the ``finally``, so a
+        heartbeat's cancel of the job cannot skip it; a shutdown schedules nothing (``_schedule_recheck``).
         """
         requeue = False
+        self._settled.discard(key)
         try:
             requeue = bool(await self._run_job(*key))
         except _OwnershipLost as exc:
@@ -1311,11 +1335,15 @@ class AppBuildWorker:
         finally:
             self._pending.discard(key)
             self._sem.release()
-        recheck_delay = self._deferred_rechecks.pop(key, None)
-        if requeue and not self._stopping:
-            self.enqueue(*key)
-        elif recheck_delay is not None and not self._stopping:
-            self._schedule_recheck(key, recheck_delay)
+            settled = key in self._settled
+            self._settled.discard(key)
+            recheck_delay = self._deferred_rechecks.pop(key, None)
+            if requeue and not self._stopping:
+                self.enqueue(*key)
+            elif recheck_delay is not None:
+                self._schedule_recheck(key, recheck_delay)
+            elif not settled:
+                self._schedule_recheck(key, float(_OWNER_LEASE_SECONDS))
 
     async def _startup_sweep(self) -> None:
         """Requeue interrupted work + delete AGED scratch dirs.
@@ -1351,10 +1379,13 @@ class AppBuildWorker:
         """Build ONE version end to end and stamp its metadata.build.
 
         Returns True when the caller should REQUEUE (an infra-flavored
-        failure with attempts remaining); False otherwise.
+        failure with attempts remaining); False otherwise. An end with
+        nothing to look at again is recorded in ``_settled``; ``_run_guard``
+        looks at the row again after every other one.
         """
         from ai.account import account
 
+        job_key = (org_id, app_id, version)
         # The rail row is the job record — load it (entry + artifact).
         try:
             entries = await account.deployments_versions(org_id, app_id)
@@ -1365,13 +1396,24 @@ class AppBuildWorker:
             return False
         if entry is None or not isinstance(artifact, dict) or artifact.get('kind') != 'app':
             error(f'[app_build] {app_id} v{version}: not an app registry version — dropped')
+            self._settled.add(job_key)
             return False
 
         metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
         prior = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
         unconfirmed_claim = self._unconfirmed_claims.pop((org_id, app_id, version), None)
         if prior.get('status') in ('ok', 'failed'):
+            self._settled.add(job_key)
             return False  # already terminal (requeue race) — nothing to do.
+        # Every write this worker makes to take the row (its claim, or recovery's verdict) lands only on the row
+        # it read here, or on one no other worker holds a live lease on (build_write_refusal)
+        take_row = {
+            'claim': {
+                'workerId': self._worker_id,
+                'leaseSeconds': float(_OWNER_LEASE_SECONDS),
+                'read': build_fingerprint(prior),
+            }
+        }
         if self._owner_is_live(prior):
             self._deferred_rechecks[(org_id, app_id, version)] = self._owner_lease_remaining(prior)
             debug(f'[app_build] {app_id} v{version}: skipping active build owned by another live worker')
@@ -1389,8 +1431,10 @@ class AppBuildWorker:
             prior_attempt = max(0, prior_attempt - 1)
         content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
         harvested: Optional[bool] = False
-        if prior.get('status') == 'building' and prior.get('phase') == 'harvest':
-            harvested = await self._has_harvested_artifact(content_root, prior_attempt)
+        # Whatever phase the row names: the harvest stamp may not have landed while the harvest itself completed.
+        # The marker names the attempt (and its claim) that wrote it, so an older attempt's marker never matches
+        if prior.get('status') == 'building' and prior_attempt >= 1:
+            harvested = await self._has_harvested_artifact(content_root, prior_attempt, prior.get('startedAt'))
         if harvested is None:
             # The store could not say whether the harvest completed: leave the row 'building' and look
             # again later, without spending an attempt or stamping a harvested build 'failed'
@@ -1409,7 +1453,10 @@ class AppBuildWorker:
             }
             if isinstance(prior.get('toolchain'), dict):
                 ok_build['toolchain'] = dict(prior['toolchain'])
-            await self._stamp(org_id, app_id, version, ok_build)
+            if not await self._stamp(org_id, app_id, version, ok_build, expect=take_row):
+                # Not landed: the row stays 'building', and is looked at again (_run_guard)
+                return False
+            self._settled.add(job_key)
             await _BuildFeed(self._server, org_id, app_id, version).status('')
             await self._notify_success(org_id, app_id, entry)
             debug(f'[app_build] {app_id} v{version}: adopted harvested artifact as ok')
@@ -1438,7 +1485,9 @@ class AppBuildWorker:
                 'endedAt': now,
                 'phase': phase,
             }
-            await self._stamp(org_id, app_id, version, failed_build)
+            if not await self._stamp(org_id, app_id, version, failed_build, expect=take_row):
+                return False
+            self._settled.add(job_key)
             await _BuildFeed(self._server, org_id, app_id, version).status('failed')
             error(
                 f'[app_build] {app_id} v{version}: interrupted build exhausted '
@@ -1456,7 +1505,7 @@ class AppBuildWorker:
             'phase': 'materialize',
             'owner': self._owner_record(now),
         }
-        if not await self._stamp(org_id, app_id, version, build):
+        if not await self._stamp(org_id, app_id, version, build, expect=take_row):
             # The claim was not confirmed, so this worker may not own the row: look again later
             self._unconfirmed_claims[(org_id, app_id, version)] = now
             self._deferred_rechecks[(org_id, app_id, version)] = float(_OWNER_HEARTBEAT_SECONDS)
@@ -1505,7 +1554,8 @@ class AppBuildWorker:
             build.update({'status': 'ok', 'phase': 'harvest', 'endedAt': time.time()})
             build.pop('errors', None)
             build.pop('owner', None)
-            await self._stamp(org_id, app_id, version, build)
+            if await self._stamp(org_id, app_id, version, build):
+                self._settled.add(job_key)
             await feed.status('')  # success clears the card
             await self._notify_success(org_id, app_id, entry)
             debug(f'[app_build] {app_id} v{version}: build ok')
@@ -1531,7 +1581,8 @@ class AppBuildWorker:
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             build.pop('owner', None)
-            await self._stamp(org_id, app_id, version, build)
+            if await self._stamp(org_id, app_id, version, build):
+                self._settled.add(job_key)
             # Drain the failing phase's buffered lines BEFORE the terminal
             # tick — they are exactly the output that explains the failure.
             await feed.flush()
@@ -1566,7 +1617,8 @@ class AppBuildWorker:
             build.update({'status': 'failed', 'phase': phase, 'endedAt': time.time()})
             build.pop('errors', None)
             build.pop('owner', None)
-            await self._stamp(org_id, app_id, version, build)
+            if await self._stamp(org_id, app_id, version, build):
+                self._settled.add(job_key)
             await feed.flush()
             await feed.status('failed')
             error(f'[app_build] {app_id} v{version}: infra failure (attempts exhausted): {exc}')
@@ -1582,6 +1634,7 @@ class AppBuildWorker:
             except _OwnershipLost:
                 owned = False
             self._leases.pop(lease_key, None)
+            self._revoked.discard(lease_key)
             # Durable full log beside the artifacts — written before each
             # status stamp above so a delete racing the terminal stamp never
             # gets outlived by a late build.log; still flushed here on
@@ -1880,24 +1933,37 @@ class AppBuildWorker:
         harvest_files.sort(key=lambda item: (item[0] == 'remoteEntry.js', item[0]))
         count = 0
         entry_bytes = 0
+        digests: Dict[str, str] = {}
         try:
+            # Each upload, and the marker, only while this job's lease holds (_fence): once it lapses another
+            # worker may be harvesting into the same dist/. _OwnershipLost is a BaseException, so it ends the
+            # job rather than reading as a failed store write below
             for rel, abs_path in harvest_files:
                 with open(abs_path, 'rb') as handle:
                     data = handle.read()
+                self._fence(org_id, app_id, version)
                 await raw.write_bytes(f'{content_root}/dist/{rel}', data)
                 if rel == 'remoteEntry.js':
                     entry_bytes = len(data)
+                digests[rel] = hashlib.sha256(data).hexdigest()
                 count += 1
+            # The marker names this attempt and claim, and the digest of every file it wrote: recovery adopts
+            # the tree only when each file still holds these bytes (_has_harvested_artifact). Two attempts need
+            # not build the same bytes, and an upload of an earlier owner still in flight when its lease lapsed
+            # can land over one of this attempt's files
             marker = json.dumps(
                 {
                     'complete': True,
                     'attempt': int(build.get('attempt') or 0),
+                    'startedAt': build.get('startedAt'),
                     'files': count,
                     'entry': 'remoteEntry.js',
                     'entryBytes': entry_bytes,
+                    'sha256': digests,
                 },
                 separators=(',', ':'),
             ).encode('utf-8')
+            self._fence(org_id, app_id, version)
             await raw.write_bytes(f'{content_root}/.harvest-complete.json', marker)
         except Exception as exc:
             raise BuildInfraFailure('harvest', f'store write failed after {count} file(s): {exc}')
@@ -1921,37 +1987,53 @@ class AppBuildWorker:
             self._stamp_locks[key] = lock
         return lock
 
-    async def _stamp(self, org_id: str, app_id: str, version: int, build: Dict[str, Any]) -> bool:
+    async def _stamp(
+        self, org_id: str, app_id: str, version: int, build: Dict[str, Any], expect: Optional[Dict[str, Any]] = None
+    ) -> bool:
         """Persist the build blob + broadcast the org-scoped deploy event; return True when the write landed.
 
         The copy and the write happen under the job's stamp lock
         (``_stamp_lock``), so stamps land in the order they were made.
         Clients treat the event as cache invalidation and re-fetch versions
         rows (which carry the build fields) — no payload rides the event.
-        Raises ``_OwnershipLost`` instead of writing once a running job's lease has lapsed.
+        Raises ``_OwnershipLost`` instead of writing once a running job's lease has lapsed, and when the
+        store refuses the write (``expect``, ``_persist_stamp``).
         """
         async with self._stamp_lock(org_id, app_id, version):
-            landed = await self._persist_stamp(org_id, app_id, version, build)
+            landed = await self._persist_stamp(org_id, app_id, version, build, expect)
         await self._announce_stamp(org_id, app_id)
         return landed
 
-    async def _persist_stamp(self, org_id: str, app_id: str, version: int, build: Dict[str, Any]) -> bool:
+    async def _persist_stamp(
+        self, org_id: str, app_id: str, version: int, build: Dict[str, Any], expect: Optional[Dict[str, Any]] = None
+    ) -> bool:
         """Write a copy of the build blob to the row (the caller holds the job's stamp lock).
 
         A running job writes only while its lease holds (``_fence``), and each landed write carrying
         this worker's owner record renews the lease. A ``building`` write that lands a full lease or more
         after the last renewal raises ``_OwnershipLost``: another worker may have reclaimed the row
         meanwhile. Returns True when the write landed.
+
+        The store checks the owner in the same step as the write (``build_write_refusal``): a running
+        job's write needs the row to still carry its ``owner.workerId`` and ``startedAt``, and a write that
+        takes the row passes ``expect`` (a claim, recovery's verdict). A refused write raises
+        ``_OwnershipLost``, and the job writes nothing more (``_revoked``).
         """
         from ai.account import account
 
+        key = (org_id, app_id, version)
         self._fence(org_id, app_id, version)
+        if expect is None and key in self._leases:
+            expect = {'owner': {'workerId': self._worker_id, 'startedAt': build.get('startedAt')}}
         try:
-            await account.deployments_set_build(org_id, app_id, version, dict(build))
+            await account.deployments_set_build(org_id, app_id, version, dict(build), expect=expect)
+        except BuildWriteRefused as exc:
+            if key in self._leases:
+                self._revoked.add(key)
+            raise _OwnershipLost(f'{app_id} v{version}: the store refused the write: {exc}') from exc
         except Exception as exc:
             error(f'[app_build] {app_id} v{version}: build stamp failed: {exc}')
             return False
-        key = (org_id, app_id, version)
         renewed = self._leases.get(key)
         if renewed is None or build.get('status') != 'building':
             return True
