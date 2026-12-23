@@ -2,6 +2,7 @@
 	"title": "Accessibility Describe",
 	"version": "1.0.0",
 	"protocol": "rocketride.accessibility_describe://",
+	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["invoke"],
 	"register": "filter",

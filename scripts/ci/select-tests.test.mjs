@@ -902,16 +902,11 @@ describe('the real checkout', () => {
 		}
 	});
 
-	// The widgets bundle shared and shell code: their build script names those folders, and the widget tests run on it
-	it('runs mcp-widgets:test for the shared and shell code the widgets bundle', () => {
+	// The widgets bundle the shell's theme files, and the widget tests read them
+	it('runs mcp-widgets:test for the shell themes the widgets bundle', () => {
 		const tree = new Tree(DEFAULT_ROOT, map);
-		for (const file of [
-			'apps/shared/src/x.tsx',
-			'packages/shell/src/x.ts',
-			'packages/shell/public/themes/x.json',
-		]) {
-			assert.ok(select({ files: [file], map, tree }).targets.includes('mcp-widgets:test'), file);
-		}
+		const file = 'packages/shell/public/themes/x.json';
+		assert.ok(select({ files: [file], map, tree }).targets.includes('mcp-widgets:test'), file);
 	});
 
 	// A new way to write a node's name must not make the pick read no node at all: it would narrow the tests

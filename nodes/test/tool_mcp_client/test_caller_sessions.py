@@ -824,6 +824,448 @@ def test_request_ids_never_repeat_in_a_session_its_clients_share():
     assert len(ids) == 5 and len(set(ids)) == 5 and all(req_id == sent_id for req_id, sent_id in sent)
 
 
+def test_streamable_http_sends_negotiated_mcp_protocol_version_after_initialize(monkeypatch):
+    """Post-initialize requests, notifications, DELETE, and rejoined sessions send negotiated MCP-Protocol-Version."""
+    import httpx
+
+    seen = []
+    server_version = '2025-06-18'
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content) if req.content else {}
+        method = body.get('method')
+        pv = req.headers.get('MCP-Protocol-Version')
+        seen.append((req.method, method, pv))
+        if method == 'initialize':
+            result = {'protocolVersion': server_version} if server_version is not None else {}
+            return httpx.Response(
+                200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': result}, headers={'Mcp-Session-Id': 's-1'}
+            )
+        if server_version == '2025-06-18' and pv != '2025-06-18':
+            return httpx.Response(400, json={'error': f'unexpected MCP-Protocol-Version: {pv!r}'})
+        if req.method == 'DELETE':
+            return httpx.Response(200)
+        if method == 'notifications/initialized':
+            return httpx.Response(202)
+        if method == 'tools/call':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'content': []}})
+        return httpx.Response(
+            200,
+            json={
+                'jsonrpc': '2.0',
+                'id': body['id'],
+                'result': {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]},
+            },
+        )
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        # Negotiated 2025-06-18 on start, notifications/initialized, tools/list, tools/call, DELETE
+        client = McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=http_client)
+        client.start()
+        assert client.protocol_version == '2025-06-18'
+        client.list_tools()
+        client.call_tool(name='echo', arguments={})
+        client.stop()
+        assert seen == [
+            ('POST', 'initialize', None),
+            ('POST', 'notifications/initialized', '2025-06-18'),
+            ('POST', 'tools/list', '2025-06-18'),
+            ('POST', 'tools/call', '2025-06-18'),
+            ('DELETE', None, '2025-06-18'),
+        ]
+
+        # Explicit protocol_version on attach(), configured header fallback, and blank-value fallback
+        seen.clear()
+        rejoined = McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=http_client)
+        rejoined.attach('s-1', '2025-06-18')
+        rejoined.list_tools()
+        rejoined.stop()
+        assert seen == [('POST', 'tools/list', '2025-06-18'), ('DELETE', None, '2025-06-18')]
+
+        seen.clear()
+        configured = McpStreamableHttpClient(
+            endpoint='https://mcp.example.com/mcp',
+            http_client=http_client,
+            headers={'mcp-protocol-version': '2025-06-18'},
+        )
+        configured.attach('s-1')
+        assert configured.protocol_version == '2025-06-18'
+        configured.list_tools()
+        configured.stop()
+        assert seen == [('POST', 'tools/list', '2025-06-18'), ('DELETE', None, '2025-06-18')]
+
+        server_version = None
+        seen.clear()
+        blank_hdr = McpStreamableHttpClient(
+            endpoint='https://mcp.example.com/mcp',
+            http_client=http_client,
+            headers={'MCP-Protocol-Version': '   '},
+        )
+        blank_hdr.attach('s-1')
+        assert blank_hdr.protocol_version == '2025-11-25'
+        blank_hdr.list_tools()
+        blank_hdr.stop()
+        assert seen == [('POST', 'tools/list', '2025-11-25'), ('DELETE', None, '2025-11-25')]
+
+        for blank in (None, '   '):
+            server_version = blank
+            seen.clear()
+            fallback = McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=http_client)
+            fallback.start()
+            assert fallback.protocol_version == '2025-11-25'
+            fallback.list_tools()
+            fallback.stop()
+            assert [pv for _, m, pv in seen if m != 'initialize'] == ['2025-11-25', '2025-11-25', '2025-11-25']
+    finally:
+        http_client.close()
+
+    # IInstance kept-session rejoin binds 2025-06-18 to the session in caller state and preserves it
+    # even after a fresh IGlobal probes a server upgraded to 2025-11-25 or another caller starts one.
+    server_version = '2025-06-18'
+    seen.clear()
+    monkeypatch.setattr(
+        iglobal_module, '_open_http', lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    g = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
+    try:
+        state = _FakeState()
+        r1 = _request(g, state=state)
+        r1._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        r1.endInstance()
+        assert state.get(_key(g)) == 's-1'
+        assert state.get(f'{_key(g)}.protocol') == {'session_id': 's-1', 'protocol_version': '2025-06-18'}
+
+        seen.clear()
+        r2 = _request(g, state=state)
+        r2._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        r2.endInstance()
+        assert seen == [('POST', 'tools/call', '2025-06-18')]
+    finally:
+        g.endGlobal()
+
+    # After server rollout to 2025-11-25 + new IGlobal catalog probe, the still-live s-1 session
+    # keeps sending its own bound 2025-06-18 version (never overwritten by the newer probe).
+    versions_by_sid = {'s-1': '2025-06-18'}
+    next_sid = itertools.count(2)
+
+    def rollout_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content) if req.content else {}
+        method = body.get('method')
+        pv = req.headers.get('MCP-Protocol-Version')
+        sid = req.headers.get('Mcp-Session-Id')
+        seen.append((req.method, method, sid, pv))
+        if method == 'initialize':
+            new_sid = f's-{next(next_sid)}'
+            versions_by_sid[new_sid] = '2025-11-25'
+            return httpx.Response(
+                200,
+                json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'protocolVersion': '2025-11-25'}},
+                headers={'Mcp-Session-Id': new_sid},
+            )
+        expected = versions_by_sid.get(sid)
+        if expected and pv != expected:
+            return httpx.Response(400, json={'error': f'session {sid} expects {expected}, got {pv!r}'})
+        if req.method == 'DELETE':
+            return httpx.Response(200)
+        if method == 'notifications/initialized':
+            return httpx.Response(202)
+        if method == 'tools/call':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'content': []}})
+        return httpx.Response(
+            200,
+            json={
+                'jsonrpc': '2.0',
+                'id': body['id'],
+                'result': {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]},
+            },
+        )
+
+    monkeypatch.setattr(
+        iglobal_module, '_open_http', lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(rollout_handler))
+    )
+    g2 = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
+    try:
+        seen.clear()
+        r3 = _request(g2, state=state)
+        r3._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        r3.endInstance()
+        assert seen == [('POST', 'tools/call', 's-1', '2025-06-18')]
+
+        # A losing concurrent start that negotiated 2025-11-25 rejoins the winning s-1 with 2025-06-18.
+        seen.clear()
+        r4 = _request(g2, state=state)
+        rejoined = r4._start(seen=None)
+        assert rejoined.session_id == 's-1'
+        assert rejoined.protocol_version == '2025-06-18'
+        rejoined.call_tool(name='echo', arguments={})
+        assert ('POST', 'tools/call', 's-1', '2025-06-18') in seen
+    finally:
+        g2.endGlobal()
+
+
+def test_keep_failure_preserves_resolved_protocol_version_and_incomplete_claim_is_not_retained(monkeypatch):
+    """A failed TTL refresh keeps the stored protocol version; a quota-limited claim never retains an unbound id."""
+    import itertools
+
+    import httpx
+
+    seen: list[tuple[str, str | None, str | None, str | None]] = []
+    deleted_sids: list[str] = []
+    next_sid = itertools.count(1)
+
+    def strict_2025_06_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content) if req.content else {}
+        method = body.get('method')
+        pv = req.headers.get('MCP-Protocol-Version')
+        sid = req.headers.get('Mcp-Session-Id')
+        seen.append((req.method, method, sid, pv))
+        if method == 'initialize':
+            new_sid = f's-{next(next_sid)}'
+            return httpx.Response(
+                200,
+                json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'protocolVersion': '2025-06-18'}},
+                headers={'Mcp-Session-Id': new_sid},
+            )
+        if pv != '2025-06-18':
+            return httpx.Response(400, json={'error': f'expected 2025-06-18, got {pv!r}'})
+        if req.method == 'DELETE':
+            if sid:
+                deleted_sids.append(sid)
+            return httpx.Response(200)
+        if method == 'notifications/initialized':
+            return httpx.Response(202)
+        if method == 'tools/call':
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {'content': []}})
+        return httpx.Response(
+            200,
+            json={
+                'jsonrpc': '2.0',
+                'id': body['id'],
+                'result': {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]},
+            },
+        )
+
+    monkeypatch.setattr(
+        iglobal_module,
+        '_open_http',
+        lambda *_a, **_kw: httpx.Client(transport=httpx.MockTransport(strict_2025_06_handler)),
+    )
+    g = _begin({'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'headers': {}})
+    try:
+        # 1. TTL refresh failure during _keep(seen) preserves the stored 2025-06-18 version for _rejoin
+        class _PutFailsOnRefresh(_FakeState):
+            def __init__(self):
+                super().__init__()
+                self.fail_put = False
+
+            def put(self, key, value, ttl=None):
+                if self.fail_put:
+                    raise RuntimeError('transient state.put failure')
+                super().put(key, value, ttl)
+
+        state = _PutFailsOnRefresh()
+        r1 = _request(g, state=state)
+        r1._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        r1.endInstance()
+        assert state.get(_key(g)) == 's-2'
+        assert state.get(f'{_key(g)}.protocol') == {'session_id': 's-2', 'protocol_version': '2025-06-18'}
+
+        state.fail_put = True
+        seen.clear()
+        r2 = _request(g, state=state)
+        r2._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        assert r2._client.protocol_version == '2025-06-18'
+        assert seen == [('POST', 'tools/call', 's-2', '2025-06-18')]
+        # Even after storage recovers before endInstance, the bound version stays 2025-06-18
+        state.fail_put = False
+        r2.endInstance()
+        assert state.get(f'{_key(g)}.protocol') == {'session_id': 's-2', 'protocol_version': '2025-06-18'}
+
+        # 2. A state store with only 1 key slot left cannot retain a reusable session id without its protocol version
+        class _OneSlotState(_FakeState):
+            def put(self, key, value, ttl=None):
+                if key not in self.values and len(self.values) >= 1:
+                    raise RuntimeError('state key limit reached')
+                super().put(key, value, ttl)
+
+        quota_state = _OneSlotState()
+        deleted_sids.clear()
+        r3 = _request(g, state=quota_state)
+        with pytest.raises(RuntimeError, match='state key limit reached'):
+            r3._tool_invoke_dynamic(tool_name='srv.echo', input_obj={})
+        assert quota_state.get(_key(g)) is None
+        assert quota_state.values == {}
+        assert deleted_sids == ['s-3']
+
+        # 3. A failed replacement claim restores the previous session's protocol binding instead of deleting it
+        class _FailSessionKeyPut(_FakeState):
+            def __init__(self, fail_key):
+                super().__init__()
+                self.fail_key = fail_key
+                self.armed = False
+
+            def put(self, key, value, ttl=None):
+                if self.armed and key == self.fail_key:
+                    raise RuntimeError('transient session key write error')
+                super().put(key, value, ttl)
+
+        rep_state = _FailSessionKeyPut(_key(g))
+        rep_state.put(_key(g), 's-prev')
+        rep_state.put(f'{_key(g)}.protocol', {'session_id': 's-prev', 'protocol_version': '2025-06-18'})
+        rep_state.armed = True
+        r4 = _request(g, state=rep_state)
+        with pytest.raises(RuntimeError, match='transient session key write error'):
+            r4._claim('s-next', 's-prev', '2025-11-25')
+        assert rep_state.get(_key(g)) == 's-prev'
+        assert rep_state.get(f'{_key(g)}.protocol') == {'session_id': 's-prev', 'protocol_version': '2025-06-18'}
+    finally:
+        g.endGlobal()
+
+
+def _claimant(state):
+    """An instance whose ``_claim`` runs on ``state`` alone, with no global begun: the claim reads only its keys."""
+    inst = type('IInstanceUnderTest', (IInstance,), {'settings': None, 'state': None})()
+    inst.IGlobal = types.SimpleNamespace(session_area='area-1', session_keep_minutes=1)
+    inst.state = state
+    return inst
+
+
+class _IdWriteFails(_FakeState):
+    """A state whose write of the session id fails, and whose reads can be made to fail once that write has."""
+
+    def __init__(self, id_key, *, reads_fail=False, landed=False):
+        """Fail ``id_key`` writes; ``landed`` stores the id before failing, ``reads_fail`` fails every later read."""
+        super().__init__()
+        self.id_key, self.reads_fail, self.landed, self.failed = id_key, reads_fail, landed, False
+
+    def put(self, key, value, ttl=None):
+        """Store, but fail the id write (after storing it when ``landed``)."""
+        if key == self.id_key:
+            if self.landed:
+                super().put(key, value, ttl)
+            self.failed = True
+            raise RuntimeError('id write failed')
+        super().put(key, value, ttl)
+
+    def get(self, key, default=None):
+        """Read, but fail once the id write has when ``reads_fail``."""
+        if self.failed and self.reads_fail:
+            raise RuntimeError('state unreadable')
+        return super().get(key, default)
+
+
+_ID_KEY = 'mcp_client.session.area-1'
+_PROTOCOL_KEY = f'{_ID_KEY}.protocol'
+
+
+def test_a_failed_id_write_with_no_id_saved_drops_this_requests_protocol_binding():
+    """Nothing names the session: the binding this request wrote goes, so no version outlives its id."""
+    state = _IdWriteFails(_ID_KEY)
+    with pytest.raises(RuntimeError, match='id write failed'):
+        _claimant(state)._claim('s-new', None, '2025-06-18')
+    assert state.get(_PROTOCOL_KEY) is None
+
+
+def test_a_failed_id_write_that_landed_keeps_the_new_protocol_binding():
+    """The write went through and only its answer was lost: the binding matches the saved id and stays."""
+    state = _IdWriteFails(_ID_KEY, landed=True)
+    with pytest.raises(RuntimeError, match='id write failed'):
+        _claimant(state)._claim('s-new', None, '2025-06-18')
+    assert state.get(_ID_KEY) == 's-new'
+    assert state.get(_PROTOCOL_KEY) == {'session_id': 's-new', 'protocol_version': '2025-06-18'}
+
+
+def test_a_failed_undo_of_the_protocol_binding_is_logged_and_the_id_write_error_raised(monkeypatch):
+    """The undo's own failure no longer vanishes: it is logged, and the caller still gets the id write's error."""
+    warned = []
+    monkeypatch.setattr(sys.modules[IInstance.__module__], 'warning', warned.append)
+    state = _IdWriteFails(_ID_KEY, reads_fail=True)
+    with pytest.raises(RuntimeError, match='id write failed'):
+        _claimant(state)._claim('s-new', None, '2025-06-18')
+    assert warned == ['mcp_client: could not undo the protocol binding: state unreadable']
+
+
+class _LeasedState(_FakeState):
+    """A state that fences writes as the state door does: a locked key takes writes only under its live lease.
+
+    Each ``lock`` grants a new lease and so ends the one before it, as a lease that ran out and was taken by
+    another claimant does. A write of a key someone locked carries the innermost lease this side holds on it,
+    and is refused unless that lease is the live one; a key never locked takes any write.
+    """
+
+    def __init__(self):
+        """Empty, no key leased."""
+        super().__init__()
+        self._live = {}
+        self._held = {}
+        self._leases = itertools.count(1)
+
+    @contextlib.contextmanager
+    def lock(self, key, timeout=10.0):
+        """Grant a new lease on ``key``, ending the one before it, and hold it for the block."""
+        lease = next(self._leases)
+        self._live[key] = lease
+        self._held.setdefault(key, []).append(lease)
+        try:
+            yield
+        finally:
+            self._held[key].pop()
+
+    def _fence(self, key):
+        """Refuse a write of a leased key without its live lease."""
+        if key in self._live and (self._held.get(key) or [None])[-1] != self._live[key]:
+            raise RuntimeError(f'state: the lease on {key} ran out')
+
+    def put(self, key, value, ttl=None):
+        """Store, if fenced through."""
+        self._fence(key)
+        super().put(key, value, ttl)
+
+    def delete(self, key):
+        """Remove, if fenced through."""
+        self._fence(key)
+        return super().delete(key)
+
+
+class _ClaimedWhileStalled(_LeasedState):
+    """A state in which another claimant takes the session keys between this claimant's read and its writes."""
+
+    def __init__(self, id_key, other):
+        """``other`` claims (once) right after the first read of ``id_key``, as if this claimant had stalled."""
+        super().__init__()
+        self._id_key, self._other = id_key, other
+
+    def get(self, key, default=None):
+        """Answer the read; the first read of the id key is followed by the other claimant's whole claim."""
+        value = super().get(key, default)
+        other, self._other = (self._other, None) if key == self._id_key else (None, self._other)
+        if other is not None:
+            other()
+        return value
+
+
+def test_a_claimant_whose_lease_ran_out_cannot_replace_a_newer_claimants_protocol_binding():
+    """B claims while A is stalled past its lease: A's protocol write is fenced, so B keeps its id and version."""
+    state = _ClaimedWhileStalled(_ID_KEY, lambda: _claimant(state)._claim('s-b', None, '2025-11-25'))
+
+    with pytest.raises(RuntimeError, match='lease on .* ran out'):
+        _claimant(state)._claim('s-a', None, '2025-06-18')
+
+    assert state.get(_ID_KEY) == 's-b'
+    assert state.get(_PROTOCOL_KEY) == {'session_id': 's-b', 'protocol_version': '2025-11-25'}
+
+
+def test_keep_writes_the_protocol_binding_under_its_own_lease():
+    """``_keep`` rewrites both keys with their own leases held, so the fenced state takes both writes."""
+    state = _LeasedState()
+    with state.lock(_PROTOCOL_KEY):
+        pass  # the key has been leased before: an unfenced write of it would now be refused
+    inst = _claimant(state)
+    assert inst._keep('s-a', '2025-06-18') == ('s-a', '2025-06-18')
+    assert state.get(_PROTOCOL_KEY) == {'session_id': 's-a', 'protocol_version': '2025-06-18'}
+
+
 def test_the_node_passes_its_lints():
     """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
     spec = importlib.util.spec_from_file_location('_lint_node_code_for_mcp', _LINT_SCRIPT)
