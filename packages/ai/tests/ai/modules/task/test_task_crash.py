@@ -283,6 +283,14 @@ def _dump_lines(lines):
             ['Application caught unhandled SEH exception: 0xc0000005'],
             ['Application received system signal: SIGSEGV: Invalid access to storage (11)'],
         ),
+        # abort: on Windows the engine's abort handler reports it itself. Elsewhere the signal handler
+        # holds the crashing thread until the listener drains OutputSink and writes >EXIT*Crash, so the
+        # engine reports the full signal line rather than racing abort()'s SIG_DFL re-raise.
+        (
+            'abort',
+            ['Application received system signal: SIGABRT: Abnormal termination triggered by abort call (22)'],
+            ['Application received system signal: SIGABRT: Abnormal termination (6)'],
+        ),
         # R348: an engine holding 1.5 GiB still reports its crash line. A core dump of it (a dumpable
         # engine, a piped core_pattern) held the process for seconds after the line, past the bound the
         # server gives a process from its exit line to its exit, so the server reported SIGABRT instead
@@ -293,7 +301,7 @@ def _dump_lines(lines):
             marks=pytest.mark.skipif(not sys.platform.startswith('linux'), reason='core dumps are Linux'),
         ),
     ],
-    ids=['segv', 'segv-1536m'],
+    ids=['segv', 'abort', 'segv-1536m'],
 )
 async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, windows, elsewhere):
     token, status, lines = await _run(server, text)

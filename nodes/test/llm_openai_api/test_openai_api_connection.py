@@ -173,3 +173,52 @@ def test_a_failed_start_closes_both_clients(monkeypatch):
     (llm,) = _ChatOpenAI.built
     assert llm.kwargs['http_client'].is_closed, 'the failed start left its client open'
     assert llm.kwargs['http_async_client'].is_closed, 'the failed start left its async client open'
+
+
+def test_the_client_sets_an_explicit_request_timeout(monkeypatch):
+    """ChatOpenAI gets an explicit timeout so LangChain does not forward timeout=None to the OpenAI SDK."""
+    real_chat_cls = node_chat.ChatOpenAI
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
+    node = _node(monkeypatch, server)
+
+    node.beginGlobal()
+    try:
+        (llm,) = _ChatOpenAI.built
+        assert llm.kwargs['timeout'] == node_chat.REQUEST_TIMEOUT
+        assert (llm.kwargs['timeout'].connect, llm.kwargs['timeout'].read) == (5.0, 60.0)
+        real_llm = real_chat_cls(**llm.kwargs)
+        assert real_llm.root_client.timeout == node_chat.REQUEST_TIMEOUT
+        assert real_llm.root_async_client.timeout == node_chat.REQUEST_TIMEOUT
+    finally:
+        node.endGlobal()
+
+
+def test_timeout_error_maps_to_timed_out_message(monkeypatch):
+    """APITimeoutError is mapped before APIError so callers see a timeout message instead of a generic error."""
+    import httpx
+
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
+    node = _node(monkeypatch, server)
+
+    node.beginGlobal()
+    try:
+        err = node_chat.APITimeoutError(request=httpx.Request('POST', 'http://localhost:11434/v1/chat/completions'))
+        mapped = node._chat.map_exception(err)
+        assert isinstance(mapped, ValueError)
+        assert 'timed out' in str(mapped).lower()
+    finally:
+        node.endGlobal()
+
+
+def test_openai_mock_exports_api_timeout_error():
+    """The RR_MOCK openai stub defines APITimeoutError so openai_client imports cleanly when RR_MOCK is set."""
+    import importlib.util
+    from pathlib import Path
+
+    mock_path = Path(__file__).resolve().parent.parent / 'mocks' / 'openai' / '__init__.py'
+    spec = importlib.util.spec_from_file_location('_rr_mock_openai_check', mock_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert hasattr(mod, 'APITimeoutError')
+    assert issubclass(mod.APITimeoutError, mod.APIConnectionError)

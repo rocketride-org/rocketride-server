@@ -150,7 +150,7 @@ class ModuleRegistry {
 	 *
 	 * Looks for actions like "moduleName:command" with descriptions (public actions)
 	 */
-	expandGlobalCommands(globalCommands, options) {
+	expandGlobalCommands(globalCommands, options, platform = process.platform) {
 		const requests = [];
 
 		for (const command of globalCommands) {
@@ -158,7 +158,7 @@ class ModuleRegistry {
 				const actionName = `${moduleName}:${command}`;
 				const actionDef = this.getAction(actionName);
 				// Actions that do not run on this OS, or only run by name, are left out, not failed
-				if (actionDef && this.inGlobalCommands(actionDef)) {
+				if (actionDef && this.inGlobalCommands(actionDef, platform)) {
 					const actionObj =
 						typeof actionDef.action === 'function' ? actionDef.action(options) : actionDef.action;
 					// Only expand to public actions (those with descriptions)

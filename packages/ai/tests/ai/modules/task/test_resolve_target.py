@@ -2418,8 +2418,8 @@ async def test_a_move_whose_run_is_removed_while_its_old_engine_stops_is_recorde
     monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: log)
     rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
 
-    async def stopping(self, reason='user'):
-        await stop(self, reason)
+    async def stopping(self, reason='user', graceful=False):
+        await stop(self, reason, graceful=graceful)
         log.is_live = False
         if reason == 'restart':
             await rungs.unpublish(ME)
