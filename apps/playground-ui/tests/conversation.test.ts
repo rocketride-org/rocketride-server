@@ -370,15 +370,15 @@ test('what is stored holds no secret, and a reopened answer keeps the shape it i
 	const pane = await openPane(null);
 	await ask(pane, 'q1');
 	const image = { mime_type: 'image/png', image: 'iVBORw0KGgo=' };
-	const result = { record: [{ password: 'PW-1', pin: 1, total: 3 }, { password: 67890 }], json: ['{"password": 12345, "total": 3}'], token: ['plain'], pic: [image], result_types: { record: 'answers', json: 'answers', token: 'text', pic: 'image' } };
+	const result = { record: [{ password: 'PW-1', pin: 1, total: 3 }, { password: 67890 }], json: ['{"password": 12345, "total": 3}'], token: ['LANE-1', 4096], pic: [image], result_types: { record: 'answers', json: 'answers', token: 'text', pic: 'image' } };
 	await act(() => sent[0].answer(result));
 	await settle();
 	const id = pane.api().savedId!;
-	assert.doesNotMatch(files.get(path(id))!.text, /PW-1|12345|67890/);
+	assert.doesNotMatch(files.get(path(id))!.text, /PW-1|12345|67890|LANE-1/);
 	assert.deepEqual((pane.api().messages[1].body!.data as AnswerBodyData).result, result, 'the open pane still shows the answer as it came');
 
 	const reopened = await openPane(id, otherTab());
-	assert.deepEqual((reopened.api().messages[1].body!.data as AnswerBodyData).result, { record: [{ password: '[redacted]', pin: 1, total: 3 }, { password: '[redacted]' }], json: ['{"password": "[redacted]", "total": 3}'], token: ['plain'], pic: [image], result_types: result.result_types });
+	assert.deepEqual((reopened.api().messages[1].body!.data as AnswerBodyData).result, { record: [{ password: '[redacted]', pin: 1, total: 3 }, { password: '[redacted]' }], json: ['{"password": "[redacted]", "total": 3}'], token: ['[redacted]', 4096], pic: [image], result_types: result.result_types });
 });
 
 test("a refusal's connection ids are stored as they are, so its buttons still work when reopened", async () => {

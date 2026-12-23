@@ -110,9 +110,10 @@ export function historyOf(messages: readonly ChatMessage[]): HistoryTurn[] {
 // STORED
 // =============================================================================
 
-/** A result with the values of its secret-named fields hidden; its lanes and `result_types` stay, so it still draws. */
+/** A result with the values of its secret-named fields hidden, a lane so named included; `result_types` stays, so it still draws. */
 function storedResult(result: ResultBody): ResultBody {
-	return Object.fromEntries(Object.entries(result).map(([key, value]) => [key, key === 'result_types' ? value : redactSecrets(value)]));
+	const stored = redactSecrets(result);
+	return result.result_types === undefined ? stored : { ...stored, result_types: result.result_types };
 }
 
 /**
@@ -127,13 +128,16 @@ function storedResult(result: ResultBody): ResultBody {
 export function storedRow(row: ChatMessage): ChatMessage {
 	if (row.body?.kind !== BODY_ANSWER) return row;
 	const data = row.body.data as AnswerBodyData;
+	const result = data.result && storedResult(data.result);
 	return {
 		...row,
+		// the row's text is a copy of the result's, so it is taken from the result as stored
+		...(result && row.text ? { text: plainTextOf(result) } : {}),
 		body: {
 			...row.body,
 			data: {
 				...data,
-				...(data.result ? { result: storedResult(data.result) } : {}),
+				...(result ? { result } : {}),
 				...(data.files ? { files: data.files.map((f) => (f.result ? { ...f, result: storedResult(f.result) } : f)) } : {}),
 			},
 		},
