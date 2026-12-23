@@ -1063,7 +1063,7 @@ async def test_desktop_remove_names_what_it_took_off_for_the_push(monkeypatch):
     assert calls == [('local', (BOT,)), ('local', ())]
 
 
-async def _push_once(monkeypatch, acct: _Account, removed) -> List[Dict[str, Any]]:
+async def _push_once(monkeypatch, acct: _Account, removed, server: Any = None) -> List[Dict[str, Any]]:
     """
     The apps one OSS push sends to one connection of ``local``, ``acct`` being the live account.
 
@@ -1071,6 +1071,7 @@ async def _push_once(monkeypatch, acct: _Account, removed) -> List[Dict[str, Any
         monkeypatch: The test's monkeypatch.
         acct: The account the push reads (its desktop, kinds and inventory).
         removed: The names the push carries off the desktop.
+        server: The server to push through (it keeps the held removals between pushes); a fresh one when None.
 
     Returns:
         The pushed ``apps``.
@@ -1102,7 +1103,8 @@ async def _push_once(monkeypatch, acct: _Account, removed) -> List[Dict[str, Any
             """Record one event."""
             sent.append({'name': name, 'body': body})
 
-    server = MagicMock()
+    if server is None:
+        server = MagicMock()
     server._connections = {1: _Conn()}
 
     # The push, then the one event it sent
@@ -1157,6 +1159,46 @@ async def test_a_removed_agent_that_cannot_be_resolved_costs_its_entry_never_the
     apps = await _push_once(monkeypatch, acct, (BOT,))
 
     assert [a['id'] for a in apps] == ['rocketride.playground', 'rocketride.sql']
+
+
+@pytest.mark.asyncio
+async def test_a_removal_whose_reads_failed_inside_the_real_lookup_rides_the_next_push(monkeypatch):
+    """The real removed_pipe_entries skips a pipe whose publish or registry read failed: that name stays held."""
+
+    class _FlakyReads(_Account):
+        """An account whose publish table and registry fail while ``down`` is set."""
+
+        down = True
+
+        async def publish_list(self, org_id, kind, audiences):
+            """Fail the batched publish read while down."""
+            if self.down:
+                raise RuntimeError('publish table unavailable')
+            return await super().publish_list(org_id, kind, audiences)
+
+        async def deployments_version_entries(self, wanted):
+            """Fail every registry read (batch and per item) while down."""
+            if self.down:
+                raise RuntimeError('registry unavailable')
+            return await super().deployments_version_entries(wanted)
+
+    # The agent is off the stored desktop; the first push can read neither its publication nor its version
+    acct = _FlakyReads(kinds={BOT: 'pipe', 'rocketride.playground': 'app'}, agents=[AGENT])
+    await acct._desktop_backend().write('local', 'local', ['rocketride.playground'])
+    server = MagicMock()
+
+    apps = await _push_once(monkeypatch, acct, (BOT,), server=server)
+
+    # The push went out without the entry, so the removal is still held
+    assert BOT not in [a['id'] for a in apps]
+    assert server._account_push_removed == {'local': {BOT: None}}
+
+    # The next push (a refresh naming no removal) reads them, carries the entry, and settles the removal
+    acct.down = False
+    apps = await _push_once(monkeypatch, acct, (), server=server)
+
+    assert [(a['id'], a['onDesktop']) for a in apps if a['id'] == BOT] == [(BOT, False)]
+    assert server._account_push_removed == {}
 
 
 @pytest.mark.asyncio

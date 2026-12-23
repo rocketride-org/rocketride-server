@@ -141,10 +141,16 @@ async def push_account(server: Any, user_id: str, removed: Sequence[str] = ()) -
                             from ai.account.pipe_deploy import removed_pipe_entries
 
                             try:
-                                listed += await removed_pipe_entries(account, info, gone)
+                                extra = await removed_pipe_entries(account, info, gone)
                             except Exception as exc:
                                 debug(f'[manifest_push] removed agents could not be resolved: {exc}')
-                                carried.difference_update(gone)
+                                extra = []
+                            listed += extra
+                            # Only a name that got its entry is carried: the batch reads inside
+                            # removed_pipe_entries log and skip a pipe they could not read, so a
+                            # name without an entry stays held for the next push (or until the
+                            # user has no session left)
+                            carried.difference_update(set(gone) - {entry.get('id') for entry in extra})
                         cached = listed_by_scope[scope_key] = (listed, carried)
 
                     if gens.get(user_id) != gen:
