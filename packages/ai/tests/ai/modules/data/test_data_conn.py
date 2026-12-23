@@ -26,6 +26,7 @@ from rocketlib import APERR, Ec
 
 from ai.modules.data import data_conn
 from ai.modules.data.data_conn import DataConn, DataConnPipe
+from tests.thread_cpu import another_thread_reads_cpu, assert_booked_once, run_long_step
 
 
 # ---------------------------------------------------------------------------
@@ -1265,7 +1266,9 @@ def test_engine_work_a_step_triggers_names_the_steps_binding_and_what_it_starts_
     from ai.web.metrics import metrics
 
     # the step books no CPU here: no tree's bucket is left behind in the process's metrics
-    monkeypatch.setattr(data_conn_mod.DataConn, '_book_step_cpu', staticmethod(lambda started: None))
+    from rocketlib import process
+
+    monkeypatch.setattr(process, '_meter', process._NoMeter())
     binding = 'e' * 32
     data_conn_mod._TRACE_BINDINGS[9101] = binding
     try:
@@ -2082,8 +2085,11 @@ async def test_a_text_body_is_written_bound_to_its_request_tree(monkeypatch):
     # A request step binds its tree and marks its thread (R389), then restores both
     fake_metrics._begin_step = begin_step
     fake_metrics._end_step = end_step
-    fake_metrics._take_excluded_thread_cpu.return_value = 0.0  # no engine work ran in the step
     monkeypatch.setattr(data_conn_mod, '_metrics', fake_metrics)
+    # The step's CPU is booked through rocketlib's meter: none here, so no tree is left in the process's metrics
+    from rocketlib import process
+
+    monkeypatch.setattr(process, '_meter', process._NoMeter())
     seen = []
     conn_pipe.pipe.writeText.side_effect = lambda _text: seen.append(bound[0])
 
@@ -2181,6 +2187,52 @@ async def test_close_still_closes_the_pipe_when_end_is_refused(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_close_raises_when_pipe_close_fails_during_engine_stop(monkeypatch):
+    """If the engine stops and tears down the pipe during close without failing the entry, _close must fail instead of returning a bare dict."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    monkeypatch.setattr(data_conn, 'isCancelled', lambda: True)
+    conn_pipe.pipe.close.side_effect = RuntimeError('pipe: this instance belongs to a call that has finished')
+
+    with pytest.raises(RuntimeError, match='The task stopped while closing the pipe'):
+        await conn._close({}, {'pipeId': 1})
+
+    assert conn_pipe.has_failed
+    assert not conn_pipe.is_open
+    assert failed == [0] and completed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
+async def test_close_raises_request_cancelled_when_close_sync_raises_before_cancel_flag_visible(monkeypatch):
+    """If _close_sync raises during stop before seeing conn_pipe.cancelled, _close still resolves to RequestCancelled on the event loop."""
+    from ai.modules.data.data_conn import RequestCancelled
+
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    monkeypatch.setattr(data_conn, 'isCancelled', lambda: True)
+    conn_pipe.pipe.close.side_effect = RuntimeError('pipe: this instance belongs to a call that has finished')
+
+    async def _run_then_mark_cancelled(func, *args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except RuntimeError:
+            conn_pipe.cancelled = True
+            raise
+
+    monkeypatch.setattr(data_conn.asyncio, 'to_thread', _run_then_mark_cancelled)
+
+    with pytest.raises(RequestCancelled, match='Pipe 1: the request was cancelled') as exc_info:
+        await conn._close({}, {'pipeId': 1})
+
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert conn_pipe.has_failed
+    assert not conn_pipe.is_open
+    assert failed == [0] and completed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_pipe_refuses_a_tool_dispatch_before_any_candidate_runs(monkeypatch):
     """Tool functions are invoked directly, without the binder: the dispatch reads the record's flag itself."""
     from ai.modules.data.data_conn import DataConnPipe, RequestCancelled
@@ -2218,11 +2270,16 @@ def _busy(seconds):
 
 @pytest.fixture
 def fresh_metrics(monkeypatch):
-    """A fresh MetricsManager in place of data_conn's singleton."""
+    """A fresh MetricsManager in place of data_conn's singleton, and of the one rocketlib's meter books a step's CPU to."""
+    from rocketlib import process
+
+    import ai.web.metrics as web_metrics
     from ai.web.metrics.metrics import MetricsManager
 
     manager = MetricsManager()
     monkeypatch.setattr(data_conn, '_metrics', manager)
+    monkeypatch.setattr(web_metrics, '_metrics', manager)
+    monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
     return manager
 
 
@@ -2238,7 +2295,8 @@ def test_exec_request_books_the_steps_cpu_and_not_its_waiting(fresh_metrics):
     assert fresh_metrics.current_trace() == 3, 'the thread is bound to its previous tree again'
     fresh_metrics._set_current_trace(None)
     traces = fresh_metrics._take_snapshot()['traces']
-    assert traces['5']['timers']['cpu_thread'] < 50.0
+    # A step whose thread used no CPU tick (Windows counts in 15.6 ms ticks) books nothing at all
+    assert traces.get('5', {}).get('timers', {}).get('cpu_thread', 0.0) < 50.0
     assert traces['6']['timers']['cpu_thread'] >= 250.0
 
 
@@ -2255,14 +2313,12 @@ def test_exec_request_books_even_when_the_step_raises(fresh_metrics):
 
 
 @pytest.mark.full
-def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypatch):
-    """A node global built inside the step (engine work) is not the step's CPU; leftovers of an earlier step neither."""
+def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics):
+    """A node global built inside the step (engine work) is not the step's CPU; engine work before it neither."""
     from rocketlib import process
-    from ai.web.metrics import _MetricsProcessMeter
 
-    monkeypatch.setattr(process, '_meter', _MetricsProcessMeter())
-    monkeypatch.setattr('ai.web.metrics._metrics', fresh_metrics)
-    fresh_metrics._exclude_thread_cpu(5000.0)  # left on this pool thread by work outside any step
+    with process._engine_work():  # run on this pool thread before the step, outside any
+        _busy(0.2)
 
     def step():
         _busy(0.1)
@@ -2274,6 +2330,40 @@ def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypat
 
     cpu = fresh_metrics._take_snapshot()['traces']['9']['timers']['cpu_thread']
     assert 50.0 <= cpu < 250.0
+
+
+@pytest.mark.parametrize('reader', ['another thread', 'frame edges only'])
+def test_a_long_step_weighs_in_each_snapshot_not_only_after_it_ends(fresh_metrics, monkeypatch, reader):
+    """Shared-engine split: a step still running carries the CPU it used so far in every snapshot.
+
+    Before, the step booked its CPU once, at its end: every snapshot while it
+    ran showed it at 0, and a report split the window as if it had done no
+    work (its CPU went to the callers whose short steps had ended). A thread
+    whose CPU no other thread can read still books all of it, at its end.
+    """
+    from ai.web.metrics.cpu import EngineCpuReader
+
+    if reader == 'frame edges only':
+        monkeypatch.setattr(data_conn._THREADS, '_clock', lambda: None)  # the worker below gets no reader
+    elif not another_thread_reads_cpu():
+        pytest.skip('no reader of another thread here')
+    fresh_metrics._set_engine_reader(EngineCpuReader())
+
+    def start(work):
+        worker = threading.Thread(target=DataConn._exec_request, args=(12, work))
+        worker.start()
+        return worker.join
+
+    def read():
+        trace = fresh_metrics._take_snapshot()['traces'].get('12', {})
+        return trace.get('timers', {}).get('cpu_thread', 0.0)
+
+    running, final, own = run_long_step(start, read)
+    if reader == 'another thread':
+        assert running >= 250.0, 'the snapshot taken while the step ran carried what it used so far'
+    else:
+        assert running == 0.0, 'no snapshot reads a thread whose CPU only that thread can read'
+    assert_booked_once(final, own)
 
 
 def _tool_conn(events, invoke):
@@ -2360,7 +2450,7 @@ async def test_a_tool_call_on_an_open_pipe_books_its_cpu_to_that_request(fresh_m
 
 
 def test_a_put_back_books_its_work_to_the_request_before_the_hold(fresh_metrics, monkeypatch):
-    """The idle reap and the disconnect go through _cleanup_pipe: putPipe runs on the request's stopwatch, then the hold."""
+    """The idle reap and the disconnect go through _cleanup_pipe: putPipe runs as the request's step, then the hold."""
     monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
     monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
     events = []
@@ -2387,7 +2477,7 @@ def test_a_put_back_books_its_work_to_the_request_before_the_hold(fresh_metrics,
 
 @pytest.mark.asyncio
 async def test_the_close_hooks_of_a_close_that_failed_are_booked_to_the_request(fresh_metrics, monkeypatch):
-    """A text body cut inside a character fails the close before its hand-off; putPipe closes the object on the request's stopwatch."""
+    """A text body cut inside a character fails the close before its hand-off; putPipe closes the object as the request's step."""
     conn, conn_pipe = _make_text_conn(monkeypatch)
     conn_pipe.trace_id = 7
     conn_pipe.hold_started = 1.0
@@ -2590,10 +2680,6 @@ class _OneRequestMeter:
 
     def release(self, request):
         pass
-
-    def take_excluded(self):
-        # The pool's maker runs metered (rocketlib.process._metered), which takes this first
-        return 0.0
 
 
 @pytest.mark.asyncio

@@ -91,7 +91,7 @@ const S = {
 	} as CSSProperties,
 	tickerItem: {
 		whiteSpace: 'nowrap',
-		color: 'var(--rr-text-muted)',
+		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 	tickerHighlight: {
 		color: 'var(--rr-text-primary)',

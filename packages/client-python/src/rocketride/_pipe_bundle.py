@@ -52,7 +52,7 @@ import os
 import re
 import zipfile
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 from ._app_scaffold import PLACEHOLDER_ICON_SVG
@@ -101,16 +101,19 @@ _PIPE_ID_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 #: group 1) or bare (group 2), where it may hold one level of balanced
 #: parentheses (``plot(1).png``), as CommonMark allows.
 _MARKDOWN_REF_RE = re.compile(
-    r'!?\[[^\]]*\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()<>]|\([^\s()]*\))+))(?:\s+["\'][^"\']*["\'])?\s*\)'
+    r'!?\[[^\[\]]*\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()<>]|\([^\s()]*\))+))(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)'
 )
 
 #: A markdown reference definition: ``[label]: path`` at the start of a line,
 #: the destination of a reference-style image or link (``![alt][label]``);
 #: angle-delimited (group 1, spaces allowed) or bare (group 2).
-_MARKDOWN_DEF_RE = re.compile(r'^[ \t]{0,3}\[[^\]]+\]:[ \t]*(?:<([^<>\n]*)>|([^\s<>]+))', re.MULTILINE)
+_MARKDOWN_DEF_RE = re.compile(r'^[ \t]{0,3}\[(?:\\.|[^\[\]\\])+\]:[ \t]*(?:<([^<>\n]*)>|([^\s<>]+))', re.MULTILINE)
 
-#: An HTML ``<img>`` tag (the tag name case-insensitive); group 1 = its attribute text.
-_HTML_IMG_RE = re.compile(r'<img\b([^>]*)>', re.IGNORECASE)
+#: Start of an HTML ``<img>`` tag (case-insensitive) and the delimiters that
+#: bound or quote its attribute span. Scanned forward in one pass so unclosed
+#: tags or unclosed quotes never trigger quadratic backtracking.
+_IMG_OPEN_RE = re.compile(r'<img\b', re.IGNORECASE)
+_IMG_DELIM_RE = re.compile(r'["\'>]')
 
 #: One attribute token in a tag's attribute text: the name, then optionally
 #: ``=`` and a double-quoted, single-quoted or bare value (the Assets pane's
@@ -378,10 +381,45 @@ def _decode_attribute(value: str) -> str:
         name = match.group(4)
         if name is not None:
             return _NAMED_CHARACTER_REFERENCES.get(name.lower(), match.group(0))
-        code = int(match.group(2), 16) if match.group(2) is not None else int(match.group(3))
+        hex_digits = match.group(2)
+        digits = (hex_digits if hex_digits is not None else match.group(3)).lstrip('0')
+        base, max_len = (16, 6) if hex_digits is not None else (10, 7)
+        if not digits or len(digits) > max_len:
+            return match.group(0)
+        code = int(digits, base)
         return chr(code) if 0 < code <= 0x10FFFF else match.group(0)
 
     return _CHARACTER_REFERENCE_RE.sub(_one, value)
+
+
+def _iter_img_attrs(text: str) -> Iterator[Tuple[int, str]]:
+    """Yield ``(tag_start, attrs)`` for each closed HTML ``<img>`` tag in ``text``.
+
+    Quoted attribute values (``"..."`` and ``'...'``) are skipped whole so
+    ``alt="a > b"`` and ``alt="a < b"`` stay inside the tag. The cursor only
+    moves forward and stops immediately on an unclosed tag or quote, keeping
+    worst-case work strictly linear in ``len(text)``.
+    """
+    pos = 0
+    while True:
+        open_match = _IMG_OPEN_RE.search(text, pos)
+        if open_match is None:
+            return
+        attr_start = open_match.end()
+        cursor = attr_start
+        while True:
+            delim = _IMG_DELIM_RE.search(text, cursor)
+            if delim is None:
+                return
+            ch = delim.group(0)
+            if ch == '>':
+                yield open_match.start(), text[attr_start : delim.start()]
+                pos = delim.end()
+                break
+            close_quote = text.find(ch, delim.end())
+            if close_quote == -1:
+                return
+            cursor = close_quote + 1
 
 
 def _img_src_of(attrs: str) -> str:
@@ -410,7 +448,8 @@ def scan_readme_references(markdown: str) -> List[str]:
     appearance, de-duplicated, percent-decoded, with any query string or
     fragment stripped. URLs (``http(s)://``, ``data:``, ``mailto:`` and
     every other scheme), protocol-relative refs and ``#anchors`` are
-    skipped, as is anything inside code.
+    skipped, as is anything inside code. One leading byte-order mark is no
+    part of the text: a ``[label]: path`` on the first line still counts.
 
     Args:
         markdown: The README text.
@@ -418,18 +457,20 @@ def scan_readme_references(markdown: str) -> List[str]:
     Returns:
         The references, relative to the README.
     """
-    text = _CODE_RE.sub('', markdown)
+    text = _CODE_RE.sub('', markdown.removeprefix('\ufeff'))
     found = [(match.start(), match.group(1) or match.group(2) or '') for match in _MARKDOWN_REF_RE.finditer(text)]
     found += [(match.start(), match.group(1) or match.group(2) or '') for match in _MARKDOWN_DEF_RE.finditer(text)]
-    found += [(match.start(), _img_src_of(match.group(1))) for match in _HTML_IMG_RE.finditer(text)]
+    found += [(start, _img_src_of(attrs)) for start, attrs in _iter_img_attrs(text)]
     found.sort(key=lambda item: item[0])
+    seen: Set[str] = set()
     refs: List[str] = []
     for _, raw in found:
         if not _is_local_reference(raw):
             continue
         # step: a fragment or query never names a file
         ref = unquote(raw.split('#')[0].split('?')[0])
-        if ref and ref not in refs:
+        if ref and ref not in seen:
+            seen.add(ref)
             refs.append(ref)
     return refs
 
@@ -457,12 +498,14 @@ def pipe_store_files(
         declared.append(normalize_posix_path(store['readme']))
     if store and store.get('icon'):
         declared.append(normalize_posix_path(store['icon']))
+    seen_referenced: Set[str] = set()
     referenced: List[str] = []
     if readme_text is not None and readme_path is not None:
         base = _posix_dirname(normalize_posix_path(readme_path))
         for ref in scan_readme_references(readme_text):
             resolved = normalize_posix_path(f'{base}/{ref}' if base else ref)
-            if resolved and resolved not in referenced:
+            if resolved and resolved not in seen_referenced:
+                seen_referenced.add(resolved)
                 referenced.append(resolved)
     return {'declared': declared, 'referenced': referenced}
 
@@ -512,6 +555,12 @@ def _read_contained(pipe_dir: str, rel: str, cap: int) -> bytes:
     """
     if rel.split('/')[0] == '..':
         raise ValueError(f"{rel} resolves outside the pipe file's directory")
+    # Deferred so importing pure helpers (pipe_store_files) in the server engine
+    # does not pull _app_pack's pathspec dependency.
+    from ._app_pack import env_file_refusal, is_env_file, is_npmrc_file, npmrc_holds_token, npmrc_token_refusal
+
+    if is_env_file(rel):
+        raise ValueError(env_file_refusal(rel))
     root = os.path.realpath(pipe_dir)
     abs_path = os.path.join(pipe_dir, *rel.split('/'))
     if not os.path.exists(abs_path):
@@ -519,12 +568,46 @@ def _read_contained(pipe_dir: str, rel: str, cap: int) -> bytes:
     real = os.path.realpath(abs_path)
     if os.path.commonpath([root, real]) != root or real == root:
         raise ValueError(f"{rel} resolves outside the pipe file's directory")
+    real_rel = os.path.relpath(real, root).replace(os.sep, '/')
+    if is_env_file(real_rel):
+        raise ValueError(env_file_refusal(real_rel))
     if not os.path.isfile(real):
         raise ValueError(f'{rel} is not a file')
     if os.path.getsize(real) > cap:
         raise ValueError(f'{rel} exceeds {cap} bytes')
     with open(real, 'rb') as handle:
-        return handle.read()
+        data = handle.read()
+    npmrc_name = real_rel if is_npmrc_file(real_rel) else (rel if is_npmrc_file(rel) else None)
+    if npmrc_name is not None and npmrc_holds_token(data):
+        raise ValueError(npmrc_token_refusal(npmrc_name))
+    return data
+
+
+def _readme_text(rel: str, data: bytes) -> str:
+    """The README as text, refused by name when it is not UTF-8.
+
+    Read with the wrong letters, a reference names a file that is not there,
+    or none at all, and the listing page shows the wrong letters. The three
+    packers (this one, TypeScript's and the web editor's) refuse the same
+    bytes with the same sentence. A NUL is valid UTF-8 and never text: it is
+    what UTF-16 looks like when read as UTF-8.
+
+    Args:
+        rel: The path relative to the pipe file's directory, for the error.
+        data: The file's bytes.
+
+    Returns:
+        The text.
+
+    Raises:
+        ValueError: The bytes are not UTF-8 text.
+    """
+    if b'\0' not in data:
+        try:
+            return data.decode('utf-8')
+        except UnicodeDecodeError:
+            pass
+    raise ValueError(f'{rel} is not UTF-8 text: save it as UTF-8 and deploy again')
 
 
 # ==== Pack ====================================================================
@@ -574,7 +657,8 @@ def pack_pipe(pipe_path: str) -> PackedPipe:
     Raises:
         ValueError: The path is not a ``.pipe``, the JSON is invalid, the
             store block is invalid, a declared or referenced file is missing
-            or resolves outside the pipe's directory, or a cap is breached.
+            or resolves outside the pipe's directory, the README is not UTF-8
+            text, or a cap is breached.
     """
     # Step 1: the pipe, parsed (the artifact the server snapshots)
     base = os.path.basename(pipe_path)
@@ -622,7 +706,7 @@ def pack_pipe(pipe_path: str) -> PackedPipe:
     if readme_rel:
         readme = _read_contained(pipe_dir, readme_rel, MAX_PIPE_README_BYTES)
         entries[readme_rel] = readme
-        readme_text = readme.decode('utf-8', errors='replace')
+        readme_text = _readme_text(readme_rel, readme)
     if store.get('icon'):
         icon_rel = normalize_posix_path(store['icon'])
         entries[icon_rel] = _read_contained(pipe_dir, icon_rel, MAX_ICON_BYTES)

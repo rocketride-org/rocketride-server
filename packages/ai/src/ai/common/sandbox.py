@@ -64,7 +64,8 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
 
 4. **stdout capture** via a ``StringIO``-backed ``print()`` override.
 
-5. **Timeout enforcement** via a daemon thread with ``thread.join(timeout)``.
+5. **Timeout enforcement** via an isolated worker subprocess whose process
+   group is killed and reaped when the timeout expires.
 """
 
 from __future__ import annotations
@@ -77,10 +78,14 @@ import enum
 import functools
 import importlib
 import inspect
+import json
+import operator
+import os
 import re
+import secrets
+import signal
 import string
 import subprocess
-import operator
 import sys
 import threading
 import traceback
@@ -100,6 +105,7 @@ from RestrictedPython.Guards import (
 )
 
 from hosting import is_shared_host
+from rocketlib.process import MeteredPopen
 
 _TIMEOUT = 20
 _MAX_OUTPUT = 51200  # 50 KB
@@ -1645,6 +1651,7 @@ _COMPILE_LOCK = threading.Lock()
 _REAL_SHOWWARNING = warnings.showwarning
 _WARNING_SINKS: Dict[int, list] = {}
 _WARNING_SINKS_LOCK = threading.Lock()
+_WARNING_STREAM: Any = None  # line-buffered stream set only inside a worker subprocess
 _MAX_WARNINGS_PER_RUN = 50  # bounds the host process's own diagnostic buffer for one run (CodeRabbit review of
 # PR #4400, 2026-12-16): unlike stdout/stderr text, nothing truncates this list while the run is still going,
 # so a script that provokes many distinct warnings (a different (message, category, line) each time, past the
@@ -1663,28 +1670,36 @@ def _sandboxed_showwarning(
         # wrappers (_re_wrapper) between the script and itself, so the real file/line the warning machinery
         # reports is the wrapper's, not the script's — misleading rather than useful; the category and message
         # on their own are not.
-        sink.append(f'{getattr(category, "__name__", category)}: {message}')
+        line_text = f'{getattr(category, "__name__", category)}: {message}'
+        sink.append(line_text)
+        if _WARNING_STREAM is not None:
+            try:
+                _WARNING_STREAM.write(line_text + '\n')
+                _WARNING_STREAM.flush()
+            except OSError:
+                pass
 
 
 warnings.showwarning = _sandboxed_showwarning
 
 
-def execute_sandboxed(
-    code: str,
-    *,
-    allowed_modules: Set[str] | None = None,
-    timeout: int | None = None,
-) -> Dict[str, Any]:
-    """Run *code* in a RestrictedPython sandbox and return the result.
+# Importing ``ai.common.sandbox`` runs the ``ai`` packages' ``depends()`` calls, which take the engine's
+# install.lock. The parent has already installed those files, so the worker is told which ones are done
+# and never waits on another process's install with the script's wall clock running.
+_WORKER_BOOTSTRAP = (
+    'import json, sys; '
+    'd = json.loads(sys.stdin.buffer.read()); '
+    'sys.path[:] = d["path"]; '
+    'sys.argv = ["sandbox"] + (["--shared-host"] if d.get("shared_host") else []); '
+    'done = d.get("depends_done"); '
+    'done and __import__("depends")._processed.update(done); '
+    'from ai.common.sandbox import _worker_main; '
+    '_worker_main(d)'
+)
 
-    Returns a dict with ``stdout``, ``stderr``, ``exit_code``, ``timed_out``,
-    and ``result`` (the value of a variable named ``result`` if set by the
-    code).
 
-    *allowed_modules*, if provided, is merged with ``_DEFAULT_ALLOWED_MODULES``
-    to form the full allowlist.  Only modules in this set can be imported.
-    """
-    # ── 0. Compile with RestrictedPython ───────────────────────────────
+def _compile_script(code: str) -> tuple[Any, Dict[str, Any] | None]:
+    """Compile *code* with RestrictedPython; returns ``(compiled, error_response)``."""
     try:
         # compile_restricted emits a SyntaxWarning ("Prints, but never reads
         # 'printed' variable") for ANY code that prints without reading the
@@ -1704,7 +1719,7 @@ def execute_sandboxed(
                 policy=_SandboxTransformer,
             )
     except SyntaxError as exc:
-        return {
+        return None, {
             'stdout': '',
             'stderr': str(exc),
             'exit_code': 1,
@@ -1713,12 +1728,488 @@ def execute_sandboxed(
 
     # compile_restricted returns None when it encounters policy violations
     if compiled is None:
-        return {
+        return None, {
             'stdout': '',
             'stderr': 'Code blocked by RestrictedPython compilation policy.',
             'exit_code': 1,
             'timed_out': False,
         }
+    return compiled, None
+
+
+def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate a worker subprocess and its process group, even if it ignores SIGTERM."""
+    if proc.returncode is not None:
+        return
+    try:
+        if os.name == 'nt':
+            subprocess.run(
+                ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    except (OSError, subprocess.SubprocessError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+_MAX_WIRE_DEPTH = 100
+
+
+def _encode_wire(value: Any, _depth: int = 0) -> Any:
+    """Tag list/tuple/dict so JSON IPC preserves tuples and non-string dict keys without collision."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if _depth >= _MAX_WIRE_DEPTH:
+        raise RecursionError('result nesting exceeds IPC limit')
+    if isinstance(value, list):
+        return ['l', [_encode_wire(item, _depth + 1) for item in value]]
+    if isinstance(value, tuple):
+        return ['t', [_encode_wire(item, _depth + 1) for item in value]]
+    if isinstance(value, dict):
+        return ['d', [[_encode_wire(k, _depth + 1), _encode_wire(val, _depth + 1)] for k, val in value.items()]]
+    raise TypeError(type(value).__name__)
+
+
+def _decode_wire(value: Any) -> Any:
+    """Inverse of ``_encode_wire``."""
+    if type(value) is not list:
+        return value
+    tag, items = value
+    if tag == 'l':
+        return [_decode_wire(item) for item in items]
+    if tag == 't':
+        return tuple(_decode_wire(item) for item in items)
+    if tag == 'd':
+        return {_decode_wire(k): _decode_wire(val) for k, val in items}
+    raise ValueError(tag)
+
+
+def _limit_cpu_time_windows(seconds: int) -> bool:
+    """Put this process in a Job Object that the kernel terminates after *seconds* of user CPU time.
+
+    Windows counterpart of ``RLIMIT_CPU``: it needs no GIL, so it fires while a script is
+    inside one long C call. Returns False when the job cannot be set up.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class _BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ('PerProcessUserTimeLimit', ctypes.c_int64),
+            ('PerJobUserTimeLimit', ctypes.c_int64),
+            ('LimitFlags', wintypes.DWORD),
+            ('MinimumWorkingSetSize', ctypes.c_size_t),
+            ('MaximumWorkingSetSize', ctypes.c_size_t),
+            ('ActiveProcessLimit', wintypes.DWORD),
+            ('Affinity', ctypes.c_size_t),
+            ('PriorityClass', wintypes.DWORD),
+            ('SchedulingClass', wintypes.DWORD),
+        ]
+
+    job_object_basic_limit_information = 2
+    job_object_limit_process_time = 0x00000002
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return False
+    limits = _BasicLimits()
+    limits.PerProcessUserTimeLimit = int(seconds) * 10_000_000  # 100 ns units
+    limits.LimitFlags = job_object_limit_process_time
+    if not kernel32.SetInformationJobObject(
+        job, job_object_basic_limit_information, ctypes.byref(limits), ctypes.sizeof(limits)
+    ):
+        return False
+    # The job lives as long as the process is in it, so its handle can stay open until exit.
+    return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
+
+
+def _die_with_parent_linux(parent_pid: int | None) -> None:
+    """Have the kernel SIGKILL this worker the moment the engine that started it dies (Linux only).
+
+    ``PR_SET_PDEATHSIG`` needs no GIL, so it ends a script stuck in one C call at once,
+    whatever the core count. A parent that died before the call is caught by ``getppid``.
+    """
+    import ctypes
+
+    pr_set_pdeathsig = 1
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(pr_set_pdeathsig, int(signal.SIGKILL), 0, 0, 0) != 0:
+        return
+    if parent_pid is not None and os.getppid() != parent_pid:
+        os._exit(1)
+
+
+_ENGINE_JOB: int | None = None
+_ENGINE_JOB_LOCK = threading.Lock()
+
+
+def _engine_job_windows() -> int | None:
+    """The engine's one ``KILL_ON_JOB_CLOSE`` Job Object, made on first use and kept open for the process's life.
+
+    When the engine dies its handle closes and the kernel ends every worker in the job.
+    Returns None when the job cannot be made.
+    """
+    global _ENGINE_JOB
+    with _ENGINE_JOB_LOCK:
+        if _ENGINE_JOB is not None:
+            return _ENGINE_JOB
+        import ctypes
+        from ctypes import wintypes
+
+        class _BasicLimits(ctypes.Structure):
+            _fields_ = [
+                ('PerProcessUserTimeLimit', ctypes.c_int64),
+                ('PerJobUserTimeLimit', ctypes.c_int64),
+                ('LimitFlags', wintypes.DWORD),
+                ('MinimumWorkingSetSize', ctypes.c_size_t),
+                ('MaximumWorkingSetSize', ctypes.c_size_t),
+                ('ActiveProcessLimit', wintypes.DWORD),
+                ('Affinity', ctypes.c_size_t),
+                ('PriorityClass', wintypes.DWORD),
+                ('SchedulingClass', wintypes.DWORD),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                (name, ctypes.c_uint64)
+                for name in (
+                    'ReadOperationCount',
+                    'WriteOperationCount',
+                    'OtherOperationCount',
+                    'ReadTransferCount',
+                    'WriteTransferCount',
+                    'OtherTransferCount',
+                )
+            ]
+
+        class _ExtendedLimits(ctypes.Structure):
+            _fields_ = [
+                ('BasicLimitInformation', _BasicLimits),
+                ('IoInfo', _IoCounters),
+                ('ProcessMemoryLimit', ctypes.c_size_t),
+                ('JobMemoryLimit', ctypes.c_size_t),
+                ('PeakProcessMemoryUsed', ctypes.c_size_t),
+                ('PeakJobMemoryUsed', ctypes.c_size_t),
+            ]
+
+        job_object_extended_limit_information = 9
+        job_object_limit_kill_on_job_close = 0x00002000
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = job_object_limit_kill_on_job_close
+        if not kernel32.SetInformationJobObject(
+            job, job_object_extended_limit_information, ctypes.byref(limits), ctypes.sizeof(limits)
+        ):
+            kernel32.CloseHandle(job)
+            return None
+        # Never closed: the handle must live exactly as long as the engine does.
+        _ENGINE_JOB = int(job)
+        return _ENGINE_JOB
+
+
+def _assign_to_engine_job_windows(proc: subprocess.Popen[bytes]) -> bool:
+    """Put a just-started worker in the engine's kill-on-close job, before it is sent a script."""
+    import ctypes
+    from ctypes import wintypes
+
+    job = _engine_job_windows()
+    handle = getattr(proc, '_handle', None)
+    if job is None or handle is None:
+        return False
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    return bool(kernel32.AssignProcessToJobObject(job, int(handle)))
+
+
+def _depends_done() -> list[str]:
+    """Requirement files this process's ``depends()`` has installed, for the worker to skip."""
+    module = sys.modules.get('depends')
+    processed = getattr(module, '_processed', None)
+    # list() copies the set in one C step, so another thread's depends() adding to it cannot break the walk
+    return sorted(p for p in list(processed) if isinstance(p, str)) if isinstance(processed, set) else []
+
+
+def _worker_main(payload: Dict[str, Any]) -> None:
+    """Entry point invoked inside the isolated worker subprocess."""
+    global _WARNING_STREAM
+    if sys.platform.startswith('linux'):
+        raw_ppid = payload.get('parent_pid')
+        try:
+            _die_with_parent_linux(raw_ppid if isinstance(raw_ppid, int) and not isinstance(raw_ppid, bool) else None)
+        except (OSError, AttributeError):
+            pass
+    if 'int_max_str_digits' in payload:
+        sys.set_int_max_str_digits(payload['int_max_str_digits'])
+    # Self-deadline so an orphaned worker exits on its own if its parent dies. Linux and
+    # Windows also end it the moment the engine dies (parent-death signal, kill-on-close
+    # job); macOS has neither, so there the CPU cap below is the only bound on a C call.
+    timeout = payload.get('timeout')
+    deadline_timer: threading.Timer | None = None
+    if isinstance(timeout, (int, float)) and timeout >= 0:
+        deadline_timer = threading.Timer(timeout + 2, os._exit, (1,))
+        deadline_timer.daemon = True
+        deadline_timer.start()
+        raw_cpus = payload.get('cpu_count')
+        cpus = (
+            raw_cpus
+            if isinstance(raw_cpus, int) and not isinstance(raw_cpus, bool) and raw_cpus >= 1
+            else (os.cpu_count() or 1)
+        )
+        # Total process CPU across all threads scales with available cores so a
+        # multi-threaded native script is not killed before its wall timeout.
+        cap = max(1, int(timeout) + 3) * cpus
+        if os.name == 'nt':
+            # Kernel CPU cap: works while the script holds the GIL in one C call.
+            # Best effort; the timer above still covers a script that sleeps.
+            try:
+                _limit_cpu_time_windows(cap)
+            except (OSError, AttributeError, ValueError):
+                pass
+        else:
+            import resource
+
+            # SIGXCPU from the kernel: works while the script holds the GIL in one C call.
+            # Clamp against any tighter inherited hard limit so setrlimit never fails with ValueError.
+            cur_soft, cur_hard = resource.getrlimit(resource.RLIMIT_CPU)
+            new_hard = cap + 1 if cur_hard == resource.RLIM_INFINITY else min(cap + 1, cur_hard)
+            new_soft = min(cap, new_hard)
+            if cur_soft == resource.RLIM_INFINITY or new_soft < cur_soft:
+                resource.setrlimit(resource.RLIMIT_CPU, (new_soft, new_hard))
+    res_fd = os.dup(1)
+    warn_fd = os.dup(2)
+    devnull = os.open(os.devnull, os.O_RDWR)
+    try:
+        os.dup2(devnull, 1)
+        os.dup2(devnull, 2)
+    finally:
+        os.close(devnull)
+    res_stream = os.fdopen(res_fd, 'wb')
+    warn_stream = os.fdopen(warn_fd, 'w', encoding='utf-8', errors='replace', buffering=1)
+    _WARNING_STREAM = warn_stream
+    try:
+        raw_allowed = payload.get('allowed_modules')
+        allowed = None if raw_allowed is None else set(raw_allowed)
+        remaining_chars = _MAX_OUTPUT + 1
+
+        def _forward_print(text: str) -> None:
+            nonlocal remaining_chars
+            if remaining_chars <= 0 or not text:
+                return
+            chunk = text[:remaining_chars]
+            remaining_chars -= len(chunk)
+            try:
+                res_stream.write(chunk.encode('utf-8', errors='replace'))
+                res_stream.flush()
+            except OSError:
+                remaining_chars = 0
+
+        response = _execute_in_process(payload['code'], allowed_modules=allowed, on_print=_forward_print)
+        wire = dict(response)
+        if 'result' in response:
+            try:
+                wire['result'] = _encode_wire(response['result'])
+                encoded = json.dumps(wire).encode('utf-8')
+            except BaseException:  # noqa: BLE001 - result may exceed depth or raise in overridden container methods
+                try:
+                    wire['result'] = repr(response['result'])
+                except BaseException:  # noqa: BLE001 - result may exceed int_max_str_digits or raise in __repr__
+                    wire['result'] = f'<unrepresentable {type(response["result"]).__name__}>'
+                encoded = json.dumps(wire).encode('utf-8')
+        else:
+            encoded = json.dumps(wire).encode('utf-8')
+        sentinel = payload.get('sentinel')
+        if sentinel:
+            res_stream.write(f'\n{sentinel}\n'.encode('ascii'))
+        res_stream.write(encoded)
+        res_stream.flush()
+    finally:
+        if deadline_timer is not None:
+            deadline_timer.cancel()
+        _WARNING_STREAM = None
+        warn_stream.flush()
+        warn_stream.close()
+        res_stream.close()
+    os._exit(0)
+
+
+def execute_sandboxed(
+    code: str,
+    *,
+    allowed_modules: Set[str] | None = None,
+    timeout: int | None = None,
+) -> Dict[str, Any]:
+    """Run *code* in a RestrictedPython sandbox and return the result.
+
+    Returns a dict with ``stdout``, ``stderr``, ``exit_code``, ``timed_out``,
+    and ``result`` (the value of a variable named ``result`` if set by the
+    code).
+
+    *allowed_modules*, if provided, is merged with ``_DEFAULT_ALLOWED_MODULES``
+    to form the full allowlist.  Only modules in this set can be imported.
+    """
+    _, compile_error = _compile_script(code)
+    if compile_error is not None:
+        return compile_error
+
+    sentinel = f'__RR_SANDBOX_{secrets.token_hex(16)}__'
+    effective_timeout = timeout if timeout is not None else _TIMEOUT
+    payload = json.dumps(
+        {
+            'code': code,
+            'allowed_modules': None if allowed_modules is None else sorted(allowed_modules),
+            'shared_host': is_shared_host(),
+            'path': [p for p in sys.path if isinstance(p, str)],
+            'int_max_str_digits': sys.get_int_max_str_digits(),
+            'sentinel': sentinel,
+            'timeout': effective_timeout,
+            'cpu_count': os.cpu_count() or 1,
+            'parent_pid': os.getpid(),
+            'depends_done': _depends_done(),
+        }
+    ).encode('utf-8')
+
+    marker = f'\n{sentinel}\n'.encode('ascii')
+    try:
+        proc = MeteredPopen(
+            [sys.executable, '-I', '-c', _WORKER_BOOTSTRAP],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=(os.name != 'nt'),
+        )
+    except OSError as exc:
+        return {
+            'stdout': '',
+            'stderr': _truncate(f'Sandbox worker failed to start: {exc}'),
+            'exit_code': 1,
+            'timed_out': False,
+        }
+    if os.name == 'nt':
+        # Before the payload goes out, so no script runs outside the job. Best effort:
+        # the worker's own CPU cap still bounds it if the job cannot be used.
+        try:
+            _assign_to_engine_job_windows(proc)
+        except (OSError, AttributeError, ValueError):
+            pass
+    try:
+        try:
+            out_bytes, err_bytes = proc.communicate(input=payload, timeout=effective_timeout)
+        except subprocess.TimeoutExpired as exc:
+            _kill_process_group(proc)
+            try:
+                out_bytes, err_bytes = proc.communicate(timeout=2)
+            except (subprocess.TimeoutExpired, OSError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                out_bytes = exc.stdout if isinstance(exc.stdout, bytes) else b''
+                err_bytes = exc.stderr if isinstance(exc.stderr, bytes) else b''
+            partial_out = out_bytes.partition(marker)[0]
+            stdout = _truncate(partial_out.decode('utf-8', errors='replace')) if partial_out else ''
+            warn_text = err_bytes.decode('utf-8', errors='replace').strip()
+            stderr = f'[Execution timed out after {effective_timeout}s]'
+            if warn_text:
+                stderr += '\n' + warn_text
+            return {
+                'stdout': stdout,
+                'stderr': _truncate(stderr),
+                'exit_code': -1,
+                'timed_out': True,
+            }
+        except OSError as exc:
+            return {
+                'stdout': '',
+                'stderr': _truncate(f'Sandbox worker I/O error: {exc}'),
+                'exit_code': 1,
+                'timed_out': False,
+            }
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if proc.poll() is None:
+            _kill_process_group(proc)
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+
+    if proc.returncode == 0 and out_bytes:
+        _, found, body = out_bytes.rpartition(marker)
+        if found:
+            try:
+                parsed = json.loads(body.decode('utf-8'))
+                if isinstance(parsed, dict):
+                    if 'result' in parsed:
+                        parsed['result'] = _decode_wire(parsed['result'])
+                    return parsed
+            except (ValueError, TypeError, RecursionError):
+                pass
+
+    err_text = err_bytes.decode('utf-8', errors='replace').strip()
+    if proc.returncode == 0 and not out_bytes and not err_text:
+        return {'stdout': '', 'stderr': '', 'exit_code': 0, 'timed_out': False}
+    return {
+        'stdout': '',
+        'stderr': _truncate(
+            err_text
+            or (
+                'Sandbox worker returned malformed output.'
+                if proc.returncode == 0 and out_bytes
+                else f'Sandbox worker exited with code {proc.returncode}.'
+            )
+        ),
+        'exit_code': proc.returncode if proc.returncode else 1,
+        'timed_out': False,
+    }
+
+
+def _execute_in_process(
+    code: str,
+    *,
+    allowed_modules: Set[str] | None = None,
+    timeout: int | None = None,  # noqa: ARG001 - timeout is enforced by execute_sandboxed's subprocess
+    on_print: Callable[[str], None] | None = None,
+) -> Dict[str, Any]:
+    """Run *code* in the current thread with RestrictedPython guards (no timeout kill)."""
+    compiled, compile_error = _compile_script(code)
+    if compile_error is not None:
+        return compile_error
 
     # A task that shares the engine's host gets --shared-host (see the
     # hosting module). There, only the default modules are allowed: an extra
@@ -1800,6 +2291,17 @@ def execute_sandboxed(
     # ── 3. Execution namespace with RestrictedPython guards ──────────
     # RestrictedPython transforms print() calls to use PrintCollector.
     # After execution, the collected output is in the ``printed`` variable.
+    print_factory: Any = PrintCollector
+    if on_print is not None:
+
+        class _ForwardingPrintCollector(PrintCollector):
+            def write(self, text: str) -> None:
+                super().write(text)
+                if sandbox_globals.get('_print') is self:
+                    on_print(text)
+
+        print_factory = _ForwardingPrintCollector
+
     sandbox_globals: Dict[str, Any] = {
         '__builtins__': sandbox_builtins,
         '_getattr_': functools.partial(_guarded_getattr, granted=granted, foreign=foreign, admitted=admitted),
@@ -1811,77 +2313,44 @@ def execute_sandboxed(
         '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
         '_binop_': functools.partial(_guarded_binop, granted=granted, foreign=foreign, admitted=admitted),
         '_getmapping_': functools.partial(_guarded_mapping_spread, granted=granted, foreign=foreign, admitted=admitted),
-        '_print_': PrintCollector,
+        '_print_': print_factory,
         '_apply_': _apply,
         '_unpack_sequence_': guarded_unpack_sequence,
         '__metaclass__': type,
         '__name__': '<agent_script>',
     }
 
-    # ── 5. Run in a daemon thread with timeout ─────────────────────────
-    timed_out = False
+    # ── 5. Run on the current thread (subprocess enforces timeout) ─────
     stderr = ''
     exit_code = 0
-    # Outside _run(), not inside it: a timeout response is built while the thread is still running, so it
-    # must be able to read whatever the sink already holds (CodeRabbit review of PR #4400, 2026-12-16).
     warning_sink: list = []
-    # Guards stderr/exit_code themselves, which a timeout response and the worker's own finally can otherwise
-    # write at the same time: without this, a worker that is only slow (not hung) can still be mid-finally —
-    # merging warning_sink into stderr — right as the timeout branch below reads and overwrites the very same
-    # variables, so the published response could carry either thread's half-written value, or the same
-    # warnings merged in twice (CodeRabbit review of PR #4400, 2026-12-16).
-    result_lock = threading.Lock()
-    abandoned = False  # set once the caller has already published a timeout response
-
-    def _run() -> None:
-        nonlocal stderr, exit_code
-        ident = threading.get_ident()
+    ident = threading.get_ident()
+    with _WARNING_SINKS_LOCK:
+        _WARNING_SINKS[ident] = warning_sink
+    try:
+        exec(compiled, sandbox_globals)  # noqa: S102
+    except SystemExit as e:
+        if e.code is None:
+            exit_code = 0
+        elif isinstance(e.code, int):
+            exit_code = e.code
+        else:
+            try:
+                stderr = f'SystemExit: {e.code}'
+            except BaseException:  # noqa: BLE001 - showing e.code itself may raise (e.g. a huge int inside it)
+                stderr = f'SystemExit: a {type(e.code).__name__} that could not be shown as text'
+            exit_code = 1
+    except BaseException:
+        # BaseException, not Exception: a script that raises KeyboardInterrupt, GeneratorExit or a bare
+        # BaseException is not Exception, so it used to escape here and print its traceback to the
+        # process's real stderr instead (the thread's default excepthook), past the sandbox entirely.
+        stderr = traceback.format_exc()
+        exit_code = 1
+    finally:
         with _WARNING_SINKS_LOCK:
-            _WARNING_SINKS[ident] = warning_sink
-        own_stderr = ''
-        own_exit_code = 0
-        try:
-            exec(compiled, sandbox_globals)  # noqa: S102
-        except SystemExit as e:
-            if e.code is None:
-                own_exit_code = 0
-            elif isinstance(e.code, int):
-                own_exit_code = e.code
-            else:
-                try:
-                    own_stderr = f'SystemExit: {e.code}'
-                except BaseException:  # noqa: BLE001 - showing e.code itself may raise (e.g. a huge int inside it)
-                    own_stderr = f'SystemExit: a {type(e.code).__name__} that could not be shown as text'
-                own_exit_code = 1
-        except BaseException:
-            # BaseException, not Exception: a script that raises KeyboardInterrupt, GeneratorExit or a bare
-            # BaseException is not Exception, so it used to escape here and print its traceback to the
-            # process's real stderr instead (the thread's default excepthook), past the sandbox entirely.
-            own_stderr = traceback.format_exc()
-            own_exit_code = 1
-        finally:
-            with _WARNING_SINKS_LOCK:
-                _WARNING_SINKS.pop(ident, None)
-            if warning_sink:
-                own_stderr = (own_stderr + '\n' if own_stderr else '') + '\n'.join(warning_sink)
-            with result_lock:
-                if not abandoned:
-                    stderr = own_stderr
-                    exit_code = own_exit_code
-
-    effective_timeout = timeout if timeout is not None else _TIMEOUT
-    thread = threading.Thread(target=_run, daemon=True)
-    thread.start()
-    thread.join(timeout=effective_timeout)
-
-    if thread.is_alive():
-        with result_lock:
-            abandoned = True
-            timed_out = True
-            stderr = f'[Execution timed out after {effective_timeout}s]'
-            if warning_sink:
-                stderr += '\n' + '\n'.join(list(warning_sink))
-            exit_code = -1
+            _WARNING_SINKS.pop(ident, None)
+        if warning_sink:
+            stderr = (stderr + '\n' if stderr else '') + '\n'.join(warning_sink)
 
     # ── 6. Collect output ──────────────────────────────────────────────
     # RestrictedPython stores the PrintCollector instance as '_print';
@@ -1895,7 +2364,7 @@ def execute_sandboxed(
         'stdout': stdout,
         'stderr': stderr,
         'exit_code': exit_code,
-        'timed_out': timed_out,
+        'timed_out': False,
     }
 
     if result_val is not None:

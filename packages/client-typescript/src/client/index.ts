@@ -47,6 +47,9 @@ export * from './constants.js';
 export * from './client.js';
 export { normalizeSignupProperties } from './signup.js';
 
+// The consent namespace's class, for ConsentApi.answerFor (an answer's arguments from a refusal's question)
+export { ConsentApi } from './consent.js';
+
 // Pure deploy/publish helpers shared by every host (teams, versions, names)
 export * from './deploy-helpers.js';
 

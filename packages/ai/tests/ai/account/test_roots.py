@@ -70,7 +70,6 @@ class TestEveryForm:
             ('@Development/reports/q3.pdf', Root('team', 'Development', False, 'reports/q3.pdf')),
             ('@org', Root('org', '', False, '')),
             ('@org/policies', Root('org', '', False, 'policies')),
-            ('@spec/acme.docBrain', Root('spec', '', False, 'acme.docBrain')),
             ('@public', Root('public', '', False, '')),
             ('@public/acme.docBrain', Root('public', '', False, 'acme.docBrain')),
             ('=user/u1', Root('user', 'u1', True, '')),
@@ -101,7 +100,7 @@ class TestEveryForm:
 class TestCase:
     """Root words and kinds ignore case; ids compare exactly."""
 
-    @pytest.mark.parametrize('word', ['me', 'org', 'spec', 'public'])
+    @pytest.mark.parametrize('word', ['me', 'org', 'public'])
     def test_words_ignore_case(self, word):
         for spelling in (word, word.upper(), word.capitalize()):
             assert parse_root(f'@{spelling}/x') == Root(word, '', False, 'x')
@@ -205,12 +204,27 @@ class TestRefused:
 
     @pytest.mark.parametrize(
         ('text', 'word'),
-        [('@team', 'team'), ('@TEAM/Development', 'team'), ('@user', 'user'), ('@User/x', 'user')],
+        [
+            ('@team', 'team'),
+            ('@TEAM/Development', 'team'),
+            ('@user', 'user'),
+            ('@User/x', 'user'),
+            ('@spec', 'spec'),
+            ('@SPEC/acme.docBrain', 'spec'),
+        ],
     )
     def test_a_retired_word_names_itself_so_each_grammar_names_its_replacement(self, text, word):
         with pytest.raises(RetiredRootError) as excinfo:
             parse_root(text)
         assert excinfo.value.word == word and isinstance(excinfo.value, RootError)
+
+    def test_spec_is_no_root_and_names_where_a_sent_pipeline_runs(self):
+        with pytest.raises(RetiredRootError) as excinfo:
+            parse_root('@spec/acme.docBrain')
+        assert str(excinfo.value) == "'@spec' is not a root: a pipeline you send runs under @me"
+        # ...and no team may take the word
+        with pytest.raises(RootError, match='reserved'):
+            check_team_name('Spec')
 
     def test_a_nested_sigil_is_a_plain_name(self):
         assert parse_root('docs/=weird').rest == 'docs/=weird'
@@ -284,7 +298,6 @@ class TestFormatRoot:
             '@Development',
             '@Development/kb',
             '@org/p',
-            '@spec/acme.docBrain',
             '@public',
             '=user/u1/n',
             '=team/t1',
@@ -347,9 +360,9 @@ class TestTeamNames:
                 check_team_name(spelling)
 
     def test_a_reserved_word_is_never_a_team_root(self):
-        for word in ('me', 'org', 'spec', 'public'):
+        for word in ('me', 'org', 'public'):
             assert parse_root(f'@{word.upper()}').kind == word
-        for word in ('team', 'user'):
+        for word in ('team', 'user', 'spec'):
             with pytest.raises(RootError, match='is not a root'):
                 parse_root(f'@{word.upper()}')
 

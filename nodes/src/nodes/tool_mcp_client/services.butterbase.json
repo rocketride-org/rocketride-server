@@ -15,25 +15,20 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The transport is pinned to Streamable HTTP; the
-	//		API key is a required secret the account variable supplies.
+	//		Local property definitions. The transport is pinned to Streamable HTTP. The
+	//		API key, the server and its CA are the node's Butterbase connection's
+	//		(apikey, customEndpoint, caCertificate, which only the credentials block
+	//		below uses); the endpoint must be on that server.
 	//
 	"propertyDefinitions": {
 		"butterbase.transport": {
 			"type": "constant",
 			"default": "streamable-http"
 		},
-		"butterbase.bearer": {
-			"type": "string",
-			"title": "API Key",
-			"description": "Butterbase API key (bb_sk_...). Create one in the <b>Butterbase dashboard</b>: <a href='https://dashboard.butterbase.ai' target='_blank'>dashboard.butterbase.ai</a> -> API Keys. Sent as an Authorization Bearer token. Leave it empty to use a Butterbase connection (Settings > Agent Connections) instead.",
-			"secret": true,
-			"optional": true
-		},
 		"butterbase.apikey": {
 			"type": "string",
 			"title": "API key",
-			"description": "The Butterbase API key (bb_sk_...) from the Butterbase dashboard's API Keys page.",
+			"description": "The Butterbase API key (bb_sk_...) from the Butterbase dashboard's API Keys page (<a href='https://dashboard.butterbase.ai' target='_blank'>dashboard.butterbase.ai</a>). Sent as an Authorization Bearer token.",
 			"secret": true,
 			"required": true
 		},
@@ -53,7 +48,7 @@
 		"butterbase.endpoint": {
 			"type": "string",
 			"title": "Endpoint",
-			"description": "Butterbase MCP Streamable HTTP endpoint. Defaults to the production server.",
+			"description": "Butterbase MCP Streamable HTTP endpoint. Defaults to the production server. It must be on the Butterbase connection's server.",
 			"default": "https://api.butterbase.ai/mcp",
 			"minLength": 1
 		},
@@ -75,20 +70,18 @@
 			"maximum": 10080
 		}
 	},
-	"properties": ["type", "butterbase.transport", "butterbase.bearer", "butterbase.endpoint", "butterbase.serverName", "butterbase.sessionKeepMinutes"],
+	"properties": ["type", "butterbase.transport", "butterbase.endpoint", "butterbase.serverName", "butterbase.sessionKeepMinutes"],
 	//
 	// Optional:
-	//		The connection mode (no API key in the node): a Butterbase connection the
-	//		server holds. The node fetches it when it starts and sends its key
-	//		itself, only to the connection's server (the production server, or its
-	//		custom endpoint) on every request. A node with its own key asks for no
-	//		connection and runs as before.
+	//		The node's Butterbase connection, which it always takes. The node
+	//		fetches it when it starts and sends its key itself, only to the
+	//		connection's server (the production server, or its custom endpoint) on
+	//		every request.
 	//
 	"credentials": {
 		"type": "butterbase",
 		"label": "Butterbase",
 		"description": "The Butterbase MCP server, with an API key: the production server, or a private deployment at the connection's custom endpoint. The node sends the key only to that server.",
-		"properties": ["butterbase.apikey", "butterbase.customEndpoint", "butterbase.caCertificate"],
-		"when": { "bearer": [null] }
+		"properties": ["butterbase.apikey", "butterbase.customEndpoint", "butterbase.caCertificate"]
 	}
 }

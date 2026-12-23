@@ -26,18 +26,19 @@
 """
 Slack client wrapper for the RocketRide pipeline.
 
-Two auth modes; exactly one is in use:
+Two auth modes, chosen by what the node's Slack connection holds; exactly one
+is in use:
 
-* **bot mode** — the node's Slack connection (Agent Connections) unlocks every
-  operation (``check_connection``, ``message_post``, ``channels_list``,
+* **bot mode** — the connection's bot token unlocks every operation
+  (``check_connection``, ``message_post``, ``channels_list``,
   ``channel_history``). Each Web API call goes through the control's httpx
   client, built from the connection's bot token, whose base URL is Slack's
   Web API (``https://slack.com/api``, so a path here is ``/auth.test``). A
   redirect is never followed (httpx's default; the Web API does not
   redirect): it comes back as an error.
-* **webhook mode** — an incoming-webhook URL supports ``message_post`` only;
-  the message always goes to the channel the webhook was created for. No
-  connection is used. The message is POSTed as JSON (``{"text": ...}``) to the
+* **webhook mode** — the connection's incoming-webhook URL supports
+  ``message_post`` only; the message always goes to the channel the webhook
+  was created for. The message is POSTed as JSON (``{"text": ...}``) to the
   URL through the node's own httpx client, which ``IGlobal`` builds as it
   builds bot mode's: it reads no proxy or certificate setting from the
   environment and keeps no cookie, because the URL itself is the secret. A
@@ -88,8 +89,9 @@ _UNSENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 # post is resent only on an unsent error.
 _READ_ONLY_CALLS = frozenset({'/auth.test', '/conversations.list', '/conversations.history'})
 
-# Where a bot-mode token is fixed: the node's connection, never a field of its own.
-_CONNECTION_FIX = 'check the Slack connection chosen for this node in Agent Connections'
+# Where a token or a webhook URL is fixed: the node's connection, never a field of its own.
+_CONNECTION_CHOSEN = 'Slack connection chosen for this node in Agent Connections'
+_CONNECTION_FIX = f'check the {_CONNECTION_CHOSEN}'
 
 # The shape of Slack's error codes and scope lists (``channel_not_found``,
 # ``channels:read,groups:read``). Anything else in those fields is not Slack's
@@ -574,7 +576,9 @@ class SlackClient:
         if status != 200 or body != 'ok':
             code = _webhook_code(body)
             if code in ('invalid_token', 'forbidden'):
-                raise SlackAuthenticationError(f'Slack webhook rejected the request ({code}) — check the webhook URL')
+                raise SlackAuthenticationError(
+                    f'Slack webhook rejected the request ({code}) — check the webhook URL of the {_CONNECTION_CHOSEN}'
+                )
             raise SlackBadRequestError(f'Slack webhook error: {code or f"HTTP {status}"}')
         return {
             'ok': True,

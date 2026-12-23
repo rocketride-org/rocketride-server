@@ -62,7 +62,6 @@ from .roots import (
     KIND_NONE,
     KIND_ORG,
     KIND_PUBLIC,
-    KIND_SPEC,
     KIND_TEAM,
     KIND_USER,
     Root,
@@ -233,8 +232,8 @@ def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, 
 #   =org/<oid>/<rest>    → orgs/<oid>/files/<rest>          (an org, by id)
 #   =user/<uid>/<rest>   → users/<uid>/files/<rest>         (a user, by id:
 #                          sys.admin and internal subsystems only)
-# '@spec', '@public' and '=control/<id>' are roots of the grammar but no
-# storage places, and are refused. '@' itself is a virtual listing served by
+# '@public' and '=control/<id>' are roots of the grammar but no storage
+# places, and are refused, as the retired '@spec' is by the grammar itself. '@' itself is a virtual listing served by
 # cmd_store (one entry per root the caller can open), never resolved here.
 # Names on the wire, ids on disk; name resolution consults ONLY the caller's
 # own membership. Unknown, foreign, permission-less, and ambiguous references
@@ -876,11 +875,11 @@ def parse_scope(normalized: str) -> Root:
         ValueError: The path is not in the root grammar (bare ``@``, the
             retired ``@/User``, ``@/Team/<ref>`` and ``@/Org`` spellings, an
             unknown ``=`` kind, a first entry starting with ``@`` or ``=``),
-            or its root is no storage place (``@spec``, ``@public``,
-            ``=control/<id>``).
+            or its root is no storage place (``@public``, ``=control/<id>``;
+            the retired ``@spec`` is refused by the grammar).
     """
     root = parse_root(normalized)
-    if root.kind in (KIND_SPEC, KIND_PUBLIC, KIND_CONTROL):
+    if root.kind in (KIND_PUBLIC, KIND_CONTROL):
         raise ValueError(f'{format_root(root.kind, root.ref, root.by_id)} is not a storage place')
     return root
 
@@ -996,6 +995,80 @@ class DeclaredRoot(NamedTuple):
     text: str
 
 
+def _parsed_roots(roots: Any) -> 'list[tuple[str, Any]]':
+    """
+    A ``roots`` value's entries, each with its parsed root, refusing what no run of any owner could declare.
+
+    Args:
+        roots: The spec's ``roots`` value (absent: None or empty).
+
+    Returns:
+        ``(text, root)`` per entry, in the spec's order.
+
+    Raises:
+        ValueError: ``roots`` is not a list of non-empty strings, or an entry
+            is outside the grammar or names no team or org tree.
+        PermissionError: An entry names a folder no declaration may name.
+    """
+    if roots is None or roots == []:
+        return []
+    if not isinstance(roots, list) or not all(isinstance(entry, str) and entry for entry in roots):
+        raise ValueError('"roots" must be a list of storage paths such as "@Development/kb"')
+    out = []
+    for text in roots:
+        root = parse_scope(normalize_path(text))
+        rest = root.rest
+        if root.kind not in (KIND_TEAM, KIND_ORG):
+            raise ValueError(
+                f'roots: {text!r} names no team or org tree (declare @<team>/..., =team/<tid>/... or @org/...)'
+            )
+        # A declaration names no store, so every spelling any store opens as a system tree is refused: each
+        # letter case and Unicode form, a name ending in a dot or a space, and a Windows short name
+        if _system_tree(rest, fold_names=True):
+            raise PermissionError(f'roots: {text!r} enters a system tree')
+        if any(_ends_in_dropped_character(segment) for segment in rest.split('/')):
+            raise PermissionError(
+                f'roots: {text!r} names a folder ending in "." or a space, which may be a system tree'
+            )
+        if _WINDOWS_SHORT_NAME.fullmatch(rest.split('/', 1)[0]):
+            raise PermissionError(
+                f'roots: {text!r} names its folder by a Windows short name, which may be a system tree'
+            )
+        out.append((text, root))
+    return out
+
+
+#: How many entries of a ``roots`` the publish and validate checks read, as they run on the server's request loop and a
+#: list may be very long. The start reads every one, so a mistake past this is found there
+MAX_CHECKED_ROOTS = 1000
+
+
+def roots_problem(roots: Any) -> Optional[str]:
+    """
+    Why every start refuses a ``roots`` value, whoever runs it, or None when a start may take it.
+
+    What publish and validate can say of a pipeline's declaration, read up to :data:`MAX_CHECKED_ROOTS` entries. Whether a
+    person reaches a root is theirs to find at the start
+    (:func:`declared_roots`): a publisher may name a team only its callers are in.
+
+    Args:
+        roots: The spec's ``roots`` value.
+
+    Returns:
+        The start's own sentence, or None.
+    """
+    try:
+        _parsed_roots(roots[:MAX_CHECKED_ROOTS] if isinstance(roots, list) else roots)
+    except (ValueError, PermissionError) as error:
+        return str(error)
+    return None
+
+
+def roots_text(roots: Any) -> str:
+    """A ``roots`` value as a refusal names it: its entries, or the value itself when it is no list."""
+    return ', '.join(map(str, roots)) if isinstance(roots, list) else repr(roots)
+
+
 def declared_roots(
     roots: Any,
     *,
@@ -1033,30 +1106,9 @@ def declared_roots(
         PermissionError: The owner could not reach an entry (the start is
             refused, naming it).
     """
-    if roots is None or roots == []:
-        return ()
-    if not isinstance(roots, list) or not all(isinstance(entry, str) and entry for entry in roots):
-        raise ValueError('"roots" must be a list of storage paths such as "@Development/kb"')
     out = []
-    for text in roots:
-        root = parse_scope(normalize_path(text))
+    for text, root in _parsed_roots(roots):
         rest = root.rest
-        if root.kind not in (KIND_TEAM, KIND_ORG):
-            raise ValueError(
-                f'roots: {text!r} names no team or org tree (declare @<team>/..., =team/<tid>/... or @org/...)'
-            )
-        # A declaration names no store, so every spelling any store opens as a system tree is refused: each
-        # letter case and Unicode form, a name ending in a dot or a space, and a Windows short name
-        if _system_tree(rest, fold_names=True):
-            raise PermissionError(f'roots: {text!r} enters a system tree')
-        if any(_ends_in_dropped_character(segment) for segment in rest.split('/')):
-            raise PermissionError(
-                f'roots: {text!r} names a folder ending in "." or a space, which may be a system tree'
-            )
-        if _WINDOWS_SHORT_NAME.fullmatch(rest.split('/', 1)[0]):
-            raise PermissionError(
-                f'roots: {text!r} names its folder by a Windows short name, which may be a system tree'
-            )
         refused = PermissionError(f"roots: {text!r} is outside what this run's owner may reach")
 
         # The org tree: the run's own org, for an org owner or an org admin
@@ -1292,6 +1344,8 @@ class FileHandle:
     context: Any = None
     bytes_written: int = 0
     closed: bool = False
+    # Non-None once a write_chunk fails or is cancelled; prevents close_write or teardown from committing partial data.
+    write_error: Optional[str] = None
     # One operation at a time on the handle: a chunk write, its close (a commit), its discard and a teardown
     # (Store._teardown_handle) never overlap, so a discard cannot strip a commit in flight nor a commit land a
     # discarded write; whichever comes second finds the handle as the first left it
@@ -1447,9 +1501,15 @@ class FileStore:
         async with handle.lock:
             # Step 1: still open once it is this write's turn (a close, discard or teardown may have gone first)
             self._check_still_open(handle)
+            if handle.write_error is not None:
+                raise StorageError(f'Write handle already failed ({handle.write_error}); cannot write further chunks')
 
             # Step 2: the append, finished even if this caller is cancelled, so no close overtakes it
-            written = await run_to_end(self._store.write_chunk(handle.path, handle.context, data))
+            try:
+                written = await run_to_end(self._store.write_chunk(handle.path, handle.context, data))
+            except BaseException as exc:
+                handle.write_error = str(exc) or type(exc).__name__
+                raise
             handle.bytes_written += written
             return written
 
@@ -1473,6 +1533,16 @@ class FileStore:
         handle = self._get_handle(handle_id, FileHandleMode.WRITE)
         async with handle.lock:
             self._check_still_open(handle)
+            if handle.write_error is not None:
+                try:
+                    await run_to_end(self._store.discard_write(handle.path, handle.context))
+                except StorageError as e:
+                    raise StorageError(
+                        f'Write failed earlier ({handle.write_error}); discard also failed (file untouched): {e}'
+                    ) from e
+                finally:
+                    self._release_handle(handle)
+                raise StorageError(f'Write failed earlier ({handle.write_error}); handle discarded without committing')
             try:
                 await run_to_end(self._store.close_write(handle.path, handle.context))
             except StorageError as e:

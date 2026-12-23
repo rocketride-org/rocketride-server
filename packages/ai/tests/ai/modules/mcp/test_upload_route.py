@@ -1031,7 +1031,7 @@ def _refused(message, code=None):
 _GONE = _refused('Access denied: not your control, or it no longer exists', 'TASK_PERMISSION_DENIED')
 
 
-async def _drive_liveness(status, *, tasks=None, nonce=None, between=None, lookup=None):
+async def _drive_liveness(status, *, tasks=None, nonce=None, between=None, lookup=None, send=None, close=None):
     """Redeem a nonce for run c1 against a caller whose status lookup answers ``status``.
 
     ``status`` is a scripted ``FakeEngineClient`` status (a body, or an
@@ -1060,6 +1060,10 @@ async def _drive_liveness(status, *, tasks=None, nonce=None, between=None, looku
         return await scripted(token)
 
     client.get_task_status = _status
+    if send is not None:
+        client.send = send
+    if close is not None:
+        client.close = close
 
     def factory():
         identity.REQUEST_CLIENTS.get().append(client)
@@ -1237,3 +1241,82 @@ async def test_the_route_looks_up_the_runs_control_id_end_to_end(monkeypatch):
         resp = await _upload(app, started['upload_url'])
     assert resp.status_code == 200, resp.text
     assert built[-1].get_task_status_calls == [started['address']]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['timeout', 'connection'])
+async def test_an_unanswered_forward_is_503_and_does_not_restore_the_nonce(monkeypatch, mode):
+    """A stalled or dropped forward returns 503 without restoring the nonce because processing may have occurred."""
+    import asyncio
+
+    monkeypatch.setattr(apps, 'FORWARD_TIMEOUT_SECONDS', 0.01)
+
+    async def _send(*args, **kwargs):
+        if mode == 'timeout':
+            await asyncio.sleep(5)
+        raise ConnectionError('Connection closed')
+
+    code, body, _, tasks, nonce = await _drive_liveness({'state': 3}, send=_send)
+    assert code == 503 and body['status'] == 'Error'
+    assert 'upload_url' not in body
+    assert 'may have already occurred' in body['error']['error']
+    assert not tasks.has_upload_nonce(nonce)
+
+    # Replaying the same nonce is rejected (404) and does not resend the upload.
+    code2, body2, client2, _, _ = await _drive_liveness({'state': 3}, tasks=tasks, nonce=nonce)
+    assert code2 == 404 and 'upload_url' not in body2
+    assert client2.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('message', ['Vector store not connected', 'Request failed: 400'])
+async def test_a_pipe_exception_with_unanswered_wording_is_200_per_object_error(message):
+    """Server-answered ``PipeException`` subclasses ``RuntimeError`` and must not be turned into 503."""
+    from rocketride.core.exceptions import PipeException
+
+    async def _send(*args, **kwargs):
+        raise PipeException({'success': False, 'message': message})
+
+    code, body, _, tasks, nonce = await _drive_liveness({'state': 3}, send=_send)
+    assert code == 200 and body['status'] == 'OK'
+    assert body['data']['objectsRequested'] == 1 and body['data']['objectsCompleted'] == 0
+    assert body['data']['objects']['content']['status'] == 'Error'
+    assert message in str(body['data']['objects']['content'])
+    assert not tasks.has_upload_nonce(nonce)
+    assert body['upload_url'] != f'http://mcp.test/mcp/upload/{nonce}'
+
+
+@pytest.mark.asyncio
+async def test_an_unanswered_forward_after_run_removal_is_503_with_no_link():
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1')
+
+    async def _send(*args, **kwargs):
+        tasks.remove(ADDRESS)
+        raise ConnectionError('Connection closed')
+
+    code, body, _, tasks, nonce = await _drive_liveness({'state': 3}, tasks=tasks, send=_send)
+    assert code == 503 and 'upload_url' not in body
+    assert 'may have already occurred' in body['error']['error']
+    assert not tasks.has_upload_nonce(nonce)
+
+
+@pytest.mark.asyncio
+async def test_a_hung_close_does_not_block_the_upload_response(monkeypatch):
+    """A stalled client close finishes in the background once ``CLOSE_TIMEOUT_SECONDS`` elapses."""
+    import asyncio
+
+    monkeypatch.setattr(apps, 'CLOSE_TIMEOUT_SECONDS', 0.01)
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def _slow_close():
+        await release.wait()
+        finished.set()
+
+    code, body, _, _, _ = await _drive_liveness({'state': 3}, close=_slow_close)
+    assert code == 200 and body['status'] == 'OK'
+    assert not finished.is_set()
+
+    release.set()
+    await asyncio.wait_for(finished.wait(), timeout=1.0)

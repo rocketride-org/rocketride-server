@@ -2046,7 +2046,7 @@ class TestIGlobalGroups:
         with _iglobal_harness(self._config(), server=server) as glob:
             glob.beginGlobal()
             session = glob.session
-            assert server.fetches == [('gohighlevel', ())], 'one fetch, in beginGlobal'
+            assert server.fetches == ['gohighlevel'], 'one fetch, in beginGlobal'
             assert glob.base_url == GHL_API
             assert glob.location_id == LOCATION_ID
             assert isinstance(session, requests.Session)

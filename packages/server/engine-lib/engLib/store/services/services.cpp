@@ -889,6 +889,10 @@ Error IServices::declareDefaultUrlMappers() noexcept {
 static constexpr const char *SharedCredentialsDir = "core";
 static constexpr const char *SharedCredentialsFile =
     "services.credentials.json";
+static constexpr const char *RetiredCoreFiles[] = {
+    "services.all.json",
+    "services.common.remote.json",
+};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -1274,6 +1278,27 @@ ErrorOr<json::Value> IServices::expandChildren(ServiceContext &context,
         if (!res) return res.ccode();
 
         property["enum"] = _mv(*res);
+    } else if (property.isMember("enum") && property["enum"].isArray()) {
+        auto checkPreconfigRef = [&](const json::Value &item) -> Error {
+            if (item.isString()) {
+                const Text value = item.asString();
+                if (value.startsWith("*>preconfig"))
+                    return APERR(Ec::InvalidJson,
+                                 "Old-format preconfig enum reference", value,
+                                 "is not supported - expand profiles into "
+                                 "literal enum values in",
+                                 context.def.definitionPath);
+            }
+            return {};
+        };
+        for (const auto &entry : property["enum"]) {
+            if (entry.isArray()) {
+                for (const auto &el : entry)
+                    if (auto ccode = checkPreconfigRef(el)) return ccode;
+            } else if (auto ccode = checkPreconfigRef(entry)) {
+                return ccode;
+            }
+        }
     }
 
     return property;
@@ -1974,14 +1999,30 @@ Error IServices::requireNewFormat(const json::Value &serviceInfo,
                          "Old-format property definitions (\"fields\") are "
                          "not supported - declare \"propertyDefinitions\" in",
                          definitionPath);
-        return {};
-    }
-
-    // A service definition
-    if (!serviceInfo.isMember("properties"))
+    } else if (!serviceInfo.isMember("properties")) {
+        // A service definition
         return APERR(Ec::InvalidJson,
                      "Old-format service definition (\"shape\") is not "
                      "supported - declare \"properties\" in",
+                     definitionPath);
+    }
+
+    if (serviceInfo.isMember("fields"))
+        return APERR(Ec::InvalidJson,
+                     "Old-format \"fields\" is not supported - rename "
+                     "\"fields\" to \"propertyDefinitions\" in",
+                     definitionPath);
+
+    if (serviceInfo.isMember("shape"))
+        return APERR(Ec::InvalidJson,
+                     "Old-format \"shape\" is not supported - remove \"shape\" "
+                     "and declare \"properties\" in",
+                     definitionPath);
+
+    if (serviceInfo.isMember("preconfig"))
+        return APERR(Ec::InvalidJson,
+                     "Old-format \"preconfig\" is not supported - expand "
+                     "profiles into \"properties\" and remove \"preconfig\" in",
                      definitionPath);
 
     return {};
@@ -2272,6 +2313,12 @@ ErrorOr<std::optional<IServices::ServiceDefinition>> IServices::parseDefinition(
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::DEPRECATED;
         else if (cap == "experimental")
             def.capabilities |= url::UrlConfig::PROTOCOL_CAPS::EXPERIMENTAL;
+        else if (cap == "multitenant")
+            return APERR(Ec::InvalidParam,
+                         "The \"multitenant\" capability is retired (engines "
+                         "now share by shape) - remove \"multitenant\" from "
+                         "\"capabilities\" in",
+                         definitionPath);
         else
             return APERR(Ec::InvalidParam, "Invalid cap setting", cap, "in",
                          definitionPath);
@@ -2763,6 +2810,21 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
                 "is ignored: a credential type is the form its nodes declare");
             continue;
         }
+
+        // Retired 3.6 core definition files removed in 4.0: ignored by name
+        // before reading so an in-place upgrade does not abort on them
+        bool retiredCore = false;
+        for (const char *retiredName : RetiredCoreFiles) {
+            if (iText{_ts(definitionPath)} ==
+                iText{_ts(scan.root / SharedCredentialsDir / retiredName)}) {
+                LOG(Always, "The retired core definition file", definitionPath,
+                    "is ignored: it was removed after 3.6 and is no longer "
+                    "used");
+                retiredCore = true;
+                break;
+            }
+        }
+        if (retiredCore) continue;
 
         LOG(Services, "Loading", definitionPath);
 

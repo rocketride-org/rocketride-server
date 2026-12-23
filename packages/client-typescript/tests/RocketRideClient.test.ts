@@ -510,12 +510,12 @@ describe('RocketRideClient Integration Tests', () => {
 		beforeEach(async () => {
 			await client.connect();
 
-			// The LLM node runs on a keyring connection made from the env key,
-			// chosen under the run's key (the token override is its project id)
+			// The LLM node runs on a keyring connection made from the env key, which it names
 			const token = privateToken('ts-chat');
-			disconnectLLM = await connectChatLLM(client, token);
+			const llm = await connectChatLLM(client);
+			disconnectLLM = llm.disconnect;
 			const result = await client.use({
-				pipeline: getChatPipeline(),
+				pipeline: getChatPipeline(llm.connection),
 				token,
 			});
 
@@ -1427,9 +1427,10 @@ Line 3: random data ${Math.random().toString(36).substring(2)}`;
 			'should handle chat workflow with multiple interactions',
 			async () => {
 				const chatToken = privateToken('ts-chat');
-				disconnectLLM = await connectChatLLM(client, chatToken);
+				const llm = await connectChatLLM(client);
+				disconnectLLM = llm.disconnect;
 				const result = await client.use({
-					pipeline: getChatPipeline(),
+					pipeline: getChatPipeline(llm.connection),
 					token: chatToken,
 				});
 				const token = result.token;
@@ -2828,6 +2829,29 @@ describe('RocketRideClient lifecycle operations', () => {
 			TraceType.Success,
 			expect.objectContaining({ arguments: { data: '<3 bytes>' } }),
 		]);
+	});
+
+	it('redacts declared secret config fields in onTrace without mutating the request or pipeline', async () => {
+		const traces: Array<[TraceType, DAPMessage]> = [];
+		const client = makeClient({
+			onTrace: (traceType, message) => traces.push([traceType, message]),
+		});
+		const pipeline = { components: [{ id: 'tool_guild_1', provider: 'tool_guild', config: { apiKeyId: 'guild-id-val', apiKeySecret: 'guild-secret-val', owner: 'o' } }] };
+		const response: DAPMessage = { type: 'response', seq: 1, request_seq: 1, command: 'rrext_validate', success: true, body: { pipeline } };
+		const requestSpy = jest.spyOn(client, 'request').mockResolvedValue(response);
+
+		await client.validate({ pipeline });
+		expect(traces).toHaveLength(2);
+		expect(traces.map(([traceType]) => traceType)).toEqual([TraceType.Request, TraceType.Success]);
+		for (const [, message] of traces) {
+			const serialized = JSON.stringify(message);
+			expect(serialized).toContain('"apiKeySecret":"<redacted>"');
+			expect(serialized).toContain('"apiKeyId":"<redacted>"');
+		}
+		expect(JSON.stringify(traces)).not.toContain('guild-secret-val');
+		expect(JSON.stringify(traces)).not.toContain('guild-id-val');
+		expect(pipeline.components[0].config.apiKeySecret).toBe('guild-secret-val');
+		expect(JSON.stringify(requestSpy.mock.calls[0][0])).toContain('guild-secret-val');
 	});
 
 	it('does not let a stale disconnect callback schedule work for a newer foreground generation', async () => {

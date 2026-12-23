@@ -87,38 +87,26 @@ def test_services_schema_only_shows_relevant_n8n_fields():
     service = _load_services()
     fields = service['propertyDefinitions']
 
-    assert fields['tool_n8n.apiKey']['optional'] is True
-    # No setting reads a ${ROCKETRIDE_*} variable of its own: an n8n connection holds the URL and credentials
+    # No setting reads a ${ROCKETRIDE_*} variable of its own: the n8n connection holds the URL and credentials
     assert not [name for name, field in fields.items() if 'env' in field]
     assert _selector(service, 'mode') == {
         'sync': ['tool_n8n.syncTimeout'],
         'async': ['tool_n8n.asyncTimeout'],
     }
+    # The webhook auth names the kind of credential sent; only header auth carries a setting, its header name
     assert _selector(service, 'webhookAuth') == {
         'none': [],
-        'header': ['tool_n8n.webhookHeaderName', 'tool_n8n.webhookHeaderValue'],
-        'basic': ['tool_n8n.webhookUser', 'tool_n8n.webhookPassword'],
-        'bearer': ['tool_n8n.webhookToken'],
-        'jwt': ['tool_n8n.webhookToken'],
+        'header': ['tool_n8n.webhookHeaderName'],
+        'basic': [],
+        'bearer': [],
+        'jwt': [],
     }
 
-    branch_fields = {
-        'tool_n8n.syncTimeout',
-        'tool_n8n.asyncTimeout',
-        'tool_n8n.webhookHeaderName',
-        'tool_n8n.webhookHeaderValue',
-        'tool_n8n.webhookUser',
-        'tool_n8n.webhookPassword',
-        'tool_n8n.webhookToken',
-    }
+    branch_fields = {'tool_n8n.syncTimeout', 'tool_n8n.asyncTimeout', 'tool_n8n.webhookHeaderName'}
     top_level = {prop for prop in service['properties'] if isinstance(prop, str)}
     assert branch_fields.isdisjoint(top_level)
-    # The header name is required once its branch is selected. The credential each kind sends is optional in the
-    # schema (signing in with a connection, the node holds none of its own); on its own settings the start refuses
-    # a missing one in the schema's words (test_tool_n8n_connection.py)
+    # The header name is required once its branch is selected
     assert fields['tool_n8n.webhookHeaderName']['required'] is True
-    for field in ('tool_n8n.webhookHeaderValue', 'tool_n8n.webhookUser', 'tool_n8n.webhookToken'):
-        assert 'required' not in fields[field] and fields[field]['optional'] is True, field
 
 
 class _PreventDefault(Exception):
@@ -144,8 +132,6 @@ def _build_import_stubs():
     rocketlib.IGlobalBase = IGlobalBase
     rocketlib.engine = importlib.import_module('rocketlib.engine')
     rocketlib.config = importlib.import_module('rocketlib.config')
-    # IGlobal refuses a missing webhook credential with the engine's own ConfigError, as the schema did
-    rocketlib.ConfigError = rocketlib.config.ConfigError
     rocketlib.Entry = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f  # pass-through decorator
     rocketlib.debug = lambda *a, **kw: None
@@ -208,9 +194,19 @@ for _name in _added_stubs:
 # ---------------------------------------------------------------------------
 
 
-def _begin(conn_config):
-    """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
-    glb = global_mod.IGlobal()
+#: The n8n connection the node's server hands it unless a test names another
+_CONNECTION = {'url': 'http://n8n:5678'}
+
+
+def _begin(conn_config, connection=None):
+    """Start the node's IGlobal on a stored config, served its n8n connection (``_CONNECTION`` by default).
+
+    ``self.config`` resolves the stored config through the engine's schema.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    served = StandInServer({'n8n': _CONNECTION if connection is None else connection})
+    glb = type('_Node', (global_mod.IGlobal,), {'server': served})()
     glb.glb = MagicMock(logicalType='rocketride.tool_n8n', connConfig=conn_config)
     glb.beginGlobal()
     return glb
@@ -237,7 +233,7 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
     monkeypatch.setenv('ROCKETRIDE_N8N_WORKFLOW', 'env-webhook-path')
     monkeypatch.setenv('ROCKETRIDE_N8N_KEY', 'env-key')
 
-    glb = _begin({'baseUrl': 'http://n8n:5678', 'workflow': '   '})
+    glb = _begin({'workflow': '   '})
 
     assert _run_options(glb).default_workflow == ''
     assert glb.api_key == ''
@@ -250,9 +246,9 @@ def test_begin_global_reads_the_selected_branches():
             'mode': 'async',
             'async': {'asyncTimeout': 45},
             'webhookAuth': 'bearer',
-            'bearer': {'webhookToken': ' tok '},
             'sync': {'syncTimeout': 7},
-        }
+        },
+        {**_CONNECTION, 'webhookToken': ' tok '},
     )
     options = _run_options(glb)
     assert (options.mode, options.async_timeout) == ('async', 45)
@@ -269,19 +265,21 @@ def test_begin_global_reads_the_selected_branches():
     ],
 )
 def test_begin_global_refuses_a_blank_webhook_credential(auth, branch, field):
-    # `required` lets a whitespace-only value through; the start-time guard names the field
-    stored = {'webhookAuth': auth, branch: {field: '   '}}
+    # `required` lets a whitespace-only header name through, and the connection's token may be blank; the
+    # start-time guard names the field
     if auth == 'header':
-        stored[branch]['webhookHeaderValue'] = 'v'
+        stored, connection = {'webhookAuth': auth, branch: {field: '   '}}, {**_CONNECTION, 'webhookHeaderValue': 'v'}
+    else:
+        stored, connection = {'webhookAuth': auth}, {**_CONNECTION, field: '   '}
     with pytest.raises(ValueError, match=field):
-        _begin(stored)
+        _begin(stored, connection)
 
 
-@pytest.mark.parametrize('base_url', ['   ', '/'])
-def test_begin_global_refuses_a_base_url_that_strips_to_empty(base_url):
-    # minLength counts whitespace; the start-time guard refuses what strips to ''
-    with pytest.raises(ValueError, match='baseUrl must not be blank'):
-        _begin({'baseUrl': base_url})
+@pytest.mark.parametrize('url', ['   ', '/'])
+def test_begin_global_refuses_a_connection_url_that_strips_to_empty(url):
+    # the start-time guard refuses what strips to ''
+    with pytest.raises(ValueError, match="connection's URL is empty"):
+        _begin({}, {'url': url})
 
 
 def test_begin_global_rejects_a_timeout_outside_the_schema():
@@ -581,7 +579,7 @@ class _FakeGlobal:
     api_key = 'key'
     webhook_auth = None
     http = None  # the caller's HTTP session; the client functions are stubbed wherever it is used
-    verify_tls = True  # TLS verification is the control's setting, never a call's
+    verify_tls = True  # TLS verification is the connection's, held on the control, never a call's
 
 
 #: The run options a test's call starts from (the call's settings).
@@ -613,7 +611,7 @@ def _make_instance(**overrides):
 
 def test_async_requires_api_key():
     inst = _make_instance(api_key='')
-    with pytest.raises(ValueError, match=r"the node's API Key \(X-N8N-API-KEY\)") as raised:
+    with pytest.raises(ValueError, match=r"the n8n connection's API Key \(X-N8N-API-KEY\)") as raised:
         inst._run_webhook('enrich', {}, test_mode=False)
     # The node's field, never a variable: no ROCKETRIDE_* name reaches a task
     assert 'ROCKETRIDE_' not in str(raised.value)
@@ -1084,38 +1082,8 @@ def test_one_control_serves_two_calls_with_their_own_run_options():
 
 
 # ---------------------------------------------------------------------------
-# TLS verification is the control's setting: a call cannot turn it off
+# TLS verification is the n8n connection's: a call cannot turn it off
 # ---------------------------------------------------------------------------
-
-
-def test_verify_tls_is_the_controls_config():
-    """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
-    from .framework.controls import control_config
-
-    assert control_config('rocketride.tool_n8n', {'verifyTls': False}).verifyTls is False
-    assert _begin({'verifyTls': False}).verify_tls is False
-
-
-def test_tls_verification_is_on_unless_the_config_turns_it_off(monkeypatch):
-    """Only an explicit false turns verification off; a config without the key, or one that gives None, verifies."""
-    assert _begin({}).verify_tls is True
-    assert _begin({'verifyTls': None}).verify_tls is True
-    assert _begin({'verifyTls': False}).verify_tls is False
-
-    # A config view that hands back None, as one the schema's default never filled would
-    class _NoneTls:
-        def __init__(self, view):
-            self._view = view
-
-        def __getattr__(self, name):
-            return None if name == 'verifyTls' else getattr(self._view, name)
-
-        def __getitem__(self, key):
-            return self._view[key]
-
-    real = global_mod.IGlobal.config
-    monkeypatch.setattr(global_mod.IGlobal, 'config', property(lambda self: _NoneTls(real.fget(self))))
-    assert _begin({}).verify_tls is True
 
 
 def test_a_call_cannot_change_tls_verification(monkeypatch):
@@ -1140,8 +1108,7 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
     inst = instance_mod.IInstance()
     inst.IGlobal = control
     inst._preflight_done = False
-    # A call's settings that say otherwise
-    _bind_settings(inst, resolved_config('rocketride.tool_n8n', {'verifyTls': True}).overlay({}))
+    _bind_settings(inst, resolved_config('rocketride.tool_n8n').overlay({}))
 
     assert inst.trigger_workflow({'workflow': 'enrich'})['success'] is True
     assert inst.list_workflows({})['success'] is True

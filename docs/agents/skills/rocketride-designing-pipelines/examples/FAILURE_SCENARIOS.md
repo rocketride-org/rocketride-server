@@ -23,7 +23,7 @@ the query embedding must match the ingest embedding.
 The real field is `modelTotalTokens`, a constant of each named model; only the `custom` model takes one.
 **Wrong:** `validate()` rejects unknown field / the limit is ignored.
 **Right:** fetch the schema (`describe_component rocketride.llm_openai` / the shim), read each field's `path`, set
-`{"model":"custom","custom":{"customModel":"gpt-4o","modelTotalTokens":4096}}`.
+`{"model":"custom","custom":{"customModel":"gpt-6.2-sol","modelTotalTokens":4096}}`.
 
 ## ❌ Putting the control array on the agent
 > `agent_rocketride` config lists its `llm` and `tools`.
@@ -45,7 +45,7 @@ quote it. Submitted ≠ succeeded.
 ## ❌ Hardcoding a secret
 > `"apikey": "sk-..."` (or `"apikey": "${ROCKETRIDE_OPENAI_KEY}"`)
 **Wrong:** a literal leaks the key into the pipe file; either way the node takes no `apikey`, so validate refuses it.
-**Right:** the key is a connection: the user adds it in Settings > Agent Connections and chooses it for the node (over MCP, `list_integrations` gives the setup steps to relay). The config names no key.
+**Right:** the key is a field of a connection: the user adds one in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps to relay), and the node's config names it, `"connection": "OpenAI"`. The config holds no key.
 
 ## ❌ Blocking the event loop when running
 > Using `input("Question: ")` or `time.sleep` inside the async run.
