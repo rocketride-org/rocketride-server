@@ -111,6 +111,31 @@ describe('the Documents page', () => {
 		assert.match(text(), /1–40 of 40/);
 	});
 
+	it('Previous never asks for a page before the first', async () => {
+		world.answer = (call) => ({ ...store(250)(call), offset: 30 });
+		await openDocuments();
+		await press('Previous');
+		assert.deepEqual(offsets(), [0, 0]);
+	});
+
+	it('takes the store\'s word for whether a page follows, not the total\'s', async () => {
+		world.answer = (call) => ({ ...store(250)(call), has_more: false });
+		await openDocuments();
+		assert.equal(reason(buttons('Next')[0]!), 'This is the last page.');
+		world.answer = (call) => ({ ...store(100)(call), has_more: true });
+		await press('Refresh');
+		assert.equal(reason(buttons('Next')[0]!), '');
+	});
+
+	it('gives a path and an id their whole value as a tooltip, as text', async () => {
+		const path = `<img src=x>/${'long/'.repeat(40)}`;
+		const documents = [{ object_id: 'id-a', parent: path, chunk_count: 1 }, { object_id: 'id-b', parent: null, chunk_count: 1 }];
+		world.answer = () => ({ success: true, documents, total: 2, offset: 0, has_more: false });
+		await openDocuments();
+		assert.deepEqual(role('gridcell').map((c) => c.getAttribute('title')), [path, 'id-a', null, '', 'id-b', null]);
+		assert.equal(rows()[0]![0], path);
+	});
+
 	it('shows an empty store as empty', async () => {
 		world.answer = store(0);
 		await openDocuments();
@@ -174,6 +199,15 @@ describe('a page that does not arrive', () => {
 		assert.deepEqual(alerts(), []);
 	});
 
+	it('a late page does not replace a newer one', async () => {
+		const pages = hold('list_documents');
+		await openDocuments();
+		await show({ ...DOCS, name: 'Manuals' });
+		await act(() => pages[1]!.land(store(7)(callsOf('list_documents')[1]!)));
+		await act(() => pages[0]!.land(store(250)(callsOf('list_documents')[0]!)));
+		assert.match(text(), /1–7 of 7/);
+	});
+
 	it('a connection bound to another store starts at that store\'s first page', async () => {
 		await openDocuments();
 		await press('Next');
@@ -204,6 +238,15 @@ describe('a store that cannot list', () => {
 		await openDocuments();
 		assert.match(role('tabpanel')[1]!.textContent, SENTENCE);
 		assert.deepEqual([alerts(), role('grid').length, buttons('Next').length], [[], 0, 0]);
+		assert.equal(getAnnouncement().text, 'This store does not list documents.');
+	});
+
+	it('is not what any other failure of the call says', async () => {
+		world.answer = () => { throw new Error('connection lost'); };
+		world.stats = () => ({ ...STATS, document_count: null });
+		await openDocuments();
+		assert.deepEqual(alerts(), ['connection lost']);
+		assert.doesNotMatch(role('tabpanel')[1]!.textContent, SENTENCE);
 	});
 
 	it('says so when its tool refuses', async () => {
