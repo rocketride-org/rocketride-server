@@ -398,7 +398,10 @@ async def run(config: Dict[str, Any] = None) -> None:
         config['runtime'] = args.runtime
         config['verbose'] = args.verbose
         if args.node_path is not None:
-            warning("--node_path is no longer read: put a custom node in the engine's nodes/ directory")
+            warning(
+                '--node_path is no longer read: keep custom nodes in a folder named nodes and start the engine '
+                'with --nodes=<that folder>, or publish them to the engine'
+            )
 
     if config.get('modelserver'):
         config['modelserver'] = _normalize_modelserver(config['modelserver'])

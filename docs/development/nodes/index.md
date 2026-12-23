@@ -947,6 +947,12 @@ names, and no other folder beside them. Two versions of one node do not run at
 once on runs that share a `nodes/` folder: the second starts once the run using
 the first has stopped.
 
+- **Package.** A `.rrnode` file is a zip that holds one folder, named
+  `<developerId>__<name>`, with the node's files and a file named `.rrnode` that
+  reads `{"contract": 2}`. The node's `services.json` gives
+  `"protocol": "<developerId>.<name>://"` and
+  `"path": "nodes.<developerId>__<name>"`. The developer id is your
+  organization's, and `rocketride` on an open-source engine.
 - **Upload.** `rocketride deploy add <node>.rrnode --kind node` stores the
   package as the next version of `<developerId>.<name>`, the folder inside it
   named `<developerId>__<name>`. The upload is refused if the package holds a
@@ -1041,7 +1047,11 @@ A node developed this way is already in the right place to ship: follow the
 [contributing guide](../../../CONTRIBUTING.md) and open a pull request.
 
 Developing a node **outside** this repo is the point of the node rail, and the
-local half of it is not built yet. Until it is, a node is developed here.
+local half of it is not built yet. Until it is, a node is developed here. An
+engine does run a node kept elsewhere when it is started with
+`--nodes=<folder>`: the folder is itself named `nodes` and holds one folder per
+node (see
+[Add your own nodes](../../public/product/operate/self-hosting/index.md#add-your-own-nodes)).
 
 ---
 
