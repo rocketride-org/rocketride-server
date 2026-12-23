@@ -28,7 +28,8 @@ TypeScript SDK's ``deploy-helpers`` — keep the two in sync.
 
 import math
 import re
-from typing import Any, Iterable, List, Optional, TypedDict, TypeVar
+from typing import Any, Iterable, List, Optional, TypeVar
+from typing_extensions import TypedDict
 
 # =============================================================================
 # REGISTRY VERSIONS

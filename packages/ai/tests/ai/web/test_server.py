@@ -300,3 +300,49 @@ class TestPublishedBaseUrlHost:
         web = WebServer(config={'host': host, 'port': 0}, load_env=False)
         await web.server.startup()
         assert os.environ['RR_BASE_URL'] == published.replace(':5565', f':{BOUND_PORT}')
+
+
+class TestRetiredTaskTokenAuth:
+    """Retired tk_/pk_ tokens rejected at auth get migration guidance on WS and HTTP without echoing the token."""
+
+    @pytest.mark.parametrize('retired', ['tk_0123456789abcdef0123456789abcdef', 'pk_0123456789abcdef0123456789abcdef'])
+    async def test_retired_token_gets_migration_hint_on_ws_and_http(self, monkeypatch, retired):
+        from unittest.mock import AsyncMock
+        from starlette.requests import Request
+
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+        web.account = MagicMock()
+        web.account.authenticate = AsyncMock(return_value=(401, 'Invalid API key'))
+
+        code, msg = await web.authenticate_credential(retired)
+        assert code == 401 and retired not in msg and 'retired' in msg.lower() and 'rr_' in msg
+
+        scope = {
+            'type': 'http',
+            'method': 'POST',
+            'path': '/webhook/rocketride.demo.webhook_1',
+            'headers': [(b'authorization', f'Bearer {retired}'.encode()), (b'content-type', b'text/plain')],
+        }
+        resp = await web.authenticate_request(Request(scope))
+        assert resp.status_code == 401
+        body = resp.body.decode('utf-8')
+        assert retired not in body and 'retired' in body.lower() and 'rr_' in body
+
+        # Ordinary bad keys keep generic 'Access denied' on HTTP
+        bad_scope = {**scope, 'headers': [(b'authorization', b'Bearer rr_wrong'), (b'content-type', b'text/plain')]}
+        bad_resp = await web.authenticate_request(Request(bad_scope))
+        assert bad_resp.status_code == 401 and bad_resp.body.decode('utf-8') == 'Access denied'
+
+    async def test_client_key_only_message_is_not_overwritten_by_retired_token_hint(self, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE
+
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+        web.account = MagicMock()
+        web.account.authenticate = AsyncMock(return_value=(401, CLIENT_KEY_ONLY_MESSAGE))
+
+        code, msg = await web.authenticate_credential('tk_0123456789abcdef0123456789abcdef')
+        assert (code, msg) == (401, CLIENT_KEY_ONLY_MESSAGE)
