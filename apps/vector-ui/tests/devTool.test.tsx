@@ -11,7 +11,9 @@
 
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import React from 'react';
 import type { Root } from 'react-dom/client';
 import type { DevToolProps } from 'shell';
@@ -24,7 +26,7 @@ const load = createRequire(__filename);
 // Documents brings in the federation runtime, which must load before a stand-in document is in place.
 void (load('shell') as typeof import('shell')).Documents;
 const { default: APP } = load('../src/AppDescriptor') as typeof import('../src/AppDescriptor');
-const { appManifest } = load('../package.json') as { appManifest: { categories: string[] } };
+const { appManifest } = load('../package.json') as { appManifest: { id: string; categories: string[] } };
 
 const DOCS = { id: 'v1', name: 'Docs', address: 'acme.kb', storeNodeId: 'rrvector_1' };
 const FAQ = { ...DOCS, id: 'v2', name: 'FAQ', storeNodeId: 'rrvector_2' };
@@ -135,6 +137,15 @@ it('the app is listed as a tool and as a dev tool', () => {
 	assert.deepEqual(appManifest.categories, ['tools', 'devTool']);
 });
 
+it('the build exposes the descriptor under the name the hosts load', () => {
+	// The shell and VS Code load `<moduleId>/AppDescriptor`; the build config cannot run here, so its text is read.
+	const config = readFileSync(join(__dirname, '../rsbuild.config.mts'), 'utf8');
+	const file = /exposes: \{\s*'\.\/AppDescriptor': '\.\/([^']+)'/.exec(config)?.[1];
+	assert.ok(file, 'rsbuild.config.mts exposes ./AppDescriptor');
+	assert.equal((load(join(__dirname, '..', file)) as { default: unknown }).default, APP);
+	assert.equal(APP.id, appManifest.id);
+});
+
 describe('opened for a node', () => {
 	it('shows the store\'s figures, called at the address the host gave, and touches no saved connection', async () => {
 		let read = false;
@@ -174,11 +185,51 @@ describe('opened for a node', () => {
 		assert.doesNotMatch(text(), /1,234/);
 	});
 
-	it('waits for a connection', async () => {
+	it('waits for a connection, and asks once there is one', async () => {
+		const docKey = openToolDocKey(RUN, 'rrvector_1');
 		setClient(undefined);
-		await mount('devToolFrame', { docKey: openToolDocKey(RUN, 'rrvector_1') });
+		await mount('devToolFrame', { docKey });
 		assert.equal(text(), 'Not connected to a server.');
 		assert.deepEqual(asked, []);
+		setClient(CLIENT);
+		await mount('devToolFrame', { docKey });
+		assert.match(text(), /1,234Documents/);
+	});
+
+	it('asks again on a new connection, and drops what the old one answers late', async () => {
+		const docKey = openToolDocKey(RUN, 'rrvector_1');
+		const late: Array<(value: unknown) => void> = [];
+		setClient({ ...CLIENT, interfaces: () => new Promise((resolve) => { late.push(resolve); }) });
+		await mount('devToolFrame', { docKey });
+		assert.equal(text(), 'Loading…');
+		setClient({ ...CLIENT });
+		await mount('devToolFrame', { docKey });
+		assert.match(text(), /Manuals/);
+		await act(() => late.forEach((resolve) => resolve({ interfaces: {} })));
+		assert.match(text(), /Manuals/);
+
+		// Renamed on the server the next connection reaches
+		const node = [{ nodeId: 'rrvector_1', name: 'Handbooks' }];
+		interfaces = () => ({ interfaces: { 'acme.kb': { store: node, tool: node } } });
+		setClient({ ...CLIENT });
+		await mount('devToolFrame', { docKey });
+		assert.match(text(), /Handbooks/);
+	});
+
+	it('drops the reason as soon as it asks again', async () => {
+		interfaces = () => { throw new Error('no such pipeline'); };
+		await mount('devToolFrame', { docKey: openToolDocKey(RUN, 'rrvector_1') });
+		interfaces = () => new Promise(() => undefined);
+		await press('Try again');
+		assert.equal(text(), 'Loading…');
+	});
+
+	it('does not read the figures again when the host only draws it again', async () => {
+		const docKey = openToolDocKey(RUN, 'rrvector_1');
+		await mount('devToolFrame', { docKey });
+		calls = [];
+		await mount('devToolFrame', { docKey });
+		assert.deepEqual(calls, []);
 	});
 });
 
@@ -193,11 +244,54 @@ describe('opened for a saved connection', () => {
 	});
 
 	it('says it is waiting until the list arrives, and then that the connection is gone', async () => {
+		setClient({ ...CLIENT, fsReadJson: () => new Promise(() => undefined) });
 		await mount('devToolFrame', { docKey: 'v9' });
-		assert.match(text(), /Loading/);
+		assert.equal(text(), 'Loading…');
 		await act(() => fake.channel.publishState('connections', [DOCS]));
-		assert.match(text(), /not in your list/);
+		assert.equal(text(), 'This saved connection is not in your list.');
 		assert.deepEqual(calls, []);
+	});
+
+	it('another connection in the same frame starts afresh', async () => {
+		fake.channel.publishState('connections', [DOCS, FAQ]);
+		await mount('devToolFrame', { docKey: 'v1' });
+		const [first] = buttons();
+		await mount('devToolFrame', { docKey: 'v2' });
+		assert.match(text(), /FAQ/);
+		assert.notEqual(buttons()[0], first);
+	});
+
+	it('reads the list itself when no sidebar published one, and not when one did', async () => {
+		let reads = 0;
+		setClient({ ...CLIENT, fsReadJson: async () => { reads++; return [DOCS]; } });
+		await mount('devToolFrame', { docKey: 'v1' });
+		assert.match(text(), /Docs.*1,234Documents/);
+		assert.equal(reads, 1);
+		await act(() => root.render(null));
+		resetSavedConnections();
+		fake.channel.publishState('connections', [DOCS]);
+		await mount('devToolFrame', { docKey: 'v1' });
+		assert.match(text(), /Docs.*1,234Documents/);
+		assert.equal(reads, 1);
+	});
+
+	it('a list that could not be read says so, and Try again reads it once more', async () => {
+		let fails = true;
+		setClient({ ...CLIENT, fsReadJson: async () => { if (fails) throw new Error('timed out'); return [DOCS]; } });
+		await mount('devToolFrame', { docKey: 'v1' });
+		assert.match(text(), /Your saved connections could not be loaded\./);
+		fails = false;
+		await press('Try again');
+		assert.match(text(), /Docs.*1,234Documents/);
+	});
+
+	it('says there is no connection to a server, and reads the list once there is one', async () => {
+		setClient(undefined);
+		await mount('devToolFrame', { docKey: 'v1' });
+		assert.equal(text(), 'Not connected to a server.');
+		setClient(CLIENT);
+		await mount('devToolFrame', { docKey: 'v1' });
+		assert.match(text(), /Docs.*1,234Documents/);
 	});
 
 	it('with no document of its own it points at the sidebar', async () => {
@@ -216,6 +310,20 @@ describe('the sidebar', () => {
 		await press('Docs');
 		assert.deepEqual(opened, [['v1', 'Docs']]);
 		assert.match(text(), /in the Vector Explorer app/);
+	});
+
+	it('follows the host to another channel, and to another documents API', async () => {
+		await mount('devToolSidebar');
+		const old = fake;
+		fake = fakeChannel();
+		await mount('devToolSidebar');
+		assert.equal(old.attached(), 0);
+		assert.ok(fake.published() > 0);
+
+		const elsewhere: string[] = [];
+		await mount('devToolSidebar', { documents: { ...documents, open: (key) => { elsewhere.push(key); } } });
+		await press('Docs');
+		assert.deepEqual([opened, elsewhere], [[], ['v1']]);
 	});
 
 	it('publishes the list while it is mounted, also after StrictMode mounted it twice, and stops with it', async () => {

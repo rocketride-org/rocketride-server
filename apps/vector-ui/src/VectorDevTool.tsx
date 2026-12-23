@@ -16,7 +16,7 @@ import type { DevToolProps } from 'shell';
 import { LiveRegion, parseEditorDocKey, routeDocKey } from 'shared/explorer';
 import type { ExplorerSidebarBridge } from 'shared/explorer';
 import { parseToolDocKey } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
-import { loadSavedConnections, storeNodeName, useSavedConnections, useSavedConnectionsStatus } from './connect';
+import { loadSavedConnections, savedConnectionsStore, storeNodeName, useSavedConnections, useSavedConnectionsStatus } from './connect';
 import type { SavedVectorConnection } from './connect';
 import ConnectionView from './components/ConnectionView';
 import { VectorIcon } from './icons';
@@ -75,7 +75,9 @@ const NodeDocument: React.FC<{ docKey: string; address: string; nodeId: string }
 };
 
 /**
- * A saved connection, opened from the tool's sidebar.
+ * A saved connection, opened from the tool's sidebar. The sidebar publishes
+ * the list. A host can show this document without the sidebar, or after its
+ * load failed, so a document that has no list reads it itself; it never writes it.
  *
  * @param props.connId - The connection's id.
  * @param props.channel - The mount's channel; the sidebar publishes the list on it.
@@ -83,9 +85,28 @@ const NodeDocument: React.FC<{ docKey: string; address: string; nodeId: string }
 const ConnectionDocument: React.FC<{ connId: string; channel: DevToolProps['channel'] }> = ({ connId, channel }) => {
 	const conn = useSavedConnections().find((c) => c.id === connId);
 	const status = useSavedConnectionsStatus();
+	const { client, isConnected } = useShellConnection();
+	// Set once this document has asked for the list or found it on its way: no list after that is a failed load.
+	const [asked, setAsked] = useState(false);
 	useEffect(() => attachDocumentHost({ channel }), [channel]);
 
+	// After the attach, which applies a list that was already published.
+	useEffect(() => {
+		if (!client || !isConnected) return;
+		if (savedConnectionsStore.status() === 'idle') void loadSavedConnections(client);
+		setAsked(true);
+	}, [client, isConnected]);
+
 	if (conn) return <ConnectionView conn={conn} />;
+	if (!client || !isConnected) return <div style={styles.message}>Not connected to a server.</div>;
+	if (status === 'idle' && asked) {
+		return (
+			<div style={styles.message}>
+				<Banner variant="error">Your saved connections could not be loaded.</Banner>
+				<Button variant="secondary" onClick={() => { void loadSavedConnections(client); }}>Try again</Button>
+			</div>
+		);
+	}
 	return <div style={styles.message}>{status === 'ready' ? 'This saved connection is not in your list.' : 'Loading…'}</div>;
 };
 
