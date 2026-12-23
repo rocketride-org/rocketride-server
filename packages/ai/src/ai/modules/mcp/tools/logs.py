@@ -7,8 +7,8 @@ The scope is the kind: a ``teamId`` (a deploy_list row's audience) addresses
 a published run's deploy continuum, the caller's own ``=user/<uid>`` their
 personal (@me) one; omitting it addresses the stream of the pipelines the
 caller sent as a body.
-Runs recorded with pipelineTraceLevel 'none' have no flow events: chapters
-and console still exist, but traces come back empty.
+A run whose chapter says traceLevel 'none' usually has no flow events:
+its chapter and console still exist, but traces come back empty.
 """
 
 import asyncio
