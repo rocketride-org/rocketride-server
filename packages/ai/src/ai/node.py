@@ -762,7 +762,7 @@ def _install_nodes() -> Optional[List[str]]:
                 warning(f'Replaced unmarked node folder {folder} with served {provider}')
             # Only a folder this run wrote: unpack keeps a folder with no digest mark (the engine's own copy)
             if node_packages.digest_of(folder) == sha256:
-                _installed_now.append(folder)
+                _installed_now.append((folder, sha256))
                 if backup_copy is not None and backup_dir is not None:
                     _replaced_now[folder] = (backup_copy, backup_dir)
             elif backup_copy is not None and backup_dir is not None:
@@ -779,8 +779,9 @@ def _install_nodes() -> Optional[List[str]]:
     return list(modules)
 
 
-#: The node folders this run unpacked (``_install_nodes``), for ``_remove_installed``
-_installed_now: List[str] = []
+#: The node folders this run unpacked (``_install_nodes``) with the digest it unpacked into each, for
+#: ``_remove_installed``
+_installed_now: List[Tuple[str, str]] = []
 
 #: Kept backups of unmarked node folders replaced by ``_install_nodes``: folder -> (backup_copy, backup_dir)
 _replaced_now: Dict[str, Tuple[str, str]] = {}
@@ -801,22 +802,51 @@ def _remove_installed() -> None:
     them, not only this run, until someone deleted the folder by hand: the run that brought it takes it
     away again. A folder that was there before this run stays (and an unmarked folder this run replaced
     is restored from its kept copy).
+
+    The nodes folder is shared by every run on the host, and ``_install_nodes`` releases a node's lock as
+    soon as the node is unpacked: another run may have installed its own version into the folder since, or
+    be loading it. So each folder is taken away (or restored) only under its lock and only while it still
+    holds the digest this run unpacked; otherwise the folder is another run's now and stays, and only this
+    run's kept copy of the replaced folder is dropped.
     """
+    from ai.common import node_packages
+
     while _installed_now:
-        folder = _installed_now.pop()
+        folder, sha256 = _installed_now.pop()
         replaced = _replaced_now.pop(folder, None)
-        shutil.rmtree(folder, ignore_errors=True)
-        if replaced is not None:
-            backup_copy, backup_dir = replaced
+        lock = os.path.join(os.path.dirname(folder), f'.rrnode-lock-{os.path.basename(folder)}')
+        try:
+            _acquire_node_lock(lock)
+        except (TaskNodesError, OSError) as e:
+            # Another run holds the folder: it is that run's to install, so this one leaves it as it is
+            debug(f'kept {folder}: its lock could not be taken to remove it ({e})')
+            if replaced is not None:
+                shutil.rmtree(replaced[1], ignore_errors=True)
+            continue
+        try:
+            if node_packages.digest_of(folder) != sha256:
+                # Another run installed its own version here after this one released the lock
+                debug(f'kept {folder}: another run installed it since')
+                if replaced is not None:
+                    shutil.rmtree(replaced[1], ignore_errors=True)
+                continue
+            shutil.rmtree(folder, ignore_errors=True)
+            if replaced is not None:
+                backup_copy, backup_dir = replaced
+                try:
+                    if os.path.isdir(backup_copy) and not os.path.exists(folder):
+                        shutil.move(backup_copy, folder)
+                    debug(f'restored {folder} from kept copy after refusing the run')
+                finally:
+                    if not os.path.isdir(backup_copy):
+                        shutil.rmtree(backup_dir, ignore_errors=True)
+            else:
+                debug(f'removed {folder}: its requirements could not be compiled with the nodes already here')
+        finally:
             try:
-                if os.path.isdir(backup_copy) and not os.path.exists(folder):
-                    shutil.move(backup_copy, folder)
-                debug(f'restored {folder} from kept copy after refusing the run')
-            finally:
-                if not os.path.isdir(backup_copy):
-                    shutil.rmtree(backup_dir, ignore_errors=True)
-        else:
-            debug(f'removed {folder}: its requirements could not be compiled with the nodes already here')
+                os.remove(lock)
+            except OSError:
+                pass
 
 
 def _open_channel_and_install(server: Optional[Any], future: Optional[Any] = None) -> Optional[List[str]]:

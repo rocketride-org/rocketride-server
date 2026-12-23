@@ -1116,9 +1116,12 @@ def test_the_start_up_phase_ends_whatever_the_install_did(monkeypatch, tmp_path)
     monkeypatch.setattr(node, '_install_nodes', refused)
     # What the run unpacked before the refusal is taken away again: its requirements were never compiled with
     # the nodes already there, and every later engine start compiles from the whole folder
+    from ai.common import node_packages
+
     unpacked = tmp_path / 'acme__first'
     unpacked.mkdir()
-    monkeypatch.setattr(node, '_installed_now', [str(unpacked)])
+    (unpacked / node_packages.DIGEST_FILE).write_text('a' * 64)
+    monkeypatch.setattr(node, '_installed_now', [(str(unpacked), 'a' * 64)])
     with pytest.raises(node.TaskNodesError):
         node._open_channel_and_install(listening)
     assert signals == [('1',), 'install', ('2',)]
@@ -1214,6 +1217,8 @@ def test_a_run_whose_nodes_cannot_be_installed_takes_away_the_folders_it_unpacke
     """Left there, the folder would fail the compile of every later engine start, the server's too."""
     import depends
 
+    from ai.common import node_packages
+
     def conflict(*args, **kwargs):
         raise depends.RequirementsConflict('acme__b cannot be installed with the engine: Because shared==1')
 
@@ -1223,7 +1228,8 @@ def test_a_run_whose_nodes_cannot_be_installed_takes_away_the_folders_it_unpacke
     for folder in (before, brought):
         folder.mkdir()
         (folder / 'requirements.txt').write_text('shared==1\n')
-    monkeypatch.setattr(node, '_installed_now', [str(brought)])
+    (brought / node_packages.DIGEST_FILE).write_text('b' * 64)
+    monkeypatch.setattr(node, '_installed_now', [(str(brought), 'b' * 64)])
 
     with pytest.raises(node.TaskRequirementsError):
         node._compile_requirements(None)
@@ -1649,6 +1655,81 @@ def test_refused_run_restores_replaced_unmarked_folder_beside_the_engine(monkeyp
     assert node_packages.digest_of(str(leftover)) == rail.manifests['llm_x']['sha256']
     assert not any(name.startswith(node_packages._STAGING) for name in os.listdir(rail.nodes_dir))
     assert node._replaced_now == {}
+
+
+def test_a_refused_run_keeps_a_folder_another_run_installed_since(monkeypatch, tmp_path):
+    """Rollback takes away a folder only under its lock and only while it holds the digest this run unpacked.
+
+    The nodes folder is shared, and a node's lock is released once the node is unpacked: a second run may
+    install its own version into the folder before this run is refused on a later node. That folder, and
+    whatever the second run loads from it, stays; only this run's kept copy of the replaced folder goes.
+    """
+    from ai.common import node_packages
+    from ai.modules.data import channel
+
+    sources = tmp_path / 'custom_nodes'
+    sources.mkdir()
+    rail = _rail(
+        monkeypatch,
+        tmp_path,
+        {'llm_x': 'llm_x', 'acme.echo': 'acme__echo'},
+        ['llm_x', 'acme.echo'],
+        sources=sources,
+    )
+    folder = rail.nodes_dir / 'llm_x'
+    folder.mkdir(parents=True)
+    (folder / 'IInstance.py').write_text('OLD = True\n')
+    monkeypatch.setattr(node, '_env_dir', str(tmp_path / 'env'))
+    monkeypatch.setattr(node, '_env_holds_nodes', False)
+    monkeypatch.setattr(node, 'warning', lambda *a, **kw: None)
+
+    other = {'services.json': b'{"path": "nodes.llm_x", "second_run": true}'}
+    other_sha256 = node_packages.content_digest(other)
+    real_request = channel.task_channel.request_sync
+
+    def second_run_installs_then_fetch_fails(command, arguments=None, *, data=None, sink=None, timeout=None):
+        if command == 'node.fetch' and (arguments or {}).get('provider') == 'acme.echo':
+            # Run 1 unpacked llm_x and released its lock; run 2 installs its own version there now
+            assert node_packages.digest_of(str(folder)) == rail.manifests['llm_x']['sha256']
+            node_packages.unpack('llm_x', node_packages.pack('llm_x', other), other_sha256, str(rail.nodes_dir))
+            raise channel.ChannelError('NOT_FOUND', 'acme.echo missing')
+        return real_request(command, arguments, data=data, sink=sink, timeout=timeout)
+
+    monkeypatch.setattr(channel.task_channel, 'request_sync', second_run_installs_then_fetch_fails)
+
+    with pytest.raises(node.TaskNodesError, match='acme.echo could not be fetched'):
+        node._install_nodes()
+    assert node._installed_now == [(str(folder), rail.manifests['llm_x']['sha256'])]
+    node._remove_installed()
+
+    # The second run's install stays as it is; the old unmarked copy is not put back over it
+    assert node_packages.digest_of(str(folder)) == other_sha256
+    assert not (folder / 'IInstance.py').exists()
+    assert node._installed_now == [] and node._replaced_now == {}
+    # The kept copy and the lock are gone
+    assert sorted(os.listdir(rail.nodes_dir)) == ['llm_x']
+
+
+def test_a_refused_run_leaves_a_folder_whose_lock_another_run_holds(monkeypatch, tmp_path):
+    """A folder whose lock another run holds past the wait is that run's: rollback leaves it and its lock."""
+    from ai.common import node_packages
+
+    nodes_dir = tmp_path / 'nodes'
+    folder = nodes_dir / 'acme__echo'
+    folder.mkdir(parents=True)
+    (folder / node_packages.DIGEST_FILE).write_text('c' * 64)
+    lock = nodes_dir / '.rrnode-lock-acme__echo'
+    lock.write_text('')
+    monkeypatch.setattr(node, '_NODE_LOCK_WAIT_SECONDS', 0.0)
+    monkeypatch.setattr(node, 'debug', lambda *a, **kw: None)
+    monkeypatch.setattr(node, '_installed_now', [(str(folder), 'c' * 64)])
+    monkeypatch.setattr(node, '_replaced_now', {})
+
+    node._remove_installed()
+
+    assert node_packages.digest_of(str(folder)) == 'c' * 64
+    assert lock.exists(), "the other run's lock is not taken from it"
+    assert node._installed_now == []
 
 
 def test_ensure_nodes_namespace_neutralizes_leftover_init_py(monkeypatch, tmp_path):
