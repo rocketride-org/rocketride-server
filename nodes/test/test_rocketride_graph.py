@@ -151,6 +151,7 @@ _OWN_MODULE_PREFIXES = (
     # Loaded by _install_stubs against the stubs: put back like the rest, never left over a real copy
     'ai.common.config_utils',
     'ai.common.tool_args',
+    'ai.common.utils.open_tool',
 )
 
 
@@ -166,6 +167,7 @@ def _install_stubs() -> None:
     rocketlib.ConfigError = _StubConfigError
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.debug = lambda *a, **kw: None
+    rocketlib.monitorUser = lambda *a, **kw: None
     rocketlib.error = lambda *a, **kw: None
     rocketlib.warning = _WARNINGS.append
     rocketlib.DoorError = _DoorError
@@ -196,6 +198,7 @@ def _install_stubs() -> None:
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
     utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
+    _load_from_path('ai.common.utils.open_tool', _UTILS_DIR / 'open_tool.py')
 
     sys.modules.update(
         {

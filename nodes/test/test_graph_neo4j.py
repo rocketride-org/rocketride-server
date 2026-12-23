@@ -101,6 +101,7 @@ def _install_stubs() -> None:
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.debug = lambda *a, **kw: None
     rocketlib.error = lambda *a, **kw: None
+    rocketlib.monitorUser = lambda *a, **kw: None
     rocketlib.warning = lambda *a, **kw: None
     rocketlib_types = types.ModuleType('rocketlib.types')
     rocketlib_types.IInvokeLLM = types.SimpleNamespace(Ask=lambda **kw: kw)
@@ -129,6 +130,7 @@ def _install_stubs() -> None:
     utils.parse_bool = config_utils.parse_bool
     utils.config_int = config_utils.config_int
     utils.json_number = _load_from_path('ai.common.json_numbers', _UTILS_DIR / 'json_numbers.py').json_number
+    _load_from_path('ai.common.utils.open_tool', _UTILS_DIR / 'open_tool.py')
     utils.refuse_login = _load_from_path('ai.common.address_login', _UTILS_DIR / 'address_login.py').refuse_login
 
     neo4j = types.ModuleType('neo4j')

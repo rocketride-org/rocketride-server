@@ -67,6 +67,14 @@ The login is the FalkorDB connection's only; no password, username, or URL is a 
 
 The direct query tool serializes graph nodes, relationships, paths, maps, lists, and temporal values into JSON-safe values. It returns no more than the configured row cap, allowing agents to recognize broad results through the `truncated` flag.
 
+### Explore button
+
+When the node starts, it publishes an `open-tool` status note naming
+`rocketride.graph` (Graph Explorer) once per control, so the running node
+shows an **Explore** button on the canvas. Graph Explorer is not installed
+yet: until it lands, the button opens a tab with no app behind it. A note
+that cannot be published is logged at debug level and does not stop the node.
+
 ## Upstream docs
 
 - [FalkorDB documentation](https://docs.falkordb.com/)

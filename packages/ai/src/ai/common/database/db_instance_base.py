@@ -71,6 +71,7 @@ from sqlalchemy.exc import NoSuchTableError
 from ai.common.schema import Answer, Question, QuestionType
 from ai.common.table import Table
 from ai.common.utils import parse_bool
+from ai.common.utils.open_tool import announce_open_tool
 from rocketlib.types import IInvokeLLM
 
 from .db_connection import (
@@ -284,33 +285,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         self._announceOpenTool()
 
     def _announceOpenTool(self) -> None:
-        """Publish the ``open-tool`` status note that is this node's Explore button.
-
-        The note names the app that talks to a database node (``rocketride.sql``)
-        and this node's component id; ``{address}`` is filled per control by
-        the server. No URL, no credential. Losing the note costs a button,
-        never a query, so any failure is logged and swallowed; the marker is
-        set only once the note went out, so a binding that could not publish
-        (no identity yet, the monitor refused) leaves the next one to try.
-        """
-        glb = self.IGlobal
-        if glb is None or getattr(glb, 'open_tool_announced', False):
-            return
-        try:
-            node_id = glb.config.node.id
-            if not node_id:
-                return
-            note = {
-                'button-text': 'Explore',
-                'open-tool': 'rocketride.sql',
-                'nodeId': node_id,
-                'address': '{address}',
-            }
-            monitorUser([note])
-        except Exception as e:
-            debug(f'Could not publish the open-tool note: {e}')
-            return
-        glb.open_tool_announced = True
+        """Publish the SQL Explorer ``open-tool`` note (``announce_open_tool``)."""
+        announce_open_tool(self.IGlobal, 'rocketride.sql', monitorUser, debug)
 
     def endInstance(self) -> None:
         """Close this pipe's database session: the pipe has ended.
