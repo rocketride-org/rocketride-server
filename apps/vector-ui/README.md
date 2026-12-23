@@ -60,11 +60,16 @@ number of chunks. **Previous** and **Next** move through the pages, with the
 rows shown and the total between them, such as `101–200 of 1,234`. Documents in
 the trash are not listed.
 
-The arrow keys move between the rows; Enter reads the focused row to a screen
-reader. A page is read when you open the tab, when you move to it and when you
+The arrow keys move between the rows. A page is read when you open the tab, when you move to it and when you
 press **Refresh**; the tab does not poll. If documents are added or removed
 while you page, a row can show up twice or be passed over: **Refresh** reads the
 page again. If a page cannot be read, the tab shows why, with **Try again**, and
 keeps the rows it had.
 
 A store that cannot list its documents says so instead.
+
+Click a row, or press Enter on it, to read the document's chunks: a panel opens
+with their text, 20 to a page, in the order of their numbers. The text is shown
+as the store holds it; HTML and Markdown in it are not drawn. A document that
+was moved to the trash or removed since the page was read says so instead.
+Escape closes the panel.

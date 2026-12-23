@@ -50,6 +50,29 @@ export interface DocumentPage {
 /** The documents asked for per page. */
 export const DOCUMENTS_PER_PAGE = 100;
 
+/** One piece of a document, as `get` answers it. */
+export interface VectorChunk {
+	/** Its text, as the pipeline stored it. */
+	content: string;
+	/** Its number in the document; null when it was stored without one. */
+	chunkId: number | null;
+}
+
+/** One page of a document's chunks, in the order of their numbers. */
+export interface ChunkPage {
+	chunks: VectorChunk[];
+	/** The chunks on all pages. */
+	total: number;
+	offset: number;
+	/** Whether a page follows this one. */
+	has_more: boolean;
+	/** Whether the document has more chunks than the tool reads, so `total` is what it read. */
+	truncated: boolean;
+}
+
+/** The chunks asked for per page: a chunk can be a page of text. */
+export const CHUNKS_PER_PAGE = 20;
+
 /** A tool's refusal. */
 interface Refusal {
 	success: boolean;
@@ -85,26 +108,56 @@ function sessionFor(client: ExplorerClient, conn: SavedVectorConnection): Explor
 }
 
 /**
+ * Calls a tool that every node with its tools on offers.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @param tool - The tool's name.
+ * @param input - Its arguments.
+ * @returns What it answered.
+ * @throws The node's sentence when it refuses, what to turn on when it offers
+ *         no such tool, or the call's own error.
+ */
+async function ask<T>(client: ExplorerClient, conn: SavedVectorConnection, tool: string, input: Record<string, unknown>): Promise<T> {
+	let answer: T & Refusal;
+	try {
+		answer = await sessionFor(client, conn).invoke(tool, input);
+	} catch (err) {
+		if (!isNoSuchTool(err)) throw err;
+		throw new Error(`This node offers no ${tool} tool. Turn on "Expose as tools" in its settings, publish the pipeline again, then try again.`);
+	}
+	// A tool's own refusal comes back as a value, not as a thrown call.
+	if (!answer.success) throw new Error(answer.error || 'The store refused the call.');
+	return answer;
+}
+
+/**
  * Reads a connection's `stats`.
  *
  * @param client - The realm's client.
  * @param conn - The saved connection.
  * @returns The collection's figures.
- * @throws The node's sentence when it refuses, what to turn on when it offers
- *         no `stats` tool, or the call's own error.
+ * @throws As {@link ask}.
  */
 export async function readStats(client: ExplorerClient, conn: SavedVectorConnection): Promise<VectorStats> {
-	let answer: VectorStats & Refusal;
-	try {
-		answer = await sessionFor(client, conn).invoke('stats', {});
-	} catch (err) {
-		if (!isNoSuchTool(err)) throw err;
-		throw new Error('This node offers no stats tool. Turn on "Expose as tools" in its settings, publish the pipeline again, then try again.');
-	}
-	// A tool's own refusal comes back as a value, not as a thrown call.
-	if (!answer.success) throw new Error(answer.error || 'The store refused the call.');
+	const answer = await ask<VectorStats>(client, conn, 'stats', {});
 	// A node that says nothing of documents does not list them.
 	return { ...answer, document_count: answer.document_count ?? null };
+}
+
+/**
+ * Reads one page of a document's chunks. A document that is in the trash or no
+ * longer in the store is refused by the node, in a sentence that says which.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @param objectId - The document's id.
+ * @param offset - The chunks before the page.
+ * @returns The page.
+ * @throws As {@link ask}.
+ */
+export function readChunks(client: ExplorerClient, conn: SavedVectorConnection, objectId: string, offset: number): Promise<ChunkPage> {
+	return ask<ChunkPage>(client, conn, 'get', { object_id: objectId, offset, limit: CHUNKS_PER_PAGE });
 }
 
 /**
