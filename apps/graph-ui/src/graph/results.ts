@@ -200,6 +200,17 @@ export function resolveResult(result: ReadQueryResult): IResolvedResult {
 	};
 }
 
+/**
+ * A count with its noun, in the singular for one.
+ *
+ * @param n - The count.
+ * @param noun - The singular noun.
+ * @returns For example `1 row` or `2 rows`.
+ */
+export function countText(n: number, noun: string): string {
+	return `${n} ${noun}${n === 1 ? '' : 's'}`;
+}
+
 // =============================================================================
 // TRUNCATION
 // =============================================================================
