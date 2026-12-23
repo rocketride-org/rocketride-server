@@ -9,8 +9,9 @@
  * At runtime the shell arrives through the Module Federation share scope. The
  * tests take the shared library's stand-ins (apps/shared/scripts/stub-shell.cjs)
  * and add what this app draws: its frame and controls as plain elements, and
- * the shell's real Documents, read from source, since the app's tabs are its
- * state. The connected client is the one a test installs on
+ * the shell's real Documents, tab panels and Markdown renderer, read from
+ * source: the app's tabs are the first's state, and what an answer may fetch is
+ * the last's doing. The connected client is the one a test installs on
  * globalThis.__shellTestClient, as in the shared stand-ins. Loaded via
  * `--require`, before tsx resolves the test files.
  */
@@ -49,6 +50,8 @@ Object.assign(shell, {
 	AppLayout: ({ sidebar, children }) => h('div', null, h('nav', null, sidebar), h('main', null, children)),
 	DocSplitLayout,
 	DocTabs,
+	TabControl: ({ menu, onSelect }) =>
+		h('div', null, menu.entries.map((e) => button(e.id, e.label, () => onSelect(e.id)))),
 	SidebarMenu: ({ menu, onSelect }) =>
 		h('div', null, menu.entries.map((e) => button(e.id, e.label, () => onSelect(e.id)))),
 	ConfirmDialog: ({ title, message, confirmLabel, confirmDisabled, onConfirm, onCancel }) =>
@@ -58,7 +61,14 @@ Object.assign(shell, {
 			button('confirm', confirmLabel, onConfirm, confirmDisabled)),
 });
 
-Object.defineProperty(shell, 'Documents', {
+/** The shell modules served from their source, by the name each exports. */
+const REAL = {
+	Documents: 'docs/Documents.tsx',
+	MarkdownRenderer: 'chat/components/MarkdownRenderer.tsx',
+	TabPanel: 'tab-panel/TabPanel.tsx',
+};
+for (const [name, file] of Object.entries(REAL)) {
 	// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source.
-	get: () => require('../../../packages/shell/src/components/docs/Documents.tsx').Documents,
-});
+	const get = () => require(`../../../packages/shell/src/components/${file}`)[name];
+	Object.defineProperty(shell, name, { get, configurable: true });
+}
