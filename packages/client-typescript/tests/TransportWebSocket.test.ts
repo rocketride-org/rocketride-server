@@ -159,6 +159,8 @@ interface WebSocketHarness {
 	captureHandlers(socket: TestSocket): CapturedSocketHandlers;
 	open(label: string, socket: TestSocket): Promise<void>;
 	message(socket: TestSocket, message: DAPMessage): void;
+	/** Deliver a text frame exactly as written, JSON or not. */
+	text(socket: TestSocket, text: string): void;
 	error(socket: TestSocket, error: Error): void;
 	close(socket: TestSocket, code?: number, reason?: string): void;
 	listenerCount(socket: TestSocket): number;
@@ -224,6 +226,10 @@ class NodeHarness implements WebSocketHarness {
 
 	message(socket: TestSocket, message: DAPMessage): void {
 		(socket as FakeNodeWebSocket).message(message);
+	}
+
+	text(socket: TestSocket, text: string): void {
+		(socket as FakeNodeWebSocket).emit('message', Buffer.from(text), false);
 	}
 
 	error(socket: TestSocket, error: Error): void {
@@ -303,6 +309,10 @@ class BrowserHarness implements WebSocketHarness {
 
 	message(socket: TestSocket, message: DAPMessage): void {
 		(socket as FakeBrowserWebSocket).message(JSON.stringify(message));
+	}
+
+	text(socket: TestSocket, text: string): void {
+		(socket as FakeBrowserWebSocket).message(text);
 	}
 
 	error(socket: TestSocket): void {
@@ -602,6 +612,73 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		await transport.disconnect();
 	});
 
+	describe('a message that is not valid JSON', () => {
+		let transport: TransportWebSocket;
+		let received: DAPMessage[];
+
+		/** Deliver raw frames on an open connection and wait until each has been handled. */
+		async function deliver(...frames: string[]): Promise<void> {
+			for (const frame of frames) harness.text(harness.currentSocket(transport), frame);
+			await new Promise<void>((resolve) => setTimeout(resolve, 5));
+		}
+
+		beforeEach(async () => {
+			transport = new TransportWebSocket(harness.uri('not-json'));
+			received = [];
+			transport.bind({ onReceive: async (message) => { received.push(message); } });
+			const connected = transport.connect(CONNECT_TIMEOUT_MS);
+			await harness.waitForAttempts('not-json');
+			await harness.open('not-json', harness.currentSocket(transport));
+			await connected;
+		});
+
+		afterEach(() => transport.disconnect());
+
+		const failed = (request_seq: number, command: string) => ({
+			type: 'response',
+			seq: 0,
+			request_seq,
+			command,
+			success: false,
+			message: 'The answer is not valid JSON and could not be read',
+		});
+
+		// What Python's json.dumps writes for the three floats JSON has no number for
+		test.each(['NaN', 'Infinity', '-Infinity'])('a response holding %s fails the request it answers', async (literal) => {
+			await deliver(`{"type": "response", "seq": 9, "request_seq": 8, "command": "execute", "success": true, "body": {"rows": [{"x": ${literal}}]}}`);
+			expect(received).toEqual([failed(8, 'execute')]);
+		});
+
+		test('the request is found after the body, and never inside it or a string', async () => {
+			await deliver('{"note":"\\"request_seq\\":1,{[","body":{"request_seq":2,"type":"event","x":[NaN]},"command":"later","request_seq":3,"type":"response"}');
+			expect(received).toEqual([failed(3, 'later')]);
+		});
+
+		test('a request_seq inside the body never replaces the one that names the request', async () => {
+			await deliver('{"type":"response","request_seq":3,"command":"first","body":{"request_seq":2,"type":"event","command":"inner","x":[NaN]}}');
+			expect(received).toEqual([failed(3, 'first')]);
+		});
+
+		test('a response cut short fails its request too', async () => {
+			await deliver('{"type":"response","request_seq":4,"command":"cut","body":{"text":"unfinished \\');
+			expect(received).toEqual([failed(4, 'cut')]);
+		});
+
+		test('one that names no waiting request is logged and dropped, and the next message is read', async () => {
+			const debug = jest.fn();
+			transport.bind({ onDebugMessage: debug });
+			await deliver(
+				'{"type":"event","seq":1,"event":"x","request_seq":5,"body":{"x":NaN}}',
+				'{"type":"response","seq":1,"body":{"request_seq":6,"x":NaN}}',
+				'{"type":"response","request_seq":NaN}',
+				'not json',
+				'{"type":"event","seq":2,"event":"next"}',
+			);
+			expect(received).toEqual([{ type: 'event', seq: 2, event: 'next' }]);
+			expect(debug.mock.calls.filter(([line]) => line.startsWith('Error processing WebSocket message: SyntaxError'))).toHaveLength(4);
+		});
+	});
+
 	test('a synchronous socket close clears its fallback timer before disconnect resolves', async () => {
 		const transport = new TransportWebSocket(harness.uri('synchronous-close'));
 		const connected = transport.connect(CONNECT_TIMEOUT_MS);
@@ -880,5 +957,29 @@ test('the node socket accepts an answer as large as the server may send', async 
 
 	await transport.disconnect();
 	await connected;
+	await harness.cleanup();
+});
+
+test('a binary response whose header is not valid JSON fails the request it answers', async () => {
+	const harness = new NodeHarness();
+	await harness.start();
+	const transport = new TransportWebSocket(harness.uri('binary-not-json'));
+	const received: DAPMessage[] = [];
+	transport.bind({ onReceive: async (message) => { received.push(message); } });
+	const connected = transport.connect(CONNECT_TIMEOUT_MS);
+	await harness.waitForAttempts('binary-not-json');
+	const socket = harness.currentSocket(transport);
+	await harness.open('binary-not-json', socket);
+	await connected;
+
+	harness.text(socket, '{"type":"response","request_seq":7,"command":"read","body":{"x":NaN}}\npayload');
+	harness.text(socket, '{"type":"response","seq":1,"request_seq":8,"command":"read"}\npayload');
+	await new Promise<void>((resolve) => setTimeout(resolve, 5));
+
+	expect(received).toEqual([
+		{ type: 'response', seq: 0, request_seq: 7, command: 'read', success: false, message: 'The answer is not valid JSON and could not be read' },
+		{ type: 'response', seq: 1, request_seq: 8, command: 'read', arguments: { data: new TextEncoder().encode('payload') } },
+	]);
+	await transport.disconnect();
 	await harness.cleanup();
 });
