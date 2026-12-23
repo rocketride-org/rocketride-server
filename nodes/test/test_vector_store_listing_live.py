@@ -117,6 +117,58 @@ def test_listing_pages_in_order_and_never_lists_the_control_row(store_env):
     assert store.countDocuments(deleted=True) == 0
 
 
+def _put(store, **parents):
+    """Store one active document per name, each under the parent given."""
+    docs = []
+    for name, parent in parents.items():
+        doc = _doc(name, content=name)
+        doc.metadata.parent = parent
+        docs.append(doc)
+    store.addChunks(docs)
+
+
+def _page(tool, **args):
+    page = tool.list_documents(args)
+    assert page['success'] is True, page
+    return [row['object_id'] for row in page['documents']], page['total'], page['has_more']
+
+
+def test_list_documents_after_skips_nothing_when_a_document_is_added_before_the_cursor(store_env):
+    store, _, _ = store_env
+    tool = _tools(store, allow_write=False)
+    _put(store, **{f'doc{i}': '/p' for i in range(1, 6)})
+    assert _page(tool, limit=2) == (['doc1', 'doc2'], 5, True)
+
+    _put(store, doc0='/p')
+
+    # The offset walk hands doc2 out a second time; the cursor goes on where the page ended.
+    assert _page(tool, limit=2, offset=2) == (['doc2', 'doc3'], 6, True)
+    assert _page(tool, limit=2, after='doc2') == (['doc3', 'doc4'], 6, True)
+    assert _page(tool, limit=2, after='doc4') == (['doc5'], 6, False)
+
+
+def test_list_documents_path_prefix_matches_percent_and_underscore_literally(store_env):
+    store, _, _ = store_env
+    tool = _tools(store, allow_write=False)
+    _put(store, a='a_b%/x', b='aXb1/x', c='A_b%/x', d='a_b%/y', e='x/a_b%/x', f=None)
+
+    assert _page(tool, path_prefix='a_b%') == (['a', 'd'], 2, False)
+    assert _page(tool, path_prefix='a_b%', after='a') == (['d'], 2, False)
+    assert _page(tool, path_prefix='a_b%', parent='a_b%/y') == (['d'], 1, False)
+    # An empty prefix filters nothing, so the document with no parent is listed too; the driver says the same.
+    assert _page(tool, path_prefix='') == (['a', 'b', 'c', 'd', 'e', 'f'], 6, False)
+    assert len(store.listDocuments(path_prefix='')) == store.countDocuments(path_prefix='') == 6
+
+
+def test_list_documents_path_prefix_stops_at_a_folder_only_with_its_separator(store_env):
+    store, _, _ = store_env
+    tool = _tools(store, allow_write=False)
+    _put(store, a='docs/sub/x', b='docs/subway/x', c='docs/sub.txt')
+
+    assert _page(tool, path_prefix='docs/sub') == (['a', 'b', 'c'], 3, False)
+    assert _page(tool, path_prefix='docs/sub/') == (['a'], 1, False)
+
+
 def test_documents_move_between_the_active_list_and_the_trash(store_env):
     store, _, _ = store_env
     _seed(store)

@@ -836,8 +836,8 @@ class VectorBackend:
                  withEmbeddings
     delete       collection, objectIds                                 {deleted}
     set_deleted  collection, objectIds, deleted                        {updated}
-    list         collection, parent, deleted=False, offset=0,          {items: [{objectId, parent, chunks}], total}
-                 limit=100
+    list         collection, parent, deleted=False, offset=0,          {items: [{objectId, parent, chunks}], total,
+                 limit=100, after, pathPrefix                        after, pathPrefix when given}
     paths        collection, parent, offset=0, limit=1000              {paths: {parent: objectId}}
     render       collection, objectId, offset=0, length?, version?     {text, offset, total, next, version}
     drop         collection                                            {}
@@ -1112,28 +1112,49 @@ class VectorBackend:
             return {'updated': max(cur.rowcount, 0)}
 
     def _list(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        """One item per object, by objectId, in one state, never the setup record; and how many there are."""
+        """
+        One item per object, by objectId, in one state, never the setup record; and how many there are.
+
+        ``after`` starts the page behind that objectId and leaves ``total`` alone; ``pathPrefix`` keeps the parents
+        that start with exactly that text. An empty one of either is not given. The reply repeats the ones given: a
+        server from before them reads neither and lists as if they were not, so without them the caller can tell.
+        """
         collection = _collection(args)
         parent = _optional_str(args, 'parent')
+        path_prefix = _optional_str(args, 'pathPrefix')
+        after = _optional_str(args, 'after')
         deleted = _bool(args, 'deleted', False)
         offset = _int(args, 'offset', 0, 0)
+        if after and offset:
+            raise ValueError('give after or offset, not both')
         limit = _limit(args, DEFAULT_LIST_LIMIT, unbounded=False)
+        applied = {name: value for name, value in (('after', after), ('pathPrefix', path_prefix)) if value}
         with self._unit(write=False) as cur:
             if not self._exists(cur, collection):
-                return {'items': [], 'total': 0}
-            # Step 1: _listingFilter: one state of chunks, never the setup record, optionally one parent
+                return {'items': [], 'total': 0, **applied}
+            # Step 1: _listingFilter: one state of chunks, never the setup record, optionally one parent or prefix
             where_sql = f'isDeleted = {self._ph} AND objectId <> {self._ph}'
             params: List[Any] = [deleted, CONTROL_OBJECT_ID]
             if parent is not None:
                 where_sql += f' AND parent = {self._ph}'
                 params.append(parent)
-            # Step 2: the page, then the count
+            if path_prefix:
+                # Not LIKE: % and _ are plain characters here, and SQLite's LIKE ignores ASCII case. Not substr:
+                # SQLite's stops at a NUL, which its text may hold
+                position = 'strpos' if self._postgres else 'instr'
+                where_sql += f' AND {position}(parent, {self._ph}) = 1'
+                params.append(path_prefix)
+            # Step 2: the page, behind the cursor when there is one, then the count of the whole filter
+            page_sql, page_params = where_sql, params
+            if after:
+                page_sql, page_params = f'{where_sql} AND objectId > {self._ph}', [*params, after]
             cur.execute(
-                self._format('list_documents', collection, where_clause=where_sql), self._page(params, offset, limit)
+                self._format('list_documents', collection, where_clause=page_sql),
+                self._page(page_params, offset, limit),
             )
             items = [{'objectId': o, 'parent': p, 'chunks': int(n)} for o, p, n in cur.fetchall()]
             cur.execute(self._format('count_listed_documents', collection, where_clause=where_sql), params)
-            return {'items': items, 'total': int(cur.fetchone()[0])}
+            return {'items': items, 'total': int(cur.fetchone()[0]), **applied}
 
     def _paths(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """One objectId per distinct parent path, keyed by the path (a NULL parent as ``''``); never a deleted row."""

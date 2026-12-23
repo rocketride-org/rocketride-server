@@ -233,6 +233,12 @@ async def test_tools_round_trip_over_the_door(rig):
     listing = await call('list_documents', limit=2)
     assert [row['object_id'] for row in listing['documents']] == ['obj-a', 'obj-b']
     assert (listing['total'], listing['has_more']) == (3, True)
+    listing = await call('list_documents', limit=2, after='obj-b')
+    assert [row['object_id'] for row in listing['documents']] == ['obj-c']
+    assert (listing['total'], listing['has_more']) == (3, False)
+    listing = await call('list_documents', path_prefix='/b')
+    assert ([row['object_id'] for row in listing['documents']], listing['total']) == (['obj-b'], 1)
+    assert (await call('list_documents', path_prefix='/_'))['total'] == 0
 
     # get: the chunks of one document
     fetched = await call('get', object_id='obj-b')

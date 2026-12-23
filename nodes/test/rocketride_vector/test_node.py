@@ -321,17 +321,23 @@ class FakeVector:
                 updated += 1
         return {'updated': updated}
 
-    def list(self, collection, *, parent=None, deleted=False, offset=0, limit=100):
-        self._log('list', collection, parent=parent, deleted=deleted, offset=offset, limit=limit)
+    def list(self, collection, *, parent=None, deleted=False, offset=0, limit=100, after=None, path_prefix=None):
+        # Recorded only when given, as a listing by offset alone asks for neither
+        paging = {'after': after, 'path_prefix': path_prefix}
+        paging = {key: value for key, value in paging.items() if value is not None}
+        self._log('list', collection, parent=parent, deleted=deleted, offset=offset, limit=limit, **paging)
         docs: Dict[str, Dict[str, Any]] = {}
         for row in self._rows(collection):
             if row['isDeleted'] != deleted or (parent is not None and row['parent'] != parent):
+                continue
+            if not row['parent'].startswith(path_prefix or ''):
                 continue
             item = docs.setdefault(row['objectId'], {'objectId': row['objectId'], 'parent': row['parent'], 'chunks': 0})
             item['parent'] = min(item['parent'], row['parent'])
             item['chunks'] += 1
         items = [docs[key] for key in sorted(docs)]
-        return {'items': items[offset : offset + limit], 'total': len(items)}
+        rest = [item for item in items if item['objectId'] > (after or '')]
+        return {'items': rest[offset : offset + limit], 'total': len(items)}
 
     def paths(self, collection, *, parent=None, offset=0, limit=1000):
         self._log('paths', collection, parent=parent, offset=offset, limit=limit)
@@ -859,6 +865,21 @@ def test_the_listing_maps_the_doors_items_and_total(door):
     ]
     assert store.countDocuments(parent='/x', deleted=False) == 1
     assert door.last('list') == (('docs',), {'parent': '/x', 'deleted': False, 'offset': 0, 'limit': 1})
+
+
+def test_the_listing_tool_pages_by_cursor_and_prefix_over_the_door(door):
+    inst = _instance(door)
+    Store(door, SETTINGS).addChunks(
+        [_doc(name, _unit(1, 0), parent=parent) for name, parent in (('a', '/x/1'), ('b', '/x/2'), ('c', '/y'))]
+    )
+
+    page = inst.list_documents({'after': 'a', 'path_prefix': '/x', 'limit': 1})
+
+    assert [row['object_id'] for row in page['documents']] == ['b']
+    assert (page['total'], page['has_more']) == (2, False)
+    read, counted = [kwargs for op, _, kwargs in door.calls if op == 'list'][-2:]
+    assert (read['after'], read['path_prefix']) == ('a', '/x')
+    assert counted['path_prefix'] == '/x' and 'after' not in counted
 
 
 def test_paths_and_render_call_the_door(door):

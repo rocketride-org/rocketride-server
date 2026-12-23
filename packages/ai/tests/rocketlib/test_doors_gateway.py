@@ -179,6 +179,8 @@ def test_the_vector_and_graph_arguments_go_out_in_camel_case(gateway):
     vec.set_deleted('docs', ['a', 'b'], True)
     vec.delete('docs', ['a'])
     vec.render('docs', 'a')
+    gateway.answer('vec.list', {'items': [], 'total': 0, 'after': 'a', 'pathPrefix': '/x'})
+    vec.list('docs', after='a', path_prefix='/x')
     graph = NodeGraph('cid')
     graph.query('MATCH (n) RETURN n', {'x': 1}, graph='g', read_only=False, max_rows=5, timeout=2)
     sent = {command: arguments for command, arguments in gateway.requests if command != 'door.open'}
@@ -186,6 +188,7 @@ def test_the_vector_and_graph_arguments_go_out_in_camel_case(gateway):
     assert sent['vec.set_deleted']['objectIds'] == ['a', 'b'] and sent['vec.set_deleted']['deleted'] is True
     assert sent['vec.delete']['objectIds'] == ['a']
     assert sent['vec.render']['objectId'] == 'a'
+    assert sent['vec.list']['after'] == 'a' and sent['vec.list']['pathPrefix'] == '/x'
     assert sent['graph.query'] == {
         'correlationId': 'cid',
         'handle': 'h2',
