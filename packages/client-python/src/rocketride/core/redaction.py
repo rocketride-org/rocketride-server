@@ -38,26 +38,48 @@ from typing import Any
 #: What a withheld value reads as in a trace
 WITHHELD = '<withheld>'
 
-#: The field names whose value is a credential, lower case and without separators (``api_key`` is ``apikey``). The
-#: TypeScript SDK's trace withholds the same set (``SENSITIVE_PROTOCOL_KEYS`` in its TransportBase), and any name
-#: that is ``token`` or ends in it
+#: The field names whose value is a credential, lower case and without separators (``api_key_id`` is ``apikeyid``).
+#: Kept in lockstep with ``SENSITIVE_PROTOCOL_KEYS`` in ``packages/client-typescript/src/client/core/TransportBase.ts``.
 _CREDENTIAL_FIELDS = frozenset(
     {
-        'apikey',
-        'rocketrideapikey',
         'auth',
         'authorization',
-        'accesstoken',
-        'refreshtoken',
-        'usertoken',
         'credential',
         'credentials',
-        'password',
-        'secret',
         'secretfields',
-        'clientsecret',
         'verifier',
+        'apikeyid',
+        'keyid',
+        'pat',
+        'cookie',
+        'accountkey',
+        'sshkey',
+        'sslkey',
+        'serviceaccountkey',
+        'serviceaccountjson',
+        'credentialmap',
+        'credentialvalue',
+        'authheadervalue',
+        'webhookheadervalue',
+        'webhookurl',
     }
+)
+
+#: Canonical lower-case alphanumeric endings that identify credential-bearing fields such as ``apiKeySecret``,
+#: ``readPassword``, ``x-api-key``, and ``sshPassphrase``. Kept in lockstep with ``SENSITIVE_PROTOCOL_SUFFIXES``
+#: in ``packages/client-typescript/src/client/core/TransportBase.ts``.
+_CREDENTIAL_SUFFIXES = (
+    'token',
+    'secret',
+    'password',
+    'passwd',
+    'passphrase',
+    'apikey',
+    'accesskey',
+    'secretkey',
+    'privatekey',
+    'bearer',
+    'connectionstring',
 )
 
 #: What a field name is compared by: its letters and digits only
@@ -72,15 +94,15 @@ def _is_credential_field(name: Any) -> bool:
         name: The field's name; a name that is not text carries none.
 
     Returns:
-        True for a name in :data:`_CREDENTIAL_FIELDS`, or one that is ``token`` or ends in it, case and separators
-        aside.
+        True for a name in :data:`_CREDENTIAL_FIELDS`, or one ending with any entry in
+        :data:`_CREDENTIAL_SUFFIXES`, case and separators aside.
     """
     # Only text names a field of a parsed frame
     if not isinstance(name, str):
         return False
     # Compared without case or separators, so apiKey, api_key and API-KEY are one name
     normal = _NOT_ALPHANUMERIC.sub('', name.lower())
-    return normal in _CREDENTIAL_FIELDS or normal.endswith('token')
+    return normal in _CREDENTIAL_FIELDS or normal.endswith(_CREDENTIAL_SUFFIXES)
 
 
 #: The command whose response body is a connection's fields

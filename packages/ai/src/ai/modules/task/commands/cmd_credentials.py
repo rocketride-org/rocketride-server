@@ -167,8 +167,8 @@ from rocketlib import warning
 from ai.account import account
 from ai.account.models import home_team, resolve_run_permissions, team_order
 from ai.common.dap import DAPConn, TransportBase
-from ai.common.utils.outbound import ca_problem
-from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry
+from ai.common.utils.outbound import ca_problem, carries_userinfo
+from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry, type_fields
 from ai.credentials import signin
 from ai.credentials.credential_types import (
     CredentialType,
@@ -614,6 +614,35 @@ def _check_no_private_key(fields: Optional[Mapping[str, Any]]) -> None:
             )
 
 
+def _check_no_url_userinfo(fields: Mapping[str, Any], url_fields: Iterable[str]) -> None:
+    """
+    Refuse a plain field holding a URL with userinfo (``user:password@``): a plain field is stored unsealed.
+
+    Reuses :func:`ai.common.utils.outbound.carries_userinfo` (the same rule
+    as task environment variables): any ``@`` after ``://`` counts, and on a
+    field declared ``"format": "url"`` an ``@`` without a scheme counts too.
+    Other plain fields (such as a login's ``user`` email) allow ``@`` without a
+    scheme.
+
+    Args:
+        fields: The non-secret fields given, by path.
+        url_fields: Plain field paths declared with ``"format": "url"``.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` as ``fields``, naming the first
+            such field, never its value.
+    """
+    urls = set(url_fields)
+    for path, value in fields.items():
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        if carries_userinfo(text, schemeless=path in urls):
+            raise _refuse(
+                'fields',
+                f'{path} holds a URL with a user name or password in it, and a plain field is stored unsealed: '
+                'give the URL without userinfo, and the password in its secret field',
+            )
+
+
 def _timestamp(value: Any) -> Optional[str]:
     """
     A keyring time as the answers carry it: ISO 8601 in UTC to the second.
@@ -905,9 +934,10 @@ def _check_declared(
         TaskError: ``TASK_INVALID_ARGUMENT`` for a type the server does not
             know; a name ``fields`` holds that is no non-secret field of the
             type, or one ``secretFields`` holds that is no secret field; or
-            a required field of either kind left out or empty; or a plain
-            field holding a private key (:func:`_check_no_private_key`). The
-            message names the fields, never a value.
+            a required field of either kind left out or empty; a plain field
+            holding a private key (:func:`_check_no_private_key`); or a plain
+            field holding a URL with userinfo (:func:`_check_no_url_userinfo`).
+            The message names the fields, never a value.
     """
     if fields is None and secrets is None:
         return None
@@ -939,8 +969,16 @@ def _check_declared(
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
 
     # A plain field is stored unsealed, so one holding private-key material
-    # (a key pasted beside a certificate) is refused before any other check
+    # (a key pasted beside a certificate) or a URL with userinfo is refused
+    # before any other check
     _check_no_private_key(fields)
+    if fields:
+        url_fields = (
+            prop['path']
+            for prop in type_fields(resolved)
+            if prop.get('format') == 'url' and prop.get('secret') is not True and isinstance(prop.get('path'), str)
+        )
+        _check_no_url_userinfo(fields, url_fields)
 
     # Each CA field the type marks (a connection's own CA, a database login's
     # root certificate): PEM that loads, at most 64 KB, refused here so the

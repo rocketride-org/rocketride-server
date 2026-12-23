@@ -29,6 +29,7 @@ from ...store import (
     fold_path,
     run_to_end,
     store_display_name,
+    store_display_url,
 )
 
 # Import platform-specific locking
@@ -432,9 +433,22 @@ def _replace_past_readers_sharing_delete(temporary: str, target: Path) -> bool:
         _kernel32.CloseHandle(handle)
 
 
-def _write_in_place(target: Path, data: bytes) -> None:
+def _mkdir_under_root(root: Path, directory: Path) -> None:
+    """Create missing subdirectories below ``root`` without ever creating ``root`` itself."""
+    if directory == root:
+        return
+    rel = directory.relative_to(root)
+    if directory.is_dir():
+        return
+    current = root
+    for part in rel.parts:
+        current = current / part
+        current.mkdir(exist_ok=True)
+
+
+def _write_in_place(target: Path, data: bytes, *, root: Path) -> None:
     """Open the target for writing (truncating it) and write the whole content: one blocking unit, for a worker thread."""
-    target.parent.mkdir(parents=True, exist_ok=True)
+    _mkdir_under_root(root, target.parent)
     with open(target, 'wb') as f:
         f.write(data)
 
@@ -585,6 +599,8 @@ def _replace_whole(
     prepare: Optional[Callable[[str], None]] = None,
     in_place: bool = True,
     keep_mode: bool = False,
+    *,
+    root: Path,
 ) -> None:
     """
     Store ``data`` as the whole file: written to a temporary beside the target, which then takes its name.
@@ -619,7 +635,7 @@ def _replace_whole(
             replaced = os.stat(target)
         except FileNotFoundError:
             pass
-    target.parent.mkdir(parents=True, exist_ok=True)
+    _mkdir_under_root(root, target.parent)
     descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX)
     try:
         with os.fdopen(descriptor, 'wb') as f:
@@ -643,7 +659,14 @@ def _replace_whole(
 
 
 def _replace_at_new_version(
-    target: Path, data: bytes, filename: str, before_ns: Optional[int], in_place: bool = False, keep_mode: bool = False
+    target: Path,
+    data: bytes,
+    filename: str,
+    before_ns: Optional[int],
+    in_place: bool = False,
+    keep_mode: bool = False,
+    *,
+    root: Path,
 ) -> str:
     """
     Replace the file whole with ``data`` at a version that moved past the replaced one: the versioned write's last step.
@@ -687,7 +710,7 @@ def _replace_at_new_version(
             )
 
     # Whole or nothing unless the caller allows the in-place copy past a reader's hold
-    _replace_whole(target, data, prepare=moved_on, in_place=in_place, keep_mode=keep_mode)
+    _replace_whole(target, data, prepare=moved_on, in_place=in_place, keep_mode=keep_mode, root=root)
 
     # The version moved (a rename keeps the temporary's time); a volume that did not keep it, or an in-place copy
     # that wrote a time no later than the replaced one, is moved on here, or the call fails naming what the file
@@ -707,9 +730,11 @@ def _replace_at_new_version(
     return str(after.st_mtime)
 
 
-#: How long a Windows lock is waited for before the call fails, and how often it is tried meanwhile
+#: How long a lock is waited for before the call fails, and how often it is tried meanwhile
 _LOCK_WAIT_SECONDS = 10.0
 _LOCK_RETRY_SECONDS = 0.05
+# macOS has EDEADLK without the EDEADLOCK alias; Windows and Linux share the same number for both
+_LOCK_TIMEOUT_ERRNO = getattr(errno, 'EDEADLOCK', errno.EDEADLK)
 
 if sys.platform == 'win32':
 
@@ -752,37 +777,71 @@ if sys.platform == 'win32':
     _ERROR_NOT_LOCKED = 158
 
 
-def _lock_blocking(lock_fd: int, shared: bool) -> None:
+def _raise_lock_timeout(shared: bool, filename: str) -> None:
+    """Log a warning (when ``filename`` is given) and raise the lock-timeout ``OSError``."""
+    kind = 'shared' if shared else 'exclusive'
+    msg = f'the {kind} lock was not granted in {_LOCK_WAIT_SECONDS:g} seconds: another holder kept it'
+    if filename:
+        from rocketlib import warning
+
+        warning(f'FilesystemStore: {filename}: {msg}')
+    raise OSError(_LOCK_TIMEOUT_ERRNO, msg) from None
+
+
+def _lock_blocking(
+    lock_fd: int,
+    shared: bool,
+    filename: str = '',
+    cancel: Optional[threading.Event] = None,
+) -> None:
     """
     Take a file's lock (``FilesystemStore._acquire_lock``'s rule), blocking: for a worker thread.
 
-    A shared lock is held by any number of readers at once; an exclusive lock is held alone. On Windows the lock
-    is the first byte of the lock file (``LockFileEx``), tried until it is granted or ``_LOCK_WAIT_SECONDS`` have
-    passed.
+    A shared lock is held by any number of readers at once; an exclusive lock is held alone. On every
+    platform the lock is polled non-blocking until it is granted, ``cancel`` is set, or
+    ``_LOCK_WAIT_SECONDS`` have passed (``fcntl.flock`` with ``LOCK_NB`` on POSIX; ``LockFileEx`` on
+    byte 0 on Windows). Returns cleanly without raising or warning if ``cancel`` is set first.
 
     Raises:
-        OSError: On Windows, when the lock was not granted in time (``errno.EDEADLOCK``), or the call failed.
+        OSError: When the lock was not granted in time (``_LOCK_TIMEOUT_ERRNO``), or the call failed.
     """
+    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
     if sys.platform != 'win32':
-        fcntl.flock(lock_fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        op = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
+        while cancel is None or not cancel.is_set():
+            try:
+                fcntl.flock(lock_fd, op)
+                return
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                    raise
+                if cancel is not None and cancel.is_set():
+                    return
+                if time.monotonic() >= deadline:
+                    _raise_lock_timeout(shared, filename)
+                if e.errno != errno.EINTR:
+                    if cancel is not None:
+                        cancel.wait(_LOCK_RETRY_SECONDS)
+                    else:
+                        time.sleep(_LOCK_RETRY_SECONDS)
         return
 
     handle = msvcrt.get_osfhandle(lock_fd)
     flags = _LOCKFILE_FAIL_IMMEDIATELY | (0 if shared else _LOCKFILE_EXCLUSIVE_LOCK)
-    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
-    while True:
+    while cancel is None or not cancel.is_set():
         if _lock_file_ex(handle, flags, 0, 1, 0, ctypes.byref(_Overlapped())):
             return
         error = ctypes.get_last_error()
         if error != _ERROR_LOCK_VIOLATION:
             raise ctypes.WinError(error)
+        if cancel is not None and cancel.is_set():
+            return
         if time.monotonic() >= deadline:
-            kind = 'shared' if shared else 'exclusive'
-            raise OSError(
-                errno.EDEADLOCK,
-                f'the {kind} lock was not granted in {_LOCK_WAIT_SECONDS:g} seconds: another holder kept it',
-            )
-        time.sleep(_LOCK_RETRY_SECONDS)
+            _raise_lock_timeout(shared, filename)
+        if cancel is not None:
+            cancel.wait(_LOCK_RETRY_SECONDS)
+        else:
+            time.sleep(_LOCK_RETRY_SECONDS)
 
 
 def _unlock_blocking(lock_fd: int) -> None:
@@ -835,16 +894,17 @@ def _os_path(path: Path) -> Path:
     return Path('\\\\?\\' + text)
 
 
-def _run_with_lock(lock_path: Path, shared: bool, fn):
+def _run_with_lock(lock_path: Path, shared: bool, fn, filename: str = ''):
     """Acquire ``lock_path``, run ``fn()``, and release/close in one blocking unit.
 
     Keeping acquire, I/O, and release on the same worker thread prevents
     ThreadPoolExecutor starvation deadlocks when concurrent tasks share a
-    lock stripe.
+    lock stripe. The wait is bounded (``_lock_blocking``: ``_LOCK_WAIT_SECONDS``);
+    ``filename`` is named in the timeout warning.
     """
     lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
     try:
-        _lock_blocking(lock_fd, shared=shared)
+        _lock_blocking(lock_fd, shared=shared, filename=filename)
         try:
             return fn()
         finally:
@@ -896,12 +956,17 @@ class FilesystemStore(IStore):
         if url.startswith('filesystem://'):
             self._root_path = Path(url[len('filesystem://') :])
         else:
-            raise ValueError(f'Invalid filesystem URL: {url}')
+            raise ValueError(f'Invalid filesystem URL: {store_display_url(url)}')
 
         # The canonical (Windows: \\?\-prefixed) root — every path in this
         # class derives from it by joining, so the whole store operates in
         # one spelling with no per-call-site handling.
         self._root_path = _os_path(self._root_path.resolve())
+        try:
+            self._root_established = self._root_path.is_dir()
+        except OSError:
+            self._root_established = False
+        self._root_missing_logged = False
 
         # The start-up sweep of stale temporaries, off the caller's thread
         self._sweep_lock = threading.Lock()
@@ -963,6 +1028,7 @@ class FilesystemStore(IStore):
         root = self._root_path
         what = f'The store folder {store_display_name(str(root))}'
         body = b'rocketride store probe'
+        established = self._root_established
         # The step in progress once the root's kind is known, so a failure names it ('' while looking at the path)
         step = {'name': ''}
 
@@ -995,7 +1061,7 @@ class FilesystemStore(IStore):
                 StorageError: The test file read back other bytes than were written.
             """
             found = nearest()
-            if found in ('file', 'under-a-file'):
+            if found in ('file', 'under-a-file') or (established and found == 'missing'):
                 return found
 
             # Make a missing root with its parents, as the store's first write would
@@ -1045,6 +1111,10 @@ class FilesystemStore(IStore):
             raise StoreUnavailable(
                 what, missing=False, reason='a path above it is a file, so the folder can never be made'
             )
+        if established and found == 'missing':
+            raise StoreUnavailable(what, missing=True, reason='the store root is missing; refusing to recreate it')
+        self._root_established = True
+        self._root_missing_logged = False
 
     async def write_file(self, filename: str, data: str) -> None:
         """
@@ -1067,19 +1137,27 @@ class FilesystemStore(IStore):
             StorageError: If the write fails.
         """
         try:
-            await asyncio.to_thread(_replace_whole, self._get_full_path(filename), data.encode('utf-8'), keep_mode=True)
+            self._ensure_root(create=True)
+            await asyncio.to_thread(
+                _replace_whole,
+                self._get_full_path(filename),
+                data.encode('utf-8'),
+                keep_mode=True,
+                root=self._root_path,
+            )
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 
     async def append_file(self, filename: str, data: str) -> None:
         """Append UTF-8 text to a file under its exclusive lock without rewriting existing bytes."""
         try:
+            self._ensure_root(create=True)
             full_path = self._get_full_path(filename)
             lock_path = self._lock_path(full_path)
             payload = data.encode('utf-8')
 
             def _append() -> None:
-                full_path.parent.mkdir(parents=True, exist_ok=True)
+                _mkdir_under_root(self._root_path, full_path.parent)
                 with open(full_path, 'ab') as f:
                     start_pos = f.tell()
                     try:
@@ -1092,7 +1170,7 @@ class FilesystemStore(IStore):
                             pass
                         raise
 
-            await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _append))
+            await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _append, filename))
         except StorageError:
             raise
         except Exception as e:
@@ -1102,12 +1180,27 @@ class FilesystemStore(IStore):
         """
         Read data from file.
 
-        Uses shared locking to prevent reading while write is in progress.
+        On POSIX every locked writer replaces the target atomically (``os.replace``), so reading opens the file
+        directly without taking the path lock (like ``read_bytes``); a reader sees either the previous or the new
+        whole file and is not stalled by a stuck lock holder. On Windows a conditional write can fall back to an
+        in-place copy past a reader's hold, so reads take a shared lock.
         """
         try:
+            self._ensure_root()
             full_path = self._get_full_path(filename)
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
+
+            if sys.platform != 'win32':
+                try:
+                    async with _open_shared(full_path, 'r', encoding='utf-8') as f:
+                        return await f.read()
+                except FileNotFoundError:
+                    self._ensure_root()
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
+
+            # Windows: a conditional write can fall back to an in-place copy past a reader, so read under the
+            # path's shared lock
             lock_path = self._lock_path(full_path)
 
             def _read() -> str:
@@ -1115,9 +1208,10 @@ class FilesystemStore(IStore):
                     with open(full_path, 'r', encoding='utf-8', opener=_READ_OPENER) as f:
                         return f.read()
                 except FileNotFoundError:
+                    self._ensure_root()
                     raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read)
+            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read, filename)
 
         except StorageError:
             raise
@@ -1131,6 +1225,7 @@ class FilesystemStore(IStore):
         Uses shared locking to prevent reading while write is in progress.
         """
         try:
+            self._ensure_root()
             full_path = self._get_full_path(filename)
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
@@ -1143,10 +1238,14 @@ class FilesystemStore(IStore):
                         mtime = os.fstat(f.fileno()).st_mtime
                     return (content, str(mtime))
                 except FileNotFoundError:
+                    self._ensure_root()
                     raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read_meta)
+            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read_meta, filename)
 
+        except FileNotFoundError as e:
+            self._ensure_root()
+            raise StorageNotFoundError(f'File not found: {filename}') from e
         except StorageError:
             raise
         except Exception as e:
@@ -1179,12 +1278,13 @@ class FilesystemStore(IStore):
             StorageError: If the write fails.
         """
         try:
+            self._ensure_root(create=True)
             full_path = self._get_full_path(filename)
             lock_path = self._lock_path(full_path)
             payload = data.encode('utf-8')
 
             def _write() -> str:
-                full_path.parent.mkdir(parents=True, exist_ok=True)
+                _mkdir_under_root(self._root_path, full_path.parent)
                 try:
                     before = full_path.stat()
                 except FileNotFoundError:
@@ -1204,9 +1304,10 @@ class FilesystemStore(IStore):
                     before.st_mtime_ns if before is not None else None,
                     in_place=True,
                     keep_mode=True,
+                    root=self._root_path,
                 )
 
-            return await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _write))
+            return await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _write, filename))
 
         except StorageError:
             raise
@@ -1220,6 +1321,7 @@ class FilesystemStore(IStore):
         Uses file locking to prevent race conditions during read-check-delete sequence.
         """
         try:
+            self._ensure_root()
             full_path = self._get_full_path(filename)
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
@@ -1229,6 +1331,7 @@ class FilesystemStore(IStore):
                 try:
                     st = full_path.stat()
                 except FileNotFoundError:
+                    self._ensure_root()
                     raise StorageNotFoundError(f'File not found: {filename}') from None
                 if expected_version is not None:
                     current_mtime = str(st.st_mtime)
@@ -1243,7 +1346,7 @@ class FilesystemStore(IStore):
                 except FileNotFoundError:
                     raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _delete))
+            await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _delete, filename))
 
         except StorageError:
             raise
@@ -1266,6 +1369,7 @@ class FilesystemStore(IStore):
         full_path = self._get_full_path(prefix.rstrip('/'))
         if full_path == self._root_path:
             raise StorageError('delete_tree cannot target the store root')
+        self._ensure_root()
 
         def remove_tree() -> int:
             """Count the files, then remove the tree — one blocking unit off the loop."""
@@ -1286,9 +1390,12 @@ class FilesystemStore(IStore):
             return count
 
         try:
-            return await asyncio.to_thread(remove_tree)
+            count = await asyncio.to_thread(remove_tree)
         except Exception as e:
             raise StorageError(f'Failed to delete tree {prefix}: {e}') from e
+        if count == 0:
+            self._ensure_root()
+        return count
 
     async def get_modified_time(self, filename: str) -> float:
         """Get the last modified time of a file as an epoch timestamp."""
@@ -1298,6 +1405,7 @@ class FilesystemStore(IStore):
     async def get_file_info(self, filename: str) -> dict:
         """Get file size and modification time in a single stat call."""
         try:
+            self._ensure_root()
             full_path = self._get_full_path(filename)
             if not full_path.is_file():
                 raise StorageNotFoundError(f'File not found: {filename}')
@@ -1329,7 +1437,8 @@ class FilesystemStore(IStore):
             StorageError: If the write fails.
         """
         try:
-            await asyncio.to_thread(_write_in_place, self._get_full_path(filename), data)
+            self._ensure_root(create=True)
+            await asyncio.to_thread(_write_in_place, self._get_full_path(filename), data, root=self._root_path)
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 
@@ -1362,7 +1471,8 @@ class FilesystemStore(IStore):
             StorageError: If the write fails.
         """
         try:
-            await asyncio.to_thread(_replace_whole, self._get_full_path(filename), data)
+            self._ensure_root(create=True)
+            await asyncio.to_thread(_replace_whole, self._get_full_path(filename), data, root=self._root_path)
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 
@@ -1408,6 +1518,7 @@ class FilesystemStore(IStore):
             VersionMismatchError: If the file is absent or at another version; nothing was written.
             StorageError: If the write fails (the message says when the new content landed nonetheless).
         """
+        self._ensure_root()
         full_path = self._get_full_path(filename)
         if not full_path.is_file():
             raise VersionMismatchError(filename=filename, expected_version=expected_version)
@@ -1417,7 +1528,7 @@ class FilesystemStore(IStore):
             """Lock, check, replace, move the version on, unlock: one blocking unit."""
             lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
             try:
-                _lock_blocking(lock_fd, shared=False)
+                _lock_blocking(lock_fd, shared=False, filename=filename)
                 try:
                     # 1. Only the version the caller read may be replaced (gone meanwhile: a mismatch too)
                     try:
@@ -1432,7 +1543,7 @@ class FilesystemStore(IStore):
                     # 2. The whole new content, as write_object stores it, its new version set before it takes
                     #    the name (a volume that keeps no time past the old one stops the write here, untouched),
                     #    and read back after it (_replace_at_new_version)
-                    return _replace_at_new_version(full_path, data, filename, before.st_mtime_ns)
+                    return _replace_at_new_version(full_path, data, filename, before.st_mtime_ns, root=self._root_path)
                 finally:
                     _unlock_blocking(lock_fd)
             finally:
@@ -1440,6 +1551,9 @@ class FilesystemStore(IStore):
 
         try:
             return await run_to_end(asyncio.to_thread(replace_at_version))
+        except VersionMismatchError:
+            self._ensure_root()
+            raise
         except StorageError:
             raise
         except Exception as e:
@@ -1473,7 +1587,7 @@ class FilesystemStore(IStore):
             # 1. The whole content in a temporary file in the target's own folder (one filesystem, so
             #    the link or rename stays atomic), under a short name of its own: a name built from the target's
             #    would pass the 255-byte filename limit for a long target the write itself supports
-            target.parent.mkdir(parents=True, exist_ok=True)
+            _mkdir_under_root(self._root_path, target.parent)
             descriptor, temporary = tempfile.mkstemp(
                 dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX
             )
@@ -1503,6 +1617,7 @@ class FilesystemStore(IStore):
                         pass
 
         try:
+            self._ensure_root(create=True)
             return await asyncio.to_thread(create, self._get_full_path(filename))
         except StorageError:
             raise
@@ -1523,11 +1638,12 @@ class FilesystemStore(IStore):
             StorageError: If the source is missing or the move fails.
         """
         try:
+            self._ensure_root()
             src_path = self._get_full_path(src)
             dst_path = self._get_full_path(dst)
             if not src_path.exists():
                 raise StorageNotFoundError(f'File not found: {src}')
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            _mkdir_under_root(self._root_path, dst_path.parent)
             await asyncio.to_thread(os.replace, str(src_path), str(dst_path))
         except StorageError:
             raise
@@ -1537,6 +1653,7 @@ class FilesystemStore(IStore):
     async def read_bytes(self, filename: str) -> bytes:
         """Read binary data from file."""
         try:
+            self._ensure_root()
             full_path = self._get_full_path(filename)
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
@@ -1563,6 +1680,7 @@ class FilesystemStore(IStore):
     async def _list_files(self, prefix: str, *, temporaries: bool) -> list:
         """List the files under the prefix, with or without this store's own temporary files."""
         try:
+            self._ensure_root()
             if prefix:
                 search_path = self._get_full_path(prefix)
             else:
@@ -1600,6 +1718,7 @@ class FilesystemStore(IStore):
     ) -> list:
         """List files and/or directories under prefix."""
         try:
+            self._ensure_root()
             search_path = self._get_full_path(prefix) if prefix else self._root_path
 
             if name_pattern and ('/' in name_pattern or '\\' in name_pattern):
@@ -1672,9 +1791,10 @@ class FilesystemStore(IStore):
         """
         temporary = None
         try:
+            self._ensure_root(create=True)
             # Step 1: the temporary, in the target's own folder (one filesystem, so the replace at close is one step)
             full_path = self._get_full_path(filename)
-            full_path.parent.mkdir(parents=True, exist_ok=True)
+            _mkdir_under_root(self._root_path, full_path.parent)
             descriptor, temporary = tempfile.mkstemp(
                 dir=str(full_path.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX
             )
@@ -1804,6 +1924,7 @@ class FilesystemStore(IStore):
         and this handle keeps reading the old file whole.
         """
         try:
+            self._ensure_root()
             full_path = self._get_full_path(filename)
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
@@ -1836,7 +1957,7 @@ class FilesystemStore(IStore):
     # Private Methods
     # =========================================================================
 
-    async def _acquire_lock(self, lock_fd: int, shared: bool = False) -> None:
+    async def _acquire_lock(self, lock_fd: int, shared: bool = False, filename: str = '') -> None:
         """
         Acquire file lock (platform-specific).
 
@@ -1844,14 +1965,76 @@ class FilesystemStore(IStore):
             lock_fd: File descriptor for lock file
             shared: If True, acquire shared lock (multiple readers).
                    If False, acquire exclusive lock (single writer).
+            filename: Optional store-relative path named in the timeout warning.
 
-        Note: on Windows the wait is bounded (``_LOCK_WAIT_SECONDS``); elsewhere it lasts until granted.
+        Note: the wait is bounded (``_LOCK_WAIT_SECONDS``) on every platform. On cancellation,
+        the worker thread is signalled to stop and awaited before returning so the caller's
+        ``finally`` never closes ``lock_fd`` while ``_lock_blocking`` is still using it.
         """
-        await asyncio.get_event_loop().run_in_executor(None, _lock_blocking, lock_fd, shared)
+        cancel = threading.Event()
+        future = asyncio.get_event_loop().run_in_executor(None, _lock_blocking, lock_fd, shared, filename, cancel)
+        try:
+            await asyncio.shield(future)
+        except BaseException:
+            cancel.set()
+            try:
+                await run_to_end(future)
+            except (OSError, asyncio.CancelledError):
+                pass
+            raise
 
     async def _release_lock(self, lock_fd: int) -> None:
         """Release file lock (platform-specific)."""
         await asyncio.get_event_loop().run_in_executor(None, _unlock_blocking, lock_fd)
+
+    def _log_root_unavailable(self, detail: str) -> None:
+        """Log once per outage when the established store root disappears or stops being a directory."""
+        if self._root_missing_logged:
+            return
+        from rocketlib import warning
+
+        self._root_missing_logged = True
+        warning(f'FilesystemStore: store root {store_display_name(str(self._root_path))} {detail}')
+
+    def _ensure_root(self, *, create: bool = False) -> None:
+        """
+        Verify the store root directory is still present once established.
+
+        An unprobed store whose root has never existed yet still creates it on the first write
+        (matching ``probe()``). Once the root has been seen as a directory (at init, after
+        ``probe()``, or after the first write), it is never silently recreated if it disappears
+        or is replaced by a non-directory; calls fail with ``StorageError`` naming the store.
+        """
+        try:
+            mode = self._root_path.stat().st_mode
+        except FileNotFoundError:
+            if not self._root_established:
+                if create:
+                    try:
+                        self._root_path.mkdir(parents=True, exist_ok=True)
+                    except OSError as e:
+                        detail = e.strerror or type(e).__name__
+                        self._log_root_unavailable(f'is unavailable: {detail}')
+                        raise StorageError(f'The filesystem store root is unavailable: {detail}') from None
+                    self._root_established = True
+                    self._root_missing_logged = False
+                return
+            self._log_root_unavailable('is missing; refusing to recreate it')
+            raise StorageError('The filesystem store root is missing') from None
+        except NotADirectoryError:
+            self._log_root_unavailable('is not a directory')
+            raise StorageError('The filesystem store root is not a directory') from None
+        except OSError as e:
+            detail = e.strerror or type(e).__name__
+            self._log_root_unavailable(f'is unavailable: {detail}')
+            raise StorageError(f'The filesystem store root is unavailable: {detail}') from None
+
+        if not stat.S_ISDIR(mode):
+            self._log_root_unavailable('is not a directory')
+            raise StorageError('The filesystem store root is not a directory')
+
+        self._root_established = True
+        self._root_missing_logged = False
 
     def _get_full_path(self, path: str) -> Path:
         """Convert relative path to full filesystem path (canonical spelling)."""
@@ -1900,7 +2083,7 @@ class FilesystemStore(IStore):
         # wait for each other, and nothing is lost
         relative = fold_path(full_path.relative_to(self._root_path).as_posix())
         folder = self._root_path / _LOCK_DIR
-        folder.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(exist_ok=True)
         stripe = int.from_bytes(hashlib.sha256(relative.encode('utf-8')).digest()[:2], 'big') % _LOCK_STRIPES
         return folder / f'stripe-{stripe:03d}.lock'
 

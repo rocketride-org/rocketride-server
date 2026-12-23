@@ -125,9 +125,19 @@ always registered and answers 404 while the variable is unset.
   its host filesystem.
 - **`send_files` is local-engine only.** Unlike the `store_*` tools (which are
   scoped to the caller's account file store), `send_files` reads its paths on
-  the machine the engine runs on, so it is offered only on a loopback bind.
-  On any other bind it is not listed and calls to it are refused; see its
-  [reference entry](/connect/mcp/http/tools#send_files).
+  the machine the engine runs on, so it is offered only on a loopback bind and
+  only for direct loopback requests (loopback peer, literal loopback `Host`
+  (and `Origin`, when present), and no proxy forwarding headers such as
+  `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`,
+  `True-Client-IP`, or `Via`). On any other bind or request it is not listed
+  and calls to it are refused; see its
+  [reference entry](/connect/mcp/http/tools#send_files). A raw TCP proxy or
+  tunnel that adds no forwarding headers cannot stop a remote caller from
+  spoofing `Host: localhost`, and an HTTP proxy that rewrites `Host` to
+  loopback without adding forwarding headers looks like a direct local client.
+  When exposing an engine behind a proxy or tunnel, always bind a non-loopback
+  host to disable `send_files` unconditionally and restrict that port to the
+  proxy.
 - **Credential names, never values**: integration-readiness tools report
   which connection a node needs and whether you have one; a secret never transits MCP.
 - **No rate limiting** is applied at the MCP layer; put the endpoint behind

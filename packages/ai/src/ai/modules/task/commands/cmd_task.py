@@ -206,6 +206,11 @@ class TaskCommands(DAPConn):
             # is billed under or whose team layer it runs with
             trusted = getattr(self, '_trusted_attribution', None)
 
+            # Defense in depth: an internal caller that re-dispatches to on_execute without
+            # going through TaskConn.on_receive still cannot run execute for a scoped key.
+            if trusted is None and getattr(info, 'endpoints', None) is not None:
+                raise PermissionError('Command not permitted for an API key with an endpoints scope')
+
             # A deployment run never names an app's pipe (R252): its artifact is the pipe
             by_reference = None
             if trusted is not None and args.get(APP_ARGUMENT) is not None:
@@ -392,7 +397,13 @@ class TaskCommands(DAPConn):
         try:
             control_id = self.get_token_slot(request)
 
-            # The control by its id, re-checked against the caller with task.control
+            # Preflight endpoints-scoped keys before control lookup so a reduced
+            # endpoint key cannot probe control ids. Unscoped credentials rely on
+            # get_control -> _verify_control, which keeps an owner able to stop
+            # their own user-owned run even after switching to an org without
+            # task.control (control_by_id still hides unknown vs foreign ids).
+            if getattr(self._account_info, 'endpoints', None) is not None:
+                self.verify_permission('task.control')
             control = self.get_control(request, 'task.control')
 
             # Log the termination request

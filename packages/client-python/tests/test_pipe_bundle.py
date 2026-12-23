@@ -30,12 +30,14 @@ import os
 import zipfile
 
 import pytest
+from linear_time import assert_linear_time
 
 from rocketride._app_scaffold import PLACEHOLDER_ICON_SVG
 from rocketride._pipe_bundle import (
     MAX_PIPE_BUNDLE_BYTES,
     MAX_PIPE_BUNDLE_FILES,
     PIPE_ICON_SVG,
+    _decode_attribute,
     default_store_block,
     pack_pipe,
     pipe_store_files,
@@ -207,6 +209,44 @@ def test_store_files_resolve_against_the_readme_relative_to_the_pipe():
     )
     assert files == {'declared': ['docs/README.md', 'icon.svg'], 'referenced': ['images/a.png', 'docs/b.png']}
     assert pipe_store_files(None, None, None) == {'declared': [], 'referenced': []}
+
+
+def test_scan_readme_references_handles_oversized_and_zero_padded_character_references():
+    huge_dec = f'&#{"9" * 5000};'
+    huge_hex = f'&#x{"f" * 5000};'
+    assert _decode_attribute(f'{huge_dec}.png') == f'{huge_dec}.png'
+    assert _decode_attribute(f'{huge_hex}.png') == f'{huge_hex}.png'
+    assert _decode_attribute('&#00000065;&#x00000042;.png') == 'AB.png'
+    assert _decode_attribute('&#0000;.png') == '&#0000;.png'
+    assert scan_readme_references(f'<img src="a{huge_dec}.png"> <img src="&#00000065;.png">') == ['a&', 'A.png']
+
+
+def test_pipe_store_files_deduplicates_in_linear_time():
+    def build(count: int) -> str:
+        return ' '.join(f'![i](a{i}.png)' for i in range(count))
+
+    assert_linear_time(lambda md: pipe_store_files(None, md, 'docs/README.md'), build(2_500), build(10_000))
+
+
+def test_scan_readme_references_handles_unclosed_delimiters_in_linear_time():
+    assert scan_readme_references('<img alt="a > b" src="gt.png"> <img alt="a < b" src="lt.png">') == [
+        'gt.png',
+        'lt.png',
+    ]
+    assert scan_readme_references('[![badge](a.png)](https://example.com)') == ['a.png']
+
+    def build(count: int):
+        return (
+            '<img ' * count,
+            '<img ' * count + 'alt=">',
+            '<img ' * count + "alt='>",
+            '<img alt="x" ' * count,
+            '[' * count,
+            '[\n' * count,
+            '[](' * count,
+        )
+
+    assert_linear_time(lambda samples: [scan_readme_references(s) for s in samples], build(5_000), build(20_000))
 
 
 def test_pack_takes_the_pipe_declared_and_referenced_files_nothing_else_deterministically(tmp_path):
@@ -598,6 +638,93 @@ def test_pack_enforces_bundle_file_count_and_unpacked_byte_caps(tmp_path):
         pack_pipe(str(big_dir / 'big.pipe'))
 
 
+@pytest.mark.parametrize(
+    'rel,kind',
+    [
+        ('.env', r'is a \.env file'),
+        ('.env.local', r'is a \.env file'),
+        ('.envrc', r'is a \.env file'),
+        ('sub/.env', r'is a \.env file'),
+        ('.dev.vars', 'is a credentials file'),
+    ],
+)
+def test_pack_refuses_readme_linked_env_and_credentials_files(tmp_path, rel, kind):
+    folder = _folder(
+        tmp_path,
+        'env',
+        {'env.pipe': _pipe_json({'readme': 'README.md'}), 'README.md': f'[cfg]({rel})', rel: 'SECRET=1'},
+    )
+    with pytest.raises(ValueError, match=kind):
+        pack_pipe(os.path.join(folder, 'env.pipe'))
+
+
+def test_pack_refuses_declared_and_symlinked_env_files_and_allows_example(tmp_path):
+    for key in ('readme', 'icon'):
+        folder = _folder(tmp_path, f'decl_{key}', {'p.pipe': _pipe_json({key: '.env'}), '.env': 'SECRET=1'})
+        with pytest.raises(ValueError, match=r'\.env is a \.env file'):
+            pack_pipe(os.path.join(folder, 'p.pipe'))
+
+    example = _folder(
+        tmp_path,
+        'example',
+        {'p.pipe': _pipe_json({'readme': 'README.md'}), 'README.md': '[tpl](.env.example)', '.env.example': 'KEY='},
+    )
+    assert '.env.example' in pack_pipe(os.path.join(example, 'p.pipe')).files
+
+    sym = _folder(
+        tmp_path,
+        'sym',
+        {'p.pipe': _pipe_json({'readme': 'README.md'}), 'README.md': '[n](notes.txt)', '.env': 'SECRET=1'},
+    )
+    try:
+        os.symlink(os.path.join(sym, '.env'), os.path.join(sym, 'notes.txt'))
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks are not available to this process')
+    with pytest.raises(ValueError, match=r'\.env is a \.env file'):
+        pack_pipe(os.path.join(sym, 'p.pipe'))
+
+
+def test_pack_refuses_token_bearing_npmrc_and_allows_token_free(tmp_path):
+    token = _folder(
+        tmp_path,
+        'npmrc_token',
+        {
+            'p.pipe': _pipe_json({'readme': 'README.md'}),
+            'README.md': '[rc](.npmrc)',
+            '.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+        },
+    )
+    with pytest.raises(ValueError, match=r'\.npmrc holds a registry credential'):
+        pack_pipe(os.path.join(token, 'p.pipe'))
+
+    clean = _folder(
+        tmp_path,
+        'npmrc_clean',
+        {
+            'p.pipe': _pipe_json({'readme': 'README.md'}),
+            'README.md': '[rc](.npmrc)',
+            '.npmrc': 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n',
+        },
+    )
+    assert '.npmrc' in pack_pipe(os.path.join(clean, 'p.pipe')).files
+
+    sym = _folder(
+        tmp_path,
+        'npmrc_sym',
+        {
+            'p.pipe': _pipe_json({'readme': 'README.md'}),
+            'README.md': '[n](notes.txt)',
+            '.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+        },
+    )
+    try:
+        os.symlink(os.path.join(sym, '.npmrc'), os.path.join(sym, 'notes.txt'))
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks are not available to this process')
+    with pytest.raises(ValueError, match=r'\.npmrc holds a registry credential'):
+        pack_pipe(os.path.join(sym, 'p.pipe'))
+
+
 def test_scaffold_writes_the_pipe_with_the_default_block_a_readme_and_assets_and_no_icon(tmp_path):
     created = scaffold_pipe(str(tmp_path), 'ingest', name='Document ingest')
     assert created == {
@@ -690,3 +817,9 @@ def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
 def test_any_other_store_version_is_refused(version):
     with pytest.raises(ValueError, match='store.version must be a version'):
         validate_store_block({'version': version})
+
+
+def test_pipe_store_files_preserves_opposite_quote_titles_and_escaped_brackets():
+    readme = '![x](chart.png "Bob\'s chart")\n![y](plot.png \'say "hi"\')\n![d][a\\[b]\n\n[a\\[b]: diagram.png\n'
+    found = pipe_store_files({'version': '1.0.0', 'readme': 'README.md'}, readme, 'README.md')
+    assert set(found['referenced']) == {'chart.png', 'plot.png', 'diagram.png'}

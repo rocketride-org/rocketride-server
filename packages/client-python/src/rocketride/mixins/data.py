@@ -185,6 +185,8 @@ class DataMixin(DAPClient):
             self._stream_seq = 0
             # One write of the pipe at a time (_one_write); made on first use, in the loop that writes
             self._write_lock: Optional[asyncio.Lock] = None
+            # Background cancel started by a cancelled write_streamed(), so _close_interrupted() does not duplicate it
+            self._pending_cancel: Optional[asyncio.Future] = None
 
         def _one_write(self) -> 'asyncio.Lock':
             """
@@ -548,6 +550,7 @@ class DataMixin(DAPClient):
                     # The caller's task is ending and cannot wait here: the cancel is sent on its own
                     task = asyncio.ensure_future(self._cancel_interrupted())
                     task.add_done_callback(lambda done: done.cancelled() or done.exception())
+                    self._pending_cancel = task
                 else:
                     await self._cancel_interrupted()
                 raise
@@ -560,6 +563,18 @@ class DataMixin(DAPClient):
                 await self.cancel()
             except Exception:
                 pass  # The pipe may already have ended; the stream's own error is what the caller gets
+
+        async def _close_interrupted(self) -> None:
+            """Cancel and close the pipe after a cancelled send; cleanup errors change nothing."""
+            pending, self._pending_cancel = self._pending_cancel, None
+            if pending is not None:
+                await asyncio.gather(pending, return_exceptions=True)
+            else:
+                await self._cancel_interrupted()
+            try:
+                await self.close()
+            except Exception:
+                pass  # Ignore cleanup errors
 
         async def close(self) -> PIPELINE_RESULT:
             """
@@ -975,6 +990,12 @@ class DataMixin(DAPClient):
                 await pipe.write(buffer)
             return await pipe.close()
 
+        except asyncio.CancelledError:
+            # The caller's task is ending and cannot wait here: cancel and close on their own
+            if pipe.is_opened and not pipe._closed:
+                task = asyncio.ensure_future(pipe._close_interrupted())
+                task.add_done_callback(lambda done: done.cancelled() or done.exception())
+            raise
         except Exception:
             # Clean up pipe on any error
             if pipe.is_opened:

@@ -502,6 +502,69 @@ describe('packPipe', () => {
 		fs.appendFileSync(path.join(bigDir, names[names.length - 1]), Buffer.from([0]));
 		expect(() => packPipe(path.join(bigDir, 'big.pipe'))).toThrow(new RegExp(`${MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit`));
 	});
+
+	it('refuses README-linked and declared env/credentials files while allowing .env.example', () => {
+		for (const [rel, pattern] of [
+			['.env', /is a \.env file/],
+			['.env.local', /is a \.env file/],
+			['.envrc', /is a \.env file/],
+			['sub/.env', /is a \.env file/],
+			['.dev.vars', /is a credentials file/],
+		] as const) {
+			const folder = folderOf(`env-${rel.replace(/[^a-z0-9]/gi, '_')}`, {
+				'env.pipe': pipeJson({ readme: 'README.md' }),
+				'README.md': `[cfg](${rel})`,
+				[rel]: 'SECRET=1',
+			});
+			expect(() => packPipe(path.join(folder, 'env.pipe'))).toThrow(pattern);
+		}
+		for (const key of ['readme', 'icon'] as const) {
+			const folder = folderOf(`decl-${key}`, { 'p.pipe': pipeJson({ [key]: '.env' }), '.env': 'SECRET=1' });
+			expect(() => packPipe(path.join(folder, 'p.pipe'))).toThrow(/\.env is a \.env file/);
+		}
+		const example = folderOf('example', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[tpl](.env.example)',
+			'.env.example': 'KEY=',
+		});
+		expect(packPipe(path.join(example, 'p.pipe')).files).toContain('.env.example');
+	});
+
+	fileLinkCase.run(`refuses a symlink inside the pipe directory targeting .env${fileLinkCase.why}`, () => {
+		const folder = folderOf('sym-env', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[n](notes.txt)',
+			'.env': 'SECRET=1',
+		});
+		fs.symlinkSync(path.join(folder, '.env'), path.join(folder, 'notes.txt'), 'file');
+		expect(() => packPipe(path.join(folder, 'p.pipe'))).toThrow(/\.env is a \.env file/);
+	});
+
+	it('refuses a token-bearing .npmrc and allows a token-free .npmrc', () => {
+		const token = folderOf('npmrc-token', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[rc](.npmrc)',
+			'.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+		});
+		expect(() => packPipe(path.join(token, 'p.pipe'))).toThrow(/\.npmrc holds a registry credential/);
+
+		const clean = folderOf('npmrc-clean', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[rc](.npmrc)',
+			'.npmrc': 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n',
+		});
+		expect(packPipe(path.join(clean, 'p.pipe')).files).toContain('.npmrc');
+	});
+
+	fileLinkCase.run(`refuses a symlink inside the pipe directory targeting a token-bearing .npmrc${fileLinkCase.why}`, () => {
+		const folder = folderOf('sym-npmrc', {
+			'p.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': '[n](notes.txt)',
+			'.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+		});
+		fs.symlinkSync(path.join(folder, '.npmrc'), path.join(folder, 'notes.txt'), 'file');
+		expect(() => packPipe(path.join(folder, 'p.pipe'))).toThrow(/\.npmrc holds a registry credential/);
+	});
 });
 
 describe('scaffoldPipe', () => {

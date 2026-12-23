@@ -35,6 +35,7 @@ from types import MethodType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import asyncio
 import json
 
 import pytest
@@ -401,6 +402,60 @@ class TestPublish:
         assert account_stub.set_artifact_state.await_args.args[:4] == ('org-1', 'acme.proj-1', 3, 'ready')
         account_stub.deployments_versions.assert_not_awaited()
         assert resp['body']['artifact']['state'] == 'ready'
+
+    @pytest.mark.asyncio
+    async def test_the_upload_lease_is_held_across_the_content_write(self, account_stub, monkeypatch, tmp_path):
+        """A peer's restart scan during the content write leaves the leased 'private' row and its content alone."""
+        from ai.account.deployment_backend import FileDeploymentBackend
+        from ai.account.store_providers.filesystem import FilesystemStore
+        from ai.modules.task.commands import cmd_deploy
+
+        store = FilesystemStore(f'filesystem://{tmp_path}')
+        backend = FileDeploymentBackend(store)
+        account_stub.review_ladder = False
+        account_stub._deployment_backend = lambda: backend
+
+        async def publish(org, project, artifact, actor, comment='', metadata=None):
+            return await backend.publish(org, project, artifact, actor, comment, metadata=metadata)
+
+        account_stub.deployments_publish = AsyncMock(side_effect=publish)
+        account_stub.set_artifact_state = AsyncMock(side_effect=backend.set_artifact_state)
+        account_stub.deployments_versions = AsyncMock(side_effect=backend.versions)
+        content = 'orgs/org-1/files/partial-content.txt'
+        writing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocking_write(*_args, **_kwargs):
+            await store.write_file(content, 'partial')
+            writing.set()
+            await release.wait()
+            return []
+
+        monkeypatch.setattr(cmd_deploy, 'write_pipe_content', blocking_write)
+        conn = _make_conn(_account_info())
+        # The real registry checks the pipe: it needs a source to start it
+        webhook = {
+            'id': 'webhook_1',
+            'provider': 'rocketride.webhook',
+            'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+        }
+        pipe = {**LISTED, 'source': 'webhook_1', 'components': [webhook]}
+        door = asyncio.create_task(conn._deploy_add_pipe({}, {'data': _bundle(pipe, {'docs/README.md': '# x'})}))
+        await asyncio.wait_for(writing.wait(), 5)
+
+        peer = FileDeploymentBackend(store)
+        assert await peer.fail_incomplete_deploys('org-1', {'userId': 'peer'}) == 0
+        rows = await peer.versions('org-1', 'acme.proj-1')
+        assert [r['state'] for r in rows] == ['private']
+        assert rows[0].get('uploadLeaseId')
+        assert len(list((tmp_path / 'orgs/org-1/files/.deployments').glob('.upload-*.lease'))) == 1
+        assert (tmp_path / content).exists()
+
+        release.set()
+        resp = await asyncio.wait_for(door, 5)
+        assert resp['body']['artifact']['state'] == 'ready'
+        assert [r['state'] for r in await peer.versions('org-1', 'acme.proj-1')] == ['ready']
+        assert not list((tmp_path / 'orgs/org-1/files/.deployments').glob('.upload-*.lease'))
 
     @pytest.mark.asyncio
     async def test_a_failed_content_write_lands_on_failed_without_a_review_ladder(self, account_stub, monkeypatch):
@@ -1665,6 +1720,7 @@ class TestPersonalDeploy:
         # the membership here carries ZERO permissions, so any permission
         # path would raise — binding still succeeds into =user/<uid>, and the
         # publisher's dev team is STAMPED as the absolute billing team.
+        account_stub.deployments_versions.return_value = [{'version': 1}]
         conn = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '@me', 'version': 1})
         args = account_stub.deployments_deploy.await_args.args
@@ -1685,6 +1741,7 @@ class TestPersonalDeploy:
     async def test_team_deploy_stamps_its_own_team(self, account_stub):
         # A team audience is unambiguous — it bills itself, stamped at
         # pointer time so every row carries the one absolute answer.
+        account_stub.deployments_versions.return_value = [{'version': 1}]
         conn = _make_conn(_account_info())
         await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': '=team/team-1', 'version': 1})
         args = account_stub.deployments_deploy.await_args.args

@@ -59,6 +59,7 @@ import threading
 from collections import OrderedDict
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
+from rocketride._json_numbers import dumps_json
 from rocketride._log_codec import DELTA_KEY, SegmentDecoder, apply_shallow_delta, shallow_delta
 
 from .run_log_seal import client_chunk, client_record
@@ -221,7 +222,7 @@ def _lines(data: bytes) -> List[bytes]:
 
 def _line(obj: Dict[str, Any], ending: str) -> str:
     """A record as the writer writes it (compact JSON), with the line's own ending."""
-    return json.dumps(obj, separators=(',', ':'), default=str) + ending
+    return dumps_json(obj, separators=(',', ':'), default=str) + ending
 
 
 def reader_view_segment(raw: bytes, start: int, end: int, reader_user_id: str, *, view: str) -> str:
