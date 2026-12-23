@@ -365,6 +365,17 @@ def test_project_status_passes_a_private_engines_counts_through_with_the_availab
     assert body['completedCount'] == 5 and body['errors'] == ['e'] and 'availability' in body['engine']
 
 
+@pytest.mark.parametrize('shared', [True, False], ids=['shared-engine', 'private-engine'])
+def test_project_status_counts_the_controls_own_requests_still_in_flight(shared):
+    control = TaskControl()
+    control.task = SimpleNamespace(dormant_reason=None, state=None, is_live=True)
+    control.engine_starting = False
+    control.stats = ControlStats(totalCount=4, completedCount=2, failedCount=1)
+    assert control.project_status({'totalCount': 99}, shared=shared)['inFlightCount'] == 1
+    control.stats.completedCount += 1
+    assert control.project_status({'totalCount': 99}, shared=shared)['inFlightCount'] == 0
+
+
 def test_project_status_scrubs_a_shared_engines_diagnostics_metrics_and_tokens():
     """A holder of a shared engine sees its own counts; the engine's resource and token totals are platform signal."""
     control = TaskControl()

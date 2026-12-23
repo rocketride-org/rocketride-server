@@ -49,6 +49,7 @@ Usage::
 """
 
 import os
+import re
 import secrets
 import signal
 import socket
@@ -288,6 +289,51 @@ async def _lifespan(app: FastAPI):
         await server._on_shutdown()
 
 
+# The MCP upload route (ai.modules.mcp.apps.UPLOAD_PATH), the one door MCP Apps widgets send to.
+_WIDGET_UPLOAD_PREFIX = '/mcp/upload/'
+
+
+class WidgetUploadCORS:
+    """CORS for MCP Apps widgets on the upload route only, and without credentials.
+
+    Widgets run on their hosts' sandbox origins (Claude's ``*.claudemcpcontent.com``, ChatGPT's
+    ``*.web-sandbox.oaiusercontent.com``), listed in ``RR_CORS_WIDGET_ORIGINS``, comma-separated,
+    where ``*`` stands for one host label. A request from one of them to the upload route gets its
+    preflight answered here and ``Access-Control-Allow-Origin`` on its response, never
+    ``Access-Control-Allow-Credentials``: the upload link authorizes itself, so nothing else opens
+    to a widget origin. Every other request passes through to the engine's own CORS.
+    """
+
+    def __init__(self, app: Any, origins: List[str]):
+        self.app = app
+        self.origins = re.compile('|'.join(re.escape(origin).replace(r'\*', '[a-z0-9-]+') for origin in origins))
+
+    async def __call__(self, scope: Dict[str, Any], receive: Callable, send: Callable) -> None:
+        headers = dict(scope.get('headers') or []) if scope['type'] == 'http' else {}
+        origin = headers.get(b'origin', b'').decode('latin-1')
+        if not scope.get('path', '').startswith(_WIDGET_UPLOAD_PREFIX) or not self.origins.fullmatch(origin):
+            await self.app(scope, receive, send)
+            return
+        allow = [(b'access-control-allow-origin', origin.encode('latin-1')), (b'vary', b'Origin')]
+        if scope['method'] == 'OPTIONS' and b'access-control-request-method' in headers:
+            preflight = [
+                (b'access-control-allow-methods', b'PUT, POST'),
+                (b'access-control-allow-headers', b'content-type'),
+                (b'access-control-max-age', b'600'),
+            ]
+            await send({'type': 'http.response.start', 'status': 204, 'headers': allow + preflight})
+            await send({'type': 'http.response.body', 'body': b''})
+            return
+
+        async def send_allowed(message: Dict[str, Any]) -> None:
+            if message['type'] == 'http.response.start':
+                kept = [(k, v) for k, v in message.get('headers', []) if not k.lower().startswith(b'access-control-')]
+                message = {**message, 'headers': kept + allow}
+            await send(message)
+
+        await self.app(scope, receive, send_allowed)
+
+
 class WebServer:
     """
     Manage and run a FastAPI web server with exception handling, SSL support, and event loop management.
@@ -422,6 +468,14 @@ class WebServer:
                 allow_methods=['*'],
                 allow_headers=['*'],
             )
+
+        # MCP Apps widgets may send to the upload route only. Added after the CORS above, so it
+        # sits outside it and answers the widgets' preflights itself.
+        widget_origins = [
+            o.strip().lower() for o in os.environ.get('RR_CORS_WIDGET_ORIGINS', '').split(',') if o.strip()
+        ]
+        if widget_origins:
+            self.app.add_middleware(WidgetUploadCORS, origins=widget_origins)
 
         # Compress responses. Without it the engine served the shell's ~4MB of
         # JavaScript raw, which is what a CDN was put in front of it to hide
