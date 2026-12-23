@@ -113,7 +113,6 @@ engine:
 
   # -- Extra environment variables for engine pods (key-value pairs added to ConfigMap)
   env:
-    {}
     # -- Account file store backend. REQUIRED for any multi-replica deployment:
     # left unset, the chart sets it to filesystem://<engine.store.mountPath>,
     # the store volume of each pod, so each pod gets its own private copy and

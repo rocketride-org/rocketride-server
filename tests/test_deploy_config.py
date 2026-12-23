@@ -355,9 +355,18 @@ def test_helm_does_not_configure_unread_database_env_vars():
         assert not unread.search(text), f'{path.relative_to(ROOT)} configures unread database env vars'
 
 
+def test_helm_store_url_example_parses_once_uncommented():
+    """Uncommenting the RR_STORE_URL example under engine.env, as the README asks before scaling out, gives valid YAML."""
+    text = (CHART / 'values.yaml').read_text(encoding='utf-8')
+    example = "    # RR_STORE_URL: 's3://my-bucket/rocketride'\n"
+    assert text.count(example) == 1
+    values = yaml.safe_load(text.replace(example, "    RR_STORE_URL: 's3://my-bucket/rocketride'\n"))
+    assert values['engine']['env'] == {'RR_STORE_URL': 's3://my-bucket/rocketride'}
+
+
 def test_helm_does_not_ship_unread_log_level_or_worker_threads():
     """Helm chart files and Kubernetes docs do not advertise unread LOG_LEVEL/WORKER_THREADS."""
-    assert _values()['engine']['env'] == {}
+    assert not _values()['engine']['env']
     assert 'data: {}' in (TEMPLATES / 'configmap.yaml').read_text(encoding='utf-8')
     helm_dir = ROOT / 'deploy' / 'helm'
     dead = re.compile(r'\b(LOG_LEVEL|WORKER_THREADS)\b|log level,\s*worker threads', re.IGNORECASE)
