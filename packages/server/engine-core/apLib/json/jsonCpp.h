@@ -868,6 +868,9 @@ public:
     //
     // Equivalent to jsonvalue[jsonvalue.size()] = value;
     Value& append(const Value& value);
+#if JSON_HAS_RVALUE_REFERENCES
+    Value& append(Value&& value);
+#endif
 
     /** \brief Access an object value by name, create a null member if it does
      not exist.
