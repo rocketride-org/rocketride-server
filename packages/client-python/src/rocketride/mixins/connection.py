@@ -362,7 +362,10 @@ class ConnectionMixin(DAPClient):
             # the old transport finishes, but a message handler of the DRAINING transport gets here
             # first -- it does not wait, by design -- so the old socket's `_authenticated` would
             # still be set and `login()` would return its cached `_connect_result` without sending
-            # `auth` on the new connection at all.
+            # `auth` on the new connection at all. Its `_transport_closed` will also skip
+            # `on_disconnected` once replaced, so clear the old transport's open pipe callbacks now.
+            if self._transport is not None:
+                self._clear_session_pipes()
             self._authenticated = False
             self._connect_result = None
             self._transport = TransportWebSocket(uri=self._uri)
@@ -446,9 +449,16 @@ class ConnectionMixin(DAPClient):
         if end is not None:
             end()
 
+    def _clear_session_pipes(self) -> None:
+        """Clear open DataPipe SSE callbacks when a session or transport ends."""
+        clear = getattr(self, '_clear_sse_pipe_callbacks', None)
+        if clear is not None:
+            clear()
+
     async def _internal_logout(self) -> None:
         """Send ``deauth`` DAP command to revert to unauthenticated."""
         self._monitor_session_ends()
+        self._clear_session_pipes()
         if not self._authenticated or not self._transport or not self._transport.is_connected():
             return
         try:
@@ -637,6 +647,7 @@ class ConnectionMixin(DAPClient):
         self._desired_state = 'detached'
         self._clear_reconnect_timer()
         self._monitor_session_ends()
+        self._clear_session_pipes()
         self._authenticated = False
         self._connect_result = None
         if self._transport and self._transport.is_connected():
