@@ -228,6 +228,7 @@ export function truncationOf(result: Partial<Pick<ReadQueryResult, 'rows' | 'tru
 
 /** The words for each cap the node names. */
 const CAP_NOUNS = new Map([['rows', 'row'], ['nodes', 'graph node'], ['relationships', 'relationship']]);
+const capNoun = (by: string | null): string => (by === null ? 'size' : (CAP_NOUNS.get(by) ?? by));
 
 /**
  * The sentence for a cut result.
@@ -238,8 +239,18 @@ const CAP_NOUNS = new Map([['rows', 'row'], ['nodes', 'graph node'], ['relations
 export function truncationText(truncation: ITruncation): string | null {
 	if (!truncation.truncated) return null;
 	if (truncation.by === 'rows') return `Only the first ${truncation.shown} rows are shown.`;
-	const noun = truncation.by === null ? 'size' : (CAP_NOUNS.get(truncation.by) ?? truncation.by);
-	return `The result was cut at the node's ${noun} cap, so the rows after it are not shown.`;
+	return `The result was cut at the node's ${capNoun(truncation.by)} cap, so the rows after it are not shown.`;
+}
+
+/**
+ * The sentence for a table without rows. The node drops the row that passes a
+ * cap, so a cut reply that kept no rows had a first row that passed it alone.
+ *
+ * @param truncation - From truncationOf.
+ * @returns The sentence.
+ */
+export function emptyText(truncation: ITruncation): string {
+	return truncation.truncated && truncation.shown === 0 ? `The first row alone passed the node's ${capNoun(truncation.by)} cap, so it was dropped.` : 'The query returned no rows.';
 }
 
 // =============================================================================

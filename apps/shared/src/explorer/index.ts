@@ -4,8 +4,9 @@
 // =============================================================================
 
 /**
- * Explorer library — the connection, bridge, history and announcer layers
- * the database explorers share. See docs/development/apps/explorer-library.md.
+ * Explorer library — the connection, bridge, history, announcer, statement
+ * runner and error layers the database explorers share. See
+ * docs/development/apps/explorer-library.md.
  */
 
 export type { ExplorerEndpoint, ExplorerClient } from './types';
@@ -34,5 +35,15 @@ export { SavedQueriesPanel } from './SavedQueriesPanel';
 export type { SavedQueriesPanelProps } from './SavedQueriesPanel';
 export { AskBar } from './AskBar';
 export type { AskBarProps, AskBarWording, AskReply } from './AskBar';
+export { ExplorerToolError, checkValidFlag, describeError, isStaleError } from './errors';
+export type { ExplorerErrorKind, IExplorerFailure, IExplorerToolErrorInit } from './errors';
+export { RowInspector } from './RowInspector';
+export type { IInspectorField, IRowInspectorProps } from './RowInspector';
+export { createRunTickets } from './runner/types';
+export type { IFailureNotice, IFailureState, IRunTarget, IRunTicket, IRunTickets, IStatementRunBase, RunOutcome } from './runner/types';
+export { abandonRuns, runStatementBatch } from './runner/batch';
+export type { BatchStatus, IBatchEnd, IBatchHooks, IBatchView } from './runner/batch';
+export { attachRunnerLifetime, useStatementRunner } from './runner/useStatementRunner';
+export type { IRunnerLifetime, IStatementRunner, IStatementRunnerConfig } from './runner/useStatementRunner';
 export { createExplorerBridge } from './bridge';
 export type { ExplorerEventMap, ExplorerOpenFailure, ExplorerSidebarBridge, ExplorerStateMap, ExplorerToolMountContext } from './bridge';
