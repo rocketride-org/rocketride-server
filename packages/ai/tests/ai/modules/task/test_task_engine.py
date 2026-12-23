@@ -5114,6 +5114,8 @@ async def test_stop_task_cancel_and_teardown_abort_drain(monkeypatch):
 @pytest.mark.asyncio
 async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
     """During STOPPING before _is_terminating, admitted pipe continuations pass while new bindings fail."""
+    from ai.modules.task.types import TaskError
+
     t = _stoppable_task()
     t.state = EngineState.STOPPING
     t._is_terminating = False
@@ -5148,9 +5150,11 @@ async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
     resp = await TaskEngine._send_data(t, cont)
     assert resp == {'success': True, 'body': {'ok': True}}
 
+    # Once the teardown starts, the engine's end cuts a frame of a pipe open on it: the request may have run in part
     t._is_terminating = True
-    with pytest.raises(RuntimeError, match='terminating'):
+    with pytest.raises(TaskError) as cut:
         await TaskEngine._send_data(t, cont)
+    assert (cut.value.code, cut.value.wire_fields()) == (TaskError.STOPPED, {'mayHaveRun': True})
 
 
 @pytest.mark.asyncio
