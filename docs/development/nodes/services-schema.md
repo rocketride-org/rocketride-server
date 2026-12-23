@@ -546,9 +546,17 @@ narrow. `services.json`:
 "scopes": [{ "field": "model" }]
 ```
 
-Each entry is `{ "field": "<root setting>" }` and nothing else. A string entry
-(`"write"`), any other member (`perCall`, `map`), a field that is no setting of
-the node, or a field named twice is refused when the service loads. The setting
+Each entry is `{ "field": "<root setting>" }`, with two optional members:
+`"segment": true` (the value goes into a URL as one path segment) and
+`"title"`, the name the connection screen gives the setting. A title is for a
+type that serves several products, whose settings would otherwise all read the
+same (`"title": "Gmail access"` beside `"Google Drive access"`, where each
+node's own form says "Access level"); without one the setting's own title is
+used. A title must hold text that is not all whitespace: to use the setting's
+own title, leave `title` out (`""` or `" "` is refused, not read as absent). A
+string entry (`"write"`), any other member (`perCall`, `map`), a `title` that
+is not text or is blank, a field that is no setting of the node, or a field
+named twice is refused when the service loads. The setting
 may be a parameter: a caller may pass a value with each request. The block
 holds no allowed values. They are held in the connection, by setting name. A
 connection in the keyring:

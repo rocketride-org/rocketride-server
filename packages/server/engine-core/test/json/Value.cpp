@@ -229,4 +229,42 @@ TEST_CASE("json::Value") {
         REQUIRE(json.size() == 1);
         REQUIRE(json[empty] == 5);
     }
+
+    SECTION("append move") {
+        json::Value child(json::arrayValue);
+        child.append("alpha");
+        child.append("beta");
+
+        json::Value parent(json::arrayValue);
+        parent.append(_mv(child));
+        REQUIRE(child.isNull());
+        REQUIRE(parent.size() == 1u);
+        REQUIRE(parent[0u].isArray());
+        REQUIRE(parent[0u].size() == 2u);
+        REQUIRE(parent[0u][0u].asString() == "alpha");
+        REQUIRE(parent[0u][1u].asString() == "beta");
+
+        constexpr json::ArrayIndex leafSize = 20000;
+        constexpr size_t depth = 800;
+        json::Value cur(json::arrayValue);
+        for (json::ArrayIndex i = 0; i < leafSize; ++i) {
+            cur.append("x");
+        }
+        for (size_t d = 0; d < depth; ++d) {
+            json::Value wrapper(json::arrayValue);
+            wrapper.append(_mv(cur));
+            cur = _mv(wrapper);
+        }
+
+        const json::Value *node = &cur;
+        for (size_t d = 0; d < depth; ++d) {
+            REQUIRE(node->isArray());
+            REQUIRE(node->size() == 1u);
+            node = &(*node)[0u];
+        }
+        REQUIRE(node->isArray());
+        REQUIRE(node->size() == leafSize);
+        REQUIRE((*node)[0u].asString() == "x");
+        REQUIRE((*node)[leafSize - 1].asString() == "x");
+    }
 }

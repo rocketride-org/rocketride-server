@@ -28,10 +28,14 @@
  */
 class GenericParseFilterTest : public IFilterTest {
 public:
-    GenericParseFilterTest(TextVector filters) : IFilterTest(filters) {}
+    GenericParseFilterTest(
+        TextVector filters,
+        json::Value testConfig = json::Value(json::ValueType::nullValue))
+        : IFilterTest(filters, testConfig) {}
 
-    Text getText() const noexcept {
-        const auto &entry = getEntry();
+    Text getText() const noexcept { return getText(getEntry()); }
+
+    static Text getText(const Entry &entry) noexcept {
         if (entry.response && entry.response().isObject()) {
             auto value = entry.response().lookup("text");
             if (value.isString()) {
@@ -67,9 +71,10 @@ public:
  */
 class ParseFilterTest : public GenericParseFilterTest {
 public:
-    ParseFilterTest()
+    ParseFilterTest(
+        json::Value testConfig = json::Value(json::ValueType::nullValue))
         : GenericParseFilterTest(
-              {"rocketride.parse"_itv, "rocketride.response"}) {}
+              {"rocketride.parse"_itv, "rocketride.response"}, testConfig) {}
 };
 
 /**
@@ -318,6 +323,279 @@ TEST_CASE("store::parse") {
 
         REQUIRE_ERROR(filter.writeTagData(*pipe, strlen(pText), (void *)pText),
                       Ec::InvalidCommand);
+
+        REQUIRE_NO_ERROR(filter.disconnect());
+    }
+
+    //-----------------------------------------------------------------
+    // Streams whose upfront size is unset (e.g. pipe() without size) or 0
+    // (e.g. chunked HTTP) must still be parsed when bytes arrive, while
+    // genuinely empty objects stay empty without failing (R09-C05-07-b1)
+    //-----------------------------------------------------------------
+    SECTION("parse with unknown or zero declared size") {
+        ParseFilterTest filter;
+        REQUIRE_NO_ERROR(filter.connect());
+
+        auto runCase = [&](bool setZero, TextView body) -> Text {
+            auto entry = filter.getDummyEntry("stream.txt"_tv);
+            entry.flags(Entry::FLAGS::INDEX);
+            if (setZero)
+                entry.size(0);
+            else
+                entry.size.reset();
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+            if (!body.empty())
+                REQUIRE_NO_ERROR(
+                    filter.writeTagData(*pipe, body.size(), body.data()));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+            REQUIRE_FALSE(entry.objectFailed());
+            return filter.getText(entry);
+        };
+
+        REQUIRE(runCase(false, "hello unset size"_tv)
+                    .contains("hello unset size"));
+        REQUIRE(runCase(true, "hello zero size"_tv)
+                    .contains("hello zero size"));
+        REQUIRE(runCase(false, ""_tv).empty());
+        REQUIRE(runCase(true, ""_tv).empty());
+
+        // Non-.txt binary document (PDF) with no declared size: Tika receives
+        // length hint 0 and still parses the document cleanly
+        {
+            const file::Path pdfPath =
+                application::execDir() / "datasets" / "minimal.pdf";
+            const ErrorOr<Buffer> pdfContent = file::fetch(pdfPath);
+            REQUIRE_NO_ERROR(pdfContent);
+
+            auto pdfEntry = filter.getDummyEntry("minimal.pdf"_tv);
+            pdfEntry.flags(Entry::FLAGS::INDEX);
+            pdfEntry.size.reset();
+
+            auto pdfPipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pdfPipe);
+            REQUIRE_NO_ERROR((*pdfPipe)->open(pdfEntry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pdfPipe, pdfEntry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pdfPipe));
+            REQUIRE_NO_ERROR(filter.writeTagData(
+                *pdfPipe, pdfContent->size(), pdfContent->data()));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pdfPipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pdfPipe));
+            REQUIRE_FALSE(pdfEntry.objectFailed());
+            REQUIRE(filter.getText(pdfEntry).contains("Hello World"));
+        }
+
+        const auto &mon = ::engine::config::monitor();
+        REQUIRE(mon != nullptr);
+        mon->warnings().clear();
+        const auto errsBefore = mon->errors().size();
+        auto silent = filter.getDummyEntry("other.txt"_tv);
+        silent.size(42);
+        auto pipe = filter.getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        REQUIRE_NO_ERROR((*pipe)->open(silent));
+        REQUIRE_NO_ERROR(filter.closeObjectSimple(*pipe));
+        REQUIRE_FALSE(silent.objectFailed());
+        REQUIRE(mon->warnings().empty());
+        REQUIRE(mon->errors().size() == errsBefore);
+
+        REQUIRE_NO_ERROR(filter.disconnect());
+    }
+
+    //-----------------------------------------------------------------
+    // Cancelling an open stream skips closing() in Binder::callMethods
+    // and runs only close(): parse must still complete m_buffer, wait
+    // for the tika thread, and drop queued callbacks so reusing the
+    // pipe slot does not hang or leak callbacks (R10-C09-01-b1)
+    //-----------------------------------------------------------------
+    SECTION("cancel with open stream does not poison pipe slot") {
+        ParseFilterTest filter;
+        REQUIRE_NO_ERROR(filter.connect());
+
+        auto cancelAndReuse = [&](bool setSize, TextView partial,
+                                  TextView nextBody) {
+            auto cancelled = filter.getDummyEntry("aborted.txt"_tv);
+            cancelled.flags(Entry::FLAGS::INDEX);
+            if (setSize)
+                cancelled.size(partial.size() + 64);
+            else
+                cancelled.size.reset();
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            const auto slotId = (*pipe)->pipeId;
+            REQUIRE_NO_ERROR((*pipe)->open(cancelled));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, cancelled));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+            if (!partial.empty())
+                REQUIRE_NO_ERROR(filter.writeTagData(*pipe, partial.size(),
+                                                     partial.data()));
+
+            REQUIRE((*pipe)->requestCancel());
+            REQUIRE_ERROR((*pipe)->close(), Ec::Cancelled);
+            REQUIRE_NO_ERROR(filter.putPipe(*pipe));
+
+            // Reuse the same pipe slot: must complete without hanging and
+            // must contain only the new object's text
+            auto next = filter.getDummyEntry("next.txt"_tv);
+            next.flags(Entry::FLAGS::INDEX);
+            next.size(nextBody.size());
+
+            auto pipe2 = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe2);
+            REQUIRE((*pipe2)->pipeId == slotId);
+            REQUIRE_NO_ERROR((*pipe2)->open(next));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe2, next));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe2));
+            REQUIRE_NO_ERROR(filter.writeTagData(*pipe2, nextBody.size(),
+                                                 nextBody.data()));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe2));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe2));
+            REQUIRE_FALSE(next.objectFailed());
+
+            auto text = filter.getText(next);
+            REQUIRE(text.contains(nextBody));
+            if (!partial.empty()) REQUIRE_FALSE(text.contains(partial));
+        };
+
+        cancelAndReuse(true, "aborted-sized-chunk"_tv, "fresh sized body"_tv);
+        cancelAndReuse(false, "aborted-unsized-chunk"_tv,
+                       "fresh unsized body"_tv);
+        cancelAndReuse(true, ""_tv, "fresh after empty cancel"_tv);
+
+        REQUIRE_NO_ERROR(filter.disconnect());
+    }
+
+    //-----------------------------------------------------------------
+    // Streams without a declared size (or with size 0) must still fail
+    // closed once streamed bytes pass configured index.maxFileSize, and
+    // the pipe slot must stay usable for the next within-limit object
+    //-----------------------------------------------------------------
+    SECTION("streamed maxFileSize enforced when declared size is unset or zero") {
+        const auto cfg = R"({"config": {"index": {"maxFileSize": 16}}})"_json;
+        ParseFilterTest filter(cfg);
+        REQUIRE_NO_ERROR(filter.connect());
+
+        // Case 1: single chunk past maxFileSize with unset declared size
+        {
+            auto entry = filter.getDummyEntry("oversized-single.txt"_tv);
+            entry.flags(Entry::FLAGS::INDEX);
+            entry.size.reset();
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+
+            const TextView oversized = "0123456789abcdefX"_tv;  // 17 > 16
+            REQUIRE_ERROR(filter.writeTagData(*pipe, oversized.size(),
+                                              oversized.data()),
+                          Ec::Excluded);
+            REQUIRE(entry.objectFailed());
+            REQUIRE(entry.completionCode().code() == Ec::Excluded);
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+            REQUIRE(filter.getText(entry).empty());
+        }
+
+        // Case 2: multi-chunk overflow with declared size 0 (Tika already started
+        // on chunk 1, then torn down cleanly on chunk 2)
+        {
+            auto entry = filter.getDummyEntry("oversized-multi.txt"_tv);
+            entry.flags(Entry::FLAGS::INDEX);
+            entry.size(0);
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+
+            const TextView chunk1 = "12345678"_tv;    // 8 <= 16
+            const TextView chunk2 = "901234567"_tv;   // 17 > 16
+            REQUIRE_NO_ERROR(
+                filter.writeTagData(*pipe, chunk1.size(), chunk1.data()));
+            REQUIRE_ERROR(
+                filter.writeTagData(*pipe, chunk2.size(), chunk2.data()),
+                Ec::Excluded);
+            REQUIRE(entry.objectFailed());
+            REQUIRE(entry.completionCode().code() == Ec::Excluded);
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+        }
+
+        // Case 3: subsequent unsized object within maxFileSize parses cleanly
+        {
+            auto entry = filter.getDummyEntry("within-limit.txt"_tv);
+            entry.flags(Entry::FLAGS::INDEX);
+            entry.size.reset();
+
+            auto pipe = filter.getPipe();
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR((*pipe)->open(entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginObject(*pipe, entry));
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+
+            const TextView ok = "within limit"_tv;  // 12 <= 16
+            REQUIRE_NO_ERROR(filter.writeTagData(*pipe, ok.size(), ok.data()));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+            REQUIRE_FALSE(entry.objectFailed());
+            REQUIRE(filter.getText(entry).contains("within limit"));
+        }
+
+        REQUIRE_NO_ERROR(filter.disconnect());
+    }
+
+    //-----------------------------------------------------------------
+    // Corrupt PDF and DOCX emit parse warnings rather than succeeding
+    // silently (R15-C11-06-b1)
+    //-----------------------------------------------------------------
+    SECTION("corrupt pdf and docx emit parse warnings (R15-C11-06-b1)") {
+        ParseFilterTest filter;
+        REQUIRE_NO_ERROR(filter.connect());
+
+        auto feedCorrupt = [&](TextView name, const std::string &bytes) {
+            auto &mon = ::engine::config::monitor();
+            REQUIRE(mon);
+            {
+                auto guard = mon->lock();
+                mon->warnings().clear();
+            }
+
+            auto pipe = filter.openObject(name, Entry::FLAGS::INDEX);
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+            REQUIRE_NO_ERROR(filter.writeTagData(
+                *pipe, bytes.size(), const_cast<char *>(bytes.data())));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+
+            std::string lastWarning;
+            {
+                auto guard = mon->lock();
+                REQUIRE_FALSE(mon->warnings().empty());
+                const auto &msg = mon->warnings().back().message();
+                lastWarning.assign(msg.data(), msg.size());
+            }
+            REQUIRE(lastWarning.find(std::string(name.data(), name.size())) !=
+                    std::string::npos);
+            REQUIRE(lastWarning.size() > name.size() + 4);
+        };
+
+        std::string badPdf = "%PDF-1.7\n";
+        for (int i = 0; i < 50; ++i) badPdf.append("garbage\0\1", 9);
+        feedCorrupt("bad.pdf"_tv, badPdf);
+
+        std::string badDocx =
+            std::string("PK\x03\x04", 4) + std::string(200, 'x');
+        feedCorrupt("bad.docx"_tv, badDocx);
 
         REQUIRE_NO_ERROR(filter.disconnect());
     }
