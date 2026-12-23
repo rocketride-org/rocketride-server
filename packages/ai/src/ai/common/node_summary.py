@@ -60,11 +60,15 @@ SUMMARY_FIELDS = (
 )
 
 #: The members of a resolved credentials block a summary keeps: the type, its name for people, the node's scopes,
-#: and the ``when`` under which the block applies
-_CREDENTIAL_SUMMARY_KEYS = ('type', 'label', 'scopes', 'when')
+#: the ``when`` under which the block applies and the credential modes the node takes (``credentialModes``)
+_CREDENTIAL_SUMMARY_KEYS = ('type', 'label', 'scopes', 'when', 'credentialModes')
+
+#: The members of a credentials block the server reads and the engine does not resolve: a client receives them
+#: as the definition authors them (:func:`with_when`)
+_AUTHORED_KEYS = ('when', 'credentialModes')
 
 #: The members of a credentials block that declare its connection's form, as the engine reads them
-FORM_KEYS = ('label', 'description', 'properties', 'oneOf')
+FORM_KEYS = ('label', 'description', 'properties')
 
 
 def secret_fields(properties: Any) -> List[Dict[str, Any]]:
@@ -229,27 +233,33 @@ def engine_entry(definition: Dict[str, Any]) -> Dict[str, Any]:
 
 def with_when(entry: Dict[str, Any], definition: Any) -> Dict[str, Any]:
     """
-    An engine-resolved entry whose ``credentials`` block carries the ``when`` its definition authors.
+    An engine-resolved entry whose ``credentials`` block carries the ``when`` and the ``credentialModes`` its definition authors.
 
     The engine resolves a node's credentials block to its type, the type's
     form and the node's scopes; the block's ``when`` (the root settings under
-    which the node takes a connection) is the server's to read. A client
-    decides from it whether a node needs a connection without a round trip,
-    so every entry and summary a client receives carries it.
+    which the node takes a connection) and its ``credentialModes`` (the
+    credential modes of the type the node takes a connection in) are the
+    server's to read. A client decides from them whether a node needs a
+    connection, and which connections it can pick, without a round trip, so
+    every entry and summary a client receives carries them.
 
     Args:
         entry: The entry the engine lists for the definition.
         definition: The definition as authored.
 
     Returns:
-        The entry with ``credentials.when`` added when both have a credentials block and the authored one has a
-        ``when``; otherwise the entry as it is. The entry given is not changed.
+        The entry with ``credentials.when`` and ``credentials.credentialModes`` added, each when both have a
+        credentials block and the authored one has it; otherwise the entry as it is. The entry given is not
+        changed.
     """
     block = definition.get('credentials') if isinstance(definition, dict) else None
     resolved = entry.get('credentials')
-    if not isinstance(block, dict) or 'when' not in block or not isinstance(resolved, dict):
+    if not isinstance(block, dict) or not isinstance(resolved, dict):
         return entry
-    return {**entry, 'credentials': {**resolved, 'when': copy.deepcopy(block['when'])}}
+    authored = {key: copy.deepcopy(block[key]) for key in _AUTHORED_KEYS if key in block}
+    if not authored:
+        return entry
+    return {**entry, 'credentials': {**resolved, **authored}}
 
 
 class NotOffered(ValueError):

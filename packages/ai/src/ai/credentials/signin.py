@@ -24,8 +24,9 @@
 """
 Sign-in connections: a grant kept fresh by the server, and served to a node as its access token alone.
 
-A sign-in type (``google``, ``microsoft``) is a credential type whose form has a top-level field of type
-``oauth2``: its ``grant``, the tokens the provider's sign-in returned, as one JSON object's text::
+A sign-in connection (one of ``google`` or ``microsoft`` in its ``user`` credential mode) is a connection whose
+credential mode holds a field of type ``oauth2`` (:func:`grant_path`): its grant, the tokens the provider's sign-in
+returned, as one JSON object's text::
 
     {"access_token": "...", "refresh_token": "...", "expiry_date": <ms since 1970>, "scope": "a b",
      "token_type": "Bearer", "oauth_server_url": "https://oauth2.rocketride.ai/refresh"}
@@ -64,12 +65,6 @@ from ai.common.utils import outbound
 
 from . import credential_types
 from .keyring import RevisionStale, SecretChanged, SecretEdit, is_internal_type, keyring_backend, secret_fields
-
-#: The connection's field that holds the grant
-GRANT_FIELD = 'grant'
-
-#: A field type that makes its credential type a sign-in
-SIGN_IN_FIELD_TYPE = 'oauth2'
 
 #: Seconds before its expiry at which a token is refreshed: a node asks again within the same window
 RENEW_BEFORE = 300
@@ -122,22 +117,22 @@ class SignInUnavailable(Exception):
     """The grant could not be refreshed now (the broker could not be reached); nothing was changed."""
 
 
-def is_sign_in_type(type_name: str) -> bool:
+def grant_path(type_name: str, fields: Mapping[str, Any]) -> Optional[str]:
     """
-    Whether a credential type is a sign-in: its form, as the engine resolved it, has a top-level ``oauth2`` field.
+    The path of the field a connection keeps its grant in; None for a connection that is no sign-in.
+
+    A connection is a sign-in when its credential mode holds a field of type ``oauth2``
+    (``credential_types.grant_field``): a Google connection in its ``user`` mode is one, the same type's service
+    account is not.
 
     Args:
-        type_name: The credential type.
+        type_name: The connection's credential type.
+        fields: The connection's plain fields, by path: where its credential mode is.
 
     Returns:
-        True for a sign-in type.
+        The grant field's path (``user.grant``), or None.
     """
-    resolved = credential_types.load_credential_types().get(type_name)
-    properties = resolved.get('properties') if isinstance(resolved, Mapping) else None
-    return any(
-        isinstance(prop, Mapping) and prop.get('type') == SIGN_IN_FIELD_TYPE and prop.get('path') == GRANT_FIELD
-        for prop in properties or ()
-    )
+    return credential_types.grant_field(credential_types.credential_types().get(type_name), fields)
 
 
 def broker_hosts() -> FrozenSet[str]:
@@ -301,16 +296,17 @@ def _parse(text: Any) -> Optional[Dict[str, Any]]:
     return grant if isinstance(grant, dict) and grant.get(SIGNED_OUT) is not True else None
 
 
-def _held(backend: Any, row_id: str) -> Optional[str]:
-    """The grant's text the row holds now (its secret read again), or None when it holds none."""
-    return (secret_fields(backend.secret(row_id)) or {}).get(GRANT_FIELD)
+def _held(backend: Any, row_id: str, path: str) -> Optional[str]:
+    """The grant's text the row holds now at ``path`` (its secret read again), or None when it holds none."""
+    return (secret_fields(backend.secret(row_id)) or {}).get(path)
 
 
-def _while_held(held_text: Optional[str], given: Optional[str] = None) -> SecretEdit:
+def _while_held(path: str, held_text: Optional[str], given: Optional[str] = None) -> SecretEdit:
     """
     An edit of the grant the keyring applies only while the row still holds ``held_text`` (none, when None).
 
     Args:
+        path: The grant field's path (:func:`grant_path`).
         held_text: The grant's text the row held when it was read.
         given: The grant's text to store; None keeps what is held.
 
@@ -318,15 +314,15 @@ def _while_held(held_text: Optional[str], given: Optional[str] = None) -> Secret
         The edit. One that keeps the grant writes it back as it is, or removes none when none is held, so the store
         has a field to apply it to.
     """
-    expect = {GRANT_FIELD: held_text}
+    expect = {path: held_text}
     if given is not None:
-        return SecretEdit.of({GRANT_FIELD: given}, expect=expect)
+        return SecretEdit.of({path: given}, expect=expect)
     if held_text is not None:
-        return SecretEdit.of({GRANT_FIELD: held_text}, expect=expect)
-    return SecretEdit.of({}, clear=(GRANT_FIELD,), expect=expect)
+        return SecretEdit.of({path: held_text}, expect=expect)
+    return SecretEdit.of({}, clear=(path,), expect=expect)
 
 
-def mark_if_signed_out(backend: Any, row_id: str, org_id: str, revision: str) -> Any:
+def mark_if_signed_out(backend: Any, row_id: str, org_id: str, revision: str, path: str) -> Any:
     """
     Store ``auth_required`` on an active sign-in row that holds no grant it can be served from: none, an unreadable
     one, or one marked :data:`SIGNED_OUT`.
@@ -339,26 +335,27 @@ def mark_if_signed_out(backend: Any, row_id: str, org_id: str, revision: str) ->
         org_id: The org the row lives in.
         revision: The row's revision as the write that made it active left it: a write since (a disable, a delete)
             stands, and nothing is written.
+        path: The grant field's path (:func:`grant_path`).
 
     Returns:
         The row as the write left it; None when its grant can be served, the row is no longer active or was written
         since ``revision``, or a new sign-in landed meanwhile.
     """
     try:
-        held_text = _held(backend, row_id)
+        held_text = _held(backend, row_id, path)
     except KeyError:
         # Disabled, signed out or deleted since it was made active: that write stands
         return None
     if _parse(held_text) is not None:
         return None
     try:
-        return _mark_signed_out(backend, row_id, org_id, held_text, revision)
+        return _mark_signed_out(backend, row_id, org_id, path, held_text, revision)
     except (SecretChanged, RevisionStale):
         return None
 
 
 def _mark_signed_out(
-    backend: Any, row_id: str, org_id: str, held_text: Optional[str], revision: Optional[str] = None
+    backend: Any, row_id: str, org_id: str, path: str, held_text: Optional[str], revision: Optional[str] = None
 ) -> Any:
     """
     Store ``auth_required`` on the row while it still holds the grant that was refused: a run on it is refused until someone signs in again.
@@ -370,6 +367,7 @@ def _mark_signed_out(
         backend: The keyring.
         row_id: The connection's keyring row.
         org_id: The org the row lives in.
+        path: The grant field's path (:func:`grant_path`).
         held_text: The grant's text the row held when it was read; None when it held none.
         revision: The row's revision the write is held to; None writes whatever revision the row holds.
 
@@ -389,12 +387,12 @@ def _mark_signed_out(
         row_id,
         org_id=org_id,
         status=AUTH_REQUIRED,
-        secret_edit=_while_held(held_text, marked),
+        secret_edit=_while_held(path, held_text, marked),
         revision=revision,
     )
 
 
-def _renewed(backend: Any, row_id: str, org_id: str) -> Dict[str, Any]:
+def _renewed(backend: Any, row_id: str, org_id: str, path: str) -> Dict[str, Any]:
     """
     The row's grant, fresh: as held when it is, else refreshed and stored while the row still holds what was renewed.
 
@@ -406,6 +404,7 @@ def _renewed(backend: Any, row_id: str, org_id: str) -> Dict[str, Any]:
         backend: The keyring.
         row_id: The connection's keyring row.
         org_id: The org the row lives in.
+        path: The grant field's path (:func:`grant_path`).
 
     Returns:
         The fresh grant.
@@ -415,7 +414,7 @@ def _renewed(backend: Any, row_id: str, org_id: str) -> Dict[str, Any]:
         SignInUnavailable: The provider could not renew it now, or the row kept changing while it was renewed.
     """
     for _attempt in range(_ATTEMPTS):
-        held_text = _held(backend, row_id)
+        held_text = _held(backend, row_id, path)
         held = _parse(held_text)
         if held is not None and is_fresh(held):
             return held
@@ -425,9 +424,9 @@ def _renewed(backend: Any, row_id: str, org_id: str) -> Dict[str, Any]:
                     raise SignInNeeded('the connection holds no sign-in')
                 renewed = refreshed(held)
             except SignInNeeded:
-                _mark_signed_out(backend, row_id, org_id, held_text)
+                _mark_signed_out(backend, row_id, org_id, path, held_text)
                 raise
-            backend.update(row_id, org_id=org_id, secret_edit=_while_held(held_text, json.dumps(renewed)))
+            backend.update(row_id, org_id=org_id, secret_edit=_while_held(path, held_text, json.dumps(renewed)))
         except SecretChanged:
             # A sign-in, a Disconnect or another process's refresh was stored while the provider answered: what was
             # renewed or refused is that older grant, so the row is read again
@@ -436,7 +435,7 @@ def _renewed(backend: Any, row_id: str, org_id: str) -> Dict[str, Any]:
     raise SignInUnavailable(UNREACHABLE)
 
 
-def serve_grant(row_id: str, org_id: str, fields: Mapping[str, Any]) -> Dict[str, Any]:
+def serve_grant(row_id: str, org_id: str, fields: Mapping[str, Any], path: str) -> Dict[str, Any]:
     """
     A sign-in connection's fields as a node is served them: the grant refreshed when it must be, as its access part.
 
@@ -445,10 +444,11 @@ def serve_grant(row_id: str, org_id: str, fields: Mapping[str, Any]) -> Dict[str
     Args:
         row_id: The connection's keyring row.
         org_id: The org the row lives in.
-        fields: The row's fields as read, its ``grant`` among them.
+        fields: The row's fields as read, by path, its grant among them.
+        path: The grant field's path (:func:`grant_path`).
 
     Returns:
-        The fields, ``grant`` replaced by its served form (:func:`served`).
+        The fields, the grant replaced by its served form (:func:`served`).
 
     Raises:
         SignInNeeded: The row holds no readable grant, or the provider refused it; the row is now
@@ -462,8 +462,8 @@ def serve_grant(row_id: str, org_id: str, fields: Mapping[str, Any]) -> Dict[str
     row = backend.get(row_id)
     if row is not None and is_internal_type(row.provider):
         raise SignInNeeded('the connection holds no sign-in')
-    grant = _parse(fields.get(GRANT_FIELD))
+    grant = _parse(fields.get(path))
     if grant is None or not is_fresh(grant):
         with _lock_for(row_id):
-            grant = _renewed(backend, row_id, org_id)
-    return {**fields, GRANT_FIELD: served(grant)}
+            grant = _renewed(backend, row_id, org_id, path)
+    return {**fields, path: served(grant)}

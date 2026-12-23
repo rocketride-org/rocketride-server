@@ -37,7 +37,10 @@
  * available to you)"). A connection the name finds that is turned off or
  * signed out is said under the field in `statusProblem`'s words, which name
  * the admin who can put it right, with "Turn it on" or "Sign in again" when
- * it is the person's to fix. A read-only canvas shows the name and nothing to
+ * it is the person's to fix. A node that takes only some credential modes
+ * (`credentialModes`) lists only connections in them, adds only in them, and
+ * a name that finds one in another mode is said under the field in the
+ * server's words (`modeProblem`). A read-only canvas shows the name and nothing to
  * click. The field draws its own frame, titled Connection: a caller places
  * it as a whole, with its own description when it has one. The field reads
  * the realm's connections itself.
@@ -51,7 +54,7 @@ import type { ISelectMenuOption } from '../../components/select-menu/SelectMenu'
 
 import type { ConnectionPaneRequest } from './api';
 import { credentialTypeLabel } from './connectionForm';
-import { availableOfType, connectionLabel, findConnection, initialConnection, nameKey, statusProblem } from './connections';
+import { availableOfType, connectionLabel, findConnection, initialConnection, modeProblem, nameKey, statusProblem } from './connections';
 import type { AgentConnectionsStore } from './store';
 import { realmConnectionsStore } from './useConnections';
 
@@ -121,6 +124,12 @@ const styles = {
 export interface IConnectionFieldProps {
 	/** The node's credential type. */
 	type: string;
+	/**
+	 * The credential modes of the type the node takes (its credentials block's
+	 * `credentialModes`): the list holds only connections in them, and "Add
+	 * connection…" offers only them. Absent: every mode.
+	 */
+	credentialModes?: string[];
 	/** The name the node gives its connection, or undefined. */
 	value: string | undefined;
 	/** The node names a connection: a row was picked. */
@@ -161,12 +170,16 @@ export function ConnectionField(props: IConnectionFieldProps): ReactElement {
  * @param props - {@link IConnectionFieldOverProps}.
  * @returns The field.
  */
-export function ConnectionFieldOver({ store, type, value, onChange, onOpenPane, disabled, readOnly, description }: IConnectionFieldOverProps): ReactElement {
+export function ConnectionFieldOver({ store, type, credentialModes, value, onChange, onOpenPane, disabled, readOnly, description }: IConnectionFieldOverProps): ReactElement {
 	const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
 	const connections = state.data?.connections ?? [];
 	const typeEntry = state.data?.types.find((candidate) => candidate.type === type);
 	const label = typeEntry?.label ?? credentialTypeLabel(type);
+	// The name finds its connection whatever its mode, as the server's lookup does; one in a mode the node does not
+	// take is said under the field
 	const found = findConnection(connections, type, value);
+	// An add started here offers only the modes the node takes
+	const addRequest: ConnectionPaneRequest = { mode: 'add', type, ...(credentialModes && credentialModes.length > 0 ? { credentialModes } : {}) };
 	const named = value !== undefined && value.trim().length > 0;
 	// Not yet read: the name as given, never "not available"
 	const loaded = state.data !== null;
@@ -174,7 +187,7 @@ export function ConnectionFieldOver({ store, type, value, onChange, onOpenPane, 
 
 	// A node that names none takes, without asking, the name a dropped node would get: the type's standard name
 	// when it finds one, else the only connection of the type the person has; with several it is asked
-	const offered = !named && loaded && !readOnly && !disabled ? initialConnection(typeEntry, connections) : undefined;
+	const offered = !named && loaded && !readOnly && !disabled ? initialConnection(typeEntry, connections, credentialModes) : undefined;
 	const change = useRef(onChange);
 	change.current = onChange;
 	useEffect(() => {
@@ -183,12 +196,15 @@ export function ConnectionFieldOver({ store, type, value, onChange, onOpenPane, 
 
 	// A connection the name finds that cannot serve any node (turned off, signed out): said under the field in the
 	// words every screen uses, with the one verb that fixes it when it is the person's to fix
-	const problem = found ? statusProblem(found) : null;
+	const problem = found ? (statusProblem(found) ?? modeProblem(found, credentialModes)) : null;
+	// A connection in a mode the node does not take has no verb here: another connection is picked from the list
 	const fix =
 		problem && found?.canEdit && !readOnly
 			? problem.reason === 'connection_disabled'
 				? { label: TURN_ON, onClick: () => store.actions.update(found.id, { status: 'active' }).then(() => undefined, (err: unknown) => console.log('[ConnectionField] turning the connection on was refused', err)) }
-				: { label: SIGN_IN_AGAIN, onClick: () => onOpenPane({ mode: 'edit', connectionId: found.id }) }
+				: problem.reason === 'sign_in_needed'
+					? { label: SIGN_IN_AGAIN, onClick: () => onOpenPane({ mode: 'edit', connectionId: found.id }) }
+					: null
 			: null;
 	const problemLine = problem ? (
 		<div style={styles.problem}>
@@ -223,7 +239,7 @@ export function ConnectionFieldOver({ store, type, value, onChange, onOpenPane, 
 	}
 
 	// One row per name available for the type, with View or Edit; a line saying none is when none is
-	const available = availableOfType(connections, type);
+	const available = availableOfType(connections, type, credentialModes);
 
 	// None of the type and no name given: say so plainly, with the verb right there
 	if (loaded && !named && available.length === 0) {
@@ -231,7 +247,7 @@ export function ConnectionFieldOver({ store, type, value, onChange, onOpenPane, 
 			<PropertyField id={FIELD_ID} title="Connection" required description={description}>
 				<div id={FIELD_ID} style={styles.none}>
 					<span>{`You have no ${label} connection yet.`}</span>
-					<Button variant="secondary" small disabled={disabled} onClick={() => onOpenPane({ mode: 'add', type })}>
+					<Button variant="secondary" small disabled={disabled} onClick={() => onOpenPane(addRequest)}>
 						{ADD_CONNECTION}
 					</Button>
 				</div>
@@ -256,7 +272,7 @@ export function ConnectionFieldOver({ store, type, value, onChange, onOpenPane, 
 			onSelect={(name) => {
 				if (name) onChange(name);
 			}}
-			footer={[{ label: ADD_CONNECTION, onClick: () => onOpenPane({ mode: 'add', type }) }]}
+			footer={[{ label: ADD_CONNECTION, onClick: () => onOpenPane(addRequest) }]}
 			invalid={(loaded && !found) || problem !== null}
 			disabled={disabled}
 			aria-label="Connection"

@@ -41,7 +41,7 @@ import type { IAgentConnectionsContext, IConnectionRecord, IConnectionType, Leve
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import type { IMemoryAgentConnectionsOptions, IMemoryConnectionSeed, MemoryAgentConnectionsApi } from './memoryApi';
 import { buildConnectionCreate } from './model';
-import { CALLERS, CONNECTIONS, DEV, TYPES, sampleFor } from './sampleWorkspace';
+import { CALLERS, CONNECTIONS, DEV, TYPES, sampleFor, sampleWithModes } from './sampleWorkspace';
 
 // =============================================================================
 // FIXTURES
@@ -648,4 +648,13 @@ test('the types answer what a connection of each may narrow, as seeded; a type t
 	assert.deepEqual(byType('anthropic').scopes, TYPES.find((type) => type.type === 'anthropic')!.scopes);
 	assert.deepEqual(byType('mysql').scopes, [{ field: 'database', kind: 'text', title: 'Database' }]);
 	assert.equal(byType('openai').scopes, undefined);
+});
+
+test("a credential mode's own field is required only in that mode, as the server reads it", async () => {
+	const api = createMemoryAgentConnectionsApi(sampleWithModes('member'));
+	// The API key mode: its key alone; the service account's required key is not asked for
+	const key = await api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'Gemini 2', fields: { credentialMode: 'apiKey' }, secretFields: { 'apiKey.apikey': 'AIza-0123' } });
+	assert.deepEqual(api.secretsOf(key.id), { 'apiKey.apikey': 'AIza-0123' });
+	// The service account mode without its key: refused, naming that mode's field alone
+	await assert.rejects(api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'Robot', fields: { credentialMode: 'serviceAccount' }, secretFields: {} }), /needs serviceAccount\.serviceKey in secretFields/);
 });

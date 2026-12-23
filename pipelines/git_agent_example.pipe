@@ -64,7 +64,7 @@
       "provider": "rocketride.llm_gemini",
       "name": "Gemini LLm",
       "config": {
-        "connection": "Google Gemini",
+        "connection": "Google API key",
         "custom": {
           "modelTotalTokens": 1000000,
           "customModel": "gemini-3.1-flash-lite-preview"

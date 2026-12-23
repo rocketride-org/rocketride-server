@@ -65,7 +65,7 @@ import { ALL, isScopePattern, scopePatternProblem, textValueOk } from '../../com
 import { credentialNameProblem, storedName } from './connectionForm';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgentConnectionsContext, IConnectionRecord, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
 import { nameKey } from './connections';
-import { GRANT_FIELD, canWriteLevel, levelKey, signInTypeOf, startingScopes, teamName } from './model';
+import { canWriteLevel, levelKey, signInPaths, signInTypeOf, startingScopes, teamName } from './model';
 
 // =============================================================================
 // TYPES
@@ -201,8 +201,9 @@ function isEmptyValue(value: unknown): boolean {
  * What is wrong with the fields a create or update sends for a type, by the
  * server's rule: each is a field the type declares under that path, secret or
  * not as it declares, and each kind sent holds every required field of that
- * kind, but for secret fields an update sends as an edit (the held ones are
- * kept).
+ * kind on the branches the fields choose (a credential mode's own fields in
+ * that mode only), but for secret fields an update sends as an edit (the held
+ * ones are kept).
  *
  * @param type - The type, or undefined when the server serves none of that name.
  * @param kind - The type's name.
@@ -215,11 +216,15 @@ function declaredProblem(type: IConnectionType | undefined, kind: string, fields
 	if (fields === undefined && secrets === undefined) return null;
 	if (!type?.fields) return `${kind} is no credential type this server serves`;
 
-	// The type's fields by path, secret or not, required or not; a sign-in's grant is sealed, as the form sends it
+	// The type's fields by path, secret or not, required or not; a sign-in's grant is sealed, as the form sends it. A
+	// field of a credential mode is required only in the mode the fields state (else the selector's default)
 	const plain = new Map<string, boolean>();
 	const sealed = new Map<string, boolean>();
-	for (const entry of flattenLeaves(type.fields)) {
-		(isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2' ? sealed : plain).set(entry.path, isFlagged(entry.property, 'required'));
+	const leaves = flattenLeaves(type.fields);
+	const selectors = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const chosen = (entry: (typeof leaves)[number]): boolean => entry.under.every(([selector, branch]) => (fields?.[selector] ?? selectors.get(selector)) === branch);
+	for (const entry of leaves) {
+		(isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2' ? sealed : plain).set(entry.path, isFlagged(entry.property, 'required') && chosen(entry));
 	}
 
 	// Each kind sent: only declared names, and every required one with a value
@@ -428,7 +433,7 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			// Step 3: the name; fields replace; the scopes map replaces; a new grant signs a signed-out sign-in connection in;
 			// a status sent enables or disables it
 			const type = typeOf(row.connection.type);
-			const signsIn = row.connection.status === 'auth_required' && Boolean(changes.secretFields?.[GRANT_FIELD]) && type !== undefined && signInTypeOf(type) !== null;
+			const signsIn = row.connection.status === 'auth_required' && type !== undefined && signInTypeOf(type) !== null && signInPaths(type.fields).some((path) => Boolean(changes.secretFields?.[path]));
 			if (changes.name !== undefined) row.connection.name = storedName(changes.name);
 			if (changes.fields !== undefined) row.connection.fields = copy(changes.fields);
 			if (changes.scopes !== undefined) row.connection.scopes = copy(changes.scopes);

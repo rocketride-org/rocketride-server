@@ -78,11 +78,20 @@
  * destination refused by the server
  * reloads the connection and says where it points.
  *
- * A sign-in connection (`google`, `microsoft`: a `grant` field of type
- * `oauth2`) draws no input for its grant: under what it allows, the shell's
+ * A type that signs in more than one way holds one selector, `credentialMode`,
+ * whose branches are its modes: the pane draws it and the chosen mode's
+ * fields; opened from a need, the selector and the chosen mode's key on top.
+ * An add started from a node that takes only some modes (the request's
+ * `credentialModes`) offers those alone, and starts on the one when there is one.
+ *
+ * A sign-in connection (`google`, `microsoft`: a field of type `oauth2`, at the
+ * top level or, for a type with modes, in the mode chosen, `user.grant`) draws no
+ * input for its grant: under what it allows, the shell's
  * SignInControl asks the provider for exactly that, and hands back the grant
- * and what it really covers. An add needs the sign-in; it sends the grant
- * as the `grant` secret field and what it covers as `scopes`. Signing in
+ * and what it really covers. A mode that holds no sign-in field (a service
+ * account's key) draws no sign-in. An add needs the sign-in, and so does an
+ * edit moved to a sign-in mode it holds no grant in; it sends the grant under
+ * that field's path and what it covers as `scopes`. Signing in
  * again on an edit sends the same; the server makes a signed-out connection
  * active when it stores the new grant. The control reads the host's OAuth environment
  * (OAuthEnvProvider around the pane); without one it renders disabled.
@@ -126,9 +135,9 @@ import type { CredentialScopes } from 'rocketride';
 import { AllowedEditor } from './AllowedEditor';
 import type { ConnectionPaneRequest, ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionRecord, IConnectionType, LevelRef } from './api';
 import { ConnectionTestView } from './ConnectionTestView';
-import { CREDENTIAL_NAME_HINT, credentialNameProblem, credentialTypeLabel, errorMessage } from './connectionForm';
+import { CREDENTIAL_NAME_HINT, connectionNameFor, credentialNameProblem, credentialTypeLabel, errorMessage, withModes } from './connectionForm';
 import { nameKey, ownerWords } from './connections';
-import { CHANGED_ELSEWHERE, GRANT_FIELD, ONLY_YOURS, addLevels, allValuesQuestion, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, levelHeading, notAdvanced, levelKey, pointsToWords, providedForLabel, rangeProblem, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInTypeOf, startingLevel, startingScopes, testVerb, withoutTypedSecrets } from './model';
+import { CHANGED_ELSEWHERE, ONLY_YOURS, addLevels, allValuesQuestion, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, chosenModeInline, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, levelHeading, notAdvanced, levelKey, pointsToWords, providedForLabel, rangeProblem, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInPathOf, signInPaths, signInTypeOf, startingLevel, startingScopes, testVerb, withoutFields, withoutTypedSecrets } from './model';
 import type { IKeyAgainRefusal, ITestRun } from './model';
 import type { AgentConnectionsStore, IStoreActions } from './store';
 import { TypeTile } from './TypeTile';
@@ -397,14 +406,17 @@ function nextBelow(source: IConnection, connections: readonly IConnection[], ctx
  */
 function PaneForm({ mode, request, type, source, context: ctx, connections, actions, onClose, onSaved, onDeleted, onOverride }: IPaneFormProps): ReactElement {
 	const formRef = useRef<INodeConfigFormHandle | null>(null);
-	const fields = type.fields;
+	// An add started from a node that takes only some credential modes offers those alone
+	const modes = mode === 'add' && request.mode === 'add' ? request.credentialModes : undefined;
+	const fields = useMemo(() => withModes(type.fields, modes), [type.fields, modes]);
 	const viewing = mode === 'view';
 	const adding = mode === 'add' || mode === 'override';
 	// The connection a save changes (edit only)
 	const editingSource = mode === 'edit' ? source : undefined;
 
-	// The name offered when adding: the request's, else the standard name unless one of that name is already available
-	const standard = type.standardName ?? '';
+	// The name offered when adding: the request's, else the standard name (with the mode's title, for a node of one
+	// mode: `connectionNameFor`) unless one of that name is already available
+	const standard = connectionNameFor(type, modes) ?? '';
 	const taken = mode === 'add' && !(request.mode === 'add' && request.name) && standard ? availableNamed(connections, type.type, standard) : undefined;
 	const offeredName = mode === 'add' ? (request.mode === 'add' && request.name ? request.name : taken ? '' : standard) : (source?.name ?? '');
 
@@ -458,18 +470,24 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 	const locked = viewing || busy !== null || added !== null || asking !== null;
 
 	// The fields render through the node-config form as a schema of their own
-	// A sign-in connection's grant is the sign-in control's, never an input of the form
+	// A sign-in connection's grant (top level, or in its sign-in credential mode) is the sign-in control's, never an
+	// input of the form
 	const signIn = signInTypeOf(type);
-	const schema = useMemo((): INodeSchema => ({ properties: (fields ?? []).filter((field) => !(signIn && field.path === GRANT_FIELD)) }), [fields, signIn]);
+	const schema = useMemo((): INodeSchema => ({ properties: withoutFields(fields ?? [], signIn ? signInPaths(fields) : []) }), [fields, signIn]);
+	// The sign-in field of the credential mode chosen (`user.grant`), else of a type without modes; null when the
+	// mode chosen signs in to nothing (a service account's key, an API key)
+	const signInPath = signIn ? signInPathOf(fields, config) : null;
 	// Opened from a need, an add shows the key first and keeps the rest under one closed "More options"
 	const short = adding && !request.full;
 	const [more, setMore] = useState(false);
 	const parts = useMemo(() => {
 		if (!short) return null;
-		const top = keyFieldPaths(schema.properties);
-		// Drawn under the pane's own More options, a field its type marks advanced is drawn in place, never under a second one
-		return { top, rest: new Set(flattenLeaves(schema.properties).map(({ path }) => path).filter((path) => !top.has(path))), schema: { properties: notAdvanced(schema.properties) } as INodeSchema };
-	}, [short, schema]);
+		// The mode's selector and the chosen mode's key on top; every other field, of any mode, under More options
+		const top = keyFieldPaths(schema.properties, config);
+		// Drawn under the pane's own More options, a field its type marks advanced is drawn in place, never under a
+		// second one; the chosen mode's fields are drawn there by their own paths, its selector being drawn on top
+		return { top, rest: new Set(flattenLeaves(schema.properties).map(({ path }) => path).filter((path) => !top.has(path))), schema: { properties: notAdvanced(chosenModeInline(schema.properties, config)) } as INodeSchema };
+	}, [short, schema, config]);
 	// A sign-in's grant, once the person signed in here; what the connection allows as the allowed part holds it
 	const [grant, setGrant] = useState<string | undefined>(undefined);
 	const [allowed, setAllowed] = useState<CredentialScopes>(() => scopesCopy(baseline.allowed));
@@ -487,8 +505,6 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 	const verdict = shownVerdict(tested, config, baseline);
 	const testable = testVerb(mode === 'edit', dirty);
 	const nameProblem = !viewing && mode !== 'override' && (nameTouched || name.length > 0) ? credentialNameProblem(name) : null;
-	// A new sign-in connection is added once the person has signed in
-	const needsSignIn = adding && signIn !== null && grant === undefined;
 	const current = baseline.connection;
 
 	// Read which secret fields it holds: on opening an edit, and again after each save
@@ -525,8 +541,10 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 		}
 	}, [current, name, fields, config, sending, removed]);
 	const heldForForm = draftHeld ?? baseHeld;
-	// Signed in: a grant got here, or one held by a connection that is not signed out
-	const signedIn = grant !== undefined || (source !== undefined && !adding && source.status !== 'auth_required' && heldForForm.includes(GRANT_FIELD));
+	// Signed in: a grant got here, or one the mode chosen holds on a connection that is not signed out
+	const signedIn = grant !== undefined || (signInPath !== null && source !== undefined && !adding && source.status !== 'auth_required' && heldForForm.includes(signInPath));
+	// A sign-in is saved once the person has signed in: a new one, or one moved to a sign-in mode it holds no grant in
+	const needsSignIn = signInPath !== null && grant === undefined && (adding || !heldForForm.includes(signInPath));
 
 	/**
 	 * The form's held list after the person cleared one: the draft, and the
@@ -618,6 +636,9 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 		setBusy('saving');
 		setError(null);
 		setWarnings([]);
+		// A sign-in carries its grant under the sign-in field of the mode the form saves
+		const grantPath = signIn ? signInPathOf(fields, submitted) : null;
+		const signedInHere = grantPath !== null && grant !== undefined;
 		try {
 			if (adding) {
 				// Step 1 (add, override): create at the level chosen; an override is the person's own, under the same name
@@ -625,7 +646,7 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 				// What it allows goes as the allowed part holds it (an override starts from the source's map)
 				const built = { ...buildConnectionCreate(type.type, level, mode === 'override' ? source!.name : name, fields, submitted), scopes: scopesCopy(allowed) };
 				// A sign-in carries its grant
-				const input = signIn && grant !== undefined ? { ...built, secretFields: { ...built.secretFields, [GRANT_FIELD]: grant } } : built;
+				const input = signedInHere ? { ...built, secretFields: { ...built.secretFields, [grantPath]: grant } } : built;
 				const created = await actions.create(input);
 				if (created.warnings?.length) {
 					setAdded(created);
@@ -640,9 +661,9 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 			if (!current) return;
 			const built = buildConnectionUpdate(current, name, fields, submitted, sending, removed);
 			// What it allows, the whole map, when it changed or a sign-in brought what the grant covers
-			const withAllowed = allowedChanged || grant !== undefined ? { ...(built ?? {}), scopes: scopesCopy(allowed) } : built;
+			const withAllowed = allowedChanged || signedInHere ? { ...(built ?? {}), scopes: scopesCopy(allowed) } : built;
 			// Signed in again: the new grant (the server makes a signed-out connection active when it stores one)
-			const changes = grant !== undefined ? { ...withAllowed, secretFields: { ...(built?.secretFields ?? {}), [GRANT_FIELD]: grant } } : withAllowed;
+			const changes = signedInHere ? { ...withAllowed, secretFields: { ...(built?.secretFields ?? {}), [grantPath]: grant } } : withAllowed;
 			// The revision the screen loaded rides along: the server refuses the save once someone else wrote it since
 			const saved: IConnectionRecord = changes ? await actions.update(current.id, current.revision ? { ...changes, revision: current.revision } : changes) : current;
 			setWarnings(changes ? (saved.warnings ?? []) : []);
@@ -1017,8 +1038,8 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 
 				{!short && allowedBlock}
 
-				{/* A sign-in connection: the sign-in asks the provider for exactly what it allows */}
-				{signIn && (
+				{/* A sign-in connection (in a credential mode that signs in): the sign-in asks the provider for exactly what it allows */}
+				{signIn && signInPath !== null && (
 					<div style={styles.block}>
 						<SignInControl
 							type={signIn}

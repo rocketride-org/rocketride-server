@@ -107,8 +107,16 @@ static Error checkDepth(const json::Value &definition) noexcept {
 ///		form with. A block holding any of them declares the form; one
 ///		holding none references a type that another node declares
 //-------------------------------------------------------------------------
-static constexpr std::array<const char *, 4> TypeKeys{"label", "description",
-                                                      "properties", "oneOf"};
+static constexpr std::array<const char *, 3> TypeKeys{"label", "description",
+                                                      "properties"};
+
+//-------------------------------------------------------------------------
+/// @details
+///		The one selector a connection's form may hold: its value is the
+///		credential mode the connection states and keeps, and each of its
+///		branches holds the fields of that mode alone
+//-------------------------------------------------------------------------
+static constexpr const char *ModeField = "credentialMode";
 
 //-------------------------------------------------------------------------
 /// @details
@@ -155,10 +163,8 @@ static bool isTypeName(const std::string &name) noexcept {
 /// @details
 ///		The shape of the members that declare a connection's form: an
 ///		optional "label" (text), an optional "description" (text, or a
-///		list of text, joined), the "properties" (the fields a connection
-///		holds, as any service's properties are written) and an optional
-///		"oneOf" (two or more groups of field names, a connection holding
-///		exactly one group)
+///		list of text, joined) and the "properties" (the fields a connection
+///		holds, as any service's properties are written)
 ///	@param[in] decl
 ///		The block, as authored
 //-------------------------------------------------------------------------
@@ -184,63 +190,36 @@ static Text checkFormShape(const json::Value &decl) {
         if (!entry.isString() && !entry.isObject())
             return "has a \"properties\" entry that is neither a field name "
                    "nor an object";
-    if (decl.isMember("oneOf")) {
-        const auto &oneOf = decl["oneOf"];
-        bool groups = oneOf.isArray() && oneOf.size() >= 2;
-        for (const auto &group : oneOf) {
-            if (!groups) break;
-            if (!group.isArray() || group.empty()) groups = false;
-            for (const auto &member : group)
-                if (!member.isString() || member.asString().empty())
-                    groups = false;
-        }
-        if (!groups)
-            return "has a \"oneOf\" that is not two or more groups of field "
-                   "names";
-    }
     return {};
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		The short names of a credential type's expanded fields that hold a
-///		value: every leaf with a "path", inside groups and selector
-///		branches, but not an array's item (the array is the value)
+///		A node block's "credentialModes": the credential modes of its type
+///		the node takes a connection in (a Gemini node takes Google's
+///		"apiKey" alone), a list of mode names, each once. A block with none
+///		takes every mode. Whether each is a mode of the type is the
+///		server's check, which sees the type
+///		(task_credentials.credential_decl); the engine checks only the
+///		shape
+///	@param[in] block
+///		The node's "credentials" block
 //-------------------------------------------------------------------------
-static void collectFieldNames(const json::Value &properties,
-                              std::vector<Text> &names) noexcept {
-    for (const auto &property : properties) {
-        if (property.isMember("path"))
-            names.push_back(property.lookup<Text>("name"));
-        if (property.isMember("properties") && property["properties"].isArray())
-            collectFieldNames(property["properties"], names);
-        if (property.isMember("enum") && property["enum"].isObject())
-            for (const auto &branch : property["enum"].getMemberNames()) {
-                const auto &fields = property["enum"][branch]["properties"];
-                if (fields.isArray()) collectFieldNames(fields, names);
-            }
+static Text checkCredentialModes(const json::Value &block) {
+    if (!block.isMember("credentialModes")) return {};
+    const auto &modes = block["credentialModes"];
+    bool listed = modes.isArray() && !modes.empty();
+    std::unordered_set<std::string> seen;
+    for (const auto &mode : modes) {
+        if (!listed) break;
+        if (!mode.isString() || mode.asString().empty() ||
+            !seen.insert(mode.asString()).second)
+            listed = false;
     }
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		The short names of a credential type's expanded fields it requires
-///		("required": true), found where collectFieldNames finds its fields
-//-------------------------------------------------------------------------
-static void collectRequiredNames(const json::Value &properties,
-                                 std::vector<Text> &names) noexcept {
-    for (const auto &property : properties) {
-        if (property.isMember("path") && property["required"].isBool() &&
-            property["required"].asBool())
-            names.push_back(property.lookup<Text>("name"));
-        if (property.isMember("properties") && property["properties"].isArray())
-            collectRequiredNames(property["properties"], names);
-        if (property.isMember("enum") && property["enum"].isObject())
-            for (const auto &branch : property["enum"].getMemberNames()) {
-                const auto &fields = property["enum"][branch]["properties"];
-                if (fields.isArray()) collectRequiredNames(fields, names);
-            }
-    }
+    if (!listed)
+        return "has \"credentialModes\" that are not a list of credential "
+               "mode names, each once";
+    return {};
 }
 
 //-------------------------------------------------------------------------
@@ -315,7 +294,8 @@ static Text checkWhen(const json::Value &block) {
 //-------------------------------------------------------------------------
 /// @details
 ///		Reads a node's "credentials" block: one object naming its "type",
-///		and the node's own "scopes", "matches", "needs" and "when". With
+///		and the node's own "scopes", "matches", "needs", "when" and
+///		"credentialModes". With
 ///		any of TypeKeys it declares its connection's form (checkFormShape);
 ///		with none it references a type another node declares
 ///	@param[in] block
@@ -327,6 +307,7 @@ static Text checkCredentialsBlock(const json::Value &block) {
         return "names no \"type\" of 1 to 64 lowercase letters, digits or _";
     if (auto wrong = checkMatches(block)) return wrong;
     if (auto wrong = checkWhen(block)) return wrong;
+    if (auto wrong = checkCredentialModes(block)) return wrong;
     // What the node needs of its database ("pgvector"), which its connection's
     // Test checks: a list of known needs, each once, whether the block
     // references a type or declares its form. Whether the type can
@@ -350,6 +331,7 @@ static Text checkCredentialsBlock(const json::Value &block) {
     for (const auto &member : block.getMemberNames())
         if (member != "type" && member != "scopes" && member != "matches" &&
             member != "needs" && member != "when" &&
+            member != "credentialModes" &&
             std::find_if(TypeKeys.begin(), TypeKeys.end(), [&](const char *key) {
                 return member == key;
             }) == TypeKeys.end())
@@ -406,8 +388,9 @@ static Text formLabel(const IServices::ServiceDefinition &def) {
 ///		first node of the type gave, in words; empty when the two are the
 ///		same. Every node of a type declares the same form: the same fields
 ///		(each by path, by name for a field with none), defined the same and
-///		listed in the same order, the same label, description and "oneOf"
-///		groups. Nothing is merged: a walk and a call settle a type alike
+///		listed in the same order (a selector's branches and their fields are
+///		part of how it is defined), the same label and description. Nothing
+///		is merged: a walk and a call settle a type alike
 ///		because each takes one form, never a union of several
 ///	@param[in] first
 ///		The form the first node of the type gave
@@ -447,8 +430,6 @@ static Text formDifference(const json::Value &first, const json::Value &form,
     if (!(first["label"] == form["label"])) return "its label differs";
     if (!(first["description"] == form["description"]))
         return "its description differs";
-    if (!(first["oneOf"] == form["oneOf"]))
-        return "its \"oneOf\" groups differ (compared in order)";
     return {};
 }
 
@@ -656,20 +637,28 @@ static Error formsDiffer(const Text &name, const Text &difference,
 //			none is the node's config, so none is registered as one of its
 //			secret leaves and none may be a parameter. A field's short
 //			name is what the node reads out of the fields the credential
-//			call hands it. "scopes" (in the list itself, not in a group or
+//			call hands it. "scopes" (in the list itself, not in a
 //			branch), when the form has it, is what the connection allows:
 //			a list of names, an "array" whose item (when it declares one)
 //			is a "string".
-//		"oneOf" (optional):
-//			Two or more groups of field names: a connection holds exactly
-//			one group. Every name is one of the form's fields, none is a
-//			field the form requires, and none is in two groups.
+//
+//	A connection that can log in more than one way (a personal token or
+//	an app's key) states which in one selector among its fields, named
+//	"credentialMode": the credential mode, which the connection stores.
+//	Each of its branches holds the fields of that mode alone, kept under
+//	"<mode>.<field>"; the fields every mode shares stay in the list beside
+//	it. The node is handed the mode, the shared fields and the chosen
+//	mode's fields, each by its short name, so no branch field has the
+//	short name of a shared one. A form holds no other selector with
+//	fields in its branches, no group, and none of either inside a branch.
+//	A node that takes only some of its type's modes lists them in its
+//	block's "credentialModes".
 //
 //	Several nodes may declare one type (the nodes of one provider). The
 //	types are settled once the whole directory is scanned, so the order
 //	files load in changes nothing. Every node of one type declares the
 //	same form: the same fields, defined the same and listed in the same
-//	order, the same label, description and "oneOf" groups. A form that
+//	order, the same label and description. A form that
 //	differs from the first of its type (by logical type) is refused,
 //	naming both files and how it differs; nothing is merged. A block with
 //	none of the form's members references a type another node declares.
@@ -1647,7 +1636,7 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
 ///		The block, or the shared type, as authored
 ///	@returns
 ///		{type, label (when given), description (when given, joined),
-///		properties (expanded), oneOf (when given)}
+///		properties (expanded)}
 //-------------------------------------------------------------------------
 ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
                                                       const Text &name,
@@ -1671,47 +1660,64 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     context.credential = false;
     if (!fields) return fields.ccode();
 
-    // A form's fields are top-level fields: the node reads each by its name
-    // (fields["host"]) and the server reads the form's top level only, so a
-    // field inside a group or a selector's branch would be one neither saw
+    // A form's fields are its top-level fields and, under the one selector
+    // named "credentialMode", the fields of each credential mode: the node
+    // reads each by its short name (fields["host"]) and the server reads
+    // those two places only, so a field inside a group, or in the branch of
+    // any other selector, would be one neither saw
+    const auto holdsFields = [](const json::Value &field) noexcept {
+        if (!field["enum"].isObject()) return false;
+        for (const auto &branch : field["enum"].getMemberNames())
+            if (field["enum"][branch].isMember("properties")) return true;
+        return false;
+    };
+    std::vector<Text> shared;
+    for (const auto &field : *fields)
+        shared.push_back(field.lookup<Text>("name"));
     for (const auto &field : *fields) {
+        const auto fieldName = field.lookup<Text>("name");
         if (field.isMember("properties"))
-            return refuse(_ts("has the group ", field.lookup<Text>("name"),
-                              " among its fields: a form's fields are "
-                              "top-level fields only"));
-        if (field["enum"].isObject())
-            for (const auto &branch : field["enum"].getMemberNames())
-                if (field["enum"][branch].isMember("properties"))
-                    return refuse(_ts("has the selector ",
-                                      field.lookup<Text>("name"),
-                                      ", whose branches hold fields: a form's "
-                                      "fields are top-level fields only"));
-    }
-
-    // A "oneOf" group names the form's fields, each in one group only, and
-    // none the form requires: a connection holds one group or another
-    if (decl.isMember("oneOf")) {
-        std::vector<Text> names, required, grouped;
-        collectFieldNames(*fields, names);
-        collectRequiredNames(*fields, required);
-        for (const auto &group : decl["oneOf"])
-            for (const auto &member : group) {
-                const Text field{member.asString()};
-                if (std::find(names.begin(), names.end(), field) == names.end())
-                    return refuse(_ts("has a \"oneOf\" that names $", field,
-                                      ", which is none of its fields"));
-                if (std::find(required.begin(), required.end(), field) !=
-                    required.end())
-                    return refuse(_ts(
-                        "has a \"oneOf\" that names $", field,
-                        ", a field the type requires - a connection holds "
-                        "one group or another"));
-                if (std::find(grouped.begin(), grouped.end(), field) !=
-                    grouped.end())
-                    return refuse(_ts("has a \"oneOf\" that names $", field,
-                                      " in two groups"));
-                grouped.push_back(field);
+            return refuse(_ts("has the group ", fieldName,
+                              " among its fields: a form holds no group"));
+        if (fieldName == ModeField && !field["enum"].isObject())
+            return refuse(_ts("has a ", ModeField,
+                              " field that is not a selector: its values are "
+                              "the type's credential modes, each with its "
+                              "fields"));
+        if (fieldName != ModeField) {
+            if (holdsFields(field))
+                return refuse(_ts("has the selector ", fieldName,
+                                  ", whose branches hold fields: only the "
+                                  "selector named ",
+                                  ModeField, " holds fields"));
+            continue;
+        }
+        for (const auto &modeName : field["enum"].getMemberNames()) {
+            const Text mode{modeName};
+            const auto &branch = field["enum"][modeName]["properties"];
+            if (!branch.isArray()) continue;
+            for (const auto &child : branch) {
+                const auto childName = child.lookup<Text>("name");
+                if (child.isMember("properties") || holdsFields(child))
+                    return refuse(_ts("has the field ", childName,
+                                      " in its credential mode ", mode,
+                                      ", which is a group or a selector "
+                                      "holding fields: a mode holds plain "
+                                      "fields only"));
+                // A field every mode lists is expanded once beside the
+                // selector (its path is its name); any other is the mode's
+                // own, and the node reads it by its short name beside the
+                // shared ones
+                if (child.lookup<Text>("path") != childName &&
+                    std::find(shared.begin(), shared.end(), childName) !=
+                        shared.end())
+                    return refuse(_ts("has the field ", childName,
+                                      " in its credential mode ", mode,
+                                      " and among the fields every mode "
+                                      "shares: a node reads each by its short "
+                                      "name"));
             }
+        }
     }
 
     // The "scopes" field holds what a connection allows, a list of names,
@@ -3427,7 +3433,7 @@ ErrorOr<json::Value> IServices::getServiceSchemas(
 ///		name: the registered ones (the form every node of a type declares)
 ///		and, in front of them while a call's custom services are in scope
 ///		on this thread, the ones the call settled (settleCallTypes), each
-///		{type, label, description, properties, oneOf}
+///		{type, label, description, properties}
 //-------------------------------------------------------------------------
 ErrorOr<json::Value> IServices::getCredentialTypes() noexcept {
     ensureLoaded();

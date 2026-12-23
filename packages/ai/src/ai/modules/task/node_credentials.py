@@ -440,8 +440,8 @@ def _read_row(
         hosted: True on the hosted server (``task_engine._is_saas_engine``).
 
     Returns:
-        The fields by short name, the names of those read from the row's sealed secret, and ``{scopes, name,
-        level}``: what the row allows by setting name (plain JSON values), its name and whose it is; None when
+        The fields by path (a credential mode's own under ``<mode>.<name>``; :func:`_answer` hands them to the node
+        by short name), the names of those read from the row's sealed secret, and ``{scopes, name, level}``: what the row allows by setting name (plain JSON values), its name and whose it is; None when
         the row is gone, inactive, of another type, or its secret is not in the form every keyring keeps.
 
     Raises:
@@ -586,15 +586,28 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
         raise _refused('unavailable', 'the connection is gone, inactive or of another type now')
     fields, secret_names, allowed = read
 
-    # Step 4a: a sign-in connection (signin.serve_grant): its grant refreshed when its token nears its expiry, and
-    # served as its access part alone. A grant the provider refuses leaves the connection needing a new sign-in
+    # Step 4a: the connection's credential mode, before anything is done with its secret. A row of a type with
+    # modes that states none of them (one saved before the type had modes) is served nothing: its owner saves it
+    # again. A connection whose mode the node does not take is refused, as a start refuses it (look_up): the
+    # control's own row may have changed its mode since the start found it
     from ai.credentials import signin
+    from ai.credentials.credential_types import MODE_FIELD, credential_types, served_fields
 
-    if signin.is_sign_in_type(type_name):
+    ctype = credential_types().get(type_name)
+    if ctype is not None and ctype.modes and fields.get(MODE_FIELD) not in ctype.modes:
+        raise _refused('unavailable', 'the connection states no credential mode: save it again with one')
+    if decl.credential_modes and fields.get(MODE_FIELD) not in decl.credential_modes:
+        raise _refused('unavailable', 'the connection is in a credential mode the node does not take')
+
+    # Step 4a1: a sign-in connection, one whose credential mode holds a grant (signin.grant_path): its grant
+    # refreshed when its token nears its expiry, and served as its access part alone. A grant the provider refuses
+    # leaves the connection needing a new sign-in
+    grant_path = signin.grant_path(type_name, fields)
+    if grant_path is not None:
         organization = (getattr(caller, 'organization', None) or {}) if not own else {}
         row_org = str(control.orgId or '') if own else str(organization.get('id') or '')
         try:
-            fields = await asyncio.to_thread(signin.serve_grant, account.row_id, row_org, fields)
+            fields = await asyncio.to_thread(signin.serve_grant, account.row_id, row_org, fields, grant_path)
         except signin.SignInNeeded:
             # The connection is signed out now, by this fetch: no command made the write, so this fetch tells
             # every server process, and the runs on it end
@@ -604,6 +617,11 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
             # The provider could not renew the grant now: the grant is kept and no other run ends, only this fetch
             # is refused
             raise _refused('unavailable', signin.UNREACHABLE) from None
+
+    # Step 4a2: the node reads every field by its short name: the mode, the fields every mode shares and its
+    # own mode's; nothing the type does not declare
+    fields = served_fields(ctype, fields)
+    secret_names = frozenset(ctype.short.get(name, name) for name in secret_names) if ctype else secret_names
 
     # Precompute the scrub forms off the event loop before re-checking the binding, so no await sits between the
     # binding check and registration

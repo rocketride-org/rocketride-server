@@ -120,6 +120,7 @@ from ai.account.roots import KIND_USER
 from ai.common import node_config
 from ai.credentials.credential_types import (
     LOGIN_TYPES,
+    MODE_FIELD,
     CredentialTypes,
     credential_types,
     load_credential_types,
@@ -159,7 +160,8 @@ CONNECTION_DISABLED = 'connection_disabled'
 SIGN_IN_NEEDED = 'sign_in_needed'
 #: The connection the name finds does not allow the value the node stores for a scoped setting
 NOT_ALLOWED = 'not_allowed'
-#: The connection the name finds is for another value than the node's own (``matches``)
+#: The connection the name finds is for another value than the node's own (``matches``), or is in a credential
+#: mode the node does not take (``credentialModes``)
 CONNECTION_MISMATCH = 'connection_mismatch'
 #: The server has no keyring, its keyring is switched off (``KeyringOff``), or it did not answer
 NO_KEYRING = 'no_keyring'
@@ -249,6 +251,9 @@ class CredentialDecl:
             for every key, one of its values, None standing for a key that
             is absent or empty (:func:`applies`); none applies it to every
             node of the service, as a block without ``when`` always did.
+        credential_modes: The credential modes of the type the node takes a
+            connection in (``credentialModes``): a Gemini node takes a Google
+            connection's ``apiKey`` mode alone. None takes every mode.
     """
 
     type: str
@@ -257,6 +262,7 @@ class CredentialDecl:
     matches: Tuple[Tuple[str, str], ...] = ()
     needs: Tuple[str, ...] = field(default=(), compare=False)
     when: Tuple[Tuple[str, Tuple[Optional[str], ...]], ...] = ()
+    credential_modes: Tuple[str, ...] = ()
 
 
 def _short_name(value: Any, what: str) -> str:
@@ -337,7 +343,9 @@ def credential_decl(
             setting of the node. A ``when`` that is not a non-empty object
             of root setting to a non-empty list of distinct entries, each
             non-empty text or null, or that names a setting or a value the
-            node's schema does not have (:func:`read_when`).
+            node's schema does not have (:func:`read_when`). ``credentialModes``
+            that are not a list of the type's credential modes, each once
+            (:func:`_read_modes`).
     """
     # Step 1: no block, no credential; one block, an object (two credentials is open item O3)
     block = (service or {}).get(CREDENTIALS_BLOCK)
@@ -394,7 +402,45 @@ def credential_decl(
     needs = _read_needs(block.get('needs'), kind)
     # No member is no when; an explicit null is refused by read_when, as the engine's checkWhen refuses it
     when = read_when(block['when'], schema) if 'when' in block else ()
-    return CredentialDecl(kind, tuple(scopes), login, matches, needs, when)
+    # A type this process cannot know has no modes to read the node's against
+    modes = _read_modes(block['credentialModes'], kind, table.get(kind)) if 'credentialModes' in block else ()
+    return CredentialDecl(kind, tuple(scopes), login, matches, needs, when, modes)
+
+
+def _read_modes(raw: Any, kind: str, ctype: Any) -> Tuple[str, ...]:
+    """
+    A block's ``credentialModes``: the credential modes of its type the node takes a connection in.
+
+    Args:
+        raw: The block's ``credentialModes`` as authored.
+        kind: The credential type.
+        ctype: The type as the server's table holds it, for its modes; None for a type this process cannot know,
+            whose modes are then not checked.
+
+    Returns:
+        The mode names, in the block's order.
+
+    Raises:
+        ValueError: Not a non-empty list of mode names, each once; a type with no credential modes; or a name
+            that is none of the type's modes.
+    """
+    if not isinstance(raw, list) or not raw or not all(isinstance(mode, str) and mode for mode in raw):
+        raise ValueError(f'"{CREDENTIALS_BLOCK}.credentialModes" is a list of the credential modes the node takes')
+    if len(set(raw)) != len(raw):
+        raise ValueError(f'"{CREDENTIALS_BLOCK}.credentialModes" names a credential mode twice')
+    if ctype is not None:
+        known = tuple(getattr(ctype, 'modes', ()) or ())
+        if not known:
+            raise ValueError(
+                f'"{CREDENTIALS_BLOCK}.credentialModes" is given for the {kind} type, which has no credential modes'
+            )
+        unknown = [mode for mode in raw if mode not in known]
+        if unknown:
+            raise ValueError(
+                f'"{CREDENTIALS_BLOCK}.credentialModes" names "{unknown[0]}", which is no credential mode of the '
+                f'{kind} type: {", ".join(known)}'
+            )
+    return tuple(raw)
 
 
 #: What a node may declare it needs of its database, and the login protocol that can meet each.
@@ -598,6 +644,9 @@ def match_problem(decl: CredentialDecl, account: AccountRef, config: Mapping[str
     """
     How the connection a node's name finds differs from the value its config names (``matches``), or None.
 
+    A connection whose credential mode is none of those the node takes
+    (``credentialModes``) differs first: its field is the mode, its wanted
+    value the connection's mode and its held value the modes the node takes.
     Each pair compares the connection's field with the node config's value at
     its path. A side that holds no text is not compared: the node refuses a
     missing value itself, and a connection saved before its type had the
@@ -612,6 +661,11 @@ def match_problem(decl: CredentialDecl, account: AccountRef, config: Mapping[str
     Returns:
         The first pair that differs, or None when every pair agrees.
     """
+    # A connection in a credential mode the node does not take: the node's own value is the modes it takes
+    if decl.credential_modes:
+        mode = (account.fields or {}).get(MODE_FIELD)
+        if mode not in decl.credential_modes:
+            return Mismatch(MODE_FIELD, '', ' or '.join(decl.credential_modes), str(mode or ''))
     for field_name, path in decl.matches:
         wanted = (account.fields or {}).get(field_name)
         held = _config_value(config, path)
@@ -1200,6 +1254,8 @@ def missing_text(
     elif reason == NOT_ALLOWED:
         what = _lacking(lacks) if shown else 'everything the node needs'
         sentence = f'{name} ({whose}) does not allow {what}'
+    elif reason == CONNECTION_MISMATCH and mismatch is not None and mismatch.field == MODE_FIELD:
+        sentence = f'{name} ({whose}) is not in a credential mode this node takes ({mismatch.held})'
     elif reason == CONNECTION_MISMATCH and mismatch is not None and shown:
         sentence = f'{name} ({whose}) is for the {mismatch.field} "{mismatch.wanted}", not "{mismatch.held}"'
     elif reason == CONNECTION_MISMATCH and mismatch is not None:

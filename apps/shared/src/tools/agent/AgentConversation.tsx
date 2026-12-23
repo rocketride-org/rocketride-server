@@ -550,8 +550,9 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		async (type: string, key: string) => {
 			const known = types.find((candidate) => candidate.type === type);
 			if (!known) throw new Error('This server does not offer that kind of connection.');
-			await addKeyConnection(known, key);
 			const provider = offers ? keyProviders(offers).find((offer) => offer.credentialType === type) : undefined;
+			// In the one credential mode the provider's node takes, for a type with modes
+			await addKeyConnection(known, key, provider?.credentialModes);
 			const usable = offers?.find((offer) => offer.id === session.model?.provider)?.connection?.ready;
 			if (provider && !usable) choose(provider);
 			focusComposer();
@@ -727,7 +728,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 			addKey: async (provider, key) => {
 				const type = types.find((candidate) => candidate.type === provider.credentialType);
 				if (!type) throw new Error('This server does not offer that kind of connection.');
-				await addKeyConnection(type, key);
+				await addKeyConnection(type, key, provider.credentialModes);
 				choose(provider);
 			},
 		}),

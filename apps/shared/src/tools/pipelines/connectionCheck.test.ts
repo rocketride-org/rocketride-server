@@ -241,6 +241,15 @@ describe('connectionActionOf', () => {
 		assert.deepEqual(connectionActionOf({ reason: 'not_allowed', connection: TEAMS }, 'anthropic', 'Team Claude', service)?.request, { mode: 'view', connectionId: 'c-2', service });
 	});
 
+	it('names the credential modes the node takes in an add, so the connection screen offers only those', () => {
+		const service = 'rocketride.llm_gemini';
+		assert.deepEqual(connectionActionOf({ reason: 'no_connection_name' }, 'google', undefined, service, ['apiKey'])?.request, { mode: 'add', type: 'google', credentialModes: ['apiKey'], service });
+		assert.deepEqual(connectionActionOf({ reason: 'name_not_found' }, 'google', 'Gemini', service, ['apiKey'])?.request, { mode: 'add', type: 'google', name: 'Gemini', credentialModes: ['apiKey'], service });
+		// An edit or a view opens the connection as it is; no modes, none named
+		assert.deepEqual(connectionActionOf({ reason: 'connection_mismatch', connection: MINE }, 'google', 'Google', service, ['apiKey'])?.request, { mode: 'edit', connectionId: 'c-1', service });
+		assert.deepEqual(connectionActionOf({ reason: 'no_connection_name' }, 'google', undefined, service, [])?.request, { mode: 'add', type: 'google', service });
+	});
+
 	it('offers nothing when no connection screen can help', () => {
 		assert.equal(connectionActionOf({ reason: 'no_keyring' }, 'anthropic', 'Claude'), null);
 		assert.equal(connectionActionOf({ reason: 'unavailable' }, 'anthropic', 'Claude'), null);

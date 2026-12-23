@@ -25,7 +25,8 @@
  * over a store on the in-memory seam: one row per name available for the
  * type with View (someone else's) or Edit (one the person may change), then
  * "Add connection…"; the trigger's words and its wrong state; choosing a row;
- * a read-only canvas. Drawn by a shallow render (util/testShallow). Run via
+ * a read-only canvas; a node that takes only some credential modes. Drawn by
+ * a shallow render (util/testShallow). Run via
  * `./builder shell:test`.
  */
 
@@ -40,7 +41,7 @@ import { find, shallow } from '../../util/testShallow';
 import type { ConnectionPaneRequest } from './api';
 import { ConnectionFieldOver } from './ConnectionField';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { sampleFor } from './sampleWorkspace';
+import { sampleFor, sampleWithModes } from './sampleWorkspace';
 import { createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
 
@@ -288,4 +289,70 @@ test('a read-only canvas shows the name and nothing to click', async () => {
 	const shown = find(tree, (element) => element.type === 'span');
 	assert.equal((shown?.props as { children?: unknown }).children, 'team-vectors · Development');
 	assert.equal(find(tree, (element) => typeof element.type !== 'string' && element.type !== React.Fragment && (element.props as Record<string, unknown>).onClick !== undefined), undefined);
+});
+
+// =============================================================================
+// A NODE THAT TAKES SOME CREDENTIAL MODES
+// =============================================================================
+
+/**
+ * A store over the sample workspace with Google as a type with credential
+ * modes, loaded, as its member sees it.
+ *
+ * @returns The store.
+ */
+async function modesStore(): Promise<AgentConnectionsStore> {
+	const api = createMemoryAgentConnectionsApi(sampleWithModes('member'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	return store;
+}
+
+/**
+ * The field for a node that takes only some credential modes.
+ *
+ * @param store - The store.
+ * @param value - The name the node gives.
+ * @param credentialModes - The modes the node takes.
+ * @returns Its tree, its list (inside the frame, or above the line under it), and what it handed back.
+ */
+function modesField(store: AgentConnectionsStore, value: string | undefined, credentialModes: string[]) {
+	const changed: string[] = [];
+	const opened: ConnectionPaneRequest[] = [];
+	const tree = shallow(ConnectionFieldOver, { store, type: 'google', credentialModes, value, onChange: (name: string) => changed.push(name), onOpenPane: (request: ConnectionPaneRequest) => opened.push(request) }).render();
+	const control = (tree.props as { children?: React.ReactElement }).children;
+	const stacked = control?.type === SelectMenu ? control : React.Children.toArray((control?.props as { children?: React.ReactNode } | undefined)?.children).find((child): child is React.ReactElement => React.isValidElement(child) && child.type === SelectMenu);
+	return { tree, menu: stacked ? (stacked.props as ISelectMenuProps) : undefined, changed, opened };
+}
+
+test('a node that takes some credential modes lists only connections in them, and Add connection… offers only them', async () => {
+	const store = await modesStore();
+	const { menu, opened } = modesField(store, 'Gemini', ['apiKey']);
+	// The person's sign-in (user mode) is not Gemini's to pick; the API key connection is
+	assert.deepEqual(
+		menu!.options.map((option) => option.label),
+		['Gemini · mine'],
+	);
+	assert.equal(menu!.invalid, false);
+	menu!.footer![0].onClick();
+	assert.deepEqual(opened, [{ mode: 'add', type: 'google', credentialModes: ['apiKey'] }]);
+});
+
+test('a node that takes some credential modes starts on a connection in them, never on one in another mode', async () => {
+	const store = await modesStore();
+	// The standard name (Google) finds the sign-in, which Gemini does not take: its only API key connection instead
+	assert.deepEqual(modesField(store, undefined, ['apiKey']).changed, ['Gemini']);
+	assert.deepEqual(modesField(store, undefined, ['user']).changed, ['Google']);
+});
+
+test("a name that finds a connection in a mode the node does not take reads as wrong, in the server's words, with no verb", async () => {
+	const store = await modesStore();
+	// A node that signs in (user mode) naming the person's Gemini key (API key mode)
+	const { tree, menu } = modesField(store, 'Gemini', ['user']);
+	assert.deepEqual([menu!.value, menu!.invalid], ['Gemini · mine', true]);
+	// The line under the list (the finder would read the list's footer verbs as children, so the line is read directly)
+	const stack = (tree.props as { children?: React.ReactElement }).children!;
+	const line = React.Children.toArray((stack.props as { children?: React.ReactNode }).children)[1] as React.ReactElement;
+	assert.ok(find(line, (element) => (element.props as { children?: unknown }).children === 'Gemini (yours) is not in a credential mode this node takes (user).'));
+	assert.equal(find(line, (element) => element.type === Button), undefined, 'no Turn it on or Sign in again for a mode');
 });

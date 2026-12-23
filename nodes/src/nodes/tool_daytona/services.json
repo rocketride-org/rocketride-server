@@ -16,12 +16,11 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The API key and the API URL are the
-	//		node's Daytona connection's (tool_daytona_connection.*, which only
-	//		the credentials block below uses). The region is the connection's
-	//		when it names one, else the node's own Target Region. The snapshot,
-	//		the language and the auto-stop interval are creation arguments of
-	//		each caller's sandbox, so they are the control's. The two bounds cap
+	//		Local property definitions. The API key, the API URL and the region
+	//		are the node's Daytona connection's (tool_daytona_connection.*,
+	//		which only the credentials block below uses). The snapshot, the
+	//		language and the auto-stop interval are creation arguments of each
+	//		caller's sandbox, so they are the control's. The two bounds cap
 	//		every agent-driven execution and are read per call (parameters).
 	//
 	"propertyDefinitions": {
@@ -42,15 +41,7 @@
 		"tool_daytona_connection.target": {
 			"type": "string",
 			"title": "Target Region",
-			"description": "The sandbox region the key is scoped to, e.g. \"us\" or \"eu\". Empty, the node's own Target Region, or the organization default."
-		},
-		"tool_daytona.target": {
-			"advanced": true,
-			"type": "string",
-			"title": "Target Region",
-			"description": "Sandbox region, e.g. \"us\" or \"eu\", used when the Daytona connection names none. Leave empty for the organization default. A region other than the connection's is refused.",
-			"default": "",
-			"optional": true
+			"description": "The sandbox region the key is scoped to, e.g. \"us\" or \"eu\". Empty, the organization default."
 		},
 		"tool_daytona.snapshot": {
 			"advanced": true,
@@ -100,7 +91,7 @@
 			"param": true
 		}
 	},
-	"properties": ["type", "tool_daytona.target", "tool_daytona.snapshot", "tool_daytona.language", "tool_daytona.auto_stop_minutes", "tool_daytona.exec_timeout_secs", "tool_daytona.max_output_chars"],
+	"properties": ["type", "tool_daytona.snapshot", "tool_daytona.language", "tool_daytona.auto_stop_minutes", "tool_daytona.exec_timeout_secs", "tool_daytona.max_output_chars"],
 	"test": {
 		"profiles": ["default"],
 		"connection": { "secretFields": { "apikey": "test" } },
@@ -117,10 +108,10 @@
 	//		The node's Daytona connection, which it always takes: its key and,
 	//		optionally, its API URL and the region the key is scoped to. The
 	//		node fetches it when it starts, with
-	//		self.server.credentials('daytona'), and sends the key only to the
-	//		connection's API URL (Daytona's cloud API when it names none); a
-	//		Target Region of the node's own other than the connection's is
-	//		refused.
+	//		self.server.credentials('daytona'), sends the key only to the
+	//		connection's API URL (Daytona's cloud API when it names none) and
+	//		runs its sandboxes in the connection's region (the organization
+	//		default when it names none).
 	//
 	"credentials": {
 		"type": "daytona",

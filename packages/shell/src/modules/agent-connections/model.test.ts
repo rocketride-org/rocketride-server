@@ -26,7 +26,9 @@
  * reads), the connection pane's title, dirty state, test verdict and the
  * create / update it sends (never what a connection allows, the name as
  * stored, the key again on a move, its destination, removed secrets), the
- * delete confirmation and the rename warning. Run via `./builder shell:test`.
+ * delete confirmation and the rename warning; and a type's credential modes
+ * (its sign-in field by the mode chosen, what a person must give in that
+ * mode, and its fields as "More options" draws them). Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -41,6 +43,7 @@ import {
 	buildConnectionCreate,
 	buildConnectionUpdate,
 	canWriteLevel,
+	chosenModeInline,
 	configOfConnection,
 	connectionDraftDirty,
 	connectionPaneTitle,
@@ -50,8 +53,10 @@ import {
 	keyAgainNote,
 	keyAgainNotes,
 	keyAgainRefusal,
+	keyFieldPaths,
 	levelHeading,
 	levelKey,
+	notAdvanced,
 	pointsToWords,
 	providedForLabel,
 	removableSecretPaths,
@@ -61,10 +66,14 @@ import {
 	sendingDestination,
 	sharedSentence,
 	shownVerdict,
+	signInPathOf,
+	signInPaths,
+	signInTypeOf,
 	testVerb,
+	withoutFields,
 	withoutTypedSecrets,
 } from './model';
-import { CALLERS, CONNECTIONS, DEV, TYPES } from './sampleWorkspace';
+import { CALLERS, CONNECTIONS, DEV, GOOGLE_MODES, TYPES } from './sampleWorkspace';
 
 // =============================================================================
 // FIXTURES
@@ -632,4 +641,65 @@ test('only an optional secret the server says is held may be removed', () => {
 	// Not known (heldUnknown, or no get): nothing removable
 	assert.deepEqual(removableSecretPaths(fields, {}, undefined), []);
 	assert.deepEqual(removableSecretPaths(null, {}, ['signing']), []);
+});
+
+// =============================================================================
+// CREDENTIAL MODES
+// =============================================================================
+
+test('a sign-in is the oauth2 field of the credential mode chosen, else the top-level one of a type without modes', () => {
+	// Google with modes: a sign-in type, its grant in the user mode
+	assert.equal(signInTypeOf(GOOGLE_MODES), 'google');
+	assert.deepEqual(signInPaths(GOOGLE_MODES.fields), ['user.grant']);
+	// The mode chosen holds it, the default (user) included; a service account or an API key signs in to nothing
+	assert.equal(signInPathOf(GOOGLE_MODES.fields, {}), 'user.grant');
+	assert.equal(signInPathOf(GOOGLE_MODES.fields, { credentialMode: 'user' }), 'user.grant');
+	assert.equal(signInPathOf(GOOGLE_MODES.fields, { credentialMode: 'serviceAccount' }), null);
+	assert.equal(signInPathOf(GOOGLE_MODES.fields, { credentialMode: 'apiKey' }), null);
+
+	// A type without modes: its top-level grant
+	assert.equal(signInTypeOf(GOOGLE), 'google');
+	assert.equal(signInPathOf(GOOGLE.fields, {}), 'grant');
+	// Not a sign-in type, or no oauth2 field
+	assert.equal(signInTypeOf(QDRANT), null);
+	assert.equal(signInTypeOf({ ...GOOGLE_MODES, fields: [] }), null);
+	assert.equal(signInPathOf(QDRANT.fields, {}), null);
+});
+
+test('the sign-in field is left out of the form at any depth, every other field of every mode kept', () => {
+	const shown = withoutFields(GOOGLE_MODES.fields!, ['user.grant']);
+	const modes = shown[0].enum as Record<string, { properties: ServiceProperty[] }>;
+	assert.deepEqual(modes.user.properties, []);
+	assert.deepEqual(modes.serviceAccount.properties.map((field) => field.path), ['serviceAccount.serviceKey', 'serviceAccount.projectId']);
+	assert.deepEqual(modes.apiKey.properties.map((field) => field.path), ['apiKey.apikey']);
+	// The type's fields are not changed; a top-level field goes; nothing to leave out keeps them all
+	assert.equal(((GOOGLE_MODES.fields![0].enum as Record<string, { properties: ServiceProperty[] }>).user.properties).length, 1);
+	assert.deepEqual(withoutFields(GOOGLE.fields!, ['grant']), []);
+	assert.deepEqual(withoutFields(QDRANT.fields!, []), QDRANT.fields);
+});
+
+test('what a person must give follows the mode chosen: the selector, then that mode key; another mode field is none of them', () => {
+	assert.deepEqual([...keyFieldPaths(GOOGLE_MODES.fields, { credentialMode: 'apiKey' })], ['credentialMode', 'apiKey.apikey']);
+	assert.deepEqual([...keyFieldPaths(GOOGLE_MODES.fields, { credentialMode: 'serviceAccount' })], ['credentialMode', 'serviceAccount.serviceKey']);
+	// None chosen: the default mode (user), whose one field is its grant (the pane draws the sign-in for it)
+	assert.deepEqual([...keyFieldPaths(GOOGLE_MODES.fields)], ['credentialMode', 'user.grant']);
+	// A type without modes, as before: its key and each required field with no default
+	assert.deepEqual([...keyFieldPaths(QDRANT.fields)], ['url', 'apikey']);
+});
+
+test('advanced is taken off inside every credential mode too, and the chosen mode is drawn by its own fields', () => {
+	const advanced: ServiceProperty[] = [
+		{ name: 'region', path: 'region', type: 'string', advanced: true },
+		{ name: 'credentialMode', path: 'credentialMode', type: 'string', default: 'app', enum: { app: { title: 'App', properties: [{ name: 'appId', path: 'app.appId', type: 'string', advanced: true }] }, pat: { title: 'Token', properties: [{ name: 'pat', path: 'pat.pat', type: 'string', secret: true }] } } },
+	];
+	const plain = notAdvanced(advanced);
+	assert.equal('advanced' in plain[0], false);
+	assert.equal('advanced' in (plain[1].enum as Record<string, { properties: ServiceProperty[] }>).app.properties[0], false);
+	// The type's own fields keep the flag
+	assert.equal((advanced[1].enum as Record<string, { properties: ServiceProperty[] }>).app.properties[0].advanced, true);
+
+	// The selector replaced by the chosen mode's fields (its default when none is chosen); every other field kept
+	assert.deepEqual(chosenModeInline(advanced, {}).map((field) => field.path), ['region', 'app.appId']);
+	assert.deepEqual(chosenModeInline(advanced, { credentialMode: 'pat' }).map((field) => field.path), ['region', 'pat.pat']);
+	assert.deepEqual(chosenModeInline(QDRANT.fields!, {}), QDRANT.fields);
 });

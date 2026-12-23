@@ -35,13 +35,13 @@
 // =============================================================================
 
 import type { CredentialScopeChoice, CredentialScopes, CredentialScopeValue, CredentialTypeScope, ServiceProperty } from 'rocketride';
-import { deleteAtPath, dottedNames, flattenLeaves, getAtPath, isFlagged, isReachable, setAtPath } from '../../components/node-config/model';
-import type { IConfigTree } from '../../components/node-config/model';
+import { deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, isFlagged, isGroup, isReachable, isSelector, selectorBranches, setAtPath } from '../../components/node-config/model';
+import type { IConfigTree, ISelectorBranch } from '../../components/node-config/model';
 import { ALL, allows, isScopePattern, rangeOf, scopePatternProblem, textValueOk } from '../../components/node-config/scopes';
 import { SIGN_IN_ACCESSES } from '../../components/node-config/signIn';
 import type { SignInType } from '../../components/node-config/signIn';
 
-import { buildCreateInput, storedName } from './connectionForm';
+import { CREDENTIAL_MODE, buildCreateInput, storedName } from './connectionForm';
 import type { ConnectionPaneRequest, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
 
 // =============================================================================
@@ -81,20 +81,71 @@ export interface IKeyAgainRefusal {
 /** Beside a disabled Test while a saved connection has unsaved edits: Test checks what is saved. */
 export const SAVE_BEFORE_TEST_HINT = 'Save your changes first: Test checks the saved connection.';
 
-/** The secret field a sign-in connection keeps its grant in. */
+/** The short name of the secret field a sign-in connection keeps its grant in (`grant`, or `user.grant` in a credential mode). */
 export const GRANT_FIELD = 'grant';
 
 /**
- * The sign-in a type holds: a sign-in type whose form has the `grant` field
- * of type `oauth2`, else null.
+ * The paths of a type's sign-in fields: each field of type `oauth2`, at the
+ * top level of a type without credential modes (`grant`), or in a mode
+ * (`user.grant`), as the server reads a sign-in.
+ *
+ * @param fields - The type's fields, or null when unknown.
+ * @returns The paths, in the fields' order.
+ */
+export function signInPaths(fields: readonly ServiceProperty[] | null | undefined): string[] {
+	return flattenLeaves(fields ? [...fields] : undefined)
+		.filter((entry) => entry.property.type === 'oauth2')
+		.map((entry) => entry.path);
+}
+
+/**
+ * The sign-in a type holds: a sign-in type with a field of type `oauth2`,
+ * at its top level or in one of its credential modes, else null.
  *
  * @param type - The connection's type.
  * @returns The sign-in type, or null.
  */
 export function signInTypeOf(type: IConnectionType): SignInType | null {
 	if (!(type.type in SIGN_IN_ACCESSES)) return null;
-	const grantField = flattenLeaves(type.fields ?? []).some((entry) => entry.path === GRANT_FIELD && entry.property.type === 'oauth2');
-	return grantField ? (type.type as SignInType) : null;
+	return signInPaths(type.fields).length > 0 ? (type.type as SignInType) : null;
+}
+
+/**
+ * The sign-in field a form's values sign in with: the `oauth2` field of the
+ * credential mode chosen (`user.grant`), or the top-level one of a type
+ * without modes; null when the mode chosen holds none (a service account's
+ * key, an API key).
+ *
+ * @param fields - The type's fields, or null when unknown.
+ * @param config - The values now (which mode is chosen; none chosen is the mode's default).
+ * @returns The field's path, or null.
+ */
+export function signInPathOf(fields: readonly ServiceProperty[] | null | undefined, config: IConfigTree): string | null {
+	const leaves = flattenLeaves(fields ? [...fields] : undefined);
+	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
+	const dotted = dottedNames(fields ? [...fields] : undefined);
+	return leaves.find((entry) => entry.property.type === 'oauth2' && isReachable(config, entry, byPath, dotted))?.path ?? null;
+}
+
+/**
+ * A type's fields without some of them, at any depth: a group's and every
+ * selector branch's fields too (the sign-in fields, which the sign-in
+ * control fills, never an input of the form).
+ *
+ * @param fields - The type's fields.
+ * @param paths - The paths to leave out.
+ * @returns Copies of the groups and selectors that held one, every other field as it is.
+ */
+export function withoutFields(fields: readonly ServiceProperty[], paths: readonly string[]): ServiceProperty[] {
+	if (paths.length === 0) return [...fields];
+	return fields
+		.filter((field) => !(typeof field.path === 'string' && paths.includes(field.path)))
+		.map((field) => {
+			if (isGroup(field)) return { ...field, properties: withoutFields(field.properties as ServiceProperty[], paths) };
+			if (!isSelector(field)) return field;
+			const branches = selectorBranches(field).map(([value, branch]): [string, ISelectorBranch] => [value, Array.isArray(branch?.properties) ? { ...branch, properties: withoutFields(branch.properties, paths) } : branch]);
+			return { ...field, enum: Object.fromEntries(branches) };
+		});
 }
 
 /**
@@ -296,25 +347,33 @@ export function providedForLabel(level: LevelRef, ctx: IAgentConnectionsContext)
 export const ONLY_YOURS = 'Only you can use it.';
 
 /**
- * The fields a person must give to add a connection of a type, by path:
- * each required one with no declared default, and the type's first secret
- * field (its key, even when a server may take none). The others (a CA
- * certificate, a read-only login, a port with its default) are rarely
- * changed.
+ * The fields a person must give to add a connection of a type, by path, on
+ * the credential mode chosen: the mode's selector (`credentialMode`), each
+ * required field with no declared default, and the first secret field (its
+ * key, even when a server may take none). A field of a mode not chosen is
+ * none of them. The others (a CA certificate, a read-only login, a port with
+ * its default) are rarely changed.
  *
  * @param fields - The type's fields, as the form draws them.
+ * @param config - The values now (which mode is chosen); none: each selector at its default.
  * @returns The paths.
  */
-export function keyFieldPaths(fields: readonly ServiceProperty[] | null | undefined): Set<string> {
-	const leaves = flattenLeaves(fields ? [...fields] : undefined);
-	const key = leaves.find(({ property }) => isFlagged(property, 'secret'));
-	return new Set(leaves.filter((leaf) => leaf === key || (isFlagged(leaf.property, 'required') && leaf.property.default === undefined)).map(({ path }) => path));
+export function keyFieldPaths(fields: readonly ServiceProperty[] | null | undefined, config: IConfigTree = {}): Set<string> {
+	const all = fields ? [...fields] : undefined;
+	const leaves = flattenLeaves(all);
+	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
+	const dotted = dottedNames(all);
+	const reachable = leaves.filter((leaf) => isReachable(config, leaf, byPath, dotted));
+	const key = reachable.find(({ property }) => isFlagged(property, 'secret'));
+	const asked = (leaf: (typeof leaves)[number]): boolean => leaf === key || (leaf.path === CREDENTIAL_MODE && isSelector(leaf.property)) || (isFlagged(leaf.property, 'required') && leaf.property.default === undefined);
+	return new Set(reachable.filter(asked).map(({ path }) => path));
 }
 
 /**
- * A type's fields with the `advanced` flag taken off, at any depth: the fields
- * an add opened from a need draws under its own "More options", where the
- * form's second "More options" would hide them again.
+ * A type's fields with the `advanced` flag taken off, at any depth (a
+ * group's fields and every credential mode's): the fields an add opened from
+ * a need draws under its own "More options", where the form's second "More
+ * options" would hide them again.
  *
  * @param fields - The type's fields, as the form draws them.
  * @returns Copies, every other member kept.
@@ -324,7 +383,28 @@ export function notAdvanced(fields: readonly ServiceProperty[]): ServiceProperty
 		const copy: Record<string, unknown> = { ...field };
 		delete copy.advanced;
 		if (Array.isArray(copy.properties)) copy.properties = notAdvanced(copy.properties as ServiceProperty[]);
+		if (isSelector(field)) copy.enum = Object.fromEntries(selectorBranches(field).map(([value, branch]): [string, ISelectorBranch] => [value, Array.isArray(branch?.properties) ? { ...branch, properties: notAdvanced(branch.properties) } : branch]));
 		return copy as ServiceProperty;
+	});
+}
+
+/**
+ * A type's fields with its credential-mode selector replaced by the fields
+ * of the mode chosen, each at its own path (`app.privateKey`): what the
+ * pane's "More options" draws while the selector itself is drawn above it
+ * (a form draws a selector's fields only under the selector). Every other
+ * field as it is.
+ *
+ * @param fields - The type's fields.
+ * @param config - The values now (which mode is chosen; none chosen is the selector's default).
+ * @returns The fields.
+ */
+export function chosenModeInline(fields: readonly ServiceProperty[], config: IConfigTree): ServiceProperty[] {
+	const dotted = dottedNames([...fields]);
+	return fields.flatMap((field) => {
+		if (field.path !== CREDENTIAL_MODE || !isSelector(field)) return [field];
+		const chosen = effectiveValue(config, field, dotted);
+		return selectorBranches(field).find(([value]) => value === chosen)?.[1]?.properties ?? [];
 	});
 }
 

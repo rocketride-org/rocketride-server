@@ -64,9 +64,11 @@ GOOGLE = {
 class _Keyring:
     """One row's keyring: its ref and sealed secret, each read of the secret, and every update made to it, in order."""
 
-    def __init__(self, grant, *, status='active', provider='google'):
-        self.ref = AccountRef('row-g', 'user', provider, 'Google', '', {}, {'sheetsAccess': ['write']}, status=status)
-        self.sealed = json.dumps({'grant': json.dumps(grant)})
+    def __init__(self, grant, *, status='active', provider='google', fields=None, path='grant'):
+        """A row holding ``grant`` at ``path`` in its secret, ``fields`` its plain fields (none by default)."""
+        held = dict(fields or {})
+        self.ref = AccountRef('row-g', 'user', provider, 'Google', '', held, {'sheetsAccess': ['write']}, status=status)
+        self.sealed = json.dumps({path: json.dumps(grant)} if grant is not None else {})
         self.secret_reads = []
         self.updates = []
 
@@ -125,10 +127,52 @@ def broker(monkeypatch):
     return stand_in
 
 
+#: The ``google`` type with two credential modes, as the engine resolves its selector: the sign-in (``user``, its
+#: grant kept under ``user.grant``) or a service account's key
+GOOGLE_MODES = {
+    'type': 'google',
+    'label': 'Google',
+    'properties': [
+        {
+            'name': 'credentialMode',
+            'path': 'credentialMode',
+            'type': 'string',
+            'enum': {
+                'user': {
+                    'title': 'Google account',
+                    'properties': [
+                        {'name': 'grant', 'path': 'user.grant', 'type': 'oauth2', 'secret': True, 'required': True},
+                    ],
+                },
+                'serviceAccount': {
+                    'title': 'Service account',
+                    'properties': [
+                        {
+                            'name': 'serviceAccountKey',
+                            'path': 'serviceAccount.serviceAccountKey',
+                            'type': 'string',
+                            'secret': True,
+                            'required': True,
+                        },
+                    ],
+                },
+            },
+        },
+    ],
+}
+
+
+def _serve_types(monkeypatch, google):
+    """``google`` as the engine answers it, read afresh: the table is built from this answer, never a kept one."""
+    monkeypatch.setattr(credential_types, 'load_credential_types', lambda: {'google': google})
+    monkeypatch.setattr(credential_types, '_answer', None)
+    monkeypatch.setattr(credential_types, '_built', None)
+
+
 @pytest.fixture(autouse=True)
 def google_type(monkeypatch):
     """``google`` is a sign-in type in the engine's answer; every node declares it."""
-    monkeypatch.setattr(credential_types, 'load_credential_types', lambda: {'google': GOOGLE})
+    _serve_types(monkeypatch, GOOGLE)
     monkeypatch.setattr(
         task_credentials, 'node_credential', lambda provider, stored: task_credentials.CredentialDecl('google')
     )
@@ -427,7 +471,7 @@ def _held_after(backend, row_id):
 def _serve(row_id, stale):
     """``serve_grant`` for a fetch that read ``stale``: ``('served', grant)`` or the exception's name."""
     try:
-        return 'served', json.loads(signin.serve_grant(row_id, ORG, {'grant': json.dumps(stale)})['grant'])
+        return 'served', json.loads(signin.serve_grant(row_id, ORG, {'grant': json.dumps(stale)}, 'grant')['grant'])
     except (signin.SignInNeeded, signin.SignInUnavailable) as refused:
         return type(refused).__name__, None
 
@@ -496,7 +540,7 @@ def test_the_google_type_these_cases_fetch_is_one_the_server_reads():
     """The fixture's form is a sign-in type the server's own reading of a type takes."""
     table = credential_types.CredentialTypes.from_mapping({'google': GOOGLE})
 
-    assert (table.refusal('google'), signin.is_sign_in_type('google')) == (None, True)
+    assert (table.refusal('google'), signin.grant_path('google', {})) == (None, 'grant')
 
 
 def test_a_row_of_the_servers_internal_type_is_never_read_refreshed_or_written(broker):
@@ -504,9 +548,107 @@ def test_a_row_of_the_servers_internal_type_is_never_read_refreshed_or_written(b
     keyring = _Keyring(_grant(expires_in=-60), provider=RUN_LOG_KEY_TYPE)
     with _backend(keyring):
         try:
-            signin.serve_grant('row-g', ORG, {'grant': json.dumps(_grant(expires_in=-60))})
+            signin.serve_grant('row-g', ORG, {'grant': json.dumps(_grant(expires_in=-60))}, 'grant')
             refused = False
         except signin.SignInNeeded:
             refused = True
 
     assert (refused, keyring.secret_reads, broker.requests, keyring.updates) == (True, [], [], [])
+
+
+# ==== A sign-in is a credential mode: the grant lives in the mode that holds it ==================
+
+
+def test_a_connection_is_a_sign_in_only_in_the_mode_that_holds_the_grant(monkeypatch):
+    """The grant's path is decided by the connection's mode; a type with no modes keeps its grant at ``grant``."""
+    assert signin.grant_path('google', {}) == 'grant'
+    _serve_types(monkeypatch, GOOGLE_MODES)
+
+    assert signin.grant_path('google', {'credentialMode': 'user'}) == 'user.grant'
+    for fields in ({'credentialMode': 'serviceAccount'}, {}, {'credentialMode': 'nope'}):
+        assert signin.grant_path('google', fields) is None, fields
+    assert signin.grant_path('nosuchtype', {'credentialMode': 'user'}) is None
+
+
+@pytest.mark.asyncio
+async def test_a_user_mode_grant_is_refreshed_stored_under_its_path_and_served_by_its_short_name(broker, monkeypatch):
+    _serve_types(monkeypatch, GOOGLE_MODES)
+    keyring = _Keyring(_grant(expires_in=-60), fields={'credentialMode': 'user'}, path='user.grant')
+    with _backend(keyring):
+        ok, body = await _fetch()
+
+    assert ok, body
+    # The node reads its mode and its grant by short name, as a connection with no modes is read
+    assert set(body['fields']) == {'credentialMode', 'grant'} and body['fields']['credentialMode'] == 'user'
+    assert _served_grant(body)['access_token'] == 'fresh-token'
+    assert 'refresh-1' not in json.dumps(body)
+    # Stored where the row keeps it, never under the short name
+    [stored] = [update for update in keyring.updates if update['secret'] is not None]
+    assert set(stored['secret']) == {'user.grant'}
+    assert set(json.loads(keyring.sealed)) == {'user.grant'}
+
+
+@pytest.mark.asyncio
+async def test_a_user_mode_grant_the_provider_refuses_is_marked_signed_out_under_its_path(broker, ended, monkeypatch):
+    _serve_types(monkeypatch, GOOGLE_MODES)
+    broker.answer = {'error': 'invalid_grant'}
+    keyring = _Keyring(_grant(expires_in=-60), fields={'credentialMode': 'user'}, path='user.grant')
+    with _backend(keyring):
+        ok, text = await _fetch()
+
+    assert not ok and text == 'credential.get: sign_in_needed: the connection needs signing in again'
+    [update] = keyring.updates
+    assert update['status'] == 'auth_required'
+    assert set(update['secret']) == {'user.grant'} and json.loads(update['secret']['user.grant'])['signedOut'] is True
+    assert ended == [('row-g', True)]
+
+
+@pytest.mark.asyncio
+async def test_a_service_account_of_a_sign_in_type_is_served_its_key_and_no_broker_is_asked(broker, monkeypatch):
+    """The same type in its other mode is no sign-in: nothing refreshed, nothing written, its key served as held."""
+    _serve_types(monkeypatch, GOOGLE_MODES)
+    key = '{"type": "service_account", "private_key": "pk-1"}'
+    keyring = _Keyring(None, fields={'credentialMode': 'serviceAccount'})
+    keyring.sealed = json.dumps({'serviceAccount.serviceAccountKey': key})
+    with _backend(keyring):
+        ok, body = await _fetch()
+
+    assert ok, body
+    assert body['fields'] == {'credentialMode': 'serviceAccount', 'serviceAccountKey': key}
+    assert (broker.requests, keyring.updates) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_a_row_of_a_moded_type_stating_no_mode_never_hands_its_grant_unrefreshed(broker, monkeypatch):
+    """
+    A Google row saved before its type had modes: its grant at ``grant``, no ``credentialMode``.
+
+    It is no sign-in by its mode, so its grant is never refreshed and served as its access part; the node must
+    then never be handed the stored grant itself, its refresh token and broker in it.
+    """
+    _serve_types(monkeypatch, GOOGLE_MODES)
+    with _backend(_Keyring(_grant(expires_in=3600))):
+        ok, body = await _fetch()
+
+    assert 'refresh-1' not in json.dumps(body) and 'oauth2.rocketride.ai' not in json.dumps(body), body
+    # Refused before its secret is used: no refresh asked for, nothing written
+    assert not ok and body == (
+        'credential.get: unavailable: the connection states no credential mode: save it again with one'
+    )
+    assert broker.requests == []
+
+
+def test_a_refresh_of_a_mode_grant_is_stored_at_its_path_in_the_file_keyring(broker, tmp_path, monkeypatch):
+    _serve_types(monkeypatch, GOOGLE_MODES)
+    stale = _grant(expires_in=-60)
+    backend, row_id = _file_keyring(tmp_path, {'user.grant': json.dumps(stale)})
+    with _backend(backend):
+        served = signin.serve_grant(
+            row_id, ORG, {'credentialMode': 'user', 'user.grant': json.dumps(stale)}, 'user.grant'
+        )
+
+    assert set(served) == {'credentialMode', 'user.grant'}
+    assert json.loads(served['user.grant'])['access_token'] == 'fresh-token'
+    status, held = _held_after(backend, row_id)
+    assert (status, set(held)) == ('active', {'user.grant'})
+    assert json.loads(held['user.grant'])['refresh_token'] == 'refresh-1'

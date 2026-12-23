@@ -33,12 +33,11 @@ _EXTRA_NAMES = frozenset({'pwd', 'accountkey', 'credential', 'credentials', 'dsn
 _CONNECTION_NAMES = frozenset(
     {
         'apiheaders',
-        'connectionbearer',
-        'connectionenv',
-        'connectionheaders',
         'connectionsshkey',
         'connectionsshpassphrase',
+        'env',
         'grant',
+        'headers',
         'passphrase',
         'pat',
         'serviceaccountkey',

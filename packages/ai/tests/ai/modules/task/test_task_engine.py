@@ -1840,15 +1840,16 @@ async def test_a_hosted_engine_refuses_a_start_whose_args_could_read_its_environ
 
 
 @pytest.mark.parametrize('saas', [True, False])
-def test_hosted_refusal_asks_the_gate_for_the_shared_host_on_a_hosted_engine_only(monkeypatch, saas):
-    """The server's per-control check: the gate is asked, told the task shares the host, on a hosted engine only."""
+def test_hosted_refusal_asks_the_gate_on_a_hosted_engine_only(monkeypatch, saas):
+    """The server's per-control check: the hosted gate is asked on a hosted engine only."""
     import ai.modules.task.task_engine as engine
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
     checked = []
-    monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(k['shared_host']) or 'no')
-    assert engine.hosted_refusal({'schema': 2, 'components': []}) == ('no' if saas else None)
-    assert checked == ([True] if saas else [])
+    monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(a[0]) or 'no')
+    pipeline = {'schema': 2, 'components': []}
+    assert engine.hosted_refusal(pipeline) == ('no' if saas else None)
+    assert checked == ([pipeline] if saas else [])
 
 
 @pytest.mark.asyncio
@@ -1905,12 +1906,11 @@ async def test_start_unpacks_none_of_the_pipelines_nodes_before_the_spawn(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('stdio', [False, True])
-async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch, _launch_homes_in_tmp_path, stdio):
+async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch, _launch_homes_in_tmp_path):
     """A hosted engine's container or pod task gets --shared-host as a spawn
-    task does, and the pre-launch check is told the same: a stdio MCP
-    pipeline is refused there too, and nothing is started. It gets no home
-    folder on the engine's host: it keeps its image's own home.
+    task does: the flag the MCP client node reads to refuse its connection's
+    stdio transport (hosting.is_shared_host). The hosted gate is asked first.
+    It gets no home folder on the engine's host: it keeps its image's own home.
     """
     import rocketlib
 
@@ -1918,15 +1918,13 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _get_service)
-    monkeypatch.setattr(engine, 'resolve_node_config', _mcp_node_config)
     checked = []
     gate = engine.saas_pipeline_violation
-    monkeypatch.setattr(
-        engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(k['shared_host']) or gate(*a, **k)
-    )
-    components = [{'id': 'src', 'provider': 'rocketride.llm_openai'}]
-    if stdio:
-        components.append({'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {'transport': 'stdio'}})
+    monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(True) or gate(*a, **k))
+    components = [
+        {'id': 'src', 'provider': 'rocketride.llm_openai'},
+        {'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {}},
+    ]
     t = _env_task(pipeline={'components': components})
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
@@ -1941,17 +1939,13 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
         pass
 
     t._launcher = MagicMock(isolated=True, task_data_path='/opt/data', start=AsyncMock(side_effect=Launched))
-    refused = 'stdio MCP transport is not available on RocketRide Cloud'
-    with pytest.raises(ValueError if stdio else Launched, match=refused if stdio else None):
+    with pytest.raises(Launched):
         await TaskEngine.start_task(t)
 
     assert checked == [True]
-    if stdio:
-        t._launcher.start.assert_not_awaited()
-    else:
-        spec = t._launcher.start.call_args.args[0]
-        assert (spec.hosted, spec.shared_host) == (True, True)
-        assert not {'HOME', 'USERPROFILE'} & set(spec.env)
+    spec = t._launcher.start.call_args.args[0]
+    assert (spec.hosted, spec.shared_host) == (True, True)
+    assert not {'HOME', 'USERPROFILE'} & set(spec.env)
     assert list(_launch_homes_in_tmp_path.iterdir()) == []
 
 
@@ -4205,11 +4199,9 @@ async def test_a_trace_never_sets_the_engine_wide_pipe_count():
 
 _SERVICES = {
     'rocketride.mcp_client': {'capabilities': ['invoke'], 'path': 'nodes.tool_mcp_client'},
-    'rocketride.tool_butterbase': {'capabilities': ['invoke'], 'path': 'nodes.tool_mcp_client'},
     'rocketride.filesys': {'capabilities': ['filesystem', 'noremote', 'security', 'nosaas'], 'path': 'nodes.filesys'},
     'rocketride.llm_openai': {'capabilities': ['invoke'], 'path': 'nodes.llm_openai'},
 }
-_DEFAULT_TRANSPORT = {'rocketride.mcp_client': 'stdio', 'rocketride.tool_butterbase': 'streamable-http'}
 
 
 def _get_service(provider):
@@ -4217,68 +4209,20 @@ def _get_service(provider):
     return _SERVICES.get(provider.lower())
 
 
-def _mcp_node_config(provider, config):
-    """Stand-in for resolve_node_config: schema defaults under the component config.
-
-    Like the resolver, a key the schema does not declare is a ConfigError.
-    """
-    from rocketlib import ConfigError
-
-    defaults = {'transport': _DEFAULT_TRANSPORT[provider.lower()], 'commandLine': ''}
-    unknown = sorted(set(config) - set(defaults))
-    if unknown:
-        raise ConfigError(f'unknown config key "{unknown[0]}"')
-    return {**defaults, **{k: v for k, v in config.items() if v is not None}}
-
-
 def _violation(*components):
-    return saas_pipeline_violation({'schema': 2, 'components': list(components)}, _get_service, _mcp_node_config)
+    return saas_pipeline_violation({'schema': 2, 'components': list(components)}, _get_service)
 
 
-def test_saas_gate_allows_ordinary_nodes_and_http_mcp():
+def test_saas_gate_allows_ordinary_nodes_and_the_mcp_client():
+    """The MCP client's transport is its connection's: the gate has nothing of it to read, the node refuses stdio."""
     assert _violation({'id': 'a', 'provider': 'rocketride.llm_openai'}) is None
-    assert (
-        _violation({'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {'transport': 'streamable-http'}}) is None
-    )
-    assert _violation({'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {'transport': 'sse'}}) is None
-    assert _violation({'id': 'b', 'provider': 'rocketride.tool_butterbase', 'config': {}}) is None  # HTTP by default
+    assert _violation({'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {}}) is None
 
 
 def test_saas_gate_refuses_nosaas_nodes():
     assert 'not available on RocketRide Cloud' in _violation({'id': 'f', 'provider': 'rocketride.filesys'})
-
-
-@pytest.mark.parametrize(
-    'config',
-    [
-        {},  # the schema default is stdio
-        {'transport': 'stdio'},
-        {'transport': 'STDIO '},
-        {'transport': None},  # unset means the default, which is stdio
-        {'profile': 'sse'},  # the old profile shape is an unknown key: unresolvable -> refused
-    ],
-)
-def test_saas_gate_refuses_stdio_mcp(config):
-    problem = _violation(
-        {'id': 'm', 'provider': 'rocketride.llm_openai'},
-        {'id': 'm2', 'provider': 'rocketride.mcp_client', 'config': config},
-    )
-    assert problem and 'stdio MCP transport' in problem
-
-
-@pytest.mark.parametrize(
-    'component',
-    [
-        # another service built on the MCP client node, switched to stdio
-        # old shape on purpose: the MCP transport a service resolves to; never started
-        {'id': 'b', 'provider': 'rocketride.tool_butterbase', 'config': {'transport': 'stdio', 'commandLine': 'x'}},
-        # provider lookup is case-insensitive, so this is the MCP client with its stdio default
-        {'id': 'c', 'provider': 'RocketRide.MCP_Client', 'config': {}},
-    ],
-)
-def test_saas_gate_matches_the_node_not_the_provider_name(component):
-    problem = _violation(component)
-    assert problem and 'stdio MCP transport' in problem
+    # Provider lookup is case-insensitive
+    assert 'not available on RocketRide Cloud' in _violation({'id': 'f', 'provider': 'RocketRide.FileSys'})
 
 
 def test_saas_gate_sees_a_nosaas_node_that_the_request_resolved_from_the_rail(monkeypatch):
@@ -4304,9 +4248,8 @@ def test_saas_gate_sees_a_nosaas_node_that_the_request_resolved_from_the_rail(mo
     assert refusal and 'not available on RocketRide Cloud' in refusal
 
 
-@pytest.mark.parametrize('shared_host', [True, False])
 @pytest.mark.parametrize('provider', ['rocketride.no_such_node', ''])
-def test_saas_gate_refuses_a_node_with_no_definition(provider, shared_host):
+def test_saas_gate_refuses_a_node_with_no_definition(provider):
     """
     Fails closed: a provider with no service definition (or none named) cannot be shown not to be nosaas, so it is
     refused (failing first: it passed, safe only because component_facts refused unknown providers first).
@@ -4320,8 +4263,6 @@ def test_saas_gate_refuses_a_node_with_no_definition(provider, shared_host):
             ],
         },
         _get_service,
-        _mcp_node_config,
-        shared_host=shared_host,
     )
     assert problem == (
         f'Node "Mystery" ({provider}) is not known to this server, so it cannot be shown to be available on '
@@ -4349,16 +4290,6 @@ def test_is_saas_engine_treats_a_failure_to_tell_as_hosted(monkeypatch):
     # The pair: capabilities that read and name no saas are not hosted
     monkeypatch.setattr(ai.account, 'account', SimpleNamespace(capabilities=()), raising=False)
     assert engine._is_saas_engine() is False
-
-
-def test_saas_gate_off_the_engine_host_allows_stdio_mcp_but_not_nosaas():
-    def violation(component):
-        return saas_pipeline_violation(
-            {'schema': 2, 'components': [component]}, _get_service, _mcp_node_config, shared_host=False
-        )
-
-    assert violation({'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {'transport': 'stdio'}}) is None
-    assert 'not available on RocketRide Cloud' in violation({'id': 'f', 'provider': 'rocketride.filesys'})
 
 
 # ---------------------------------------------------------------------------
@@ -4466,7 +4397,8 @@ def test_engine_env_warnings_warns_for_firestore_emulator_host_without_value():
     'config',
     [
         {},
-        {'database': 'memories'},
+        # The database is the connection's: the node keeps its collection
+        {'collection': 'memories'},
         # An old config's endpoint is no escape: the connection's Custom endpoint is the node's now
         {'base_url': 'https://hydradb.mine.example'},
         {'profile': 'old-shape'},

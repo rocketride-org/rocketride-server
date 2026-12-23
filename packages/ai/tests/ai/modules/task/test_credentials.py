@@ -41,6 +41,7 @@ import contextlib
 import copy
 import dataclasses
 import json
+import re
 import threading
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
@@ -625,7 +626,7 @@ def test_a_setting_with_no_value_stored_is_not_judged_by_its_declared_default():
 
 def test_a_choice_value_holding_a_slash_is_read_and_a_text_value_holding_one_is_refused():
     """A choice is the node's own (a model id such as models/gemini-2.5-pro); a path segment's value is one plain name."""
-    decl = CredentialDecl('gemini', (ScopeField('model', 'choice'), ScopeField('collection', 'text', True)))
+    decl = CredentialDecl('google', (ScopeField('model', 'choice'), ScopeField('collection', 'text', True)))
 
     read = node_scopes(decl, {'model': 'models/gemini-2.5-pro', 'collection': 'docs'}, 'llm_1')
     assert read.values == (('model', 'models/gemini-2.5-pro'), ('collection', 'docs'))
@@ -1485,7 +1486,7 @@ async def test_a_dotted_node_id_is_refused_by_a_start(catalog, engines, stores, 
 LLMS = {
     'rocketride.llm_openai': 'openai',
     'rocketride.llm_anthropic': 'anthropic',
-    'rocketride.llm_gemini': 'gemini',
+    'rocketride.llm_gemini': 'google',
     'rocketride.llm_mistral': 'mistral',
     'rocketride.llm_xai': 'xai',
     'rocketride.llm_perplexity': 'perplexity',
@@ -1844,6 +1845,114 @@ def test_a_mismatch_is_the_first_pair_that_differs_and_a_side_with_no_text_is_no
     assert match_problem(decl, dataclasses.replace(ROW, fields={}), {'collection': 'docs'}) is None
 
 
+# ==== A node that takes only some of its type's credential modes (credentialModes) ====
+
+
+def _moded_types():
+    """The arangoish type (a Basic user or a JWT, each a credential mode) and qdrant's (no modes), as the server reads them."""
+    from ...credentials.types_fixture import arangoish, bearer
+
+    schemas = {'arangoish': {**arangoish(), 'type': 'arangoish'}, 'plain': {**bearer(), 'type': 'plain'}}
+    return CredentialTypes.from_mapping(schemas, strict=True), schemas
+
+
+def _modes_decl(modes: Any, kind: str = 'arangoish'):
+    types, schemas = _moded_types()
+    return credential_decl({'credentials': {'type': kind, 'credentialModes': modes}}, SCHEMA, types, schemas)
+
+
+def test_a_blocks_credential_modes_are_read_in_its_order_and_none_takes_every_mode():
+    types, schemas = _moded_types()
+
+    assert _modes_decl(['jwt']).credential_modes == ('jwt',)
+    assert _modes_decl(['jwt', 'basic']).credential_modes == ('jwt', 'basic')
+    assert credential_decl({'credentials': {'type': 'arangoish'}}, SCHEMA, types, schemas).credential_modes == ()
+    # Part of the declaration: two nodes taking different modes declare differently
+    assert _modes_decl(['jwt']) != _modes_decl(['basic'])
+
+
+@pytest.mark.parametrize(
+    'modes, kind, said',
+    [
+        ('jwt', 'arangoish', 'is a list of the credential modes the node takes'),
+        ([], 'arangoish', 'is a list of the credential modes the node takes'),
+        ([7], 'arangoish', 'is a list of the credential modes the node takes'),
+        ([''], 'arangoish', 'is a list of the credential modes the node takes'),
+        (None, 'arangoish', 'is a list of the credential modes the node takes'),
+        (['jwt', 'jwt'], 'arangoish', 'names a credential mode twice'),
+        (['jwt', 'ldap'], 'arangoish', 'names "ldap", which is no credential mode of the arangoish type: basic, jwt'),
+        (['jwt'], 'plain', 'is given for the plain type, which has no credential modes'),
+    ],
+    ids=['text', 'empty', 'a number', 'an empty name', 'null', 'a mode twice', 'an unknown mode', 'a type with none'],
+)
+def test_credential_modes_that_are_not_a_list_of_the_types_modes_each_once_are_refused(modes, kind, said):
+    with pytest.raises(ValueError, match=re.escape(said)):
+        _modes_decl(modes, kind)
+
+
+def test_a_mode_check_needs_the_type_a_process_that_cannot_know_it_reads_the_list_alone():
+    """A seed has not read the rail's declarations: the type's modes are unknown, so only the list's shape is read."""
+    decl = credential_decl(
+        {'credentials': {'type': 'railonly', 'credentialModes': ['user']}},
+        SCHEMA,
+        CredentialTypes(),
+        {},
+        types_known=False,
+    )
+    assert decl.credential_modes == ('user',)
+
+
+#: A connection of the arangoish type in each mode, and one stating none.
+ARANGO = 'https://arango.example.com:8529'
+JWT_ROW = AccountRef('row-j', 'user', 'arangoish', WORK, '', {'url': ARANGO, 'credentialMode': 'jwt'}, {})
+BASIC_ROW = AccountRef(
+    'row-b', 'user', 'arangoish', WORK, '', {'url': ARANGO, 'credentialMode': 'basic', 'basic.user': 'root'}, {}
+)
+NO_MODE_ROW = AccountRef('row-n', 'user', 'arangoish', WORK, '', {'url': ARANGO}, {})
+
+
+def test_a_connection_in_a_mode_the_node_does_not_take_differs_first_its_wanted_value_the_modes_it_takes():
+    basic_only = CredentialDecl('arangoish', credential_modes=('basic',))
+    either = CredentialDecl('arangoish', credential_modes=('basic', 'jwt'))
+
+    assert match_problem(basic_only, JWT_ROW, {}) == Mismatch('credentialMode', '', 'basic', 'jwt')
+    assert match_problem(basic_only, NO_MODE_ROW, {}) == Mismatch('credentialMode', '', 'basic', '')
+    assert match_problem(basic_only, BASIC_ROW, {}) is None
+    assert (
+        match_problem(either, JWT_ROW, {}) is None and match_problem(CredentialDecl('arangoish'), JWT_ROW, {}) is None
+    )
+    # The mode is compared before the matches: a node taking another mode is refused for it
+    both = CredentialDecl('arangoish', matches=(('url', 'collection'),), credential_modes=('basic',))
+    assert match_problem(both, JWT_ROW, {'collection': 'elsewhere'}).field == 'credentialMode'
+    assert match_problem(both, BASIC_ROW, {'collection': 'elsewhere'}).field == 'url'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('seen', [frozenset({('user', USER)}), frozenset()], ids=['shown', 'not shown'])
+async def test_a_lookup_finding_a_connection_in_a_mode_the_node_does_not_take_refuses_it_naming_the_modes(
+    keyring, seen
+):
+    """``connection_mismatch``, and a sentence naming the modes the node takes, never the connection's own."""
+    from ai.modules.task.task_credentials import CredentialMissing
+
+    keyring.rows = {JWT_ROW.row_id: JWT_ROW}
+    decl = CredentialDecl('arangoish', credential_modes=('basic',))
+
+    with pytest.raises(CredentialMissing) as refused:
+        await look_up('graph_1', decl, {'connection': WORK}, None, org_id=ORG, levels=(('user', USER),), seen=seen)
+
+    assert refused.value.code == CONNECTION_MISMATCH
+    assert refused.value.entry['reason'] == CONNECTION_MISMATCH
+    assert refused.value.entry['text'] == 'work (yours) is not in a credential mode this node takes (basic)'
+    assert refused.value.entry['text'] == missing_text(
+        decl, CONNECTION_MISMATCH, name=WORK, level='user', mismatch=Mismatch('credentialMode', '', 'basic', 'jwt')
+    )
+    # A node taking the connection's mode is handed it
+    taken = CredentialDecl('arangoish', credential_modes=('basic', 'jwt'))
+    found = await look_up('graph_1', taken, {'connection': WORK}, None, org_id=ORG, levels=(('user', USER),))
+    assert found.row_id == JWT_ROW.row_id
+
+
 @pytest.fixture
 def matched(stores, monkeypatch):
     """STORE's block names its collection as the connection's url (any non-secret field serves the test)."""
@@ -1901,55 +2010,34 @@ def test_a_node_that_names_a_target_holding_a_pattern_character_is_refused_namin
     assert bucket not in str(refused.value)
 
 
-def _acting_user_scopes(user):
-    """What a Microsoft 365 node in app mode asks of its users connection: its acting user."""
-    decl = CredentialDecl('microsoft_users', (ScopeField('userPrincipalName', 'text', True),))
-    return node_scopes(decl, {'userPrincipalName': user}, 'excel_1')
-
-
-def test_a_microsoft_users_connection_listing_a_pattern_admits_the_acting_users_it_matches():
-    # A users connection's list is read with the one rule, as every setting's: *@contoso.com admits
-    # an acting user of that domain and no other, and a listed name admits that user alone
-    domain, alice = {'userPrincipalName': ['*@contoso.com']}, {'userPrincipalName': ['alice@contoso.com']}
-    assert not_allowed(domain, _acting_user_scopes('alice@contoso.com')) == []
-    assert not_allowed(domain, _acting_user_scopes('bob@fabrikam.com')) == [
-        {'field': 'userPrincipalName', 'value': 'bob@fabrikam.com'}
-    ]
-    assert not_allowed(alice, _acting_user_scopes('alice@contoso.com')) == []
-    assert not_allowed(alice, _acting_user_scopes('eve@contoso.com')) == [
-        {'field': 'userPrincipalName', 'value': 'eve@contoso.com'}
-    ]
-
-
 @pytest.fixture
-def acting_user(stores, keyring, monkeypatch):
-    """STORE as a Microsoft 365 node in app mode, on a users connection "contoso" listing ``*@contoso.com``."""
-    block = {'type': 'microsoft_users', 'scopes': [{'field': 'userPrincipalName'}]}
-    monkeypatch.setitem(SERVICE, 'credentials', block)
-    monkeypatch.setitem(
-        SCHEMA, 'properties', [{'name': 'userPrincipalName', 'path': 'userPrincipalName', 'type': 'string'}]
+def patterned(stores, keyring):
+    """STORE on a connection "contoso" that lists its collections by a pattern alone (``logs-*``)."""
+    keyring.rows['row-1'] = AccountRef(
+        'row-1',
+        'user',
+        'qdrant',
+        'contoso',
+        '',
+        {'url': 'https://q.example'},
+        {'collection': ['logs-*'], 'access': '*'},
     )
-    monkeypatch.setitem(SCHEMA, 'params', [])
-    monkeypatch.setitem(sharing.DEFAULTS, STORE, {'userPrincipalName': ''})
-    fields = {'tenantId': 'contoso.onmicrosoft.com', 'clientId': 'app-1'}
-    allowed = {'userPrincipalName': ['*@contoso.com']}
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'microsoft_users', 'contoso', '', fields, allowed)
 
 
 @pytest.mark.asyncio
-async def test_a_run_starts_a_node_whose_acting_user_its_users_connections_pattern_matches(acting_user):
-    check = await _bindings([_node('store_1', 'contoso', userPrincipalName='alice@contoso.com')])
+async def test_a_run_starts_a_node_whose_collection_its_connections_pattern_matches(patterned):
+    check = await _bindings([_node('store_1', 'contoso', collection='logs-2026')])
 
     assert check.errors == []
     assert [entry['status'] for entry in check.bindings] == ['bound']
 
 
 @pytest.mark.asyncio
-async def test_a_run_refuses_a_node_whose_acting_user_its_users_connections_pattern_does_not_match(acting_user):
-    check = await _bindings([_node('store_1', 'contoso', userPrincipalName='bob@fabrikam.com')])
+async def test_a_run_refuses_a_node_whose_collection_its_connections_pattern_does_not_match(patterned):
+    check = await _bindings([_node('store_1', 'contoso', collection='docs')])
 
     [error] = check.errors
-    assert error['message'] == 'contoso (yours) does not allow user principal name bob@fabrikam.com'
+    assert error['message'] == 'contoso (yours) does not allow collection docs'
 
 
 # ==== What a node needs of its database ("needs", postgres item 14) ==================

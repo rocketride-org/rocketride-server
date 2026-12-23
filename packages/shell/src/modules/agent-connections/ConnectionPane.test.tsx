@@ -31,8 +31,10 @@
  * warnings, the key entered again when an edit moves where it goes, what a
  * connection allows (drawn from the type, a new one starting as its type
  * starts one, an override copying it, an edit sending it when it changed),
- * removing a held optional secret, and a type
- * whose chosen branch holds a sign-in. Run via `./builder shell:test`.
+ * removing a held optional secret, and a type with credential modes (its
+ * selector, the sign-in only in the mode that holds it and its grant sent
+ * under that mode's path, an add limited to the modes a node takes, and the
+ * chosen mode's key on top). Run via `./builder shell:test`.
  *
  * The runner has no DOM, so the pane is drawn by a shallow render
  * (util/testShallow): its function is called with a hook dispatcher of its
@@ -63,7 +65,7 @@ import { ConnectionTestView } from './ConnectionTestView';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import type { IMemoryAgentConnectionsOptions, IMemoryConnectionSeed, MemoryAgentConnectionsApi } from './memoryApi';
 import { SAVE_BEFORE_TEST_HINT } from './model';
-import { CALLERS, TYPES, sampleFor } from './sampleWorkspace';
+import { CALLERS, TYPES, sampleFor, sampleWithModes } from './sampleWorkspace';
 import { createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
 import { TypeTile } from './TypeTile';
@@ -1775,4 +1777,126 @@ test('a save sends the revision the screen opened with; refused as changed by so
 	await settle();
 	await settle();
 	assert.deepEqual([updates[1]?.name, updates[1]?.revision], ['Claude work', 'r2']);
+});
+
+// =============================================================================
+// A TYPE WITH CREDENTIAL MODES
+// =============================================================================
+
+/** The modes a form's credentialMode selector offers, and the fields each holds, by path. */
+const modesIn = (props: INodeConfigFormProps): Record<string, string[]> => {
+	const selector = (props.schema.properties ?? []).find((field) => field.path === 'credentialMode');
+	return Object.fromEntries(Object.entries((selector?.enum ?? {}) as Record<string, { properties?: Array<{ path?: string }> }>).map(([mode, branch]) => [mode, (branch.properties ?? []).map((field) => String(field.path))]));
+};
+
+test('a type with modes: the selector and its modes are drawn, the sign-in field none of them, and the sign-in shows only in the mode that holds it', async () => {
+	const { store } = await loadedOver(sampleWithModes('member'));
+	const { tree } = pane(store, { mode: 'add', full: true, type: 'google' });
+	// The grant is the sign-in control's: the user mode draws no input for it
+	assert.deepEqual(modesIn(formOf(tree())), { user: [], serviceAccount: ['serviceAccount.serviceKey', 'serviceAccount.projectId'], apiKey: ['apiKey.apikey'] });
+	// The default mode (user) signs in: the control is there, and Add waits for it
+	assert.ok(signInOf(tree()));
+	assert.equal(button(tree(), 'Add connection')!.disabled, true);
+
+	// A service account, or an API key: no sign-in, and Add does not wait for one
+	formOf(tree()).onChange({ credentialMode: 'serviceAccount' });
+	assert.equal(signInOf(tree()), undefined);
+	assert.equal(button(tree(), 'Add connection')!.disabled, false);
+	formOf(tree()).onChange({ credentialMode: 'apiKey' });
+	assert.equal(signInOf(tree()), undefined);
+});
+
+test("signed in on a type with modes: Add sends the mode and the grant under the mode's sign-in field", async () => {
+	const created: ICreateConnectionInput[] = [];
+	const { store, api } = await loadedOver(sampleWithModes('member'), (base) => ({
+		createConnection: async (input: ICreateConnectionInput) => {
+			created.push(input);
+			return base.createConnection(input);
+		},
+	}));
+	const { tree, calls } = pane(store, { mode: 'add', full: true, type: 'google' });
+	nameField(tree()).onChange({ target: { value: 'Google work' } });
+	signInOf(tree())!.onSignedIn(SIGNED_IN);
+	formOf(tree()).onSubmit({ credentialMode: 'user' });
+	await settle();
+	await settle();
+	assert.deepEqual(
+		created.map((input) => [input.fields, input.secretFields, input.scopes]),
+		[[{ credentialMode: 'user' }, { 'user.grant': SIGNED_IN.grant }, SIGNED_IN.allowed]],
+	);
+	const added = (await api.listConnections()).find((connection) => connection.name === 'Google work')!;
+	assert.deepEqual(api.secretsOf(added.id), { 'user.grant': SIGNED_IN.grant });
+	assert.equal(calls.closed, 1);
+});
+
+test('signed out in its user mode: signing in again sends the grant under user.grant and makes it active', async () => {
+	const sent: IUpdateConnectionInput[] = [];
+	const { store, api } = await loadedOver(sampleWithModes('member'), (base) => ({
+		updateConnection: async (connectionId: string, changes: IUpdateConnectionInput) => {
+			sent.push(changes);
+			return base.updateConnection(connectionId, changes);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'edit', connectionId: 'c4' });
+	assert.equal(signInOf(tree())!.signedIn, false);
+	signInOf(tree())!.onSignedIn(SIGNED_IN);
+	formOf(tree()).onSubmit(formOf(tree()).config);
+	await settle();
+	await settle();
+	assert.deepEqual(sent, [{ scopes: SIGNED_IN.allowed, secretFields: { 'user.grant': SIGNED_IN.grant } }]);
+	assert.equal((await api.getConnection('c4')).status, 'active');
+	// A connection in its API key mode draws no sign-in at all
+	assert.equal(signInOf(pane(store, { mode: 'edit', connectionId: 'g3' }).tree()), undefined);
+});
+
+test('an add started from a node that takes one mode offers that mode alone, preselected, and adds in it', async () => {
+	const created: ICreateConnectionInput[] = [];
+	const { store } = await loadedOver(sampleWithModes('member'), (base) => ({
+		createConnection: async (input: ICreateConnectionInput) => {
+			created.push(input);
+			return base.createConnection(input);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'add', type: 'google', name: 'Gemini work', credentialModes: ['apiKey'] });
+	const form = formOf(tree());
+	assert.deepEqual(modesIn(form), { apiKey: ['apiKey.apikey'] });
+	assert.equal((form.schema.properties ?? []).find((field) => field.path === 'credentialMode')?.default, 'apiKey');
+	// No sign-in in that mode; the selector and the key on top, nothing of another mode
+	assert.equal(signInOf(tree()), undefined);
+	assert.equal(button(tree(), 'Add connection')!.disabled, false);
+	assert.deepEqual([...(form.drawnElsewhere ?? [])], []);
+	form.onSubmit({ apiKey: { apikey: 'the-pasted-key' } });
+	await settle();
+	await settle();
+	assert.deepEqual(
+		created.map((input) => [input.name, input.fields, input.secretFields]),
+		[['Gemini work', { credentialMode: 'apiKey' }, { 'apiKey.apikey': 'the-pasted-key' }]],
+	);
+});
+
+test("opened from a need, a type with modes shows the selector and the chosen mode's key on top, and that mode's other fields under More options", async () => {
+	const { store } = await loadedOver(sampleWithModes('member'));
+	const { tree } = pane(store, { mode: 'add', type: 'google', name: 'Robot' });
+	formOf(tree()).onChange({ credentialMode: 'serviceAccount' });
+	// On top: the selector and the service account's key; every other field of any mode drawn elsewhere
+	assert.deepEqual([...(formOf(tree()).drawnElsewhere ?? [])].sort(), ['apiKey.apikey', 'serviceAccount.projectId']);
+	// Under More options: the mode's other field by its own path, never the selector (drawn on top)
+	moreOf(tree())!.onToggle(true);
+	const more = findAll(tree(), (element) => element.type === NodeConfigForm)[1].props as INodeConfigFormProps;
+	assert.deepEqual((more.schema.properties ?? []).map((field) => field.path), ['serviceAccount.serviceKey', 'serviceAccount.projectId']);
+	assert.deepEqual([...(more.drawnElsewhere ?? [])].sort(), ['credentialMode', 'serviceAccount.serviceKey']);
+
+	// The API key mode: its key on top, nothing of it left for More options
+	formOf(tree()).onChange({ credentialMode: 'apiKey' });
+	assert.deepEqual([...(formOf(tree()).drawnElsewhere ?? [])].sort(), ['serviceAccount.projectId', 'serviceAccount.serviceKey']);
+});
+
+test("an add started from a node of one credential mode offers the standard name and that mode's title, beside a sign-in holding the bare name", async () => {
+	const { store } = await loadedOver(sampleWithModes('member'));
+	// The person's sign-in is named Google: the API key connection is offered Google API key, never told the name is taken
+	const tree = pane(store, { mode: 'add', full: true, type: 'google', credentialModes: ['apiKey'] }).tree();
+	assert.equal(nameField(tree).value, 'Google API key');
+	assert.deepEqual(banners(tree, 'info'), []);
+	// Every mode: the bare standard name, which the sign-in holds
+	assert.equal(nameField(pane(store, { mode: 'add', full: true, type: 'google' }).tree()).value, '');
 });

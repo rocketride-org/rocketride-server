@@ -238,6 +238,62 @@ def standard_name(label: str) -> str:
     return clean_name(_NOT_IN_NAME.sub(' ', label) if isinstance(label, str) else label)
 
 
+def default_connection_name(label: str, fields: Any = None, credential_modes: Any = None) -> str:
+    """
+    The name a node's connection is given by default and looked up by: its type's standard name, or that and a mode.
+
+    A node whose credentials block lists exactly one of its type's credential
+    modes (``credentialModes``) names its connection the type's standard name
+    then that mode's title, made a name as :func:`standard_name` makes one: a
+    Gemini node takes a Google connection in its API key mode alone, so its
+    connection is ``Google API key``, and never the name of a Google sign-in
+    (``Google``), which one owner cannot hold twice for one type. The bare
+    standard name is the name of the type's default mode: a node whose one mode
+    is that default (Excel takes a Microsoft 365 connection's sign-in alone)
+    names it, so one sign-in serves it and the nodes that take every mode.
+    Every other node (no list, several modes, a type without modes) names the
+    bare standard name too. The title is the one the type's :data:`~ai.credentials.credential_types.MODE_FIELD`
+    selector gives the mode's branch, the mode itself when the branch has none. The
+    clients make the same name (``connectionNameFor`` in the shell).
+
+    Args:
+        label: The type's label, as its node declares it.
+        fields: The type's fields as the engine resolved them (its ``properties``; the ``types`` answer's
+            ``fields``); None when unknown, which reads as a type without modes.
+        credential_modes: The modes the node takes (its block's ``credentialModes``); None or empty: every one.
+
+    Returns:
+        The name, as stored.
+
+    Raises:
+        ValueError: The label is not text, or what remains is not 1 to 64 characters, alone or with the mode's title.
+    """
+    from .credential_types import MODE_FIELD
+
+    name = standard_name(label)
+    if not isinstance(credential_modes, (list, tuple)) or len(credential_modes) != 1:
+        return name
+    (mode,) = credential_modes
+    selector = next(
+        (
+            prop
+            for prop in fields or ()
+            if isinstance(prop, Mapping) and MODE_FIELD in (prop.get('path'), prop.get('name'))
+        ),
+        None,
+    )
+    branches = selector.get('enum') if selector is not None else None
+    branch = branches.get(mode) if isinstance(branches, Mapping) and isinstance(mode, str) else None
+    if not isinstance(branch, Mapping):
+        # A type without modes, or a mode it does not have (the server refuses that node at load)
+        return name
+    if selector.get('default') == mode:
+        # The type's default mode keeps the bare name
+        return name
+    title = branch.get('title')
+    return standard_name(f'{name} {title if isinstance(title, str) and title else mode}')
+
+
 class SecretChanged(Exception):
     """
     A conditional secret edit (:attr:`SecretEdit.expect`) met a row that holds something else at the write.
@@ -627,7 +683,10 @@ class KeyringAdmin(Protocol):
                 and must be that form. With ``key_guard``, refused as
                 ``origins.KeyNotCarried`` when the update moves a sending
                 field on the row as stored then: the held fields would reach
-                the new place. An edit with ``expect`` that meets a row
+                the new place. An edit that gives no field and removes every
+                held one keeps no key, so it is not refused so (a connection
+                leaving a credential mode for one that holds no secret). An
+                edit with ``expect`` that meets a row
                 holding something else raises :class:`SecretChanged` as it
                 came, and nothing is written. Never given with ``secret``.
             origin: A new origin; ``''`` clears it.

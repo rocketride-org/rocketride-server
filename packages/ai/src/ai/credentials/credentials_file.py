@@ -1476,10 +1476,17 @@ class FileKeyringBackend:
                 # whole, so its old seal is never opened: a rotation still repairs one that does not open
                 stored = _stored(old)
                 holds_key = False
+                # An edit that gives no field and removes every held one keeps no key: a connection leaving a
+                # credential mode for one that holds no secret takes nothing to the new place
+                keeps_none = False
                 if not key_guard.carries_key and key_guard.moved(stored):
-                    holds_key = bool(secret_fields(self._open(self._master_key(doc, create=False), old)))
+                    held = set(secret_fields(self._open(self._master_key(doc, create=False), old)) or {})
+                    if secret_edit is not None and not secret_edit.fields:
+                        held -= set(secret_edit.clear)
+                        keeps_none = not held
+                    holds_key = bool(held)
                 key_guard.check(stored, holds_key)
-                if secret_edit is not None:
+                if secret_edit is not None and not keeps_none:
                     # An edit keeps the held fields: they would go where the update moves the key
                     moved = key_guard.moved(stored)
                     if moved:

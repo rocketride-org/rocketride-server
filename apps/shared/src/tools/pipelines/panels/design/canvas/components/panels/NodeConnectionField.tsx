@@ -19,7 +19,8 @@
  *
  * The pane's request is the node panel's state, so its Save message can open
  * the pane too. Each request the field opens names the node's provider, so
- * the pane opens on that node's choices.
+ * the pane opens on that node's choices. The block's `credentialModes` go to
+ * the field: it lists, and adds, only connections in the modes the node takes.
  */
 
 import React from 'react';
@@ -79,7 +80,7 @@ export function NodeConnectionField({ service, provider, config, onChange, paneR
 
 	return (
 		<>
-			{type && <ConnectionField type={type} value={connectionNameOf(config)} onChange={onChange} onOpenPane={openPane} disabled={disabled} readOnly={readOnly} />}
+			{type && <ConnectionField type={type} credentialModes={declared?.credentials?.credentialModes} value={connectionNameOf(config)} onChange={onChange} onOpenPane={openPane} disabled={disabled} readOnly={readOnly} />}
 			<ConnectionPane request={paneRequest} onClose={() => onPaneRequest(null)} onSaved={onSaved} />
 		</>
 	);

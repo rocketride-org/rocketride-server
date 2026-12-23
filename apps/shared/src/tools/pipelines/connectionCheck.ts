@@ -285,25 +285,28 @@ export function gearOf(formDataValid: boolean | undefined, problem: IConnectionP
  * - The server keeps no connections, or the run is another person's: none.
  *
  * Each request names the node's service when it is known, so the screen
- * opens on that node's choices.
+ * opens on that node's choices; an add names the credential modes the node
+ * takes, when it takes only some, so the screen offers only those.
  *
  * @param problem - The reason, and the connection the name found if any.
  * @param type - The credential type the node takes.
  * @param name - The name the node gives.
  * @param service - The node's provider (`rocketride.llm_openai`), when known.
+ * @param credentialModes - The credential modes the node takes (its block's `credentialModes`), when known.
  * @returns The action, or null when there is none to take.
  */
-export function connectionActionOf(problem: { reason: string; connection?: Pick<IConnection, 'id' | 'canEdit'> }, type: string, name: string | undefined, service?: string): IConnectionAction | null {
+export function connectionActionOf(problem: { reason: string; connection?: Pick<IConnection, 'id' | 'canEdit'> }, type: string, name: string | undefined, service?: string, credentialModes?: string[]): IConnectionAction | null {
 	const from = service ? { service } : {};
+	const modes = credentialModes && credentialModes.length > 0 ? { credentialModes } : {};
 
 	// Step 1: the reasons no connection screen can help with
 	if (problem.reason === 'no_keyring' || problem.reason === 'unavailable') return null;
 
 	// Step 2: no name: add one, its standard name offered
-	if (problem.reason === 'no_connection_name') return { label: ADD_CONNECTION, request: { mode: 'add', type, ...from } };
+	if (problem.reason === 'no_connection_name') return { label: ADD_CONNECTION, request: { mode: 'add', type, ...modes, ...from } };
 
 	// Step 3: a name nothing has, or a connection the person cannot see: add one, that name offered
-	const add: IConnectionAction = { label: ADD_CONNECTION, request: { mode: 'add', type, ...(name ? { name } : {}), ...from } };
+	const add: IConnectionAction = { label: ADD_CONNECTION, request: { mode: 'add', type, ...(name ? { name } : {}), ...modes, ...from } };
 	if (problem.reason === 'name_not_found') return add;
 	const connection = problem.connection;
 	if (!connection) return add;
@@ -351,14 +354,15 @@ export function nodeSaveVerdictOf(response: unknown, nodeId: string, service: IC
 	const word = connections ? serverWordOf(entry, connections) : undefined;
 	const problem = nodeConnectionProblem(service, config, connections, word);
 	const type = service?.credentials?.type ?? entry?.type ?? '';
-	if (problem) return { kind: 'connection', text: sentenceOf(problem.text), action: connectionActionOf(problem, type, connectionNameOf(config), provider), ...(word ? { word } : {}) };
+	const modes = service?.credentials?.credentialModes;
+	if (problem) return { kind: 'connection', text: sentenceOf(problem.text), action: connectionActionOf(problem, type, connectionNameOf(config), provider, modes), ...(word ? { word } : {}) };
 
 	// Step 2: the server's entry says the node cannot run and the check could not word it (the connections
 	// not known yet, or an entry without a reason): its sentence, the button from the connection it names
 	if (entry && (entry.status === 'unbound' || entry.status === 'insufficient') && entry.message) {
 		const listed = entry.connection ? connections?.find((candidate) => candidate.id === entry.connection!.id) : undefined;
 		const connection = entry.connection ? { id: entry.connection.id, canEdit: listed?.canEdit ?? false } : undefined;
-		return { kind: 'connection', text: sentenceOf(entry.message), action: connectionActionOf({ reason: entry.reason ?? '', ...(connection ? { connection } : {}) }, type, connectionNameOf(config), provider) };
+		return { kind: 'connection', text: sentenceOf(entry.message), action: connectionActionOf({ reason: entry.reason ?? '', ...(connection ? { connection } : {}) }, type, connectionNameOf(config), provider, modes) };
 	}
 
 	// Step 3: the validation's errors. The server also lists a node's connection problem as an error of that
@@ -445,7 +449,7 @@ export function withInitialConnection<T extends IConfigTree>(service: IConnectio
 	// Step 2: the shell's choice for the type, when it has one, and the
 	// node's untouched defaults moved into what that connection allows
 	const type = types.find((candidate) => candidate.type === service?.credentials?.type);
-	const name = initialConnection(type, connections as IConnection[]);
+	const name = initialConnection(type, connections as IConnection[], service?.credentials?.credentialModes);
 	return name ? (withConnectionDefaults(service, withConnectionName(config, name), connections) as T) : config;
 }
 
