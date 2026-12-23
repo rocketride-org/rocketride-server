@@ -31,7 +31,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from email.message import Message
 from email.utils import collapse_rfc2231_value
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple, TYPE_CHECKING, Union
 from starlette.websockets import WebSocketDisconnect
 from rocketride.core.constants import STREAM_EVENT
 from ai.constants import (
@@ -44,6 +44,7 @@ from ai.constants import (
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
 from ai.common.schema import Question, Doc, Answer
+from ai.common.stopped_requests import STOPPED_TRACES
 
 # The lanes a stream's frames are written to one by one: the ones whose data is a run of bytes, and the
 # text lane, which puts its own writes together into one text (_write_text). Every other lane takes one
@@ -120,6 +121,27 @@ def _binding_of(caller: Any) -> str:
     """
     binding = caller.get('correlationId') if isinstance(caller, dict) else None
     return binding if isinstance(binding, str) else ''
+
+
+def _control_of(caller: Any) -> str:
+    """The control a caller came through (its ``controlId``), or ``''``."""
+    control_id = caller.get('controlId') if isinstance(caller, dict) else None
+    return control_id if isinstance(control_id, str) else ''
+
+
+def _cancel_stopped(pipe: Any, trace_id: Optional[int]) -> bool:
+    """
+    Cancel the request on ``pipe``, whose run was stopped, and refuse it further model calls (``refuse_stopped``).
+
+    Returns:
+        What ``pipe.cancel()`` answered: False once the engine's close pass has begun.
+    """
+    if trace_id is not None:
+        STOPPED_TRACES.add(trace_id)
+        # Closed meanwhile (_record_hold, on a worker thread): nothing would drop it any more
+        if trace_id not in _TRACE_BINDINGS:
+            STOPPED_TRACES.discard(trace_id)
+    return pipe.cancel()
 
 
 def _bind_trace(trace_id: Optional[int], caller: Any) -> None:
@@ -354,6 +376,10 @@ class RequestCancelled(RuntimeError):
     code = CONST_TASK_CANCELLED_CODE
 
 
+#: What a request answers whose run was stopped. Its caller is told by the server, which no longer waits for this
+STOPPED_TEXT = 'The run of this request was stopped'
+
+
 def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
     """
     Turn the engine's ``Ec.Cancelled`` into ``RequestCancelled``; any other error passes.
@@ -438,6 +464,55 @@ def _tree_number(caller: Any) -> Dict[str, int]:
     if isinstance(number, int) and not isinstance(number, bool) and number > 0:
         return {'traceId': number}
     return {}
+
+
+class UnlistedRequest:
+    """
+    A request no frame can name: one waiting for its slot, one whose open runs, a one-frame request, a borrowed tool call.
+
+    Its pipe is in no map, so a stop of its run (``DataConn._stop_control``) finds it here. The request may be taking its
+    pipe, or putting it back, on a worker thread meanwhile. Under the lock a stop before :meth:`takes` is seen by it, one
+    after it cancels the pipe, and one after :meth:`gives_back` touches no pipe: another request may have it by then.
+
+    Attributes:
+        control_id: The control the request came through.
+        cancelled: Whether that control was stopped.
+        pipe: The request's pipe, once taken.
+        pipe_id: The pipe's slot, for a message.
+    """
+
+    __slots__ = ('control_id', 'cancelled', 'pipe', 'pipe_id', '_lock')
+
+    def __init__(self, caller: Any) -> None:
+        self.control_id = _control_of(caller)
+        self.cancelled = False
+        self.pipe: Any = None
+        self.pipe_id: Any = None
+        self._lock = threading.Lock()
+
+    def takes(self, pipe: Any) -> None:
+        """Show the pipe the request was given, its tree bound already, and cancel it when the run was stopped."""
+        with self._lock:
+            self.pipe_id, self.pipe = pipe.pipeId, pipe
+            if self.cancelled:
+                _cancel_stopped(pipe, pipe.traceId)
+
+    def gives_back(self) -> None:
+        """The pipe is about to go back to the engine: nothing here reaches it any more."""
+        with self._lock:
+            self.pipe = None
+
+    def cancel(self) -> None:
+        """Mark the request and cancel the pipe it has. No wait: the engine's cancel is one atomic exchange."""
+        with self._lock:
+            self.cancelled = True
+            if self.pipe is not None:
+                _cancel_stopped(self.pipe, self.pipe.traceId)
+
+    def refuse_if_cancelled(self) -> None:
+        """Raise ``RequestCancelled`` when the run was stopped."""
+        if self.cancelled:
+            raise RequestCancelled(STOPPED_TEXT)
 
 
 @dataclass
@@ -648,6 +723,9 @@ class DataConn(DAPConn):
         # The correlationIds of the one-frame requests running now (_process):
         # a second frame for one of them is refused, never run a second time
         self._processing: set = set()
+
+        # The requests whose pipe is in no map (yet): what a stop of their run looks through besides the maps
+        self._unlisted: Set[UnlistedRequest] = set()
 
         # Pipe timeout for zombie detection
         self._pipe_timeout = CONST_DATA_PIPE_TIMEOUT
@@ -1419,6 +1497,7 @@ class DataConn(DAPConn):
             # names none (R396), a thread its steps
             # started included
             ended = _TRACE_BINDINGS.pop(trace_id, None)
+            STOPPED_TRACES.discard(trace_id)
             if ended:
                 _release_step_binding(ended)
             # A pool item the request never put back goes back now: its
@@ -1903,6 +1982,7 @@ class DataConn(DAPConn):
         trace_level: Any,
         correlation_id: Optional[str],
         register: bool = True,
+        unlisted: Optional[UnlistedRequest] = None,
     ) -> 'DataConnPipe':
         """
         Take a pipe for a new request and open the object on it (runs in a worker thread).
@@ -1915,6 +1995,7 @@ class DataConn(DAPConn):
             correlation_id: The server-minted request id, or None.
             register: Whether the pipe goes into the pipe map, where a later frame (write, close, cancel)
                 and the zombie sweep find it. False for a one-frame request, which owns its pipe to the end.
+            unlisted: The request as a stop of its run finds it until then.
 
         Returns:
             The open pipe.
@@ -1962,6 +2043,8 @@ class DataConn(DAPConn):
             # The tree's binding, before any node code of the request
             # runs: the binding its work names (R396)
             _bind_trace(trace_id, caller)
+            if unlisted is not None:
+                unlisted.takes(pipe_instance)
             step = _metrics._begin_step(trace_id)
             frame = _THREADS.begin(trace_id)
             lane = self._determine_lane(mime_type, pipe_instance)
@@ -2020,6 +2103,8 @@ class DataConn(DAPConn):
                     failed_trace_id = pipe_instance.traceId
                 except Exception:
                     failed_trace_id = None
+                if unlisted is not None:
+                    unlisted.gives_back()
                 try:
                     failed_pipe_id = pipe_instance.pipeId
                 except Exception:
@@ -2283,6 +2368,20 @@ class DataConn(DAPConn):
             if served is not None and served.correlation_id == correlation_id and served.is_open:
                 return self.build_response(request, body={'pipeId': served.pipe_id, 'traceId': served.trace_id})
 
+        with self._unlisted_request(caller) as unlisted:
+            return await self._open_unlisted(request, obj, mime_type, caller, trace_level, correlation_id, unlisted)
+
+    async def _open_unlisted(
+        self,
+        request: Dict[str, Any],
+        obj: Any,
+        mime_type: str,
+        caller: Any,
+        trace_level: Any,
+        correlation_id: Optional[str],
+        unlisted: UnlistedRequest,
+    ) -> Dict[str, Any]:
+        """The part of an open (``_open``) that waits: for its slot, then for the open itself."""
         # Waits for the source to bind `state.target`, then sizes the semaphore
         # from its threadCount config; see `_ensure_pipe_sem`.
         pipe_sem = await self._ensure_pipe_sem()
@@ -2293,6 +2392,8 @@ class DataConn(DAPConn):
 
         try:
             self.debug_message('Acquired semaphore slot for new pipe')
+            # Its run was stopped while it waited: the slot goes back unused
+            unlisted.refuse_if_cancelled()
 
             # The pipe operations run in a worker thread (_open_sync)
 
@@ -2307,8 +2408,18 @@ class DataConn(DAPConn):
                 caller,
                 trace_level,
                 correlation_id,
+                True,
+                unlisted,
             )
             pipe_id, trace_id = conn_pipe.pipe_id, conn_pipe.trace_id
+
+            # Its run was stopped while it opened, the node code it ran none the wiser: nobody will close it
+            if unlisted.cancelled:
+                self._pop_binding(pipe_id)
+                self._abandon(conn_pipe, RequestCancelled(STOPPED_TEXT))
+                unlisted.gives_back()
+                await asyncio.to_thread(self._cleanup_pipe, conn_pipe)
+                unlisted.refuse_if_cancelled()
 
             # Return success response: the slot (pipe_id stays until the Step 3
             # wire rename moves the clients to pipeId) and the request tree
@@ -2369,17 +2480,19 @@ class DataConn(DAPConn):
                 raise ValueError('The request is already running')
             self._processing.add(correlation_id)
         try:
-            # Step 3: a slot, as an open takes one (see _ensure_pipe_sem)
-            pipe_sem = await self._ensure_pipe_sem()
-            await pipe_sem.acquire()
-            try:
-                # Step 4: the whole request in one worker job
-                results = await asyncio.to_thread(
-                    self._process_sync, obj, mime_type, caller, trace_level, correlation_id, data
-                )
-                return self.build_response(request, body=results)
-            finally:
-                pipe_sem.release()
+            with self._unlisted_request(caller) as unlisted:
+                # Step 3: a slot, as an open takes one (see _ensure_pipe_sem)
+                pipe_sem = await self._ensure_pipe_sem()
+                await pipe_sem.acquire()
+                try:
+                    unlisted.refuse_if_cancelled()
+                    # Step 4: the whole request in one worker job
+                    results = await asyncio.to_thread(
+                        self._process_sync, obj, mime_type, caller, trace_level, correlation_id, data, unlisted
+                    )
+                    return self.build_response(request, body=results)
+                finally:
+                    pipe_sem.release()
         finally:
             self._processing.discard(correlation_id)
 
@@ -2391,6 +2504,7 @@ class DataConn(DAPConn):
         trace_level: Any,
         correlation_id: Optional[str],
         data: bytes,
+        unlisted: Optional[UnlistedRequest] = None,
     ) -> Dict[str, Any]:
         """
         Open, write and close one request on a pipe of its own (runs in a worker thread).
@@ -2409,6 +2523,7 @@ class DataConn(DAPConn):
             trace_level: The binding's trace level.
             correlation_id: The server-minted request id, or None.
             data: The request's data.
+            unlisted: The request as a stop of its run finds it.
 
         Returns:
             The close body: the object's response with ``objectId``, ``error``
@@ -2416,7 +2531,7 @@ class DataConn(DAPConn):
         """
         # Step 1: the pipe, taken and opened; a failed open has put it back itself
         conn_pipe = DataConn._in_binding(
-            _binding_of(caller), self._open_sync, obj, mime_type, caller, trace_level, correlation_id, False
+            _binding_of(caller), self._open_sync, obj, mime_type, caller, trace_level, correlation_id, False, unlisted
         )
         trace_id = conn_pipe.trace_id
         handed_off = False
@@ -2441,6 +2556,8 @@ class DataConn(DAPConn):
                 raise
         finally:
             # Step 4: the pipe goes back and its hold is booked, whatever happened
+            if unlisted is not None:
+                unlisted.gives_back()
             self._cleanup_pipe(conn_pipe)
 
     @staticmethod
@@ -2768,6 +2885,55 @@ class DataConn(DAPConn):
         self.debug_message(f'Cancelled pipe {pipe_id}')
         return self.build_response(request, body={'pipeId': pipe_id, 'cancelled': True})
 
+    @contextmanager
+    def _unlisted_request(self, caller: Any) -> Iterator[UnlistedRequest]:
+        """Keep a request where a stop of its run finds it, for as long as no map names its pipe."""
+        unlisted = UnlistedRequest(caller)
+        self._unlisted.add(unlisted)
+        try:
+            yield unlisted
+        finally:
+            self._unlisted.discard(unlisted)
+
+    def _stop_control(self, control_id: str) -> None:
+        """
+        Cancel every request of a control whose run was stopped, and put back the pipes nobody will close.
+
+        The server has answered their callers and sends no frame of the control after this one. A request that waits
+        for its slot gives it back unused. One that runs stops at its next node boundary, as a cancelled request does,
+        and starts no model call; what it was in the middle of (a call to a provider) is left to return, and its pipe
+        goes back then. Other controls' requests are not looked at.
+
+        Args:
+            control_id: The stopped control.
+        """
+        # Step 1: the maps first. An open still running lists its pipe from its worker thread, after the request has
+        # shown it (UnlistedRequest.takes): one seen here is found below too, and left to its open
+        listed = [
+            conn_pipe
+            for conn_pipe in (*list(self._pipe_map.values()), *list(self._closing.values()))
+            if _control_of(conn_pipe.caller) == control_id
+        ]
+
+        # Step 2: the requests in no map. Each puts its own pipe back as it ends
+        unlisted = [entry for entry in self._unlisted if entry.control_id == control_id]
+        for entry in unlisted:
+            entry.cancel()
+
+        # Step 3: the open pipes, as _cancel does it. One that is closing puts itself back; nobody will close the others
+        stopped = RequestCancelled(STOPPED_TEXT)
+        for conn_pipe in listed:
+            if any(entry.pipe is conn_pipe.pipe for entry in unlisted):
+                continue
+            if _cancel_stopped(conn_pipe.pipe, conn_pipe.trace_id):
+                conn_pipe.cancelled = True
+            if self._pipe_map.get(conn_pipe.pipe_id) is conn_pipe:
+                self._closing[conn_pipe.pipe_id] = self._pop_binding(conn_pipe.pipe_id)
+                conn_pipe.released_after_work = asyncio.ensure_future(self._release_after_work(conn_pipe, stopped))
+
+        if listed or unlisted:
+            self.debug_message(f'Cancelled the open requests of the stopped control {control_id}')
+
     async def _release(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle the release command: end a control's IGlobals on every node of this engine.
@@ -2796,7 +2962,8 @@ class DataConn(DAPConn):
 
         Args:
             request: The DAP request.
-            args: ``controlId``: the control whose IGlobals end.
+            args: ``controlId``: the control whose IGlobals end. ``cancel``: it was stopped, so its requests end too
+                (``_stop_control``).
 
         Returns:
             ``{controlId, released: True}``.
@@ -2818,6 +2985,8 @@ class DataConn(DAPConn):
         global_key = args.get('globalKey')
         if not isinstance(global_key, str):
             global_key = ''
+        if args.get('cancel') is True:
+            self._stop_control(control_id)
         # Step 2: the engine ends that control's slots on every node, off the
         # event loop: a node's endGlobal may take as long as it likes
         await asyncio.to_thread(releaseGlobals, control_id, global_key)
@@ -3126,10 +3295,17 @@ class DataConn(DAPConn):
         # Acquire semaphore when borrowing a pipe (no pipe_id) to prevent
         # tool traffic from saturating the endpoint beyond threadCount.
         borrowed = conn_pipe is None
+        unlisted = None
         if borrowed:
+            unlisted = UnlistedRequest(caller)
+            self._unlisted.add(unlisted)
             # Standalone tool calls open no pipe, so lazy-init the semaphore here.
-            pipe_sem = await self._ensure_pipe_sem()
-            await pipe_sem.acquire()
+            try:
+                pipe_sem = await self._ensure_pipe_sem()
+                await pipe_sem.acquire()
+            except BaseException:
+                self._unlisted.discard(unlisted)
+                raise
 
         # The trace label plays the document-name role in BEGIN/END (the same
         # slot a data-lane BEGIN carries the object name in). No node targeted
@@ -3146,9 +3322,11 @@ class DataConn(DAPConn):
             conn_pipe.in_use = True
             running = self._work_begins(conn_pipe)
         try:
+            if unlisted is not None:
+                unlisted.refuse_if_cancelled()
             # From before a borrowed pipe is taken: a node global it builds names this request (R396)
             result, trace_id = await asyncio.to_thread(
-                DataConn._in_binding, _binding_of(caller), self._tool_call, call, conn_pipe, caller
+                DataConn._in_binding, _binding_of(caller), self._tool_call, call, conn_pipe, caller, unlisted
             )
             return self.build_response(request, body={'result': result, 'traceId': trace_id})
         except Exception as exc:
@@ -3162,10 +3340,15 @@ class DataConn(DAPConn):
                 conn_pipe.in_use = False
                 self._reset_pipe_activity(conn_pipe)
             if borrowed:
+                self._unlisted.discard(unlisted)
                 self._pipe_sem.release()
 
     def _tool_call(
-        self, call: ToolCall, conn_pipe: Optional[DataConnPipe], caller: Optional[Dict[str, Any]]
+        self,
+        call: ToolCall,
+        conn_pipe: Optional[DataConnPipe],
+        caller: Optional[Dict[str, Any]],
+        unlisted: Optional[UnlistedRequest] = None,
     ) -> Tuple[Any, int]:
         """
         Run one tool call on the caller's open pipe, or on a pipe borrowed for the call (on a worker thread).
@@ -3179,6 +3362,7 @@ class DataConn(DAPConn):
             call: The tool, the node it targets, its input and its trace label.
             conn_pipe: The caller's open pipe, or None to borrow one.
             caller: The caller context stamped on a borrowed pipe.
+            unlisted: A borrowed call as a stop of its run finds it.
 
         Returns:
             The tool's output, and the traceId of the tree it ran in.
@@ -3211,7 +3395,9 @@ class DataConn(DAPConn):
             # (and the request's held-pipe count released)
             # The borrowed tree's binding: the one the call's work names (R396)
             _bind_trace(pipe.traceId, caller)
-            return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))
+            if unlisted is not None:
+                unlisted.takes(pipe)
+            return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, unlisted))
         finally:
             # Read before putPipe: the slot may be re-stamped by another binding at once.
             # Its endInstance pass is the call's work, booked before the hold closes the tree;
@@ -3222,20 +3408,24 @@ class DataConn(DAPConn):
                 trace_id = pipe.traceId
             except Exception as e:
                 self.debug_message(f'Borrowed pipe has no readable traceId at put-back: {e}')
+            if unlisted is not None:
+                unlisted.gives_back()
             try:
                 self._put_back(self._target, pipe, trace_id)
             finally:
                 self._record_hold(hold_started, 0, trace_id)
 
-    def _tool_exec(self, pipe: Any, call: ToolCall, conn_pipe: Optional[DataConnPipe]) -> Tuple[Any, int]:
+    def _tool_exec(
+        self, pipe: Any, call: ToolCall, conn_pipe: Optional[Union[DataConnPipe, UnlistedRequest]]
+    ) -> Tuple[Any, int]:
         """
         Invoke a tool on the first node of the pipe's chain that owns it, traced as one document.
 
         Args:
             pipe: The pipe the call runs on.
             call: The tool, the node it targets, its input and its trace label.
-            conn_pipe: The caller's open pipe, whose cancel stops the dispatch
-                between candidates; None for a borrowed pipe.
+            conn_pipe: The caller's open pipe, or the request a pipe was
+                borrowed for: its cancel stops the dispatch between candidates.
 
         Returns:
             The tool's output, and the traceId of the tree it ran in (a

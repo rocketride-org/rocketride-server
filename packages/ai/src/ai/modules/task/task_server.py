@@ -4512,8 +4512,31 @@ class TaskServer(DAPBase):
                 self._release_control_globals(engine, control)
             control.draining.clear()
 
+    def _cut_requests(self, control: TaskControl) -> None:
+        """
+        End the open requests of a stopped control on every engine that its stop leaves running.
+
+        An engine the stop ends takes its requests with it. One that other controls hold, or that the control only
+        finished requests on after a restart, goes on: the callers waiting there are told now, and the engine cancels
+        the requests (``DataConn._release``) ahead of the release of the hold, which may come seconds later, after
+        another engine's stop. Nothing is awaited, so no request slips in between. Only a stop of the run itself comes
+        here: a drain, an unpublish and an idle expiry let what is open finish.
+
+        Args:
+            control: The control being stopped, still registered.
+        """
+        for engine in control.held_engines():
+            if engine is not control.task or self._shares_engine(control):
+                control.cut_on(engine)
+                self._release_control_globals(engine, control, cancel=True)
+
     def _release_control_globals(
-        self, engine: Optional[TaskEngine], control: TaskControl, global_key: Optional[str] = None
+        self,
+        engine: Optional[TaskEngine],
+        control: TaskControl,
+        global_key: Optional[str] = None,
+        *,
+        cancel: bool = False,
     ) -> None:
         """
         Release ``control``'s IGlobals on ``engine``: every caller's slot of it.
@@ -4545,6 +4568,7 @@ class TaskServer(DAPBase):
                 (``TaskEngine.release_globals``): a configuration change
                 names the one it retires. None releases every slot of the
                 control.
+            cancel: Cancel the control's requests there too (``_cut_requests``).
         """
         # Step 1: nothing to release on an engine that is not running (it
         # ends every IGlobal as it stops; a control that let go of it stops
@@ -4558,7 +4582,9 @@ class TaskServer(DAPBase):
         # engine's text until its output ends (TaskEngine._end_output): the
         # answer comes on the data channel, ahead of teardown lines still
         # unread on stdout, so it ends nothing
-        task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
+        task = asyncio.ensure_future(
+            engine.release_globals(control.key, global_key, **({'cancel': True} if cancel else {}))
+        )
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
 
@@ -9677,7 +9703,8 @@ class TaskServer(DAPBase):
         Terminate a control: release its hold, stopping the engine if it was the last.
 
         ``terminate`` is a release (plan 7.2): an engine other controls hold
-        keeps serving them and only this control goes. When this was the last
+        keeps serving them and only this control goes, its open requests with
+        it (``_cut_requests``). An idle expiry cuts none. When this was the last
         hold the engine stops at once: there is no linger. A dormant control
         (its engine already stopped on its inactivity timer) just goes. The
         idle expiry (reason ``'ttl'``) comes through here too. A stop with
@@ -9726,6 +9753,8 @@ class TaskServer(DAPBase):
         try:
             # The engine this stop ends, captured once: everything below acts on it
             engine = control.task
+            if reason != 'ttl':
+                self._cut_requests(control)
 
             # Other controls hold the engine (it keeps serving them), or
             # the engine already stopped: the control goes, that is all

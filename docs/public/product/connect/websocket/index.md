@@ -217,7 +217,7 @@ in the SDK pages' [Error Handling](/clients/python/errors#connection-refusals).
 | `TASK_PERMISSION_DENIED` | The address or control id resolved, or would, to something the caller may not reach: a control id that is not yours or no longer exists, a run you hold no permission on (or not the one the request needs), a team root you are not a member of (or, for a key scoped to endpoints, not its own team), another organization's root, an address outside the key's endpoints, a pipeline that is not free (for a key scoped to endpoints), or a `:<version>` you may not run. Asking again does not help until your permissions change. |
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
-| `TASK_STOPPED` | The task was stopped or cancelled before the request. |
+| `TASK_STOPPED` | The task was stopped or cancelled before the request; or the run was stopped, on an engine that goes on for other runs, while it may have had the request. The second kind carries `mayHaveRun: true`: the request may have run in part, the server does not send it again, and whether to repeat it is yours to decide. |
 | `OUT_OF_CREDITS` | The org is out of credit, so the task refuses a new pipe; clears when it tops up. |
 | `TASK_AUTH_REQUIRED` | One or more nodes cannot run on the connection they name; `missing` lists each, with its reason and sentence. |
 

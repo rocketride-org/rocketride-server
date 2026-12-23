@@ -88,7 +88,11 @@ context (mirroring Python's `dap_result`), plus two fields:
   live task — never started, terminated, replaced, or the engine restarted),
   `TASK_AMBIGUOUS`, `TASK_COMPLETED` (the run finished before the request
   could be served; a start of a scan or listener source whose run finished
-  cleanly counts as started and throws nothing), `TASK_STOPPED`,
+  cleanly counts as started and throws nothing), `TASK_STOPPED` (the run was
+  stopped; when somebody stopped it while your request ran on an engine that
+  goes on for other runs, `err.dapResult.mayHaveRun` is true: the request may
+  have run in part, the server does not send it again, and repeating it is
+  yours to decide),
   `TASK_PERMISSION_DENIED` (the address or control id names something you may
   not reach: a control id not yours or gone, a team or org root that is not
   yours, an address outside a scoped key's endpoints, a version you may not

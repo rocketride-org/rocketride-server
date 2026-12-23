@@ -85,6 +85,7 @@ def _make_stream_conn(monkeypatch, lane='raw'):
     conn.debug_message = MagicMock()
     conn._open_by_correlation = {}
     conn._closing = {}
+    conn._unlisted = set()
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
     entry = MagicMock(objectId='obj-1', objectFailed=False)
     entry.response.toDict = MagicMock(return_value={})
@@ -555,7 +556,7 @@ async def test_a_close_waits_for_a_tool_call_still_running_on_the_pipe(monkeypat
     started, release = threading.Event(), threading.Event()
     order = []
 
-    def slow_tool(call, pipe, caller):
+    def slow_tool(call, pipe, caller, unlisted):
         """The tool takes its time; the close arrives meanwhile."""
         started.set()
         release.wait(5)
@@ -715,7 +716,7 @@ async def test_a_close_that_timed_out_puts_the_pipe_back_only_once_a_streamed_fr
         frame_release.wait(5)
         order.append('frame written')
 
-    def slow_tool(call, pipe, caller):
+    def slow_tool(call, pipe, caller, unlisted):
         """A tool call that outlives the close's deadline, then ends before the frame does."""
         tool_started.set()
         tool_release.wait(5)

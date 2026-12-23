@@ -46,7 +46,7 @@ from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
 from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
-from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
+from .engine_access import engine_for, refuse_data_to_self_driven, send_data, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
 _SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
@@ -727,8 +727,8 @@ class DataCommands(DAPConn):
         control.begin_request()
         seq = arguments.get('streamSeq')
         try:
-            # A start that never confirms running is engine_start_failed
-            await wait_running(frame.engine)
+            # A start that never confirms running is engine_start_failed; a stop of the run ends the wait
+            await wait_running(frame.engine, control, opened=frame.record is not None)
             # In flight from the send to the answer, per control and engine:
             # the engine's CPU meanwhile is billable work (R190), and only
             # then; an open pipe between frames is idle
@@ -740,13 +740,13 @@ class DataCommands(DAPConn):
                     if frame.record is not None:
                         _stream_began(control.key, frame.record, seq)
                     try:
-                        response = await frame.engine._send_data(forwarded, stream=True)
+                        response = await send_data(control, frame.engine, forwarded, stream=True)
                     except BaseException:
                         if opened and frame.record is not None:
                             _stream_settled(frame.record)
                         raise
                 else:
-                    response = await frame.engine._send_data(forwarded)
+                    response = await send_data(control, frame.engine, forwarded)
         finally:
             # An acknowledged write of the stream that came back, sent after every event so far:
             # the engine has taken them all (or the stream failed), so they are in flight no more.

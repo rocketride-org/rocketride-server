@@ -342,7 +342,9 @@ finds one you may use; see
 ## Stop with `terminate()`
 
 `terminate(token)` stops the pipeline and frees server resources. Long-lived tasks
-without a `ttl` run until terminated.
+without a `ttl` run until terminated. Requests still open on the run end with it.
+When other runs use the same engine, each call still waiting gets `TASK_STOPPED`
+at once, with `mayHaveRun` true when it may have run in part.
 
 ## Discover services
 

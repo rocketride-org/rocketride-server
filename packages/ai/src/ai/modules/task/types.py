@@ -153,7 +153,10 @@ class TaskError(RuntimeError):
       on any rung the caller may reach — never started, terminated,
       replaced, or the engine restarted and rebuilt its in-memory registry
     - TASK_COMPLETED: the task finished before the request could be served
-    - TASK_STOPPED: the task was stopped or cancelled before the request
+    - TASK_STOPPED: the task was stopped or cancelled before the request, or
+      its run was stopped while it ran on an engine that goes on for other
+      runs: then ``mayHaveRun`` is true, the request may have run in part,
+      and the server never sends it again by itself
     - TASK_PERMISSION_DENIED: the caller may not do what the request asks
       (``TaskPermissionDenied``, also a ``PermissionError``): rrext_monitor's
       refusals for want of permission carry it, and so does every access
@@ -252,6 +255,8 @@ class TaskError(RuntimeError):
         # argument a refusal names when it names several (T1: each field an
         # update moved), ``field`` the first
         INVALID_ARGUMENT: ('field', 'fields', 'requires'),
+        # True when the engine may have had the request: it may have run in part, and cost money
+        STOPPED: ('mayHaveRun',),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):

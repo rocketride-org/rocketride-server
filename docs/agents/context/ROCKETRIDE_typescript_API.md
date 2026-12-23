@@ -484,7 +484,7 @@ await client.submit({ filepath: './docBrain.pipe', data: '...' });
 
 ### `terminate(token: string): Promise<void>`
 
-Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is immediate and final. When no other control holds the pipeline's engine, the server stops the engine at once: it signals the engine process to stop and kills it if it has not exited within 5 seconds. Nothing waits for items in flight, and an object still open on the control (an upload, for example) can no longer be written or closed. When other controls hold the same engine, only this control goes and the engine keeps serving them. Start a new pipeline for further processing.
+Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is immediate and final. When no other control holds the pipeline's engine, the server stops the engine at once: it signals the engine process to stop and kills it if it has not exited within 5 seconds. Nothing waits for items in flight, and an object still open on the control (an upload, for example) can no longer be written or closed. When other controls hold the same engine, it keeps serving them and only this control goes, its open requests with it: each call still waiting gets `TASK_STOPPED` at once, with `mayHaveRun: true` when it may have run in part, and its work stops at the next node. A call a node is making to a provider at that moment is left to return, and its answer is dropped. Start a new pipeline for further processing.
 
 ### `getTaskStatus(token: string, options?: { timeout?: number | false }): Promise<TASK_STATUS>`
 
@@ -1592,6 +1592,7 @@ LoginAttemptCancelledError        // extends Error directly — control flow, no
 Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
 
 - `code?: string` — the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_AUTH_REQUIRED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...).
+- `dapResult.mayHaveRun`: true on a `TASK_STOPPED` whose run was stopped, while its engine goes on for other runs, when the request may have run in part. The server does not send it again, and repeating it is the caller's decision.
 - `hint?: string` — troubleshooting text the SDK attached for a developer.
 - `missing?: readonly MissingCredential[]` — the nodes a `TASK_AUTH_REQUIRED` refusal names (read it as `err.missing ?? []`). Each: `{ node, type, label, name?, reason, level?, credentialId?, scopes?, pipe?, text }`. `name` is the connection name the node gives (absent for `no_connection_name`); `level` is whose connection the name found (`user`, `team`, `org`); `credentialId` is that connection's id, only when the person can view it; `scopes`, for `not_allowed`, is each `{ field, value }` the connection does not allow; `text` is one sentence naming the connection. The table below gives each `reason`.
 - `reason?: string` — set when no node is to blame: `publisher_left` (a personal publication's unattended run whose publisher has left the organization), with an empty `missing`.

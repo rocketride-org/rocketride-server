@@ -32,7 +32,9 @@ without asking whether they are still on the team; this is where that question
 is asked.
 """
 
-from typing import TYPE_CHECKING, Any, Optional
+import asyncio
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any, AsyncIterator, Optional
 
 from ..types import EngineState, TaskError, require_session
 
@@ -175,7 +177,77 @@ def _team_self_driven(control: 'TaskControl', shape: Any) -> bool:
     return getattr(control, 'rung', '') == 'team' and bool(getattr(shape, 'self_driven', False))
 
 
-async def wait_running(engine: 'TaskEngine') -> None:
+async def send_data(control: 'TaskControl', engine: 'TaskEngine', frame: Any, **kwargs: Any) -> Any:
+    """
+    ``TaskEngine._send_data`` for a request through ``control``, until the run is stopped there (``TaskControl.cut_on``).
+
+    Args:
+        control: The control the request came through.
+        engine: The engine the frame goes to.
+        frame: The DAP request.
+        **kwargs: Passed on to ``_send_data`` (``stream``).
+
+    Returns:
+        The engine's response.
+
+    Raises:
+        TaskError: TASK_STOPPED: the run was stopped before the send, or while the engine had the request, on an engine
+            that goes on for others.
+    """
+    opened = (frame.get('arguments') or {}).get('pipeId') is not None
+    async with _until_stopped(control, engine, refused_ran=opened, cut_ran=True):
+        return await engine._send_data(frame, **kwargs)
+
+
+@asynccontextmanager
+async def _until_stopped(
+    control: Optional['TaskControl'], engine: 'TaskEngine', *, refused_ran: bool, cut_ran: bool
+) -> AsyncIterator[None]:
+    """
+    Wait for ``engine`` inside this only until the run is stopped there (``TaskControl.cut_on``), never by time.
+
+    Args:
+        control: The control the request came through; None for a wait no run's stop ends.
+        engine: The engine waited for.
+        refused_ran: The request may have run in part already when it comes here after the stop.
+        cut_ran: It may have when the stop ends its wait.
+
+    Raises:
+        TaskError: TASK_STOPPED; nothing is sent when the run was stopped before.
+    """
+    if control is None:
+        yield
+        return
+    if engine in control.cut_engines:
+        raise _stopped(control, ran=refused_ran)
+    wait = asyncio.timeout(None)
+    waiting = (engine, wait)
+    control.waiting.add(waiting)
+    try:
+        async with wait:
+            yield
+    except TimeoutError:
+        if not wait.expired():
+            raise
+        raise _stopped(control, ran=cut_ran) from None
+    finally:
+        control.waiting.discard(waiting)
+
+
+def _stopped(control: 'TaskControl', ran: bool) -> TaskError:
+    """What a request is told whose run was stopped on an engine that goes on for others; ``ran``: it had the request."""
+    if not ran:
+        return TaskError(
+            TaskError.STOPPED, f'{control.address!r} was stopped before this request ran; nothing of it ran'
+        )
+    return TaskError(
+        TaskError.STOPPED,
+        f'{control.address!r} was stopped while this request was running; it may have run in part',
+        mayHaveRun=True,
+    )
+
+
+async def wait_running(engine: 'TaskEngine', control: Optional['TaskControl'] = None, *, opened: bool = False) -> None:
     """
     Wait until ``engine`` confirmed running; a start that never confirms is ``engine_start_failed``.
 
@@ -190,14 +262,20 @@ async def wait_running(engine: 'TaskEngine') -> None:
     already completed, even the clean end of a scan, cannot take the request
     and answers ``TASK_COMPLETED``.
 
+    A run stopped during the wait, on an engine that goes on for others, ends it (``TaskControl.cut_on``).
+
     Args:
         engine: The engine a request is about to run on.
+        control: The control the request came through; None for a wait no run's stop ends.
+        opened: The request's pipe is open already: it may have run in part when the stop ends the wait.
 
     Raises:
         TaskError: TASK_ENGINE_START_FAILED with ``engineKey``.
+        TaskError: TASK_STOPPED: the run was stopped during the wait, and the engine goes on for others.
     """
     try:
-        await engine.wait_for_running()
+        async with _until_stopped(control, engine, refused_ran=opened, cut_ran=opened):
+            await engine.wait_for_running()
     except TimeoutError as exc:
         raise TaskError(
             TaskError.ENGINE_START_FAILED,

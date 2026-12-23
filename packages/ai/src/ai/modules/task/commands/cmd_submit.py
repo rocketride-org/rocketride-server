@@ -76,7 +76,7 @@ from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Tuple
 
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
-from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
+from .engine_access import engine_for, refuse_data_to_self_driven, send_data, wait_running
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
@@ -415,7 +415,7 @@ class SubmitCommands(DAPConn):
         )
         control.begin_request()
         try:
-            await wait_running(task)
+            await wait_running(task, control)
         except BaseException:
             control.end_request()
             raise
@@ -486,7 +486,7 @@ class SubmitCommands(DAPConn):
             control.stats.totalCount += 1
             succeeded = False
             try:
-                answered = await task._send_data(_stamped(process_arguments))
+                answered = await send_data(control, task, _stamped(process_arguments))
                 closed_body = dict(answered.get('body') or {})
                 # The tree ran under another id than the one claimed (the
                 # engine was relaunched between the claim and the send, so its
