@@ -106,7 +106,8 @@ class DocumentStoreBase(ABC):
             chunks: The batch to write.
 
         Returns:
-            On a store with exact_object_match, the batch's objects that were in the trash; None elsewhere.
+            On a store with exact_object_match, the batch's objects that were in the trash; None elsewhere,
+            and when the store could not check.
         """
 
     @staticmethod
@@ -194,8 +195,8 @@ class DocumentStoreBase(ABC):
     # Optional capability: the driver matches an object ID exactly, so a write
     # can tell an object in the trash from another one, and addChunks returns
     # those it found there. This only reports: the new chunks are written live on
-    # every driver. The upsert tool names such objects; on any other driver it
-    # says the trash was not checked.
+    # every driver. The upsert tool names such objects; on any other driver, or
+    # when addChunks returns None, it says the trash was not checked.
     exact_object_match: bool = False
 
     # Optional capability: removeTrashed below. The purge tool is offered only
@@ -1387,7 +1388,7 @@ class VectorStoreToolMixin:
         except Exception as exc:
             return {'success': False, 'error': str(exc)}
         answer = {'success': True, 'count': len(docs), 'skipped': skipped}
-        if getattr(store, 'exact_object_match', False) is not True:
+        if getattr(store, 'exact_object_match', False) is not True or was_trashed is None:
             answer['trash_checked'] = False
         elif was_trashed:
             answer['was_trashed'] = was_trashed

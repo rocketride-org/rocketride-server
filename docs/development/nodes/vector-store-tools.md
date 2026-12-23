@@ -103,10 +103,13 @@ A driver that matches an object ID exactly sets `exact_object_match = True`
 objects that were in the trash, and the `upsert` tool lists them as
 `was_trashed`. This is a report only: every driver writes the new chunks live,
 so an object written again from chunk 0 is out of the trash, and one written
-without chunk 0 has the new chunks live and its other chunks still trashed. On
-every other driver `addChunks` returns `None` and `upsert` answers
-`"trash_checked": false`. As with `supports_document_listing`, only the literal
-`True` counts.
+without chunk 0 has the new chunks live and its other chunks still trashed. A
+trashed chunk whose number is written again is replaced like a live one, so
+`restore` cannot bring the old copy back. On every other driver `addChunks`
+returns `None` and `upsert` answers `"trash_checked": false`; it answers the same
+when an exact-match driver returns `None` because it could not check
+(`rocketride_vector` on a server older than the door's `wasTrashed` field). As
+with `supports_document_listing`, only the literal `True` counts.
 
 ## Trash: `markDeleted` and `markActive`
 

@@ -59,7 +59,12 @@ def test_reingest_of_a_trashed_object_is_live_and_the_answer_names_it(door):
     assert (_listed(door, False), _listed(door, True)) == ({'a': 2, 'b': 1}, {})
     assert {row['content'] for row in door('get')['rows']} == {'again'}
     # Out of the trash now, so the next write has nothing to report.
-    assert door('upsert', chunks=again) == {'written': 3}
+    assert door('upsert', chunks=again) == {'written': 3, 'wasTrashed': []}
+
+
+def test_every_answer_carries_the_report_so_a_caller_can_tell_a_door_that_does_not_check(door):
+    assert door('upsert', chunks=_chunks('c', [0])) == {'written': 1, 'wasTrashed': []}
+    assert door('upsert', chunks=[]) == {'written': 0, 'wasTrashed': []}
 
 
 def test_a_chunk_added_to_a_trashed_object_is_live_and_leaves_the_others_in_the_trash(door):

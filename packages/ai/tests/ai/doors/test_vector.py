@@ -476,7 +476,7 @@ def test_upsert_needs_the_collection(lite):
 
 
 def test_an_empty_batch_creates_nothing(lite, db_path):
-    assert _call(lite, 'upsert', collection='docs', chunks=[]) == {'written': 0}
+    assert _call(lite, 'upsert', collection='docs', chunks=[]) == {'written': 0, 'wasTrashed': []}
     with _raw(db_path) as raw:
         assert raw.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'docs'").fetchone() == (0,)
 
@@ -490,7 +490,7 @@ def test_upsert_writes_the_wire_fields_and_defaults(lite, db_path):
     # a key the table has no column for is not written (DocMetadata's signature and extras)
     full['signature'] = 'test-signature'
     full['extraField'] = 'ignored'
-    assert _call(lite, 'upsert', collection='docs', chunks=[full, bare]) == {'written': 2}
+    assert _call(lite, 'upsert', collection='docs', chunks=[full, bare]) == {'written': 2, 'wasTrashed': []}
     with _raw(db_path) as raw:
         rows = raw.execute(
             'SELECT content, objectId, nodeId, parent, permissionId, isDeleted, chunkId, isTable, tableId, '
@@ -571,7 +571,10 @@ def test_upsert_refuses_another_model(lite):
     _call(lite, 'ensure', collection='docs', dims=2, model='m1')
     with pytest.raises(DoorRefusal, match='uses m1 but the document was encoded with m2'):
         _call(lite, 'upsert', collection='docs', model='m2', chunks=[_chunk('a', 0, [1, 0])])
-    assert _call(lite, 'upsert', collection='docs', model='m1', chunks=[_chunk('a', 0, [1, 0])]) == {'written': 1}
+    assert _call(lite, 'upsert', collection='docs', model='m1', chunks=[_chunk('a', 0, [1, 0])]) == {
+        'written': 1,
+        'wasTrashed': [],
+    }
 
 
 @pytest.mark.parametrize(
@@ -602,7 +605,10 @@ def test_upsert_stores_a_chunks_matching_vector_size_and_model_or_the_defaults(l
     # A chunk that gives them stores them; one that does not stores the embedding's width and ''
     _call(lite, 'ensure', collection='docs', dims=2, model='m1')
     given = _chunk('a', 0, [1, 0], vectorSize=2, modelName='m1')
-    assert _call(lite, 'upsert', collection='docs', chunks=[given, _chunk('b', 0, [0, 1])]) == {'written': 2}
+    assert _call(lite, 'upsert', collection='docs', chunks=[given, _chunk('b', 0, [0, 1])]) == {
+        'written': 2,
+        'wasTrashed': [],
+    }
     assert _sizes_and_models(lite) == [('a', 2, 'm1'), ('b', 2, '')]
 
 
@@ -637,7 +643,10 @@ def test_a_chunk_read_back_with_no_model_name_is_written_again(lite):
     _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])])
     (row,) = _call(lite, 'get', collection='docs', withEmbeddings=True)['rows']
     assert row['modelName'] == ''
-    assert _call(lite, 'upsert', collection='docs', chunks=[{**row, 'content': 'edited'}]) == {'written': 1}
+    assert _call(lite, 'upsert', collection='docs', chunks=[{**row, 'content': 'edited'}]) == {
+        'written': 1,
+        'wasTrashed': [],
+    }
     assert [(r['objectId'], r['content'], r['modelName']) for r in _call(lite, 'get', collection='docs')['rows']] == [
         ('a', 'edited', '')
     ]
@@ -672,7 +681,7 @@ def test_a_document_cannot_write_remove_or_hide_the_setup_record(lite, write):
     assert _setup_record(lite) == before
     # Nothing else the call named changed, and the collection still takes writes
     assert [(r['objectId'], r['isDeleted']) for r in _call(lite, 'get', collection='docs')['rows']] == [('a', False)]
-    assert _call(lite, 'upsert', collection='docs', chunks=[_chunk('b', 0, [0, 1])]) == {'written': 1}
+    assert _call(lite, 'upsert', collection='docs', chunks=[_chunk('b', 0, [0, 1])]) == {'written': 1, 'wasTrashed': []}
 
 
 # ==== search (SQLite) ========================================================
@@ -2060,7 +2069,7 @@ def test_an_upsert_sliced_in_a_transaction_is_all_or_nothing_on_rollback(lite, d
     _call(lite, 'ensure', collection='docs', dims=2)
     assert _call(lite, 'begin') == {'inTransaction': True}
     assert lite.in_transaction is True
-    assert _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])]) == {'written': 1}
+    assert _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])]) == {'written': 1, 'wasTrashed': []}
     # the operation ran inside the handle's transaction: nothing is committed yet
     assert _other_view(db_path) == []
     # the second slice fails (another vector size): the door's own refusal undoes that slice alone
@@ -2494,7 +2503,8 @@ def test_live_pgvector_writes_marks_and_deletes(live_pgvector):
     _live_seed(backend, collection, count=3)
     # a chunk 0 replaces its object; a chunk past it adds to the object
     assert _call(backend, 'upsert', collection=collection, chunks=[_chunk('o01', 0, [0, 1], content='new')]) == {
-        'written': 1
+        'written': 1,
+        'wasTrashed': [],
     }
     _call(backend, 'upsert', collection=collection, chunks=[_chunk('o01', 1, [0, 1], content='more')])
     assert _call(backend, 'render', collection=collection, objectId='o01')['text'] == 'newmore'

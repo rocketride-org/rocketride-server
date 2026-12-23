@@ -146,7 +146,9 @@ def test_a_missing_embedder_is_still_reported_after_numbering():
     store.addChunks.assert_not_called()
 
 
-@pytest.mark.parametrize('returned, reported', [(['a'], {'was_trashed': ['a']}), ([], {}), (None, {})])
+@pytest.mark.parametrize(
+    'returned, reported', [(['a'], {'was_trashed': ['a']}), ([], {}), (None, {'trash_checked': False})]
+)
 def test_the_answer_names_the_documents_an_exact_match_store_found_in_the_trash(returned, reported):
     store = make_store()
     store.exact_object_match = True
