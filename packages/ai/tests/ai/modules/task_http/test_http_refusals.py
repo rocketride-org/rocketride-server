@@ -472,8 +472,8 @@ def test_json_arrives_as_text_where_nothing_reads_json(send, reads, content):
         b'[1e999]',
         b'[' * 99999,
         b'[' * 257 + b']' * 257,
-        b'[99999999999999999999999]',
-        b'[-99999999999999999999999]',
+        b'[' + b'9' * 400 + b']',
+        b'[-' + b'9' * 400 + b']',
         b'["\\ud800"]',
     ],
     ids=['caption', 'number', 'null', 'word', 'empty', 'bom', 'nan', 'infinity', 'overflow']
