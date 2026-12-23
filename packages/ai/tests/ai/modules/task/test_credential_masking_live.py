@@ -245,6 +245,8 @@ async def _shared_run(client, seen: List[str], tmp: Path) -> None:
     audience = f'=team/{team}'
     name = next(value for kind, value in seen if kind == 'connection name')
     names = []
+    # A pipe goes live only with a real README (plan 5)
+    (tmp / 'README.md').write_text('# Credential masking\n\nReturns what the test node fetched.\n', encoding='utf-8')
     for _ in range(2):
         project = str(uuid.uuid4())
         pipe = tmp / f'masking-{project[:8]}.pipe'
