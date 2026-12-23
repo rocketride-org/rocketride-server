@@ -30,8 +30,10 @@
 pending/<request-id>.json, then exits: nothing waits. `approve` can run minutes
 or days later, from another process. It resumes from the saved file, checks
 the slot is in the offered list and has no booking in bookings.jsonl yet, and
-only then writes the booking. A slot already booked is refused. Replace that
-file with your calendar, which should refuse a double booking the same way. The
+only then writes the booking. A slot already booked is refused. The check and
+the write are not locked, so two approvals run at the same moment can both book
+the same slot. Replace that file with your calendar, which should refuse a
+double booking the same way. The
 pipeline never books: the approval and the write are in this script, and only
 this script talks to the pipeline.
 
@@ -169,7 +171,7 @@ def approve(request_id: str) -> None:
         claimed.rename(saved_file)  # keep it retryable
         print(f'The slot {slot} is not offered or is already booked. Not booked.')
         return
-    booking = {**saved['proposal'], 'id': request_id, 'status': 'booked'}
+    booking = {**saved['proposal'], 'slot': slot, 'id': request_id, 'status': 'booked'}
     try:
         bookings = BOOKINGS.open('a')
     except BaseException:
