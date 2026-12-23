@@ -191,6 +191,7 @@ between, so such a driver leaves `supports_purge` off.
 | `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no, and more than 100,000 matching documents are refused | yes | yes |
 | `store_atlas` | yes | yes, for these capabilities; `delete`, `soft_delete`, `restore` and `get` follow the collection's own collation | yes |
 | `store_astra` | no: the Data API has no grouping | yes | yes |
+| `store_pinecone` | no: no grouping by metadata | no: a read can miss a write made just before it | no: the same, so it could not report what it kept |
 | `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match |
 
 A driver not in the table declares none of them.
