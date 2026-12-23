@@ -531,6 +531,16 @@ class ReportWrites:
     context: Optional[Dict[str, Any]] = None
 
 
+def _served(usage: TraceUsage) -> Tuple[Any, ...]:
+    """What answered, of an attribution: the address, the rung, the publication and its version."""
+    return usage.address, usage.rung, usage.team, usage.version
+
+
+def _registry_name(address: str) -> str:
+    """The pipe's registry name (``developerId.pipeId``) of an address."""
+    return '.'.join(address.split('.')[:2]) if address else ''
+
+
 def usage_key(
     org_id: str,
     user_id: Optional[str],
@@ -664,7 +674,7 @@ class UsageSink:
             return
         user_id = getattr(billing, 'user_id', '') or None
         team_id = getattr(billing, 'team_id', '') or None
-        pipe = '.'.join(usage.address.split('.')[:2]) if usage.address else ''
+        pipe = _registry_name(usage.address)
         app_id = usage.app_id or None
         for resource, amount in tokens.items():
             # A request counted is a row even with nothing to charge; a
@@ -1093,6 +1103,7 @@ class TaskMetrics:
         attribute_control: Optional[Callable[[str], Optional['TraceUsage']]] = None,
         own_pipes: bool = False,
         own_source: bool = False,
+        publication: Optional[Callable[[], Optional['TraceUsage']]] = None,
     ):
         """
         Initialize metrics collector for a process tree, or for a runtime's sampler.
@@ -1133,6 +1144,9 @@ class TaskMetrics:
                 progress from service-up until it ends, so every sample after
                 service-up is busy, a request in flight or not. False for every
                 engine whose work arrives as requests the server forwards
+            publication: The publication a private engine runs for with no
+                caller (a schedule, a run-now, a listener), or None: carried
+                on the owner's debit rows, so what the run cost names it
 
         Raises:
             psutil.NoSuchProcess: If process does not exist
@@ -1173,6 +1187,9 @@ class TaskMetrics:
         self._attribute_control = attribute_control
         self._own_pipes = own_pipes
         self._own_source = own_source
+        # Asked at every report, and the last answer kept: the final report can come after the control is gone
+        self._publication = publication
+        self._published: Optional[TraceUsage] = None
         # Where a closed tree's usage goes (plan 8.2)
         self.usage_sink = usage_sink if usage_sink is not None else UsageSink()
         # Closed buckets whose owner was not known when they arrived (a
@@ -1843,9 +1860,34 @@ class TaskMetrics:
                 the report (a control released and unregistered meanwhile).
         """
         record = self._record(control_key)
-        record.requests += 1
         if attribution is not None:
+            self._follow_version(control_key, record, attribution)
             record.attribution = attribution
+        record.requests += 1
+
+    def _follow_version(self, control_key: str, record: Any, attribution: TraceUsage) -> None:
+        """
+        A control now serves another publication or version than its usage is posted under: post under the new one.
+
+        A control moved to a new version keeps its key and its engine, so its
+        entry here outlives the move. The requests admitted before it are
+        posted first, under what served them; what comes after is posted
+        under ``attribution``.
+
+        Args:
+            control_key: The control's registry key.
+            record: The control's request record.
+            attribution: Who the control is now.
+        """
+        control = self._controls.get(control_key)
+        before = control.attribution if control is not None else record.attribution
+        if before is None or _served(before) == _served(attribution):
+            return
+        if record.requests > 0:
+            self.usage_sink.post(record.attribution or before, {'tokens': 0.0}, requests=record.requests)
+            record.requests = 0
+        if control is not None:
+            control.attribution = attribution
 
     def request_began(self, control_key: str) -> None:
         """
@@ -2220,10 +2262,11 @@ class TaskMetrics:
 
         A control whose binding opened before any of its trees reached a
         snapshot has no entry; the server knows who it is all the same: from
-        the registry (``attribute_control``) while the control is there, or
-        from what the server knew when it admitted the control's binding
-        (``open_binding``), so a control released and unregistered before the
-        report still has its requests counted.
+        what it knew when it admitted the control's binding
+        (``open_binding``), so a control released and unregistered, or moved
+        to another version, before the report still has its requests counted
+        under what served them; or else from the registry
+        (``attribute_control``).
 
         Args:
             control_key: The control's registry key.
@@ -2234,10 +2277,10 @@ class TaskMetrics:
         control = self._controls.get(control_key)
         if control is not None:
             return control
-        usage = self._attribute_control(control_key) if self._attribute_control is not None else None
-        if usage is None:
-            record = self._in_flight.get(control_key)
-            usage = record.attribution if record is not None else None
+        record = self._in_flight.get(control_key)
+        usage = record.attribution if record is not None else None
+        if usage is None and self._attribute_control is not None:
+            usage = self._attribute_control(control_key)
         return self._control(usage) if usage is not None else None
 
     def control_tokens(self, control_key: str) -> Optional[Dict[str, Any]]:
@@ -2856,6 +2899,16 @@ class TaskMetrics:
             # none), as the usage rows carry it
             'app_id': self.app_id or None,
         }
+        # The publication the run is for, under the names the usage rows carry it by
+        published = self._publication() if self._publication is not None else None
+        self._published = published or self._published
+        if self._published is not None:
+            writes.context.update(
+                pipe=_registry_name(self._published.address),
+                rung=self._published.rung,
+                team=self._published.team or None,
+                version=self._published.version,
+            )
         return writes
 
     async def _write_report(self, writes: ReportWrites) -> None:

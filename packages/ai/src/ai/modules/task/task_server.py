@@ -4241,6 +4241,7 @@ class TaskServer(DAPBase):
             # Installed BEFORE the send: permission checks read it from here on,
             # whatever the client does with the event
             conn._account_info = fresh
+            conn._watch_expiry()
             try:
                 await asyncio.wait_for(
                     conn.send_event('apaext_account', body=fresh.to_push_result()), IDENTITY_PUSH_SEND_TIMEOUT

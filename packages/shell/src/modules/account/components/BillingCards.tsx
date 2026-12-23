@@ -12,13 +12,16 @@
 // left and when more comes, Buy tokens for an admin), and the invoices of a
 // held plan for an admin. The words come from the sign-in reply's
 // platformPlan and the token balance, the same reads as the plan box on the
-// Desktop, so the two always agree.
+// Desktop, so the two always agree. What was used is the ledger's own usage
+// since the period began, never the allowance less the balance: bought and
+// carried-over tokens are in the balance too. Only an admin may read it.
 // =============================================================================
 
 import React, { useEffect, useState } from 'react';
 import { planName } from '../../billing/planBox';
 import { holdsPlatformPlan, type PlatformPlan } from '../../billing/platform';
-import { formatCount, type HistoryItem, type IBillingReads } from './billingReads';
+import { addDays, formatCount, utcDay, type HistoryItem, type IBillingReads } from './billingReads';
+import { useBillingRead } from './useBillingRead';
 import { parseWireDate } from './shared';
 import { Button } from '../../../components/button/Button';
 import { Card } from '../../../components/card/Card';
@@ -81,19 +84,39 @@ function nextPeriodDay(plan: PlatformPlan): string {
  *
  * @param plan - The platform plan.
  * @param tokens - The workspace's balance.
+ * @param spent - The tokens used since the period began, or null when not known.
  * @returns Its parts: the left count, then the rest of the sentence.
  */
-function tokensLine(plan: PlatformPlan, tokens: number): { left: string; rest: string } {
+function tokensLine(plan: PlatformPlan, tokens: number, spent: number | null): { left: string; rest: string } {
 	const left = formatCount(Math.max(0, tokens));
 	const allowance = plan.allowance?.tokens ?? null;
 	if (!allowance) return { left, rest: ' tokens left.' };
-	const used = formatCount(Math.max(0, allowance - Math.max(0, tokens)));
+	const of = formatCount(allowance);
+	// Past the allowance the rest came from other tokens (bought, carried over), so "of" would not hold
+	const used = (when: string): string => (spent === null ? '' : spent > allowance ? ` ${formatCount(spent)} used${when}.` : ` ${formatCount(spent)} of ${of} used${when}.`);
 	if (holdsPlatformPlan(plan)) {
 		const when = nextPeriodDay(plan);
-		const per = plan.allowance?.interval === 'year' ? 'this year' : 'this month';
-		return { left, rest: ` tokens left. ${used} of ${formatCount(allowance)} used ${per}.${when ? ` Resets on ${when}.` : ''}` };
+		return { left, rest: ` tokens left.${used(plan.allowance?.interval === 'year' ? ' this year' : ' this month')}${when ? ` Resets on ${when}.` : ''}` };
 	}
-	return { left, rest: ` tokens left. ${used} of ${formatCount(allowance)} used. The Free plan gives up to ${formatCount(allowance)} tokens every ${plan.allowance?.periodDays ?? 30} days.` };
+	return { left, rest: ` tokens left.${used('')} The Free plan gives up to ${of} tokens every ${plan.allowance?.periodDays ?? 30} days.` };
+}
+
+/**
+ * The tokens the workspace used since its allowance period began, from the usage ledger.
+ *
+ * @param plan - The platform plan, if one is shown.
+ * @param reads - The billing reads, for an admin only (the server refuses the read to others).
+ * @param refreshKey - Changes when the balance does; the usage is read again then.
+ * @returns The tokens, or null while they are not known (no period on record, a failed read, not an admin).
+ */
+export function useTokensUsed(plan: PlatformPlan | undefined, reads: IBillingReads | undefined, refreshKey: unknown): number | null {
+	// Read at each draw: every balance update draws the pane again, so the day needs no timer of its own
+	const today = utcDay(new Date());
+	const start = plan?.allowance?.periodStart ? parseWireDate(plan.allowance.periodStart) : null;
+	const since = start && !Number.isNaN(start.getTime()) ? utcDay(start) : null;
+	const { data } = useBillingRead(reads && since ? () => reads.usageDays(since, addDays(today, 1)).then((reply) => ({ since, tokens: reply.days.reduce((sum, day) => sum + day.tokens, 0) })) : null, [reads, since, today, refreshKey]);
+	// An answer for another period says nothing about this one
+	return data && data.since === since ? data.tokens : null;
 }
 
 // =============================================================================
@@ -135,6 +158,8 @@ export interface ITokensCardProps {
 	plan: PlatformPlan;
 	/** The workspace's token balance. */
 	tokens: number;
+	/** The tokens used since the period began; null when not known (the meter and the sentence are left out). */
+	spent: number | null;
 	/** Opens the token purchase, for an admin where packs are on sale. */
 	onBuy?: (() => void) | undefined;
 }
@@ -145,14 +170,14 @@ export interface ITokensCardProps {
  * @param props - See {@link ITokensCardProps}.
  * @returns The card.
  */
-export const TokensCard: React.FC<ITokensCardProps> = ({ plan, tokens, onBuy }) => {
+export const TokensCard: React.FC<ITokensCardProps> = ({ plan, tokens, spent, onBuy }) => {
 	const allowance = plan.allowance?.tokens ?? 0;
-	const used = allowance ? Math.max(0, allowance - Math.max(0, tokens)) : 0;
+	const used = Math.min(allowance, spent ?? 0);
 	const pct = allowance ? Math.min(100, Math.round((used / allowance) * 100)) : 0;
-	const line = tokensLine(plan, tokens);
+	const line = tokensLine(plan, tokens, spent);
 	return (
 		<Card header={<CardTitle>{holdsPlatformPlan(plan) && allowance ? 'Tokens this month' : 'Tokens'}</CardTitle>}>
-			{allowance > 0 && (
+			{allowance > 0 && spent !== null && (
 				<div className="rr-set-meter" role="meter" aria-valuemin={0} aria-valuemax={allowance} aria-valuenow={used} aria-label="Tokens used">
 					<i style={{ width: `${pct}%` }} />
 				</div>

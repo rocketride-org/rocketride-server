@@ -144,6 +144,9 @@ node.publish        Allow publishing a node
 # subscription on a scoped socket delivers only task events inside the scope:
 # ``MonitorCommands.send_server_event`` drops every server event (dashboard,
 # deploy, billing) for it, for the same reason the dashboard commands are out.
+#: The longest one expiry timer waits: a key that lasts months is looked at again this often
+CONST_EXPIRY_RECHECK_SECONDS = 3600.0
+
 SCOPED_KEY_COMMANDS = frozenset(
     {
         'auth',
@@ -278,6 +281,10 @@ class TaskConn(
     #: A refused call is written to the server's log (``refusal_log.write``); not on the server's own in-process
     #: connection: its refusal is raised to who asked for the start, and a call that starts work has its line there
     logs_refusals: bool = True
+
+    # Wakes when the session's credential expires, and the sign-out it started (_watch_expiry)
+    _expiry_timer: Optional[asyncio.TimerHandle] = None
+    _expiry_sign_out: Optional['asyncio.Future[bool]'] = None
 
     def __init__(
         self,
@@ -567,6 +574,12 @@ class TaskConn(
             self._transport.disconnect()
             return
 
+        # An expired key is refused at its next use, as a new connection with it is
+        if self._credential_expired():
+            await self.send(self.build_error(message, 'The API key has expired'))
+            await self.sign_out_identity(self._account_info)
+            return
+
         # A stream frame is an event, so nothing answers it.
         # It runs as the write it is, by the same handler and the same checks
         if message.get('type') == 'event' and message.get('event') == STREAM_EVENT:
@@ -736,6 +749,7 @@ class TaskConn(
             else:
                 self._account_info = result
             self._authenticated = True
+            self._watch_expiry()
             if not replacing:
                 self._server.release_unauthed_slot(self._client_ip)
 
@@ -841,6 +855,8 @@ class TaskConn(
         if not self._authenticated:
             return
 
+        self._stop_expiry_watch()
+
         # Re-acquire an unauthenticated slot for this IP
         if self._client_ip:
             self._server._unauthed_by_ip[self._client_ip] = self._server._unauthed_by_ip.get(self._client_ip, 0) + 1
@@ -875,8 +891,42 @@ class TaskConn(
         self._transport.disconnect()
         return True
 
+    def _credential_expired(self) -> bool:
+        """Whether the credential this session authenticated with has passed its expiry."""
+        ends = getattr(self._account_info, 'credentialExpiresAt', None)
+        return ends is not None and time.time() >= ends
+
+    def _watch_expiry(self) -> None:
+        """
+        Sign the connection out when its credential expires, also when it sends nothing (a monitor only listens).
+
+        Called when an identity is installed. The timer reads the identity the
+        connection holds when it fires, so a refreshed expiry is followed.
+        """
+        self._stop_expiry_watch()
+        ends = getattr(self._account_info, 'credentialExpiresAt', None)
+        if not self._authenticated or ends is None:
+            return
+        delay = min(max(0.0, ends - time.time()), CONST_EXPIRY_RECHECK_SECONDS)
+        self._expiry_timer = asyncio.get_running_loop().call_later(delay, self._on_expiry_timer)
+
+    def _stop_expiry_watch(self) -> None:
+        """Forget the timer of ``_watch_expiry``."""
+        if self._expiry_timer is not None:
+            self._expiry_timer.cancel()
+            self._expiry_timer = None
+
+    def _on_expiry_timer(self) -> None:
+        """The timer fired: sign out an expired session, or look again later."""
+        self._expiry_timer = None
+        if not self._credential_expired():
+            self._watch_expiry()
+            return
+        self._expiry_sign_out = asyncio.ensure_future(self.sign_out_identity(self._account_info))
+
     async def on_closing(self) -> None:
         """Close data pipes this connection opened as soon as the socket stops, before handlers drain."""
+        self._stop_expiry_watch()
         try:
             self._close_session_pipes()
         except Exception as e:

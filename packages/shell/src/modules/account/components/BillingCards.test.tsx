@@ -158,9 +158,38 @@ test('an invoice late on the last day of a month is that month, in a zone west o
 test('the tokens reset day counts from the period start read as UTC, in a zone west of UTC', async () => {
 	await inLosAngeles(() => {
 		const plan: PlatformPlan = { appId: PLATFORM_APP_ID, status: 'active', plan: 'Pro', allowance: { tokens: 1000, periodStart: '2026-11-30T23:30:00', periodDays: 30, interval: 'month' } };
-		const said = texts(cards.TokensCard({ plan, tokens: 400 }) as React.ReactElement).join('');
+		const said = texts(cards.TokensCard({ plan, tokens: 400, spent: 600 }) as React.ReactElement).join('');
 
 		// Before the fix the start was read as local time (1 December, UTC), so the reset fell on 31 December
 		assert.ok(said.includes('Resets on 30 December.'), said);
 	});
+});
+
+test('the used figure is the usage read since the period began, not the allowance less the balance', async () => {
+	const plan: PlatformPlan = { appId: PLATFORM_APP_ID, status: 'active', plan: 'Team', allowance: { tokens: 30000, periodStart: '2026-11-20T10:00:00', periodDays: 30, interval: 'month' } };
+	const asked: string[][] = [];
+	const reads = {
+		usageDays: async (since: string, until: string) => {
+			asked.push([since, until]);
+			return { days: [{ day: '2026-11-21', tokens: 100, requests: 1 }, { day: '2026-11-22', tokens: 6, requests: 1 }] };
+		},
+	} as unknown as IBillingReads;
+	const Probe = ({ given }: { given?: IBillingReads }): React.ReactElement => <i>{String(cards.useTokensUsed(plan, given, 0))}</i>;
+	const card = shallow(Probe as unknown as (p: AnyProps) => React.ReactElement, { given: reads });
+	card.render();
+	await settle();
+	assert.deepEqual(texts(card.render()), ['106']);
+	assert.equal(asked[0]?.[0], '2026-11-20');
+
+	/** The card's sentence and whether it draws the meter. */
+	const drawn = (tokens: number, spent: number | null): { said: string; meter: boolean } => {
+		const tree = cards.TokensCard({ plan, tokens, spent }) as React.ReactElement<AnyProps>;
+		return { said: texts(tree).join(''), meter: React.Children.toArray(tree.props.children).some((c) => React.isValidElement(c) && (c.props as AnyProps).role === 'meter') };
+	};
+	// Bought and carried-over tokens keep the balance over the allowance: usage still shows
+	assert.ok(drawn(36979, 106).said.includes('106 of 30,000 used this month.'));
+	assert.ok(drawn(5000, 35000).said.includes(' 35,000 used this month.'));
+	// Not known (a member, a failed read): no figure and no meter rather than a guess
+	const unknown = drawn(36979, null);
+	assert.ok(!unknown.said.includes('used') && !unknown.meter, unknown.said);
 });

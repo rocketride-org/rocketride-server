@@ -6625,3 +6625,44 @@ async def test_a_window_that_ended_before_ready_is_not_billed(fake_psutil, monke
     assert tm._cpu_seconds == pytest.approx(cpu_seconds * _TICK)
     assert status.metrics.peak_cpu_percent == pytest.approx(100.0)
     assert status.metrics.cpu_percent == pytest.approx(20.0)
+
+
+# =============================================================================
+# A run moved to a new version, and a run nobody called
+# =============================================================================
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+@pytest.mark.parametrize('reported', [True, False], ids=['after-a-report', 'in-one-window'])
+def test_requests_after_a_version_move_are_posted_under_the_new_version(fake_psutil, monkeypatch, shared, reported):
+    """The control keeps its key and engine across the move; each request counts under the version that answered it."""
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=shared)
+    tm.usage_sink = task_metrics.UsageSink(post=None)
+    key = 'team.team-1.acme.docBrain.chat'
+    tm.open_binding(key, _usage(1, version=1))
+    if reported:
+        tm._controls[key] = task_metrics.ControlUsage(attribution=_usage(1, version=1))
+        _report(tm, monkeypatch)
+    tm.open_binding(key, _usage(2, version=2))
+    tm.open_binding(key, _usage(3, version=2))
+    _report(tm, monkeypatch)
+
+    counted = {p['row']['context']['version']: p['request_count'] for p in tm.usage_sink.pending.values()}
+    assert counted == {1: 1, 2: 2}
+
+
+def test_an_unattended_runs_debit_names_its_publication_to_the_last_report(fake_psutil, mock_billing_rates):
+    """What a run-now or a schedule cost is the owner's debit alone, so the debit carries the publication."""
+    tm, status = _make_metrics(fake_psutil)
+    tm.org_id = 'org-1'
+    status.tokens.cpu_utilization = 1.0
+    answers = [_usage(1, version=3), None]
+    tm._publication = lambda: answers.pop(0)
+    for _ in range(2):  # the control is gone by the second report
+        context = tm._prepare_report(bill_cpu=False).context
+        assert (context['pipe'], context['rung'], context['team'], context['version']) == (
+            'acme.docBrain',
+            'team',
+            'team-1',
+            3,
+        )

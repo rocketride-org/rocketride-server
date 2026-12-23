@@ -4669,6 +4669,29 @@ class TaskEngine(DAPBase):
             app_id=control.app_id,
         )
 
+    def _unattended_publication(self) -> Optional[TraceUsage]:
+        """
+        The publication this private engine runs for with no caller: a schedule, a run-now or a listener.
+
+        Its cost is all on the owner's debit, since no request of a caller
+        carries any of it, so the debit names the publication. A run somebody
+        called is named by its requests' own usage rows.
+
+        Returns:
+            The attribution of the one unattended control on the engine; None on a shared engine, for a sent
+            pipeline and for a called run.
+        """
+        if self.shared:
+            return None
+        for key in sorted(self.holds):
+            try:
+                control = self._server.control_by_key(key)
+            except TaskError:
+                continue
+            if control.deployment is not None and not control.caller_id:
+                return self._attribute_control(key)
+        return None
+
     def control_tokens(self, control_key: str) -> Optional[Dict[str, Any]]:
         """
         What one control was charged on this engine so far, in the status's token shape (R107).
@@ -7277,6 +7300,7 @@ class TaskEngine(DAPBase):
                     attribute_control=self._attribute_control,
                     own_pipes=bool(self.self_driven),
                     own_source=own_source,
+                    publication=self._unattended_publication,
                     ops=self._emit_ops,
                     **self._metrics_identity(),
                 )

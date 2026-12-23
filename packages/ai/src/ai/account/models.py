@@ -123,6 +123,11 @@ class AccountInfo(BaseModel):
     # name and authorized by this account on every request.
     auth: str = ''
 
+    # When ``auth`` stops being valid (epoch seconds), or None for a credential
+    # with no end the server should watch. A connection opened before it is
+    # signed out then (``TaskConn``). Server-side only: never sent to a client.
+    credentialExpiresAt: Optional[float] = None
+
     # Persistent per-user credential (rr_<user_token>)
     userToken: str = ''
 
@@ -260,12 +265,12 @@ class AccountInfo(BaseModel):
         own (``=org/<oid>``, the org rung's audience, C.35).
 
         Returns:
-            dict: All AccountInfo fields except ``auth``, suitable for sending
+            dict: All AccountInfo fields except ``auth`` and its expiry, suitable for sending
                   as the body of a DAP connect response.
         """
         # Use pydantic's model_dump with an explicit exclusion set so that the
         # raw authentication credential is never returned to the client.
-        data = self.model_dump(exclude={'auth'})
+        data = self.model_dump(exclude={'auth', 'credentialExpiresAt'})
 
         # A server that sells no plans says nothing about one: the client reads
         # an absent platformPlan as "no plan gates anything here".
