@@ -6,10 +6,11 @@
 /**
  * DocumentsPage: the documents of a connection's store, one page of rows at a
  * time. It reads when it opens (and after a reconnect or an edit), on Previous
- * and Next, and on Refresh, never on a timer.
+ * and Next, and on Refresh, never on a timer. A click or Enter on a row opens
+ * the document's chunks.
  */
 
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, Button, Card, DataGrid, EmptyState } from 'shell';
 import type { GridCellComponent, GridColumnDefinition } from 'shell';
@@ -18,6 +19,7 @@ import type { ExplorerClient } from 'shared/explorer';
 import { DOCUMENTS_PER_PAGE, readDocuments } from '../connect';
 import type { DocumentPage, SavedVectorConnection, VectorDocument } from '../connect';
 import { VectorIcon } from '../icons';
+import ChunkDrawer from './ChunkDrawer';
 import Page from './Page';
 import { Pager, rangeOf, usePagedRead } from './paging';
 import type { PagePosition } from './paging';
@@ -51,9 +53,6 @@ const GRID_OPTIONS = { index: 'object_id' };
 /** Where a page of documents sits. */
 const positionOf = (page: DocumentPage): PagePosition => ({ offset: page.offset, count: page.documents.length, total: page.total, hasMore: page.has_more });
 
-/** Says one row, as Enter on it does. */
-const sayRow = (row: VectorDocument): void => announce(`${row.parent ?? 'No parent path'}, object ID ${row.object_id}, ${row.chunk_count.toLocaleString()} ${row.chunk_count === 1 ? 'chunk' : 'chunks'}.`);
-
 /**
  * A connection's Documents page.
  *
@@ -62,6 +61,7 @@ const sayRow = (row: VectorDocument): void => announce(`${row.parent ?? 'No pare
 const DocumentsPage: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 	const read = useCallback((client: ExplorerClient, offset: number) => readDocuments(client, conn, offset), [conn]);
 	const { isConnected, page, error, reading, go, again } = usePagedRead(read);
+	const [opened, setOpened] = useState<VectorDocument | null>(null);
 
 	useEffect(() => {
 		if (page === null) announce(CANNOT_LIST);
@@ -95,7 +95,8 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 						options={GRID_OPTIONS}
 						emptyTitle="No documents on this page"
 						emptyDescription="The store holds fewer documents than before. Press Previous."
-						onRowActivate={sayRow}
+						onRowClick={setOpened}
+						onRowActivate={setOpened}
 					/>
 				</Card>
 			</div>
@@ -119,6 +120,7 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 					{content}
 				</div>
 			) : 'Not connected to a server.'}
+			{opened && <ChunkDrawer key={opened.object_id} conn={conn} document={opened} onClose={() => setOpened(null)} />}
 		</Page>
 	);
 };

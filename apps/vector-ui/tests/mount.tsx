@@ -18,8 +18,8 @@ import type { FakeElement, FakePage } from '../../../packages/shell/src/util/tes
 import ConnectionView from '../src/components/ConnectionView';
 
 const load = createRequire(__filename);
-// This brings in the federation runtime, which must load before a stand-in document is in place.
-void (load('shell') as typeof import('shell')).TabPanel;
+// The record panel brings in the federation runtime, which must load before a stand-in document is in place.
+void (load('shell') as typeof import('shell')).DetailPanel;
 
 export const DOCS = { id: 'v1', name: 'Docs', address: 'acme.kb', storeNodeId: 'rrvector_1' };
 export const STATS = { success: true, count: 6, document_count: 5, model: 'm', vector_size: 384 };
@@ -73,6 +73,9 @@ export const press = (label: string): Promise<void> => {
 	return act(() => { button.focus(); button.click(); });
 };
 
+/** Clicks an element. */
+export const click = (element: FakeElement): Promise<void> => act(() => element.click());
+
 /** Presses a key on an element. */
 export const key = (element: FakeElement, name: string): Promise<void> => act(() => { propsOf(element).onKeyDown!({ key: name }); });
 
@@ -101,6 +104,8 @@ export const connect = (client: unknown = CLIENT): void => { (globalThis as { __
 export function mountEach(): void {
 	beforeEach(() => {
 		world.page = installFakeDom();
+		// The record panel starts its slide with the window's own timer.
+		Object.assign(world.page.window, { setTimeout });
 		world.calls = [];
 		world.stats = () => STATS;
 		connect();

@@ -11,7 +11,7 @@
 import { beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { getAnnouncement } from 'shared/explorer/a11y/announce';
-import { DOCS, STATS, act, buttons, callsOf, connect, hold, key, openDocuments, press, reason, role, rows, show, text, mountEach, world } from './mount';
+import { DOCS, STATS, act, buttons, callsOf, connect, hold, openDocuments, press, reason, role, rows, show, text, mountEach, world } from './mount';
 import type { ToolCall } from './mount';
 
 const FAQ = { ...DOCS, storeNodeId: 'rrvector_2' };
@@ -109,12 +109,6 @@ describe('the Documents page', () => {
 		assert.match(text(), /0 of 40.*No documents on this page/);
 		await press('Previous');
 		assert.match(text(), /1–40 of 40/);
-	});
-
-	it('Enter on a row says the row', async () => {
-		await openDocuments();
-		await key(role('row')[2]!, 'Enter');
-		assert.equal(getAnnouncement().text, '/files/2.txt, object ID id-0002, 3 chunks.');
 	});
 
 	it('Previous never asks for a page before the first', async () => {

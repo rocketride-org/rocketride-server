@@ -9,9 +9,9 @@
  * At runtime the shell arrives through the Module Federation share scope. The
  * tests take the shared library's stand-ins (apps/shared/scripts/stub-shell.cjs)
  * and add what this app draws: its frame and controls as plain elements, and
- * the shell's real Documents, tab panels and Button, read from source: the
- * app's tabs are the first's state, and a button that says why it is disabled
- * is the last's doing. The grid is a stand-in: the real one draws nothing
+ * the shell's real Documents, tab panels, record panel and Button, read from
+ * source: the app's tabs are the first's state, and a button that says why it
+ * is disabled is the last's doing. The grid is a stand-in: the real one draws nothing
  * without a browser. The connected client is the one a test installs on
  * globalThis.__shellTestClient, as in the shared stand-ins. Loaded via
  * `--require`, before tsx resolves the test files.
@@ -79,6 +79,7 @@ Object.assign(shell, {
 /** The shell modules served from their source, by the name each exports. */
 const REAL = {
 	Button: 'button/Button.tsx',
+	DetailPanel: 'detail-panel/DetailPanel.tsx',
 	Documents: 'docs/Documents.tsx',
 	TabPanel: 'tab-panel/TabPanel.tsx',
 };
