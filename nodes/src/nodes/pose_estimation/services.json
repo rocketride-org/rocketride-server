@@ -2,6 +2,7 @@
 	"title": "Pose Estimation",
 	"version": "1.0.0",
 	"protocol": "rocketride.pose_estimation://",
+	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental"],
 	"register": "filter",

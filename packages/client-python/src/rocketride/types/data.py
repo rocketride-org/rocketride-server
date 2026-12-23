@@ -68,7 +68,8 @@ Usage:
             # Process the result...
 """
 
-from typing import TypedDict, Literal, Dict, Optional
+from typing import Dict, Literal, Optional
+from typing_extensions import TypedDict
 
 
 class PIPELINE_RESULT(TypedDict, total=False):

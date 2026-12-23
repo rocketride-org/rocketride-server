@@ -37,7 +37,8 @@ Usage:
 """
 
 from enum import Flag
-from typing import Any, Dict, List, Literal, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Optional
+from typing_extensions import TypedDict
 
 from .credentials import ScopeShortfall
 
@@ -141,6 +142,7 @@ class SERVICE_SUMMARY(TypedDict, total=False):
     input: List[SERVICE_INPUT_LANE]  # Structured input/output lane definitions
     invoke: Dict[str, SERVICE_INVOKE_SLOT]  # Control-plane invoke slot definitions
     sourceKind: Literal['request', 'listener', 'scan']  # How work reaches a source (sources only; none = 'scan')
+    permission: Literal['read', 'write', 'destructive']  # Most the node can do with any settings (none = destructive)
     tile: Dict[str, Any]  # Tile/card rendering hint for the pipeline editor
     icon: str  # Opaque id into the response's 'icons' table (absent = no icon)
     documentation: str  # External documentation URL
