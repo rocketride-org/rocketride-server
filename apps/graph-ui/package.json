@@ -33,6 +33,7 @@
 		"safari >= 13"
 	],
 	"dependencies": {
+		"d3-force": "~3.0.0",
 		"monaco-editor": "^0.55.1",
 		"react": "^18.2.0",
 		"react-dom": "^18.2.0",
@@ -44,6 +45,7 @@
 		"@rsbuild/core": "~2.2.12",
 		"@rsbuild/plugin-react": "~2.0.1",
 		"typescript": "^5.3.0",
+		"@types/d3-force": "~3.0.10",
 		"@types/react": "~18.3.31",
 		"@types/react-dom": "~18.3.7",
 		"tsx": "~4.23.1"
