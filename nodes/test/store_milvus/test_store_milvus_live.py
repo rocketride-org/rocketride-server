@@ -419,7 +419,11 @@ def test_every_filter_field_matches_its_metadata(open_store):
     assert got == {label: expected for label, (_, expected) in cases.items()}
 
 
-@pytest.mark.parametrize('object_id', ['x', 'x ', "it's", 'a\\b', 'a"b', 'x\ny', '\u00e9', '1', '%'])
+# Object IDs that need an escape in a filter, or that a loose match would confuse with another
+_AWKWARD_IDS = ['x', 'x ', "it's", 'a\\b', 'a"b', 'x\ny', '\u00e9', chr(0x1F600), chr(0x20000), '1', '%']
+
+
+@pytest.mark.parametrize('object_id', _AWKWARD_IDS)
 def test_a_write_names_exactly_the_object_that_was_in_the_trash(open_store, object_id):
     """The object ID written again is reported from the trash; IDs that only resemble it are not."""
     store = open_store()
@@ -428,6 +432,22 @@ def test_a_write_names_exactly_the_object_that_was_in_the_trash(open_store, obje
     store.markDeleted([object_id])
 
     # Without chunk 0 the stored chunks stay, so the lookalikes are asked for while the trash still holds the object
-    assert store.addChunks([_doc(other, 1) for other in lookalikes]) == []
-    assert store.addChunks([_doc(object_id, 7)] + [_doc(other, 2) for other in lookalikes]) == [object_id]
+    assert store.addChunks([_doc(other, 1) for other in lookalikes], reportTrash=True) == []
+    batch = [_doc(object_id, 7)] + [_doc(other, 2) for other in lookalikes]
+    assert store.addChunks(batch, reportTrash=True) == [object_id]
     assert _chunks(store.get(_filter(objectIds=[object_id]))) == [(object_id, 7, 'original')]
+
+
+@pytest.mark.parametrize('object_id', _AWKWARD_IDS)
+def test_a_reingest_replaces_an_object_whatever_characters_its_id_holds(open_store, object_id):
+    """Chunk 0 deletes the old chunks of every object in the batch, and the other filters find the object too."""
+    store = open_store()
+    store.addChunks([_doc(object_id, chunk_id) for chunk_id in range(3)] + [_doc('plain', 0), _doc('plain', 1)])
+
+    store.addChunks([_doc(object_id, 0, 'again'), _doc('plain', 0, 'again')])
+
+    assert _chunks(store.get(_filter(objectIds=[object_id]))) == [(object_id, 0, 'again')]
+    assert _chunks(store.get(_filter(objectIds=['plain']))) == [('plain', 0, 'again')]
+    assert store.getPaths('/' + object_id) == {'/' + object_id: object_id}
+    store.remove([object_id])
+    assert store.get(_filter(objectIds=[object_id])) == []

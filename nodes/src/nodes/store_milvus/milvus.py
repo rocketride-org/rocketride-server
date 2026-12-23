@@ -43,7 +43,6 @@ import numpy as np
 from pymilvus import MilvusClient, DataType
 
 import re
-import json
 import hashlib
 import engLib
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
@@ -121,9 +120,12 @@ def connect_failure(error: BaseException, token: str) -> str:
 
 
 def _escape_milvus_str(value: object) -> str:
-    """Escape a value for a single-quoted Milvus string literal.
+    """Escape a value for a single-quoted Milvus string literal; every string of a filter goes through here.
 
-    The filter grammar rejects a raw backslash, quote, CR or LF inside the literal.
+    The filter grammar rejects a raw backslash, quote, CR or LF inside the literal, and the server
+    reads a rare Han character (above U+FFFF) wrongly when it is raw. So everything outside printable
+    ASCII is written as ``\\uXXXX``, or ``\\UXXXXXXXX`` above U+FFFF: the grammar has no surrogate
+    pairs, which is why JSON's escapes are not valid here.
 
     Args:
         value: The value to put in the literal.
@@ -131,7 +133,15 @@ def _escape_milvus_str(value: object) -> str:
     Returns:
         The literal's text, without the quotes.
     """
-    return str(value).replace('\\', '\\\\').replace("'", "\\'").replace('\r', '\\r').replace('\n', '\\n')
+
+    def escape(match: re.Match) -> str:
+        """Escape one character."""
+        char = match.group()
+        if char in "\\'\r\n":
+            return {'\r': '\\r', '\n': '\\n'}.get(char, '\\' + char)
+        return f'\\u{ord(char):04x}' if ord(char) <= 0xFFFF else f'\\U{ord(char):08x}'
+
+    return re.sub(r"[\\']|[^ -~]", escape, str(value))
 
 
 def _like_contains(text: str) -> str:
@@ -542,7 +552,7 @@ class Store(DocumentStoreBase):
 
         # If parent specified, add condition
         if parent is not None:
-            filter_expr += f' and meta["parent"] == {json.dumps(parent)}'
+            filter_expr += f" and meta['parent'] == '{_escape_milvus_str(parent)}'"
 
         # Perform the query
         results = self.client.query(
@@ -586,7 +596,7 @@ class Store(DocumentStoreBase):
         )
         return [row['meta']['objectId'] for row in rows]
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> List[str] | None:
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True, reportTrash: bool = False) -> List[str] | None:
         """
         Add document chunks to the document store using batched bulk upsert.
 
@@ -594,9 +604,10 @@ class Store(DocumentStoreBase):
             chunks: The batch to write.
             checkCollection: Create the collection if it is missing and check that the chunks match its
                 embedding model and vector size; createCollection passes False when it writes its control row.
+            reportTrash: Look for the batch's objects in the trash, which costs a query.
 
         Returns:
-            The batch's objects that were in the trash; None when that could not be read.
+            The batch's objects that were in the trash; None when not asked, or when that could not be read.
         """
         # If no documents present, get out
         if not len(chunks):
@@ -629,7 +640,7 @@ class Store(DocumentStoreBase):
                     )
 
         # The objects in the trash, read before anything is replaced, to report them
-        trashed = self.trashedObjects(chunks, self._trashed)
+        trashed = self.trashedObjects(chunks, self._trashed) if reportTrash else None
 
         # The objects this batch starts over
         objectIds = self.objectIdsToReplace(chunks)
@@ -637,7 +648,8 @@ class Store(DocumentStoreBase):
         # Erase all documents/chunks associated with those ObjectIds in one operation
         # so we can cleanly insert the new version
         if len(objectIds):
-            filter_condition = f"meta['objectId'] in [{', '.join(json.dumps(k) for k in objectIds)}]"
+            joined = ', '.join(f"'{_escape_milvus_str(o)}'" for o in objectIds)
+            filter_condition = f"meta['objectId'] in [{joined}]"
             try:
                 # Delete entities
                 self.client.delete(collection_name=self.collection, filter=filter_condition)

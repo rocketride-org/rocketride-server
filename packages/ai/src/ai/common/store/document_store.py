@@ -92,7 +92,7 @@ class DocumentStoreBase(ABC):
         """
 
     @abstractmethod
-    def addChunks(self, chunks: List[Doc]) -> Optional[List[str]]:
+    def addChunks(self, chunks: List[Doc], *, reportTrash: bool = False) -> Optional[List[str]]:
         """
         Write documents into the store.
 
@@ -104,10 +104,12 @@ class DocumentStoreBase(ABC):
 
         Args:
             chunks: The batch to write.
+            reportTrash: Asks a store with exact_object_match, the only kind it is passed to, for the return
+                value below. Off on the data lanes, which have no use for it, so that they do not pay the read.
 
         Returns:
-            On a store with exact_object_match, the batch's objects that were in the trash; None elsewhere,
-            and when the store could not check.
+            With reportTrash, the batch's objects that were in the trash; None elsewhere, and when the store
+            could not check.
         """
 
     @staticmethod
@@ -243,9 +245,9 @@ class DocumentStoreBase(ABC):
     supports_document_listing: bool = False
 
     # Optional capability: the driver matches an object ID exactly, so a write
-    # can tell an object in the trash from another one, and addChunks returns
-    # those it found there. This only reports: the new chunks are written live on
-    # every driver. The upsert tool names such objects; on any other driver, or
+    # can tell an object in the trash from another one, and addChunks takes
+    # reportTrash and then returns those it found there. This only reports: the
+    # new chunks are written live on every driver. The upsert tool names such objects; on any other driver, or
     # when addChunks returns None, it says the trash was not checked.
     exact_object_match: bool = False
 
@@ -1449,11 +1451,12 @@ class VectorStoreToolMixin:
             return {'success': False, 'error': 'upsert: no valid documents provided'}
 
         try:
-            was_trashed = store.addChunks(docs)
+            exact = getattr(store, 'exact_object_match', False) is True
+            was_trashed = store.addChunks(docs, **({'reportTrash': True} if exact else {}))
         except Exception as exc:
             return {'success': False, 'error': str(exc)}
         answer = {'success': True, 'count': len(docs), 'skipped': skipped}
-        if getattr(store, 'exact_object_match', False) is not True or was_trashed is None:
+        if not exact or was_trashed is None:
             answer['trash_checked'] = False
         elif was_trashed:
             answer['was_trashed'] = was_trashed
