@@ -12,15 +12,14 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ContentHeader, EmptyState, MiniCard, MiniContainer, StatusBadge, useShellConnection } from 'shell';
+import { Banner, Button, EmptyState, MiniCard, MiniContainer, StatusBadge, useShellConnection } from 'shell';
 import { announce } from 'shared/explorer';
 import { readStats, readWriteAccess } from '../connect';
 import type { SavedVectorConnection, VectorStats, WriteAccess } from '../connect';
 import { VectorIcon } from '../icons';
+import Page from './Page';
 
 const styles = {
-	root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 } as CSSProperties,
-	body: { flex: 1, minHeight: 0, overflow: 'auto', padding: '20px 24px 24px', fontSize: 13, color: 'var(--rr-text-secondary)' } as CSSProperties,
 	note: { marginTop: 16 } as CSSProperties,
 	// A model's name is long and has few places to break.
 	model: { fontSize: 15, overflowWrap: 'anywhere' } as CSSProperties,
@@ -121,19 +120,18 @@ const Overview: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 	else body = shown ? <Figures stats={shown.stats} /> : 'Loading…';
 
 	return (
-		<div style={styles.root}>
-			<ContentHeader
-				title={conn.name}
-				subtitle={`${conn.storeNodeId} on ${conn.address}`}
-				actions={isConnected && (
-					<>
-						{shown && access?.after === shown && access.value === 'read-only' && <StatusBadge variant="muted">Read-only</StatusBadge>}
-						<Button ref={button} variant="secondary" disabled={reading} onClick={() => { pressed.current = true; setAttempt((n) => n + 1); }}>{error ? 'Try again' : 'Refresh'}</Button>
-					</>
-				)}
-			/>
-			<div style={styles.body}>{body}</div>
-		</div>
+		<Page
+			title={conn.name}
+			subtitle={`${conn.storeNodeId} on ${conn.address}`}
+			actions={isConnected && (
+				<>
+					{shown && access?.after === shown && access.value === 'read-only' && <StatusBadge variant="muted">Read-only</StatusBadge>}
+					<Button ref={button} variant="secondary" disabled={reading} onClick={() => { pressed.current = true; setAttempt((n) => n + 1); }}>{error ? 'Try again' : 'Refresh'}</Button>
+				</>
+			)}
+		>
+			{body}
+		</Page>
 	);
 };
 

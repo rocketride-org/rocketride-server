@@ -57,6 +57,7 @@ fails for another reason, no badge is shown until a **Refresh** finds out.
 The **Ask** tab sends a question to the pipeline's chat source and shows the
 answer. Press **Ask** or Enter (Shift+Enter starts a new line). The pipeline
 decides how it answers and what it looks up; the page shows what comes back.
+A question holds at most 8,192 characters.
 Each question is asked on its own, without the ones before it, and nothing is
 saved: closing the tab drops the answer.
 
@@ -67,5 +68,6 @@ If a pipeline has several chat sources, the first one is asked; its name and
 address are under the page's title.
 
 Answers are drawn as Markdown written by someone else: images show their
-description and are never loaded, and HTML shows as text. If the question is
+description and are never loaded, and HTML shows as text. An answer that cannot
+be formatted shows as plain text. If the question is
 refused or fails, the page shows why, and **Try again** sends it again.
