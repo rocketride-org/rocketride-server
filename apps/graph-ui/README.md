@@ -182,6 +182,8 @@ a connection's drawer can show counts toward its limits, so a delete or a
 cleared style there always frees space; stored data no drawer shows, such as
 a connection left behind by a new address, never blocks a save. When more is
 stored than a drawer shows, the refusal says how many to delete or clear.
+A save, rename or delete whose write is not kept (no preferences available)
+says so instead of reporting it done.
 
 ## Query history and Ask
 

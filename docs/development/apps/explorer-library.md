@@ -158,12 +158,13 @@ Runs reach the store through a bus from `createRunEvents()`: an app's runner
 (SQL's own, or the shared runner's `record` hook) calls
 `emitRun(endpointKey, entry)` and never knows whether history is on.
 
-## Saved queries
+## Saved queries and Ask
 
 `createSavedQueriesStore({ prefKey, textField, noun, comment, sizeAcross })`
 keeps named query text per connection in workspace prefs. SQL passes
-`sql.savedQueries`, the `sql` field, `statement`, `--` and `'all'`
-(`apps/sql-ui/src/sql/savedQueries.ts`).
+`sql.savedQueries`, the `sql` field, `statement`, `--` and `'all'`; Graph
+passes `graph.savedQueries`, `cypher`, `query`, `//` and `'connection'`
+(`apps/*/src/{sql,userData}/savedQueries.ts`).
 
 - Each edit re-reads the key, applies one change and writes it, then reads
   it back: a write dropped where no prefs provider is mounted is refused

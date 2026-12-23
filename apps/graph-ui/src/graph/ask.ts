@@ -39,9 +39,6 @@
 
 import type { GetQueryResult, GraphSession } from '../connect';
 
-/** Characters a question may hold. */
-export const MAX_QUESTION_CHARS = 1000;
-
 /** What goes to the model, and what does not happen. */
 export const ASK_CONTEXT_TEXT = "Your question goes to the LLM connected to this graph node, with the node's schema (labels, property names and types, relationship types, and the node's graph description if set). " + 'No rows are sent. The node checks the Cypher with EXPLAIN and does not run it; nothing runs until you press Run.';
 
