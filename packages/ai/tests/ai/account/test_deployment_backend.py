@@ -2344,22 +2344,29 @@ class TestFailIncompleteDeploys:
         self, backend, store, monkeypatch
     ):
         """An upload whose process died inside its lease is skipped at start and failed by the later pass."""
-        import time
-
         import ai.account.deployment_backend as db_mod
         import ai.account.oss as oss_mod
         from ai.account.oss import Account
 
+        # The lease is judged on a clock the test moves, not the wall clock: on a slow runner the setup
+        # alone outlived a 0.3 s wall-clock lease, so the start-up pass already failed the row
+        clock = [time.time()]
+        monkeypatch.setattr(db_mod.time, 'time', lambda: clock[0])
         monkeypatch.setattr(db_mod, '_UPLOAD_LEASE_TTL', 0.3)
         monkeypatch.setattr(oss_mod, '_RECOVERY_RECHECK_MARGIN', 0.05)
-        content = await self._crashed_upload(backend, store, 'rocketride.killed', time.time() + 0.3)
+        lease_expires_at = clock[0] + 0.3
+        content = await self._crashed_upload(backend, store, 'rocketride.killed', lease_expires_at)
         account = Account.__new__(Account)
         account._deployments_backend = backend
 
+        # The start-up pass runs inside the lease: the row is skipped and a later pass is scheduled
         await account._recover_incomplete_deploys()
         assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'private'
+        assert backend.recovery_recheck_at == pytest.approx(lease_expires_at)
         assert account._recovery_recheck_task is not None
 
+        # The lease lapses (the process that held it died); the scheduled pass alone fails the row
+        clock[0] = lease_expires_at
         await asyncio.wait_for(account._recovery_recheck_task, 5)
         assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'failed'
         with pytest.raises(StorageNotFoundError):

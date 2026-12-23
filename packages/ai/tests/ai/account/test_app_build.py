@@ -2272,6 +2272,77 @@ async def test_the_harvest_stops_uploading_once_the_lease_lapses(monkeypatch, bu
     assert rail.entry['metadata']['build']['status'] == 'building'
 
 
+@pytest.mark.asyncio
+async def test_a_lease_that_lapses_on_the_last_upload_writes_no_marker(monkeypatch, build_store, toolchain):
+    """The lease lapses on the upload of ``remoteEntry.js``, which goes last: the marker fence alone stops the job.
+
+    No upload follows to trip its own fence, so without the fence in front of ``.harvest-complete.json``
+    the marker would land after another worker may have taken the row.
+    """
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    monkeypatch.setattr(app_build, '_exec', _FakeExec())
+
+    worker = AppBuildWorker(server=None)
+    key = ('org1', 'acme.brandy', 1)
+    store = Store.instance()._store
+    real_write_bytes = store.write_bytes
+    uploads: List[str] = []
+
+    async def write_bytes(path, data):
+        await real_write_bytes(path, data)
+        if '/dist/' in path or path.endswith('.harvest-complete.json'):
+            uploads.append(path.rsplit('/v000001-abcdef12/', 1)[1])
+            if path.endswith('/dist/remoteEntry.js'):
+                # The last upload outlasts what is left of the lease
+                worker._leases[key] = time.time() - app_build._OWNER_LEASE_SECONDS
+
+    monkeypatch.setattr(store, 'write_bytes', write_bytes)
+
+    with pytest.raises(app_build._OwnershipLost):
+        await worker._run_job(*key)
+    assert uploads and uploads[-1] == 'dist/remoteEntry.js'
+    assert all(upload.startswith('dist/') for upload in uploads)
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    assert not (home / '.harvest-complete.json').exists()
+    assert rail.entry['metadata']['build']['status'] == 'building'
+
+
+@pytest.mark.asyncio
+async def test_a_lease_that_lapses_after_the_cap_path_reads_the_log_writes_no_footer(
+    monkeypatch, build_store, toolchain
+):
+    """The attempt-cap path took the row, then its lease lapsed while it read ``build.log``: the footer fence stops it.
+
+    ``build.log`` keeps what it held, and the only stamp is the ``building`` take: no footer and no
+    ``failed`` stamp land after another worker may have taken the row.
+    """
+    rail = _FakeRail(_app_source_zip(), _stale_final_attempt())
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    monkeypatch.setattr(app_build, '_exec', _FakeExec())
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    (home / 'build.log').write_text('saved diagnostics', encoding='utf-8')
+
+    worker = AppBuildWorker(server=None)
+    key = ('org1', 'acme.brandy', 1)
+    real_read_log = worker._read_log
+
+    async def read_log(content_root):
+        text = await real_read_log(content_root)
+        # The read outlasts what is left of the lease
+        worker._leases[key] = time.time() - app_build._OWNER_LEASE_SECONDS
+        return text
+
+    monkeypatch.setattr(worker, '_read_log', read_log)
+
+    with pytest.raises(app_build._OwnershipLost):
+        await worker._run_job(*key)
+    assert (home / 'build.log').read_text(encoding='utf-8') == 'saved diagnostics'
+    assert [stamp['status'] for stamp in rail.stamps] == ['building']
+
+
 # =============================================================================
 # RECOVERY PROBES THE MARKER WHATEVER PHASE THE ROW NAMES
 # =============================================================================
