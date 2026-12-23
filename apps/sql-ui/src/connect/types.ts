@@ -31,6 +31,7 @@
 // connect/ changes, never the views, panels, or canvas.
 // =============================================================================
 
+import type { DatabaseTransaction } from 'rocketride';
 import type { ExplorerEndpoint } from 'shared/explorer';
 
 // =============================================================================
@@ -208,6 +209,16 @@ export interface SqlSession {
 	 * @returns The node's answer.
 	 */
 	getSql(question: string): Promise<SqlGetSqlResult>;
+	/**
+	 * Begin one transaction on a pipe of its own, on the endpoint's current
+	 * address. A pipe that does not open or begin is opened once more after a
+	 * revival: nothing ran on it. The caller ends it with commit or rollback,
+	 * and never holds it across a wait for a person (the server reaps a pipe
+	 * silent for 60 s).
+	 *
+	 * @returns The open transaction.
+	 */
+	transaction(): Promise<DatabaseTransaction>;
 }
 
 // =============================================================================

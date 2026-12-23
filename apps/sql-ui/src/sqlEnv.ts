@@ -39,15 +39,18 @@
 //          refcounts direct-mode temp pipelines in ONE realm (ops/types.ts).
 //
 // The provider decides which one a subtree gets; views only ever call
-// useSqlEnv().
+// useSqlEnv(); an apply goes through applyStatements.
 // =============================================================================
 
 import { createContext, useContext } from 'react';
 import type { RocketRideClient } from 'rocketride';
 import type { ISqlOpsClient } from './ops';
-import { createSqlSession, releaseDirectEndpoint, resolveEndpoint } from './connect';
-import type { SqlEndpoint, SqlSession, SavedDatabase } from './connect';
+import { createSqlSession, endpointKeyForDatabase, getSavedDatabasesSnapshot, isDirectEndpointKey, releaseDirectEndpoint, resolveEndpoint } from './connect';
+import type { SqlDialect, SqlEndpoint, SqlSession, SavedDatabase } from './connect';
+import { applyBatch } from './sql/apply';
+import type { ApplyResult, ApplyStatement } from './sql/apply';
 import { invalidateCounts } from './sql/countCache';
+import { learnExecuteOff } from './sql/executeGate';
 
 // =============================================================================
 // THE SEAM
@@ -172,4 +175,39 @@ export function createRemoteSqlEnv(ops: ISqlOpsClient, client: RocketRideClient 
 			ops.releaseEndpoint(key);
 		},
 	};
+}
+
+// =============================================================================
+// APPLY — a statement batch, holding a direct database throughout
+// =============================================================================
+
+/**
+ * Apply a batch on an endpoint (sql/apply.ts). A direct database takes one
+ * more hold for the whole apply, so a document or the sidebar releasing it
+ * meanwhile only drops its own hold: the temp pipeline is stopped after the
+ * apply, never under it.
+ *
+ * @param env - The realm's environment.
+ * @param endpoint - The endpoint to apply on.
+ * @param dialect - The engine dialect.
+ * @param statements - The batch, in order.
+ * @returns How the batch ended.
+ * @throws When a direct database's record is gone or its pipeline cannot start; nothing was sent.
+ */
+export async function applyStatements(env: SqlEnv, endpoint: SqlEndpoint, dialect: SqlDialect, statements: readonly ApplyStatement[]): Promise<ApplyResult> {
+	let held = false;
+	if (isDirectEndpointKey(endpoint.key)) {
+		const db = getSavedDatabasesSnapshot().databases.find((d) => endpointKeyForDatabase(d) === endpoint.key);
+		if (!db) throw new Error('This saved database no longer exists, so nothing was applied.');
+		await env.resolveEndpoint(db);
+		held = true;
+	}
+	try {
+		const result = await applyBatch(statements, dialect, env.getSession(endpoint));
+		if (result.message) learnExecuteOff(endpoint.key, result.message);
+		return result;
+	} finally {
+		invalidateCounts(endpoint.key);
+		if (held) env.releaseEndpoint(endpoint.key);
+	}
 }
