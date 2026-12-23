@@ -13,11 +13,10 @@ import type { CSSProperties } from 'react';
 import { AppLayout, DocSplitLayout, DocTabs, EmptyState, commonStyles, useShellConnection } from 'shell';
 import type { Documents, ShellAppProps } from 'shell';
 import { LiveRegion, parseEditorDocKey } from 'shared/explorer';
-import type { ExplorerEndpoint } from 'shared/explorer';
-import { loadSavedConnections, resetSavedConnections, useSavedConnections } from './connect';
+import { loadSavedConnections, resetSavedConnections, useSavedConnections, useSavedConnectionsStatus } from './connect';
 import ConnectionEditor from './components/ConnectionEditor';
 import ConnectionView from './components/ConnectionView';
-import { activeConnectionKey, closeDocument, createDocs, destroyDocs, openConnection } from './docs';
+import { activeConnectionId, closeDocument, connectionIdFromUri, createDocs, destroyDocs, openConnection, syncDocuments } from './docs';
 import { VectorIcon } from './icons';
 import { activeConnection } from './navigation';
 import VectorSidebar from './VectorSidebar';
@@ -71,10 +70,16 @@ const VectorApp: React.FC<ShellAppProps> = () => {
  */
 const EditorGroups: React.FC<{ docs: Documents }> = ({ docs }) => {
 	const state = docs.useStore();
+	const connections = useSavedConnections();
+	const status = useSavedConnectionsStatus();
 
 	useEffect(() => {
-		activeConnection.set(activeConnectionKey(state));
+		activeConnection.set(activeConnectionId(state));
 	}, [state]);
+
+	useEffect(() => {
+		if (status === 'ready') syncDocuments(connections);
+	}, [connections, status]);
 
 	return (
 		<div style={styles.container}>
@@ -102,7 +107,7 @@ const EditorGroups: React.FC<{ docs: Documents }> = ({ docs }) => {
 									if (!uri) return null;
 									return (
 										<div key={editorId} style={styles.editorPane(idx === group.activeEditorIndex)}>
-											<DocumentPane uri={uri} content={state.documents[uri]?.content} />
+											<DocumentPane uri={uri} />
 										</div>
 									);
 								})}
@@ -119,17 +124,16 @@ const EditorGroups: React.FC<{ docs: Documents }> = ({ docs }) => {
  * The view of one document.
  *
  * @param props.uri - The document's URI.
- * @param props.content - A connection document's endpoint.
  */
-const DocumentPane: React.FC<{ uri: string; content: unknown }> = ({ uri, content }) => {
+const DocumentPane: React.FC<{ uri: string }> = ({ uri }) => {
 	const connections = useSavedConnections();
-	const target = parseEditorDocKey(uri);
-	if (!target) return <ConnectionView endpoint={content as ExplorerEndpoint} />;
-
-	const editing = connections.find((c) => c.id === target.connId) ?? null;
-	// A connection deleted while its editor is open must not become an add form.
-	if (target.connId && !editing) return <Centered title="Connection not found" description="This saved connection no longer exists." />;
-	return <ConnectionEditor editing={editing} onClose={() => closeDocument(uri)} onSaved={(saved) => { if (!editing) openConnection(saved); }} />;
+	const openId = connectionIdFromUri(uri);
+	const id = openId ?? parseEditorDocKey(uri)?.connId ?? null;
+	const conn = connections.find((c) => c.id === id) ?? null;
+	// Its tab closes once the list is loaded; until then a missing connection must not become an add form.
+	if (id && !conn) return <Centered title="Connection not found" description="This saved connection is not in your list." />;
+	if (openId && conn) return <ConnectionView conn={conn} />;
+	return <ConnectionEditor editing={conn} onClose={() => closeDocument(uri)} onSaved={(saved) => { if (!conn) openConnection(saved); }} />;
 };
 
 export default VectorApp;

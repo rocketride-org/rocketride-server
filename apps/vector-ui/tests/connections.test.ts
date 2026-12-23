@@ -11,11 +11,12 @@ import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { RocketRideClient } from 'rocketride';
-import { listSavedConnections, loadSavedConnections, resetSavedConnections, upsertSavedConnection } from '../src/connect';
+import { loadSavedConnections, resetSavedConnections, upsertSavedConnection } from '../src/connect';
 import type { SavedVectorConnection } from '../src/connect';
 
 const PATH = '.workspace/rocketride.vector.json';
 const DOCS: SavedVectorConnection = { id: 'v1', name: 'Docs', address: 'acme.kb', storeNodeId: 'rrvector_1' };
+const FAQ: SavedVectorConnection = { ...DOCS, id: 'v2', name: 'FAQ' };
 
 /**
  * A client over one workspace, whose files outlive a load.
@@ -62,9 +63,11 @@ describe('the saved connections', () => {
 		assert.deepEqual([...files], [[PATH, [DOCS]]]);
 
 		const reloaded = reloadedConnect();
-		assert.deepEqual(reloaded.listSavedConnections(), []);
+		assert.notEqual(reloaded.loadSavedConnections, loadSavedConnections);
 		await reloaded.loadSavedConnections(workspaceClient(files));
-		assert.deepEqual(reloaded.listSavedConnections(), [DOCS]);
+		// A write stores the whole list, so it shows what was loaded.
+		await reloaded.upsertSavedConnection(FAQ);
+		assert.deepEqual(files.get(PATH), [DOCS, FAQ]);
 	});
 
 	it('a failed write reaches the caller', async () => {
@@ -74,9 +77,11 @@ describe('the saved connections', () => {
 		assert.equal(files.size, 0);
 	});
 
-	it('a stored record without an address or a store node is dropped', async () => {
-		const files = new Map<string, unknown>([[PATH, [{ id: 'x', name: 'No address', storeNodeId: 'rrvector_1' }, { id: 'y', name: 'No node', address: 'acme.kb' }, null, DOCS]]]);
+	it('a stored record missing any field is dropped', async () => {
+		const { id, name, address, storeNodeId } = DOCS;
+		const files = new Map<string, unknown>([[PATH, [{ name, address, storeNodeId }, { id, address, storeNodeId }, { id, name, storeNodeId }, { id, name, address }, { ...DOCS, name: '' }, null, DOCS]]]);
 		await loadSavedConnections(workspaceClient(files));
-		assert.deepEqual(listSavedConnections(), [DOCS]);
+		await upsertSavedConnection(FAQ);
+		assert.deepEqual(files.get(PATH), [DOCS, FAQ]);
 	});
 });

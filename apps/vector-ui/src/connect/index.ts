@@ -5,9 +5,10 @@
 
 /** Connect: the public surface (the rest of the app imports only this barrel). */
 
-export { STORE_CLASS_TYPE, createVectorSession, endpointForConnection } from './session';
+export { STORE_CLASS_TYPE, pickerClient } from './pickerClient';
+export { checkConnection } from './session';
 export {
-	connectionFromChoice, deleteSavedConnection, listSavedConnections, loadSavedConnections,
+	connectionFromChoice, deleteSavedConnection, loadSavedConnections,
 	resetSavedConnections, upsertSavedConnection, useSavedConnections, useSavedConnectionsStatus,
 } from './savedConnections';
 export type { SavedVectorConnection } from './savedConnections';

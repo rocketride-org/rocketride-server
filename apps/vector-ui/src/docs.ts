@@ -5,15 +5,15 @@
 
 /**
  * The app's Documents instance and its two document families:
- * `connection:<endpointKey>` (one per open connection) and the shared
- * explorer's `edit:<id|*new*>` (the connection editor). Every document is
- * static, so the instance runs over NOOP_VFS.
+ * `connection:<id>` (one per saved connection, so two bound to one node stay
+ * apart) and the shared explorer's `edit:<id|*new*>` (the connection editor).
+ * A document holds no content: its view reads the connection from the saved
+ * list. Every document is static, so the instance runs over NOOP_VFS.
  */
 
 import { Documents, NOOP_VFS } from 'shell';
-import { activeEndpointKey, editorDocKey } from 'shared/explorer';
+import { activeEndpointKey, editorDocKey, parseEditorDocKey } from 'shared/explorer';
 import type { ActiveEditorState } from 'shared/explorer';
-import { endpointForConnection } from './connect';
 import type { SavedVectorConnection } from './connect';
 
 /** The URI prefix of a connection document. */
@@ -39,13 +39,25 @@ export function destroyDocs(): void {
 }
 
 /**
+ * The saved connection a connection document shows.
+ *
+ * @param uri - A document URI.
+ * @returns The connection's id, or null for any other document.
+ */
+export function connectionIdFromUri(uri: string): string | null {
+	return uri.startsWith(CONNECTION_PREFIX) ? uri.slice(CONNECTION_PREFIX.length) : null;
+}
+
+/** The tab title of a connection's editor. */
+const editorTitle = (conn: SavedVectorConnection): string => `Edit ${conn.name}`;
+
+/**
  * Opens a connection's document, or focuses it.
  *
  * @param conn - The saved connection.
  */
 export function openConnection(conn: SavedVectorConnection): void {
-	const endpoint = endpointForConnection(conn);
-	docs?.openStaticDocument(`${CONNECTION_PREFIX}${endpoint.key}`, conn.name, endpoint);
+	docs?.openStaticDocument(`${CONNECTION_PREFIX}${conn.id}`, conn.name);
 }
 
 /**
@@ -54,7 +66,7 @@ export function openConnection(conn: SavedVectorConnection): void {
  * @param editing - The connection to edit, or null to add one.
  */
 export function openConnectionEditor(editing: SavedVectorConnection | null): void {
-	docs?.openStaticDocument(editorDocKey(editing?.id ?? null), editing ? `Edit ${editing.name}` : 'New Connection');
+	docs?.openStaticDocument(editorDocKey(editing?.id ?? null), editing ? editorTitle(editing) : 'New Connection');
 }
 
 /**
@@ -70,11 +82,29 @@ export function closeDocument(uri: string): void {
 }
 
 /**
- * The endpoint key of the active connection document.
+ * Brings the open tabs in line with the saved list: a renamed connection's
+ * tabs take its name, and a deleted one's close.
+ *
+ * @param connections - The loaded list.
+ */
+export function syncDocuments(connections: SavedVectorConnection[]): void {
+	if (!docs) return;
+	for (const uri of Object.keys(docs.getState().documents)) {
+		const openId = connectionIdFromUri(uri);
+		const id = openId ?? parseEditorDocKey(uri)?.connId;
+		if (!id) continue; // the add form
+		const conn = connections.find((c) => c.id === id);
+		if (!conn) closeDocument(uri);
+		else docs.setLabel(uri, openId ? conn.name : editorTitle(conn));
+	}
+}
+
+/**
+ * The connection whose document is active.
  *
  * @param state - The Documents store state.
- * @returns The key, or null when another document, or none, is active.
+ * @returns Its id, or null when another document, or none, is active.
  */
-export function activeConnectionKey(state: ActiveEditorState): string | null {
-	return activeEndpointKey(state, (uri) => (uri.startsWith(CONNECTION_PREFIX) ? uri.slice(CONNECTION_PREFIX.length) : null));
+export function activeConnectionId(state: ActiveEditorState): string | null {
+	return activeEndpointKey(state, connectionIdFromUri);
 }

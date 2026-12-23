@@ -4,52 +4,33 @@
 // =============================================================================
 
 /**
- * Session: the store's tools at a saved connection's address.
+ * Session: tool calls on a saved connection's node, at its address.
  *
  * Every call is a tool borrow through the shared explorer session. A
  * connection is always bound to a pipe, so there is no revival to retry.
  */
 
 import { createExplorerSession, endpointKey } from 'shared/explorer';
-import type { ExplorerClient, ExplorerEndpoint } from 'shared/explorer';
+import type { ExplorerClient } from 'shared/explorer';
 import type { SavedVectorConnection } from './savedConnections';
-import type { VectorSession, VectorStats } from './types';
-
-/** The catalog classType the picker lists: the vector store nodes. */
-export const STORE_CLASS_TYPE = 'store';
 
 /**
- * The endpoint of a saved connection.
+ * Asks a connection's node for its `stats`.
  *
+ * @param client - The realm's client.
  * @param conn - The saved connection.
- * @returns The endpoint, keyed `${address}:${storeNodeId}`.
+ * @returns Resolves when the node answered.
+ * @throws The node's sentence when it refuses, or the call's own error.
  */
-export function endpointForConnection(conn: SavedVectorConnection): ExplorerEndpoint {
-	return {
+export async function checkConnection(client: ExplorerClient, conn: SavedVectorConnection): Promise<void> {
+	const session = createExplorerSession(client, {
 		key: endpointKey(conn.address, conn.storeNodeId),
 		address: conn.address,
 		pipelineName: conn.address,
 		nodeId: conn.storeNodeId,
 		nodeName: conn.name,
-	};
-}
-
-/**
- * A session for one endpoint.
- *
- * @param client - The realm's client.
- * @param endpoint - The endpoint to talk to.
- * @returns The session.
- */
-export function createVectorSession(client: ExplorerClient, endpoint: ExplorerEndpoint): VectorSession {
-	const tools = createExplorerSession(client, endpoint);
-	return {
-		async stats() {
-			// A refusal (the node's tools are off) comes back as a value, not as a thrown call.
-			const answer = await tools.invoke<(VectorStats & { success: true }) | { success: false; error?: string }>('stats', {});
-			if (!answer.success) throw new Error(answer.error || 'The store refused the call.');
-			const { count, document_count, model, vector_size } = answer;
-			return { count, document_count, model, vector_size };
-		},
-	};
+	});
+	// A refusal (the node's tools are off) comes back as a value, not as a thrown call.
+	const answer = await session.invoke<{ success: boolean; error?: string }>('stats', {});
+	if (!answer.success) throw new Error(answer.error || 'The store refused the call.');
 }

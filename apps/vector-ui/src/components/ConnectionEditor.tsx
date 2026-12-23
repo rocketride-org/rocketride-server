@@ -8,13 +8,13 @@
  * It closes only once the save landed; a failed one stays on screen.
  */
 
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ContentHeader } from 'shell';
+import { Banner, Button, ContentHeader, useShellConnection } from 'shell';
 import { PipePicker } from 'shared/components/pipe-picker';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
 import { newConnectionId } from 'shared/explorer';
-import { STORE_CLASS_TYPE, connectionFromChoice, upsertSavedConnection } from '../connect';
+import { STORE_CLASS_TYPE, connectionFromChoice, pickerClient, upsertSavedConnection } from '../connect';
 import type { SavedVectorConnection } from '../connect';
 
 const styles = {
@@ -52,6 +52,8 @@ export interface ConnectionEditorProps {
  * @param props - {@link ConnectionEditorProps}.
  */
 const ConnectionEditor: React.FC<ConnectionEditorProps> = ({ editing, onClose, onSaved }) => {
+	const { client, isConnected } = useShellConnection();
+	const picker = useMemo(() => (client && isConnected ? pickerClient(client) : null), [client, isConnected]);
 	const [name, setName] = useState(editing?.name ?? '');
 	const [chosen, setChosen] = useState<IPipeChoice | null>(null);
 	const [error, setError] = useState('');
@@ -97,13 +99,14 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({ editing, onClose, o
 				{error && <div style={styles.banner}><Banner variant="error">{error}</Banner></div>}
 				<label style={styles.field}>
 					<span style={styles.label}>Name</span>
-					<input style={styles.input} value={name} placeholder="Defaults to the node name" onChange={(e) => setName(e.target.value)} />
+					<input style={styles.input} value={name} placeholder="Defaults to the node name" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save(); }} />
 				</label>
 				<div style={styles.field}>
 					<span style={styles.label}>Store node</span>
 					{chosen && <div style={styles.chosen}>{chosen.nodeName} · {chosen.pipeName} ({chosen.address})</div>}
 					{!chosen && editing && <div style={styles.chosen}>Currently {editing.storeNodeId} on {editing.address}; choose another node below to rebind.</div>}
 					<PipePicker
+						client={picker}
 						interfaceType={STORE_CLASS_TYPE}
 						interfaceLabel="vector store"
 						title=""

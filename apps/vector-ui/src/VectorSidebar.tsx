@@ -11,7 +11,7 @@ import React, { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { BxEditAlt, BxPlus, BxTrash, Button, ConfirmDialog, SidebarMenu } from 'shell';
 import type { ViewMenu } from 'shell';
-import { deleteSavedConnection, endpointForConnection, useSavedConnections, useSavedConnectionsStatus } from './connect';
+import { deleteSavedConnection, useSavedConnections, useSavedConnectionsStatus } from './connect';
 import type { SavedVectorConnection } from './connect';
 import { openConnection, openConnectionEditor } from './docs';
 import { VectorIcon } from './icons';
@@ -56,7 +56,7 @@ const MENU: ViewMenu = { entries: [{ id: 'newConnection', label: 'New Connection
 const VectorSidebar: React.FC = () => {
 	const connections = useSavedConnections();
 	const status = useSavedConnectionsStatus();
-	const activeKey = activeConnection.useActiveKey();
+	const activeId = activeConnection.useActiveKey();
 	const [deleting, setDeleting] = useState<SavedVectorConnection | null>(null);
 
 	let notice: string | null = null;
@@ -74,7 +74,7 @@ const VectorSidebar: React.FC = () => {
 				<div style={styles.sectionLabel}>Connections</div>
 				{notice && <div style={styles.notice}>{notice}</div>}
 				{connections.map((conn) => {
-					const active = endpointForConnection(conn).key === activeKey;
+					const active = conn.id === activeId;
 					return (
 						<div key={conn.id} style={styles.row(active)}>
 							<button type="button" style={styles.open} title={`${conn.storeNodeId} on ${conn.address}`} aria-current={active || undefined} onClick={() => openConnection(conn)}>

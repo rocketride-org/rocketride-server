@@ -20,7 +20,8 @@ permissions. If apps are new to you, read
 
 **New Connection** opens a page with a name field and a pipeline picker.
 Select a pipeline, choose one of its store nodes with **Use** (a pipeline can
-have several), then **Save**. A blank name takes the node's. If the save
+have several), then **Save**. Stores that answer no tool calls, such as a file
+store, are not offered. A blank name takes the node's. If the save
 fails, the page stays open and says why.
 
 Click a connection to open it. The app asks the node for its `stats` and says

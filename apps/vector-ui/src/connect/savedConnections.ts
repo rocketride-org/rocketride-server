@@ -36,12 +36,12 @@ export function connectionFromChoice(choice: IPipeChoice, id: string, name: stri
 	return { id, name: name.trim() || nodeName, address, storeNodeId: nodeId };
 }
 
-/** The app's one store. A stored record without an address or a node cannot be called, so it is dropped. */
+/** The app's one store. A stored record missing any field cannot be listed or called, so it is dropped. */
 const store = createSavedConnectionsStore<SavedVectorConnection>({
 	storePath: '.workspace/rocketride.vector.json',
 	logPrefix: '[vector-ui]',
 	log: (message, ...detail) => console.warn(message, ...detail),
-	accept: (conn) => typeof conn?.address === 'string' && conn.address !== '' && typeof conn.storeNodeId === 'string' && conn.storeNodeId !== '',
+	accept: (conn) => [conn?.id, conn?.name, conn?.address, conn?.storeNodeId].every((field) => typeof field === 'string' && field !== ''),
 });
 
 /** Reads the list from the connected server's user store and takes ownership of it. */
@@ -52,8 +52,6 @@ export const resetSavedConnections = store.reset;
 export const upsertSavedConnection = store.upsert;
 /** Removes a connection from the list. */
 export const deleteSavedConnection = store.remove;
-/** The current list. */
-export const listSavedConnections = store.list;
 /** Subscribes to the list. */
 export const useSavedConnections = store.useList;
 /** Subscribes to the list's load status. */
