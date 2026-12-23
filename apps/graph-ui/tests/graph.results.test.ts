@@ -27,7 +27,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ReadQueryResult } from '../src/connect';
 import { EMPTY_MODEL, mergePath, modelFromResult } from '../src/graph/model';
-import { cellText, resolveResult, truncationOf, truncationText } from '../src/graph/results';
+import { cellText, countText, resolveResult, truncationOf, truncationText } from '../src/graph/results';
 import { deepFreeze, node, rel } from './support/generate';
 
 /** A valid reply in the shape graph_result.collect_graph sends. */
@@ -117,6 +117,12 @@ describe('resolving a read_query reply', () => {
 		assert.deepEqual([[...model.nodes.keys()], [...model.relationships.keys()], model.hiddenRelationships], [['1', '2', '3'], ['10', '11'], 0]);
 		assert.deepEqual([model.nodes.get('1'), model.nodes.get('3')], [ada, { id: '3', labels: [], properties: {} }], 'a listed node is kept as sent');
 		assert.equal(resolved.missing.nodes, 0);
+	});
+});
+
+describe('countText', () => {
+	it('uses the singular for one only', () => {
+		assert.deepEqual([0, 1, 2].map((n) => countText(n, 'row')), ['0 rows', '1 row', '2 rows']);
 	});
 });
 
