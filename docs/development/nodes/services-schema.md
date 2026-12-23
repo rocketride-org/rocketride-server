@@ -415,19 +415,22 @@ unmarked folder left in `nodes/` by an install included). A node the server
 does not carry (one it knows from the node rail) is held to the form of the
 server's own nodes of its type: one whose form differs is refused, and only
 that node is unavailable. A node upload compares the form with those of the
-platform's nodes of its type and refuses one that differs, with the engine's
-sentence; it also refuses a block that breaks a rule a validation reads against
-the node's own settings (what `when` names, a scope's field). Validate, start
-and the connections API serve the types the platform's public nodes declare,
-for every caller, so the upload refuses a type no node the server serves
-declares, unless the same upload publishes the version to `@public` on the
-platform's organization (`deployTo: '@public'`) on a server with no review
-step: that binding makes the server read the platform's declarations again. A
-publish leaves a disabled `@public` deployment disabled, and a disabled one
-serves no type, so there the upload is refused until it is enabled or removed.
-A node's own version on `@public` is the form every validate reads, so a new
-version that changes it is refused unless it is published there in the same
-way. A field's short name is what the node reads from the fields it is handed.
+platform's other nodes of its type and refuses one that differs, with the
+engine's sentence; it also refuses a block that breaks a rule a validation
+reads against the node's own settings (what `when` names, a scope's field). On
+a server started `--nodes=<folder>` that already has the node, the upload is
+checked under the name `<node>.upload`, against the folder's form. Validate,
+start and the connections API serve the types the platform's public nodes
+declare, for every caller, so a type is checked again when a version is pointed
+at an audience (on the upload's `deployTo`, `deploy`, or `enable` of a disabled
+`@public`). Pointing `@public` on the platform's organization at a version
+holds its form to the platform's other nodes of its type and brings in a type
+no other node declares: that binding makes the server read the declarations
+again. Any other audience takes the version only when its type is served
+already, in the form served, which for the node's own type is the form of its
+version on `@public` (named `<node>.public` in the refusal). So a node with a
+new type can be uploaded with no target and published to `@public` later. A
+field's short name is what the node reads from the fields it is handed.
 The type is pinned in several tests, and a change that misses one fails the
 gate. Change a type, or convert a node onto a new one, in one pass over:
 

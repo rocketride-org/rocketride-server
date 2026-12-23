@@ -13,10 +13,12 @@ form a credential type has on the platform's nodes, and the field rules
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from ai.account import account, node_deploy
+from ai.account.audience import user_audience
 from ai.credentials import credential_types as credential_types_module
 from ai.credentials.credential_types import CredentialTypes, forget_credential_types
 from ai.modules.task import node_store
@@ -43,6 +45,14 @@ def _platform_declaration(**form):
         'propertyDefinitions': {'qa_platform.apikey': KEY},
         'credentials': {**SHARED_FORM, 'properties': ['qa_platform.apikey'], **form},
     }
+
+
+def _freeze_read_clock(monkeypatch):
+    """
+    The node store's clock for the bound between two reads of the rail (``UNKNOWN_TYPE_READ_SECONDS``) stands still,
+    so every read after the first falls within it however long the test takes (the event loop keeps its own clock).
+    """
+    monkeypatch.setattr(node_store, 'time', SimpleNamespace(monotonic=lambda: 1000.0))
 
 
 @pytest.fixture
@@ -99,8 +109,9 @@ async def _stored(data):
             {'echo.auth': {**AUTH, 'param': True}},
             '"credentials.when" names "auth", which is a parameter',
         ),
+        (_form(scopes=[{'field': 'nosuchkey'}]), {}, 'a scope names "nosuchkey", which is no setting of the node'),
     ],
-    ids=['when-names-no-setting', 'when-value-not-in-enum', 'when-names-a-parameter'],
+    ids=['when-names-no-setting', 'when-value-not-in-enum', 'when-names-a-parameter', 'scope-names-no-setting'],
 )
 async def test_a_credentials_block_every_validate_would_refuse_is_refused_at_upload(
     served, credentials, definitions, refusal
@@ -121,8 +132,7 @@ async def test_a_credentials_block_that_keeps_the_rules_is_stored(served):
 # =============================================================================
 
 OWN_TYPE = _form(type='qa_acme_own', label='Own')
-NEW_TYPE_HINT = "comes in only with a version the same upload publishes to `@public` on the platform's organization"
-REVIEWED_HINT = 'A server that reviews `@public` versions takes no new credential type from an upload'
+NEW_TYPE_HINT = node_deploy.NEW_TYPE_HINT
 
 
 @pytest.fixture
@@ -147,25 +157,23 @@ def platform(monkeypatch):
 @pytest.mark.parametrize(
     'deploy_to, platform_org, review_ladder',
     [
-        (None, True, False),
         ('@me', True, False),
         ('@research', True, False),
         ('@org', True, False),
         ('@public', False, False),
         ('@public', False, True),
-        ('@public', True, True),
     ],
-    ids=['no-target', 'me', 'team', 'org', 'public-other-org', 'public-other-org-reviewed', 'public-reviewed'],
+    ids=['me', 'team', 'org', 'public-other-org', 'public-other-org-reviewed'],
 )
-async def test_a_credential_type_only_the_node_itself_declares_is_refused_unless_it_comes_in_public(
+async def test_a_credential_type_only_the_node_itself_declares_is_refused_where_the_upload_points_another_audience(
     served, platform, deploy_to, platform_org, review_ladder
 ):
     """Validate, start and the connections API serve the types the platform's public nodes declare, for every caller."""
     moved = platform(platform_org, review_ladder)
     with pytest.raises(node_deploy.NodePackageInvalid) as refused:
-        await _add(_conn(), _with_credentials(OWN_TYPE), **({'deployTo': deploy_to} if deploy_to else {}))
-    assert "'qa_acme_own', which is no credential type the server" in str(refused.value)
-    assert (REVIEWED_HINT if review_ladder else NEW_TYPE_HINT) in str(refused.value)
+        await _add(_conn(), _with_credentials(OWN_TYPE), deployTo=deploy_to)
+    assert "'qa_acme_own', which is no credential type the server knows" in str(refused.value)
+    assert NEW_TYPE_HINT in str(refused.value)
     assert await _versions() == []
     assert moved == []
 
@@ -206,9 +214,11 @@ async def test_a_public_upload_on_the_platforms_org_is_still_held_to_the_platfor
 
 
 @pytest.mark.asyncio
-async def test_a_type_the_rail_holds_since_the_servers_last_read_is_no_new_type(stale):
-    """The table is read again first, as a validate reads it: a platform node's form, declared again, is stored."""
-    await _stored(_with_credentials(_form()))
+async def test_a_type_the_rail_holds_since_the_servers_last_read_is_no_new_type(stale, platform):
+    """The table is read again first, as a validate reads it: a platform node's form, declared again, goes to @me."""
+    platform(True, False)
+    await _add(_conn(), _with_credentials(_form()), deployTo='@me')
+    assert [entry['version'] for entry in await _versions()] == [1]
     assert stale == [1]
 
 
@@ -229,6 +239,7 @@ def platform_rail(monkeypatch):
         ('_unknown_type_read_at', None),
     ):
         monkeypatch.setattr(node_store, name, value)
+    _freeze_read_clock(monkeypatch)
     forget_credential_types()
     yield
     forget_credential_types()
@@ -243,53 +254,118 @@ def _served_types():
     return {kind.name for kind in credential_types()}
 
 
+def _pointer(conn):
+    """The pipe door (deploy, enable) on the same session as ``conn``."""
+    from ai.modules.task.commands.cmd_pipe import DeployPipeCommands
+
+    pointer = DeployPipeCommands.__new__(DeployPipeCommands)
+    pointer.__dict__.update(conn.__dict__)
+    return pointer
+
+
+async def _point(conn, team, version, project='acme.echo'):
+    return await _pointer(conn)._deploy_deploy({}, {'projectId': project, 'version': version, 'teamId': team})
+
+
+@pytest.mark.asyncio
+async def test_a_new_type_uploaded_with_no_target_comes_in_when_public_is_pointed_at_it(platform_rail):
+    """Upload first and publish later, as on develop: the type is refused only where no public version serves it."""
+    conn = _conn()
+    await _add(conn, _with_credentials(OWN_TYPE))
+    assert [entry['version'] for entry in await _versions()] == [1]
+    assert 'qa_acme_own' not in _served_types()
+
+    with pytest.raises(node_deploy.NodePackageInvalid) as refused:
+        await _point(conn, '@me', 1)
+    assert "'qa_acme_own', which is no credential type the server knows" in str(refused.value)
+    assert NEW_TYPE_HINT in str(refused.value)
+    assert await account.deployments_get('org-1', user_audience('u1'), 'acme.echo') is None
+
+    await _point(conn, '@public', 1)
+    assert 'qa_acme_own' in _served_types()
+    await _point(conn, '@me', 1)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'binding, stored',
-    [
-        (None, True),
-        ('enabled', True),
-        ('errored', True),
-        ('removed', True),
-        ('disabled', False),
-    ],
+    'binding',
+    [None, 'enabled', 'errored', 'removed', 'disabled'],
     ids=['missing', 'enabled-on-another-version', 'errored', 'removed', 'disabled'],
 )
-async def test_a_new_type_comes_in_public_only_where_the_publish_serves_it(platform_rail, binding, stored):
+async def test_a_new_type_comes_in_public_where_the_publish_serves_it_and_a_disabled_one_on_enable(
+    platform_rail, binding
+):
     """
-    A publish moves the ``@public`` binding and enables it, except one its owner disabled: only enable lifts that.
-    A version published there would then serve no type, so the upload is refused before anything is stored.
+    A publish moves the ``@public`` binding and enables it, except one its owner disabled: only enable lifts that,
+    and the type comes in then.
     """
-    await _add(_conn(), _package(), **({'deployTo': '@public'} if binding else {}))
+    conn = _conn()
+    await _add(conn, _package(), **({'deployTo': '@public'} if binding else {}))
     if binding not in (None, 'enabled'):
         await account.deployments_set_state('org-1', '@public', 'acme.echo', binding, ACTOR)
 
-    data = _with_credentials(OWN_TYPE)
-    if stored:
-        await _add(_conn(), data, deployTo='@public')
-        assert [entry['version'] for entry in await _versions()] == [2, 1]
-        assert (await account.deployments_get('org-1', '@public', 'acme.echo'))['state'] == 'enabled'
+    await _add(conn, _with_credentials(OWN_TYPE), deployTo='@public')
+    assert [entry['version'] for entry in await _versions()] == [2, 1]
+    binding_now = await account.deployments_get('org-1', '@public', 'acme.echo')
+    if binding != 'disabled':
+        assert binding_now['state'] == 'enabled'
         assert 'qa_acme_own' in _served_types()
-    else:
-        with pytest.raises(node_deploy.NodePackageInvalid) as refused:
-            await _add(_conn(), data, deployTo='@public')
-        assert "'qa_acme_own', which is no credential type the server knows" in str(refused.value)
-        assert "The node's `@public` deployment is disabled" in str(refused.value)
-        assert [entry['version'] for entry in await _versions()] == [1]
-        binding_now = await account.deployments_get('org-1', '@public', 'acme.echo')
-        assert (binding_now['state'], binding_now['version']) == ('disabled', 1)
-        assert 'qa_acme_own' not in _served_types()
+        return
+    assert (binding_now['state'], binding_now['version']) == ('disabled', 2)
+    assert 'qa_acme_own' not in _served_types()
+    await _pointer(conn)._deploy_enable({}, {'projectId': 'acme.echo', 'teamId': '@public'})
+    assert 'qa_acme_own' in _served_types()
+
+
+def _other_node(credentials, definitions):
+    """Another developer node, acme.other, with a credentials block over its own fields."""
+    return _package(
+        module='acme__other',
+        services={'title': 'Other', 'propertyDefinitions': definitions, 'properties': [], 'credentials': credentials},
+    )
+
+
+ROLL_TYPE = {'type': 'qa_roll', 'label': 'Roll', 'description': 'A form that moved.'}
 
 
 @pytest.mark.asyncio
-async def test_a_publish_to_a_disabled_public_binding_that_brings_no_type_is_stored_as_on_develop(platform_rail):
-    """The binding moves and stays disabled: the owner's kill switch, which only enable lifts."""
-    await _add(_conn(), _package(), deployTo='@public')
-    await account.deployments_set_state('org-1', '@public', 'acme.echo', 'disabled', ACTOR)
+async def test_a_public_rollback_to_a_form_another_public_node_no_longer_shares_is_refused(platform_rail):
+    """
+    v1 has field token, v2 field apikey is on ``@public``, and another public node of the type has apikey too:
+    pointing ``@public`` back at v1 would serve two forms of one type.
+    """
+    conn = _conn()
+    token = {**KEY, 'title': 'Token'}
+    await _add(
+        conn, _with_credentials({**ROLL_TYPE, 'properties': ['echo.token']}, {'echo.token': token}), deployTo='@public'
+    )
+    await _add(conn, _with_credentials({**ROLL_TYPE, 'properties': ['echo.apikey']}), deployTo='@public')
+    await _add(
+        conn, _other_node({**ROLL_TYPE, 'properties': ['other.apikey']}, {'other.apikey': KEY}), deployTo='@public'
+    )
 
-    await _add(_conn(), _package(), deployTo='@public')
-    binding_now = await account.deployments_get('org-1', '@public', 'acme.echo')
-    assert (binding_now['state'], binding_now['version']) == ('disabled', 2)
+    with pytest.raises(
+        node_deploy.NodePackageInvalid,
+        match='The engine refuses the credential form of acme.echo v1: .*declared one way',
+    ):
+        await _point(conn, '@public', 1)
+    assert (await account.deployments_get('org-1', '@public', 'acme.echo'))['version'] == 2
+    await _point(conn, '@public', 2)
+
+
+@pytest.mark.asyncio
+async def test_another_audience_is_pointed_only_at_the_form_the_nodes_public_version_serves(platform_rail):
+    """Validate reads the type from the node's public version: a version of another form serves no other audience."""
+    conn = _conn()
+    await _add(conn, _with_credentials(OWN_TYPE), deployTo='@public')
+    await _add(conn, _with_credentials({**OWN_TYPE, 'label': 'Other label'}))
+
+    with pytest.raises(
+        node_deploy.NodePackageInvalid,
+        match='acme.echo v2: .*declared one way.*acme.echo.public is its version on `@public`',
+    ):
+        await _point(conn, '@me', 2)
+    await _point(conn, '@me', 1)
 
 
 @pytest.mark.asyncio
@@ -303,18 +379,19 @@ async def test_a_type_that_comes_in_public_still_keeps_the_loader_rules(served, 
 
 
 @pytest.mark.asyncio
-async def test_the_hint_is_given_for_a_new_type_only(served, monkeypatch):
+async def test_the_hint_is_given_for_a_new_type_only(served, platform, monkeypatch):
     """Not for a served type's other refusals, nor for a type the engine left out of the table for a reason."""
+    platform(True, False)
     with pytest.raises(node_deploy.NodePackageInvalid) as refused:
-        await _add(_conn(), _with_credentials(_form(when={'nosuchkey': ['connection']})))
-    assert not any(hint in str(refused.value) for hint in (NEW_TYPE_HINT, REVIEWED_HINT))
+        await _add(_conn(), _with_credentials(_form(when={'nosuchkey': ['connection']})), deployTo='@me')
+    assert NEW_TYPE_HINT not in str(refused.value)
 
     left_out = CredentialTypes(refused={'qa_acme_own': 'declared one way in a and another in b'})
     monkeypatch.setattr(credential_types_module, 'credential_types', lambda: left_out)
     with pytest.raises(node_deploy.NodePackageInvalid) as refused:
-        await _add(_conn(), _with_credentials(OWN_TYPE))
+        await _add(_conn(), _with_credentials(OWN_TYPE), deployTo='@me')
     assert "'qa_acme_own', which is no credential type the server" in str(refused.value)
-    assert not any(hint in str(refused.value) for hint in (NEW_TYPE_HINT, REVIEWED_HINT))
+    assert NEW_TYPE_HINT not in str(refused.value)
 
 
 @pytest.mark.asyncio
@@ -399,6 +476,7 @@ def rail_reads(monkeypatch):
     from ai.common.node_summary import provider_of
 
     monkeypatch.setattr(node_store.account, 'publish_list', publish_list)
+    _freeze_read_clock(monkeypatch)
     monkeypatch.setattr(node_store.account, 'platform_org_id', lambda: 'platform')
     for name, value in (
         ('_declarations', None),
@@ -552,7 +630,7 @@ async def test_the_same_fields_in_another_order_are_refused(monkeypatch):
     [
         (None, 'Own', True),
         ('@me', 'Own', True),
-        (None, 'Other label', False),
+        (None, 'Other label', True),
         ('@me', 'Other label', False),
         ('@org', 'Other label', False),
         ('@public', 'Other label', True),
@@ -562,7 +640,10 @@ async def test_the_same_fields_in_another_order_are_refused(monkeypatch):
 async def test_a_new_version_replaces_its_own_public_form_only_when_published_where_that_one_is_read(
     monkeypatch, platform, deploy_to, label, stored
 ):
-    """Validate reads the type from the node's public version: anywhere else a new form would not be the one read."""
+    """
+    Validate reads the type from the node's public version: anywhere else a new form would not be the one read. With
+    no target the version is stored, and is checked when an audience is pointed at it.
+    """
     own = {**_platform_declaration(), 'protocol': 'acme.echo://'}
     own['credentials'] = {**OWN_TYPE, 'properties': ['qa_platform.apikey']}
     monkeypatch.setattr(node_store, 'declarations', lambda: (True, [own]))
@@ -607,12 +688,13 @@ LONG_PATTERN = '^(?:' + '|'.join(f'item{index:02d}' for index in range(14)) + ')
         ({'reserved': {'values': ['a']}}, 'the reserved rule on "leaf" needs "values"'),
         ({'reserved': {'values': [], 'message': 'No.'}}, 'the reserved rule on "leaf" needs "values"'),
         ({'reserved': ['a']}, 'the reserved rule on "leaf" needs "values"'),
-        ({'pattern': '([a-z'}, 'the pattern on "echo.leaf" does not compile'),
+        ({'pattern': '([a-z'}, 'the pattern on "leaf" does not compile'),
         # Python's own limits, which it raises as other errors than re.error
-        ({'pattern': 'a{4294967296}'}, r'the pattern on "echo.leaf" does not compile \(the repetition number'),
-        ({'pattern': '(' * 2000 + ')' * 2000}, r'the pattern on "echo.leaf" does not compile \(maximum recursion'),
-        ({'pattern': LONG_PATTERN}, f'the pattern on "echo.leaf" is {len(LONG_PATTERN)} characters'),
-        ({'pattern': LONG_PATTERN, 'patternDescription': ''}, 'the pattern on "echo.leaf" is 103 characters'),
+        ({'pattern': 'a{4294967296}'}, r'the pattern on "leaf" does not compile \(the repetition number'),
+        ({'pattern': '(' * 2000 + ')' * 2000}, r'the pattern on "leaf" does not compile \(maximum recursion'),
+        ({'pattern': '(?a)(?u)x'}, r'the pattern on "leaf" does not compile \(ASCII and UNICODE flags'),
+        ({'pattern': LONG_PATTERN}, f'the pattern on "leaf" is {len(LONG_PATTERN)} characters'),
+        ({'pattern': LONG_PATTERN, 'patternDescription': ''}, 'the pattern on "leaf" is 103 characters'),
     ],
     ids=[
         'reserved-without-sentence',
@@ -621,6 +703,7 @@ LONG_PATTERN = '^(?:' + '|'.join(f'item{index:02d}' for index in range(14)) + ')
         'pattern-does-not-compile',
         'pattern-repeat-over-the-limit',
         'pattern-nested-too-deep',
+        'pattern-flags-that-exclude-each-other',
         'long-pattern-without-words',
         'long-pattern-with-empty-words',
     ],
@@ -688,7 +771,7 @@ async def test_a_rule_inside_an_array_item_is_checked_as_a_top_level_one():
     'leaf, refusal',
     [
         ({'reserved': {'values': ['a']}}, 'the reserved rule on "pair" needs "values"'),
-        ({'pattern': '(('}, 'the pattern on "items" does not compile'),
+        ({'pattern': '(('}, 'the pattern on "pair" does not compile'),
     ],
     ids=['reserved', 'pattern'],
 )
@@ -738,6 +821,89 @@ async def test_a_reserved_rule_its_base_completes_is_stored():
     )
 
     await _stored(data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'services',
+    [
+        {
+            'propertyDefinitions': {
+                'echo.globs': {
+                    'type': 'array',
+                    'title': 'Globs',
+                    'default': [{'pattern': '*.pdf'}],
+                    'items': {'type': 'object', 'properties': {'pattern': {'type': 'string', 'title': 'Glob'}}},
+                }
+            },
+            'properties': ['echo.globs'],
+        },
+        {
+            'propertyDefinitions': {'echo.leaf': {'type': 'string', 'title': 'Leaf'}},
+            'properties': ['echo.leaf'],
+            'test': {'profiles': ['default'], 'cases': [{'config': {'pattern': '*.pdf'}}]},
+        },
+        {
+            'propertyDefinitions': {
+                'echo.lane': {**LANE, 'pattern': '^a+$', 'patternDescription': 'must be a run of a'},
+                'echo.lane2': {'base': 'echo.lane', 'pattern': LONG_PATTERN},
+            },
+            'properties': ['echo.lane2'],
+        },
+    ],
+    ids=['a-list-default-holding-pattern', 'a-test-config-holding-pattern', 'a-long-pattern-its-base-describes'],
+)
+async def test_a_value_that_only_looks_like_a_rule_and_a_pattern_its_base_describes_are_stored(services):
+    """Rules are read on the fields the engine resolved: a default or a test config is a value, not a field."""
+    await _stored(_package(services=services))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'field, refusal',
+    [
+        ({'pattern': '(('}, 'the pattern on "apikey" does not compile'),
+        ({'reserved': {'values': ['a']}}, 'the reserved rule on "apikey" needs "values"'),
+    ],
+    ids=['pattern', 'reserved'],
+)
+async def test_a_rule_on_a_field_of_the_credential_form_is_checked(served, field, refusal):
+    await _refused(_with_credentials(_form(), {'echo.apikey': {**KEY, **field}}), f'services.json: {refusal}')
+
+
+def _shipped(folder):
+    """A node folder the engine walked (--nodes): its services.json, as an upload of the same node would carry it."""
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[5] / 'nodes' / 'src' / 'nodes' / folder
+    return json.loads((root / 'services.json').read_text())
+
+
+@pytest.mark.asyncio
+async def test_a_node_the_engine_has_from_its_folder_is_uploaded_and_checked_under_a_stand_in_name(served):
+    """
+    A server started ``--nodes=<folder>`` has the node: the upload is checked under ``<node>.upload``, against the
+    folder's form of its type, as ``task-containers.md`` has an operator upload it to use it in a task container.
+    """
+    from rocketlib import getServiceDefinition
+
+    assert getServiceDefinition('rocketride.tool_pipedrive') is not None
+    services = {key: value for key, value in _shipped('tool_pipedrive').items() if key != 'icon'}
+    services['path'] = 'nodes.rocketride__tool_pipedrive'
+    conn = _conn(developer_id='rocketride')
+
+    await _add(conn, _package(module='rocketride__tool_pipedrive', services=services))
+    assert [entry['version'] for entry in await account.deployments_versions('org-1', 'rocketride.tool_pipedrive')] == [
+        1
+    ]
+
+    services['credentials'] = {**services['credentials'], 'label': 'Not Pipedrive'}
+    with pytest.raises(node_deploy.NodePackageInvalid, match='rocketride.tool_pipedrive.upload.*its label differs'):
+        await _add(conn, _package(module='rocketride__tool_pipedrive', services=services))
+    services['credentials'] = {**services['credentials'], 'when': {'nosuchkey': ['x']}}
+    services['credentials'].pop('label')
+    with pytest.raises(node_deploy.NodePackageInvalid, match='"credentials.when" names "nosuchkey"'):
+        await _add(conn, _package(module='rocketride__tool_pipedrive', services=services))
 
 
 def test_the_rules_are_checked_on_an_upload_only_and_on_the_definition_the_row_records():

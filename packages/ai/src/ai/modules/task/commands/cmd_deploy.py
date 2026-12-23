@@ -668,6 +668,34 @@ class _DeployBase(DAPConn):
             return team_audience(audience.id)
         raise PermissionError(f'No membership in team {audience.id!r}')
 
+    def _serves_credential_types(self) -> bool:
+        """Whether the caller's org is the platform's: its ``@public`` node versions declare the types validate serves."""
+        try:
+            return self._org_id() == account.platform_org_id()
+        except Exception:  # noqa: BLE001 - an account with no platform org has no platform nodes
+            return False
+
+    async def _require_served_credential(self, team_id: str, entry: Dict[str, Any]) -> None:
+        """
+        Refuse pointing ``team_id`` at a node version whose credential form its validate would not read.
+
+        ``node_deploy.check_credential_audience``: ``@public`` on the platform's org holds the version to the
+        platform's other forms of its type, and brings in a type no other node declares; any other audience needs
+        the type served already, in the version's form. A pipeline, or a node that declares no form, is not checked.
+
+        Args:
+            team_id: The audience (``_require_team``'s answer).
+            entry: The version's registry entry.
+        """
+        metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+        node = metadata.get('node')
+        if entry.get('kind') != 'node' or not isinstance(node, dict):
+            return
+        from ai.account.node_deploy import check_credential_audience
+
+        public = team_id == PUBLIC_AUDIENCE and self._serves_credential_types()
+        await check_credential_audience(node, int(entry.get('version') or 0), public)
+
     async def _notify_deploy_changed(self, org_id: str, team_id: str, project_id: str, action: str) -> None:
         """Push an org-scoped invalidation event for a deployment mutation.
 
@@ -952,6 +980,7 @@ class DeployCommands(_DeployBase):
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
         from ai.account.node_deploy import (
+            check_credential_audience,
             inspect_package,
             upload_record,
             write_package,
@@ -979,15 +1008,12 @@ class DeployCommands(_DeployBase):
         # from its own definition as the engine expands it: one the engine refuses refuses the upload. So does
         # one that breaks a rule the server holds it to at every validate and start, which no build or node test
         # has checked for an uploaded node. Its credential type is read against the rail as a validate reads it
-        brings_type = self._brings_credential_type(args)
-        # A publish leaves a disabled @public deployment disabled (only enable lifts the owner's kill switch), and
-        # the declarations are not read from a binding that does not serve: such a version brings no type, and an
-        # upload that needs it to is refused before anything is stored
-        public_disabled = False
-        if brings_type:
-            current = await account.deployments_get(self._org_id(), PUBLIC_AUDIENCE, self._registry_id(node['nodeId']))
-            public_disabled = bool(current) and current.get('state') == 'disabled'
-        node.update(await upload_record(node, brings_type and not public_disabled, public_disabled))
+        node.update(await upload_record(node))
+        # A one-step deploy points an audience at the version: held to what that audience's validate serves, before
+        # anything is stored (an upload with no target is checked when an audience is pointed at it)
+        public = self._public_on_platform(args)
+        if public is not None:
+            await check_credential_audience(node, None, public)
         artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
 
         # A node the platform seeds keeps its name: an upload under it would stand beside the seeded
@@ -1015,20 +1041,19 @@ class DeployCommands(_DeployBase):
             request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content
         )
 
-    def _brings_credential_type(self, args: Dict[str, Any]) -> bool:
-        """Whether this upload publishes its version to @public on the platform's org, with no review step.
-
-        Only such a version makes the credential type it declares one the server serves: the public binding
-        reads the platform's declarations again (``node_store.public_binding_changed``). On a server with a review
-        step the version is stored as a draft and the one-step @public publish is refused after it, so the type
-        would stay unknown to every validate. A target the door then refuses brings nothing either.
+    def _public_on_platform(self, args: Dict[str, Any]) -> 'bool | None':
         """
-        if account.review_ladder or not args.get('deployTo'):
-            return False
+        Whether this upload's one-step deploy (``deployTo``) is ``@public`` on the platform's org, the binding whose
+        node versions' credential types validate serves; None with no target, or one ``_add_version`` refuses
+        before any write.
+        """
+        if not args.get('deployTo'):
+            return None
         try:
-            return parse_target(str(args['deployTo'])).kind == 'public' and self._org_id() == account.platform_org_id()
+            target = parse_target(str(args['deployTo']))
         except Exception:  # noqa: BLE001 - a target no audience reads is refused by _add_version, before any write
-            return False
+            return None
+        return target.kind == 'public' and self._serves_credential_types()
 
     async def _add_version(
         self,

@@ -409,6 +409,8 @@ class DeployPipeCommands(_DeployBase):
                 )
             if refusal:
                 raise ValueError(refusal)
+        # A node version's credential form, as the audience's validate will read it: a rollback included
+        await self._require_served_credential(team_id, entry)
 
         now = await look_at_rung(account, org_id, team_id, project_id)
         self._require_same_session(standing)
@@ -545,6 +547,16 @@ class DeployPipeCommands(_DeployBase):
         # Enabling, disabling and removing a publication are publishing: the
         # publish permission of the artifact's own kind, on the target
         team_id = await self._require_publish_target(args, org_id, project_id)
+        # Enabling @public makes its version serve again, and on the platform's org its credential form with it:
+        # held to the platform's other forms of its type, as a deploy there is
+        if state == 'enabled' and team_id == PUBLIC_AUDIENCE:
+            current = await account.deployments_get(org_id, team_id, project_id)
+            if current and current.get('state') != 'enabled':
+                bound = int(current.get('version') or 0)
+                entries = await account.deployments_versions(org_id, project_id)
+                entry = next((e for e in entries if int(e.get('version', 0)) == bound), None)
+                if entry:
+                    await self._require_served_credential(team_id, entry)
         self._require_same_session(standing)
 
         dep = await account.deployments_set_state(org_id, team_id, project_id, state, actor)
