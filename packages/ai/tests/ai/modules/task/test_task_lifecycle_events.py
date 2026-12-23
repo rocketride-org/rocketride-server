@@ -1388,6 +1388,58 @@ async def test_an_engine_appends_through_another_engines_live_writer_of_the_stre
 
 
 @pytest.mark.asyncio
+async def test_a_writer_opened_after_the_control_moved_starts_above_its_new_streams_watermark(
+    catalog, engines, monkeypatch
+):
+    """The control moves while its take awaits: the writer the next pass opens numbers above the NEW stream's watermark.
+
+    The floor read before the take is the old stream's. Subscribers of the new stream already saw its watermark, and
+    the SDK log streams drop an event whose logSeq is not above the last one, so a writer opened below it would lose
+    its events to them.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    key = control.key
+    old = engine._stream_of(key)
+    assert old is not None
+    new = (old[0] + '.moved', old[1])
+    where = {'now': old}
+    monkeypatch.setattr(engine, '_stream_of', lambda k: where['now'] if k == key else None)
+    monkeypatch.setattr(ts, '_continuum_seq_watermarks', {new[0]: 500}, raising=False)
+    assert engine._log_seq_next < 500
+
+    other = _StreamWriter(control, 3)
+    takes = []
+
+    async def shared_run_log(k):
+        """Another engine's writer of the old stream, taken while the control moves to the new one."""
+        takes.append(k)
+        if len(takes) == 1:
+            where['now'] = new
+            return other, old
+        return None
+
+    floors = []
+
+    async def open_run_log(k):
+        """This engine's own writer of the new stream: the floor it opens on is what it numbers from."""
+        floors.append(engine._log_seq_next)
+        writer = _Writer(0)
+        engine._run_logs[k] = writer
+        return writer
+
+    monkeypatch.setattr(engine, '_shared_run_log', shared_run_log)
+    monkeypatch.setattr(engine, '_open_run_log', open_run_log)
+
+    writer = await asyncio.wait_for(engine._find_run_log(key), 5)
+
+    assert len(takes) == 2 and floors and writer is engine._run_logs[key]
+    assert floors[0] > 500
+    assert engine.build_event('apaevt_task', body={'action': 'x'}, id=engine.id)['body']['logSeq'] > 500
+
+
+@pytest.mark.asyncio
 async def test_an_engine_tearing_down_still_appends_through_its_own_writer(catalog, engines, monkeypatch):
     """Its own writer of the stream, opened for another control and still open, is this control's too."""
     from ai.modules.task import run_log

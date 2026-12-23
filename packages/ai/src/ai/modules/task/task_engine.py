@@ -5938,15 +5938,18 @@ class TaskEngine(DAPBase):
                         # stream, and one already ended records nothing more
                         if self._run_logs_ending:
                             return None
-                        watermark = self._continuum_seq_watermark(stream)
-                        if watermark > 0:
-                            self.raise_log_seq_floor(watermark + 1)
                         # A pass whose take awaited while the control moved leaves what it took and
                         # takes again; each further pass needs another move during its own take
                         while True:
                             # A control whose stream identity moved leaves its writer to the trees
                             # opened under the old one
                             self._leave_moved_stream(key)
+                            # The floor of the stream this pass takes, which a move may have changed since the
+                            # last: a writer opened on it never issues a logSeq its subscribers already saw
+                            # (raise_log_seq_floor only goes up, so a pass on the same stream changes nothing)
+                            watermark = self._continuum_seq_watermark(self._stream_key_for(key))
+                            if watermark > 0:
+                                self.raise_log_seq_floor(watermark + 1)
                             writer = self._run_logs.get(key)
                             if writer is not None or key in self._run_log_failed:
                                 return writer
