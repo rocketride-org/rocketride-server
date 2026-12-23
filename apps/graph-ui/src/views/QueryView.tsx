@@ -46,11 +46,17 @@
 // Overview counts what the node's `get_schema` lists. Write sends the
 // editor's text to the node's `execute` tool, always after a confirmation;
 // after a refusal its button is disabled with the node's sentence.
+// A connection holds up to eight query tabs (graph/queryTabs.ts) on the shell
+// TabControl. Each tab (QueryPane) keeps its own text, run and result while
+// another is shown, and mounts nothing until it is shown again; a tab holding
+// unrun text asks before it closes, and a closed tab's run waiting for its
+// answer is dropped into History. The probe, the write runner and the drawers
+// belong to the connection; showing another tab closes the open drawer.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ConfirmDialog, EmptyState, TabControl } from 'shell';
+import { Banner, Button, ConfirmDialog, EmptyState, TabControl, commonStyles, useLatest } from 'shell';
 import type { ViewMenu } from 'shell';
 import { RowInspector, SavedQueriesPanel, announce, useStatementRunner } from 'shared/explorer';
 import { AskBar } from '../components/AskBar';
@@ -62,11 +68,14 @@ import { OverviewPanel } from '../components/OverviewPanel';
 import { ResultTable } from '../components/ResultTable';
 import { StylesPanel } from '../components/StylesPanel';
 import { WriteConsole, useWriteRunner } from '../components/WriteConsole';
+import type { WriteRunner } from '../components/WriteConsole';
 import { probeGraphEndpoint } from '../connect';
-import type { GraphEndpoint, GraphProbe } from '../connect';
+import type { CypherDialect, GraphEndpoint, GraphProbe, GraphSession } from '../connect';
 import type { ICompletionModel } from '../cypher/completion';
 import { ASK_DRAFT_HEADLINE, askDraftText } from '../graph/ask';
 import { failureMark, locateFailure } from '../graph/errorPosition';
+import { INITIAL_QUERY_TABS, MAX_QUERY_TABS, addQueryTab, closeQueryTab } from '../graph/queryTabs';
+import type { QueryTab } from '../graph/queryTabs';
 import { countText, resolveResult, truncationText } from '../graph/results';
 import { inspectRow } from '../graph/rowInspect';
 import { parseSchema } from '../graph/schemaView';
@@ -77,6 +86,7 @@ import { emitRun, recordedRunHooks } from '../userData/history';
 import { SAVED_PRIVACY_NOTICE, savedQueries } from '../userData/savedQueries';
 
 const styles = {
+	frame: { ...commonStyles.columnFill, minWidth: 0 } as CSSProperties,
 	root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, padding: 16, gap: 12 } as CSSProperties,
 	center: { display: 'flex', flex: 1, alignItems: 'center', justifyContent: 'center' } as CSSProperties,
 	header: { fontSize: 13, color: 'var(--rr-text-secondary)' } as CSSProperties,
@@ -88,6 +98,20 @@ const styles = {
 
 /** The query a new frame starts with. */
 const DEFAULT_QUERY = 'MATCH (n) RETURN n LIMIT 25';
+
+/** Shown, and announced on a refused add, once a connection holds MAX_QUERY_TABS. */
+const TAB_CAP_TEXT = `At most ${MAX_QUERY_TABS} query tabs. Close one to open another.`;
+
+/** The connection's open drawer. */
+type Drawer = 'saved' | 'styles' | 'history' | 'overview' | 'write' | null;
+
+/** What QueryView asks of a mounted tab. */
+interface PaneHandle {
+	/** Whether its editor holds unrun text. */
+	unrun: () => boolean;
+	/** Drops its run waiting for an answer, recording it in History. */
+	drop: () => void;
+}
 
 /** What a frame shows instead of the run surface, from the probe. */
 export interface ProbeNotice {
@@ -120,21 +144,29 @@ export function replacesUnrunText(editor: string, committed: string): boolean {
 	return editor.trim().length > 0 && editor !== committed;
 }
 
-/**
- * The run surface of one graph endpoint.
- *
- * @param props.endpoint - The node to query.
- */
-const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
-	const env = useGraphEnv();
-	const session = useMemo(() => (env.ready ? env.getSession(endpoint) : null), [env, endpoint]);
-	const [probe, setProbe] = useState<GraphProbe | null>(null);
-	const [schema, setSchema] = useState<SchemaView | null>(null);
+/** Props of one query tab's run surface. */
+interface QueryPaneProps {
+	endpoint: GraphEndpoint;
+	/** Null until connected; the pane renders only with a session and a dialect. */
+	session: GraphSession | null;
+	dialect: CypherDialect | null;
+	completion: ICompletionModel | null;
+	writes: WriteRunner;
+	drawer: Drawer;
+	setDrawer: (next: Drawer) => void;
+	tab: QueryTab;
+	/** Whether this tab is shown; a hidden tab keeps its state and renders nothing. */
+	active: boolean;
+	/** Per tab id, the tab's handle; used on a close. */
+	panes: React.MutableRefObject<Record<string, PaneHandle>>;
+}
+
+/** The run surface of one query tab. */
+const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, completion, writes, drawer, setDrawer, tab: queryTab, active, panes }) => {
 	const [query, setQuery] = useState(DEFAULT_QUERY);
 	// The editor text now, so a failure is marked only in the text it was found in.
 	const queryRef = useRef(DEFAULT_QUERY);
 	const [mark, setMark] = useState<CypherMark | null>(null);
-	const [drawer, setDrawer] = useState<'saved' | 'styles' | 'history' | 'overview' | 'write' | null>(null);
 	// A load waiting on the replace prompt, with the question when it came from Ask.
 	const [pendingLoad, setPendingLoad] = useState<{ cypher: string; asked: string | null } | null>(null);
 	// The question whose Cypher the editor holds, unedited and not yet run.
@@ -147,25 +179,9 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	// The text of the last run sent, so a repeat of the query in flight (a held Ctrl/Cmd+Enter, a double click) is not sent again.
 	const sentRef = useRef<string | null>(null);
 
-	useEffect(() => {
-		if (!session) return undefined;
-		let alive = true;
-		setProbe(null);
-		void probeGraphEndpoint(session).then((outcome) => { if (alive) setProbe(outcome); });
-		return () => { alive = false; };
-	}, [session]);
-
-	const dialect = probe?.kind === 'cypher' ? probe.dialect : null;
-	useEffect(() => {
-		setSchema(null);
-		if (!session || !dialect) return undefined;
-		let alive = true;
-		session.getSchema()
-			.then((answer) => { if (alive) setSchema(parseSchema(answer)); })
-			.catch(() => undefined);
-		return () => { alive = false; };
-	}, [session, dialect]);
-	const completion = useMemo<ICompletionModel | null>(() => (dialect ? { schema, dialect } : null), [schema, dialect]);
+	// What a hidden tab announces starts with the tab's name. A ref: the runner keeps the hooks of the render that started the run.
+	const shownRef = useLatest(active);
+	const say = (text: string): void => announce(shownRef.current ? text : `${queryTab.label}: ${text}`);
 
 	const runner = useStatementRunner({
 		...recordedRunHooks(session, endpoint.key, emitRun),
@@ -177,24 +193,38 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			setInspected(null);
 		},
 		onFailure: (notice, failed) => {
-			if (notice.kind !== 'invalid' || !dialect) return;
+			if (notice.kind !== 'invalid' || !dialect) {
+				// A shown tab's error banner announces this; a hidden tab renders none.
+				if (!shownRef.current) say(notice.headline);
+				return;
+			}
 			const at = locateFailure(failed.cypher, notice.verbatim, dialect);
 			const next = failureMark(at, failed.cypher, queryRef.current, notice.verbatim);
 			if (next) setMark(next);
-			announce(at ? `The query failed at line ${at.line}, column ${at.column}` : 'The query was refused');
+			say(at ? `The query failed at line ${at.line}, column ${at.column}` : 'The query was refused');
 		},
 		onFinished: (end) => {
-			if (end.shown) announce(countText(end.shown.rowCount ?? 0, 'row'));
+			if (end.shown) say(countText(end.shown.rowCount ?? 0, 'row'));
 		},
 	});
 	// A new session (a reconnect, an edited connection) drops the old one's call, so its answer is never shown.
 	const { dropRun } = runner;
 	useEffect(() => () => dropRun('The connection changed, so the answer to the last run was dropped. The query may still be running on the node.'), [session, dropRun]);
-	// A write's answer or failure lives in the Write drawer, so it opens when the write settles.
-	const writes = useWriteRunner(session, endpoint.key, dialect, () => setDrawer('write'));
 	const shown = runner.selectedRun !== null ? runner.runs[runner.selectedRun] ?? null : null;
 	const resolved = useMemo(() => (shown?.reply ? resolveResult(shown.reply) : null), [shown]);
 	const row = useMemo(() => (resolved && inspected !== null ? inspectRow(resolved, inspected) : null), [resolved, inspected]);
+	useEffect(() => {
+		const handles = panes.current;
+		handles[queryTab.id] = {
+			unrun: () => replacesUnrunText(queryRef.current, committed.current),
+			drop: () => dropRun('The tab was closed, so the answer to its last run was dropped.'),
+		};
+		return () => { delete handles[queryTab.id]; };
+	}, [panes, queryTab.id, dropRun]);
+	// A hidden tab closes its inspector, which would otherwise take focus from the tab strip when the tab is shown again.
+	useEffect(() => {
+		if (!active) setInspected(null);
+	}, [active]);
 
 	const edit = (text: string): void => {
 		queryRef.current = text;
@@ -235,12 +265,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 		else load(next, asked);
 	};
 
-	if (!session) return <div style={styles.center}><EmptyState icon={<GraphIcon />} title="Not connected" description="Connect to a RocketRide server to query this node." /></div>;
-	if (!probe) return <div style={styles.center}><EmptyState icon={<GraphIcon />} title={endpoint.nodeName} description="Checking the node…" /></div>;
-	if (probe.kind !== 'cypher') {
-		const notice = probeNotice(probe, endpoint.nodeName)!;
-		return <div style={styles.center}><EmptyState icon={<GraphIcon />} title={notice.title} description={notice.description} /></div>;
-	}
+	if (!active || !session || !dialect) return null;
 
 	const cut = resolved ? truncationText(resolved.truncation) : null;
 	const failure = runner.failure?.notice ?? null;
@@ -252,7 +277,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	};
 	return (
 		<div style={styles.root}>
-			<div style={styles.header}>{endpoint.nodeName} · {endpoint.pipelineName} · {probe.dialect}</div>
+			<div style={styles.header}>{endpoint.nodeName} · {endpoint.pipelineName} · {dialect}</div>
 			<AskBar session={session} onDraft={openSaved} />
 			{draft !== null && <Banner variant="info">{ASK_DRAFT_HEADLINE} {askDraftText(draft)}</Banner>}
 			<CypherEditor value={query} onChange={edit} onRun={run} mark={mark} completion={completion} />
@@ -306,7 +331,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			<SavedQueriesPanel store={savedQueries} endpoint={endpoint} open={drawer === 'saved'} onClose={() => setDrawer(null)} editorText={query} onOpen={openSaved} persistKey="graphSavedWidth" privacyNotice={SAVED_PRIVACY_NOTICE} />
 			<HistoryPanel endpoint={endpoint} open={drawer === 'history'} onClose={() => setDrawer(null)} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
-			<OverviewPanel session={session} dialect={probe.dialect} open={drawer === 'overview'} onClose={() => setDrawer(null)} />
+			<OverviewPanel session={session} dialect={dialect} open={drawer === 'overview'} onClose={() => setDrawer(null)} />
 			<WriteConsole runner={writes} endpoint={endpoint} dialect={dialect} open={drawer === 'write'} onClose={() => setDrawer(null)} editorText={query} />
 			{pendingLoad !== null && (
 				<ConfirmDialog
@@ -324,6 +349,106 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 						setPendingLoad(null);
 					}}
 					onCancel={() => setPendingLoad(null)}
+				/>
+			)}
+		</div>
+	);
+};
+
+/**
+ * The query tabs of one graph endpoint.
+ *
+ * @param props.endpoint - The node to query.
+ */
+const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
+	const env = useGraphEnv();
+	const session = useMemo(() => (env.ready ? env.getSession(endpoint) : null), [env, endpoint]);
+	const [probe, setProbe] = useState<GraphProbe | null>(null);
+	const [schema, setSchema] = useState<SchemaView | null>(null);
+	const [drawer, setDrawer] = useState<Drawer>(null);
+	const [tabs, setTabs] = useState(INITIAL_QUERY_TABS);
+	const panes = useRef<Record<string, PaneHandle>>({});
+	// A tab whose close waits on the discard prompt.
+	const [closing, setClosing] = useState<QueryTab | null>(null);
+	// Showing another tab closes the drawer, before it renders: one opening with the tab would take focus from the tab strip and ask the node again.
+	const [drawerTab, setDrawerTab] = useState(tabs.activeId);
+	if (drawerTab !== tabs.activeId) {
+		setDrawerTab(tabs.activeId);
+		setDrawer(null);
+	}
+
+	useEffect(() => {
+		if (!session) return undefined;
+		let alive = true;
+		setProbe(null);
+		void probeGraphEndpoint(session).then((outcome) => { if (alive) setProbe(outcome); });
+		return () => { alive = false; };
+	}, [session]);
+
+	const dialect = probe?.kind === 'cypher' ? probe.dialect : null;
+	useEffect(() => {
+		setSchema(null);
+		if (!session || !dialect) return undefined;
+		let alive = true;
+		session.getSchema()
+			.then((answer) => { if (alive) setSchema(parseSchema(answer)); })
+			.catch(() => undefined);
+		return () => { alive = false; };
+	}, [session, dialect]);
+	const completion = useMemo<ICompletionModel | null>(() => (dialect ? { schema, dialect } : null), [schema, dialect]);
+
+	// A write's answer or failure lives in the Write drawer, so it opens when the write settles.
+	const writes = useWriteRunner(session, endpoint.key, dialect, () => setDrawer('write'));
+
+	const atCap = tabs.tabs.length >= MAX_QUERY_TABS;
+	const add = (): void => {
+		if (atCap) announce(TAB_CAP_TEXT);
+		else setTabs(addQueryTab);
+	};
+	const remove = (id: string): void => {
+		panes.current[id]?.drop();
+		setTabs((state) => closeQueryTab(state, id));
+	};
+	const close = (id: string): void => {
+		const tab = tabs.tabs.find((t) => t.id === id);
+		if (tab && panes.current[id]?.unrun()) setClosing(tab);
+		else remove(id);
+	};
+
+	const notice = !session
+		? { title: 'Not connected', description: 'Connect to a RocketRide server to query this node.' }
+		: !probe
+			? { title: endpoint.nodeName, description: 'Checking the node…' }
+			: probeNotice(probe, endpoint.nodeName);
+	// The tabs stay mounted behind the notice, so a reconnect keeps their text and runs.
+	return (
+		<div style={styles.frame}>
+			{notice ? (
+				<div style={styles.center}><EmptyState icon={<GraphIcon />} title={notice.title} description={notice.description} /></div>
+			) : (
+				<TabControl
+					menu={{ entries: tabs.tabs }}
+					activeId={tabs.activeId}
+					onSelect={(id: string) => setTabs((state) => ({ ...state, activeId: id }))}
+					onClose={tabs.tabs.length > 1 ? close : undefined}
+					onAdd={add}
+					addLabel="New query tab"
+					trailing={atCap ? <span style={styles.count}>{TAB_CAP_TEXT}</span> : undefined}
+				/>
+			)}
+			{tabs.tabs.map((tab) => (
+				<QueryPane key={tab.id} endpoint={endpoint} session={session} dialect={dialect} completion={completion} writes={writes} drawer={drawer} setDrawer={setDrawer} tab={tab} active={!notice && tab.id === tabs.activeId} panes={panes} />
+			))}
+			{closing !== null && (
+				<ConfirmDialog
+					title={`Close ${closing.label}?`}
+					message="This tab holds text that has not been run. Closing the tab discards it."
+					confirmLabel="Close tab"
+					onConfirm={() => {
+						remove(closing.id);
+						setClosing(null);
+					}}
+					onCancel={() => setClosing(null)}
 				/>
 			)}
 		</div>

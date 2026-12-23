@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV1 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-22T23:59:25.310Z
-// Source commit: d29269c73df51822e028a3a0c591530b2b2a28ee
+// Generated:     2026-12-23T00:03:56.474Z
+// Source commit: b31d253c9317f3ca5642b25e06f854062ca8ebac
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -1056,10 +1056,10 @@ export declare class DAPException extends Error {
      * Machine-readable error code sent by the server, when the failure has one.
      *
      * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
-     * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
-     * cannot run on the connection they name, listed in `missing`, with
-     * `authUrl`); classify on it rather than on the message text, which
-     * is written for people and may be reworded.
+     * `TASK_COMPLETED`, `TASK_STOPPED` (also a data request to a task that is
+     * stopping); `TASK_AUTH_REQUIRED` when nodes cannot run on the connection
+     * they name, listed in `missing`, with `authUrl`); classify on it rather
+     * than on the message text, which is written for people and may be reworded.
      */
     readonly code?: string;
     /**
@@ -18199,6 +18199,16 @@ export interface ITabControlProps {
      * neither drag sources nor drop targets. Optional.
      */
     onReorder?: (dragId: string, targetId: string, position: "before" | "after") => void;
+    /**
+     * Fired with an entry id when the user asks to close that tab. Shows a
+     * close button beside each tab and lets Delete close the focused tab.
+     * The host removes the entry and picks the next active one. Optional.
+     */
+    onClose?: (id: string) => void;
+    /** Fired when the user presses the add button shown after the tabs. Optional. */
+    onAdd?: () => void;
+    /** Accessible name and tooltip of the add button. Optional; default 'Add tab'. */
+    addLabel?: string;
 }
 /**
  * Renders a ViewMenu as the top page strip.
@@ -18206,7 +18216,7 @@ export interface ITabControlProps {
  * @param props - {@link ITabControlProps}.
  * @returns The strip element.
  */
-export declare function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onReorder }: ITabControlProps): React$1.ReactElement;
+export declare function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onReorder, onClose, onAdd, addLabel }: ITabControlProps): React$1.ReactElement;
 /** One page body in the stack, keyed by its entry id in the panels map. */
 export interface ITabPanelPanel {
     /** The panel's rendered content. */

@@ -89,8 +89,9 @@ const OPTIONS: MonacoNS.editor.IStandaloneEditorConstructionOptions = {
  * @param editor - The editor showing the query.
  * @param monaco - The Monaco namespace the editor was made with.
  * @param mark - The failure to mark, or null for none.
+ * @param focus - Whether to focus the editor at the caret.
  */
-export function showFailureMark(editor: MonacoNS.editor.ICodeEditor, monaco: Monaco, mark: CypherMark | null): void {
+export function showFailureMark(editor: MonacoNS.editor.ICodeEditor, monaco: Monaco, mark: CypherMark | null, focus = true): void {
 	const model = editor.getModel();
 	if (!model) return;
 	if (!mark) {
@@ -111,7 +112,7 @@ export function showFailureMark(editor: MonacoNS.editor.ICodeEditor, monaco: Mon
 	const caret = model.getPositionAt(at);
 	editor.setPosition(caret);
 	editor.revealPositionInCenterIfOutsideViewport(caret);
-	editor.focus();
+	if (focus) editor.focus();
 }
 
 /**
@@ -139,10 +140,10 @@ export const CypherEditor: React.FC<CypherEditorProps> = ({ value, onChange, onR
 		if (modelUri) setCompletionContext(modelUri, completion);
 	}, [modelUri, completion]);
 
-	const showMark = useCallback(() => {
+	const showMark = useCallback((focus = true) => {
 		const editor = editorRef.current;
 		const monaco = monacoRef.current;
-		if (editor && monaco) showFailureMark(editor, monaco, markRef.current);
+		if (editor && monaco) showFailureMark(editor, monaco, markRef.current, focus);
 	}, []);
 
 	useEffect(() => { showMark(); }, [mark, showMark]);
@@ -169,8 +170,8 @@ export const CypherEditor: React.FC<CypherEditorProps> = ({ value, onChange, onR
 			keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
 			run: () => { onRunRef.current(); },
 		});
-		// A mark that landed before Monaco loaded.
-		showMark();
+		// A mark that landed before Monaco loaded, or was kept while the query tab was hidden; unfocused, so showing a tab leaves focus on the tab strip.
+		showMark(false);
 	}, [showMark]);
 
 	return (
