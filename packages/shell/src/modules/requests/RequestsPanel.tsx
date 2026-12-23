@@ -38,8 +38,8 @@ import { ConnectionManager } from '../../connection/connection';
 import { useAuthUser } from '../../hooks/useAuthUser';
 import { commonStyles } from '../../themes/styles';
 import { installKeyboardMode } from '../../util/keyboardMode';
-import { isAgent } from '../desktop/launch';
-import { TileIcon, tileToneOf } from '../desktop/TileIcon';
+import { isAgent } from '../tiles/launch';
+import { TileIcon, tileToneOf } from '../tiles/TileIcon';
 import { requestLine } from './requestRule';
 import { approve, decline, shareWithTeam, takeApproved } from './requestsActions';
 
@@ -52,22 +52,22 @@ const SHEET_ID = 'rr-dk-req-css';
 /** The rows' look: hover and focus rules cannot be inline. */
 const CSS = [
 	'.rr-dk-req-error{margin-bottom:16px}',
-	'.rr-dk-req-card{padding:4px 20px;border-radius:var(--rr-ui-radius,12px);background:var(--rr-ui-card-bg,var(--k-tile,#fff));box-shadow:0 0 0 1px var(--rr-ui-card-border,var(--k-line,rgba(10,10,10,.1)))}',
-	'.rr-dk-req-row{display:grid;grid-template-columns:32px minmax(0,1fr);grid-column-gap:12px;column-gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--k-line,rgba(10,10,10,.1));font-family:var(--rr-ui-font,var(--rr-font-family))}',
+	'.rr-dk-req-card{padding:4px 20px;border-radius:12px;background:var(--rr-bg-card);box-shadow:0 0 0 1px var(--rr-border)}',
+	'.rr-dk-req-row{display:grid;grid-template-columns:32px minmax(0,1fr);grid-column-gap:12px;column-gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--rr-border);font-family:var(--rr-font-family)}',
 	'.rr-dk-req-row:first-child{border-top:0;padding-top:0}',
 	'.rr-dk-req-main{min-width:0}',
 	'.rr-dk-req-name{display:block;font-size:13px;font-weight:600;line-height:1.5;color:var(--rr-text-primary)}',
 	'.rr-dk-req-meta{display:block;margin-top:2px;font-size:12px;line-height:1.45;color:var(--rr-text-secondary)}',
 	'.rr-dk-req-acts{display:flex;flex-wrap:wrap;margin-top:8px}',
 	'.rr-dk-req-acts>*+*{margin-left:8px}',
-	'.rr-dk-req-btn{display:inline-flex;align-items:center;justify-content:center;height:var(--rr-ui-btn-h,28px);padding:0 10px;border-radius:var(--rr-ui-radius-sm,8px);border:1px solid var(--k-line-2,rgba(10,10,10,.2));background:var(--k-tile,#fff);color:var(--rr-text-primary);font-family:var(--rr-ui-font,var(--rr-font-family));font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background .15s,transform .1s,opacity .15s}',
-	'.rr-dk-req-btn:hover{background:var(--k-panel,#f6f5f1)}',
+	'.rr-dk-req-btn{display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--rr-border-hover);background:var(--rr-bg-card);color:var(--rr-text-primary);font-family:var(--rr-font-family);font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background .15s,transform .1s,opacity .15s}',
+	'.rr-dk-req-btn:hover{background:var(--rr-bg-panel)}',
 	'.rr-dk-req-btn:active{transform:scale(.97)}',
 	'.rr-dk-req-btn[disabled]{opacity:.45;cursor:default;transform:none}',
-	'.rr-dk-req-btn.is-ink{background:var(--rr-ui-primary-bg,var(--k-ink,#0a0a0a));border-color:var(--rr-ui-primary-bg,var(--k-ink,#0a0a0a));color:var(--rr-ui-primary-fg,var(--k-on-ink,#f0efe9))}',
+	'.rr-dk-req-btn.is-ink{background:var(--rr-text-primary);border-color:var(--rr-text-primary);color:var(--rr-bg-default)}',
 	'.rr-dk-req-btn.is-ink:hover{opacity:.88}',
 	'.rr-dk-req-btn:focus{outline:none}',
-	'[data-rr-kbd] .rr-dk-req-btn:focus{outline:2px solid var(--rr-border-focus,#0089b8);outline-offset:2px}',
+	'[data-rr-kbd] .rr-dk-req-btn:focus{outline:2px solid var(--rr-border-focus);outline-offset:2px}',
 	'@media (max-width:600px){.rr-dk-req-card{padding:4px 16px}.rr-dk-req-btn{height:36px}}',
 ].join('');
 
