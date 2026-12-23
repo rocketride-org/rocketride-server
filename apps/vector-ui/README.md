@@ -45,7 +45,10 @@ app.
 A host can also open the tool on one node of a pipeline, with no saved
 connection: the document key is `<address>/<nodeId>`. The tool shows the node's
 Overview if the pipeline lists it as a store that answers tool calls, and says
-so in one sentence if not. No vector store node offers a button for this yet.
+so in one sentence if not. In a pipeline run from the canvas, a RocketRide
+vector store node (`rocketride_vector`) with **Expose as tools** on shows an
+**Explore** button that opens the tool on that node, from the first request the
+run handles. No other store has the button yet.
 
 ## Overview
 

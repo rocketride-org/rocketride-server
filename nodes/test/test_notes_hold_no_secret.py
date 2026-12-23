@@ -59,7 +59,7 @@ def test_the_note_emitters_are_found():
     """The search finds the nodes known to publish notes, so an empty result can never pass for a clean one."""
     names = {path.parent.name + '/' + path.name for path in _emitters()}
     assert {'telegram/IEndpoint.py', 'discord/IEndpoint.py', 'webhook/IEndpoint.py'} <= names, names
-    assert any(path.name == 'db_instance_base.py' for path in _emitters()), names
+    assert any(path.name == 'open_tool.py' for path in _emitters()), names
 
 
 @pytest.mark.parametrize('path', _emitters(), ids=lambda path: f'{path.parent.name}/{path.name}')

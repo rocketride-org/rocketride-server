@@ -746,10 +746,10 @@ def test_begin_instance_publishes_the_open_tool_note_once_per_control(monkeypatc
     """The first binding of a control publishes rocketride.sql for this node;
     later bindings of the same control (new instances, same IGlobal) stay quiet.
     """
-    from ai.common.database import db_instance_base
+    from ai.common import open_tool
 
     sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda notes: sent.append(notes))
+    monkeypatch.setattr(open_tool, 'monitorUser', lambda notes: sent.append(notes))
     glb = _open_tool_global('postgres_1')
     _sql_instance(glb).beginInstance()
     _sql_instance(glb).beginInstance()
@@ -764,10 +764,10 @@ def test_begin_instance_publishes_the_open_tool_note_once_per_control(monkeypatc
 
 def test_begin_instance_without_an_identity_publishes_nothing(monkeypatch):
     """A global with no identity record (a bare fixture) costs no note and no error."""
-    from ai.common.database import db_instance_base
+    from ai.common import open_tool
 
     sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
+    monkeypatch.setattr(open_tool, 'monitorUser', lambda *a: sent.append(a))
     _sql_instance(_FakeGlobal()).beginInstance()
     _sql_instance(_open_tool_global('')).beginInstance()
     assert sent == []
@@ -778,10 +778,10 @@ def test_begin_instance_marks_the_control_announced_only_after_the_note_went_out
     refusing) leaves the control unannounced, so a later binding publishes;
     once one succeeded, the following bindings stay quiet.
     """
-    from ai.common.database import db_instance_base
+    from ai.common import open_tool
 
     sent = []
-    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
+    monkeypatch.setattr(open_tool, 'monitorUser', lambda *a: sent.append(a))
     # No identity: nothing sent, nothing marked
     bare = _FakeGlobal()
     _sql_instance(bare).beginInstance()
@@ -792,11 +792,11 @@ def test_begin_instance_marks_the_control_announced_only_after_the_note_went_out
     def refuse(*a):
         raise RuntimeError('no monitor')
 
-    monkeypatch.setattr(db_instance_base, 'monitorUser', refuse)
+    monkeypatch.setattr(open_tool, 'monitorUser', refuse)
     _sql_instance(glb).beginInstance()
     assert not getattr(glb, 'open_tool_announced', False)
     # The next binding publishes and marks; the one after is a duplicate and stays quiet
-    monkeypatch.setattr(db_instance_base, 'monitorUser', lambda *a: sent.append(a))
+    monkeypatch.setattr(open_tool, 'monitorUser', lambda *a: sent.append(a))
     _sql_instance(glb).beginInstance()
     _sql_instance(glb).beginInstance()
     assert len(sent) == 1 and glb.open_tool_announced is True
