@@ -151,6 +151,26 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
 Runs reach the store through a bus from `createRunEvents()`: the runner calls
 `emitRun(endpointKey, entry)` and never knows whether history is on.
 
+## Saved queries
+
+`createSavedQueriesStore({ prefKey, textField, noun, comment, sizeAcross })`
+keeps named query text per connection in workspace prefs. SQL passes
+`sql.savedQueries`, the `sql` field, `statement`, `--` and `'all'`
+(`apps/sql-ui/src/sql/savedQueries.ts`).
+
+- Each edit re-reads the key, applies one change and writes it, then reads
+  it back: a write dropped where no prefs provider is mounted is refused
+  with "Not saved: preferences are not available here."
+- Bounds: 50 shown per connection, 16,384 characters of text, 120 of name,
+  256 KB. `'connection'` counts the size of what this connection's drawer
+  shows; `'all'` counts the whole key. Only a change that grows the counted
+  size is refused, so a full list can still be tidied.
+- Reads apply the same bounds; entries this build cannot read are kept.
+
+`SavedQueriesPanel` is the drawer over a store (`store`, `endpoint`,
+`editorText`, `onOpen`, `persistKey`, `privacyNotice`); the view decides
+whether opening one over unrun text asks first.
+
 ## Announcer
 
 `announce(text)` speaks a short outcome politely; repeating a sentence still

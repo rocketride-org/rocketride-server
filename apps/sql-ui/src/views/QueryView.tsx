@@ -51,7 +51,7 @@ import type { CSSProperties } from 'react';
 import { usePrefs } from 'shell';
 import type { GridCellComponent, GridColumnDefinition } from 'shell';
 import { Banner, Button, Card, CardDataGrid, ConfirmDialog, ContentHeader, EmptyState, StatusBadge, ToggleGroup, commonStyles, monoEl, mutedEl } from 'shell';
-import { StatementStrip } from 'shared/explorer';
+import { SavedQueriesPanel, StatementStrip } from 'shared/explorer';
 import type { SqlEndpoint, SqlDialect } from '../connect';
 import { useSchema } from '../schema/schemaStore';
 import { useSqlEnv } from '../sqlEnv';
@@ -81,6 +81,7 @@ import { inferColumnTypes } from '../sql/resultTypes';
 import { buildCompletionModel } from '../sql/completion';
 import { buildExplain } from '../sql/explain';
 import { invalidateCounts } from '../sql/countCache';
+import { SAVED_PRIVACY_NOTICE, savedQueries } from '../sql/savedQueries';
 import { emitRun } from '../history/runEvents';
 import type { HistoryEntry } from '../history/types';
 import { DatabaseIcon } from '../icons';
@@ -376,6 +377,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 
 	// ── Drawers + dialogs ────────────────────────────────────────────────────
 	const [historyOpen, setHistoryOpen] = useState(false);
+	const [savedOpen, setSavedOpen] = useState(false);
 	const [explainOpen, setExplainOpen] = useState(false);
 	const [explainSql, setExplainSql] = useState('');
 	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
@@ -966,9 +968,18 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 							pressed={historyOpen}
 							ariaExpanded={historyOpen}
 							title="Show the statements run on this database"
-							onClick={() => setHistoryOpen((open) => !open)}
+							onClick={() => { setSavedOpen(false); setHistoryOpen((open) => !open); }}
 						>
 							History
+						</Button>
+						<Button
+							variant="ghost"
+							pressed={savedOpen}
+							ariaExpanded={savedOpen}
+							title="Save the editor's statement, or open one saved on this database"
+							onClick={() => { setHistoryOpen(false); setSavedOpen((open) => !open); }}
+						>
+							Saved
 						</Button>
 						<Button
 							variant="secondary"
@@ -1142,6 +1153,18 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				onClose={() => setHistoryOpen(false)}
 				onLoadIntoEditor={loadIntoEditor}
 				onRerun={rerunEntry}
+			/>
+
+			{/* Statements saved on this database. */}
+			<SavedQueriesPanel
+				store={savedQueries}
+				endpoint={endpoint}
+				open={savedOpen}
+				onClose={() => setSavedOpen(false)}
+				editorText={sql}
+				onOpen={loadIntoEditor}
+				persistKey="sqlSavedWidth"
+				privacyNotice={SAVED_PRIVACY_NOTICE}
 			/>
 
 			{/* The database's plan for the statement Run would send. Mounted
