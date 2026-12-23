@@ -37,7 +37,7 @@ type Source = { kind: 'reading' } | { kind: 'failed'; message: string } | { kind
 /** The last question and what became of it. */
 type Turn = { question: string } & ({ kind: 'asking' } | { kind: 'failed'; message: string } | { kind: 'answered'; answers: string[] });
 
-/** The longest question sent: the most text the explorers' history keeps of one entry. */
+/** The longest question sent: the most text the history keeps of one entry, so none is stored cut. */
 const MAX_QUESTION_CHARS = DEFAULT_HISTORY_LIMITS.maxTextChars;
 
 /** What a failure says. */
@@ -150,7 +150,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 						{turn.kind === 'answered' && turn.answers.map((answer, idx) => <div key={idx} style={styles.answer}><Answer content={answer} /></div>)}
 					</div>
 				)}
-				<QuestionHistory conn={conn} onChoose={(question) => { setDraft(question); box.current?.focus(); }} />
+				<QuestionHistory conn={conn} onChoose={(question) => { setDraft(question); box.current?.focus(); }} onEmpty={() => box.current?.focus()} />
 			</>
 		);
 	}

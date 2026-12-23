@@ -15,6 +15,7 @@ import { useSyncExternalStore } from 'react';
 import { createSavedConnectionsStore, endpointFromChoice } from 'shared/explorer';
 import type { SavedConnectionBase } from 'shared/explorer';
 import type { IPipeChoice } from 'shared/components/pipe-picker';
+import { forgetConnection } from './history';
 
 /** A connection bound to a store node: the address the call is made on and the node to call. */
 export interface SavedVectorConnection extends SavedConnectionBase {
@@ -65,7 +66,7 @@ function setDeletes(next: ReadonlyMap<string, Promise<void>>): void {
 }
 
 /**
- * Removes a connection. A delete already on its way is not sent again.
+ * Removes a connection, and its history once it is gone. A delete already on its way is not sent again.
  *
  * @param id - The connection's id.
  * @returns Resolves once the write landed; rejects, with the list unchanged, when it failed.
@@ -73,7 +74,7 @@ function setDeletes(next: ReadonlyMap<string, Promise<void>>): void {
 export function deleteSavedConnection(id: string): Promise<void> {
 	const sent = deletes.get(id);
 	if (sent) return sent;
-	const written = store.remove(id).finally(() => {
+	const written = store.remove(id).then(() => forgetConnection(id)).finally(() => {
 		if (deletes.get(id) === written) setDeletes(new Map([...deletes].filter(([other]) => other !== id)));
 	});
 	setDeletes(new Map(deletes).set(id, written));

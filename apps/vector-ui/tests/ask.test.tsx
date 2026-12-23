@@ -223,7 +223,8 @@ describe('asking', () => {
 			await ask('Nest?');
 			assert.match(text(), /could not be formatted/);
 			assert.ok(text().includes(nested));
-			assert.ok(!elements().some((e) => ['BLOCKQUOTE', 'LI'].includes(e.tagName)));
+			// The history's own list items hold buttons.
+			assert.ok(!elements().some((e) => ['BLOCKQUOTE', 'LI'].includes(e.tagName) && !elementsUnder(e).some((inner) => inner.tagName === 'BUTTON')));
 		}
 		reply = () => answers(`${'>'.repeat(100)}a\n\n${'-'.repeat(300)}`);
 		await ask('Less?');

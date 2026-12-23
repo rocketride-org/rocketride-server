@@ -84,7 +84,18 @@ Deleting a connection deletes its history.
 Only the question's text and its time are saved, never the answer. They are
 kept per user on the server you are connected to, in
 `.workspace/rocketride.vector.history.json`: the last 100 questions of each
-connection, with less kept when the whole file would pass 256 KiB. The same
-question asked twice in a row is one entry, and a question over 8 KiB is cut.
-If the history cannot be saved, a line under its heading says why, and asking
-goes on.
+connection, with the oldest dropped when the whole file would pass 262,144
+characters. The same question asked twice in a row is one entry.
+
+Two windows can be open at once: each change is made to the file as it is at
+that moment, so both windows' questions are kept and a deleted one stays
+deleted. A window shows the other's changes after its own next change or a
+reload.
+
+If the history cannot be saved or read, a line under its heading says why, and
+asking goes on; the change is tried again with the next one. A file the app
+does not recognise, such as one a newer version wrote, is left as it is.
+
+Only the app reads and writes that file. Where the Ask page is shown outside
+it, as in a dev tool, questions stay in memory until the page is reloaded, and
+the line under the heading says so.

@@ -7,8 +7,8 @@
 
 export { askQuestion, findChatSource } from './chat';
 export {
-	clearQuestions, closeHistory, forgetQuestion, keepHistoryOf, loadHistory,
-	recordQuestion, useHistoryLoaded, useHistoryProblem, useQuestions,
+	clearQuestions, closeHistory, forgetQuestion, loadHistory,
+	recordQuestion, useHistoryIsFile, useHistoryProblem, useQuestions,
 } from './history';
 export { STORE_CLASS_TYPE, pickerClient } from './pickerClient';
 export { readStats, readWriteAccess } from './session';

@@ -26,10 +26,16 @@ const h = React.createElement;
 /** A plain button. */
 const button = (key, label, onClick, disabled) => h('button', { key, type: 'button', onClick, disabled }, label);
 
-/** One tab per open editor, carrying its label. */
+/** One tab per open editor, carrying its label, and the button that closes it. */
 const DocTabs = ({ docs, groupId }) => {
 	const { groups, editors } = docs.getState();
-	return h('div', null, groups[groupId].editorIds.map((id) => h('div', { key: id, role: 'tab' }, editors[id].label)));
+	return h('div', null, groups[groupId].editorIds.map((id) => h(React.Fragment, { key: id },
+		h('div', { role: 'tab' }, editors[id].label),
+		h('button', {
+			type: 'button',
+			'aria-label': `Close ${editors[id].label}`,
+			onClick: () => docs.closeEditor(id),
+		}))));
 };
 
 /** Every group's pane, side by side. */
