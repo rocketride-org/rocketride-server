@@ -35,6 +35,7 @@ import type { CSSProperties } from 'react';
 import { Banner, Button, ConfirmDialog, DetailPanel, EmptyState, Section, usePrefs } from 'shell';
 import { announce } from 'shared/explorer';
 import type { GraphSession } from '../connect';
+import { parseSchema } from '../graph/schemaView';
 import { LABEL_COLORS, LABEL_SIZES, STYLES_PREF, editStyles, stylesFor } from '../userData/styles';
 import type { LabelSize, LabelStyle, StyleEdit } from '../userData/styles';
 
@@ -55,22 +56,14 @@ interface SchemaLabel {
 	properties: string[];
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /**
- * The labels of a `get_schema` answer (`{ labels, nodes: { [label]: [{ property }] } }`).
- * Never throws: an answer of another shape has no labels.
+ * The labels of a `get_schema` answer, in its order. Never throws.
  *
  * @param answer - The answer, as sent.
- * @returns The labels, in the answer's order.
+ * @returns The labels and their property names.
  */
 function schemaLabels(answer: unknown): SchemaLabel[] {
-	if (!isObject(answer) || !Array.isArray(answer.labels)) return [];
-	const nodes = isObject(answer.nodes) ? answer.nodes : {};
-	return answer.labels.filter((label): label is string => typeof label === 'string' && label !== '').map((label) => {
-		const props = Object.hasOwn(nodes, label) && Array.isArray(nodes[label]) ? nodes[label] as unknown[] : [];
-		return { label, properties: props.flatMap((p) => (isObject(p) && typeof p.property === 'string' ? [p.property] : [])) };
-	});
+	return parseSchema(answer).labels.map(({ name, properties }) => ({ label: name, properties: properties.map((p) => p.name) }));
 }
 
 /** Props for the {@link StylesPanel} component. */
