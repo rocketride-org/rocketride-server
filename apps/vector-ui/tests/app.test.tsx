@@ -38,6 +38,8 @@ let page: FakePage;
 let root: Root;
 let file: unknown;
 let writeFails: boolean;
+/** What a write waits on, when a test holds it. */
+let writeGate: Promise<void> | undefined;
 let calls: ToolCall[];
 let answer: (call: ToolCall) => unknown;
 
@@ -46,6 +48,7 @@ const CLIENT = {
 	fsReadJson: async () => structuredClone(file),
 	fsWriteJson: async (path: string, value: unknown) => {
 		assert.equal(path, PATH);
+		await writeGate;
 		if (writeFails) throw new Error('disk full');
 		file = structuredClone(value);
 	},
@@ -57,6 +60,9 @@ const CLIENT = {
 const elements = (): FakeElement[] => elementsUnder(page.document.body);
 const text = (): string => page.document.body.textContent;
 const tabs = (): string[] => elements().filter((e) => e.getAttribute('role') === 'tab').map((e) => e.textContent);
+const dialogs = (): FakeElement[] => elements().filter((e) => e.getAttribute('role') === 'dialog');
+/** The names in the sidebar's list, read from each row's edit button. */
+const rows = (): string[] => elements().map((e) => e.getAttribute('aria-label') ?? '').filter((label) => label.startsWith('Edit ')).map((label) => label.slice('Edit '.length));
 const buttons = (label: string): FakeElement[] => elements().filter((e) => e.tagName === 'BUTTON' && (e.getAttribute('aria-label') ?? e.textContent) === label);
 
 /** Runs one step and lets the calls it starts settle. */
@@ -87,6 +93,7 @@ async function open(stored: unknown[]): Promise<void> {
 beforeEach(() => {
 	page = installFakeDom();
 	writeFails = false;
+	writeGate = undefined;
 	calls = [];
 	answer = (call) => (call.tool === 'stats' ? STATS : WRITES_ON);
 	(globalThis as { __shellTestClient?: unknown }).__shellTestClient = CLIENT;
@@ -128,6 +135,25 @@ describe('the app', () => {
 		await press('Save');
 		assert.match(text(), /could not be saved: disk full/);
 		assert.ok(nameField());
+	});
+
+	it('after a failed save the list is what the file has', async () => {
+		await open([DOCS, COPY]);
+		await press('Docs');
+		await press('Edit Docs');
+		await act(() => { propsOf(nameField()).onChange!({ target: { value: 'Manuals' } }); });
+		writeFails = true;
+		await press('Save');
+		assert.deepEqual(rows(), ['Docs', 'Copy']);
+		await press('Cancel');
+		assert.deepEqual(rows(), ['Docs', 'Copy']);
+		assert.deepEqual(tabs(), ['Docs']);
+
+		// The next write that lands does not carry the failed one.
+		writeFails = false;
+		await press('Delete Copy');
+		await press('Delete');
+		assert.deepEqual(file, [DOCS]);
 	});
 });
 
@@ -255,5 +281,39 @@ describe('the tabs', () => {
 		await press('Delete');
 		assert.deepEqual(file, [COPY]);
 		assert.deepEqual(tabs(), ['Copy']);
+		assert.equal(dialogs().length, 0);
+	});
+
+	it('a failed delete tells the user and keeps the row and its tab', async () => {
+		await open([DOCS, COPY]);
+		await press('Docs');
+		writeFails = true;
+		await press('Delete Docs');
+		await press('Delete');
+		assert.match(text(), /"Docs" could not be deleted: disk full/);
+		assert.deepEqual(rows(), ['Docs', 'Copy']);
+		assert.deepEqual(tabs(), ['Docs']);
+
+		// The dialog is still open, so the delete can be tried again.
+		writeFails = false;
+		await press('Delete');
+		assert.deepEqual(file, [COPY]);
+		assert.deepEqual(rows(), ['Copy']);
+		assert.deepEqual(tabs(), []);
+		assert.equal(dialogs().length, 0);
+	});
+
+	it('a delete that fails after its dialog was dismissed still tells the user', async () => {
+		await open([DOCS]);
+		let failWrite = (): void => undefined;
+		writeGate = new Promise((_resolve, reject) => { failWrite = () => reject(new Error('disk full')); });
+		await press('Delete Docs');
+		await press('Delete');
+		assert.equal(buttons('Deleting…').length, 1);
+		await press('Cancel');
+		assert.equal(dialogs().length, 0);
+		await act(() => failWrite());
+		assert.match(text(), /"Docs" could not be deleted: disk full/);
+		assert.deepEqual(rows(), ['Docs']);
 	});
 });

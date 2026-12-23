@@ -50,7 +50,7 @@ export const loadSavedConnections = store.load;
 export const resetSavedConnections = store.reset;
 /** Inserts or replaces a connection by id; resolves once the write landed, rejects when it failed. */
 export const upsertSavedConnection = store.upsert;
-/** Removes a connection from the list. */
+/** Removes a connection by id; resolves once the write landed, rejects with the list unchanged when it failed. */
 export const deleteSavedConnection = store.remove;
 /** Subscribes to the list. */
 export const useSavedConnections = store.useList;
