@@ -17,8 +17,8 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { acquireOverlayLayer, isTopOverlayLayer, releaseOverlayLayer, trapFocus } from '../../components/modal/Modal';
 import { useViewportSize } from '../../hooks/useViewportSize';
-import { SHEET, injectSheetStyles } from '../desktop/TileInfo';
-import { TileIcon } from '../desktop/TileIcon';
+import { SHEET, injectSheetStyles } from '../../components/sheet/sheetStyles';
+import { TileIcon } from '../tiles/TileIcon';
 import type { CheckoutSummary } from './summary';
 
 /** Id of the injected stylesheet. */
@@ -36,7 +36,7 @@ const C = {
 	ink: 'is-ink',
 } as const;
 
-const LINE = 'var(--k-line,rgba(10,10,10,.1))';
+const LINE = 'var(--rr-border)';
 
 const CSS = [
 	`.${C.by}{margin:0;font-size:13px;line-height:1.5;color:var(--rr-text-secondary)}`,
@@ -50,13 +50,13 @@ const CSS = [
 	`.${C.actions}>.${C.btn}+.${C.btn}{margin-left:8px}`,
 	`.${C.actions}.${C.stack}{flex-direction:column;margin-top:16px}`,
 	`.${C.actions}.${C.stack}>.${C.btn}+.${C.btn}{margin-left:0;margin-top:8px}`,
-	`.${C.btn}{display:block;min-width:0;max-width:100%;height:32px;margin:0;padding:0 12px;box-sizing:border-box;border:1px solid var(--k-line-2,rgba(10,10,10,.2));border-radius:8px;background:var(--k-tile,#fff);color:var(--rr-text-primary);font-family:inherit;font-size:13px;font-weight:600;line-height:30px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;outline:none;transition:background-color .15s,transform .1s,opacity .15s}`,
-	`.${C.btn}:hover{background:var(--k-panel,#f6f5f1)}`,
+	`.${C.btn}{display:block;min-width:0;max-width:100%;height:32px;margin:0;padding:0 12px;box-sizing:border-box;border:1px solid var(--rr-border-hover);border-radius:8px;background:var(--rr-bg-card);color:var(--rr-text-primary);font-family:inherit;font-size:13px;font-weight:600;line-height:30px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;outline:none;transition:background-color .15s,transform .1s,opacity .15s}`,
+	`.${C.btn}:hover{background:var(--rr-bg-panel)}`,
 	`.${C.btn}:active{-webkit-transform:scale(.97);transform:scale(.97)}`,
-	`.${C.btn}.${C.ink}{border-color:var(--k-ink,#0a0a0a);background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9)}`,
+	`.${C.btn}.${C.ink}{border-color:var(--rr-text-primary);background:var(--rr-text-primary);color:var(--rr-bg-default)}`,
 	`.${C.btn}.${C.ink}:hover{opacity:.88}`,
 	`.${C.stack} .${C.btn}{width:100%;height:40px;line-height:38px}`,
-	`[data-rr-kbd] .${C.btn}:focus{outline:2px solid var(--rr-border-focus,#0089b8);outline-offset:2px}`,
+	`[data-rr-kbd] .${C.btn}:focus{outline:2px solid var(--rr-border-focus);outline-offset:2px}`,
 ].join('');
 
 /** Inject the sheet's stylesheet once per document. */
