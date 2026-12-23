@@ -2,6 +2,7 @@
 	"title": "Authoritative Overlay",
 	"version": "1.0.0",
 	"protocol": "rocketride.authoritative_overlay://",
+	"permission": "read",
 	"classType": [
 		"guard"
 	],

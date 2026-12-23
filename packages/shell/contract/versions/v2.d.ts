@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV2 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T20:02:03.718Z
-// Source commit: 761723e57387d789537bb3940592a917fc4ffb7a
+// Generated:     2026-12-23T18:51:43.596Z
+// Source commit: 3c41d644f3a97f5ab05fe609bda50c77a7ccf528
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -729,6 +729,8 @@ export interface ServiceSummary {
      * own. Declared by sources only; a source that declares none is a scan.
      */
     sourceKind?: "request" | "listener" | "scan";
+    /** The most the node can do with any settings; a node that declares none counts as `destructive`. */
+    permission?: "read" | "write" | "destructive";
     /** Tile/card rendering hint for the pipeline editor. */
     tile?: Record<string, unknown>;
     /**
@@ -1378,6 +1380,8 @@ export interface DocFilter {
     nodeId?: string;
     /** Filter to documents from a specific parent file or folder path. */
     parent?: string;
+    /** Only return documents whose parent is one of these paths. An empty list returns none. */
+    parents?: string[];
     /** Filter to documents with names matching this pattern. */
     name?: string;
     /** Only return documents the user has these permission levels for. Respects access controls. */
@@ -1576,12 +1580,6 @@ export interface PIPELINE_RESULT {
      */
     result_types?: Record<string, string>;
     /**
-     * Why the agent's run stopped, when an agent answered and reported it: 'done', or why the
-     * answer is not a finished one ('max_waves', 'empty_plan', 'error'). With several agent
-     * answers, the first reason other than 'done'. `Answer.fromResult` reads it as `agentStopReason`.
-     */
-    stop_reason?: string;
-    /**
      * Dynamic fields containing processed data based on result_types mapping.
      *
      * Field names and types are determined by the result_types object:
@@ -1671,14 +1669,11 @@ export interface AssistantMessage {
 export type Message = UserMessage | AssistantMessage;
 export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal";
 /**
- * Why a question produced no answer. `tools_unsupported` and `invalid_request` are decided
+ * Why a turn produced no message. `tools_unsupported` and `invalid_request` are decided
  * before any provider call. `invalid_request` means two tool names become the same provider
  * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
  * A Question sent with a broken turn rule is refused when the engine reads it.
- * `provider_error` means the model call failed. For a turn it gives only the exception
- * type, and the full text is in the engine log; for a plain question it also gives the
- * provider's message, with keys and URLs removed. An agent's failed run has this code
- * too, whatever failed, and `message` says why.
+ * `provider_error` gives only the exception type; the full text is in the engine log.
  * A value the node's connection does not allow (a model it does not list) is an
  * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
  * call, and `message` is the server's sentence naming the connection.
@@ -1745,22 +1740,14 @@ export declare class Answer {
     message?: AssistantMessage;
     /** Why the model stopped. `tool_use` means `toolCalls` are waiting for results. */
     stopReason?: StopReason;
-    /** Set, with no text, when the model call or the agent's run failed. */
+    /** Set instead of `message` when the turn failed. */
     error?: AnswerError;
     /** Token usage of the turn. */
     tokens?: Record<string, unknown>;
-    /**
-     * Why an agent's run stopped, when the agent reports it: `done`, or why the answer is not
-     * a finished one, such as `max_waves` or `error`. Read from the result's `stop_reason`.
-     */
-    agentStopReason?: string;
     constructor(expectJson?: boolean);
     /**
-     * Read the answer a `client.chat()` call returned (the last entry under `key`). For a turn,
-     * `message` and `stopReason` are set. When the model call or the agent's run failed, `error`
-     * is set and there is no text. A JSON answer (any other object or array) gives a JSON Answer;
-     * otherwise it is a text Answer. `agentStopReason` is the result's `stop_reason`, when an
-     * agent reported one.
+     * Read the answer a turn-mode `client.chat()` call returned (the last entry under `key`).
+     * A text entry, which an engine that predates turn mode returns, gives a text Answer.
      */
     static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
     /** The calls in this turn, in the order the model made them. Empty for a text answer. */
@@ -3101,6 +3088,8 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
+    /** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
+    tool?: boolean;
     /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
     items?: {
         type: string;
@@ -3118,10 +3107,20 @@ export interface PipeInterfaces {
     name?: string;
     /** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
     teamId?: string;
+    /** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
+    app?: AppPipeRef;
+    /** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
+    runKind?: "dev" | "deploy";
     /** The map. */
     interfaces: PipeInterfaceMap;
     /** What each source is, by its address; absent on a server that predates it. */
     sources?: PipeSourceMap;
+    /**
+     * The most the pipeline can do with any settings: the most permissive of its
+     * nodes'. A node that declares none, one you are not served, and a node a
+     * user published count as `destructive`. Absent on a server that predates it.
+     */
+    permission?: "read" | "write" | "destructive";
     /** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
     parameters?: PipeParameter[];
 }
@@ -3645,35 +3644,6 @@ export interface LogTraceDetail {
     summary: LogTraceSummary;
     /** Every event belonging to this trace, seq-ordered, fully reconstructed. */
     events: LogEvent[];
-}
-/**
- * One component call of a trace, as `flowCalls()` pairs it from `apaevt_flow` enter and leave events.
- *
- * Every key is always present; a value the events did not carry is null.
- */
-export interface FlowCall {
-    /** The pipe slot (the flow body's `id`); null when the event has none. */
-    pipe: number | null;
-    /** The component called, as the pipeline names it (e.g. `llm_openai_1`). */
-    component: string;
-    /** The lane, or `invoke` (a control call, such as an agent's model or tool call). */
-    lane: string;
-    /** The invoke's type, e.g. `IInvokeLLM.Ask` (`full` trace level only). */
-    type: string | null;
-    /** When the call was entered (epoch seconds). */
-    start: number;
-    /** When the call was left (epoch seconds); null while it is open. */
-    end: number | null;
-    /** `end - start`; null while the call is open. */
-    seconds: number | null;
-    /** `continue`, `skip` or `error`; null while open or when its leave was cut (`truncated`). */
-    result: string | null;
-    /** The error text of a call whose result is `error`. */
-    error: string | null;
-    /** The token use an invoke's answer reports (`full` trace level, invoke calls only). */
-    tokens: Record<string, unknown> | null;
-    /** True when the server cut the call's trace data for size, so `type` and `tokens` may be missing. */
-    truncated: boolean;
 }
 /** Items delivered to the `play()` callback. */
 export interface LogPlayItem {
@@ -7791,21 +7761,6 @@ export declare class LogEventStream {
     /** Dispose the session (stops playback, clears caches). A second call does nothing. */
     closeEventStream(): void;
 }
-/**
- * Pair a run's `apaevt_flow` enter and leave events into one row per component call, with its time and tokens.
- *
- * Pass a monitor's `flow` events or `getTrace()`'s `events`; other events are skipped. A leave
- * closes the newest open call of its component in the same request (`id` + `traceId`).
- * `truncated` marks a call whose trace data the server cut for size. See the Run Logs docs.
- *
- * @param events - Event messages, each `{ event, body }`.
- * @returns One row per entered call, in the order the calls were entered; a call with no leave
- *   yet has `end`, `seconds` and `result` null.
- */
-export declare function flowCalls(events: ReadonlyArray<{
-    event?: unknown;
-    body?: unknown;
-}>): FlowCall[];
 declare class LogApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
     constructor(client: RocketRideClient);
@@ -8321,8 +8276,6 @@ export declare class RocketRideClient extends DAPClient {
      * updated after authentication), then the configured environment. The server ends a connection
      * whose login it refused, so the client closes it too and the next login opens a new one. The
      * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
-     * A login with another key than the open socket was opened with opens a new socket; requests still
-     * pending on the old one fail.
      */
     login(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -8836,7 +8789,9 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address.
+     * from its service's declaration, by the same address. `permission` is the
+     * most the pipeline can do (`read`, `write` or `destructive`), the most
+     * permissive of its nodes'.
      *
      * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
      *                  `submit()`, and the map covers the whole pipe whichever source is named.
@@ -8915,14 +8870,11 @@ export declare class RocketRideClient extends DAPClient {
     }>, token: string, maxConcurrent?: number): Promise<UPLOAD_RESULT[]>;
     /**
      * Ask a question to RocketRide's AI and get an intelligent response.
-     *
-     * @param options.pipelineTraceLevel - The trace level of this question's request ('none' | 'metadata' | 'summary' | 'full'); undefined is the control's own. Anything but 'none' makes the run, an agent's model and tool calls included, emit 'flow' events (read them with flowCalls); at 'full' they carry the calls' data and token use.
      */
     chat(options: {
         token: string;
         question: Question;
         onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
-        pipelineTraceLevel?: PipelineTraceLevel;
     }): Promise<PIPELINE_RESULT>;
     /**
      * Hear every server event this client receives, beside the caller's own
