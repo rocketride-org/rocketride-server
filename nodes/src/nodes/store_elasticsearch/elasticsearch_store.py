@@ -27,7 +27,6 @@
 # Loads requirements.txt before importing so node dependencies are available.
 # ------------------------------------------------------------------------------
 import re
-import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -643,25 +642,28 @@ class Store(DocumentStoreBase):
             if getattr(chunk.metadata, 'objectId', None) == 'schema' and all(x == 0 for x in embedding):
                 embedding = [1.0] + [0.0] * (len(embedding) - 1) if len(embedding) else [1.0]
 
+            meta = _meta_for_es(chunk.metadata)
+            content = chunk.page_content or ''
             doc = {
                 '_index': self.index,
                 '_id': str(uuid4()),
                 '_source': {
                     'embedding': embedding,
-                    CONTENT_FIELD: chunk.page_content or '',
-                    'meta': _meta_for_es(chunk.metadata),
+                    CONTENT_FIELD: content,
+                    'meta': meta,
                 },
             }
 
-            cur_size = sys.getsizeof(doc)
-            sum_size += cur_size
-            actions.append(doc)
+            cur_size = self.estimatePayloadBytes(content, meta, embedding)
 
-            # Flush if we hit batch size or payload limit
-            if (len(actions) >= 500) or (sum_size > self.payload_limit):
+            # Flush before exceeding batch count or payload limit
+            if actions and (len(actions) >= 500 or sum_size + cur_size > self.payload_limit):
                 _run_bulk(actions)
                 actions = []
                 sum_size = 0
+
+            actions.append(doc)
+            sum_size += cur_size
 
         # Flush any stragglers
         if actions:

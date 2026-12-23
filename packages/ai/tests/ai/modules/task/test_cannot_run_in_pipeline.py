@@ -107,6 +107,22 @@ def test_publish_still_takes_a_pipe_of_the_null_node():
     assert publish_problem(_pipe('rocketride.null')) is None
 
 
+def test_the_refusal_keeps_to_the_bound_on_problems():
+    """Many components naming such a node give at most the bound's entries, then the one omission entry (#4580)."""
+    from ai.modules.task.component_checks import MAX_COMPONENT_PROBLEMS
+
+    components = [
+        {'id': f'z_{i}', 'provider': 'rocketride.zip', 'config': {}} for i in range(MAX_COMPONENT_PROBLEMS + 10)
+    ]
+    problems = component_problems(components, structural=True)
+    assert len(problems) == MAX_COMPONENT_PROBLEMS + 1
+    assert problems[:-1] == [
+        {'id': f'z_{i}', 'message': _message('rocketride.zip').replace('x_1', f'z_{i}')}
+        for i in range(MAX_COMPONENT_PROBLEMS)
+    ]
+    assert 'Additional component problems omitted' in problems[-1]['message']
+
+
 def test_of_every_node_the_engine_serves_only_zip_and_indexer_cannot_run():
     """The decision table: every definition the engine has, internal ones included, through the one rule."""
     services = IJson.toDict(getServiceDefinitions([], True))['services']
