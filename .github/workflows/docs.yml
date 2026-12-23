@@ -10,6 +10,11 @@ on:
     paths:
       - 'docs/**'
       - 'nodes/src/nodes/**/README.md'
+      # The generated Profiles tables are checked before the build, so their inputs
+      # re-run Docs too: a repair confined to one of them must publish the site.
+      - 'nodes/src/nodes/**/services*.json'
+      - 'scripts/gen-node-profiles.py'
+      - 'scripts/validate-node-readme.py'
       - 'packages/*/docs/**'
       - 'apps/*/docs/**'
       - 'packages/client-typescript/README.md'
@@ -43,9 +48,11 @@ jobs:
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Check generated Profiles tables
+        run: python3 scripts/gen-node-profiles.py --check
       - name: Build docs
         run: node scripts/build.js docs:build
       - name: Check docs export drift

@@ -54,7 +54,6 @@ import { ToolHostProvider } from 'shared/tools/core';
 import type { BuiltinToolServices } from 'shared/tools/core';
 import { appdevFrames } from './surfaces/preview/session/appdevFrames';
 import HtmlPageProvider from './surfaces/pages/HtmlPageProvider';
-import DesktopProvider from './surfaces/pages/DesktopProvider';
 import { BuilderTour } from './surfaces/tour/BuilderTour';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import { rocketAppViewOf } from './rocketAppView';
@@ -144,7 +143,7 @@ const styles = {
 	} as CSSProperties,
 	statusPendingError: { color: 'var(--rr-color-error)', marginLeft: 10 } as CSSProperties,
 	statusError: {
-		color: 'var(--rr-error-color, #d9534f)',
+		color: 'var(--rr-color-error)',
 	} as CSSProperties,
 	// Builder's empty pane: a grid, since flexbox gap needs Chrome 84 / Safari 14.1
 	welcomeBuilder: {
@@ -365,11 +364,11 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 			for (const editor of Object.values(state.editors)) {
 				const uri = editor?.documentUri;
 				if (!uri) continue;
-				// Live bare forms: the desktop page, and plain VFS paths (the
-				// pipeline editor's content documents — path-shaped, no scheme).
+				// Live bare forms: plain VFS paths (the pipeline editor's
+				// content documents — path-shaped, no scheme).
 				const live = /^[a-z][a-zA-Z]*:/.test(uri)
 					? LIVE_PREFIXES.some((p) => uri.startsWith(p))
-					: uri === 'desktop' || uri.includes('/') || uri.includes('.');
+					: uri.includes('/') || uri.includes('.');
 				if (!live) docs.discardDocument(uri);
 			}
 		}
@@ -795,8 +794,6 @@ const RocketEditorContent: React.FC<{
 	const handleProjectContentChanged = useCallback((updatedPipeline: any) => onContentChanged(uri, updatedPipeline), [onContentChanged, uri]);
 
 	// Static document routes — not backed by VFS.
-	// The shared desktop page (shell's DesktopView) as a document tab.
-	if (uri === 'desktop') return <DesktopProvider />;
 	// Static HTML content pages — the framework's generic loader. 'intro:'
 	// is the builtin tools' catalog-resolved page key; 'html:' carries its
 	// own content.

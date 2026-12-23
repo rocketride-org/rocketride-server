@@ -11,7 +11,7 @@ Note: the contract-verification path (``builder check-externals:run``) does
 NOT go through pytest. It invokes ``tools/contract_checks/cli.py`` directly.
 This conftest only matters for ``builder check-externals:test``, which runs
 the framework's own unit tests (``test_extractor.py``, ``test_runner.py``,
-``test_own_folder.py``).
+``test_own_folder.py``, ``test_matplotlib_guard.py``).
 """
 
 from __future__ import annotations
