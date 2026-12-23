@@ -281,6 +281,11 @@ naming the component and the field.
 
 ## Upgrade steps
 
+Engine 4.0.0 and the 2.0.0 clients are not published yet: PyPI and npm have
+`rocketride` 1.7.0, and the newest engine image is 3.7.0. The commands below
+work once the 4.0 release is out; until then they fail to find a matching
+version.
+
 ### 1. See what you run now
 
 ```bash
