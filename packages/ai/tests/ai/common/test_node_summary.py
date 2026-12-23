@@ -365,6 +365,7 @@ TAKEN = [
     pytest.param({'scopes': [{'field': 'host'}]}, id='scope_on_a_setting'),
     pytest.param({'scopes': [{'field': 'region'}]}, id='scope_on_a_parameter'),
     pytest.param({'scopes': [{'field': 'host', 'segment': True}]}, id='scope_as_a_segment'),
+    pytest.param({'scopes': [{'field': 'host', 'title': 'Host name'}]}, id='scope_with_a_title'),
     pytest.param({'matches': {'account': 'host'}}, id='matches_a_shown_field'),
 ]
 
@@ -412,6 +413,11 @@ REFUSED = [
         {'scopes': [{'field': 'host', 'segment': 'yes'}]},
         'The scope of "host": "segment" is true or false',
         id='segment_not_a_boolean',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'host', 'title': ' '}]},
+        'The scope of "host": "title" is text',
+        id='title_not_text',
     ),
     pytest.param(
         {'scopes': ['read']},

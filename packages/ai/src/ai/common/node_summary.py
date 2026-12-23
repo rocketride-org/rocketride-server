@@ -311,4 +311,5 @@ def summary_from_definition(definition: Dict[str, Any], icon_svg: Optional[str])
     Raises:
         Exception: The engine refuses the definition; the message is the engine's.
     """
-    return summary_of(entry_of(definition), icon_svg)
+    bare = {key: value for key, value in definition.items() if key != 'icon'}
+    return summary_of(engine_entry(bare), icon_svg)
