@@ -1197,3 +1197,73 @@ def test_profiler_generation_reports_the_current_claim():
     assert engine.profiler_generation('ctrl-a') == second != first
     assert engine.complete_profiler('ctrl-a', generation=second) is True
     assert engine.profiler_generation('ctrl-a') is None
+
+
+@pytest.mark.asyncio
+async def test_a_retried_release_of_the_engines_session_clears_who_profiles_the_engine():
+    """The release of the confirmed session fails and stays retired; the retry that releases it leaves nobody
+    profiling the engine, as the first release would have.
+    """
+    engine = _make_engine(holds=['ctrl-a', 'ctrl-b'], send_side_effect=RuntimeError('pipe closed'))
+    gen, _ = engine.claim_profiler('ctrl-a')
+    assert engine.confirm_profiler('ctrl-a', gen)
+    engine.profiling = 'user-1'
+
+    assert await engine.release_profiler('ctrl-a') is False
+    assert engine._pending_profile_releases == {'ctrl-a': gen}
+    assert engine.profiling == 'user-1'
+
+    engine._send_data = AsyncMock(return_value={'body': {'status': 'released'}})
+    await engine.flush_pending_profiler_releases(for_control='ctrl-b')
+
+    assert engine._send_data.await_count == 1
+    assert engine._pending_profile_releases == {}
+    assert engine.profiling is None
+
+
+@pytest.mark.asyncio
+async def test_a_start_refused_by_the_controls_own_open_session_keeps_it_for_the_hold_release():
+    """A first start whose answer was lost (cancelled) left the control's session open in the engine; the retry is
+    refused naming that same control. The session stays the control's, so releasing its hold ends it.
+    """
+    engine = _make_engine(engine_key='shared-key', shared=True, holds=['ctrl-a', 'ctrl-b'])
+    acct = _account_info()
+    acct.sysPermissions = ['sys.admin']
+    control = _running_control()
+    control.key = 'ctrl-a'
+    control.task = engine
+    conn = _make_conn(account_info=acct, server=_server_for(control))
+
+    # The cancelled first start: claimed, never confirmed
+    engine.claim_profiler('ctrl-a')
+    engine._send_data.return_value = {
+        'body': {
+            'status': 'error',
+            'message': 'Profiling already active (owned by control:ctrl-a)',
+            'owner': 'control:ctrl-a',
+        }
+    }
+    resp = await CProfileCommands.on_rrext_cprofile_start(
+        conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}}
+    )
+    assert resp['body']['status'] == 'error'
+    assert 'ctrl-a' in engine._profile_confirmed
+    assert control.profile_engine is engine
+    assert engine.profiling == 'user-1'
+
+    # Another control's refusal is still only a refusal
+    other = _running_control()
+    other.key = 'ctrl-b'
+    other.task = engine
+    await CProfileCommands.on_rrext_cprofile_start(
+        _make_conn(account_info=acct, server=_server_for(other)),
+        {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET}},
+    )
+    assert 'ctrl-b' not in engine._profile_claims
+
+    # The hold's release sends the session's release, and nobody profiles the engine after it
+    engine._send_data.reset_mock()
+    engine._send_data.return_value = {'body': {'status': 'released'}}
+    assert await engine.release_profiler('ctrl-a') is True
+    assert [c.args[0]['command'] for c in engine._send_data.await_args_list] == ['rrext_cprofile_release']
+    assert engine.profiling is None

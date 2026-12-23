@@ -372,6 +372,13 @@ class CProfileCommands(DAPConn):
             raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
 
         if status == 'error':
+            if body.get('owner') == f'control:{control_key}' and task.confirm_profiler(control_key, gen):
+                # The session the engine has open is this control's own (an earlier start whose answer never
+                # came back): kept as this control's, so its stop or its hold's release ends it
+                control.profile_engine = task
+                if task.profiling is None:
+                    task.profiling = str(getattr(self._account_info, 'userId', '') or '')
+                return subprocess_response
             task.abort_provisional_profiler(control_key, gen, prior_confirmed)
         if control.profile_engine is not task:
             control.profile_engine = None

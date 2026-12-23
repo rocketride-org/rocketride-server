@@ -1220,6 +1220,96 @@ async def test_rejoin_pooled_release_failure_persists_across_rejoin_attempts_unt
 
 
 @pytest.mark.asyncio
+async def test_a_release_that_already_finished_answers_after_the_rejoin_deadline(catalog, engines):
+    """An earlier wait used up the rejoin's deadline: a release that already finished still answers with its result."""
+    import time
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    for result in (True, False):
+        done = asyncio.create_task(asyncio.sleep(0, result=result))
+        await done
+        assert await ts._rejoin_releases._shield(done, control, engine.engine_key, time.monotonic() - 1) is result
+    pending = asyncio.create_task(asyncio.Event().wait())
+    with pytest.raises(TaskError, match='timed out waiting for retired resources'):
+        await ts._rejoin_releases._shield(pending, control, engine.engine_key, time.monotonic() - 1)
+    pending.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_rejoin_whose_engine_starts_a_release_of_the_control_after_the_wait_is_refused(
+    catalog, engines, monkeypatch
+):
+    """A release of the control's retired resources on the engine begins after the rejoin's wait and before its hold:
+    the hold is refused (send the request again), never taken while that release can still end the new slots.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    first_engine = control.task
+    first_engine.acquire('other-holder', ttl=3600, ages=True)
+
+    async def released(self, control_id, global_key=None):
+        return True
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', released)
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+    rewired = _pipeline()
+    rewired['components'][1]['input'] = [{'lane': 'text', 'from': 'webhook_1'}]
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': rewired}}, conn=conn)
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': _pipeline()}}, conn=conn)
+    await asyncio.sleep(0)
+
+    gate = asyncio.Event()
+    waited = ts._await_rejoin_releases
+
+    async def release_begins_after_the_wait(control_arg, engine_key):
+        await waited(control_arg, engine_key)
+
+        async def late_release():
+            await gate.wait()
+            return True
+
+        ts._rejoin_releases.track(first_engine, control.key, asyncio.create_task(late_release()))
+
+    monkeypatch.setattr(ts, '_await_rejoin_releases', release_begins_after_the_wait)
+    with pytest.raises(TaskError, match='send the request again') as err:
+        await ts.ensure_engine(control)
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert control.moved
+    assert control.key not in first_engine.holds
+
+    # Once it settled, the request sent again joins
+    gate.set()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    monkeypatch.setattr(ts, '_await_rejoin_releases', waited)
+    assert await ts.ensure_engine(control) is first_engine
+    assert not control.moved
+
+
+@pytest.mark.asyncio
+async def test_a_hold_released_on_an_engine_others_keep_running_forgets_its_profiled_engine(catalog, engines):
+    """The control's profiler session there ended with its hold: the control no longer names that engine as the one it
+    profiles, so a later crash of it is not reported as the control's lost session.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    engine.acquire('other-holder', ttl=3600, ages=True)
+    engine._send_data = AsyncMock(return_value={'body': {'status': 'released'}})
+    gen, _ = engine.claim_profiler(control.key)
+    assert engine.confirm_profiler(control.key, gen)
+    control.profile_engine = engine
+
+    await ts.release_hold(engine, control, 'test')
+
+    assert engine.state is EngineState.RUNNING and control.key not in engine.holds
+    assert control.profile_engine is None
+
+
+@pytest.mark.asyncio
 async def test_release_globals_times_out_on_wedged_send_so_later_rejoin_can_retry(catalog, engines, monkeypatch):
     """A hung release_globals RPC times out instead of permanently blocking subsequent rejoin retries."""
     monkeypatch.setattr(task_engine, 'CONST_RELEASE_GLOBALS_TIMEOUT', 0.05)

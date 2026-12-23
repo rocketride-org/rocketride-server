@@ -207,6 +207,10 @@ CONST_STARTUP_FAILURE_KEPT = 16000
 # second pass settles unless runs keep ending under it.
 _RUN_LOG_RESOLVE_PASSES = 4
 
+# A routing helper's ``owner`` left out: the helper looks the tree's owner up itself. Passed as None, the caller
+# looked it up and found none (TaskEngine._forward_task_event looks it up once, before anything awaits)
+_LOOK_UP: Any = object()
+
 # What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
 # engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
 # the holder does not own, so it goes to the ops stream only
@@ -3618,6 +3622,9 @@ class TaskEngine(DAPBase):
         self._profile_confirmed: Set[str] = set()
         self._inflight_profile_releases: Dict[str, Set[Tuple[int, asyncio.Event]]] = {}
         self._pending_profile_releases: Dict[str, int] = {}
+        # A retired generation that was the engine's session (``profiling``) when its release failed: the retry
+        # that releases it leaves nobody profiling the engine
+        self._pending_profile_sessions: Dict[str, int] = {}
         self._profile_control_locks: Dict[str, asyncio.Lock] = {}
 
     def profiler_control_lock(self, control_id: str) -> asyncio.Lock:
@@ -3760,18 +3767,26 @@ class TaskEngine(DAPBase):
                 if (current_active is None or current_active <= target_gen) and self.state is EngineState.RUNNING:
                     if self._pending_profile_releases.get(control_id, 0) <= target_gen:
                         self._pending_profile_releases[control_id] = target_gen
+                        if owned_session:
+                            self._pending_profile_sessions[control_id] = target_gen
                 raise
             except Exception as e:  # noqa: BLE001 - best effort; never block control release
                 current_active = self._profile_claims.get(control_id)
                 if (current_active is None or current_active <= target_gen) and self.state is EngineState.RUNNING:
                     if self._pending_profile_releases.get(control_id, 0) <= target_gen:
                         self._pending_profile_releases[control_id] = target_gen
+                        if owned_session:
+                            self._pending_profile_sessions[control_id] = target_gen
                 self.debug_message(
                     f'Could not release profiler of control {control_id} on engine "{self.engine_key}": {e}'
                 )
                 return False
             if self._pending_profile_releases.get(control_id, 0) <= target_gen:
                 self._pending_profile_releases.pop(control_id, None)
+            # The engine's session: confirmed when this release began, or a retired one whose first release failed
+            if self._pending_profile_sessions.get(control_id) == target_gen:
+                self._pending_profile_sessions.pop(control_id, None)
+                owned_session = True
             if owned_session and control_id not in self._profile_confirmed:
                 self.profiling = None
             return True
@@ -5180,22 +5195,21 @@ class TaskEngine(DAPBase):
         event_name = message.get('event', '') if isinstance(message, dict) else ''
         action = body.get('action') if isinstance(body, dict) else None
         event_body = body if isinstance(body, dict) else {}
-        targets = self._route(type, event_name, event_body)
+        # The tree's owner, looked up ONCE, here: routing accepts the event by it, and the steps below that
+        # await (_resolve_run_logs) may cross the end of its post-close grace, after which a second lookup
+        # finds no owner. Its component map, its stream (_left_run_log) and its trace level all come from
+        # this one
+        trace_id = event_body.get('traceId')
+        owners = getattr(self._server, 'trace_owners', None)
+        trace_owner = owners.owner(trace_id) if owners is not None and isinstance(trace_id, str) and trace_id else None
+        targets = self._route(type, event_name, event_body, owner=trace_owner)
         if not targets:
             self.stamp_log_event(message)
             self._run_numbered(numbered, body)
             await self._emit_ops(event_name, body)
             return
 
-        # Capture the trace owner's component map synchronously when routing accepts a flow event,
-        # so an await in _resolve_run_logs crossing the grace deadline still uses the original map.
-        captured_index_map = None
-        if event_name == 'apaevt_flow':
-            trace_id = event_body.get('traceId')
-            owners = getattr(self._server, 'trace_owners', None)
-            if owners is not None and isinstance(trace_id, str) and trace_id:
-                owner = owners.owner(trace_id)
-                captured_index_map = getattr(owner, 'index_map', None) if owner is not None else None
+        captured_index_map = getattr(trace_owner, 'index_map', None) if event_name == 'apaevt_flow' else None
 
         # Step 3: the receiving controls' continua, opened BEFORE the event is
         # numbered: opening a restored continuum lifts the engine's logSeq
@@ -5206,7 +5220,9 @@ class TaskEngine(DAPBase):
         # again until every writer is live or this engine's own. Nothing from
         # this check to the appends of Step 5 awaits
         for _pass in range(_RUN_LOG_RESOLVE_PASSES):
-            writers = await self._resolve_run_logs(targets, body.get('traceId') if isinstance(body, dict) else None)
+            writers = await self._resolve_run_logs(
+                targets, body.get('traceId') if isinstance(body, dict) else None, owner=trace_owner
+            )
             if all(w is None or w.is_live or self._owns_writer(w) for w in writers.values()):
                 break
         else:
@@ -5243,7 +5259,7 @@ class TaskEngine(DAPBase):
         # control's run log, then delivered opener first. Every append happens
         # before the first await so no other engine's stamp interleaves
         deliveries = []
-        trace_level = self._level_of_tree(body.get('traceId')) if isinstance(body, dict) else None
+        trace_level = self._level_of_tree(body.get('traceId'), owner=trace_owner) if isinstance(body, dict) else None
         # Controls of one continuum share one writer: the stream records each
         # event (one logSeq) once, the first receiving control's copy
         recorded: set = set()
@@ -5316,7 +5332,7 @@ class TaskEngine(DAPBase):
             )
 
     async def _resolve_run_logs(
-        self, targets: List[Tuple[Any, ...]], trace_id: Any = None
+        self, targets: List[Tuple[Any, ...]], trace_id: Any = None, owner: Any = _LOOK_UP
     ) -> Dict[str, Optional[RunLogWriter]]:
         """
         The run-log writer of each receiving control, with the run-log key of each org its copy would be sealed for.
@@ -5334,6 +5350,8 @@ class TaskEngine(DAPBase):
         Args:
             targets: The receiving controls, as ``_route`` gave them.
             trace_id: The event's wire ``traceId``, or None for an engine-level event.
+            owner: The tree's owner as routing accepted the event, before these awaits (None for none);
+                looked up here only when not given.
 
         Returns:
             The writer per control key (None for a control that runs unlogged).
@@ -5343,7 +5361,7 @@ class TaskEngine(DAPBase):
         writers = {}
         for key, _opener, _late in targets:
             writer = await self._run_log_for(key)
-            left = self._left_run_log(key, trace_id)
+            left = self._left_run_log(key, trace_id, owner=owner)
             writers[key] = left if left is not None else writer
         # The run-log key of each org a held value would be sealed for, read now, before the event is numbered:
         # nothing after Step 3 may await, or a later event could be appended first
@@ -5565,7 +5583,7 @@ class TaskEngine(DAPBase):
             # A key the server no longer knows is a plain holder until it goes
             return False
 
-    def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any]) -> List[tuple]:
+    def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any], owner: Any = _LOOK_UP) -> List[tuple]:
         """
         The controls an event is delivered to, as ``(control_key, opener_conn_id, late)``.
 
@@ -5573,6 +5591,7 @@ class TaskEngine(DAPBase):
             type: The event category.
             event_name: The DAP event name.
             body: The event body (``traceId`` when pipe-tagged).
+            owner: The tree's owner, as the caller looked it up (None for none); looked up here when not given.
 
         Returns:
             Empty when the event belongs to the ops stream.
@@ -5592,7 +5611,8 @@ class TaskEngine(DAPBase):
             # Inside the post-close grace, a late event from this engine's own tree
             # still reaches its owning control even after a promotion/restart moved
             # that control's hold onto another engine (R04-C04-07-b1).
-            owner = self._server.trace_owners.owner(trace_id)
+            if owner is _LOOK_UP:
+                owner = self._server.trace_owners.owner(trace_id)
             if owner is not None:
                 if owner.control_key in self._holds or (owner.late and self._own_trace(trace_id) is not None):
                     return [(owner.control_key, owner.conn_id, owner.late)]
@@ -5617,18 +5637,20 @@ class TaskEngine(DAPBase):
             return holders
         return []
 
-    def _level_of_tree(self, trace_id: Any) -> Optional[str]:
+    def _level_of_tree(self, trace_id: Any, owner: Any = _LOOK_UP) -> Optional[str]:
         """
         The trace level the request of a pipe-tagged event ran at.
 
         Args:
             trace_id: The event's wire traceId.
+            owner: The tree's owner as routing accepted the event (None for none); looked up here when not given.
 
         Returns:
             The level its owner's request was claimed with; for a tree the engine started itself (a scan's), the
             level the engine was started with; None for a request that is no longer known, and for no tree.
         """
-        owner = self._server.trace_owners.owner(trace_id) if isinstance(trace_id, str) else None
+        if owner is _LOOK_UP:
+            owner = self._server.trace_owners.owner(trace_id) if isinstance(trace_id, str) else None
         if owner is not None:
             return owner.trace_level or None
         number = self._own_trace(trace_id)
@@ -6049,7 +6071,7 @@ class TaskEngine(DAPBase):
             return True
         return False
 
-    def _left_run_log(self, key: str, trace_id: Any) -> Optional[RunLogWriter]:
+    def _left_run_log(self, key: str, trace_id: Any, owner: Any = _LOOK_UP) -> Optional[RunLogWriter]:
         """
         The writer a request tree of the control ``key`` opened under before the control took another identity.
 
@@ -6063,14 +6085,18 @@ class TaskEngine(DAPBase):
         Args:
             key: The control's registry key.
             trace_id: The event's wire ``traceId``, or None.
+            owner: The tree's owner as routing accepted the event (None for none), so a post-close grace
+                that ends while the event's run logs resolve still names the stream the tree opened on;
+                looked up here only when not given.
 
         Returns:
             That writer, or None when the event is no such tree's.
         """
         if not (self._run_logs_left or self._run_logs_left_borrowed) or not isinstance(trace_id, str) or not trace_id:
             return None
-        owners = getattr(self._server, 'trace_owners', None)
-        owner = owners.owner(trace_id) if owners is not None else None
+        if owner is _LOOK_UP:
+            owners = getattr(self._server, 'trace_owners', None)
+            owner = owners.owner(trace_id) if owners is not None else None
         if owner is None or owner.control_key != key:
             return None
         now = self._stream_of(key)

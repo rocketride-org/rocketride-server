@@ -434,6 +434,9 @@ class _RejoinReleases:
         return control_key in self._failed.get(id(engine), ())
 
     async def _shield(self, task: asyncio.Task, control: TaskControl, engine_key: str, deadline: float) -> bool:
+        # A release that already finished answers for itself, whatever an earlier wait left of the deadline
+        if task.done():
+            return not task.cancelled() and task.exception() is None and bool(task.result())
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TaskError(
@@ -4855,6 +4858,10 @@ class TaskServer(DAPBase):
         if not already_released:
             self._release_control_globals(engine, control)
         await engine.release_profiler(control.key)
+        # Its session there ended with the hold (or waits in the engine's retired releases): a later crash of that
+        # engine, which other holders keep running, is not this control's lost session
+        if control.profile_engine is engine:
+            control.profile_engine = None
 
     async def release_holds(self, control: TaskControl, reason: str) -> None:
         """
@@ -9007,6 +9014,17 @@ class TaskServer(DAPBase):
             # A restart while this request waited in the gate: the pair it
             # captured is not the control's any more, whatever its key
             _require_captured()
+            # A release of this control's retired resources on this engine that began after the rejoin's wait
+            # (_await_rejoin_releases) is still in flight: a hold taken now could have a new binding's IGlobal
+            # slots ended by it. Checked here, under the gate with no await, so the caller sends the request again
+            if not built and self._rejoin_releases.has_pending(engine, control.key):
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" rejoined engine "{engine.engine_key}" while its retired resources there '
+                    'were being released; send the request again',
+                    address=control.address,
+                    engineKey=engine.engine_key,
+                )
             # Re-run caller pre-start checks under the gate before joining an existing engine
             if not built and authorize is not None:
                 authorize(shape)

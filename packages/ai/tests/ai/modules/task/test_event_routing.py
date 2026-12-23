@@ -1876,10 +1876,10 @@ async def test_late_flow_event_keeps_original_component_map_when_resolve_crosses
     # Simulate the grace deadline expiring while _resolve_run_logs awaits.
     orig_resolve = old_engine._resolve_run_logs
 
-    async def expire_during_resolve(targets, trace_id=None):
+    async def expire_during_resolve(targets, trace_id=None, **kwargs):
         ts.trace_owners._released.pop(wire, None)
         assert ts.trace_owners.owner(wire) is None
-        return await orig_resolve(targets, trace_id)
+        return await orig_resolve(targets, trace_id, **kwargs)
 
     monkeypatch.setattr(old_engine, '_resolve_run_logs', expire_during_resolve)
 
