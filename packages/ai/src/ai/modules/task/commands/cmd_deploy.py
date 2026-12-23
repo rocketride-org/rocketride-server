@@ -92,7 +92,7 @@ from ai.account.pipe_bundle import (
     write_pipe_content,
 )
 from ai.common.dap import DAPConn, TransportBase
-from ai.common.dap.dap_conn import reject_lone_surrogates
+from ai.common.utils.string_utils import reject_lone_surrogates
 from ai.common.list_rows import paginate_rows, split_range_suffix
 
 from .artifact_check import look_at_rung, require_not_overtaken, require_whole_artifact

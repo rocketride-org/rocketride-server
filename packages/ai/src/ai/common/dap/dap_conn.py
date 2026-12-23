@@ -1,47 +1,10 @@
-import re
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, Optional
 
 from rocketride.core.redaction import traced
 
+from ai.common.utils.string_utils import LONE_SURROGATE
+
 from . import DAPBase
-
-_SURROGATE_RE = re.compile(r'[\ud800-\udfff]')
-
-
-def _format_surrogate_path(root: str, chain: Optional[Tuple[Any, ...]]) -> str:
-    """Format a parent-linked path chain as ``root.key[0]`` only on error."""
-    segments: List[str] = []
-    cur = chain
-    while cur is not None:
-        parent, is_key, segment = cur
-        segments.append(f'.{segment}' if is_key else f'[{segment}]')
-        cur = parent
-    segments.reverse()
-    return root + ''.join(segments)
-
-
-def reject_lone_surrogates(value: Any, root: str = 'arguments') -> None:
-    """Raise ``ValueError`` if ``value`` contains a lone UTF-16 surrogate (U+D800..U+DFFF)."""
-    stack: List[Tuple[Optional[Tuple[Any, ...]], Any]] = [(None, value)]
-    while stack:
-        chain, cur = stack.pop()
-        if isinstance(cur, str):
-            if _SURROGATE_RE.search(cur):
-                raise ValueError(
-                    f'{_format_surrogate_path(root, chain)} contains a lone surrogate (U+D800 to U+DFFF), '
-                    'which UTF-8 cannot carry; fix the text encoding'
-                )
-        elif isinstance(cur, dict):
-            for k, v in cur.items():
-                if isinstance(k, str) and _SURROGATE_RE.search(k):
-                    raise ValueError(
-                        f'{_format_surrogate_path(root, chain)} key contains a lone surrogate (U+D800 to U+DFFF), '
-                        'which UTF-8 cannot carry; fix the text encoding'
-                    )
-                stack.append(((chain, True, k), v))
-        elif isinstance(cur, (list, tuple)):
-            for i, item in enumerate(cur):
-                stack.append(((chain, False, i), item))
 
 
 class DAPConn(DAPBase):
@@ -124,8 +87,8 @@ class DAPConn(DAPBase):
                 except UnicodeEncodeError as exc:
                     self.debug_message(f'Failed to encode response for {command!r}: {exc}')
                     safe_request = (
-                        {**message, 'command': _SURROGATE_RE.sub('\ufffd', command)}
-                        if isinstance(command, str) and _SURROGATE_RE.search(command)
+                        {**message, 'command': LONE_SURROGATE.sub('\ufffd', command)}
+                        if isinstance(command, str) and LONE_SURROGATE.search(command)
                         else message
                     )
                     await self.send(self.build_error(safe_request, f'Response could not be encoded as UTF-8: {exc}'))

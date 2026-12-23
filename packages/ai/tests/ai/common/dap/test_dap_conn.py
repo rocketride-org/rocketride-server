@@ -18,7 +18,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from ai.common.dap.dap_conn import DAPConn, reject_lone_surrogates
+from ai.common.dap.dap_conn import DAPConn
+from ai.common.utils.string_utils import reject_lone_surrogates
 
 
 # ---------------------------------------------------------------------------
