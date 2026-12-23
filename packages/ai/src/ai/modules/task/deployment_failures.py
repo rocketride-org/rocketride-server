@@ -120,8 +120,10 @@ async def publisher_side(account: Any, control: Any) -> bool:
     Whether a control's run is the publishing side's own, so a failed start it caused may be read by the publisher.
 
     It is when the run has no caller (a schedule, a run-now, a listener), when its caller published the version it
-    runs, or when its caller is a member of the team the deployment is published to. Anything that cannot be proven
-    reads as outside.
+    runs, or when its caller is a member of the team the deployment is published to, and in each case only when the
+    run belongs to the deployment's own org: on ``@public`` a control takes its caller's org, so the publisher acting
+    in a second org runs on that org's connections, which are not the deployment's to read. Anything that cannot be
+    proven reads as outside.
 
     Args:
         account: The account module.
@@ -135,6 +137,9 @@ async def publisher_side(account: Any, control: Any) -> bool:
         return True
     deployment = getattr(control, 'deployment', None)
     if deployment is None:
+        return False
+    # A run of another org than the deployment's (the publisher calling their own @public pipe from a second org)
+    if str(getattr(control, 'orgId', '') or '') != str(deployment.org_id or ''):
         return False
     try:
         # The publisher of the version it runs

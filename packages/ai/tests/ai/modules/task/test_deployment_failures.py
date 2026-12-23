@@ -93,11 +93,11 @@ def _no_held_back_counts():
     failures._held_back.clear()
 
 
-def _control(caller='', *, project=NAME, version=1, audience=f'=team/{TEAM}'):
-    """A control that resolved through a deployment, for ``caller`` ('' for a run with no caller)."""
+def _control(caller='', *, project=NAME, version=1, audience=f'=team/{TEAM}', org='org-1'):
+    """A control that resolved through a deployment, for ``caller`` ('' for a run with no caller), in ``org``."""
     return SimpleNamespace(
         caller_id=caller,
-        orgId='org-1',
+        orgId=org,
         version=version,
         deployment=DeploymentRef(org_id='org-1', team_id=audience, project_id=project),
     )
@@ -418,6 +418,23 @@ async def test_the_text_is_kept_only_when_the_requests_caller_is_the_controls_ow
             'sentence': 'A node failed to start for a request',
             'audience': f'=team/{TEAM}',
             **fields,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_publisher_calling_their_public_pipe_from_a_second_org_gets_no_text(backend):
+    """On @public the control takes the caller's org: stamp and control both say org-2, the deployment is org-1's."""
+    await _published(backend)
+    control = _control('user-pub', org='org-2')
+    requester = {'userId': 'user-pub', 'orgId': 'org-2'}
+    assert await _record_node_start()(_Account(backend, {}), control, START_TEXT, requester) is True
+    assert [row['data'] for row in await _rows(backend)] == [
+        {
+            'kind': 'failed_to_start',
+            'sentence': 'A node failed to start for a request',
+            'audience': f'=team/{TEAM}',
+            'startedBy': failures.STARTED_BY_OUTSIDE,
         }
     ]
 
