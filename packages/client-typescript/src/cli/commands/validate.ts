@@ -45,7 +45,7 @@
 import * as fs from 'fs';
 import * as glob from 'glob';
 import { Command } from 'commander';
-import { addConnectionOptions, connectClient, runCliCommand } from '../common';
+import { addConnectionOptions, connectClient, errorFields, hintFor, runCliCommand } from '../common';
 import { Output } from '../output';
 import { refuseUnsafeIntegers } from '../../client/json-integers';
 
@@ -230,7 +230,8 @@ export async function executeValidate(
 		try {
 			client = await connectClient(options);
 		} catch (err) {
-			if (!Output.silenced) console.error(`Error: Failed to connect to ${options.uri ?? 'server'}: ${err instanceof Error ? err.message : err}`);
+			// Printed as every other command prints a failure, hint and JSON envelope included
+			out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri), errorFields(err));
 			return 2;
 		}
 	}
@@ -251,7 +252,7 @@ export async function executeValidate(
 		} catch (err) {
 			// The server rejected the request for this file — reported
 			// per-file, but it does NOT count as processed.
-			results.push({ file: entry.file, valid: false, errors: [{ message: err instanceof Error ? err.message : String(err) }], warnings: [], processed: false });
+			results.push({ file: entry.file, valid: false, errors: [{ message: err instanceof Error ? err.message : String(err), ...errorFields(err) }], warnings: [], processed: false });
 		}
 	}
 

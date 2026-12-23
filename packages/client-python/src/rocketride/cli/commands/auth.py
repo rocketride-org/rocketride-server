@@ -72,7 +72,7 @@ from rocketride_common.provision import (
     write_if_changed,
 )
 
-from ..utils.common import connect_client, disconnect_all, prompt_hidden, prompt_line, run_cli_command
+from ..utils.common import connect_client, disconnect_all, display_uri, prompt_hidden, prompt_line, run_cli_command
 from ..utils.output import Output
 
 # How long the loopback listener waits for the browser redirect (seconds)
@@ -531,7 +531,7 @@ async def _run_login(args, out: Output, for_deploy: bool) -> Optional[Dict[str, 
         return None
 
     # step: probe — unauthenticated; decides OSS vs saas sign-in
-    out.line(f'Probing {uri}...')
+    out.line(f'Probing {display_uri(uri)}...')
     info = await RocketRideClient.get_server_info(uri)
     is_saas = 'saas' in (info.get('capabilities') or [])
     # The engine reports version as {version, hash, stamp}; older servers
@@ -731,10 +731,10 @@ async def run_init(args) -> int:
                 await connect_client(uri, apikey)
                 await disconnect_all()
                 have_credentials = True
-                out.line(f'Using existing credentials for {uri}.')
+                out.line(f'Using existing credentials for {display_uri(uri)}.')
             except Exception:  # noqa: BLE001
                 await disconnect_all()
-                out.line(f'Stored credentials for {uri} were rejected — signing in again.')
+                out.line(f'Stored credentials for {display_uri(uri)} were rejected — signing in again.')
         # step: a reused pair given as flags or exported in the shell is saved only into a
         # .env with no development pair, so the workspace runs without them. A pair the
         # file already holds is never replaced here (that is login's job), and the deploy
@@ -849,17 +849,17 @@ async def run_init(args) -> int:
         if degraded:
             # Credentials and conventions are on disk; only the downloads
             # are missing, so the fix is to re-run once the server answers
-            out.line(f'Workspace set up against {uri}, but some downloads failed.')
+            out.line(f'Workspace set up against {display_uri(uri)}, but some downloads failed.')
             out.line('Run `rocketride init` again once the server is reachable to finish provisioning.')
             out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': False, 'catalog': catalog})
             return 1
         if catalog_degraded:
             # Everything else is on disk; the catalog said above what it could not do
-            out.line(f'Workspace set up against {uri}, but its service catalog is not complete.')
+            out.line(f'Workspace set up against {display_uri(uri)}, but its service catalog is not complete.')
             out.line('Run `rocketride init` again once the warning above is resolved.')
             out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': False, 'catalog': catalog})
             return 1
-        out.line(f'Workspace initialized against {uri}.')
+        out.line(f'Workspace initialized against {display_uri(uri)}.')
         out.line('Docs: .rocketride/docs/ROCKETRIDE_README.md is the starting point.')
         out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': True, 'catalog': catalog})
         return 0

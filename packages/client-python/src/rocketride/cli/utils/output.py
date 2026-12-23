@@ -38,8 +38,9 @@ instance so the three output modes behave identically everywhere:
 
 Errors print as one ``Error: <message> — <hint>`` sentence on stderr in
 every mode (stderr is never JSON), and in JSON modes the payload is an
-``{"error": {"message": ..., "hint": ...}}`` envelope so scripted
-callers never have to parse prose.
+``{"error": {"message": ..., "hint": ..., "code": ...}}`` envelope (a
+server refusal's ``code`` and fields with it) so scripted callers never
+have to parse prose.
 
 This module is the exact behavioral twin of the TypeScript CLI's
 ``src/cli/output.ts`` — changes here must be mirrored there.
@@ -132,7 +133,7 @@ class Output:
         self._payload = value
         self._has_payload = True
 
-    def fail(self, message: str, hint: str = '') -> int:
+    def fail(self, message: str, hint: str = '', fields: Optional[dict] = None) -> int:
         """
         Report a command failure: one sentence + next step on stderr, and
         an error envelope as the JSON payload.
@@ -140,6 +141,8 @@ class Output:
         Args:
             message: What went wrong, as a plain sentence.
             hint: The next step the user should take (may be empty).
+            fields: Machine-readable fields of the failure (a server
+                refusal's ``code``, ``missing``...), JSON only.
 
         Returns:
             1, so callers can ``return out.fail(...)``.
@@ -149,6 +152,7 @@ class Output:
         error: dict = {'message': message}
         if hint:
             error['hint'] = hint
+        error.update(fields or {})
         self._payload = {'error': error}
         self._has_payload = True
         return 1

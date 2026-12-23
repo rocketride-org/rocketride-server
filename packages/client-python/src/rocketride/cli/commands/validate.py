@@ -39,11 +39,10 @@ Exit codes (the ``validate-pipes`` GitHub Action depends on these):
 import glob
 import json
 import os
-import sys
 from typing import Any, Dict, List, Optional
 
 from ..._json_numbers import parse_finite_float, reject_json_constant
-from ..utils.common import connect_client, run_cli_command
+from ..utils.common import connect_client, error_fields, hint_for, run_cli_command
 from ..utils.output import Output
 
 
@@ -201,7 +200,8 @@ async def run_validate(args) -> int:
             try:
                 client = await connect_client(args.uri, args.apikey)
             except Exception as err:  # noqa: BLE001
-                print(f'Error: Unable to connect to server: {err}', file=sys.stderr)
+                # Printed as every other command prints a failure, hint and JSON envelope included
+                out.fail(str(err), hint_for(err, args.uri), error_fields(err))
                 return 2
 
         # step: validate each file in order, collecting per-file results (and each file's connection
@@ -227,7 +227,8 @@ async def run_validate(args) -> int:
             except Exception as err:  # noqa: BLE001
                 # The server rejected the request for this file — reported
                 # per-file, but it does NOT count as processed.
-                results.append({'file': file_path, 'valid': False, 'errors': [{'message': str(err)}], 'warnings': []})
+                error = {'message': str(err), **error_fields(err)}
+                results.append({'file': file_path, 'valid': False, 'errors': [error], 'warnings': []})
                 continue
 
             errors = result.get('errors') or []

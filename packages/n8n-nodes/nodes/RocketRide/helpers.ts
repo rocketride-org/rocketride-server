@@ -228,9 +228,21 @@ export function isConnectionError(error: unknown): boolean {
 	return CONNECTION_ERROR_RE.test(text);
 }
 
+/**
+ * A base URL safe to show: its userinfo (`user:password@`) is dropped. Everything
+ * up to the last `@` after the scheme goes, so a password holding `/`, `?`, `#`
+ * or a space goes with it.
+ */
+function withoutUserinfo(baseUrl: string): string {
+	// Only a scheme that opens the address counts: a `://` in a password is not one
+	const start = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(baseUrl)?.[0].length ?? 0;
+	const at = baseUrl.lastIndexOf('@');
+	return at >= start ? baseUrl.slice(0, start) + baseUrl.slice(at + 1) : baseUrl;
+}
+
 /** Turn a connection failure into an actionable, deploy-aware message. */
 export function reachabilityMessage(baseUrl: string, detail: string): string {
-	const base = `Could not reach RocketRide at ${baseUrl} (${detail}).`;
+	const base = `Could not reach RocketRide at ${withoutUserinfo(baseUrl)} (${detail}).`;
 	if (isLocalHostUrl(baseUrl)) {
 		return (
 			`${base} If RocketRide is on the same machine, use http://127.0.0.1:<port> instead of "localhost" — ` +
