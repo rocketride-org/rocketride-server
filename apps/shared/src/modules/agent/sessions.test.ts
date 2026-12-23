@@ -15,7 +15,7 @@ import { beforeEach, describe, it } from 'node:test';
 
 import type { ChatMessage } from 'shell';
 import { AgentSession } from './agent';
-import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, getAgentGroups, getAgentSessions, saveAgentGroup, saveSessionMeta } from './sessions';
+import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession, getAgentGroups, getAgentSessions, saveAgentGroup, saveSessionMeta } from './sessions';
 
 // =============================================================================
 // Fixtures
@@ -66,7 +66,7 @@ async function read(path: string): Promise<{ value: unknown; version: string }> 
 		put(path, value);
 	},
 	fsDelete: async (path: string) => {
-		files.delete(path);
+		if (!files.delete(path)) throw new Error(`File not found: ${path}`);
 	},
 };
 
@@ -167,6 +167,24 @@ describe('the catalog', () => {
 		assert.deepEqual(await listed(), [TWO, ONE]);
 		assert.deepEqual(stored<{ sessions: unknown[] }>(CATALOG).sessions.at(-1), null);
 		assert.deepEqual(stored<{ groups: unknown[] }>(CATALOG).groups, [{ odd: true }]);
+	});
+});
+
+describe('deleteSession', () => {
+	beforeEach(() => files.clear());
+
+	it('finishes a delete whose catalog write failed when it is asked again', async () => {
+		put(CATALOG, { version: 1, sessions: [row(ONE), row(TWO)] });
+		put(file(ONE), {});
+		meanwhile = () => {
+			throw new Error('the store went away');
+		};
+		await assert.rejects(deleteSession(ONE), /went away/);
+		assert.equal(files.has(file(ONE)), false);
+		assert.deepEqual(await listed(), [ONE, TWO]);
+
+		await deleteSession(ONE);
+		assert.deepEqual(await listed(), [TWO]);
 	});
 });
 

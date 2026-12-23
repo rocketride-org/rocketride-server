@@ -390,17 +390,30 @@ export async function getContext(sessionId: string): Promise<string> {
 }
 
 /**
+ * Deletes a session's file, behind that session's queued writes so none of them lands after it. A file already
+ * gone is not a failure: a delete whose catalog write failed is finished by deleting again.
+ *
+ * @param sessionId - The session GUID.
+ */
+function deleteSessionFile(sessionId: string): Promise<void> {
+	return queueSessionWrite(sessionId, async () => {
+		const path = await sessionPath(sessionId);
+		try {
+			await requireClient().fsDelete(path);
+		} catch (err) {
+			if (!provenAbsent(err)) throw err;
+		}
+		emitFsChange(path, 'agent');
+	});
+}
+
+/**
  * Deletes one session: its file and its catalog row.
  *
  * @param sessionId - The session GUID.
  */
 export async function deleteSession(sessionId: string): Promise<void> {
-	// step: the delete waits for the session's queued writes, so none of them lands after it
-	await queueSessionWrite(sessionId, async () => {
-		const path = await sessionPath(sessionId);
-		await requireClient().fsDelete(path);
-		emitFsChange(path, 'agent');
-	});
+	await deleteSessionFile(sessionId);
 	await updateCatalog((rows) => rows.filter((r) => r.sessionId !== sessionId));
 }
 
@@ -519,19 +532,8 @@ export async function deleteAgentGroup(groupId: string, sessionIds: readonly str
 		// step: the named sessions, as the catalog lists them inside the rewrite
 		const members = lists.sessions.filter((r) => r.group === groupId && named.has(r.sessionId));
 
-		// step: each session's file first, behind that session's queued writes (which
-		// never wait on the catalog, so this cannot deadlock); a file already gone is not a failure
-		for (const member of members) {
-			await queueSessionWrite(member.sessionId, async () => {
-				const path = await sessionPath(member.sessionId);
-				try {
-					await requireClient().fsDelete(path);
-				} catch (err) {
-					if (!provenAbsent(err)) throw err;
-				}
-				emitFsChange(path, 'agent');
-			});
-		}
+		// step: each session's file first (its queued writes never wait on the catalog, so this cannot deadlock)
+		for (const member of members) await deleteSessionFile(member.sessionId);
 
 		// step: then exactly those rows, and the group row when nothing else is under it
 		const gone = new Set(members.map((m) => m.sessionId));
