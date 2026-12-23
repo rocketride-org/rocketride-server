@@ -2053,7 +2053,7 @@ class TaskControl:
             if key in body:
                 body[key] = empty
         # Step 3a: a crashed listener's automatic restart, scheduled or given up at the cap, names only the
-        # engine's restart delay or count: every holder reads it, as the holder of a private engine does
+        # engine's restart delay or count: every holder reads it; a private engine's own status says it only at the cap
         notice = getattr(self.task, 'listener_restart_notice', None)
         if isinstance(notice, dict) and isinstance(notice.get('message'), str) and notice['message']:
             if 'status' in body:
