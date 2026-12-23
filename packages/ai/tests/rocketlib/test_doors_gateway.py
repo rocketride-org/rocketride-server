@@ -1586,3 +1586,15 @@ def test_loopback_graph_every_method_on_the_real_backend(loopback, warned):
     assert warned == [expected]
     graph.close()
     assert loopback.handles == {}
+
+
+@pytest.mark.parametrize('object_ids', ['abc', ['a', 7], ['a', None], ['a', '']])
+def test_purge_sends_no_id_it_would_have_to_change(gateway, object_ids):
+    with pytest.raises(DoorError):
+        NodeVector('cid').purge('docs', object_ids)
+    assert gateway.commands() == []
+
+
+def test_purge_sends_the_ids_as_given(gateway):
+    NodeVector('cid').purge('docs', ['x ', ' '])
+    assert gateway.requests[-1][1]['objectIds'] == ['x ', ' ']

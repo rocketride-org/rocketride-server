@@ -2539,6 +2539,17 @@ def test_live_pgvector_purge_removes_only_the_trash(live_pgvector):
     _check_purge_removes_only_the_trash(backend, collection)
 
 
+def test_live_pgvector_purge_tells_apart_ids_that_differ_by_a_space(live_pgvector):
+    # The SQLite backend's case is nodes/test/rocketride_vector/test_door_purge.py
+    backend, _, collection = live_pgvector
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk(name, 0, [1, 0]) for name in ('x', 'x ')])
+    _call(backend, 'set_deleted', collection=collection, objectIds=['x', 'x '], deleted=True)
+    assert _call(backend, 'purge', collection=collection, objectIds=['x ']) == {'deleted': 1, 'kept': []}
+    items = _call(backend, 'list', collection=collection, deleted=True)['items']
+    assert [item['objectId'] for item in items] == ['x']
+
+
 def test_live_pgvector_a_resent_chunk_replaces_its_stored_copy(live_pgvector):
     backend, _, collection = live_pgvector
     _check_a_resent_chunk_replaces_its_stored_copy(backend, collection)

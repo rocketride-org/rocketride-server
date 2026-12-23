@@ -277,6 +277,17 @@ def test_purge_keeps_what_was_written_again_after_the_document_went_to_the_trash
     assert tool.list_documents({'deleted': True})['documents'] == []
 
 
+def test_purge_removes_the_document_with_exactly_the_id_given(store_env):
+    store, _, _ = store_env
+    names = ['x', 'x ', ' ']
+    store.addChunks([_doc(name) for name in names])
+    store.markDeleted(names)
+    tool = _tools(store)
+
+    assert tool.purge({'object_ids': ['x ']}) == {'success': True, 'object_ids': ['x '], 'kept': []}
+    assert sorted(row['object_id'] for row in tool.list_documents({'deleted': True})['documents']) == [' ', 'x']
+
+
 def test_purge_is_offered_only_where_the_store_declares_it(store_env, monkeypatch):
     """A store that cannot match one object exactly could purge another's rows: no purge there."""
     store, _, _ = store_env

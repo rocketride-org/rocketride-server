@@ -848,6 +848,13 @@ def test_a_mark_whose_count_the_door_does_not_report_is_none(door, monkeypatch):
     assert store.markDeleted(['a']) is None
 
 
+def test_a_purge_sends_the_ids_as_given_and_returns_what_the_server_kept(door):
+    store = Store(door, SETTINGS)
+    door.purge = lambda collection, object_ids: {'deleted': 1, 'kept': [n for n in object_ids if n == 'y ']}
+
+    assert store.removeTrashed(['x ', 'y ', 'y']) == ['y ']
+
+
 @pytest.mark.parametrize('max_chunks, upserts', [(100, 1), (2, 5)], ids=['one-upsert', 'sliced'])
 def test_a_batch_names_each_object_it_found_in_the_trash_once(door, monkeypatch, max_chunks, upserts):
     monkeypatch.setattr(driver, 'UPSERT_MAX_CHUNKS', max_chunks)

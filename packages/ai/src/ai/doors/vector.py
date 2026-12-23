@@ -1151,6 +1151,8 @@ class VectorBackend:
         """Delete the chunks still in the trash of the objects named; ``kept``: those of them still stored."""
         collection = _collection(args)
         object_ids = _object_ids(args)
+        if '' in object_ids:
+            raise ValueError('objectIds must not hold an empty string')
         if not object_ids:
             return {'deleted': 0, 'kept': []}
         with self._unit(write=True) as cur:

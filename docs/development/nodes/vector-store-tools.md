@@ -151,7 +151,11 @@ whose `isDeleted` is still true, and returns the given IDs that still have
 rows afterwards. The tool answers `{"success": true, "object_ids": [...],
 "kept": [...]}`, `kept` in request order. `object_ids` echoes every distinct
 ID named, so an ID that was never stored is in `object_ids` and not in `kept`,
-like a purged one. The tool is offered only when both flags are the literal
+like a purged one. IDs reach the driver exactly as given: `purge` strips and
+converts nothing, and refuses the whole call for an empty or non-string ID. A
+document written again without its chunk 0 can be both live and in the trash;
+`purge` then removes its remaining trashed chunks and names it in `kept`. The
+tool is offered only when both flags are the literal
 `True`: a driver that cannot match one object exactly could remove another
 object's rows. `store_postgres` runs `DELETE ... WHERE objectId = ANY(%s) AND
 isDeleted` and reads the survivors in the same transaction;

@@ -116,3 +116,34 @@ def test_a_json_string_payload_is_normalized(tool, method):
 def test_an_unbound_store_raises_like_the_other_tools(tool, method):
     with pytest.raises(RuntimeError, match='store not initialized'):
         getattr(Tools(None), tool)({'object_ids': ['a']})
+
+
+# ---------------------------------------------------------------------------
+# purge: the ids exactly as given
+# ---------------------------------------------------------------------------
+
+
+def _purging_store(kept=()):
+    store = make_store()
+    store.supports_purge = store.exact_object_match = True
+    store.removeTrashed.return_value = list(kept)
+    return store
+
+
+def test_purge_passes_every_distinct_id_on_as_given():
+    store = _purging_store(kept=[' x'])
+
+    result = Tools(store).purge({'object_ids': ['x ', ' x', 'x ', ' ']})
+
+    store.removeTrashed.assert_called_once_with(['x ', ' x', ' '])
+    assert result == {'success': True, 'object_ids': ['x ', ' x', ' '], 'kept': [' x']}
+
+
+@pytest.mark.parametrize('object_ids', [None, 'x', [], ['x', ''], ['x', 7], ['x', None], ['x', 'schema']])
+def test_purge_refuses_the_whole_call_for_an_id_it_cannot_take(object_ids):
+    store = _purging_store()
+
+    result = Tools(store).purge({'object_ids': object_ids})
+
+    assert result['success'] is False
+    store.removeTrashed.assert_not_called()

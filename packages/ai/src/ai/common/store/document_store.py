@@ -1011,6 +1011,21 @@ class VectorStoreToolMixin:
             return None, f"{tool}: object_id '{CONTROL_OBJECT_ID}' is reserved for the store's control row"
         return clean_ids, None
 
+    @staticmethod
+    def _vectordb_exact_object_ids(tool: str, object_ids: Any) -> Tuple[Optional[List[str]], Optional[str]]:
+        """Return the distinct object IDs of a tool that cannot be undone, exactly as given, or an error message.
+
+        Nothing is stripped or converted: an ID that differs by a space is
+        another document. One ID that cannot be taken refuses the whole call.
+        """
+        if not isinstance(object_ids, list) or not object_ids:
+            return None, f'{tool} requires a non-empty "object_ids" array'
+        if not all(isinstance(oid, str) and oid for oid in object_ids):
+            return None, f'{tool}: every object ID must be a non-empty string'
+        if CONTROL_OBJECT_ID in object_ids:
+            return None, f"{tool}: object_id '{CONTROL_OBJECT_ID}' is reserved for the store's control row"
+        return list(dict.fromkeys(object_ids)), None
+
     def _vectordb_compute_embedding(self, query_text: str) -> Optional[List[float]]:
         """Attempt to compute a query embedding for semantic search.
 
@@ -1545,7 +1560,7 @@ class VectorStoreToolMixin:
                 'object_ids': {
                     'type': 'array',
                     'items': {'type': 'string'},
-                    'description': 'Object IDs of the documents in the trash to remove for good.',
+                    'description': 'Object IDs of the documents in the trash to remove for good, exactly as stored.',
                 },
             },
         },
@@ -1566,8 +1581,11 @@ class VectorStoreToolMixin:
             },
         },
         description=(
-            'Remove documents in the trash for good, by object ID. Only chunks still in the trash are removed, '
-            'in one store operation, so a document restored in the meantime stays and is named in `kept`; '
+            'Remove documents in the trash for good, by object ID. Each ID must match exactly, spaces included, as '
+            'list_documents returns it. Only chunks still in the trash are removed, '
+            'in one store operation, so a document restored in the meantime stays and is named in `kept`. '
+            'A document written again without its chunk 0 can be both live and in the trash: purge then removes its '
+            'remaining trashed chunks for good, touches no live chunk, and names it in `kept`; '
             'delete removes documents whether or not they are in the trash. Offered only by stores that support it.'
         ),
     )
@@ -1582,12 +1600,12 @@ class VectorStoreToolMixin:
             return self._vectordb_unavailable('purge', 'purge the trash')
         store = self._vectordb_store()
 
-        clean_ids, error = self._vectordb_clean_object_ids('purge', args.get('object_ids', []))
+        object_ids, error = self._vectordb_exact_object_ids('purge', args.get('object_ids', []))
         if error is not None:
             return {'success': False, 'error': error}
 
-        stored = set(store.removeTrashed(clean_ids))
-        return {'success': True, 'object_ids': clean_ids, 'kept': [oid for oid in clean_ids if oid in stored]}
+        stored = set(store.removeTrashed(object_ids))
+        return {'success': True, 'object_ids': object_ids, 'kept': [oid for oid in object_ids if oid in stored]}
 
     @tool_function(
         input_schema={
