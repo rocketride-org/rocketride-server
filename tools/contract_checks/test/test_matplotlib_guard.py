@@ -108,6 +108,17 @@ def _hand_it_over_complete(monkeypatch) -> None:
     monkeypatch.setattr(sys, 'meta_path', [_FindsItComplete(), *sys.meta_path])
 
 
+class _FindsNoSpecs:
+    """
+    An entry of ``sys.meta_path`` that has no ``find_spec``.
+
+    Python before 3.12 asks such an entry's ``find_module``; later ones pass it over.
+    """
+
+    def find_module(self, fullname, path=None):
+        return None
+
+
 @pytest.fixture(params=['filled-as-it-runs', 'complete-when-created'])
 def built(request, unguarded, monkeypatch):
     """
@@ -194,9 +205,10 @@ def test_a_matplotlib_without_the_module_reads_as_it_did(unguarded):
     assert raised.value.name == _FT2FONT
 
 
+@pytest.mark.filterwarnings('ignore:.*falling back to find_module:ImportWarning')
 def test_an_entry_of_meta_path_that_finds_no_specs_is_passed_over(unguarded, monkeypatch):
-    """Python passes over an entry of ``sys.meta_path`` that has no ``find_spec``, and so does the guard."""
-    monkeypatch.setattr(sys, 'meta_path', [object(), *sys.meta_path])
+    """The guard passes over an entry of ``sys.meta_path`` that has no ``find_spec``."""
+    monkeypatch.setattr(sys, 'meta_path', [_FindsNoSpecs(), *sys.meta_path])
     matplotlib_guard.install()
 
     assert _import_from(_FT2FONT, 'FT2Font') is sys.modules[_FT2FONT].FT2Font
