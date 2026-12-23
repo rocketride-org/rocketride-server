@@ -44,6 +44,7 @@ import type { RocketRideClient, PrefsStore } from 'shell';
 import { createBusAppBuilderHost, projectListing, applyListing, probePackage, runListingPreflight } from 'shared/tools/appdev';
 import type { IAppBuilderHost } from 'shared/tools/appdev';
 import { watchPlace } from '../../../agent/watch';
+import { isStageOn } from '../../mode/stagePlace';
 import { getWorkspace } from '../../workspace/vfs/workspace';
 import { appFileExists, readAppImageDataUri, readAppPackage, readAppText, writeAppFile, writeAppPackage } from './appStore';
 import { openWorkspaceFile } from '../../workspace/vfs/openWorkspaceFile';
@@ -168,6 +169,8 @@ export function createWebAppBuilderHost(o: WebHostOptions): IAppBuilderHost {
 		// the one true bundle (auto-enqueued on receipt). Progress streams
 		// back through apaevt_build into the Console pane. ────────────────
 		deploy: async (message) => {
+			// Builder's Publish sends what the person saw running; an edit can still land with its screen open
+			if (isStageOn() && session?.hasUnbuiltChanges) throw new Error('The app changed since you last ran it. Go back to the app, press Run changes, then publish.');
 			session?.pushConsole('log', '[deploy] packing source...');
 			const data = await packAppSource(client, folder);
 			session?.pushConsole('log', `[deploy] uploading ${(data.byteLength / 1024).toFixed(0)} KB...`);
