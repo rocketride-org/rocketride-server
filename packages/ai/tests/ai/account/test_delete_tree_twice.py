@@ -95,6 +95,73 @@ async def test_a_file_that_cannot_be_removed_still_fails_the_delete(store, tmp_p
     assert not (tmp_path / 'a/v1').exists()
 
 
+def _windows_refusal(winerror, path):
+    """The error Windows gives a removal it refuses for now (``WinError``), on any platform."""
+    refusal = PermissionError(13, 'Access is denied', str(path)) if winerror != 145 else OSError(41, 'not empty')
+    refusal.winerror = winerror
+    return refusal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('winerror', [5, 32])
+async def test_a_file_refused_for_a_moment_on_windows_is_removed_on_a_later_try(store, tmp_path, winerror, monkeypatch):
+    """Another delete's pending removal (5) or a scanner's hold (32) of one file passes: the delete removes it."""
+    monkeypatch.setattr(filesystem, '_DELETE_RETRY_SECONDS', 0.001)
+    await _tree(store)
+    real, refused = os.unlink, []
+
+    def unlink(path, *args, **kwargs):
+        if str(path).endswith('f3.txt') and len(refused) < 3:
+            refused.append(path)
+            raise _windows_refusal(winerror, path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'unlink', unlink)
+    assert await store.delete_tree('a/v1') == 6
+    assert len(refused) == 3 and not (tmp_path / 'a/v1').exists()
+    assert (tmp_path / 'a/v10/other.txt').exists()
+
+
+@pytest.mark.asyncio
+async def test_a_folder_refused_while_its_files_are_pending_on_windows_is_removed_on_a_later_try(
+    store, tmp_path, monkeypatch
+):
+    """A folder whose files another delete has pending is not empty (145) for a moment: the delete removes it."""
+    monkeypatch.setattr(filesystem, '_DELETE_RETRY_SECONDS', 0.001)
+    await _tree(store)
+    real, refused = os.rmdir, []
+
+    def rmdir(path, *args, **kwargs):
+        if str(path).endswith('sub0') and not refused:
+            refused.append(path)
+            raise _windows_refusal(145, path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'rmdir', rmdir)
+    await store.delete_tree('a/v1')
+    assert refused and not (tmp_path / 'a/v1').exists()
+
+
+@pytest.mark.asyncio
+async def test_a_file_windows_keeps_refusing_still_fails_the_delete(store, tmp_path, monkeypatch):
+    """A refusal that does not pass within the tries fails the delete as before, and the file stays."""
+    monkeypatch.setattr(filesystem, '_DELETE_RETRY_SECONDS', 0.001)
+    await _tree(store)
+    real, refused = os.unlink, []
+
+    def unlink(path, *args, **kwargs):
+        if str(path).endswith('f3.txt'):
+            refused.append(path)
+            raise _windows_refusal(5, path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'unlink', unlink)
+    with pytest.raises(StorageError, match='Access is denied'):
+        await store.delete_tree('a/v1')
+    assert len(refused) == 1 + filesystem._DELETE_RETRIES
+    assert (tmp_path / 'a/v1/sub1/f3.txt').exists()
+
+
 @pytest.mark.asyncio
 async def test_a_delete_alone_answers_the_number_of_files(store):
     await _tree(store)
