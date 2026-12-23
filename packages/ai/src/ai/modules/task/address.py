@@ -265,6 +265,13 @@ def validate_app_id(value: Any, field: str = 'appId') -> str:
     return value
 
 
+from ai.common.retired_tokens import (
+    RETIRED_TASK_TOKEN_MESSAGE as RETIRED_TASK_TOKEN_MESSAGE,
+    RETIRED_TASK_TOKEN_PREFIXES as RETIRED_TASK_TOKEN_PREFIXES,
+    is_retired_task_token as is_retired_task_token,
+)
+
+
 def parse_address(address: Any) -> Address:
     """
     Split an address into its 2 or 3 segments.
@@ -281,6 +288,8 @@ def parse_address(address: Any) -> Address:
     """
     if not isinstance(address, str) or not address:
         raise TaskError(TaskError.INVALID_ARGUMENT, 'A task address is required', field='token')
+    if is_retired_task_token(address):
+        raise TaskError(TaskError.INVALID_ARGUMENT, RETIRED_TASK_TOKEN_MESSAGE, field='token')
     parts = address.split('.')
     if len(parts) not in (2, 3):
         raise TaskError(
@@ -398,6 +407,8 @@ def parse_target(text: Any) -> Target:
     # Step 1: the root, through the one parser of the grammar
     if not isinstance(text, str) or not text:
         raise _refused('A task address is required')
+    if is_retired_task_token(text):
+        raise _refused(RETIRED_TASK_TOKEN_MESSAGE)
     try:
         root = parse_root(text)
     except RetiredRootError as e:

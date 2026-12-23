@@ -2,6 +2,7 @@
 	"title": "OneDrive",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_onedrive://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

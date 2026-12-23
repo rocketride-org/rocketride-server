@@ -736,6 +736,11 @@ static Error formsDiffer(const Text &name, const Text &difference,
 //          a store on its own. Passed through to getServiceDefinitions; the
 //          server reads an undeclared kind as "scan"
 //
+//      "permission": "read" | "write" | "destructive"
+//          The most the node can do with any settings. Passed through to
+//          getServiceDefinitions; the server counts an undeclared
+//          permission as "destructive"
+//
 //      "register": empty | "filter" | "endpoint"
 //          Used to automatically register a python filter or endpoint. If
 //          set, registration of the appropriate Factories will be called.
@@ -2101,6 +2106,18 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
             return refuse("sourceKind",
                           "one of \"request\", \"listener\" or \"scan\"");
     }
+
+    // The most the node can do with any settings (an undeclared permission
+    // is read as "destructive" by the server, never decided here)
+    if (info.isMember("permission")) {
+        const auto &permission = info["permission"];
+        if (!permission.isString() ||
+            (permission.asString() != "read" &&
+             permission.asString() != "write" &&
+             permission.asString() != "destructive"))
+            return refuse("permission",
+                          "one of \"read\", \"write\" or \"destructive\"");
+    }
     return {};
 }
 
@@ -3372,6 +3389,11 @@ ErrorOr<json::Value> IServices::getServiceSchemas(
             if (def.serviceDefinition.isMember("sourceKind"))
                 schemas[logicalType]["sourceKind"] =
                     def.serviceDefinition["sourceKind"];
+
+            // Copy over the most the node can do (read, write, destructive)
+            if (def.serviceDefinition.isMember("permission"))
+                schemas[logicalType]["permission"] =
+                    def.serviceDefinition["permission"];
 
             // Copy over the render info
             if (def.serviceDefinition.isMember("tile"))

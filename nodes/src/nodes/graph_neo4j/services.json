@@ -10,6 +10,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "rocketride.graph_neo4j://",
+	"permission": "destructive",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -138,7 +139,7 @@
 			"title": "Max validation attempts",
 			"default": 5,
 			"minimum": 1,
-			"maximum": 10,
+			"maximum": 20,
 			"param": true,
 			"tool": false,
 			"description": "Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query"

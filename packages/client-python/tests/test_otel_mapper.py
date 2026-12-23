@@ -768,6 +768,41 @@ def test_plain_component_has_no_genai_attributes():
     assert not [key for key in span.attributes if key.startswith('gen_ai.')]
 
 
+def test_genai_short_component_ids_classified():
+    mapper, exporter = make_mapper()
+    mapper.handle_event('apaevt_flow', flow('begin', 'probe.txt', pipes=['probe.txt']))
+    for component in ('llm_1', 'embedding_1', 'agent_1', 'tool_1', 'tool__1', 'llms_1'):
+        mapper.handle_event('apaevt_flow', flow('enter', component))
+        mapper.handle_event('apaevt_flow', flow('leave', component, trace={'result': 'continue'}))
+    mapper.handle_event('apaevt_flow', flow('end', 'probe.txt'))
+
+    by_comp = {s.attributes[ATTR_COMPONENT]: s for s in exporter.get_finished_spans() if ATTR_COMPONENT in s.attributes}
+
+    assert by_comp['llm_1'].name == 'chat'
+    assert by_comp['llm_1'].kind == SpanKind.CLIENT
+    assert by_comp['llm_1'].attributes['gen_ai.operation.name'] == 'chat'
+    assert 'gen_ai.provider.name' not in by_comp['llm_1'].attributes
+
+    assert by_comp['embedding_1'].name == 'embeddings'
+    assert by_comp['embedding_1'].kind == SpanKind.CLIENT
+    assert by_comp['embedding_1'].attributes['gen_ai.operation.name'] == 'embeddings'
+    assert 'gen_ai.provider.name' not in by_comp['embedding_1'].attributes
+
+    assert by_comp['agent_1'].name == 'invoke_agent'
+    assert by_comp['agent_1'].kind == SpanKind.INTERNAL
+    assert by_comp['agent_1'].attributes['gen_ai.operation.name'] == 'invoke_agent'
+
+    for tool_id in ('tool_1', 'tool__1'):
+        assert by_comp[tool_id].name == 'execute_tool'
+        assert by_comp[tool_id].kind == SpanKind.INTERNAL
+        assert by_comp[tool_id].attributes['gen_ai.operation.name'] == 'execute_tool'
+        assert 'gen_ai.tool.name' not in by_comp[tool_id].attributes
+
+    assert by_comp['llms_1'].name == 'llms_1'
+    assert by_comp['llms_1'].kind == SpanKind.INTERNAL
+    assert not [k for k in by_comp['llms_1'].attributes if k.startswith('gen_ai.')]
+
+
 # =========================================================================
 # METRICS
 # =========================================================================
