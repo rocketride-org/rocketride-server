@@ -3,11 +3,15 @@ import errno
 import tempfile
 import os
 import re
-import imageio_ffmpeg as ffmpeg
 import subprocess
 from abc import ABC, abstractmethod
 from typing import List
+from depends import depends
 from rocketlib import AVI_ACTION, debug, error as rocketlib_error, warning
+
+depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
+
+import imageio_ffmpeg as ffmpeg
 
 # What ffmpeg says, after the bracket that names its part, of an input that was cut short or lost some data. It
 # still exits 0. A decoder's own complaints are not here: a stream recorded from the middle has them and is whole.
