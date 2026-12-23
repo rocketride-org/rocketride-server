@@ -76,6 +76,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `test-ui` | Test UI application | build, clean, dev |
 | `ui` | All UI applications | build, clean, register |
 | `vcpkg` | C++ package manager (auto-installed for server build) | bootstrap, clone |
+| `vector-ui` | Vector Explorer application | build, clean, dev, test |
 | `vscode` | VSCode extension | build, compile, clean |
 | `world-ui` | Hello World demo application | build, clean |
 
