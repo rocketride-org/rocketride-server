@@ -2,6 +2,7 @@
 	"title": "Elasticsearch",
 	"version": "1.0.0",
 	"protocol": "rocketride.elasticsearch://",
+	"permission": "destructive",
 	"classType": ["store"],
 	"capabilities": [],
 	"register": "filter",
