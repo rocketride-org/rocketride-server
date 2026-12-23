@@ -217,6 +217,15 @@ async def _store_readme(artifact_path, content):
     await write_pipe_content('org-1', 'user-1', {'artifactPath': artifact_path}, bundle, WITH_README['store'])
 
 
+@pytest.fixture
+def any_readme(monkeypatch):
+    """The README rule lets every version through, for tests of something else a deploy does (``TestReadmeRule``)."""
+    from ai.modules.task.commands import cmd_deploy, cmd_pipe
+
+    monkeypatch.setattr(cmd_deploy, 'readme_refusal', lambda _path, _data: None)
+    monkeypatch.setattr(cmd_pipe, 'version_readme_refusal', AsyncMock(return_value=None))
+
+
 # ============================================================================
 # publish
 # ============================================================================
