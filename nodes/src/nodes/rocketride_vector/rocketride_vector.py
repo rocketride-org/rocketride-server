@@ -51,6 +51,7 @@
 #   markDeleted / markActive                  -> set_deleted
 #   listDocuments / countDocuments            -> list
 #   getPaths                                  -> paths
+#   sampleChunks / projectChunks              -> sample / project
 #   render                                    -> render
 #
 # The score threshold, similarity metric and HNSW settings are this call's
@@ -60,7 +61,7 @@
 import json
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from rocketlib import warning
+from rocketlib import DoorError, DoorQueryError, DoorRefused, warning
 from ai.common.schema import Doc, DocFilter, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE
@@ -271,6 +272,11 @@ def _upsert_slices(units: List[List[Dict[str, Any]]]) -> List[List[Dict[str, Any
     return slices
 
 
+def _reference(chunk: Dict[str, Any]) -> Dict[str, Any]:
+    """Name one chunk of a server answer as the tools do."""
+    return {'object_id': chunk['objectId'], 'chunk_id': chunk['chunkId'], 'parent': chunk['parent']}
+
+
 class Store(DocumentStoreBase):
     """The base's primitives over one vector door: the store of one instance, for one call's settings."""
 
@@ -281,6 +287,8 @@ class Store(DocumentStoreBase):
     exact_object_match = True
     # The server's purge deletes only rows still in the trash, in one operation.
     supports_purge = True
+    # The server samples and projects; only names and positions come back.
+    supports_vector_map = True
 
     def __init__(self, door: Any, config: Mapping):
         """
@@ -868,7 +876,51 @@ class Store(DocumentStoreBase):
         Returns:
             The given object IDs that still have chunks afterwards.
         """
-        return list(self.door.purge(self.collection, list(objectIds)).get('kept') or [])
+        return list(self._newer(self.door.purge, object_ids=list(objectIds)).get('kept') or [])
+
+    def sampleChunks(self, parent: Optional[str], limit: int, seed: int) -> Dict[str, Any]:
+        """Return a seeded sample of the live chunks; see DocumentStoreBase."""
+        answer = self._mapped(self.door.sample, parent=parent, limit=limit, seed=seed)
+        return {'chunks': [_reference(chunk) for chunk in answer['chunks']], 'total': answer['total']}
+
+    def projectChunks(self, parent: Optional[str], limit: int, seed: int) -> Dict[str, Any]:
+        """Return positions on a map of that sample; see DocumentStoreBase."""
+        answer = self._mapped(self.door.project, parent=parent, limit=limit, seed=seed)
+        points = [{**_reference(point), 'x': point['x'], 'y': point['y']} for point in answer.pop('points')]
+        return {'points': points, **answer}
+
+    def _mapped(self, operation: Callable[..., Dict[str, Any]], **arguments: Any) -> Dict[str, Any]:
+        """
+        Run one of the server's map operations.
+
+        Raises:
+            ValueError: The server refused it, or it was too much for one reply or for the time limit; the
+                text is the server's.
+        """
+        try:
+            return self._newer(operation, **arguments)
+        except DoorRefused as e:
+            raise ValueError(str(e)) from None
+        except DoorQueryError as e:
+            if e.kind not in ('overflow', 'timeout'):
+                raise
+            raise ValueError(str(e)) from None
+
+    def _newer(self, operation: Callable[..., Dict[str, Any]], **arguments: Any) -> Dict[str, Any]:
+        """
+        Run an operation that a server from before it does not have.
+
+        Raises:
+            NotImplementedError: The server is from before it: nothing ran, and the tools return the text.
+        """
+        try:
+            return operation(self.collection, **arguments)
+        except DoorError as e:
+            # What a server's channel answers to a command it does not have, before any door is asked
+            if 'command not allowed' not in str(e):
+                raise
+            sentence = 'the server this pipeline runs on is too old for it; update the server'
+            raise NotImplementedError(sentence) from None
 
     def _set_deleted(self, objectIds: List[str], deleted: bool) -> Optional[int]:
         """
