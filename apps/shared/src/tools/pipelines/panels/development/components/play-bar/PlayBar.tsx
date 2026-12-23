@@ -212,8 +212,8 @@ const styles: Record<string, CSSProperties> = {
 		position: 'absolute',
 		top: 0,
 		bottom: 0,
-		background: 'rgba(156, 39, 176, 0.18)',
-		border: '1px solid var(--rr-chart-purple, #9c27b0)',
+		background: 'color-mix(in srgb, var(--rr-chart-purple) 18%, transparent)',
+		border: '1px solid var(--rr-chart-purple)',
 		zIndex: 2,
 		pointerEvents: 'none',
 	},
@@ -228,7 +228,7 @@ const styles: Record<string, CSSProperties> = {
 		background: 'var(--rr-bg-default)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 10,
-		boxShadow: '0 10px 30px rgba(0,0,0,0.2)',
+		boxShadow: '0 10px 30px var(--rr-shadow-widget)',
 		padding: 6,
 	},
 	menuDay: {
@@ -278,7 +278,7 @@ const styles: Record<string, CSSProperties> = {
 		background: 'var(--rr-bg-default)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 8,
-		boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+		boxShadow: '0 8px 24px var(--rr-shadow-widget)',
 		padding: 5,
 	},
 	speedItem: {

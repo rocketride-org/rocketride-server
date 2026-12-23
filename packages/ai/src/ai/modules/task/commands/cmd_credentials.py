@@ -167,8 +167,8 @@ from rocketlib import warning
 from ai.account import account
 from ai.account.models import home_team, resolve_run_permissions, team_order
 from ai.common.dap import DAPConn, TransportBase
-from ai.common.utils.outbound import ca_problem
-from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry
+from ai.common.utils.outbound import ca_problem, carries_userinfo
+from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry, type_fields
 from ai.credentials import signin
 from ai.credentials.credential_types import (
     CredentialType,
@@ -614,6 +614,35 @@ def _check_no_private_key(fields: Optional[Mapping[str, Any]]) -> None:
             )
 
 
+def _check_no_url_userinfo(fields: Mapping[str, Any], url_fields: Iterable[str]) -> None:
+    """
+    Refuse a plain field holding a URL with userinfo (``user:password@``): a plain field is stored unsealed.
+
+    Reuses :func:`ai.common.utils.outbound.carries_userinfo` (the same rule
+    as task environment variables): any ``@`` after ``://`` counts, and on a
+    field declared ``"format": "url"`` an ``@`` without a scheme counts too.
+    Other plain fields (such as a login's ``user`` email) allow ``@`` without a
+    scheme.
+
+    Args:
+        fields: The non-secret fields given, by path.
+        url_fields: Plain field paths declared with ``"format": "url"``.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` as ``fields``, naming the first
+            such field, never its value.
+    """
+    urls = set(url_fields)
+    for path, value in fields.items():
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        if carries_userinfo(text, schemeless=path in urls):
+            raise _refuse(
+                'fields',
+                f'{path} holds a URL with a user name or password in it, and a plain field is stored unsealed: '
+                'give the URL without userinfo, and the password in its secret field',
+            )
+
+
 def _timestamp(value: Any) -> Optional[str]:
     """
     A keyring time as the answers carry it: ISO 8601 in UTC to the second.
@@ -905,9 +934,10 @@ def _check_declared(
         TaskError: ``TASK_INVALID_ARGUMENT`` for a type the server does not
             know; a name ``fields`` holds that is no non-secret field of the
             type, or one ``secretFields`` holds that is no secret field; or
-            a required field of either kind left out or empty; or a plain
-            field holding a private key (:func:`_check_no_private_key`). The
-            message names the fields, never a value.
+            a required field of either kind left out or empty; a plain field
+            holding a private key (:func:`_check_no_private_key`); or a plain
+            field holding a URL with userinfo (:func:`_check_no_url_userinfo`).
+            The message names the fields, never a value.
     """
     if fields is None and secrets is None:
         return None
@@ -939,8 +969,16 @@ def _check_declared(
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
 
     # A plain field is stored unsealed, so one holding private-key material
-    # (a key pasted beside a certificate) is refused before any other check
+    # (a key pasted beside a certificate) or a URL with userinfo is refused
+    # before any other check
     _check_no_private_key(fields)
+    if fields:
+        url_fields = (
+            prop['path']
+            for prop in type_fields(resolved)
+            if prop.get('format') == 'url' and prop.get('secret') is not True and isinstance(prop.get('path'), str)
+        )
+        _check_no_url_userinfo(fields, url_fields)
 
     # Each CA field the type marks (a connection's own CA, a database login's
     # root certificate): PEM that loads, at most 64 KB, refused here so the
@@ -1105,6 +1143,36 @@ def _held_plain(ctype: Optional[CredentialType], fields: Mapping[str, Any]) -> F
         The names of those not empty once trimmed (:func:`held_fields`).
     """
     return held_fields(trimmed_fields(ctype, fields))
+
+
+def _shown_defaults(ctype: Optional[CredentialType], fields: Mapping[str, Any], *, switches: bool) -> Dict[str, Any]:
+    """
+    The plain fields a save stores: those given, and each one the form shows at its default that is left out.
+
+    The form sends each field at its default, so one left out is stored as the form shows it: a database
+    connection reaches its engine's port (3306, 5432) when none is given. A field of a ``oneOf`` group is the
+    chosen group's to give, and a secret field is never a plain one. A switch (a boolean field) is filled
+    only when ``switches`` is true: a create, where a new database connection may write until its owner says
+    otherwise. A replacement update leaves a switch it omits off, as it reads, so leaving one out never turns
+    on what the connection had off ("May write").
+
+    Args:
+        ctype: The connection's type; None (a type the server does not know) adds nothing.
+        fields: The plain fields given, by path; each one given is kept as given.
+        switches: Whether a switch's default is filled too.
+
+    Returns:
+        The fields to store.
+    """
+    if ctype is None:
+        return dict(fields)
+    grouped = {name for group in ctype.one_of for name in group}
+    shown = {
+        name: value
+        for name, value in ctype.defaults.items()
+        if name not in ctype.secret and (switches if isinstance(value, bool) else name not in grouped)
+    }
+    return {**shown, **fields}
 
 
 def _check_auth_fields(kind: str, fields: Mapping[str, Any], secrets: Mapping[str, Any], held: Iterable[str]) -> None:
@@ -1789,10 +1857,11 @@ class CredentialsCommands(DAPConn):
         # declares, under its path, and every required one is there
         _apart(fields, secrets)
         fields = _check_declared(kind, fields, secrets)
-        # A switch the form shows with its default, left out, is stored as the form shows it: a new database
-        # connection may write until its owner says otherwise
-        switches = {name: value for name, value in (ctype.defaults if ctype else {}).items() if isinstance(value, bool)}
-        fields = {**switches, **(fields or {})}
+        # A plain field the form shows with its default, left out, is stored as the form shows it (the form sends
+        # each at its default): a new database connection may write until its owner says otherwise, and reaches its
+        # engine's port (3306, 5432) when none is given. A field of a oneOf group is the chosen group's to give, but
+        # a switch, which holds nothing while off
+        fields = _shown_defaults(ctype, fields or {}, switches=True)
         # Exactly one of its type's oneOf groups
         held = _held_plain(ctype, fields or {}) | held_fields(secrets)
         _check_auth_fields(kind, fields or {}, secrets, held)
@@ -2053,7 +2122,9 @@ class CredentialsCommands(DAPConn):
             request: The DAP request.
             args: ``credentialId``, and at least one of: ``name`` (a new name);
                 ``fields`` (new non-secret fields by path, replacing the old,
-                so every required one included, never ``scopes``; one that
+                so every required one included, never ``scopes``; a field
+                other than a switch that its type gives a default, left out,
+                is stored at that default, as ``create`` stores it; one that
                 changes where the connection's secret goes, or how safely,
                 comes with a new key: ``secretFields`` holding a field);
                 ``secretFields`` (new secret fields by path, sealed as
@@ -2210,6 +2281,11 @@ class CredentialsCommands(DAPConn):
         normalized = _check_declared(
             row.provider, changes.get('fields'), secrets, field='credentialId', secrets_whole=False
         )
+        # New fields replace those held, so a plain field the form shows at its default, left out, is stored at it
+        # as create stores it (a database connection keeps reaching its engine's port); one given is kept as given.
+        # A switch left out stays off, as it reads: leaving out "May write" never turns writing on
+        if normalized is not None:
+            normalized = changes['fields'] = _shown_defaults(ctype, normalized, switches=False)
         # Whether the secret fields given replace the held ones whole: on an update that moves where the
         # connection's key goes, so no held field reaches the new place (origins.KeyGuard), and when they are
         # every secret field the type declares, so nothing held is left to keep (and a seal that no longer opens

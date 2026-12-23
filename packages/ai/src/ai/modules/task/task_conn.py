@@ -71,7 +71,7 @@ from ai.constants import (
     CONST_SERVER_FEATURES,
     CONST_WIRE_PROTOCOL,
 )
-from . import legacy_wire, run_log_seal
+from . import legacy_wire, refusal_log, run_log_seal
 from .types import SessionChanged, TaskError, handler_refusals, holding_standing, note_refusal, session_standing
 from .commands.cmd_task import TaskCommands
 from .commands.cmd_data import DataCommands
@@ -275,6 +275,10 @@ class TaskConn(
     # No connection a client opens is the deploy dispatch
     deploy_dispatch: bool = False
 
+    #: A refused call is written to the server's log (``refusal_log.write``); not on the server's own in-process
+    #: connection: its refusal is raised to who asked for the start, and a call that starts work has its line there
+    logs_refusals: bool = True
+
     def __init__(
         self,
         connection_id: int,
@@ -409,6 +413,9 @@ class TaskConn(
         # (_call_method), which keeps it rather than putting its own in its place
         if isinstance(e, SessionChanged):
             note_refusal(str(e))
+
+        # Step 4: the dispatch writes the server's log line for it
+        refusal_log.note(e)
         return response
 
     async def _call_method(self, message: Dict[str, Any], method_name: str, default_name: str):
@@ -476,9 +483,14 @@ class TaskConn(
         # Step 2: the session and its standing before the handler's first
         # await, and the refusals it builds itself, collected for this dispatch alone
         epoch = getattr(self, '_session_epoch', 0)
-        standing = session_standing(getattr(self, '_account_info', None))
-        with handler_refusals() as refusals:
+        account = getattr(self, '_account_info', None)
+        standing = session_standing(account)
+        with handler_refusals() as refusals, refusal_log.noted() as errors:
             handled, response = await super()._call_method(message, method_name, default_name)
+
+        # Step 2b: a refused call leaves one line in the server's log, on the caller's own connection only
+        if errors:
+            refusal_log.write(self, message, account, errors[-1])
 
         # Step 3: nothing to withhold, or the handler's own refusal, which stays
         if response is None or refusals:
@@ -578,8 +590,9 @@ class TaskConn(
                 # Nothing but requests is dispatched; do not forward the rest.
                 return
             if not isinstance(cmd, str) or cmd not in allowed:
-                err = self.build_error(message, 'Command not permitted for an API key with an endpoints scope')
-                await self.send(err)
+                refused = 'Command not permitted for an API key with an endpoints scope'
+                refusal_log.write(self, message, self._account_info, PermissionError(refused))
+                await self.send(self.build_error(message, refused))
                 return
 
         await super().on_receive(message)
@@ -861,6 +874,13 @@ class TaskConn(
             await self._sign_out_locked()
         self._transport.disconnect()
         return True
+
+    async def on_closing(self) -> None:
+        """Close data pipes this connection opened as soon as the socket stops, before handlers drain."""
+        try:
+            self._close_session_pipes()
+        except Exception as e:
+            self.debug_message(f'Error closing data pipes on connection close: {e}')
 
     async def _end_session(self, replacing: bool = False, successor: Optional[AccountInfo] = None) -> bool:
         """
