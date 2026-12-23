@@ -398,6 +398,14 @@ that go with it: a host, a port, a user) is a field of that type's form:
 - A pipeline that stores a value in a setting the node does not declare (a
   key field, for instance) is refused at validate, start and publish, naming
   the setting.
+- A node's own setting does not take the name of one of its connection type's
+  fields at the root of its config: the node's form takes such a setting for
+  the connection's and leaves it out, and the check a save asks the server for
+  goes without its value. A setting whose value must agree with a field of the
+  connection sits at another path, and the block's `matches` pairs the two
+  (`"matches": { "account": "parameters.account" }` on Azure Blob Storage): at
+  a start and a validation the server refuses the node when both hold a text
+  and the texts differ.
 
 The node declares the type's form itself, in the same block. Every node that
 names the same type declares the same form: the same fields, defined the same
