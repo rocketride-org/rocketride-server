@@ -292,3 +292,101 @@ def test_missing_httpcore_internals_logs_warning_and_request_still_completes(mcp
 
     assert warned == ['MCP streamable HTTP: httpcore internals not found; the total deadline covers the body only']
     assert mod._HTTPCORE_DEADLINE_HOOKED is True
+
+
+@pytest.fixture()
+def hooked_sync_stream():
+    """Install the process-wide httpcore deadline hooks and hand back a connected ``SyncStream`` and its peer socket."""
+    import socket
+
+    import mcp_streamable_http_client as mod
+    from httpcore._backends.sync import SyncStream
+
+    mod._install_httpcore_deadline_hooks()
+    assert mod._HTTPCORE_SYNC_STREAM_TYPE is SyncStream
+    ours, peer = socket.socketpair()
+    try:
+        yield mod, SyncStream(ours), peer
+    finally:
+        ours.close()
+        peer.close()
+
+
+def test_hooked_read_takes_timeout_by_position(hooked_sync_stream):
+    """The HTTP/2 reads in httpcore call ``read(n, timeout)``: no TypeError, and the thread deadline still cuts it."""
+    import httpcore
+
+    mod, stream, peer = hooked_sync_stream
+    peer.sendall(b'hello')
+    assert stream.read(5, 1.0) == b'hello'
+
+    with mod._enforce_total_deadline(time.monotonic() + 0.3, req_id='pos-read'):
+        started = time.monotonic()
+        with pytest.raises(httpcore.ReadTimeout):
+            stream.read(5, 5.0)
+        assert time.monotonic() - started < 2.0
+
+
+def test_hooked_start_tls_takes_timeout_by_position(hooked_sync_stream):
+    """The proxy tunnel in httpcore calls ``start_tls(ctx, host, timeout)``: no TypeError, and the thread deadline still cuts it."""
+    import ssl
+
+    import httpcore
+
+    mod, stream, _peer = hooked_sync_stream
+    ctx = ssl.create_default_context()
+    with mod._enforce_total_deadline(time.monotonic() + 0.3, req_id='pos-tls'):
+        started = time.monotonic()
+        # The peer never answers the ClientHello, so only the deadline can end the handshake.
+        with pytest.raises(httpcore.ConnectTimeout):
+            stream.start_tls(ctx, 'example.invalid', 5.0)
+        assert time.monotonic() - started < 2.0
+
+
+def test_hooked_connect_tcp_takes_timeout_by_position(mcp_server):
+    """``connect_tcp(host, port, timeout)`` by position connects, and a spent deadline refuses it."""
+    import httpcore
+    from httpcore._backends.sync import SyncBackend
+
+    import mcp_streamable_http_client as mod
+
+    mod._install_httpcore_deadline_hooks()
+    url, _, _ = mcp_server
+    port = int(url.rsplit(':', 1)[1].split('/', 1)[0])
+    SyncBackend().connect_tcp('127.0.0.1', port, 2.0).close()
+    with mod._enforce_total_deadline(time.monotonic() - 1.0, req_id='pos-tcp'):
+        with pytest.raises(httpcore.ConnectTimeout):
+            SyncBackend().connect_tcp('127.0.0.1', port, 2.0)
+
+
+def test_https_through_proxy_tunnel_after_hooks_reaches_tls():
+    """Once the hooks are in, a sync HTTPS request through an HTTP proxy still reaches the TLS handshake."""
+    import socket
+
+    import mcp_streamable_http_client as mod
+
+    mod._install_httpcore_deadline_hooks()
+    listener = socket.create_server(('127.0.0.1', 0))
+    port = listener.getsockname()[1]
+
+    def proxy() -> None:
+        # Answer CONNECT with 200, then hang up so the TLS handshake fails at once.
+        conn, _ = listener.accept()
+        with conn:
+            data = b''
+            while b'\r\n\r\n' not in data:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                data += chunk
+            conn.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+
+    worker = threading.Thread(target=proxy, daemon=True)
+    worker.start()
+    try:
+        with httpx.Client(proxy=f'http://127.0.0.1:{port}', timeout=5.0) as http:
+            with pytest.raises(httpx.TransportError):
+                http.get('https://example.invalid/')
+    finally:
+        worker.join(5.0)
+        listener.close()

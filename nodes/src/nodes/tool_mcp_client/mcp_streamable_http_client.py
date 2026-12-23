@@ -489,24 +489,23 @@ def _install_httpcore_deadline_hooks() -> None:
                 raise exc_cls(f'MCP request {req_id} timed out waiting for response')
             return remaining if timeout is None else min(timeout, remaining)
 
-        def deadline_read(self: Any, *args: Any, timeout: float | None = None, **kwargs: Any) -> bytes:
-            return orig_read(self, *args, timeout=_clamped_timeout(timeout, httpcore.ReadTimeout), **kwargs)
+        def _clamping(orig: Any, timeout_index: int, exc_cls: type[Exception]) -> Any:
+            # httpcore also passes the timeout by position (HTTP/2 reads, start_tls through a proxy tunnel)
+            def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+                if len(args) > timeout_index:
+                    clamped = _clamped_timeout(args[timeout_index], exc_cls)
+                    args = (*args[:timeout_index], clamped, *args[timeout_index + 1 :])
+                else:
+                    kwargs['timeout'] = _clamped_timeout(kwargs.get('timeout'), exc_cls)
+                return orig(self, *args, **kwargs)
 
-        def deadline_start_tls(self: Any, *args: Any, timeout: float | None = None, **kwargs: Any) -> Any:
-            return orig_start_tls(
-                self,
-                *args,
-                timeout=_clamped_timeout(timeout, httpcore.ConnectTimeout),
-                **kwargs,
-            )
+            return wrapper
 
-        def deadline_connect_tcp(self: Any, *args: Any, timeout: float | None = None, **kwargs: Any) -> Any:
-            return orig_connect_tcp(
-                self,
-                *args,
-                timeout=_clamped_timeout(timeout, httpcore.ConnectTimeout),
-                **kwargs,
-            )
+        # Index of ``timeout`` in each signature after ``self``: read(max_bytes, timeout),
+        # start_tls(ssl_context, server_hostname, timeout), connect_tcp(host, port, timeout).
+        deadline_read = _clamping(orig_read, 1, httpcore.ReadTimeout)
+        deadline_start_tls = _clamping(orig_start_tls, 2, httpcore.ConnectTimeout)
+        deadline_connect_tcp = _clamping(orig_connect_tcp, 2, httpcore.ConnectTimeout)
 
         SyncStream.read = deadline_read  # type: ignore[method-assign]
         SyncStream.start_tls = deadline_start_tls  # type: ignore[method-assign]
