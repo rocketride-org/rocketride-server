@@ -379,7 +379,7 @@ Further public methods, present in both SDKs, in brief:
 | --- | --- |
 | Generic invoke | `call(command, ...)` — any DAP command; `tool(...)` — invoke a pipeline tool function <!-- language-specific --> |
 | Task helpers | `get_task_token`, `get_task_pipeline`, `restart` |
-| Pipe interfaces | `interfaces(address)` — the callable nodes of the publication that answers an address, by catalog classType, and what each source is (kind, entry, title, lanes) and the store nodes its data is wired to; a pure read, no engine started |
+| Pipe interfaces | `interfaces(address)` — the callable nodes of the publication that answers an address, by catalog classType, and what each source is (kind, entry, title, lanes) and `'stores'?: [{'nodeId', 'lanes'}]`, the store nodes its data is wired to by the lanes each node declares, with the store's input lanes it arrives on (`[]`: none found; no `stores`: not known, which is not none); a pure read, no engine started |
 | Identity | `get_account_info`; static `get_server_info`, `normalize_uri` |
 | Monitors | `clear_all_monitors`, `identify` (plus `add_monitor`/`remove_monitor` above) |
 | Template storage | `save_template`, `get_template`, `delete_template`, `get_all_templates` |

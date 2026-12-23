@@ -55,15 +55,15 @@
 # classType ``store``) its data is wired to. A file sent to a source that is
 # wired to none completes like any other, with no error to show, so a front
 # end that offers an upload has to know before (``_stores_reached``). It is
-# wiring and no promise: a store can take its input and write nothing.
+# wiring and no promise: a store can take its input and write nothing, and a
+# node can pass on what its declared lanes do not say.
 # The same kind decides what takes a schedule or a run-now
 # (``schedule_refusal``): never a request source, a listener's schedule only
 # with a run window, and never a component that is no source at all.
 #
 # PURE MODULE: the catalog lookup is injected so the derivation is testable
-# without a server and reusable from any door. The wiring is followed by the
-# engine's own walk (``component_checks.reached_ids``); a process with no
-# engine to walk with leaves ``stores`` out.
+# without a server and reusable from any door. The wiring is followed here,
+# by the lanes the catalog declares for each service, with no engine.
 # =============================================================================
 
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set, Tuple
@@ -425,7 +425,10 @@ def _stores_reached(
 
     Where the catalog does not say what a node on the way does with the data,
     the answer is not known, and it is never given in part: a node of an
-    unknown provider may be a store, or feed one.
+    unknown provider may be a store, or feed one. What it does say is taken
+    at its word: a node that sends on data its lanes do not declare (``prompt``
+    makes a question of ``text``, declared as ``[]``) hides what is behind it,
+    so an empty answer means none by the declared lanes.
 
     Args:
         source_id: The source component's id.

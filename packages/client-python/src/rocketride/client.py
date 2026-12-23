@@ -427,9 +427,10 @@ class RocketRideClient(
             ``_source``; ``stores`` is ``[{'nodeId', 'lanes'}]``, the store
             nodes (catalog classType ``store``, the File Store included) its
             data is wired to through any number of nodes, and the store's own
-            input lanes it arrives on: no proof that anything was stored,
-            empty when it is wired to none, absent when the server did not
-            say); and ``parameters`` is the pipeline's per-call
+            input lanes it arrives on, followed by the lanes each node's
+            service declares: no proof that anything was stored, empty when
+            it is wired to none by those lanes, absent when the server did
+            not say); and ``parameters`` is the pipeline's per-call
             parameters as a caller sees them, ``[{'name', 'default', 'type'?,
             'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?,
             'items'?}]`` (no node or field is told; ``items`` is

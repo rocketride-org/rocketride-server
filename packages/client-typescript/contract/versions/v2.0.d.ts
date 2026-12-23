@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 2d287c0a718062703067e3ec61b9880e46774aae
+// Source commit: a051ef6d92f7a898a3fe662032ddd05994d55142
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -3022,9 +3022,10 @@ export interface PipeSource {
     /**
      * The store nodes (catalog classType `store`, the File Store included)
      * its data is wired to, through any number of nodes, in the pipeline's
-     * order. Read from the wiring: no proof that anything was stored, since a
-     * store can take its input and write nothing. Empty when it is wired to
-     * none; another node may still keep the data. A store it reaches only as
+     * order. Read from the wiring and the lanes each node's service declares:
+     * no proof that anything was stored, since a store can take its input and
+     * write nothing. Empty when, by those lanes, it is wired to none; another
+     * node may still keep the data. A store it reaches only as
      * an agent's tool is not listed: that is a call, not its data. Absent
      * when the server did not say (one that predates it, or a node on the way
      * that its catalog cannot describe): not known, not the same as none.

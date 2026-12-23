@@ -99,6 +99,7 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     },
     'rocketride.file_store': {'classType': ['store'], 'lanes': {'documents': ['json'], 'text': ['json']}},
     'rocketride.text_output': {'classType': ['target'], 'lanes': {'text': []}},
+    'rocketride.prompt': {'classType': ['text'], 'lanes': {'text': [], 'questions': ['questions']}},
     'rocketride.no_lanes': {'classType': ['data']},
 }
 
@@ -408,6 +409,35 @@ async def test_a_source_that_enters_a_shared_node_on_both_lanes_names_both():
         'hook': [_fed('db', 'documents', 'questions'), _fed('second', 'documents')],
         'drop_a': [_fed('second', 'documents')],
     }
+
+
+@pytest.mark.asyncio
+async def test_the_lanes_of_a_store_come_in_the_order_it_declares_them():
+    # Whatever the order of the connections, and not the order of the alphabet
+    entry = {'classType': ['store'], 'lanes': {'text': [], 'questions': [], 'image': [], 'documents': []}}
+
+    async def with_table_store(provider: str) -> Optional[Dict[str, Any]]:
+        return entry if provider == 'rocketride.table_store' else await lookup(provider)
+
+    components = [
+        _node('hook', 'webhook'),
+        _node('prep', 'prep', ('text', 'hook')),
+        _node('db', 'table_store', ('documents', 'prep'), ('questions', 'hook'), ('text', 'hook')),
+    ]
+    sources = await pipe_sources({'schema': 2, 'components': components}, 'acme', 'p', with_table_store)
+    assert [source['stores'] for source in sources.values()] == [[_fed('db', 'text', 'questions', 'documents')]]
+
+
+@pytest.mark.asyncio
+async def test_a_node_is_taken_at_the_word_of_its_declared_lanes():
+    # The prompt node sends its text on as a question, and declares nothing for text. The answer follows the
+    # declaration, so the store behind it is not named for text, and is for questions
+    assert await _stores(
+        *_ingest('a'),
+        _node('chat', 'chat'),
+        _node('prompt', 'prompt', ('text', 'parse_a'), ('questions', 'chat')),
+        _node('db', 'vector_db', ('questions', 'prompt')),
+    ) == {'drop_a': [], 'chat': [_fed('db', 'questions')]}
 
 
 @pytest.mark.asyncio
