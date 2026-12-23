@@ -51,6 +51,7 @@ Usage:
 # reconnect-on-disconnect are scheduled via _schedule_reconnect / _attempt_reconnect.
 
 import asyncio
+import inspect
 import os
 import urllib.parse
 from contextvars import ContextVar
@@ -602,12 +603,15 @@ class ConnectionMixin(DAPClient):
             if normalised != self._uri:
                 if self.is_attached():
                     await self.detach()
+                else:
+                    self._desired_state = 'detached'
                 self._set_uri(normalised)
         if self.is_attached():
             if self._desired_state == 'detached':
                 self._desired_state = 'attached'
             return
-        self._desired_state = 'attached'
+        if self._desired_state == 'detached':
+            self._desired_state = 'attached'
         # An explicit attach supersedes a retry that is still sleeping: leaving the timer alone
         # left a second attempt to wake up behind this one and connect over the transport this
         # call opens. Cancelled before connecting, not after, so the window is this method's own.
@@ -645,6 +649,22 @@ class ConnectionMixin(DAPClient):
     # PUBLIC API — AUTH
     # =========================================================================
 
+    def _resolve_credential(self, credential: Optional[str] = None) -> str:
+        """Resolve and strip the credential: call > set_env > stored > process env."""
+        # The credential: this call's, else the key the last set_env() gave, else the one the client holds (its auth
+        # until a login replaces it with that login's credential or userToken), else the process environment's
+        resolved = (
+            credential
+            or getattr(self, '_env_apikey', None)
+            or getattr(self, '_apikey', None)
+            or os.environ.get('ROCKETRIDE_APIKEY', '')
+        )
+        # Whitespace around a key is never part of it: a .env saved on Windows or a key mounted from a secret file
+        # ends it with a line break, which the server never matches. Whitespace inside it is kept
+        if isinstance(resolved, str):
+            resolved = resolved.strip()
+        return resolved
+
     async def login(
         self,
         credential: Optional[str] = None,
@@ -667,15 +687,7 @@ class ConnectionMixin(DAPClient):
         again. The server allows a connection five logins
         (``CONST_AUTH_MAX_ATTEMPTS_PER_CONN``); the sixth is refused.
         """
-        # The credential: this call's, else the key the last set_env() gave, else the one the client holds (its auth
-        # until a login replaces it with that login's credential or userToken), else the process environment's
-        resolved = (
-            credential or getattr(self, '_env_apikey', None) or self._apikey or os.environ.get('ROCKETRIDE_APIKEY', '')
-        )
-        # Whitespace around a key is never part of it: a .env saved on Windows or a key mounted from a secret file
-        # ends it with a line break, which the server never matches. Whitespace inside it is kept
-        if isinstance(resolved, str):
-            resolved = resolved.strip()
+        resolved = self._resolve_credential(credential)
 
         # URI change → detach + re-attach
         if uri:
@@ -761,12 +773,21 @@ class ConnectionMixin(DAPClient):
         ``get_server_info`` connects with, which is why it needs none.
         """
         self._current_reconnect_delay = 0.25
-        await self.attach(timeout=timeout)
         if getattr(self, '_public', False):
+            await self.attach(timeout=timeout)
             # Attached only. `_desired_state` stays 'attached', so a reconnect does not try to log
             # in either -- a public connection that reconnected into a login would fail there
             # instead of here.
             return ConnectResult()
+        # Record authenticated intent (and credential) before attach() so a failed first handshake
+        # on a persist=True client logs in once reconnect succeeds instead of staying attached-only.
+        if getattr(self, '_persist', False):
+            self._desired_state = 'authenticated'
+            if not getattr(self, '_authenticated', False) or not self.is_attached():
+                resolved = self._resolve_credential(credential)
+                self._set_auth(resolved)
+                self._login_credential = resolved
+        await self.attach(timeout=timeout)
         return await self.login(credential, timeout=timeout)
 
     def get_account_info(self) -> Optional[ConnectResult]:
@@ -775,7 +796,24 @@ class ConnectionMixin(DAPClient):
 
     async def disconnect(self) -> None:
         """Disconnect (backward compatible). Wraps ``logout()`` + ``detach()``."""
-        await self.logout()
+        try:
+            await self.logout()
+        except BaseException:
+            # Initiate transport teardown synchronously before propagating cancellation
+            # (e.g. a bounded close scope firing before deauth times out) so the open
+            # socket is never abandoned.
+            self._detach_requests += 1
+            self._desired_state = 'detached'
+            self._clear_reconnect_timer()
+            self._monitor_session_ends()
+            self._authenticated = False
+            self._connect_result = None
+            if self._transport and self._transport.is_connected():
+                pending = self._transport.disconnect()
+                if inspect.isawaitable(pending):
+                    task = asyncio.ensure_future(pending)
+                    task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+            raise
         await self.detach()
 
     # =========================================================================

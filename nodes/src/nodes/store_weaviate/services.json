@@ -157,7 +157,8 @@
 			"type": "integer",
 			"title": "gRPC Port",
 			"description": "Your own server's gRPC port; not used for Weaviate Cloud.",
-			"default": 50051
+			"default": 50051,
+			"advanced": true
 		},
 		"weaviate.apikey": {
 			"base": "vector.apikey",

@@ -30,10 +30,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import ipaddress
 import json
 import logging
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 from ai.web import oauth_resource
 
@@ -66,6 +67,19 @@ API_KEY_PREFIXES = ACCEPTED_API_KEY_PREFIXES + REJECTED_API_KEY_PREFIXES
 # Same allowlist the dev-auth bypass uses. Literal matches only: a hostname
 # that merely *resolves* to loopback does not qualify.
 LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '::1')
+
+# Headers added by reverse proxies and tunnels. Presence of any of them —
+# regardless of value — indicates the request did not arrive directly from a
+# local client on loopback.
+_PROXY_HEADERS = frozenset(
+    {
+        b'forwarded',
+        b'x-real-ip',
+        b'cf-connecting-ip',
+        b'true-client-ip',
+        b'via',
+    }
+)
 
 # Zitadel publishes its signing keys here, relative to the issuer.
 DEFAULT_JWKS_PATH = '/oauth/v2/keys'
@@ -115,6 +129,57 @@ def is_loopback_bind(bind_host: str) -> bool:
         bool: True only for the exact literals in :data:`LOOPBACK_HOSTS`.
     """
     return bind_host in LOOPBACK_HOSTS
+
+
+def _header_hostname(value: str) -> Optional[str]:
+    """Return the lower-cased hostname from a host or authority value, or None."""
+    if not value or any(ord(ch) <= 0x20 or ch in '/?#@\\' for ch in value):
+        return None
+    try:
+        parts = urlsplit(f'http://{value}')
+        _ = parts.port
+    except ValueError:
+        return None
+    return (parts.hostname or '').lower() or None
+
+
+def _is_loopback_ip(host: str) -> bool:
+    """Report whether ``host`` is a loopback IP literal (including IPv4-mapped IPv6)."""
+    try:
+        addr = ipaddress.ip_address(host.strip('[]'))
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped.is_loopback
+    return addr.is_loopback
+
+
+def is_local_request(scope: Dict[str, Any]) -> bool:
+    """Report whether an HTTP ASGI scope arrived directly over loopback.
+
+    Fails closed: requires a loopback peer IP, a single literal loopback
+    ``Host`` header, no proxy forwarding headers, and (when present) literal
+    loopback ``Origin`` header(s).
+    """
+    client = scope.get('client')
+    if not client or not isinstance(client, (tuple, list)) or not _is_loopback_ip(str(client[0])):
+        return False
+
+    hosts: List[str] = []
+    for raw_name, raw_value in scope.get('headers') or []:
+        name = raw_name.lower()
+        if name.startswith(b'x-forwarded-') or name in _PROXY_HEADERS:
+            return False
+        if name == b'host':
+            hosts.append(raw_value.decode('latin-1'))
+        elif name == b'origin':
+            scheme, sep, rest = raw_value.decode('latin-1').strip(' \t').partition('://')
+            if not sep or scheme.lower() not in ('http', 'https') or _header_hostname(rest) not in LOOPBACK_HOSTS:
+                return False
+
+    if len(hosts) != 1:
+        return False
+    return _header_hostname(hosts[0].strip(' \t')) in LOOPBACK_HOSTS
 
 
 def dev_bypass_requested(config: Dict[str, Any]) -> bool:

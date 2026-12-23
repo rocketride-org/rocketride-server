@@ -166,6 +166,44 @@ def test_a_record_with_nothing_held_is_stored_escaped_and_stamped():
     assert seal.client_record(stored)['body']['output'] == 'xy'
 
 
+@pytest.mark.parametrize('kind', ['dict', 'list'])
+def test_deeply_nested_records_mask_and_backstop_without_hitting_recursion_limit(kind):
+    depth = 1200
+    token = seal.seal_token(1, os.urandom(32), seal.associated_data(ORG, 's'), SECRET)
+    wrap = (lambda inner: {'a': inner}) if kind == 'dict' else (lambda inner: [inner])
+    step = 'a' if kind == 'dict' else 0
+
+    sealed_val = f'v={token}'
+    plain_val = 'v=plain'
+    for _ in range(depth):
+        sealed_val = wrap(sealed_val)
+        plain_val = wrap(plain_val)
+
+    record = {'event': 'apaevt_sse', 'seal': 1, 'body': {'v': sealed_val}}
+    served = seal.client_record(record)
+    leaf = served['body']['v']
+    for _ in range(depth):
+        leaf = leaf[step]
+    assert leaf == 'v=***'
+
+    chunk_val = f'v={token}'
+    for _ in range(100):
+        chunk_val = wrap(chunk_val)
+    chunk_record = {'event': 'apaevt_sse', 'seal': 1, 'body': {'v': chunk_val}}
+    chunk_line = json.dumps(chunk_record, separators=(',', ':')) + '\n'
+    chunk_served = seal.client_chunk(chunk_line)
+    assert SECRET not in chunk_served and 'rr2.' not in chunk_served and 'v=***' in chunk_served
+
+    plain_msg = {'body': {'v': plain_val}}
+    assert seal.backstop(plain_msg) is plain_msg
+    masked_msg = seal.backstop(record)
+    assert masked_msg is not record
+    leaf = masked_msg['body']['v']
+    for _ in range(depth):
+        leaf = leaf[step]
+    assert leaf == 'v=***'
+
+
 # ==== The org's run-log keys: internal keyring rows (condition 2) ============
 
 
@@ -270,3 +308,10 @@ def test_every_keyring_row_reader_refuses_or_skips_the_internal_type():
             found[path.relative_to(src).as_posix()] = 'is_internal_type' in text or path.name == 'run_log_seal.py'
     assert found, 'no keyring reader found: the walk is broken'
     assert all(found.values()), {name: ok for name, ok in found.items() if not ok}
+
+
+def test_client_chunk_normalizes_exponent_overflow_and_preserves_finite():
+    overflow = '{"type":"event","event":"output","body":{"v":1e309}}\n'
+    assert seal.client_chunk(overflow) == '{"type":"event","event":"output","body":{"v":null}}\n'
+    finite = '{"type":"event","event":"output","body":{"v":1e308}}\n'
+    assert seal.client_chunk(finite) == finite
