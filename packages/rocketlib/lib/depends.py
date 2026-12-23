@@ -63,6 +63,7 @@ import importlib.util
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -1626,6 +1627,50 @@ def _base_constraints_path() -> str:
     return os.path.join(engine_cache_dir(), 'base-constraints.txt')
 
 
+def _run_base_constraints_path() -> str:
+    """
+    The base constraints this process's constraints were resolved under.
+
+    A process with a folder of its own keeps a copy beside them, taken under
+    install.lock: the shared file can be rewritten by another process once the
+    lock is released (#4521). Any other process, or a run that has compiled
+    nothing yet, reads the shared one.
+
+    Returns:
+        The path of the run's copy when there is one, else of the shared base constraints.
+    """
+    if _env_dir is not None:
+        own = os.path.join(_run_cache_dir(), 'base-constraints.txt')
+        if os.path.exists(own):
+            return own
+    return _base_constraints_path()
+
+
+def _snapshot_base_constraints(base_path: str) -> str:
+    """
+    Keep the base constraints as they are now in a file nothing rewrites, named for its content.
+
+    It is in the engine's cache, not the run's folder, because it is named to uv
+    with ``--constraints``, and uv splits that value on spaces, which a run's
+    folder may hold. The caller holds install.lock.
+
+    Args:
+        base_path: The shared base constraints.
+
+    Returns:
+        The path of the snapshot.
+    """
+    with open(base_path, 'rb') as f:
+        data = f.read()
+    name = f'base-constraints.{hashlib.sha256(data).hexdigest()[:16]}.txt'
+    snapshot = os.path.join(engine_cache_dir(), name)
+    if not os.path.exists(snapshot):
+        with open(snapshot + '.tmp', 'wb') as f:
+            f.write(data)
+        os.replace(snapshot + '.tmp', snapshot)
+    return snapshot
+
+
 def _ensure_base_constraints(base_files: list[str], base_overrides: list[str]) -> str:
     """
     Bring the base set's constraints up to date: the engine's baseline, the shared core, ai's and rocketlib's files.
@@ -1823,10 +1868,14 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     # non-empty one after overrides were removed — must trigger a rebuild,
     # not be silently reused.
     overrides_cache_nonempty = os.path.exists(overrides_path) and os.path.getsize(overrides_path) > 0
+    # A run with a folder of its own reads its own copy of the base constraints: one without it
+    # (a cache written by an earlier engine) is rebuilt, so the copy is taken under install.lock
+    base_own = None if _env_dir is None else os.path.join(_run_cache_dir(), 'base-constraints.txt')
     if (
         current_hash == stored_hash
         and os.path.exists(constraints_path)
         and bool(override_files) == overrides_cache_nonempty
+        and (base_own is None or os.path.exists(base_own))
         # An environment installs from the kept node pins: without them the nodes are resolved again
         and (_env_dir is None or not node_files or os.path.exists(_get_scope_path()))
     ):
@@ -1850,17 +1899,19 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     overrides_next = overrides_path + '.tmp'
     scope_next = constraints_path + '.tmp'
     joint_next = constraints_path + '.joint'
+    base_next = None if base_own is None else base_own + '.tmp'
     joint = False
     try:
         try:
             # The base set first, by itself: compiled only when its own files changed. Its files are the shared
             # cache's, written under install.lock: a run with a folder of its own that holds none takes it here
             lock_path = os.path.join(cache_dir, 'install.lock')
-            if lock_path in _held_locks.paths:
+            with contextlib.nullcontext() if lock_path in _held_locks.paths else FileLock(lock_path):
                 base_path = _ensure_base_constraints(base_files, base_overrides)
-            else:
-                with FileLock(lock_path):
-                    base_path = _ensure_base_constraints(base_files, base_overrides)
+                if base_next is not None:
+                    # Copied before the lock is released: another process may rewrite the shared file
+                    base_path = _snapshot_base_constraints(base_path)
+                    shutil.copyfile(base_path, base_next)
 
             _combine_requirements(req_files, combined_next)
 
@@ -1934,6 +1985,8 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
                     os.replace(scope_path, _get_scope_path())
                 elif os.path.exists(_get_scope_path()):
                     os.remove(_get_scope_path())
+            if base_next is not None:
+                os.replace(base_next, base_own)
             os.replace(combined_next, combined_path)
             os.replace(overrides_next, overrides_path)
         except FileNotFoundError as e:
@@ -1945,7 +1998,9 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
         finally:
             # A side file that cannot be removed is only left behind (the next compile writes over it):
             # raised here, it would take the place of the compile's own refusal, which the caller acts on
-            for leftover in (combined_next, overrides_next, scope_next, joint_next):
+            for leftover in (combined_next, overrides_next, scope_next, joint_next, base_next):
+                if leftover is None:
+                    continue
                 try:
                     if os.path.exists(leftover):
                         os.remove(leftover)
@@ -2877,7 +2932,7 @@ def _moved_base_pins() -> list[str]:
         The pin lines, markers included, in the order of the run's constraints.
     """
     engine = _installed_versions(_get_site_packages())
-    base = {name: version for name, version, _ in _read_pins(_base_constraints_path())[1]}
+    base = {name: version for name, version, _ in _read_pins(_run_base_constraints_path())[1]}
     moved = []
     for name, version, line in _read_pins(_get_constraints_path())[1]:
         if version is None or name not in base or base[name] == version or name not in engine:
