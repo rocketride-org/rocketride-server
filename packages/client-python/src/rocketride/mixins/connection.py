@@ -928,6 +928,7 @@ class ConnectionMixin(DAPClient):
             if not getattr(self, '_authenticated', False) or not self.is_attached():
                 self._set_auth(resolved)
                 self._login_credential = resolved
+                self._key_elsewhere = False
         # The socket attach() opens carries the key login() is about to send on its handshake
         self._connect_credential = resolved
         try:
