@@ -129,6 +129,7 @@ def test_a_null_deleted_means_active():
     [
         ({'parent': 5}, 'parent must be a string'),
         ({'after': 5}, 'after must be a string'),
+        ({'after': 0}, 'after must be a string'),
         ({'path_prefix': ['/a']}, 'path_prefix must be a string'),
         ({'deleted': 'true'}, 'deleted must be a boolean'),
         ({'deleted': 1}, 'deleted must be a boolean'),
@@ -141,6 +142,7 @@ def test_a_null_deleted_means_active():
     ids=[
         'parent-type',
         'after-type',
+        'after-zero',
         'path-prefix-type',
         'deleted-string',
         'deleted-int',
@@ -226,6 +228,15 @@ def test_list_documents_after_with_offset_is_refused():
     store.listDocuments.assert_not_called()
     store.countDocuments.assert_not_called()
     assert tools.list_documents({'after': 'a', 'offset': 0})['success'] is True
+
+
+def test_an_empty_after_or_path_prefix_is_not_given():
+    store = make_store(lists_documents=True)
+
+    assert Tools(store).list_documents({'after': '', 'path_prefix': '', 'offset': 3})['success'] is True
+
+    store.listDocuments.assert_called_once_with(parent=None, offset=3, limit=101, deleted=False)
+    store.countDocuments.assert_called_once_with(parent=None, deleted=False)
 
 
 def test_payloads_are_normalized_like_the_other_tools():

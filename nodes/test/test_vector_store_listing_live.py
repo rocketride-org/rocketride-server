@@ -155,8 +155,18 @@ def test_list_documents_path_prefix_matches_percent_and_underscore_literally(sto
     assert _page(tool, path_prefix='a_b%') == (['a', 'd'], 2, False)
     assert _page(tool, path_prefix='a_b%', after='a') == (['d'], 2, False)
     assert _page(tool, path_prefix='a_b%', parent='a_b%/y') == (['d'], 1, False)
-    # An empty prefix filters nothing, so the document with no parent is listed too.
+    # An empty prefix filters nothing, so the document with no parent is listed too; the driver says the same.
     assert _page(tool, path_prefix='') == (['a', 'b', 'c', 'd', 'e', 'f'], 6, False)
+    assert len(store.listDocuments(path_prefix='')) == store.countDocuments(path_prefix='') == 6
+
+
+def test_list_documents_path_prefix_stops_at_a_folder_only_with_its_separator(store_env):
+    store, _, _ = store_env
+    tool = _tools(store, allow_write=False)
+    _put(store, a='docs/sub/x', b='docs/subway/x', c='docs/sub.txt')
+
+    assert _page(tool, path_prefix='docs/sub') == (['a', 'b', 'c'], 3, False)
+    assert _page(tool, path_prefix='docs/sub/') == (['a'], 1, False)
 
 
 def test_documents_move_between_the_active_list_and_the_trash(store_env):

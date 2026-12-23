@@ -1486,7 +1486,8 @@ class VectorStoreToolMixin:
                     'type': 'string',
                     'description': (
                         'Optional start of the parent path; only documents whose parent begins with exactly this '
-                        'text are listed (case-sensitive, no wildcards).'
+                        'text are listed (case-sensitive, no wildcards). To list a folder, end it with the separator: '
+                        '"docs/sub/", as "docs/sub" also matches "docs/subway/x" and "docs/sub.txt".'
                     ),
                 },
                 'deleted': {
@@ -1554,8 +1555,9 @@ class VectorStoreToolMixin:
         parent = args.get('parent', None)
         if parent is not None and not isinstance(parent, str):
             return {'success': False, 'error': 'list_documents: parent must be a string'}
-        # The two optional driver keywords, sent only when given: a driver written before them still pages by offset
-        paging = {key: args[key] for key in ('after', 'path_prefix') if args.get(key) is not None}
+        # The two optional driver keywords, sent only when given (an empty one is not): a driver written before
+        # them still pages by offset
+        paging = {key: args[key] for key in ('after', 'path_prefix') if args.get(key) not in (None, '')}
         for key, value in paging.items():
             if not isinstance(value, str):
                 return {'success': False, 'error': f'list_documents: {key} must be a string'}

@@ -69,6 +69,19 @@ def test_list_path_prefix_matches_percent_underscore_and_case_literally(door):
     assert _list(door, pathPrefix='a_b%', parent='a_b%/y') == (['d'], 1)
 
 
+def test_list_path_prefix_stops_at_a_folder_only_with_its_separator(door):
+    _put(door, a='docs/sub/x', b='docs/subway/x', c='docs/sub.txt')
+
+    assert _list(door, pathPrefix='docs/sub') == (['a', 'b', 'c'], 3)
+    assert _list(door, pathPrefix='docs/sub/') == (['a'], 1)
+
+
+def test_list_takes_an_empty_after_as_not_given(door):
+    _put(door, a='/p', b='/p')
+
+    assert _list(door, after='', offset=1) == (['b'], 2)
+
+
 def test_list_with_an_empty_prefix_keeps_an_object_that_has_no_parent(door):
     _put(door, a='/x', b=None)
 

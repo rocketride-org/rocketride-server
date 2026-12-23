@@ -78,10 +78,13 @@ The contract:
 - `path_prefix` keeps only the documents whose parent starts with exactly that
   text: case counts and no character is a wildcard, so a driver that matches
   with `LIKE` or a pattern must escape it (the Postgres drivers compare
-  `substr`). An empty prefix filters nothing.
-- The tool passes `after` and `path_prefix` only when its caller gave them, so a
-  driver written before them still serves callers that page by `offset`. A
-  driver that cannot apply one raises an error; it never ignores it.
+  `substr`). An empty prefix filters nothing. It knows no folders: `docs/sub`
+  also matches `docs/subway/x` and `docs/sub.txt`, so a caller listing a folder
+  ends the prefix with the separator (`docs/sub/`).
+- The tool passes `after` and `path_prefix` only when its caller gave them (an
+  empty string counts as not given), so a driver written before them still
+  serves callers that page by `offset`. A driver that cannot apply one raises an
+  error; it never ignores it.
 - `countDocuments` returns the number of documents `listDocuments` would page
   through for the same filter, from its first page: it takes no `after`.
 - Without a collection both return empty (`[]`, `0`), not an error.

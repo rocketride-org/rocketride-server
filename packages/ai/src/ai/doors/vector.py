@@ -1116,7 +1116,7 @@ class VectorBackend:
         One item per object, by objectId, in one state, never the setup record; and how many there are.
 
         ``after`` starts the page behind that objectId and leaves ``total`` alone; ``pathPrefix`` keeps the parents
-        that start with exactly that text (an empty one keeps all).
+        that start with exactly that text. An empty one of either is not given.
         """
         collection = _collection(args)
         parent = _optional_str(args, 'parent')
@@ -1124,7 +1124,7 @@ class VectorBackend:
         after = _optional_str(args, 'after')
         deleted = _bool(args, 'deleted', False)
         offset = _int(args, 'offset', 0, 0)
-        if after is not None and offset:
+        if after and offset:
             raise ValueError('give after or offset, not both')
         limit = _limit(args, DEFAULT_LIST_LIMIT, unbounded=False)
         with self._unit(write=False) as cur:
@@ -1142,7 +1142,7 @@ class VectorBackend:
                 params += [len(path_prefix), path_prefix]
             # Step 2: the page, behind the cursor when there is one, then the count of the whole filter
             page_sql, page_params = where_sql, params
-            if after is not None:
+            if after:
                 page_sql, page_params = f'{where_sql} AND objectId > {self._ph}', [*params, after]
             cur.execute(
                 self._format('list_documents', collection, where_clause=page_sql),

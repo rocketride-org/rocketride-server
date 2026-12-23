@@ -99,6 +99,15 @@ def test_a_driver_opts_in_by_implementing_both_and_setting_the_flag():
     assert tools.stats({})['document_count'] == 2
 
 
+def test_a_driver_written_before_after_and_path_prefix_serves_offset_callers_and_raises_on_a_cursor():
+    tools = Tools(_ListingDriver())
+
+    page = tools.list_documents({'offset': 1, 'after': '', 'path_prefix': ''})
+    assert ([row['object_id'] for row in page['documents']], page['total']) == (['b'], 2)
+    with pytest.raises(TypeError, match='after'):
+        tools.list_documents({'after': 'a'})
+
+
 def test_a_driver_that_reports_no_count_still_serves_the_trash_tools():
     driver = _Driver()
     tools = Tools(driver)
