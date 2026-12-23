@@ -96,6 +96,12 @@ function hasStoreApi(client: RocketRideClient): boolean {
 	return typeof (client as unknown as { fsReadJson?: unknown }).fsReadJson === 'function';
 }
 
+/** Whose workspace a client reads. The server address too: every self-hosted server calls its user 'local'. */
+function workspaceOwner(client: RocketRideClient): string {
+	const c = client as Partial<Pick<RocketRideClient, 'getConnectionInfo' | 'getAccountInfo'>>;
+	return `${c.getConnectionInfo?.().uri ?? ''}\n${c.getAccountInfo?.()?.userId ?? ''}`;
+}
+
 // =============================================================================
 // PARTITIONS
 // =============================================================================
@@ -203,6 +209,10 @@ export class WorkspaceStore {
 	private seeded = false;
 	private preAuthSeeded = false;
 	private diskLoaded = false;
+	/** The server and user the in-memory state was read for. */
+	private loadedOwner = '';
+	/** A global.json save was asked for before the file was read. */
+	private globalSaveHeld = false;
 
 	/** ONE debounce timer PER PARTITION. A single shared timer would drop a
 	 *  write to partition A when B changed inside the same window — which the
@@ -333,10 +343,41 @@ export class WorkspaceStore {
 			return;
 		}
 
-		if (this.diskLoaded) return;
+		const owner = workspaceOwner(client);
+		if (this.diskLoaded && owner === this.loadedOwner) return;
+		const again = this.diskLoaded;
 		this.diskLoaded = true;
-		void this.load();
+		this.loadedOwner = owner;
+		if (again) this.forgetLoaded();
+		else void this.load();
 	}
+
+	/** Drops what was read for the previous server or user and reads it again. */
+	private forgetLoaded(): void {
+		// Dropped, not flushed: the connection is already the new one's.
+		clearTimeout(this.globalSaveTimer);
+		this.globalSaveTimer = undefined;
+		this.globalSaveHeld = false;
+		// A partition still being read is attached too.
+		const attached = [...new Set([...Object.keys(this.partitions), ...this.partitionLoads.keys()])];
+		this.partitionLoads.clear();
+		this.partitions = {};
+		this.shellPrefs = {};
+		this.shellSettings = {};
+		this.loaded = false;
+		this.commit();
+		// So no realm goes on reading, and writing back, the previous bags.
+		for (const partition of attached) this.notifyPrefs(partition);
+		// load() reads the startup partition itself, and waits for the others.
+		const startup = appPartition(this.startupAppId ?? this.defaultAppId, this.preview);
+		this.rereads = Promise.all(attached.filter((partition) => partition !== startup).map((partition) => this.ensurePartition(partition)));
+		// A load the server or user changed under gives its caller the read asked again.
+		const owner = this.loadedOwner;
+		void this.reading(startup, this.load().then(() => (owner === this.loadedOwner ? undefined : this.ensurePartition(startup))));
+	}
+
+	/** The reads forgetLoaded started. */
+	private rereads: Promise<unknown> = Promise.resolve();
 
 	/** Whether writes are safe: a live client that exposes the store API. */
 	private canSave(): boolean {
@@ -363,8 +404,11 @@ export class WorkspaceStore {
 			return;
 		}
 
+		// An answer for a server or user since left is dropped.
+		const owner = this.loadedOwner;
 		try {
 			const globalFile = await client.fsReadJson<GlobalFile>(partitionPath(this.workspaceDir, SHELL_PARTITION)).catch(() => null);
+			if (owner !== this.loadedOwner) return;
 
 			// Active app: URL deep-link or built-in default.
 			this.activeAppId = this.startupAppId ?? this.defaultAppId;
@@ -384,6 +428,8 @@ export class WorkspaceStore {
 					/* no saved state */
 				}
 			}
+			await this.rereads;
+			if (owner !== this.loadedOwner) return;
 
 			// step: merge, never replace — a partition that entered memory
 			// during the awaits above (a realm's attach, an early write) must
@@ -403,6 +449,8 @@ export class WorkspaceStore {
 			this.loaded = true;
 			this.commit();
 		}
+		// A shell write made during the read is saved now.
+		if (this.globalSaveHeld) this.scheduleGlobalWrite();
 	}
 
 	/** Overlays the shell-wide prefs onto a slice, for visual consistency. */
@@ -430,8 +478,7 @@ export class WorkspaceStore {
 			partition,
 			setTimeout(() => {
 				this.appSaveTimers.delete(partition);
-				const slice = this.partitions[partition];
-				if (slice) this.client!.fsWriteJson(partitionPath(this.workspaceDir, partition), slice).catch(() => {});
+				this.writeAppNow(partition);
 			}, SAVE_DEBOUNCE_MS),
 		);
 	}
@@ -452,11 +499,23 @@ export class WorkspaceStore {
 		};
 	}
 
+	/** Puts off a write to a partition still being read (it would save defaults over the file), and drops it if the owner changes. */
+	private afterRead(partition: Partition, write: () => void): boolean {
+		const read = this.partitionLoads.get(partition);
+		if (!read || this.partitions[partition]) return false;
+		const owner = this.loadedOwner;
+		void read.then(() => owner === this.loadedOwner && write());
+		return true;
+	}
+
 	private scheduleGlobalWrite(): void {
 		if (!this.canSave()) return;
+		// Not over a global.json still being read: load() saves when it lands.
+		this.globalSaveHeld = !this.loaded;
+		if (!this.loaded) return;
 		clearTimeout(this.globalSaveTimer);
 		this.globalSaveTimer = setTimeout(() => {
-			this.client!.fsWriteJson(partitionPath(this.workspaceDir, SHELL_PARTITION), this.globalFileBody()).catch(() => {});
+			if (this.canSave()) this.client!.fsWriteJson(partitionPath(this.workspaceDir, SHELL_PARTITION), this.globalFileBody()).catch(() => {});
 		}, SAVE_DEBOUNCE_MS);
 	}
 
@@ -500,6 +559,7 @@ export class WorkspaceStore {
 	 * @param newAppId - The app to switch to.
 	 */
 	private async switchTo(newAppId: string): Promise<void> {
+		const owner = this.loadedOwner;
 		// 1. Flush the outgoing partition now — no in-flight debounce is lost.
 		clearTimeout(this.appSaveTimers.get(this.activePartition));
 		this.appSaveTimers.delete(this.activePartition);
@@ -527,6 +587,8 @@ export class WorkspaceStore {
 			}
 		}
 
+		// Read for a server or user since left: switchApp asks again.
+		if (owner !== this.loadedOwner) return;
 		// Superseded by a request for another app: that one commits, this one
 		// never shows. (A request for the outgoing app still commits here; see
 		// the method comment.)
@@ -540,8 +602,8 @@ export class WorkspaceStore {
 	}
 
 	/** Applies an updater to the active partition's slice and schedules a write. */
-	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState): void {
-		const partition = this.activePartition;
+	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState, partition = this.activePartition): void {
+		if (this.afterRead(partition, () => this.updateActive(updater, partition))) return;
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		this.partitions = { ...this.partitions, [partition]: updater(current) };
 		this.commit();
@@ -593,6 +655,7 @@ export class WorkspaceStore {
 	 * @param value - The override, or undefined to delete it.
 	 */
 	public updateSetting = (partition: Partition, key: string, value: SettingValue | undefined): void => {
+		if (this.afterRead(partition, () => this.updateSetting(partition, key, value))) return;
 		if (partition === SHELL_PARTITION) {
 			const next = { ...this.shellSettings };
 			if (value === undefined) delete next[key];
@@ -665,6 +728,7 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim.
 	 */
 	public setPref(partition: Partition, key: string, value: unknown): void {
+		if (this.afterRead(partition, () => this.setPref(partition, key, value))) return;
 		if (partition === SHELL_PARTITION) {
 			this.shellPrefs = { ...this.shellPrefs, [key]: value };
 			this.scheduleGlobalWrite();
@@ -705,6 +769,7 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim. `undefined` DELETES it.
 	 */
 	public setAppStateKey(partition: Partition, key: string, value: unknown): void {
+		if (this.afterRead(partition, () => this.setAppStateKey(partition, key, value))) return;
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		const appState = { ...current.appState };
 		if (value === undefined) delete appState[key];
@@ -726,20 +791,24 @@ export class WorkspaceStore {
 		// step: concurrent callers share ONE in-flight read — two reads of the
 		// same file race, and the later assignment would drop a write that
 		// landed between them
-		let pending = this.partitionLoads.get(partition);
-		if (!pending) {
-			pending = this.loadPartition(partition).finally(() => {
-				this.partitionLoads.delete(partition);
-			});
-			this.partitionLoads.set(partition, pending);
-		}
-		return pending;
+		return this.partitionLoads.get(partition) ?? this.reading(partition, this.loadPartition(partition));
+	}
+
+	/** Records a partition's read as in flight until it settles. */
+	private reading(partition: Partition, read: Promise<void>): Promise<void> {
+		const tracked = read.finally(() => {
+			// Unless forgetLoaded replaced it.
+			if (this.partitionLoads.get(partition) === tracked) this.partitionLoads.delete(partition);
+		});
+		this.partitionLoads.set(partition, tracked);
+		return tracked;
 	}
 
 	/** In-flight {@link ensurePartition} reads, one per partition. */
 	private partitionLoads = new Map<Partition, Promise<void>>();
 
 	private async loadPartition(partition: Partition): Promise<void> {
+		const owner = this.loadedOwner;
 		let slice: AppWorkspaceState | undefined;
 		if (this.canSave()) {
 			try {
@@ -749,6 +818,8 @@ export class WorkspaceStore {
 				/* no saved state for this partition */
 			}
 		}
+		// Read for a server or user since left: the caller gets the read asked again.
+		if (owner !== this.loadedOwner) return this.ensurePartition(partition);
 		// A partition that appeared during the read holds a NEWER write than
 		// the file — keep it.
 		if (this.partitions[partition]) return;

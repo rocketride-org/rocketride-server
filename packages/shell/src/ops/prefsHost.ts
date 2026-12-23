@@ -35,6 +35,20 @@ interface PrefsHostOpMap extends ShellOpMap {
 	'shell.settings.attach': ShellOpSpec<{ partition: string }, void>;
 }
 
+/** The write ops. Each writes at once, never after awaiting the read: the store holds the write, and drops it if the server or user changes. */
+export function prefsWriteOps(store: WorkspaceStore): Required<Pick<OpImplTable<PrefsHostOpMap>, 'shell.setPref' | 'shell.updateSetting'>> {
+	return {
+		'shell.setPref': async (p) => {
+			void store.ensurePartition(p.partition);
+			store.setPref(p.partition, p.key, p.value);
+		},
+		'shell.updateSetting': async (p) => {
+			void store.ensurePartition(p.partition);
+			store.updateSetting(p.partition, p.key, p.value);
+		},
+	};
+}
+
 /**
  * Serves the prefs mirror from a {@link WorkspaceStore}.
  *
@@ -52,22 +66,12 @@ export function usePrefsHost(store: WorkspaceStore): void {
 		const offPrefs = store.onPrefsChanged(publish);
 
 		const impls: OpImplTable<PrefsHostOpMap> = {
-			'shell.setPref': async (p) => {
-				// step: load the partition first — a write landing during the
-				// attach's in-flight read would otherwise seed from defaults
-				// and flush a defaults-plus-one-key slice over the saved file
-				await store.ensurePartition(p.partition);
-				store.setPref(p.partition, p.key, p.value);
-			},
+			...prefsWriteOps(store),
 			// Always publishes, even for an empty bag — a realm's `ready`
 			// hangs otherwise, and an app with no saved prefs is the norm.
 			'shell.prefs.attach': async (p) => {
 				await store.ensurePartition(p.partition);
 				publish(p.partition);
-			},
-			'shell.updateSetting': async (p) => {
-				await store.ensurePartition(p.partition);
-				store.updateSetting(p.partition, p.key, p.value);
 			},
 			'shell.settings.attach': async (p) => {
 				await store.ensurePartition(p.partition);
