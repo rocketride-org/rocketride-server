@@ -281,6 +281,12 @@ class DataCommands(DAPConn):
             arguments = request.get('arguments')
             if not isinstance(arguments, dict):
                 raise ValueError('arguments must be an object')
+            if 'pipe_id' in arguments:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "Argument 'pipe_id' is retired on protocol 2: use 'pipeId'",
+                    field='pipe_id',
+                )
             subcommand = arguments.get('subcommand')
             pipe_id = arguments.get('pipeId')
 

@@ -905,6 +905,42 @@ def test_filesystem_unprobed_root_lost_after_first_write_is_not_recreated(tmp_pa
     assert not root.exists()
 
 
+def test_filesystem_root_present_at_construction_and_gone_at_first_resolve_is_not_recreated(tmp_path, monkeypatch):
+    """A root that existed when the store was built and is gone at the first call is refused, not recreated."""
+    import shutil
+
+    # No start-up sweep: the first resolve of the root is the call below, after the root is gone
+    monkeypatch.setattr(FilesystemStore, '_start_sweeper', lambda self: None)
+    root = tmp_path / 'store'
+    root.mkdir()
+    store = FilesystemStore(f'filesystem://{root.as_posix()}')
+    store._root_witness.join(timeout=2)
+    assert store._resolved_root is None
+    shutil.rmtree(root)
+
+    with pytest.raises(StorageError, match='store root'):
+        asyncio.run(store.write_file('a.txt', '1'))
+    assert not root.exists()
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(store)
+    assert exc.value.missing is True
+    assert not root.exists()
+
+
+def test_filesystem_construction_does_not_wait_for_a_hung_root_look(tmp_path, monkeypatch):
+    """The construction-time look at the root runs off the caller's thread: a hung one does not hold up __init__."""
+    release = threading.Event()
+    monkeypatch.setattr(FilesystemStore, '_witness_root', lambda self: release.wait(5))
+    monkeypatch.setattr(FilesystemStore, '_start_sweeper', lambda self: None)
+    try:
+        started = time.monotonic()
+        store = FilesystemStore(f'filesystem://{(tmp_path / "store").as_posix()}')
+        assert time.monotonic() - started < 1
+        assert store._root_witness.is_alive()
+    finally:
+        release.set()
+
+
 def test_filesystem_root_replaced_by_file_fails_without_leaking_host_path(tmp_path):
     """A root replaced by a regular file fails reads, lists, stats and writes as a store-root error."""
     root = tmp_path / 'store'

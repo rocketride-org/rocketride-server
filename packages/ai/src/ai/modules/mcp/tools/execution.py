@@ -172,8 +172,9 @@ _RUN_PIPELINE_SCHEMA = {
         'ttl': {'type': 'number', 'description': 'Idle time-to-live in seconds, fractions allowed; 0 = no timeout'},
         'use_existing': {
             'type': 'boolean',
-            'description': "Attach to your live run of this pipeline's project_id as it runs, rather than putting "
-            'this pipeline on it; refused when that run has a different configuration (pipeline or roots)',
+            'description': 'Validate and resolve the pipeline, then attach to your live run of its (project_id, source) '
+            'as it runs, rather than putting this pipeline on it; refused when that run has a different '
+            'configuration (pipeline or roots)',
         },
         'source': {'type': 'string', 'description': 'Optional source label forwarded to use()'},
         'threads': {'type': 'integer', 'description': 'Optional thread count forwarded to use()'},
@@ -193,8 +194,9 @@ _RUN_DROPPER_PIPE_SCHEMA = {
         'ttl': {'type': 'number', 'description': 'Idle time-to-live in seconds, fractions allowed; 0 = no timeout'},
         'use_existing': {
             'type': 'boolean',
-            'description': "Attach to your live run of this pipeline's project_id as it runs, rather than putting "
-            'this pipeline on it; refused when that run has a different configuration (pipeline or roots)',
+            'description': 'Validate and resolve the pipeline, then attach to your live run of its (project_id, source) '
+            'as it runs, rather than putting this pipeline on it; refused when that run has a different '
+            'configuration (pipeline or roots)',
         },
         'source': {'type': 'string', 'description': 'Optional source label forwarded to use()'},
         'threads': {'type': 'integer', 'description': 'Optional thread count forwarded to use()'},

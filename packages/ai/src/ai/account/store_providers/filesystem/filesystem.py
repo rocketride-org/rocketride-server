@@ -56,6 +56,10 @@ _KEPT_PREFIX = _CREATE_PREFIX + 'kept-'
 #: write takes, and a write handle's temporary is touched by every chunk, so only a write a crash abandoned is this old.
 _STALE_TEMPORARY_SECONDS = 60 * 60
 
+#: How long the first resolve of the root waits for the construction-time look at it (``_witness_root``) before
+#: going on without it: that look is one ``stat`` of the root, so only a mount that does not answer takes this long.
+_ROOT_WITNESS_WAIT_SECONDS = 5.0
+
 _UNEXPANDED_ENV_RE = re.compile(r'\$\{[^}]+\}|%[^%]+%')
 
 #: The folder, directly under the store's root, holding the lock file of every path a locked operation names
@@ -903,6 +907,10 @@ class FilesystemStore(IStore):
         up the start; it removes only temporaries ``_STALE_TEMPORARY_SECONDS`` old or more, never a kept one, and
         logs what it removes or fails to remove. ``_sweeper`` is that thread.
 
+        Whether the root is a folder is looked at once as the store is built, on another daemon thread
+        (``_witness_root``), so a root that existed then and is gone at the first call is refused, not recreated,
+        and construction still never waits on a hung mount.
+
         Args:
             url: ``filesystem://<root>``.
             secret_key: Passed to the base store.
@@ -935,10 +943,18 @@ class FilesystemStore(IStore):
         self._root_lock = threading.Lock()
         self._sweep_needed = False
 
-        # Whether the root has been seen as a folder (``_ensure_root``): first looked at when the root is
-        # resolved (on the sweep thread, right after construction), not here, so construction stays off the disk
+        # Whether the root has been seen as a folder (``_ensure_root``). The first look is taken as the store is
+        # built, on a thread of its own (``_witness_root``) so construction never waits on a hung mount; the first
+        # resolve of the root waits for it, so a root that was there then and is gone at first use is refused, not
+        # recreated
         self._root_established = False
         self._root_missing_logged = False
+        self._root_witness = threading.Thread(
+            target=self._witness_root,
+            name='FilesystemStore-root',
+            daemon=True,
+        )
+        self._root_witness.start()
 
         # The start-up sweep of stale temporaries, off the caller's thread
         self._sweeper = self._start_sweeper()
@@ -952,6 +968,14 @@ class FilesystemStore(IStore):
         sweeper.start()
         return sweeper
 
+    def _witness_root(self) -> None:
+        """Record whether the root is a folder as the store is built (``_root_established``), off the caller's thread."""
+        try:
+            if os.path.isdir(self._raw_root):
+                self._root_established = True
+        except (OSError, ValueError):
+            pass
+
     @property
     def _root_path(self) -> Path:
         """The canonical (resolved, Windows ``\\\\?\\``-prefixed) store root, resolved once lazily."""
@@ -959,6 +983,9 @@ class FilesystemStore(IStore):
         if self._resolved_root is None:
             with self._root_lock:
                 if self._resolved_root is None:
+                    # The construction-time look at the root first: a root seen then stays established even if it
+                    # is gone by now. Bounded, so a look that hangs leaves the decision to the check below
+                    self._root_witness.join(_ROOT_WITNESS_WAIT_SECONDS)
                     resolved = _os_path(self._raw_root.resolve())
                     try:
                         self._root_established = self._root_established or resolved.is_dir()
@@ -2038,9 +2065,11 @@ class FilesystemStore(IStore):
         Verify the store root directory is still present once established.
 
         An unprobed store whose root has never existed yet still creates it on the first write
-        (matching ``probe()``). Once the root has been seen as a directory (at init, after
-        ``probe()``, or after the first write), it is never silently recreated if it disappears
-        or is replaced by a non-directory; calls fail with ``StorageError`` naming the store.
+        (matching ``probe()``). Once the root has been seen as a directory (as the store was built,
+        by ``_witness_root``; at the first resolve; after ``probe()``; or after the first write), it is
+        never silently recreated if it disappears or is replaced by a non-directory; calls fail with
+        ``StorageError`` naming the store. A root that existed when the store was built and is gone
+        by the first call is refused too.
         """
         try:
             mode = self._root_path.stat().st_mode

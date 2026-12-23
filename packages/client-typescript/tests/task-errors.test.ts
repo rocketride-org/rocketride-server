@@ -332,10 +332,19 @@ describe('RocketRideClient.validate() and restart() failure', () => {
 			() => client.ping(),
 			() => client.validate({ pipeline: { schema: 2, components: [] } }),
 			() => client.restart({ token: 'tk', projectId: 'p', source: 's', pipeline: {} }),
-			() => client.setEvents('tk', ['apaevt_status_update']),
+			// A pipe's own subscription goes straight out
+			() => client.setEvents('tk', ['apaevt_status_update'], 7),
 		]) {
 			const caught = await call().catch((e: unknown) => e);
 			expect(caught).toBe(drop);
 		}
+
+		// A whole-task subscription is kept for the next login while no session is live (it is replayed
+		// then); once the session is live, a transport lost under its request is still a ConnectionException
+		const internals = client as unknown as Record<string, unknown>;
+		internals.isConnected = () => true;
+		internals._monitorSessionLive = true;
+		const caught = await client.setEvents('tk', ['apaevt_status_update']).catch((e: unknown) => e);
+		expect(caught).toBe(drop);
 	});
 });
