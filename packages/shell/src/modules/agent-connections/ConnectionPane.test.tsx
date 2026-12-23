@@ -1558,11 +1558,11 @@ const NEED_TYPES: IConnectionType[] = [
 		standardName: 'MySQL',
 		fields: [
 			{ name: 'host', path: 'host', title: 'Host', type: 'string', required: true },
-			{ name: 'port', path: 'port', title: 'Port', type: 'integer', required: true, default: 3306 },
+			{ name: 'port', path: 'port', title: 'Port', type: 'integer', default: 3306, advanced: true },
 			{ name: 'user', path: 'user', title: 'User', type: 'string', required: true },
 			{ name: 'password', path: 'password', title: 'Password', type: 'string', secret: true },
-			{ name: 'readUser', path: 'readUser', title: 'Read-only user', type: 'string' },
-			{ name: 'readPassword', path: 'readPassword', title: 'Read-only password', type: 'string', secret: true },
+			{ name: 'readUser', path: 'readUser', title: 'Read-only user', type: 'string', advanced: true },
+			{ name: 'readPassword', path: 'readPassword', title: 'Read-only password', type: 'string', secret: true, advanced: true },
 		],
 		scopes: [{ field: 'database', kind: 'text', title: 'Database' }],
 	},
@@ -1619,6 +1619,19 @@ test('opened from a need, Add shows the key first; the name, whom it is for, wha
 		['port', 'readPassword', 'readUser'],
 		['host', 'password', 'user'],
 	]);
+});
+
+test('the fields a type marks advanced: from Settings under the form’s own "More options"; from a need, in place under the pane’s, never under a second one', async () => {
+	const { store } = await loadedOver(needOptions('member'));
+	/** Which fields of a form's schema carry the advanced flag. */
+	const flagged = (props: INodeConfigFormProps): string[] => (props.schema.properties ?? []).filter((field) => (field as AnyProps).advanced === true).map((field) => String(field.path));
+	// From Settings: one form, handed the flags, which draws Port and the read-only login under its "More options"
+	const whole = pane(store, { mode: 'add', type: 'mysql', full: true }).tree();
+	assert.deepEqual(findAll(whole, (element) => element.type === NodeConfigForm).map((element) => flagged(element.props as INodeConfigFormProps)), [['port', 'readUser', 'readPassword']]);
+	// From a need: the form under the pane's "More options" draws them in place
+	const { tree } = pane(store, { mode: 'add', type: 'mysql' });
+	moreOf(tree())!.onToggle(true);
+	assert.deepEqual(findAll(tree(), (element) => element.type === NodeConfigForm).map((element) => flagged(element.props as INodeConfigFormProps)), [['port', 'readUser', 'readPassword'], []]);
 });
 
 test('a server whose key is optional shows its URL and its key first, and its CA certificate under More options', async () => {
