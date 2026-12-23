@@ -121,5 +121,6 @@ describe('write console', () => {
 		const shown = age.seen.finished[0].shown!;
 		assert.equal(writeSummary(shown, 'age'), '0 rows returned · this node does not count changed items');
 		assert.equal(writeSummary(shown, 'neo4j'), '0 affected · 0 rows returned');
+		assert.equal(writeSummary({ affected: 1, rowCount: 1 }, 'neo4j'), '1 affected · 1 row returned');
 	});
 });
