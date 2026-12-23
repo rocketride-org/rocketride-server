@@ -152,11 +152,10 @@ function hear(id: string, pane: (news: PaneNews) => void): () => void {
 // HELPERS
 // =============================================================================
 
-/** Monotonic message ids that never collide within one millisecond. */
-let idCounter = 0;
+/** A message id no other tab makes: rows are merged into the file by id. 53 random bits, the most a number holds exactly. */
 function nextId(): number {
-	idCounter = (idCounter + 1) % 1000;
-	return Date.now() * 1000 + idCounter;
+	const [high, low] = crypto.getRandomValues(new Uint32Array(2));
+	return (high & 0x1fffff) * 0x1_0000_0000 + low;
 }
 
 /**
@@ -198,6 +197,8 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 	const [savedId, setSavedId] = useState<string | null>(sessionId);
 	// The ids of the rows this pane wrote: the only ones it saves.
 	const ownRef = useRef(new Set<number>());
+	// Whether the last save failed: the next beat then saves in full, so the host lists a conversation it recovers.
+	const unsavedRef = useRef(false);
 	// The questions sent so far: each waits for the ones before it. How many have not settled.
 	const questionsRef = useRef<Promise<void>>(Promise.resolve());
 	const askingRef = useRef(0);
@@ -243,11 +244,13 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 		[setRows]
 	);
 
-	/** Shows another pane's settled rows that could not be stored, and why: the store still has them running. */
+	/** Shows another pane's settled rows that could not be stored, and why: the store still has them running, so this pane's next save writes them. */
 	const showUnsaved = useCallback(
 		(unsaved: ChatMessage[], error: string) => {
 			const settledRows = new Map(unsaved.map((row) => [row.id, row]));
 			setRows((cur) => cur.map((row) => (ownRef.current.has(row.id) ? row : (settledRows.get(row.id) ?? row))));
+			for (const id of settledRows.keys()) ownRef.current.add(id);
+			unsavedRef.current = true;
 			setSaveError(error);
 		},
 		[setRows]
@@ -277,6 +280,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 		setLoadError(null);
 		setSaveError(null);
 		setSavedId(sessionId);
+		unsavedRef.current = false;
 		sessionRef.current = null;
 		ownRef.current = new Set();
 		rowsRef.current = [];
@@ -353,6 +357,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 					setSaveError('it was deleted.');
 					return 'it was deleted.';
 				}
+				unsavedRef.current = false;
 				setSaveError(null);
 				setSavedId(session.sessionId);
 				// step: every pane showing the conversation shows it; this one may have closed, with another in its place
@@ -361,6 +366,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 				return null;
 			} catch (err) {
 				const why = failureOf(err).message;
+				unsavedRef.current = true;
 				setSaveError(why);
 				// a pane that closed has nowhere to say it
 				if (!alive.current) console.log('[playground] save failed:', why);
@@ -386,7 +392,8 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 				ids[0],
 				setInterval(() => {
 					beat();
-					sessionRef.current?.saveRows(ownRows()).catch(() => undefined);
+					if (unsavedRef.current) void save(title);
+					else sessionRef.current?.saveRows(ownRows()).catch(() => undefined);
 				}, BEAT_MS)
 			);
 			void save(title);
@@ -431,7 +438,11 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 			begun(title, answerId);
 
 			const send = async (): Promise<void> => {
-				if (queued) updateBody<AnswerBodyData>(answerId, ({ queued: _waited, ...d }) => ({ ...d, startedAt: Date.now() }));
+				if (queued) {
+					updateBody<AnswerBodyData>(answerId, ({ queued: _waited, ...d }) => ({ ...d, startedAt: Date.now() }));
+					// step: other tabs read from the store that it no longer waits
+					void save(title);
+				}
 				const rows = rowsRef.current;
 				const history = asks ? historyOf(rows.slice(0, rows.findIndex((row) => row.id === questionId))) : [];
 				try {
@@ -460,7 +471,7 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 					askingRef.current -= 1;
 				});
 		},
-		[append, begun, settled, setRows, updateBody, askConsentFor]
+		[append, begun, save, settled, setRows, updateBody, askConsentFor]
 	);
 
 	// ── Send files ─────────────────────────────────────────────────────────

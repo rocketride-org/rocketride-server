@@ -236,7 +236,8 @@ class DatabaseTransaction:
         aside), so nothing of it can be in the database, and a later
         ``rollback()`` answers ``ok: True``. So does one after the code
         ``PIPE_RECLAIMED``: the pipe was reaped idle before the commit, which
-        never ran. Every other failure (any other
+        never ran (on MySQL a DDL statement in the transaction had already
+        committed the work before it). Every other failure (any other
         refusal, the database failing the COMMIT, an answer that never comes)
         leaves the outcome unknown: some or all of it may have been committed,
         and a later ``rollback()`` says so (``ok: False``).
@@ -246,8 +247,8 @@ class DatabaseTransaction:
 
         Raises:
             RuntimeError: If the transaction has ended.
-            PipeException: If the server refuses or fails the commit. Nothing
-                was committed only when ``code`` is ``TRANSACTION_NOT_COMMITTED``,
+            PipeException: If the server refuses or fails the commit. The
+                commit surely did not happen only when ``code`` is ``TRANSACTION_NOT_COMMITTED``,
                 which a refusal carries only when the transaction wrote
                 nothing, or ``PIPE_RECLAIMED``; otherwise the outcome is unknown.
             Exception: Any other failure (``ConnectionError``, a timeout): the outcome is unknown.

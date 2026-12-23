@@ -133,10 +133,11 @@ export async function renderDocx(data: ArrayBuffer): Promise<string> {
 	const comments = document.createNodeIterator(container, 128 /* NodeFilter.SHOW_COMMENT */);
 	for (let node = comments.nextNode(); node; node = comments.nextNode()) node.parentNode?.removeChild(node);
 
-	// Step 4: the policy comes first; the base keeps "#mark" in this page, not the app's
+	// Step 4: the policy comes first; the base keeps "#mark" in this page, not the app's. A drawing (VML) is
+	// shown whole: docx-preview sizes its <svg> a frame later, by measuring it in the page, which it is never in
 	return (
 		`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}">` +
-		'<meta http-equiv="x-dns-prefetch-control" content="off"><base href="about:srcdoc"><style>body{margin:0;background:#fff}</style></head>' +
+		'<meta http-equiv="x-dns-prefetch-control" content="off"><base href="about:srcdoc"><style>body{margin:0;background:#fff}svg{overflow:visible}</style></head>' +
 		`<body>${container.innerHTML}</body></html>`
 	);
 }

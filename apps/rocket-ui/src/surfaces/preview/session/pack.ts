@@ -160,7 +160,15 @@ export async function packAppSource(client: RocketRideClient, folder: string, ws
 	// step: the checks Requirements shows, on the bytes the zip carries: the view would answer with an editor's
 	// unsaved text, which is not what is deployed. Nothing has been uploaded yet
 	const pkg = JSON.parse(new TextDecoder().decode(tree['package.json'])) as PackageJsonLike;
-	const io: PreflightIO = { ...appPackIO(view, folder), packRefusal: () => packRefusal(folder, paths, async (rel) => tree[rel]) };
+	const packed = new Set(paths);
+	const live = appPackIO(view, folder);
+	const io: PreflightIO = {
+		...live,
+		// The view may have changed since the files were listed: the zip carries that list
+		fileKind: async (rel) => (packed.has(rel) ? 'file' : live.fileKind(rel)),
+		packs: async (rel) => packed.has(rel),
+		packRefusal: () => packRefusal(folder, paths, async (rel) => tree[rel]),
+	};
 	const failed = (await checkAppSource(projectListing(pkg), io)).filter((row) => row.state === 'fail');
 	if (failed.length > 0) throw new Error(failed.map((row) => `${row.label}: ${row.note}`).join(' '));
 

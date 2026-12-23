@@ -236,6 +236,24 @@ test("Deploy checks the committed files it packs, not an editor's unsaved text",
 	assert.ok((await packAppSource(typing.client, 'x-ui', typing.ws)).byteLength > 0);
 });
 
+test('Deploy checks the icon in the files it packs, whatever the app folder holds by then', async () => {
+	const file = (name: string) => ({ name, type: 'file' as const });
+	const manifest = { 'apps/x-ui/package.json': JSON.stringify({ appManifest: { id: 'x', name: 'X', icon: './icon.svg' } }) };
+	/** Packs an app whose folder changes once its files are being read. */
+	const packWhile = (before: string[], after: string[]) => {
+		const entries = { 'apps/x-ui': before.map(file) };
+		const app = packWorkspace(entries, manifest);
+		const read = app.client.fsReadMany.bind(app.client);
+		app.client.fsReadMany = (paths) => {
+			entries['apps/x-ui'] = after.map(file);
+			return read(paths);
+		};
+		return packAppSource(app.client, 'x-ui', app.ws);
+	};
+	await assert.rejects(packWhile(['package.json'], ['package.json', 'icon.svg']), /icon\.svg exists but the deploy leaves it out/);
+	assert.ok((await packWhile(['package.json', 'icon.svg'], ['package.json'])).byteLength > 0);
+});
+
 test('Requirements and Deploy agree: each fault is one failed row, and the same words refuse the deploy', async () => {
 	const file = (name: string) => ({ name, type: 'file' as const });
 	const dir = (name: string) => ({ name, type: 'dir' as const });

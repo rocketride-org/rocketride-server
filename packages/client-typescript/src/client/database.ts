@@ -125,8 +125,9 @@ export interface DatabaseTransaction {
 	 * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
 	 * statement or insert batch ran in it, savepoint statements aside), so
 	 * nothing of it can be in the database. The code `PIPE_RECLAIMED` says the
-	 * pipe was reaped idle before the commit, which never ran: nothing was
-	 * committed either. Every other failure (any other
+	 * pipe was reaped idle before the commit, which never ran (on MySQL a
+	 * DDL statement in the transaction had already committed the work before
+	 * it). Every other failure (any other
 	 * refusal, the database failing the COMMIT, an answer that never came)
 	 * leaves the outcome unknown: some or all of it may have been committed.
 	 */
@@ -257,7 +258,7 @@ class PipeTransaction implements DatabaseTransaction {
 	 * Commit the transaction and close its pipe, whatever the commit answers.
 	 *
 	 * @returns `{ ok: true }` on success.
-	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit (nothing was committed only when its `code` is `TRANSACTION_NOT_COMMITTED`, which a refusal carries only when the transaction wrote nothing, or `PIPE_RECLAIMED`; otherwise the outcome is unknown); any other error (the connection lost, a timeout) leaves the outcome unknown.
+	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit (the commit surely did not happen only when its `code` is `TRANSACTION_NOT_COMMITTED`, which a refusal carries only when the transaction wrote nothing, or `PIPE_RECLAIMED`; otherwise the outcome is unknown); any other error (the connection lost, a timeout) leaves the outcome unknown.
 	 */
 	async commit(): Promise<{ ok: boolean }> {
 		// Step 1: only an open transaction commits

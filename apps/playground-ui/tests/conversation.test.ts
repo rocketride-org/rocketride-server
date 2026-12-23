@@ -285,6 +285,51 @@ test('a pane opened mid-turn hears an answer its closed pane could not store, an
 	await answer('q1');
 	assert.deepEqual(back.rows(), ['q1', 're q1']);
 	assert.equal(back.api().saveError, 'Not connected');
+
+	// the pane that heard it writes it once the store takes writes again
+	writesFail = false;
+	await ask(back, 'q2');
+	assert.equal(back.api().saveError, null);
+	assert.deepEqual(back.rows(), ['q1', 're q1', 'q2', 'running']);
+	assert.deepEqual(stored(id).map(shows), ['q1', 're q1', 'q2', 'running']);
+});
+
+test('a beat that makes the first save that succeeds lists the conversation', async () => {
+	holdClock();
+	const pane = await openPane(null);
+	writesFail = true;
+	await ask(pane, 'q1');
+	assert.equal(pane.api().savedId, null);
+	writesFail = false;
+	await pass(30_000);
+	assert.equal(pane.api().saveError, null);
+	assert.deepEqual([pane.saved.length, stored(pane.api().savedId!).map(shows)], [1, ['q1', 'running']]);
+	await pass(30_000);
+	assert.equal(pane.saved.length, 1, 'the beats after it do not rewrite the list');
+});
+
+test('a queued question is stored as running once it is sent, for the other tabs', async () => {
+	const pane = await openPane(null);
+	await ask(pane, 'q1');
+	await ask(pane, 'q2');
+	const id = pane.api().savedId!;
+	assert.deepEqual(stored(id).map(shows), ['q1', 'running', 'q2', 'queued']);
+	await answer('q1');
+	assert.deepEqual(stored(id).map(shows), ['q1', 're q1', 'q2', 'running']);
+});
+
+test('two tabs that send in the same millisecond keep both turns', async () => {
+	const one = await openPane(null);
+	await ask(one, 'base');
+	await answer('base');
+	const id = one.api().savedId!;
+	const [two, three] = [await openPane(id, otherTab()), await openPane(id, otherTab())];
+	mock.timers.enable({ apis: ['Date'], now: Date.now() });
+	await ask(two, 'q1');
+	await ask(three, 'q2');
+	await answer('q1');
+	await answer('q2');
+	assert.deepEqual(stored(id).map(shows), ['base', 're base', 'q1', 're q1', 'q2', 're q2']);
 });
 
 test('a question sent while an answer runs waits for it, and its history holds that answer, or none when it failed', async () => {
@@ -325,15 +370,15 @@ test('what is stored holds no secret, and a reopened answer keeps the shape it i
 	const pane = await openPane(null);
 	await ask(pane, 'q1');
 	const image = { mime_type: 'image/png', image: 'iVBORw0KGgo=' };
-	const result = { record: [{ password: 'PW-1', total: 3 }], json: ['{"password": 12345, "total": 3}'], token: ['plain'], pic: [image], result_types: { record: 'answers', json: 'answers', token: 'text', pic: 'image' } };
+	const result = { record: [{ password: 'PW-1', pin: 1, total: 3 }, { password: 67890 }], json: ['{"password": 12345, "total": 3}'], token: ['plain'], pic: [image], result_types: { record: 'answers', json: 'answers', token: 'text', pic: 'image' } };
 	await act(() => sent[0].answer(result));
 	await settle();
 	const id = pane.api().savedId!;
-	assert.doesNotMatch(files.get(path(id))!.text, /PW-1|12345/);
+	assert.doesNotMatch(files.get(path(id))!.text, /PW-1|12345|67890/);
 	assert.deepEqual((pane.api().messages[1].body!.data as AnswerBodyData).result, result, 'the open pane still shows the answer as it came');
 
 	const reopened = await openPane(id, otherTab());
-	assert.deepEqual((reopened.api().messages[1].body!.data as AnswerBodyData).result, { record: [{ password: '[redacted]', total: 3 }], json: ['{"password": "[redacted]", "total": 3}'], token: ['plain'], pic: [image], result_types: result.result_types });
+	assert.deepEqual((reopened.api().messages[1].body!.data as AnswerBodyData).result, { record: [{ password: '[redacted]', pin: 1, total: 3 }, { password: '[redacted]' }], json: ['{"password": "[redacted]", "total": 3}'], token: ['plain'], pic: [image], result_types: result.result_types });
 });
 
 test("a refusal's connection ids are stored as they are, so its buttons still work when reopened", async () => {

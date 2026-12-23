@@ -163,7 +163,7 @@ export function secretKind(name: string): SecretKind | null {
 	return TOKEN_WORD.test(joined) ? 'token' : null;
 }
 
-/** Copies a value, hiding its strings when `secret` (a secret-named key sits above it). */
+/** Copies a value, hiding its strings and numbers when `secret` (a secret-named key sits above it). */
 function redactValue(value: unknown, secret: boolean, hide: (text: string) => string): unknown {
 	if (typeof value === 'string') {
 		// a control id (a task row's `token`) is a handle the model passes back, not a secret
@@ -172,6 +172,7 @@ function redactValue(value: unknown, secret: boolean, hide: (text: string) => st
 		const marked = hide(JSON.stringify(value).slice(1, -1));
 		return MARKER.test(marked) ? marked : REDACTED;
 	}
+	if (typeof value === 'number' && secret) return REDACTED;
 	if (Array.isArray(value)) return value.map((item) => redactValue(item, secret, hide));
 	if (!isWalkable(value)) return value;
 
@@ -183,7 +184,7 @@ function redactValue(value: unknown, secret: boolean, hide: (text: string) => st
 }
 
 /**
- * Copies a value with every string under a secret-named key (see `secretKind`) replaced by
+ * Copies a value with every string and number under a secret-named key (see `secretKind`) replaced by
  * `[redacted]`. That includes `token`: node configs use it for real secrets. `${NAME}`
  * placeholders, control ids (getTasks and task-status rows carry one as `token`), and file markers stay, and a value `hide` turns into a marker shows as that
  * marker: `[redacted]` copied into a file would be saved over the key. Returns a deep copy;

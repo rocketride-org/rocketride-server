@@ -207,6 +207,8 @@ test('a remote address in the CSS a document writes stays under a policy that lo
 	// The policy stands before anything of the document, and grants no address
 	assert.equal(head.children[1]!.getAttribute('http-equiv'), 'Content-Security-Policy');
 	assert.equal(head.children[1]!.getAttribute('content'), "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+	// A drawing is shown whole: docx-preview never gets to size it here
+	assert.match(head.querySelector('style')!.textContent!, /svg\{overflow:visible\}/);
 	assert.equal(DOCX_SANDBOX.includes('allow-scripts') || DOCX_SANDBOX.includes('allow-same-origin'), false);
 	// Neither the "</style>" of a color nor the "-->" of a font's name made an element when the page was read back
 	assert.deepEqual([...body.querySelectorAll('link, meta, img')].map((el) => el.outerHTML), []);

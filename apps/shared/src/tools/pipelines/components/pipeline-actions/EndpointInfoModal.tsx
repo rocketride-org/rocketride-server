@@ -423,7 +423,7 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 					{isWebhookEndpoint && address && (
 						<div style={styles.configItem}>
 							<div style={styles.configLabel}>Key for this endpoint</div>
-							<div style={styles.envHint}>External systems POST to this address with an account key in the Authorization header; ?auth= is not accepted. {noAccountKeys ? 'This server has one API key (RR_APIKEY) and cannot create a key for a single endpoint. Callers send that key, which gives full access to the server, so share it only with systems you trust. A local server started without RR_APIKEY has no key and accepts any value.' : `Create API key mints a key scoped to task.data on ${address}, frozen to your home team, with no expiry. Nothing broader.`}</div>
+							<div style={styles.envHint}>External systems POST to this address with an account key in the Authorization header; ?auth= is not accepted. {noAccountKeys ? 'This server has one API key (RR_APIKEY) and cannot create a key for a single endpoint. Callers send that key, which gives full access to the server, so share it only with systems you trust. A local server started without RR_APIKEY has no key: callers still send the header, with any value but an empty one.' : `Create API key mints a key scoped to task.data on ${address}, frozen to your home team, with no expiry. Nothing broader.`}</div>
 							{noAccountKeys ? null : minted ? (
 								<>
 									<div style={styles.configValueRow}>

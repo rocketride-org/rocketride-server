@@ -68,6 +68,7 @@ import type { GridColumnDefinition, HeaderFilterMode, IColumnFormat, IExportColu
 import { FilterStrip } from './FilterStrip';
 import type { IGridFilterDef } from './FilterStrip';
 import type { IDataGridPersistence } from './persistence';
+import { copyLayout } from './persistence';
 import { createMessageGridPersistence } from './gridConfigChannel';
 
 // One lazy shared message adapter backs every grid that supplies only a
@@ -1557,9 +1558,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 						// handed. In the stored value they would be saved with the next write,
 						// which hangs the page walking them.
 						persistenceReaderFunc: (_id: string, type: string) => {
-							// Through JSON, which it is stored as: structuredClone is missing in the older browsers the shell supports
-							const stored = persistenceRef.current?.read(tableId!, type) ?? false;
-							return typeof stored === 'object' ? JSON.parse(JSON.stringify(stored)) : stored;
+							return copyLayout(persistenceRef.current?.read(tableId!, type) ?? false);
 						},
 						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => persistenceRef.current?.write(tableId!, type, blob),
 					}

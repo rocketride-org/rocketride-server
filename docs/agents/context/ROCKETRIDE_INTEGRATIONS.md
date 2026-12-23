@@ -205,8 +205,9 @@ in the DEVELOPMENT panel) shows:
   scoped to `task.data` on exactly this address, frozen to your home team, shown once.
   It is listed in Settings › Account › API Keys, where you revoke it. An open-source
   server has one key (`RR_APIKEY`) and makes no others, so the panel offers no button there:
-  callers send that key. A local server started without `RR_APIKEY` has no key: it accepts any
-  value, and listens on loopback only.
+  callers send that key, which gives full access to the server, so share it only with systems you
+  trust. A local server started without `RR_APIKEY` has no key: callers still send the header, with
+  any value but an empty one, and the server listens on loopback only.
 
 The notes carry no credential: the endpoint is reached with an account API key, never a
 per-run key.
