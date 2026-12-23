@@ -1107,6 +1107,36 @@ def _held_plain(ctype: Optional[CredentialType], fields: Mapping[str, Any]) -> F
     return held_fields(trimmed_fields(ctype, fields))
 
 
+def _shown_defaults(ctype: Optional[CredentialType], fields: Mapping[str, Any], *, switches: bool) -> Dict[str, Any]:
+    """
+    The plain fields a save stores: those given, and each one the form shows at its default that is left out.
+
+    The form sends each field at its default, so one left out is stored as the form shows it: a database
+    connection reaches its engine's port (3306, 5432) when none is given. A field of a ``oneOf`` group is the
+    chosen group's to give, and a secret field is never a plain one. A switch (a boolean field) is filled
+    only when ``switches`` is true: a create, where a new database connection may write until its owner says
+    otherwise. A replacement update leaves a switch it omits off, as it reads, so leaving one out never turns
+    on what the connection had off ("May write").
+
+    Args:
+        ctype: The connection's type; None (a type the server does not know) adds nothing.
+        fields: The plain fields given, by path; each one given is kept as given.
+        switches: Whether a switch's default is filled too.
+
+    Returns:
+        The fields to store.
+    """
+    if ctype is None:
+        return dict(fields)
+    grouped = {name for group in ctype.one_of for name in group}
+    shown = {
+        name: value
+        for name, value in ctype.defaults.items()
+        if name not in ctype.secret and (switches if isinstance(value, bool) else name not in grouped)
+    }
+    return {**shown, **fields}
+
+
 def _check_auth_fields(kind: str, fields: Mapping[str, Any], secrets: Mapping[str, Any], held: Iterable[str]) -> None:
     """
     Refuse a connection that holds not exactly one of its type's ``oneOf`` groups.
@@ -1789,10 +1819,11 @@ class CredentialsCommands(DAPConn):
         # declares, under its path, and every required one is there
         _apart(fields, secrets)
         fields = _check_declared(kind, fields, secrets)
-        # A switch the form shows with its default, left out, is stored as the form shows it: a new database
-        # connection may write until its owner says otherwise
-        switches = {name: value for name, value in (ctype.defaults if ctype else {}).items() if isinstance(value, bool)}
-        fields = {**switches, **(fields or {})}
+        # A plain field the form shows with its default, left out, is stored as the form shows it (the form sends
+        # each at its default): a new database connection may write until its owner says otherwise, and reaches its
+        # engine's port (3306, 5432) when none is given. A field of a oneOf group is the chosen group's to give, but
+        # a switch, which holds nothing while off
+        fields = _shown_defaults(ctype, fields or {}, switches=True)
         # Exactly one of its type's oneOf groups
         held = _held_plain(ctype, fields or {}) | held_fields(secrets)
         _check_auth_fields(kind, fields or {}, secrets, held)
@@ -2075,7 +2106,9 @@ class CredentialsCommands(DAPConn):
             request: The DAP request.
             args: ``credentialId``, and at least one of: ``name`` (a new name);
                 ``fields`` (new non-secret fields by path, replacing the old,
-                so every required one included, never ``scopes``; one that
+                so every required one included, never ``scopes``; a field
+                other than a switch that its type gives a default, left out,
+                is stored at that default, as ``create`` stores it; one that
                 changes where the connection's secret goes, or how safely,
                 comes with a new key: ``secretFields`` holding a field);
                 ``secretFields`` (new secret fields by path, sealed as
@@ -2232,6 +2265,11 @@ class CredentialsCommands(DAPConn):
         normalized = _check_declared(
             row.provider, changes.get('fields'), secrets, field='credentialId', secrets_whole=False
         )
+        # New fields replace those held, so a plain field the form shows at its default, left out, is stored at it
+        # as create stores it (a database connection keeps reaching its engine's port); one given is kept as given.
+        # A switch left out stays off, as it reads: leaving out "May write" never turns writing on
+        if normalized is not None:
+            normalized = changes['fields'] = _shown_defaults(ctype, normalized, switches=False)
         # Whether the secret fields given replace the held ones whole: on an update that moves where the
         # connection's key goes, so no held field reaches the new place (origins.KeyGuard), and when they are
         # every secret field the type declares, so nothing held is left to keep (and a seal that no longer opens
