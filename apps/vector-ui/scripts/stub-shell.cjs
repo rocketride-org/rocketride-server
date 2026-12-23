@@ -24,7 +24,7 @@ const shell = require('shell');
 const h = React.createElement;
 
 /** A plain button. */
-const button = (key, label, onClick) => h('button', { key, type: 'button', onClick }, label);
+const button = (key, label, onClick, disabled) => h('button', { key, type: 'button', onClick, disabled }, label);
 
 /** One tab per open editor, carrying its label. */
 const DocTabs = ({ docs, groupId }) => {
@@ -49,8 +49,11 @@ Object.assign(shell, {
 		h('div', null, menu.entries.map((e) => button(e.id, e.label, () => onSelect(e.id)))),
 	SidebarMenu: ({ menu, onSelect }) =>
 		h('div', null, menu.entries.map((e) => button(e.id, e.label, () => onSelect(e.id)))),
-	ConfirmDialog: ({ title, confirmLabel, onConfirm }) =>
-		h('div', { role: 'dialog', 'aria-label': title }, button('confirm', confirmLabel, onConfirm)),
+	ConfirmDialog: ({ title, message, confirmLabel, confirmDisabled, onConfirm, onCancel }) =>
+		h('div', { role: 'dialog', 'aria-label': title },
+			h('div', null, message),
+			button('cancel', 'Cancel', onCancel),
+			button('confirm', confirmLabel, onConfirm, confirmDisabled)),
 });
 
 /** The shell modules served from their source, by the name each exports. */
