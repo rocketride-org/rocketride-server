@@ -111,7 +111,7 @@ class IInstance(IInstanceBase):
     # -------------------------------------------------------------------
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Dict[str, Any]:
-        return jira_client.request(method, path, auth=self.IGlobal.auth, **kwargs)
+        return jira_client.request(method, path, auth=self.IGlobal.auth, session=self.IGlobal.session, **kwargs)
 
     def _url(self, key: str) -> str:
         return f'{self.IGlobal.auth.site_url}/browse/{key}'

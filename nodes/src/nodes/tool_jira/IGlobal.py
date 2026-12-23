@@ -25,25 +25,19 @@
 """
 Jira tool node - global (shared) state.
 
-Reads the site, account and API token from the node config, falling back to
-the ROCKETRIDE_JIRA_* environment variables (config wins), plus the guardrails:
-read-only mode, the project allowlist, the result cap and a label for created
-issues. Tool logic lives on IInstance via @tool_function.
+Reads the Jira connection, applies the control settings and owns the HTTP session.
+Tool logic lives on IInstance via @tool_function.
 """
 
 from __future__ import annotations
 
-import os
 from typing import Any, List, Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
+from ai.common.utils import no_cookie_session
+from rocketlib import IGlobalBase
 
 from . import jira_client
 
-SITE_URL_ENV = 'ROCKETRIDE_JIRA_SITE_URL'
-EMAIL_ENV = 'ROCKETRIDE_JIRA_EMAIL'
-API_TOKEN_ENV = 'ROCKETRIDE_JIRA_API_TOKEN'
 DEFAULT_MAX_RESULTS = 25
 
 
@@ -68,32 +62,28 @@ def _as_int(value: Any, default: int) -> int:
         return default
 
 
-def _setting(cfg: dict, key: str, env: str) -> str:
-    return str(cfg.get(key) or '').strip() or os.environ.get(env, '').strip()
-
-
 class IGlobal(IGlobalBase):
     """Global state for tool_jira."""
 
     auth: Optional[jira_client.Auth] = None
     read_only: bool = True
-    projects: List[str] = []
+    projects: List[str]
+    session = None
     max_results: int = DEFAULT_MAX_RESULTS
     created_label: str = ''
 
-    def _read(self) -> None:
-        """Parse the config into this object, raising on anything missing or invalid."""
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        site_url = _setting(cfg, 'siteUrl', SITE_URL_ENV)
-        email = _setting(cfg, 'email', EMAIL_ENV)
-        api_token = _setting(cfg, 'apiToken', API_TOKEN_ENV)
+    def beginGlobal(self) -> None:
+        """Validate settings before opening the control's shared HTTP session."""
+        cfg = self.config
+        fields = self.server.credentials('jira').fields
+        site_url = str(fields.get('siteUrl') or '').strip()
+        email = str(fields.get('email') or '').strip()
+        api_token = str(fields.get('apiToken') or '').strip()
         missing = [
             name for name, value in (('siteUrl', site_url), ('email', email), ('apiToken', api_token)) if not value
         ]
         if missing:
-            raise ValueError(
-                f'tool_jira: {", ".join(missing)} required (node config or {SITE_URL_ENV}, {EMAIL_ENV}, {API_TOKEN_ENV})'
-            )
+            raise ValueError(f'tool_jira: {", ".join(missing)} required')
         try:
             self.auth = jira_client.Auth(jira_client.normalize_site_url(site_url), email, api_token)
             self.projects = jira_client.parse_projects(str(cfg.get('projects') or ''))
@@ -102,21 +92,11 @@ class IGlobal(IGlobalBase):
         self.read_only = _as_bool(cfg.get('readOnly'), True)
         self.max_results = max(1, min(jira_client.MAX_RESULTS_CAP, _as_int(cfg.get('maxResults'), DEFAULT_MAX_RESULTS)))
         self.created_label = str(cfg.get('createdLabel') or '').strip()
-
-    def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
-        try:
-            self._read()
-        except ValueError as exc:
-            error(str(exc))
-            raise
-
-    def validateConfig(self) -> None:
-        try:
-            self._read()
-        except Exception as e:
-            warning(str(e))
+        self.session = no_cookie_session()
 
     def endGlobal(self) -> None:
+        """Close the session and release the account's credentials."""
         self.auth = None
+        if self.session is not None:
+            self.session.close()
+            self.session = None

@@ -25,15 +25,12 @@
 
 """Unit tests for tool_jira's jira_client (no network, no engine runtime).
 
-jira_client.py has no engine imports, so it loads standalone from its path. Its
-request() imports ``requests`` lazily inside the function, so tests stand a fake
-module in for it through sys.modules, as test_notion.py does.
+The client has no engine imports and takes an HTTP session from the caller.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -66,8 +63,6 @@ def _resp(status=200, *, json_data=None, text='', headers=None):
 @pytest.fixture
 def fake_requests(monkeypatch):
     fake = Mock()
-    fake.exceptions = requests.exceptions
-    monkeypatch.setitem(sys.modules, 'requests', fake)
     monkeypatch.setattr(jc.time, 'sleep', Mock())
     return fake
 
@@ -103,18 +98,26 @@ def test_site_url_is_normalized(url):
     ],
 )
 def test_site_url_other_than_a_bare_https_host_is_refused(url):
-    with pytest.raises(jc.JiraAPIError, match='siteUrl'):
+    with pytest.raises(jc.JiraAPIError, match='siteUrl') as error:
         jc.normalize_site_url(url)
+    assert 'user:pw' not in str(error.value)
 
 
 def test_request_sends_basic_auth_to_the_v3_api(fake_requests):
     fake_requests.request.return_value = _resp(200, json_data={'ok': True})
-    assert jc.request('GET', '/myself', auth=AUTH) == {'ok': True}
+    assert jc.request('GET', '/myself', auth=AUTH, session=fake_requests) == {'ok': True}
     call = fake_requests.request.call_args
     assert call.args == ('GET', 'https://acme.atlassian.net/rest/api/3/myself')
     assert call.kwargs['auth'] == (b'me@example.com', b'tok')
     assert 'Authorization' not in call.kwargs['headers']
     assert 'Content-Type' not in call.kwargs['headers']
+
+
+def test_redirect_is_not_followed_or_reported_as_a_success(fake_requests):
+    fake_requests.request.return_value = _resp(307)
+    with pytest.raises(jc.JiraAPIError, match='307'):
+        jc.request('POST', '/issue', auth=AUTH, session=fake_requests, json_body={})
+    assert fake_requests.request.call_args.kwargs['allow_redirects'] is False
 
 
 def test_netrc_does_not_replace_the_configured_credentials(monkeypatch, tmp_path):
@@ -131,13 +134,14 @@ def test_netrc_does_not_replace_the_configured_credentials(monkeypatch, tmp_path
         return resp
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', send)
-    jc.request('GET', '/myself', auth=AUTH)
+    with requests.Session() as session:
+        jc.request('GET', '/myself', auth=AUTH, session=session)
     assert sent['auth'] == 'Basic bWVAZXhhbXBsZS5jb206dG9r'  # me@example.com:tok
 
 
 def test_empty_success_body_is_an_empty_dict(fake_requests):
     fake_requests.request.return_value = _resp(204)
-    assert jc.request('PUT', '/issue/A-1', auth=AUTH, json_body={'fields': {}}) == {}
+    assert jc.request('PUT', '/issue/A-1', auth=AUTH, session=fake_requests, json_body={'fields': {}}) == {}
 
 
 # ---------------------------------------------------------------------------
@@ -147,14 +151,14 @@ def test_empty_success_body_is_an_empty_dict(fake_requests):
 
 def test_read_waits_out_retry_after_on_429_then_succeeds(fake_requests):
     fake_requests.request.side_effect = [_resp(429, headers={'Retry-After': '3'}), _resp(200, json_data={'a': 1})]
-    assert jc.request('GET', '/myself', auth=AUTH) == {'a': 1}
+    assert jc.request('GET', '/myself', auth=AUTH, session=fake_requests) == {'a': 1}
     jc.time.sleep.assert_called_once_with(3.0)
 
 
 def test_read_retries_a_429_at_most_twice(fake_requests):
     fake_requests.request.return_value = _resp(429, json_data={'errorMessages': ['slow down']})
     with pytest.raises(jc.JiraAPIError) as err:
-        jc.request('GET', '/myself', auth=AUTH)
+        jc.request('GET', '/myself', auth=AUTH, session=fake_requests)
     assert err.value.status_code == 429
     assert fake_requests.request.call_count == 3
 
@@ -162,47 +166,49 @@ def test_read_retries_a_429_at_most_twice(fake_requests):
 def test_a_retry_after_longer_than_the_cap_is_reported_not_waited(fake_requests):
     fake_requests.request.return_value = _resp(429, headers={'Retry-After': '600'})
     with pytest.raises(jc.JiraAPIError, match='429'):
-        jc.request('GET', '/myself', auth=AUTH)
+        jc.request('GET', '/myself', auth=AUTH, session=fake_requests)
     assert fake_requests.request.call_count == 1
     jc.time.sleep.assert_not_called()
 
 
 def test_a_negative_retry_after_waits_nothing_instead_of_crashing(fake_requests):
     fake_requests.request.side_effect = [_resp(429, headers={'Retry-After': '-1'}), _resp(200, json_data={'a': 1})]
-    assert jc.request('GET', '/myself', auth=AUTH) == {'a': 1}
+    assert jc.request('GET', '/myself', auth=AUTH, session=fake_requests) == {'a': 1}
     jc.time.sleep.assert_called_once_with(0.0)
 
 
 def test_search_post_counts_as_a_read(fake_requests):
     fake_requests.request.side_effect = [_resp(429), _resp(200, json_data={'issues': []})]
-    assert jc.request('POST', '/search/jql', auth=AUTH, read=True, json_body={'jql': 'x'}) == {'issues': []}
+    assert jc.request('POST', '/search/jql', auth=AUTH, session=fake_requests, read=True, json_body={'jql': 'x'}) == {
+        'issues': []
+    }
 
 
 @pytest.mark.parametrize('status', [429, 500, 503])
 def test_writes_never_retry(fake_requests, status):
     fake_requests.request.return_value = _resp(status, headers={'Retry-After': '1'})
     with pytest.raises(jc.JiraAPIError):
-        jc.request('POST', '/issue', auth=AUTH, json_body={'fields': {}})
+        jc.request('POST', '/issue', auth=AUTH, session=fake_requests, json_body={'fields': {}})
     assert fake_requests.request.call_count == 1
 
 
 def test_read_retries_a_5xx_once(fake_requests):
     fake_requests.request.side_effect = [_resp(502), _resp(200, json_data={'ok': 1})]
-    assert jc.request('GET', '/project/search', auth=AUTH) == {'ok': 1}
+    assert jc.request('GET', '/project/search', auth=AUTH, session=fake_requests) == {'ok': 1}
     fake_requests.request.side_effect = [_resp(502), _resp(503)]
     with pytest.raises(jc.JiraAPIError) as err:
-        jc.request('GET', '/project/search', auth=AUTH)
+        jc.request('GET', '/project/search', auth=AUTH, session=fake_requests)
     assert err.value.status_code == 503
 
 
 def test_connection_error_retries_a_read_once_and_never_a_write(fake_requests):
     fake_requests.request.side_effect = requests.exceptions.ConnectionError('down')
     with pytest.raises(jc.JiraAPIError, match='connection error'):
-        jc.request('GET', '/myself', auth=AUTH)
+        jc.request('GET', '/myself', auth=AUTH, session=fake_requests)
     assert fake_requests.request.call_count == 2
     fake_requests.request.reset_mock()
     with pytest.raises(jc.JiraAPIError, match='connection error'):
-        jc.request('POST', '/issue', auth=AUTH, json_body={})
+        jc.request('POST', '/issue', auth=AUTH, session=fake_requests, json_body={})
     assert fake_requests.request.call_count == 1
 
 
@@ -215,7 +221,9 @@ def test_bad_jql_returns_jiras_messages_verbatim(fake_requests):
     body = {'errorMessages': ["Error in JQL Query: Expecting a value but got '='."], 'errors': {}}
     fake_requests.request.return_value = _resp(400, json_data=body)
     with pytest.raises(jc.JiraAPIError) as err:
-        jc.request('POST', '/search/jql', auth=AUTH, read=True, json_body={'jql': 'status = = Done'})
+        jc.request(
+            'POST', '/search/jql', auth=AUTH, session=fake_requests, read=True, json_body={'jql': 'status = = Done'}
+        )
     assert err.value.status_code == 400
     assert "Expecting a value but got '='." in str(err.value)
 
@@ -223,7 +231,7 @@ def test_bad_jql_returns_jiras_messages_verbatim(fake_requests):
 def test_field_errors_are_included(fake_requests):
     fake_requests.request.return_value = _resp(400, json_data={'errorMessages': [], 'errors': {'summary': 'required'}})
     with pytest.raises(jc.JiraAPIError, match='summary: required'):
-        jc.request('POST', '/issue', auth=AUTH, json_body={'fields': {}})
+        jc.request('POST', '/issue', auth=AUTH, session=fake_requests, json_body={'fields': {}})
 
 
 @pytest.mark.parametrize(
@@ -232,7 +240,7 @@ def test_field_errors_are_included(fake_requests):
 def test_auth_permission_and_not_found_errors_say_what_to_check(fake_requests, status, phrase):
     fake_requests.request.return_value = _resp(status, text='nope')
     with pytest.raises(jc.JiraAPIError, match=phrase):
-        jc.request('GET', '/issue/A-1', auth=AUTH)
+        jc.request('GET', '/issue/A-1', auth=AUTH, session=fake_requests)
 
 
 def test_non_json_success_is_an_error(fake_requests):
@@ -240,14 +248,14 @@ def test_non_json_success_is_an_error(fake_requests):
     resp.json.side_effect = ValueError('bad')
     fake_requests.request.return_value = resp
     with pytest.raises(jc.JiraAPIError, match='expected JSON'):
-        jc.request('GET', '/myself', auth=AUTH)
+        jc.request('GET', '/myself', auth=AUTH, session=fake_requests)
 
 
 @pytest.mark.parametrize('body', [[], ['x'], 'text', 3])
 def test_non_object_json_success_is_an_error(fake_requests, body):
     fake_requests.request.return_value = _resp(200, json_data=body)
     with pytest.raises(jc.JiraAPIError, match='expected a JSON object'):
-        jc.request('GET', '/myself', auth=AUTH)
+        jc.request('GET', '/myself', auth=AUTH, session=fake_requests)
 
 
 # ---------------------------------------------------------------------------
@@ -287,7 +295,7 @@ def test_order_by_is_found_after_text_whose_lowercase_is_longer():
 def test_an_error_body_of_an_unexpected_shape_still_raises_jira_api_error(fake_requests, body):
     fake_requests.request.return_value = _resp(400, json_data=body, text='Bad Request')
     with pytest.raises(jc.JiraAPIError, match='Bad Request'):
-        jc.request('GET', '/myself', auth=AUTH)
+        jc.request('GET', '/myself', auth=AUTH, session=fake_requests)
 
 
 def test_wrap_with_only_order_by():

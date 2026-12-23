@@ -79,6 +79,9 @@ def test_the_snapshot_holds_only_the_members_of_a_form():
 
 def test_a_shipped_type_reads_its_fields_secrets_and_requirements():
     types = fixture_types()
+    jira = types.get('jira')
+    assert jira.fields == ('siteUrl', 'email', 'apiToken')
+    assert jira.secret == {'apiToken'} and jira.required == set(jira.fields)
     qdrant = types.get('qdrant')
     assert qdrant.fields == ('url', 'apikey', 'caCertificate')
     assert (qdrant.secret, qdrant.required, qdrant.untrimmed) == ({'apikey'}, {'url'}, {'caCertificate'})

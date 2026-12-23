@@ -31,13 +31,9 @@ Every function returns `success`, plus its own fields on success and `error` on 
 
 ## Configuration
 
-### Site URL
-
-Your Jira Cloud site, such as `https://your-site.atlassian.net`. Only an `https://<site>.atlassian.net` address with no port or path is accepted, so the token is never sent anywhere else.
-
-### Account email and API token
-
-The Atlassian account the node acts as, and an API token of that account. The token is stored encrypted and masked in the UI. Each of the three connection fields falls back to `ROCKETRIDE_JIRA_SITE_URL`, `ROCKETRIDE_JIRA_EMAIL` and `ROCKETRIDE_JIRA_API_TOKEN` on the engine host; a config value wins over its variable, and startup fails when any of the three is missing.
+Choose a Jira Cloud connection in the node settings.
+At startup, the node reads the site, account and API token from that connection.
+The node takes no credentials from the engine environment.
 
 ### Read-only mode
 
@@ -53,6 +49,8 @@ Comma-separated project keys, such as `PROJ,OPS`. When set, searches are limited
 
 ## Authentication
 
+In Settings > Agent Connections, add a Jira Cloud connection with the site URL, account email and API token.
+Only a bare HTTPS site such as `https://your-site.atlassian.net` is accepted, with no port or path.
 Create an API token at <https://id.atlassian.com/manage-profile/security/api-tokens> with **Create API token**, not the scoped variant: scoped tokens only work through Atlassian's `api.atlassian.com` gateway, which this node does not use. The node sends the account email and token as HTTP basic auth to `https://<site>.atlassian.net/rest/api/3`. The Jira Cloud Free plan accepts these tokens. The node can do only what that account can do in Jira.
 
 ## Notes

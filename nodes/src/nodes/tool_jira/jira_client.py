@@ -123,7 +123,7 @@ def normalize_site_url(site_url: str) -> str:
         or parts.fragment
         or parts.username
     ):
-        raise JiraAPIError(0, [f'siteUrl must look like https://<site>.atlassian.net, got {raw!r}'])
+        raise JiraAPIError(0, ['siteUrl must look like https://<site>.atlassian.net'])
     return f'https://{host}'
 
 
@@ -167,6 +167,7 @@ def request(
     path: str,
     *,
     auth: Auth,
+    session: Any,
     json_body: Optional[Dict[str, Any]] = None,
     params: Optional[Dict[str, Any]] = None,
     read: Optional[bool] = None,
@@ -181,6 +182,7 @@ def request(
         method: The HTTP method.
         path: The path under ``/rest/api/3``, e.g. ``/issue/PROJ-1``.
         auth: The site and the account to call it as.
+        session: The control's HTTP session.
         json_body: The JSON request body, if any.
         params: The query parameters, if any.
         read: Whether the call changes nothing. Default: GET only; a search POST passes ``read=True``.
@@ -207,7 +209,7 @@ def request(
     while True:
         try:
             # auth=, not an Authorization header: requests lets a ~/.netrc entry for the host replace the header
-            resp = requests.request(
+            resp = session.request(
                 method,
                 url,
                 auth=(auth.email.encode(), auth.api_token.encode()),
@@ -215,6 +217,7 @@ def request(
                 json=json_body,
                 params=params,
                 timeout=DEFAULT_TIMEOUT,
+                allow_redirects=False,
             )
         except requests.exceptions.RequestException as exc:
             if is_read and server_retries < READ_SERVER_ERROR_RETRIES:
@@ -235,7 +238,7 @@ def request(
             time.sleep(base_delay)
             continue
 
-        if resp.ok:
+        if 200 <= status < 300:
             if not resp.content:
                 return {}
             try:

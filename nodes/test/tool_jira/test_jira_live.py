@@ -41,6 +41,7 @@ import warnings
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from .test_jira import ii, jc
 
@@ -49,9 +50,17 @@ pytestmark = pytest.mark.skipif(not all(os.environ.get(n) for n in ENV), reason=
 LABEL = 'rocketride-live-test'
 
 
-def _node(*, read_only=False, projects=None):
+@pytest.fixture
+def session():
+    with requests.Session() as client:
+        client.trust_env = False
+        yield client
+
+
+def _node(session, *, read_only=False, projects=None):
     inst = ii.IInstance.__new__(ii.IInstance)
     glob = Mock()
+    glob.session = session
     glob.auth = jc.Auth(
         jc.normalize_site_url(os.environ['ROCKETRIDE_JIRA_SITE_URL']),
         os.environ['ROCKETRIDE_JIRA_EMAIL'],
@@ -66,20 +75,20 @@ def _node(*, read_only=False, projects=None):
 
 
 @pytest.fixture
-def created():
+def created(session):
     keys = []
     yield keys
-    node = _node()
+    node = _node(session)
     for key in keys:  # leave the site as it was, when the project lets this account delete issues
         try:
-            jc.request('DELETE', f'/issue/{key}', auth=node.IGlobal.auth)
+            jc.request('DELETE', f'/issue/{key}', auth=node.IGlobal.auth, session=session)
         except jc.JiraAPIError as exc:
             warnings.warn(f'could not delete {key}: {exc}', stacklevel=1)
 
 
-def test_the_six_tools_against_a_live_site(created):
+def test_the_six_tools_against_a_live_site(created, session):
     project = os.environ['ROCKETRIDE_JIRA_PROJECT'].upper()
-    node = _node()
+    node = _node(session)
 
     me = node.jira_check_connection({})
     assert me['success'] and me['ok'] and me['account_id']
@@ -116,21 +125,23 @@ def test_the_six_tools_against_a_live_site(created):
     assert second['success'] and second['issues'][0]['key'] != first['issues'][0]['key']
     assert {first['issues'][0]['key'], second['issues'][0]['key']} == set(created)
 
-    refused = _node(read_only=True).jira_issue_create({'project': project, 'issue_type': 'Task', 'summary': 'x'})
+    refused = _node(session, read_only=True).jira_issue_create(
+        {'project': project, 'issue_type': 'Task', 'summary': 'x'}
+    )
     assert not refused['success'] and 'tool_jira.readOnly' in refused['error']
-    outside = _node(projects=['ZZQX']).jira_issue_get({'key': created[0]})
+    outside = _node(session, projects=['ZZQX']).jira_issue_get({'key': created[0]})
     assert not outside['success'] and 'allowlist' in outside['error']
 
     assert '400' in node.jira_search({'jql': 'status = = Done'})['error']
     assert '404' in node.jira_issue_get({'key': f'{project}-999999'})['error']
-    bad = _node()
+    bad = _node(session)
     bad.IGlobal.auth = bad.IGlobal.auth._replace(api_token='not-a-token')
     assert '401' in bad.jira_check_connection({})['error']
 
 
-def test_search_pages_past_100_issues():
+def test_search_pages_past_100_issues(session):
     """Needs a project holding more than 100 issues; each page carries full issues, never bare ids."""
-    node = _node()
+    node = _node(session)
     jql = f'project = {os.environ["ROCKETRIDE_JIRA_PROJECT"].upper()} ORDER BY created ASC'
     args, issues = {'jql': jql, 'max_results': 100}, []
     # Jira may return fewer than max_results per page, so follow tokens until past 100;

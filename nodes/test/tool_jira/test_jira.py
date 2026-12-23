@@ -45,13 +45,12 @@ _DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_jira'
 
 
 def _load_modules():
-    _core = ('rocketlib', 'ai', 'ai.common', 'ai.common.config', 'ai.common.utils')
+    _core = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils')
     _saved = {name: sys.modules.get(name) for name in _core}
 
     rocketlib = types.ModuleType('rocketlib')
     rocketlib.IGlobalBase = type('IGlobalBase', (), {})
     rocketlib.IInstanceBase = type('IInstanceBase', (), {})
-    rocketlib.OPEN_MODE = type('OPEN_MODE', (), {'CONFIG': 'config'})
 
     def _tool_function(*args, **kwargs):
         def decorator(fn):
@@ -61,17 +60,13 @@ def _load_modules():
         return decorator
 
     rocketlib.tool_function = _tool_function
-    rocketlib.warning = Mock()
-    rocketlib.error = Mock()
     sys.modules['rocketlib'] = rocketlib
     sys.modules['ai'] = types.ModuleType('ai')
     sys.modules['ai'].__path__ = []
     sys.modules['ai.common'] = types.ModuleType('ai.common')
     sys.modules['ai.common'].__path__ = []
-    ai_cfg = types.ModuleType('ai.common.config')
-    ai_cfg.Config = type('Config', (), {'getNodeConfig': staticmethod(lambda *a, **k: {})})
-    sys.modules['ai.common.config'] = ai_cfg
     ai_utils = types.ModuleType('ai.common.utils')
+    ai_utils.no_cookie_session = Mock
     ai_utils.normalize_tool_input = lambda value, **kwargs: value if isinstance(value, dict) else {}
     sys.modules['ai.common.utils'] = ai_utils
 
@@ -123,7 +118,6 @@ def _resp(status=200, json_data=None):
 def api(monkeypatch):
     """A fake `requests` whose responses the test queues; ``api.calls`` lists (method, path, kwargs)."""
     fake = Mock()
-    fake.exceptions = requests.exceptions
     fake.queue = []
     fake.calls = []
 
@@ -132,7 +126,7 @@ def api(monkeypatch):
         return fake.queue.pop(0)
 
     fake.request.side_effect = request
-    monkeypatch.setitem(sys.modules, 'requests', fake)
+    monkeypatch.setattr(ig, 'no_cookie_session', lambda: fake)
     monkeypatch.setattr(jc.time, 'sleep', Mock())
     return fake
 
@@ -140,6 +134,7 @@ def api(monkeypatch):
 def _node(read_only=True, projects=(), max_results=25, created_label=''):
     inst = ii.IInstance.__new__(ii.IInstance)
     glob = Mock()
+    glob.session = ig.no_cookie_session()
     glob.auth = jc.Auth('https://acme.atlassian.net', 'me@example.com', 'tok')
     glob.read_only = read_only
     glob.projects = list(projects)
@@ -158,47 +153,58 @@ def _issue(key='RRT-1', project='RRT', **fields):
 # ---------------------------------------------------------------------------
 
 
-def _global(monkeypatch, cfg, env=None):
-    for name in (ig.SITE_URL_ENV, ig.EMAIL_ENV, ig.API_TOKEN_ENV):
-        monkeypatch.delenv(name, raising=False)
-    for name, value in (env or {}).items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr(ig.Config, 'getNodeConfig', staticmethod(lambda *a, **k: cfg))
-    g = ig.IGlobal.__new__(ig.IGlobal)
-    g.glb = Mock()
+def _global(cfg):
+    g = ig.IGlobal()
+    g.config = dict(cfg)
+    g.server = Mock()
+    g.server.credentials.return_value.fields = {
+        key: g.config.pop(key) for key in ('siteUrl', 'email', 'apiToken') if key in g.config
+    }
     return g
 
 
-def test_config_reads_settings_and_defaults_to_read_only(monkeypatch):
+def test_config_reads_settings_and_defaults_to_read_only():
     g = _global(
-        monkeypatch,
         {'siteUrl': 'https://acme.atlassian.net/', 'email': 'a@b.c', 'apiToken': 't', 'projects': 'rrt, ops'},
     )
-    g._read()
+    g.beginGlobal()
+    g.server.credentials.assert_called_once_with('jira')
     assert g.auth == jc.Auth('https://acme.atlassian.net', 'a@b.c', 't')
     assert g.read_only is True and g.projects == ['RRT', 'OPS'] and g.max_results == 25 and g.created_label == ''
 
+    session = g.session
+    g.endGlobal()
+    session.close.assert_called_once_with()
+    assert g.session is None and g.auth is None
 
-def test_env_fills_what_the_config_leaves_out_and_config_wins(monkeypatch):
-    env = {ig.SITE_URL_ENV: 'https://env.atlassian.net', ig.EMAIL_ENV: 'env@b.c', ig.API_TOKEN_ENV: 'envtok'}
-    g = _global(monkeypatch, {'email': 'cfg@b.c'}, env)
-    g._read()
-    assert g.auth == jc.Auth('https://env.atlassian.net', 'cfg@b.c', 'envtok')
+
+def test_a_missing_connection_is_not_replaced_by_node_settings():
+    g = _global({})
+    g.config = {'siteUrl': 'https://acme.atlassian.net', 'email': 'a', 'apiToken': 't'}
+    g.server.credentials.side_effect = ValueError('No connection chosen')
+    with pytest.raises(ValueError, match='No connection chosen'):
+        g.beginGlobal()
+    assert g.auth is None and g.session is None
+
+
+def test_the_engine_environment_cannot_supply_a_missing_token(monkeypatch):
+    monkeypatch.setenv('ROCKETRIDE_JIRA_API_TOKEN', 'unrelated')
+    g = _global({'siteUrl': 'https://acme.atlassian.net', 'email': 'a'})
+    with pytest.raises(ValueError, match='apiToken'):
+        g.beginGlobal()
 
 
 @pytest.mark.parametrize('raw,expected', [(0, 1), (500, 100), ('40', 40), ('x', 25), (None, 25)])
-def test_max_results_is_clamped(monkeypatch, raw, expected):
-    g = _global(
-        monkeypatch, {'siteUrl': 'https://acme.atlassian.net', 'email': 'a', 'apiToken': 't', 'maxResults': raw}
-    )
-    g._read()
+def test_max_results_is_clamped(raw, expected):
+    g = _global({'siteUrl': 'https://acme.atlassian.net', 'email': 'a', 'apiToken': 't', 'maxResults': raw})
+    g.beginGlobal()
     assert g.max_results == expected
 
 
 @pytest.mark.parametrize('raw,expected', [(False, False), ('false', False), ('true', True), ('', True), ('ture', True)])
-def test_read_only_accepts_string_forms(monkeypatch, raw, expected):
-    g = _global(monkeypatch, {'siteUrl': 'https://acme.atlassian.net', 'email': 'a', 'apiToken': 't', 'readOnly': raw})
-    g._read()
+def test_read_only_accepts_string_forms(raw, expected):
+    g = _global({'siteUrl': 'https://acme.atlassian.net', 'email': 'a', 'apiToken': 't', 'readOnly': raw})
+    g.beginGlobal()
     assert g.read_only is expected
 
 
@@ -214,10 +220,10 @@ def test_read_only_accepts_string_forms(monkeypatch, raw, expected):
         ),
     ],
 )
-def test_missing_or_invalid_config_is_refused(monkeypatch, cfg, match):
-    g = _global(monkeypatch, cfg)
+def test_missing_or_invalid_config_is_refused(cfg, match):
+    g = _global(cfg)
     with pytest.raises(ValueError, match=match):
-        g._read()
+        g.beginGlobal()
 
 
 # ---------------------------------------------------------------------------

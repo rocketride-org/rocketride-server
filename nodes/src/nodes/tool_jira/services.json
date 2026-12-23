@@ -1,106 +1,38 @@
 {
-	//
-	// Required:
-	//		The displayable name of this node
-	//
 	"title": "Jira",
-	//
-	// Required:
-	//		The protocol is the endpoint protocol
-	//
-	"protocol": "tool_jira://",
-	//
-	// Required:
-	//		Class type of the node - what it does
-	//
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_jira://",
 	"classType": ["tool"],
-	//
-	// Required:
-	//		Capabilities are flags that change the behavior of the underlying engine.
-	//		All six tools ran against a live Jira Cloud Free site (nodes/test/tool_jira/test_jira_live.py),
-	//		so the node ships without "experimental".
-	//
 	"capabilities": ["invoke"],
-	//
-	// Optional:
-	//		Register is either filter, endpoint or ignored if not specified.
-	//
 	"register": "filter",
-	//
-	// Optional:
-	//		The node is the actual physical node to instantiate.
-	//
 	"node": "python",
-	//
-	// Optional:
-	//		The path is the executable/script code.
-	//
 	"path": "nodes.tool_jira",
-	//
-	// Required:
-	//		The prefix map when converting URLs <=> paths.
-	//
 	"prefix": "jira",
-	//
-	// Optional:
-	//		The icon to display in the UI for this node.
-	//
 	"icon": "jira.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_jira",
-	//
-	// Optional:
-	//		Description of this node shown in the pipeline builder.
-	//
 	"description": ["Exposes Jira Cloud (search, issues, comments) as agent tools.", "Search issues with JQL, read an issue with its comments, list projects, create issues and add comments, using an Atlassian API token. Read-only by default, and limited to a project allowlist when one is set."],
 	"tile": [],
 	"lanes": {},
-	//
-	// Optional:
-	//		Profile section - configuration options used by the driver itself.
-	//		The default profile is applied when the node is first added to a pipeline.
-	//
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Jira",
-				"siteUrl": "",
-				"email": "",
-				"apiToken": "",
-				"readOnly": true,
-				"projects": "",
-				"maxResults": 25,
-				"createdLabel": ""
-			}
-		}
-	},
-	//
-	// Optional:
-	//		Local field definitions. These define the config fields exposed in the UI.
-	//		"secure: true" fields are encrypted at rest and masked in the UI.
-	//
-	"fields": {
+	"propertyDefinitions": {
 		"tool_jira.siteUrl": {
 			"type": "string",
 			"title": "Site URL",
-			"description": "Your Jira Cloud site, e.g. https://your-site.atlassian.net. Falls back to ROCKETRIDE_JIRA_SITE_URL.",
-			"default": ""
+			"format": "url",
+			"description": "Your Jira Cloud site, e.g. https://your-site.atlassian.net.",
+			"required": true
 		},
 		"tool_jira.email": {
 			"type": "string",
 			"title": "Account email",
-			"description": "The email of the Atlassian account the API token belongs to. Falls back to ROCKETRIDE_JIRA_EMAIL.",
-			"default": ""
+			"description": "The email of the Atlassian account the API token belongs to.",
+			"required": true
 		},
 		"tool_jira.apiToken": {
 			"type": "string",
 			"title": "API token",
-			"description": "An API token without scopes, from https://id.atlassian.com/manage-profile/security/api-tokens. Falls back to ROCKETRIDE_JIRA_API_TOKEN.",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"description": "An API token without scopes, from https://id.atlassian.com/manage-profile/security/api-tokens.",
+			"required": true,
+			"secret": true
 		},
 		"tool_jira.readOnly": {
 			"type": "boolean",
@@ -136,12 +68,18 @@
 			"optional": true
 		}
 	},
-	//
-	//	Test configuration for automated node testing. The mock credentials in
-	//	nodes/test/framework/pipeline.py fill the profile; the live calls are in
-	//	nodes/test/tool_jira/test_jira_live.py.
-	//
+	"properties": ["type", "tool_jira.readOnly", "tool_jira.projects", "tool_jira.maxResults", "tool_jira.createdLabel"],
+	"credentials": {
+		"type": "jira",
+		"label": "Jira Cloud",
+		"description": "The Jira Cloud site, account email and an unscoped Atlassian API token.",
+		"properties": ["tool_jira.siteUrl", "tool_jira.email", "tool_jira.apiToken"]
+	},
 	"test": {
+		"connection": {
+			"fields": { "siteUrl": "https://mock-jira.atlassian.net", "email": "mock@example.com" },
+			"secretFields": { "apiToken": "mock-jira-placeholder-for-tests" }
+		},
 		"profiles": ["default"],
 		"outputs": [],
 		"cases": [
@@ -150,16 +88,5 @@
 				"text": "test query"
 			}
 		]
-	},
-	//
-	// Required:
-	//		Defines the fields (shape) shown in the pipeline builder side panel.
-	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Jira",
-			"properties": ["type", "tool_jira.siteUrl", "tool_jira.email", "tool_jira.apiToken", "tool_jira.readOnly", "tool_jira.projects", "tool_jira.maxResults", "tool_jira.createdLabel"]
-		}
-	]
+	}
 }

@@ -125,6 +125,7 @@ SHIPPED_TYPES = (
     'hotdata',
     'http',
     'hydradb',
+    'jira',
     'landing_ai',
     'laserdata',
     'llamaparse',
@@ -189,7 +190,7 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     connections batch added aparavi, butterbase, git, guild, http, masky, mcp, opensearch, oura, pipedrive and
     telegram. Pinecone and Weaviate became connection types when those two stores took a connection, SMB when its
     node's key moved into a connection, and Google and Microsoft as sign-in connections. One kind of key is one type,
-    whichever nodes use it: AWS (an access key) and Google Cloud (a service account's key) (81 types).
+    whichever nodes use it: AWS (an access key) and Google Cloud (a service account's key).
     """
     # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
     pytest.importorskip('rocketlib')
