@@ -350,11 +350,15 @@ Upload files from the engine host's local filesystem to a running task by
 address.
 
 - **Availability:** local engines only: the engine binds a loopback host
-  (`localhost`, `127.0.0.1`, `::1`), so the engine host is your own machine.
-  Any other bind neither lists the tool nor runs it: a call by name returns
-  `Unavailable` without looking at the paths. To get files into a pipeline on
-  a deployed engine (including RocketRide Cloud), use `run_dropper_pipe` and
-  its `upload_url`.
+  (`localhost`, `127.0.0.1`, `::1`), and the request must arrive directly over
+  loopback (loopback peer, literal loopback `Host` (and `Origin`, when
+  present), and no proxy forwarding headers), so the engine host is your own
+  machine. Any other bind or proxied request neither lists the tool nor runs
+  it: a call by name returns `Unavailable` without looking at the paths. See
+  [Self-hosting](/connect/mcp/http/self-hosting#security-notes-for-operators)
+  for proxy and tunnel guidance. To get files into a pipeline on a deployed
+  engine (including RocketRide Cloud), use `run_dropper_pipe` and its
+  `upload_url`.
 - **Parameters:** `address` (string, required); `files` (array of paths on
   the engine host's filesystem, at least one, required).
 - **Returns:** `{ok, result}`: per-file upload results (status, timing,
