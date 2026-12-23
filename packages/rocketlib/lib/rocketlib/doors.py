@@ -2143,6 +2143,21 @@ class NodeVector(_TransactionDoor):
         """
         return self._call('delete', collection=collection, objectIds=_object_ids(object_ids))
 
+    def purge(self, collection: str, object_ids: List[str]) -> Dict[str, Any]:
+        """
+        Remove the chunks of the objects named that are still in the trash; a restored object stays.
+
+        Returns:
+            ``{deleted, kept}``: the chunk rows removed, and the objects named that are still stored.
+
+        Raises:
+            DoorError: An id is empty or not a string: none is converted, as that could name another object.
+        """
+        ids = object_ids if isinstance(object_ids, str) else list(object_ids)
+        if not all(isinstance(object_id, str) and object_id for object_id in ids):
+            raise DoorError('object_ids must hold non-empty strings')
+        return self._call('purge', collection=collection, objectIds=_object_ids(ids))
+
     def set_deleted(self, collection: str, object_ids: List[str], deleted: bool) -> Dict[str, Any]:
         """
         Mark the objects named deleted, or not.

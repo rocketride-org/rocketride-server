@@ -225,6 +225,7 @@ OPS = [
     'get',
     'delete',
     'set_deleted',
+    'purge',
     'list',
     'paths',
     'render',
@@ -1062,6 +1063,23 @@ def test_documents_move_between_the_active_list_and_the_trash(lite):
     # delete is final: a later restore matches nothing
     assert _call(lite, 'delete', collection='docs', objectIds=['b']) == {'deleted': 2}
     assert _call(lite, 'set_deleted', collection='docs', objectIds=['b'], deleted=False) == {'updated': 0}
+
+
+def _check_purge_removes_only_the_trash(backend, collection):
+    """Trash a and b, restore a: purge [a, b] deletes b's row and names a, still stored, as kept."""
+    _call(backend, 'ensure', collection=collection, dims=2)
+    chunks = [_chunk('a', 0, [1, 0]), _chunk('a', 1, [1, 0]), _chunk('b', 0, [1, 0])]
+    _call(backend, 'upsert', collection=collection, chunks=chunks)
+    _call(backend, 'set_deleted', collection=collection, objectIds=['a', 'b'], deleted=True)
+    _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=False)
+    purged = _call(backend, 'purge', collection=collection, objectIds=['a', 'b', 'never-stored'])
+    assert purged == {'deleted': 1, 'kept': ['a']}
+    assert _call(backend, 'list', collection=collection)['items'] == [{'objectId': 'a', 'parent': None, 'chunks': 2}]
+    assert _call(backend, 'list', collection=collection, deleted=True)['items'] == []
+
+
+def test_purge_removes_only_the_trash(lite):
+    _check_purge_removes_only_the_trash(lite, 'docs')
 
 
 def _check_a_resent_chunk_replaces_its_stored_copy(backend, collection):
@@ -2514,6 +2532,22 @@ def test_live_pgvector_reingest_of_a_trashed_object_is_live_and_the_answer_names
         for deleted, chunks in ((False, live), (True, trashed)):
             items = _call(backend, 'list', collection=collection, deleted=deleted)['items']
             assert [item['chunks'] for item in items] == ([chunks] if chunks else [])
+
+
+def test_live_pgvector_purge_removes_only_the_trash(live_pgvector):
+    backend, _, collection = live_pgvector
+    _check_purge_removes_only_the_trash(backend, collection)
+
+
+def test_live_pgvector_purge_tells_apart_ids_that_differ_by_a_space(live_pgvector):
+    # The SQLite backend's case is nodes/test/rocketride_vector/test_door_purge.py
+    backend, _, collection = live_pgvector
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk(name, 0, [1, 0]) for name in ('x', 'x ')])
+    _call(backend, 'set_deleted', collection=collection, objectIds=['x', 'x '], deleted=True)
+    assert _call(backend, 'purge', collection=collection, objectIds=['x ']) == {'deleted': 1, 'kept': []}
+    items = _call(backend, 'list', collection=collection, deleted=True)['items']
+    assert [item['objectId'] for item in items] == ['x']
 
 
 def test_live_pgvector_a_resent_chunk_replaces_its_stored_copy(live_pgvector):

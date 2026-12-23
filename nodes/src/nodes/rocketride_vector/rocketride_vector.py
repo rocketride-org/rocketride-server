@@ -47,6 +47,7 @@
 #   searchKeyword                             -> keyword
 #   get                                       -> get
 #   remove                                    -> delete
+#   removeTrashed                             -> purge
 #   markDeleted / markActive                  -> set_deleted
 #   listDocuments / countDocuments            -> list
 #   getPaths                                  -> paths
@@ -278,6 +279,8 @@ class Store(DocumentStoreBase):
     supports_document_listing = True
     # The server matches objectId exactly, so its upsert names the batch's objects that were in the trash.
     exact_object_match = True
+    # The server's purge deletes only rows still in the trash, in one operation.
+    supports_purge = True
 
     def __init__(self, door: Any, config: Mapping):
         """
@@ -851,6 +854,18 @@ class Store(DocumentStoreBase):
         """
         # No info first: the server deletes nothing from an absent collection, without an error
         self.door.delete(self.collection, list(objectIds))
+
+    def removeTrashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Delete the chunks of the given objects that are still in the trash.
+
+        Args:
+            objectIds: The object IDs.
+
+        Returns:
+            The given object IDs that still have chunks afterwards.
+        """
+        return list(self.door.purge(self.collection, list(objectIds)).get('kept') or [])
 
     def _set_deleted(self, objectIds: List[str], deleted: bool) -> Optional[int]:
         """

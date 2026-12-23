@@ -23,7 +23,12 @@ def test_an_unknown_object_id_is_a_failure():
 
     result = Tools(store).get({'object_id': 'obj-9'})
 
-    assert result == {'success': False, 'error': "get: no document with object_id 'obj-9'", 'object_id': 'obj-9'}
+    assert result == {
+        'success': False,
+        'error': "get: no document with object_id 'obj-9'",
+        'code': 'NOT_FOUND',
+        'object_id': 'obj-9',
+    }
     # Two reads: the active chunks, then one row with the trash included.
     assert store.get.call_count == 2
     probe = store.get.call_args_list[1].args[0]
@@ -38,6 +43,7 @@ def test_a_soft_deleted_document_is_told_apart_from_an_unknown_one():
 
     assert result['success'] is False and result['object_id'] == 'obj-1'
     assert result['error'] == "get: document 'obj-1' is soft-deleted; restore it to read it"
+    assert result['code'] == 'IN_TRASH'
 
 
 def test_the_trash_message_points_to_restore_only_where_it_is_offered():
@@ -50,6 +56,7 @@ def test_the_trash_message_points_to_restore_only_where_it_is_offered():
     assert result == {
         'success': False,
         'error': "get: document 'obj-1' is soft-deleted; this node does not offer restore while writes through tools are off",
+        'code': 'IN_TRASH',
         'object_id': 'obj-1',
     }
     assert 'restore' not in Tools(store, allow_write=False)._collect_tool_methods()

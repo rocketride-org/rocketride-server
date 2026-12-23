@@ -56,6 +56,7 @@ SQL_QUERIES = {
     'count_listed_documents': 'SELECT COUNT(DISTINCT objectId) FROM {collection} WHERE {where_clause}',
     'insert_chunk': 'INSERT INTO {collection} ({columns}) VALUES ({placeholders})',
     'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId = ANY(%s)',
+    'delete_trashed': 'DELETE FROM {collection} WHERE objectId = ANY(%s) AND isDeleted',
     'delete_by_chunk_keys': (
         'DELETE FROM {collection} WHERE (objectId, chunkId) IN '
         '(SELECT k->>0, (k->>1)::bigint FROM jsonb_array_elements(%s::jsonb) AS k)'
@@ -92,6 +93,8 @@ class Store(PgVectorStoreBase):
     supports_document_listing = True
     # objectId is a text column matched with =, so a write can find exactly one object's rows.
     exact_object_match = True
+    # removeTrashed below deletes only rows still in the trash, in one statement.
+    supports_purge = True
 
     apikey: str | None = None
     node: str = 'postgres'
@@ -549,6 +552,25 @@ class Store(PgVectorStoreBase):
 
         with self._cursor() as cur:
             cur.execute(SQL_QUERIES['delete_by_object_ids'].format(collection=self.collection), (objectIds,))
+
+    def removeTrashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Delete the rows of the given objects that are still in the trash.
+
+        @param objectIds: A list of object IDs.
+        @returns: The given object IDs that still have rows afterwards.
+        """
+        if not self._doesCollectionExist():
+            return []
+
+        # The trash test is per row, inside the DELETE: a restore that commits first keeps its object
+        with self._transaction() as cur:
+            cur.execute(SQL_QUERIES['delete_trashed'].format(collection=self.collection), (objectIds,))
+            statement = SQL_QUERIES['list_documents'].format(
+                collection=self.collection, where_clause='objectId = ANY(%s)'
+            )
+            cur.execute(statement, (objectIds, 0, len(objectIds)))
+            return [row[0] for row in cur.fetchall()]
 
     def markDeleted(self, objectIds: List[str]) -> int | None:
         """

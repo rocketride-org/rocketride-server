@@ -203,6 +203,8 @@ async def test_writes_are_refused_until_the_node_allows_them(rig):
         await call('upsert', documents=_docs(['a']))
     with pytest.raises(Exception, match='No handler found for tool'):
         await call('delete', object_ids=['obj-a'])
+    with pytest.raises(Exception, match='No handler found for tool'):
+        await call('purge', object_ids=['obj-a'])
 
     # Nothing was written: the collection holds no document
     stats = await call('stats')
@@ -246,13 +248,21 @@ async def test_tools_round_trip_over_the_door(rig):
     assert '/a' not in (await call('objdir'))['paths']
     assert (await call('restore', object_ids=['obj-a']))['matched_chunks'] == 1
 
+    # purge: only what is still in the trash goes, and a restored document is named as kept
+    await call('soft_delete', object_ids=['obj-a', 'obj-b'])
+    await call('restore', object_ids=['obj-a'])
+    purged = await call('purge', object_ids=['obj-a', 'obj-b'])
+    assert purged == {'success': True, 'object_ids': ['obj-a', 'obj-b'], 'kept': ['obj-a']}
+    assert (await call('get', object_id='obj-b'))['code'] == 'NOT_FOUND'
+
     # delete: gone from the counts and the listing, and get says so
     assert await call('delete', object_ids=['obj-c']) == {'success': True, 'deleted_count': 1, 'object_ids': ['obj-c']}
     stats = await call('stats')
-    assert (stats['count'], stats['document_count']) == (3, 2)
+    assert (stats['count'], stats['document_count']) == (2, 1)
     assert await call('get', object_id='obj-c') == {
         'success': False,
         'error': "get: no document with object_id 'obj-c'",
+        'code': 'NOT_FOUND',
         'object_id': 'obj-c',
     }
 

@@ -251,6 +251,7 @@ PG_SQL = {
     'count_listed_documents': 'SELECT COUNT(DISTINCT objectId) FROM {collection} WHERE {where_clause}',
     'insert_chunk': 'INSERT INTO {collection} ({columns}) VALUES ({placeholders})',
     'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId = ANY(%s)',
+    'delete_trashed': 'DELETE FROM {collection} WHERE objectId = ANY(%s) AND isDeleted',
     'delete_by_chunk_keys': (
         'DELETE FROM {collection} WHERE (objectId, chunkId) IN '
         '(SELECT k->>0, (k->>1)::bigint FROM jsonb_array_elements(%s::jsonb) AS k)'
@@ -328,6 +329,7 @@ SQLITE_SQL = {
     'count_listed_documents': 'SELECT COUNT(DISTINCT objectId) FROM {collection} WHERE {where_clause}',
     'insert_chunk': 'INSERT INTO {collection} ({columns}) VALUES ({placeholders})',
     'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId IN (SELECT value FROM json_each(?))',
+    'delete_trashed': 'DELETE FROM {collection} WHERE objectId IN (SELECT value FROM json_each(?)) AND isDeleted',
     'delete_by_chunk_keys': (
         'DELETE FROM {collection} WHERE (objectId, chunkId) IN '
         "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))"
@@ -855,6 +857,7 @@ class VectorBackend:
                  withEmbeddings
     delete       collection, objectIds                                 {deleted}
     set_deleted  collection, objectIds, deleted                        {updated}
+    purge        collection, objectIds                                 {deleted, kept}
     list         collection, parent, deleted=False, offset=0,          {items: [{objectId, parent, chunks}], total}
                  limit=100
     paths        collection, parent, offset=0, limit=1000              {paths: {parent: objectId}}
@@ -1144,6 +1147,24 @@ class VectorBackend:
             cur.execute(statement, (self._array(object_ids),))
             return {'updated': max(cur.rowcount, 0)}
 
+    def _purge(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Delete the chunks still in the trash of the objects named; ``kept``: those of them still stored."""
+        collection = _collection(args)
+        object_ids = _object_ids(args)
+        if '' in object_ids:
+            raise ValueError('objectIds must not hold an empty string')
+        if not object_ids:
+            return {'deleted': 0, 'kept': []}
+        with self._unit(write=True) as cur:
+            if not self._exists(cur, collection):
+                return {'deleted': 0, 'kept': []}
+            # The trash test is per row, inside the DELETE: a restore that commits first keeps its object
+            cur.execute(self._format('delete_trashed', collection), (self._array(object_ids),))
+            deleted = max(cur.rowcount, 0)
+            statement = self._format('list_documents', collection, where_clause=self._any_of('objectId'))
+            cur.execute(statement, self._page([self._array(object_ids)], 0, len(object_ids)))
+            return {'deleted': deleted, 'kept': [row[0] for row in cur.fetchall()]}
+
     def _list(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """One item per object, by objectId, in one state, never the setup record; and how many there are."""
         collection = _collection(args)
@@ -1308,6 +1329,7 @@ class VectorBackend:
         'get': _get,
         'delete': _delete,
         'set_deleted': _set_deleted,
+        'purge': _purge,
         'list': _list,
         'paths': _paths,
         'render': _render,
