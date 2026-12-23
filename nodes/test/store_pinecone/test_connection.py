@@ -10,18 +10,23 @@ The node's service declares a ``pinecone`` credential whose scope is the
 collection (the Pinecone index), per call: the collection stays a parameter
 and the node is granted every collection its connection lists, and a call
 naming another is refused before anything is sent. ``beginGlobal`` is served
-the caller's connection and builds ONE Pinecone client from its key; the
-index type (``profile``), the collection, the score and the tool name stay
-the node's. A stored config that still carries ``apikey`` no longer resolves:
-the key is no setting of the node.
+the caller's connection and builds ONE Pinecone client from its key. The type
+of index the node creates (the connection's credential mode: a serverless
+index on AWS, Google Cloud or Azure with its region, or a pod-based index with
+its environment and pod type) is the connection's too; the collection, the
+score and the tool name stay the node's, in a flat config. A stored config
+that still carries ``apikey`` or the former ``profile`` no longer resolves:
+neither is a setting of the node.
 
 The client tests load the node's IGlobal with the store base and the driver
 stood in, so they run without Pinecone: what is checked is which key reaches
-the client. The refusal of an unlisted collection runs the real store base.
+the client and what the store is handed. The refusal of an unlisted
+collection runs the real store base.
 """
 
 import importlib
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -38,14 +43,20 @@ NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_pinecone'
 #: The package the node's modules are loaded under, so their relative imports resolve to the stubs.
 PACKAGE = '_store_pinecone_under_test'
 
-#: A connection as the server serves it, by short field names.
-FIELDS = {'apikey': 'pcsk_the-key'}
+#: A connection as the server serves it, by short field names: a serverless index on AWS.
+FIELDS = {'apikey': 'pcsk_the-key', 'credentialMode': 'serverlessAws', 'region': 'us-east-1'}
 
 #: What that connection allows: the node's default collection.
 SCOPES = {'collection': ['rocketride']}
 
 #: The sentence a connection holding a blank key is refused with.
 NO_KEY = 'Pinecone: no API key: check the connection chosen for this node in Agent Connections'
+
+#: The sentence a connection that states no type of index is refused with.
+NO_INDEX_TYPE = (
+    'Pinecone: the connection states no type of Pinecone index: check the connection chosen for this node in '
+    'Agent Connections'
+)
 
 
 def _service() -> dict:
@@ -55,9 +66,9 @@ def _service() -> dict:
     return service
 
 
-def _branches(service: dict) -> dict:
-    """The index-type selector's branches: value -> the properties it lists."""
-    selector = next(prop for prop in service['properties'] if isinstance(prop, dict) and prop.get('name') == 'profile')
+def _modes(service: dict) -> dict:
+    """The connection's credential modes: value -> the fields it lists."""
+    selector = service['propertyDefinitions']['pinecone.credentialMode']
     return {value: branch['properties'] for value, branch in selector['enum'].items()}
 
 
@@ -73,19 +84,22 @@ def test_the_service_declares_a_pinecone_credential_scoped_by_its_collection():
     assert {k: v for k, v in declared.items() if k != 'description'} == {
         'type': 'pinecone',
         'label': 'Pinecone',
-        'properties': ['pinecone.apikey'],
+        'properties': ['pinecone.apikey', 'pinecone.credentialMode'],
         'scopes': [{'field': 'collection', 'segment': True}],
     }
 
 
-def test_neither_index_type_holds_the_key():
-    """The key is the connection's: no branch of the node's form lists it, and the rest of the form stays."""
-    branches = _branches(_service())
+def test_the_node_config_is_flat_and_holds_no_key_or_index_type():
+    """The key and the type of index are the connection's: the node keeps the score, the collection and the tool name."""
+    service = _service()
 
-    assert set(branches) == {'serverless-dense', 'pod-based'}
-    for value, properties in branches.items():
-        assert 'pinecone.apikey' not in properties, value
-        assert properties == [{'base': 'vector.score', 'param': True}, 'pinecone.collection', 'pinecone.serverName']
+    assert service['properties'] == [
+        {'base': 'vector.score', 'param': True},
+        'pinecone.collection',
+        'pinecone.serverName',
+    ]
+    assert 'profile' not in json.dumps(service['properties'])
+    assert 'profile' not in ' '.join(service['tile'])
 
 
 def test_the_connection_holds_a_secret_key_and_no_field_for_what_it_allows():
@@ -94,6 +108,35 @@ def test_the_connection_holds_a_secret_key_and_no_field_for_what_it_allows():
 
     assert definitions['pinecone.apikey'] == {'base': 'vector.apikey', 'required': True}
     assert 'pinecone.scopes' not in definitions
+
+
+def test_the_type_of_index_is_the_connections_credential_mode():
+    """Three serverless clouds, each with its own region field, and the pod-based index with its environment and type."""
+    service = _service()
+    definitions = service['propertyDefinitions']
+
+    assert definitions['pinecone.credentialMode']['name'] == 'credentialMode'
+    assert definitions['pinecone.credentialMode']['default'] == 'serverlessAws'
+    assert _modes(service) == {
+        'serverlessAws': ['pinecone.serverlessAws.region'],
+        'serverlessGcp': ['pinecone.serverlessGcp.region'],
+        'serverlessAzure': ['pinecone.serverlessAzure.region'],
+        'pod': ['pinecone.pod.environment', 'pinecone.pod.podType'],
+    }
+    # AWS inherits the common AWS Region list; its sentence is Pinecone's
+    assert definitions['pinecone.serverlessAws.region']['base'] == 'aws.region'
+    assert set(definitions['pinecone.serverlessAws.region']) == {'base', 'description'}
+    # Google Cloud's and Azure's are the regions Pinecone documents
+    regions = {
+        name: [value for value, _label in definitions[f'pinecone.{name}.region']['enum']]
+        for name in ('serverlessGcp', 'serverlessAzure')
+    }
+    assert regions == {'serverlessGcp': ['us-central1', 'europe-west4'], 'serverlessAzure': ['eastus2']}
+    # What the node created before the type moved: AWS us-east-1, or one p1.x1 pod in us-east1-gcp
+    assert definitions['pinecone.pod.environment']['default'] == 'us-east1-gcp'
+    assert definitions['pinecone.pod.podType']['default'] == 'p1.x1'
+    for name in ('serverlessGcp.region', 'serverlessAzure.region', 'pod.environment', 'pod.podType'):
+        assert definitions[f'pinecone.{name}']['required'] is True, name
 
 
 def test_the_services_file_has_no_legacy_section():
@@ -109,6 +152,9 @@ def test_the_test_connection_lists_the_collection_the_test_node_uses():
 
     assert collection in connection.get('scopes', {}).get('collection', [])
     assert set(connection.get('secretFields', {})) == {'apikey'}
+    # A serverless index on AWS in us-east-1, as the node always created; stored keys, as the server takes them
+    assert connection.get('fields') == {'credentialMode': 'serverlessAws', 'serverlessAws.region': 'us-east-1'}
+    assert 'profiles' not in service['test']
 
 
 # =============================================================================
@@ -162,6 +208,9 @@ def _load_iglobal(monkeypatch):
     driver = types.ModuleType(f'{PACKAGE}.pinecone')
     driver.Pinecone = MagicMock(name='Pinecone')
     driver.Store = MagicMock(name='Store')
+    # The driver's types of index and its refusal, as the real module defines them
+    driver.INDEX_TYPES = ('serverlessAws', 'serverlessGcp', 'serverlessAzure', 'pod')
+    driver.NO_INDEX_TYPE = NO_INDEX_TYPE
     for name, module in {
         'ai': MagicMock(),
         'ai.common': MagicMock(),
@@ -189,7 +238,7 @@ def _prepared(monkeypatch, fields=None, refuse=None):
     iglobal = object.__new__(IGlobal)
     # ``server`` and ``config`` are properties of the engine's base class; the stand-in base has neither
     iglobal.server = server
-    iglobal.config = _NodeConfig(profile='serverless-dense', score=0.7, collection='rocketride', serverName='pinecone')
+    iglobal.config = _NodeConfig(score=0.7, collection='rocketride', serverName='pinecone')
     iglobal.client = None
     return iglobal, driver, server
 
@@ -226,6 +275,24 @@ def test_a_blank_key_in_the_connection_is_refused_before_any_client_is_built(api
     assert iglobal.client is None
 
 
+@pytest.mark.parametrize(
+    'mode', [None, '', 'serverless-dense', 'pod-based'], ids=['absent', 'empty', 'old-dense', 'old-pod']
+)
+def test_a_connection_that_states_no_type_of_index_is_refused_before_any_client_is_built(mode):
+    """The type of index is the connection's alone: one that states none of its four is refused at start."""
+    fields = {k: v for k, v in FIELDS.items() if k != 'credentialMode'}
+    if mode is not None:
+        fields['credentialMode'] = mode
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, driver, _server = _prepared(monkeypatch, fields=fields)
+        with pytest.raises(ValueError) as refused:
+            iglobal.beginGlobal()
+
+    assert str(refused.value) == NO_INDEX_TYPE
+    assert driver.Pinecone.call_count == 0
+    assert iglobal.client is None
+
+
 def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
     """A refusal is the start's failure: no client is built, and the refusal's code is kept."""
     from rocketlib.testing.credentials import CredentialRefused
@@ -237,29 +304,49 @@ def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
     assert refusal.value.code == 'connection_not_chosen'
 
 
-def test_a_store_is_opened_on_the_callers_client():
-    """The store sends on the IGlobal's client: it holds no client, and no key, of its own."""
+@pytest.mark.parametrize(
+    'fields, index',
+    [
+        (FIELDS, {'credentialMode': 'serverlessAws', 'region': 'us-east-1'}),
+        (
+            {'apikey': 'pcsk_the-key', 'credentialMode': 'pod', 'environment': 'eu-west1-gcp', 'podType': 's1.x2'},
+            {'credentialMode': 'pod', 'environment': 'eu-west1-gcp', 'podType': 's1.x2'},
+        ),
+    ],
+    ids=['serverless', 'pod'],
+)
+def test_a_store_is_opened_on_the_callers_client_with_the_connections_type_of_index(fields, index):
+    """The store sends on the IGlobal's client and is handed the connection's type of index and its fields, never the key."""
     with pytest.MonkeyPatch.context() as monkeypatch:
-        iglobal, driver, _server = _begun(monkeypatch)
+        iglobal, driver, _server = _begun(monkeypatch, fields=fields)
 
         store = iglobal._open_store('rocketride.pinecone', {'collection': 'docs', 'score': 0.5}, {}, iglobal.client)
 
     assert store is driver.Store.return_value
     assert driver.Store.call_args.args[3] is iglobal.client
+    assert driver.Store.call_args.args[4] == index
 
 
 # =============================================================================
-# A stored key, and a collection the connection does not list
+# A stored key or index type, and a collection the connection does not list
 # =============================================================================
 
 
-@pytest.mark.parametrize('profile', ['serverless-dense', 'pod-based'])
-def test_a_config_that_still_holds_the_key_does_not_resolve(profile):
-    """The key is no setting of the node in either index type: a saved pipe that stores one is refused, naming it."""
+def test_a_config_that_still_holds_the_key_does_not_resolve():
+    """The key is no setting of the node: a saved pipe that stores one is refused, naming it."""
     schema = rocketlib.getServiceSchema('rocketride.pinecone')
 
     with pytest.raises(ConfigError, match='apikey'):
-        resolveConfig(schema, {'profile': profile, 'apikey': 'pcsk_a-saved-key', 'collection': 'docs'})
+        resolveConfig(schema, {'apikey': 'pcsk_a-saved-key', 'collection': 'docs'})
+
+
+@pytest.mark.parametrize('stored', [{'profile': 'serverless-dense'}, {'profile': 'pod-based'}], ids=['dense', 'pod'])
+def test_a_config_that_still_holds_the_index_type_does_not_resolve(stored):
+    """The type of index is the connection's: a saved pipe that stores the former profile is refused, naming it."""
+    schema = rocketlib.getServiceSchema('rocketride.pinecone')
+
+    with pytest.raises(ConfigError, match='unknown config key "profile"'):
+        resolveConfig(schema, {**stored, 'collection': 'docs'})
 
 
 def test_a_call_naming_a_collection_the_connection_does_not_allow_is_refused(monkeypatch):
@@ -287,7 +374,7 @@ def test_a_call_naming_a_collection_the_connection_does_not_allow_is_refused(mon
     glb.glb = types.SimpleNamespace(logicalType='rocketride.pinecone', connConfig={}, id='store_1', name='store_1')
     glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
     glb.server = StandInServer(
-        {'pinecone': {'apikey': FIELDS['apikey']}},
+        {'pinecone': dict(FIELDS)},
         scopes={'pinecone': {'collection': ['docs']}},
         names={'pinecone': 'Docs'},
     )

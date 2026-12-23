@@ -23,11 +23,12 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. Two selectors: the result mode carries its own
-	//		timeout per branch, the webhook auth names the kind of credential the node
-	//		sends (header auth with its header name). The URL, API key, webhook
-	//		credential and TLS verification are the n8n connection's (the
-	//		tool_n8n_connection.* fields, which only the credentials block below uses).
+	//		Local property definitions. The result mode is a selector that carries
+	//		its own timeout per branch. The URL, API key, TLS verification and the
+	//		webhook authentication are the n8n connection's (the tool_n8n_connection.*
+	//		fields, which only the credentials block below uses): its credentialMode
+	//		names the kind of credential the workflows' Webhook nodes check, and each
+	//		mode holds that kind's own fields (header auth its header name and value).
 	//
 	"propertyDefinitions": {
 		"tool_n8n.workflow": {
@@ -72,12 +73,6 @@
 			"maximum": 3600,
 			"description": "Max seconds to wait for an async execution to finish before raising an error."
 		},
-		"tool_n8n.webhookHeaderName": {
-			"type": "string",
-			"title": "Header name",
-			"required": true,
-			"description": "Header name (when Webhook auth = Header auth). The header's value is the n8n connection's Webhook header value."
-		},
 		"tool_n8n_connection.url": {
 			"type": "string",
 			"title": "n8n URL",
@@ -91,27 +86,64 @@
 			"description": "n8n public API key. Needed only to list/inspect workflows and poll executions (async result mode), not for triggering webhooks.",
 			"secret": true
 		},
-		"tool_n8n_connection.webhookUser": {
+		"tool_n8n_connection.credentialMode": {
+			"name": "credentialMode",
 			"type": "string",
-			"title": "Webhook username",
-			"description": "Username a node with Webhook auth = Basic auth sends to the workflow's Webhook node."
+			"title": "Webhook auth",
+			"default": "none",
+			"description": "Authentication on the workflows' Webhook nodes: the kind of credential the node sends with each webhook call, and that credential. Separate from the API key above, which only the public API takes.",
+			"enum": {
+				"none": {
+					"title": "None"
+				},
+				"header": {
+					"title": "Header auth",
+					"properties": ["tool_n8n_connection.webhookHeaderName", "tool_n8n_connection.webhookHeaderValue"]
+				},
+				"basic": {
+					"title": "Basic auth",
+					"properties": ["tool_n8n_connection.webhookUser", "tool_n8n_connection.webhookPassword"]
+				},
+				"bearer": {
+					"title": "Bearer token",
+					"properties": ["tool_n8n_connection.webhookToken"]
+				},
+				"jwt": {
+					"title": "JWT (n8n)",
+					"properties": ["tool_n8n_connection.webhookToken"]
+				}
+			}
 		},
-		"tool_n8n_connection.webhookPassword": {
+		"tool_n8n_connection.webhookHeaderName": {
 			"type": "string",
-			"title": "Webhook password",
-			"description": "Password a node with Webhook auth = Basic auth sends to the workflow's Webhook node.",
-			"secret": true
+			"title": "Header name",
+			"required": true,
+			"description": "The name of the header the workflow's Webhook node checks (Header auth)."
 		},
 		"tool_n8n_connection.webhookHeaderValue": {
 			"type": "string",
 			"title": "Webhook header value",
-			"description": "Header value a node with Webhook auth = Header auth sends, under the header name the node sets.",
+			"required": true,
+			"description": "The value the node sends under that header to the workflow's Webhook node.",
+			"secret": true
+		},
+		"tool_n8n_connection.webhookUser": {
+			"type": "string",
+			"title": "Webhook username",
+			"required": true,
+			"description": "The username the node sends to the workflow's Webhook node (Basic auth)."
+		},
+		"tool_n8n_connection.webhookPassword": {
+			"type": "string",
+			"title": "Webhook password",
+			"description": "That user's password. It may be empty: an empty one is sent as it is.",
 			"secret": true
 		},
 		"tool_n8n_connection.webhookToken": {
 			"type": "string",
 			"title": "Webhook token",
-			"description": "Token a node with Webhook auth = Bearer token or JWT sends as 'Authorization: Bearer <token>'.",
+			"required": true,
+			"description": "The token the node sends to the workflow's Webhook node as 'Authorization: Bearer <token>' (a bearer token, or the JWT n8n's JWT auth checks).",
 			"secret": true
 		},
 		"tool_n8n_connection.verifyTls": {
@@ -160,43 +192,19 @@
 				}
 			}
 		},
-		{
-			"name": "webhookAuth",
-			"type": "string",
-			"title": "Webhook auth",
-			"default": "none",
-			"description": "Authentication on the workflow's Webhook node: the kind of credential the node sends. The credential itself is the n8n connection's (its webhook user and password, header value, or token). Separate from the connection's API key.",
-			"enum": {
-				"none": {
-					"title": "None"
-				},
-				"header": {
-					"title": "Header auth",
-					"properties": ["tool_n8n.webhookHeaderName"]
-				},
-				"basic": {
-					"title": "Basic auth"
-				},
-				"bearer": {
-					"title": "Bearer token"
-				},
-				"jwt": {
-					"title": "JWT (n8n)"
-				}
-			}
-		},
 		"tool_n8n.readOnly"
 	],
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the n8n
-	//		connection the framework adds and the node names: a local n8n, with
-	//		the API key from the variable the block requires.
+	//		connection the framework adds and the node names: a local n8n whose
+	//		webhooks take no auth, with the API key from the variable the block
+	//		requires.
 	//
 	"test": {
 		"requires": ["ROCKETRIDE_N8N_KEY", "ROCKETRIDE_N8N_WORKFLOW"],
 		"profiles": ["sync"],
-		"connection": { "fields": { "url": "http://localhost:5678" }, "secretFields": { "apikey": "${ROCKETRIDE_N8N_KEY}" } },
+		"connection": { "fields": { "url": "http://localhost:5678", "credentialMode": "none" }, "secretFields": { "apikey": "${ROCKETRIDE_N8N_KEY}" } },
 		"cases": [
 			{
 				"name": "Trigger smoke test (needs a live n8n + key)",
@@ -209,17 +217,18 @@
 	},
 	//
 	// Optional:
-	//		The node's n8n connection, which it always takes: its URL, API key,
-	//		webhook credential and TLS verification. The node fetches it when it
-	//		starts, with self.server.credentials('n8n'), and sends the key and the
+	//		The node's n8n connection, which it always takes: its URL, API key and
+	//		TLS verification, which every webhook auth shares, and its credential
+	//		mode, the webhook auth, each mode holding that kind's own fields. The
+	//		node fetches it when it starts, with self.server.credentials('n8n'),
+	//		reads the mode from its credentialMode, and sends the key and the
 	//		webhook credential only to the connection's URL: a request carrying one
-	//		follows no redirect. The webhook auth kind and its header name are the
-	//		node's.
+	//		follows no redirect.
 	//
 	"credentials": {
 		"type": "n8n",
 		"label": "n8n",
-		"description": "A self-hosted or cloud n8n instance: its base URL, with an optional public API key (for listing workflows and polling executions), the credential the workflows' Webhook nodes check (basic user and password, header value, or bearer/JWT token), and whether its TLS certificate is checked. The node sends the key and the webhook credential only to that URL.",
-		"properties": ["tool_n8n_connection.url", "tool_n8n_connection.apikey", "tool_n8n_connection.webhookUser", "tool_n8n_connection.webhookPassword", "tool_n8n_connection.webhookHeaderValue", "tool_n8n_connection.webhookToken", "tool_n8n_connection.verifyTls"]
+		"description": "A self-hosted or cloud n8n instance: its base URL, with an optional public API key (for listing workflows and polling executions), the auth the workflows' Webhook nodes check with its credential (header name and value, basic user and password, or bearer/JWT token), and whether its TLS certificate is checked. The node sends the key and the webhook credential only to that URL.",
+		"properties": ["tool_n8n_connection.url", "tool_n8n_connection.apikey", "tool_n8n_connection.credentialMode", "tool_n8n_connection.verifyTls"]
 	}
 }

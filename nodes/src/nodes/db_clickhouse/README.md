@@ -160,8 +160,9 @@ Agent Connections**: the server's host and port, the user (empty is
 `default`), an optional password (an empty one is a valid login for a
 ClickHouse user that has none), and whether to use TLS. The node fetches the
 connection once when it starts and sends the login only to that server. The
-database, table and every other setting are the node's. The save-time check
-does not probe the server; the start does.
+table and every other setting are the node's; the database is the node's too,
+narrowed by the connection (below). The save-time check does not probe the
+server; the start does.
 
 The connection's host is a host name or address, not a URL: the node speaks
 ClickHouse's native protocol (port 9000, or 9440 with TLS), not its HTTP
@@ -181,9 +182,22 @@ roots stand.
 
 ### Target database and table
 
-The database selects the connection's database; the table identifies the
-target table whose schema is also cached at startup. Set both to the exact
-objects the LLM should use. The node reflects the full database for LLM context,
+The database selects a database on the connection's server; the table
+identifies the target table whose schema is also cached at startup. Set both to
+the exact objects the LLM should use.
+
+The database has no default. The connection says which databases it may reach:
+a database the node names must be one of them, or the start is refused naming
+the connection. Leave the database empty to use the one database the
+connection allows; a connection that allows several, a pattern, or none is
+refused at the start naming the connection, so one published pipeline reaches
+each caller's own database through that caller's connection. The
+connection's database list decides the database the node signs in to, checked
+once at the start. Statements are not checked against it: a statement that
+names another database (`other.table`) is sent as written, because ClickHouse
+statements are not read for the databases they name (there is no reader for
+its dialect in `ai.common.database.sql_databases`). The database user's own
+grants decide what such a statement may reach. The node reflects the full database for LLM context,
 but it warns if this particular target table does not exist. Since the declared
 lanes do not accept data for insertion, create and populate ClickHouse tables
 outside this node.
@@ -272,7 +286,7 @@ columns and best-effort primary keys but no foreign-key relationships.
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `database` | `string` | **Database name**<br/>Name of database | `"default"` |
+| `database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
 | `table` | `string` | **Table name**<br/>Name of table | `"table"` |
 | `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
 | `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |

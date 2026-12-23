@@ -28,7 +28,7 @@ Neo4j on its Neo4j connection: the node always signs in with what the server hol
 
 The node asks the server for its ``neo4j`` connection when the control starts, holds it on the IGlobal instance, and
 opens its Bolt driver on the connection's URI with the connection's user and password or token; the database is the
-node's own. The node declares no URI and no login of its own, and a stored pipeline that still holds one is refused,
+node's own, or the one database the connection allows when it names none. The node declares no URI and no login of its own, and a stored pipeline that still holds one is refused,
 naming the setting. The node is loaded as test_graph_neo4j loads it, its config resolved by the engine's schema; its
 driver is a recording stand-in, so nothing reaches a network.
 """
@@ -61,6 +61,10 @@ REMOTE = f'neo4j+s://{REMOTE_HOST}:7687'
 
 #: The node's stored config: the connection it names and its own database
 ON_CONNECTION = {'connection': 'Neo4j', 'database': 'movies'}
+
+#: What the connection allows for the database: every one, or only ``neo4j``, which a node naming none takes
+ALL = {'neo4j': {'database': ['*']}}
+ONE = {'neo4j': {'database': ['neo4j']}}
 
 #: A password a pipeline stored in the node's own settings, which no refusal may quote
 OWN_PASSWORD = 'neo4j-OWN-password'
@@ -112,7 +116,11 @@ def test_the_service_always_takes_a_neo4j_connection():
     ]
     # A "oneOf" cannot say "neither": a server with authentication off is the No authentication switch, set on purpose
     assert 'oneOf' not in block
+    # The database is a scoped setting with no default: the connection narrows it and gives it when it is empty
+    assert block['scopes'] == [{'field': 'database'}]
     definitions = services['propertyDefinitions']
+    assert 'default' not in definitions['graph_neo4j.database']
+    assert not definitions['graph_neo4j.database'].get('required')
     uri = definitions['graph_neo4j_connection.uri']
     assert uri['required'] is True and uri['format'] == 'url' and 'secret' not in uri
     no_login = definitions['graph_neo4j_connection.noLogin']
@@ -147,7 +155,7 @@ def test_the_settings_are_the_database_and_the_query_settings_at_the_root():
 
 def test_the_node_fetches_once_and_signs_in_with_the_connections_password(opened):
     """Red on the code that signed in with the node's own login unless its authentication method named the connection."""
-    served = StandInServer({'neo4j': {'uri': f'  {REMOTE}  ', 'user': 'reader', 'password': PASSWORD}})
+    served = StandInServer({'neo4j': {'uri': f'  {REMOTE}  ', 'user': 'reader', 'password': PASSWORD}}, scopes=ALL)
     node = _unstarted(ON_CONNECTION, served)
     node.beginGlobal()
     try:
@@ -160,9 +168,12 @@ def test_the_node_fetches_once_and_signs_in_with_the_connections_password(opened
         node.endGlobal()
 
 
-def test_a_node_with_nothing_stored_signs_in_with_its_connection(opened):
-    """Red on the code that signed in to its default URI as neo4j with an empty password and asked for nothing."""
-    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}})
+def test_a_node_with_nothing_stored_signs_in_with_its_connection_on_its_one_database(opened):
+    """Red on the code that signed in to its default URI as neo4j with an empty password and asked for nothing.
+
+    The database is the connection's one allowed database: the node has no default of its own.
+    """
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes=ONE)
     node = _unstarted({}, served)
     node.beginGlobal()
     try:
@@ -174,7 +185,7 @@ def test_a_node_with_nothing_stored_signs_in_with_its_connection(opened):
 
 
 def test_the_node_signs_in_with_the_connections_token(opened):
-    served = StandInServer({'neo4j': {'uri': REMOTE, 'user': 'ignored', 'token': f' {TOKEN} '}})
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'user': 'ignored', 'token': f' {TOKEN} '}}, scopes=ALL)
     node = _unstarted(ON_CONNECTION, served)
     node.beginGlobal()
     try:
@@ -185,7 +196,7 @@ def test_the_node_signs_in_with_the_connections_token(opened):
 
 
 def test_a_connection_with_no_user_signs_in_as_neo4j(opened):
-    served = StandInServer({'neo4j': {'uri': REMOTE, 'user': ' ', 'password': PASSWORD}})
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'user': ' ', 'password': PASSWORD}}, scopes=ALL)
     node = _unstarted(ON_CONNECTION, served)
     node.beginGlobal()
     try:
@@ -195,7 +206,7 @@ def test_a_connection_with_no_user_signs_in_as_neo4j(opened):
 
 
 def test_the_connections_login_is_held_on_the_instance_and_let_go_at_the_end(opened):
-    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}})
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes=ALL)
     node = _unstarted(ON_CONNECTION, served)
     node.beginGlobal()
     assert node.__dict__['connection']['password'] == PASSWORD
@@ -210,7 +221,7 @@ def test_the_save_time_probe_opens_no_driver(monkeypatch, opened):
     """Red on the code that probed the node's own URI: the URI is the connection's, which only a start fetches."""
     warnings: list = []
     monkeypatch.setattr(_glb_mod, 'warning', lambda msg, *a, **kw: warnings.append(str(msg)))
-    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}})
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes=ALL)
     node = _unstarted(ON_CONNECTION, served)
     node._probe_connection({'database': 'movies'})
     assert warnings == [] and opened == [] and served.fetches == []
@@ -231,7 +242,7 @@ def test_the_save_time_probe_opens_no_driver(monkeypatch, opened):
 )
 def test_a_stored_uri_or_login_of_the_nodes_own_is_refused_by_name(opened, stored, name):
     """Red on the code that took the node's own URI and login: the settings are gone, and the resolver names them."""
-    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}})
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes=ALL)
     node = _unstarted({'database': 'movies', **stored}, served)
     with pytest.raises(ConfigError, match=name) as refused:
         node.beginGlobal()
@@ -243,7 +254,7 @@ def test_a_stored_uri_or_login_of_the_nodes_own_is_refused_by_name(opened, store
 
 
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_no_driver(opened):
-    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}})
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes=ALL)
     served.refuse('neo4j', 'unavailable', 'No connection is chosen for this node')
     node = _unstarted(ON_CONNECTION, served)
 
@@ -271,7 +282,7 @@ def _start(node):
 @pytest.mark.parametrize('no_login', [True, 'true'], ids=['switch', 'switch-as-text'])
 def test_no_authentication_opens_the_driver_with_no_login(opened, no_login):
     """Red on the code that refused a connection holding neither a password nor a token."""
-    served = StandInServer({'neo4j': {'uri': REMOTE, 'noLogin': no_login}})
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'noLogin': no_login}}, scopes=ALL)
     node = _unstarted(ON_CONNECTION, served)
     try:
         assert _start(node) is None
@@ -288,7 +299,7 @@ def test_no_authentication_opens_the_driver_with_no_login(opened, no_login):
 )
 def test_no_authentication_with_a_password_or_token_held_is_refused(opened, fields):
     """Red on the code that signed in with what the connection held: which one it means is not said."""
-    node = _unstarted(ON_CONNECTION, StandInServer({'neo4j': fields}))
+    node = _unstarted(ON_CONNECTION, StandInServer({'neo4j': fields}, scopes=ALL))
     with pytest.raises(ValueError, match='No authentication is on') as refused:
         node.beginGlobal()
     assert PASSWORD not in str(refused.value) and TOKEN not in str(refused.value)
@@ -302,7 +313,7 @@ def test_no_authentication_with_a_password_or_token_held_is_refused(opened, fiel
 )
 def test_a_login_in_the_uri_is_refused_at_start_and_no_driver_is_opened(opened, uri):
     """The driver's own refusal of a login in a URI quotes the whole URI, password and all."""
-    node = _unstarted(ON_CONNECTION, StandInServer({'neo4j': {'uri': uri, 'password': 'another'}}))
+    node = _unstarted(ON_CONNECTION, StandInServer({'neo4j': {'uri': uri, 'password': 'another'}}, scopes=ALL))
     with pytest.raises(ValueError, match="Neo4j: the Neo4j connection's URI holds a login") as refused:
         node.beginGlobal()
     assert PASSWORD not in str(refused.value) and REMOTE_HOST not in str(refused.value)
@@ -320,7 +331,7 @@ def test_a_login_in_the_uri_is_refused_at_start_and_no_driver_is_opened(opened, 
     ids=['no-uri', 'no-login', 'no-login-switch-off', 'two-logins'],
 )
 def test_a_connection_with_no_usable_login_is_refused_without_quoting_it(opened, fields, said):
-    node = _unstarted(ON_CONNECTION, StandInServer({'neo4j': fields}))
+    node = _unstarted(ON_CONNECTION, StandInServer({'neo4j': fields}, scopes=ALL))
 
     with pytest.raises(ValueError, match=said) as refused:
         node.beginGlobal()
@@ -330,12 +341,82 @@ def test_a_connection_with_no_usable_login_is_refused_without_quoting_it(opened,
     assert opened == [] and node.driver is None and node.connection is None
 
 
+# ==== The database: the node's, or the one its connection allows ===========================
+
+
+@pytest.mark.parametrize(
+    ('stored', 'allowed', 'words'),
+    [
+        pytest.param({}, ['a', 'b'], 'allows more than one database', id='none-named-several-allowed'),
+        pytest.param({}, ['*'], 'allows more than one database', id='none-named-every-one-allowed'),
+        pytest.param({}, [], 'does not allow any database', id='none-named-none-allowed'),
+        pytest.param({'database': 'other'}, ['movies'], 'does not allow other', id='named-not-allowed'),
+    ],
+)
+def test_a_database_the_connection_does_not_give_is_refused_before_any_driver(opened, stored, allowed, words):
+    served = StandInServer(
+        {'neo4j': {'uri': REMOTE, 'password': PASSWORD}},
+        scopes={'neo4j': {'database': allowed}},
+        names={'neo4j': 'Graph prod'},
+    )
+    node = _unstarted(stored, served)
+
+    with pytest.raises(CredentialRefused, match=f'^Graph prod .*{words}') as refused:
+        node.beginGlobal()
+
+    assert refused.value.code == 'not_allowed'
+    assert opened == [] and node.driver is None and node.credential is None
+
+
+@pytest.mark.parametrize(
+    'query',
+    [
+        'USE other MATCH (n) RETURN n',
+        'use `other` MATCH (n) RETURN n',
+        'MATCH (n) CALL { USE other MATCH (m) RETURN m } RETURN n',
+    ],
+)
+def test_a_statement_naming_its_database_is_refused_on_a_limited_connection(opened, query):
+    """A USE clause runs the statement on another database than the session's: refused before it is sent."""
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes={'neo4j': {'database': ['movies']}})
+    node = _unstarted(ON_CONNECTION, served)
+    node.beginGlobal()
+    try:
+        with pytest.raises(CredentialRefused, match='names its database'):
+            node.check_databases(query)
+        ok, reason = node._validate_query(query, settings={})
+        assert not ok and 'names its database' in reason
+    finally:
+        node.endGlobal()
+
+
+@pytest.mark.parametrize('query', ['MATCH (n {use: "USE other"}) RETURN n.use', 'MATCH (use:Person) RETURN 1'])
+def test_a_statement_with_use_only_as_data_or_a_name_is_not_refused(opened, query):
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes={'neo4j': {'database': ['movies']}})
+    node = _unstarted(ON_CONNECTION, served)
+    node.beginGlobal()
+    try:
+        node.check_databases(query)
+    finally:
+        node.endGlobal()
+
+
+def test_a_connection_that_allows_every_database_does_not_check_statements(opened):
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes=ALL)
+    node = _unstarted(ON_CONNECTION, served)
+    node.beginGlobal()
+    try:
+        node.check_databases('USE other MATCH (n) RETURN n')
+    finally:
+        node.endGlobal()
+
+
 # ==== Plain http ==========================================================================
 
 
 @pytest.mark.parametrize('uri', [f'http://{REMOTE_HOST}:7474', 'http://localhost:7474'])
 def test_a_connections_login_is_sent_over_plain_http_to_any_server(opened, uri):
-    served = StandInServer({'neo4j': {'uri': uri, 'password': PASSWORD}})
+    served = StandInServer({'neo4j': {'uri': uri, 'password': PASSWORD}}, scopes=ALL)
     node = _unstarted(ON_CONNECTION, served)
     node.beginGlobal()
     try:
@@ -357,7 +438,7 @@ def test_a_connections_login_is_sent_over_plain_http_to_any_server(opened, uri):
     ids=['no-uri', 'neither', 'both'],
 )
 def test_no_error_names_a_secret_value(opened, fields):
-    node = _unstarted(ON_CONNECTION, StandInServer({'neo4j': fields}))
+    node = _unstarted(ON_CONNECTION, StandInServer({'neo4j': fields}, scopes=ALL))
     with pytest.raises(Exception) as refused:
         node.beginGlobal()
     message = str(refused.value)

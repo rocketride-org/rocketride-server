@@ -24,8 +24,8 @@
 """
 The store mode and the text-search options as the resolved config hands them to IGlobal.
 
-The mode is one enum shared by every deployment type (``vstore`` or
-``index``); the text-search options apply only while the customize switch is
+The mode is one enum (``vstore`` or ``index``), whatever the deployment the
+connection names; the text-search options apply only while the customize switch is
 on, and the schema validates their values, so IGlobal reads them as they are.
 """
 
@@ -57,8 +57,8 @@ def _begin_elasticsearch(monkeypatch, conn_config):
     """
     Run _begin_elasticsearch on the resolved config with the store stood in; return the IGlobal.
 
-    An Elastic Cloud deployment type asks the server for the node's connection,
-    so ``server`` is a stand-in too.
+    Every start asks the server for the node's Elasticsearch connection, so
+    ``server`` is a stand-in too.
     """
     glb = _Global.__new__(_Global)
     glb.glb = SimpleNamespace(logicalType='rocketride.elasticsearch', connConfig={})
@@ -76,12 +76,11 @@ def test_the_default_mode_is_the_vector_store(monkeypatch):
     assert glb.mode == MODE_VSTORE
 
 
-def test_the_mode_is_shared_by_every_deployment_type(monkeypatch):
+def test_the_index_mode_is_read_from_the_config(monkeypatch):
     glb = _begin_elasticsearch(monkeypatch, {'mode': 'index'})
     assert glb.mode == MODE_INDEX
-    # An Elastic Cloud type holds no host, port or key (its cluster is the connection's)
-    glb = _begin_elasticsearch(monkeypatch, {'mode': 'index', 'profile': 'cloud-hosted'})
-    assert glb.mode == MODE_INDEX
+    # The cluster is the connection's: the node holds no deployment type
+    glb.server.credentials.assert_called_once_with('elasticsearch')
 
 
 def test_a_value_outside_the_enum_is_a_config_error():

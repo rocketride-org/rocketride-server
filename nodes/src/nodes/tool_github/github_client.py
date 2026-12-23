@@ -180,7 +180,61 @@ def _raise_github_error(resp: requests.Response) -> None:
     raise GitHubAPIError(resp.status_code, msg, headers=resp.headers, body=body)
 
 
-BASE_URL = 'https://api.github.com'
+#: GitHub.com's REST API: the API URL a GitHub connection's form starts with.
+GITHUB_COM_API_URL = 'https://api.github.com'
+#: The path a request names to reach the connection's GraphQL endpoint (``Api.url``).
+GRAPHQL_PATH = '/graphql'
+#: The path a GitHub Enterprise Server REST base ends with; its GraphQL endpoint is ``/api/graphql`` beside it.
+_ENTERPRISE_REST_SUFFIX = '/api/v3'
+
+
+@dataclass(frozen=True)
+class Api:
+    """
+    The GitHub a connection reaches: its REST API base and its GraphQL endpoint.
+
+    Built from the connection's API URL (``Api.of``) and held by the control for
+    the run, so every request it sends -- a tool call, a token mint, an
+    installation lookup -- goes to that GitHub and no other: GitHub.com
+    (``https://api.github.com``, GraphQL at ``https://api.github.com/graphql``),
+    GitHub Enterprise Cloud with data residency (``https://api.<name>.ghe.com``,
+    the same shape), or GitHub Enterprise Server (``https://<host>/api/v3``,
+    GraphQL at ``https://<host>/api/graphql``).
+
+    Attributes:
+        rest: The REST API's base URL, with no trailing slash; a request's path is appended to it.
+        graphql: The GraphQL endpoint's URL.
+    """
+
+    rest: str
+    graphql: str
+
+    @classmethod
+    def of(cls, api_url: str) -> Api:
+        """
+        The API of a connection's API URL, already checked (``node_config.read_api_url``).
+
+        The GraphQL endpoint is found from the REST base the way GitHub lays them
+        out: a GitHub Enterprise Server base ends in ``/api/v3`` and its GraphQL
+        endpoint is ``/api/graphql``; every other base serves GraphQL at
+        ``/graphql`` beneath it.
+
+        Args:
+            api_url: The REST API's base URL.
+
+        Returns:
+            The API, its REST base without a trailing slash.
+        """
+        rest = api_url.rstrip('/')
+        if rest.endswith(_ENTERPRISE_REST_SUFFIX):
+            return cls(rest, rest[: -len('/v3')] + GRAPHQL_PATH)
+        return cls(rest, rest + GRAPHQL_PATH)
+
+    def url(self, path: str) -> str:
+        """The URL of ``path``: the GraphQL endpoint for ``GRAPHQL_PATH``, else ``path`` under the REST base."""
+        return self.graphql if path == GRAPHQL_PATH else self.rest + path
+
+
 _CALL_TRANSPORT_FAILURE = 'GitHub request failed before an answer arrived. Check connectivity and retry.'
 DEFAULT_TIMEOUT = 30
 
@@ -199,8 +253,8 @@ class _Bearer(requests.auth.AuthBase):
     """
     The token as the request's own auth, so requests never reads a .netrc in its place.
 
-    requests consults a .netrc only when a request names no auth; one there for api.github.com
-    would otherwise replace the token's Authorization header with the engine host's own login.
+    requests consults a .netrc only when a request names no auth; one there for the connection's
+    GitHub host would otherwise replace the token's Authorization header with the engine host's own login.
     """
 
     def __init__(self, token: str) -> None:
@@ -216,8 +270,12 @@ def _auth_headers(token: str) -> dict:
     return {'Authorization': f'Bearer {token}', **_API_HEADERS}
 
 
-def _send(token: str, method: str, path: str, session=None, **kwargs) -> requests.Response:
-    """Send one request to GitHub with ``token`` as its bearer, through ``session``.
+def _send(token: str, method: str, path: str, session=None, *, api: Api, **kwargs) -> requests.Response:
+    """Send one request to the connection's GitHub with ``token`` as its bearer, through ``session``.
+
+    ``api`` is the connection's GitHub (``Api``), and it has no default: a request that names
+    none is refused before anything is sent, so a token for a GitHub Enterprise Server never
+    reaches GitHub.com because a caller forgot to say where it goes.
 
     A call with no session went through ``requests.request``, which builds a session for that one
     request with the environment read and the default cookie policy, and throws it away -- so the
@@ -225,11 +283,17 @@ def _send(token: str, method: str, path: str, session=None, **kwargs) -> request
     nowhere to set either rule on a session that exists for one call, so the caller's own session
     is passed in; where there is no caller (reading a connection's config, say) one is built for
     the call by the shared helper, which holds both rules, and closed again.
+
+    Raises:
+        TypeError: ``api`` is not an ``Api``; nothing is sent.
     """
+    if not isinstance(api, Api):
+        raise TypeError("tool_github: a GitHub request must name the connection's API; nothing was sent")
+    url = api.url(path)
     if session is not None:
-        return session.request(method, BASE_URL + path, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
+        return session.request(method, url, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
     with closing(no_cookie_session()) as own:
-        return own.request(method, BASE_URL + path, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
+        return own.request(method, url, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
 
 
 def load_app_private_key(pem_text: str):
@@ -255,11 +319,14 @@ def sign_app_jwt(app_id: str, private_key_pem: str) -> str:
     return jwt.encode(claims, key, algorithm='RS256')
 
 
-def mint_installation_token(app_id: str, private_key_pem: str, installation_id: str, session=None) -> tuple[str, float]:
+def mint_installation_token(
+    app_id: str, private_key_pem: str, installation_id: str, session=None, *, api: Api
+) -> tuple[str, float]:
     """Mint a short-lived GitHub App installation token.
 
-    POSTs to ``/app/installations/{installation_id}/access_tokens`` authenticated
-    with a freshly-signed App JWT. Returns ``(token, expiry_epoch_seconds)``.
+    POSTs to ``/app/installations/{installation_id}/access_tokens`` on the connection's
+    GitHub (``api``), authenticated with a freshly-signed App JWT. Returns
+    ``(token, expiry_epoch_seconds)``.
 
     The App JWT this sends is a credential, so it goes through ``session``: the caller's own where
     there is a caller, and one the shared helper builds for this call where there is not.
@@ -272,6 +339,7 @@ def mint_installation_token(app_id: str, private_key_pem: str, installation_id: 
             'POST',
             f'/app/installations/{installation_id}/access_tokens',
             session,
+            api=api,
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException as exc:
@@ -307,8 +375,10 @@ def mint_installation_token(app_id: str, private_key_pem: str, installation_id: 
     return token, expiry
 
 
-def find_repo_installation(app_id: str, private_key_pem: str, repo: str, session=None) -> str:
+def find_repo_installation(app_id: str, private_key_pem: str, repo: str, session=None, *, api: Api) -> str:
     """Return the ID of the App's installation on ``repo`` (``GET /repos/{repo}/installation``, App JWT).
+
+    The lookup goes to the connection's GitHub (``api``).
 
     ``repo`` must already be a valid ``owner/repo``. Raises ``CredentialError`` naming the
     repository when the App is not installed there (404), GitHub refuses the JWT, the
@@ -324,6 +394,7 @@ def find_repo_installation(app_id: str, private_key_pem: str, repo: str, session
             'GET',
             _checked_path(f'/repos/{repo}/installation'),
             session,
+            api=api,
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException:
@@ -362,14 +433,16 @@ def call(
     params: dict | None = None,
     body: dict | None = None,
     session=None,
+    api: Api,
 ) -> Any:
     """Make an authenticated GitHub API call and return the parsed JSON body.
 
     Raises ``ValueError`` with a human-readable message on HTTP errors.
     Returns an empty dict for 204 No Content responses. ``session`` is the caller's own, which
-    reads nothing from the environment and keeps no cookie through a redirect.
+    reads nothing from the environment and keeps no cookie through a redirect; ``api`` is the
+    connection's GitHub, which the request goes to.
     """
-    resp = _exchange(token, method, path, params=params, body=body, session=session)
+    resp = _exchange(token, method, path, params=params, body=body, session=session, api=api)
     if resp.status_code == 204:
         return {}
     try:
@@ -390,6 +463,7 @@ def _exchange(
     params: dict | None = None,
     body: dict | None = None,
     session=None,
+    api: Api,
 ) -> requests.Response:
     """Send one authenticated request with the node's retry policy and return a 2xx response.
 
@@ -406,6 +480,7 @@ def _exchange(
                 method.upper(),
                 checked,
                 session,
+                api=api,
                 params={k: v for k, v in (params or {}).items() if v is not None},
                 json=body,
                 timeout=DEFAULT_TIMEOUT,
@@ -806,14 +881,19 @@ class Handed:
     function is already given: the compiled patterns then belong to one control and are
     dropped with it, rather than living in module scope for the process. The caller's
     ``session`` rides here for the same reason -- it is the one object every request already
-    has in hand, so no signature between here and the send has to grow one.
+    has in hand, so no signature between here and the send has to grow one -- and so does
+    ``api``, the connection's GitHub, which every request is sent to. A provider with no
+    ``api`` sends nothing (``_send``).
     """
 
-    def __init__(self, credential: Credential, redactor: Redactor | None = None, session=None) -> None:
+    def __init__(
+        self, credential: Credential, redactor: Redactor | None = None, session=None, api: Api | None = None
+    ) -> None:
         self._credential = credential
         self.tokens: list[str] = []
         self.redactor = redactor
         self.session = session
+        self.api = api
 
     @classmethod
     def of(cls, credential: Credential | Handed) -> Handed:
@@ -839,6 +919,9 @@ def request_with_backoff(
     budget: CallBudget | None = None,
 ) -> tuple[requests.Response, bytes | None]:
     """Send a request, waiting out rate limits within ``retry``, and return ``(response, body)``.
+
+    The request goes to ``credential.api`` (a ``Handed`` carries the connection's GitHub)
+    through ``credential.session``; ``GRAPHQL_PATH`` is the GraphQL endpoint.
 
     See ``_rate_limit`` for what counts as a rate limit. A wait GitHub names
     (``Retry-After``, or ``X-RateLimit-Reset`` once ``X-RateLimit-Remaining`` is 0;
@@ -870,7 +953,14 @@ def request_with_backoff(
     while True:
         token = credential() if callable(credential) else credential
         try:
-            resp = _send(token, method.upper(), path, getattr(credential, 'session', None), **kwargs)
+            resp = _send(
+                token,
+                method.upper(),
+                path,
+                getattr(credential, 'session', None),
+                api=getattr(credential, 'api', None),
+                **kwargs,
+            )
             content = _read_body(resp, max_bytes)
         except requests.RequestException:
             raise ValueError('GitHub request failed') from None
@@ -1135,7 +1225,8 @@ def graphql_result(
 ) -> dict:
     """POST a GraphQL document and return GitHub's ``data`` and ``errors`` in the envelope.
 
-    GraphQL errors arrive with HTTP 200 and are returned in ``data.errors``, never
+    The document goes to the connection's GraphQL endpoint (``Api.graphql``), which is
+    not under the REST base on GitHub Enterprise Server. GraphQL errors arrive with HTTP 200 and are returned in ``data.errors``, never
     raised. A non-2xx answer, or a rate limit that outlasts the retry policy, is a
     failure result carrying any GraphQL ``errors`` GitHub sent. A JSON answer of
     another shape keeps its status and counters; only a body that is not JSON has
@@ -1159,7 +1250,7 @@ def graphql_result(
         resp, content = request_with_backoff(
             handed,
             'POST',
-            '/graphql',
+            GRAPHQL_PATH,
             body=payload,
             retry=retry,
             max_bytes=max_bytes,

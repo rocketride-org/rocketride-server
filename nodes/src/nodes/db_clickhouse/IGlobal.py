@@ -41,6 +41,7 @@ from ai.common.database import DatabaseGlobalBase
 from ai.common.database.tls import pem_file
 from ai.common.utils import parse_bool
 from ai.common.utils.outbound import connection_roots_pem, roots_pem
+from rocketlib.credentials import Credential
 
 #: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'clickhouse'
@@ -161,12 +162,18 @@ class IGlobal(DatabaseGlobalBase):
 
     The host, port, user, password and TLS are the node's ClickHouse
     connection's, fetched once in beginGlobal and held on the instance until
-    endGlobal; the database and the table are the node's.
+    endGlobal; the database and the table are the node's. The database is a
+    scoped setting: the connection must allow it, and a node that names none
+    takes the one database the connection allows. It is checked once, at the
+    start; statements naming another database are not checked.
     """
 
     #: The connection's login (host, user, password, tls), held from the start to endGlobal; None before the fetch.
     #: The base's ``connection`` is a Credential's place, which ``check_databases`` reads, and stays None here
     login: Optional[Dict[str, str]] = None
+
+    #: The fetched connection, held only from the fetch to the start's database check (``_connection_params``)
+    _database_scope: Optional[Credential] = None
 
     def beginGlobal(self) -> None:
         """Fetch the node's ClickHouse connection, then start as the base does.
@@ -174,6 +181,8 @@ class IGlobal(DatabaseGlobalBase):
         Raises:
             ValueError: No connection could be had (the server's words, and what to do), or it holds no usable
                 host. Never quotes a password.
+            CredentialRefused: The connection does not allow the node's database, or allows no one database for
+                a node that names none (``_connection_params``).
         """
         # The node's config is resolved first: one its schema refuses stops the start before anything is fetched
         _ = self.config
@@ -192,6 +201,7 @@ class IGlobal(DatabaseGlobalBase):
             super().endGlobal()
         finally:
             self.login = None
+            self._database_scope = None
             for path in self.__dict__.pop('_pem_files', []):
                 try:
                     os.remove(path)
@@ -205,10 +215,11 @@ class IGlobal(DatabaseGlobalBase):
         """
         The node's ClickHouse connection, fetched from the server for this control, as ``_connection_params`` reads it.
 
-        The login goes only to the connection's server, over ClickHouse's native protocol, so its host is a host
-        name or address, never a URL: one written as a URL (the HTTP interface's ``http://host:8123``) is refused
-        in words rather than read as a host. Whether the login crosses the network encrypted is the connection's own
-        TLS switch.
+        The Credential is held as ``_database_scope`` only until the start checks the database against it
+        (``_connection_params``). The login goes only to the connection's server, over ClickHouse's native
+        protocol, so its host is a host name or address, never a URL: one written as a URL (the HTTP interface's
+        ``http://host:8123``) is refused in words rather than read as a host. Whether the login crosses the network
+        encrypted is the connection's own TLS switch.
 
         Returns:
             ``{'host', 'user', 'password', 'tls'}``: the host joined with the connection's port, an empty user
@@ -221,12 +232,13 @@ class IGlobal(DatabaseGlobalBase):
                 port beside the connection's Port. Never quotes a password or the host.
         """
         try:
-            fields = self.server.credentials(CONNECTION_TYPE).fields
+            connection = self.server.credentials(CONNECTION_TYPE)
         except Exception as e:
             raise ValueError(
                 f'ClickHouse signs in with its ClickHouse connection, but none could be had ({e}); choose a '
                 'connection for this node in its settings, or add one under Settings > Agent Connections'
             ) from None
+        fields = connection.fields
         host = str(fields.get('host') or '').strip()
         if not host:
             raise ValueError("ClickHouse: the ClickHouse connection's host is empty")
@@ -240,6 +252,7 @@ class IGlobal(DatabaseGlobalBase):
                 "speaks ClickHouse's native protocol (port 9000, or 9440 with TLS), not HTTP"
             )
         port = fields.get('port')
+        self._database_scope = connection
         return {
             'host': _host_with_port(host, int(port) if port not in (None, '') else None),
             'user': str(fields.get('user') or '').strip() or 'default',
@@ -272,6 +285,8 @@ class IGlobal(DatabaseGlobalBase):
         beginGlobal (``_fetch_connection``). The database and the table are
         the node's: the resolver has applied the schema defaults and flattened
         the keys to their short names ('database', not 'clickhouse.database').
+        The database has no default: one the node leaves empty is the one the
+        connection allows, and the connection must allow the database used.
 
         Args:
             config: The control's resolved config.
@@ -281,15 +296,26 @@ class IGlobal(DatabaseGlobalBase):
 
         Raises:
             ValueError: No connection was fetched.
+            CredentialRefused: The connection does not allow the node's database, or the node names none and the
+                connection allows no one database (code ``not_allowed``, naming the connection).
         """
-        if self.login is None:
+        scope = self._database_scope
+        if self.login is None or scope is None:
             raise ValueError(
                 'ClickHouse signs in with its ClickHouse connection, but none was fetched; the node fetches it when '
                 'it starts'
             )
+        database = (config['database'] or '').strip() or scope.only('database')
+        scope.require('database', database)
+        # The connection's database list decides the database the node signs in to, and nothing more: the
+        # Credential is dropped here and never becomes the base's ``connection``, so ``check_databases`` does not
+        # run per statement. A statement naming another database (``other.table``) is not checked for ClickHouse:
+        # ``ai.common.database.sql_databases`` has no reader for its dialect, and with one held every statement on
+        # a connection allowing only some databases would be refused. The database user's grants are the wall.
+        self._database_scope = None
         return {
             **self.login,
-            'database': config['database'].strip(),
+            'database': str(database),
             'table': config['table'].strip(),
         }
 

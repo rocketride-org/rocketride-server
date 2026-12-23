@@ -77,11 +77,17 @@ the intentionally restricted direct-execution path.
 
 ### Database
 
-**Database name** defaults to `neo4j`. Change it to point at the database on
-the connection's server that holds the graph the node should query. At
-startup, the driver verifies connectivity and runs `RETURN 1` against that
-specific database, so a wrong database name or missing access surfaces before
-the first question.
+**Database name** has no default. Set it to the database on the connection's
+server that holds the graph the node should query, or leave it empty to use the
+one database the connection allows. The connection says which databases it may
+reach: a database the node names must be one of them, and a node that names
+none on a connection that allows several, a pattern, or none is refused at
+startup naming the connection. One published pipeline so reaches each caller's
+own database through that caller's connection. While the connection allows
+only some databases, a statement holding a `USE` clause (which runs it on
+another database) is refused before it is sent. At startup, the driver
+verifies connectivity and runs `RETURN 1` against that specific database, so a
+wrong database name or missing access surfaces before the first question.
 
 ### Graph description
 
@@ -140,7 +146,8 @@ plaintext connections and the `neo4j+s://` or `bolt+s://` forms for TLS. With
 beside the system's roots, still checking the host name.
 
 The node fetches the connection once when it starts and sends the login only to
-the connection's URI; its **Database name** is its own. Saving the node does
+the connection's URI; its **Database name** is its own, narrowed by the
+connection (see [Database](#database)). Saving the node does
 not connect: pipeline startup fails fast if the connection's server or the
 database cannot be verified.
 
@@ -194,7 +201,7 @@ label changes reported by the Neo4j result summary.
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `db_description` | `string` | **Graph description**<br/>What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries. | `""` |
-| `database` | `string` | **Database name**<br/>Name of the Neo4J database to connect to. Use 'neo4j' for the default database. | `"neo4j"` |
+| `database` | `string` | **Database name**<br/>Name of the Neo4J database to connect to. The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
 | `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query | `5` |
 | `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
 | `max_execute_rows` | `integer` | **Max execute rows**<br/>Upper cap on rows returned by raw Cypher execution (the execute tool and QuestionType.EXECUTE). A result over the cap fails and its statement is rolled back, so nothing of it is saved; Neo4J commits a batched statement (CALL { ... } IN TRANSACTIONS) batch by batch, so the cap cannot undo it. Generated read queries are cut at this cap too. | `25000` |

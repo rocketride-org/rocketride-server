@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
+from rocketlib.credentials import CredentialRefused
 from rocketlib.testing.credentials import StandInServer
 
 from .._operator_ca import private_ca
@@ -99,10 +100,22 @@ def _resolve(conn_config):
 # ---------------------------------------------------------------------------
 
 
-def _params(g, stored=None, **login):
-    """The connection params of a node on ``stored``, with a fetched login of ``login`` over a default one."""
+def _connection(allowed=('*',)):
+    """The node's ClickHouse connection as the server hands it, allowing ``allowed`` for the database."""
+    served = StandInServer(
+        {'clickhouse': {}}, scopes={'clickhouse': {'database': list(allowed)}}, names={'clickhouse': 'CH'}
+    )
+    return served.credentials('clickhouse')
+
+
+def _params(g, stored=None, allowed=('*',), **login):
+    """The connection params of a node on ``stored`` (database ``default`` when not given), with a fetched login.
+
+    The login is ``login`` over a default one; the connection allows ``allowed`` for the database.
+    """
     g.login = {'host': 'h', 'user': 'default', 'password': '', 'tls': '', **login}
-    return g._connection_params(_resolve(stored or {}))
+    g._database_scope = _connection(allowed)
+    return g._connection_params(_resolve({'database': 'default'} if stored is None else stored))
 
 
 def test_connection_params_are_the_connections_login_and_the_nodes_database(g):
@@ -118,11 +131,31 @@ def test_connection_params_are_the_connections_login_and_the_nodes_database(g):
     }
 
 
-def test_connection_params_defaults_and_nulls(g):
-    """An unconfigured node, or one with stored nulls, takes the schema's database and table."""
-    for stored in ({}, {'database': None, 'table': None}):
-        p = _params(g, stored)
-        assert (p['database'], p['table']) == ('default', 'table')
+def test_the_database_has_no_default_of_its_own():
+    """A default would pin one database for every caller: an unconfigured node names none."""
+    assert not _resolve({}).get('database')
+
+
+@pytest.mark.parametrize('stored', [{}, {'database': None, 'table': None}, {'database': '  '}])
+def test_a_node_that_names_no_database_takes_the_one_its_connection_allows(g, stored):
+    """An unconfigured node, or one with stored nulls, takes the connection's one database and the schema's table."""
+    p = _params(g, stored, allowed=['analytics'])
+    assert (p['database'], p['table']) == ('analytics', 'table')
+
+
+@pytest.mark.parametrize('allowed', [['*'], ['a', 'b'], ['logs-*'], []])
+def test_a_node_that_names_no_database_is_refused_without_one_allowed_database(g, allowed):
+    """Several databases, a pattern or none: the refusal names the connection, and nothing is guessed."""
+    with pytest.raises(CredentialRefused, match='^CH ') as refused:
+        _params(g, {}, allowed=allowed)
+    assert refused.value.code == 'not_allowed'
+
+
+def test_the_nodes_database_must_be_one_the_connection_allows(g):
+    """The node's own database is checked against the connection, as every scoped setting is."""
+    assert _params(g, {'database': 'analytics'}, allowed=['analytics'])['database'] == 'analytics'
+    with pytest.raises(CredentialRefused, match='^CH .*does not allow other'):
+        _params(g, {'database': 'other'}, allowed=['analytics'])
 
 
 def test_connection_params_with_no_fetched_connection_is_refused(g):

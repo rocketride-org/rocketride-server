@@ -81,7 +81,8 @@
 	//		port, user, password and TLS are the node's ClickHouse connection's:
 	//		the clickhouse_connection.* fields, which only the credentials block
 	//		below uses. The database, the table and the query settings are the
-	//		node's own, at the root.
+	//		node's own, at the root; the database is a scoped setting, which the
+	//		connection narrows and supplies when the node leaves it empty.
 	//
 	"propertyDefinitions": {
 		"clickhouse.db_description": {
@@ -94,10 +95,9 @@
 		"clickhouse.database": {
 			"type": "string",
 			"title": "Database name",
-			"default": "default",
 			"minLength": 1,
 			"maxLength": 63,
-			"description": "Name of database"
+			"description": "Name of database. The node's connection must allow it. Leave it empty to use the one database the connection allows."
 		},
 		"clickhouse_connection.host": {
 			"type": "string",
@@ -166,12 +166,15 @@
 	//		ClickHouse lets in without one). The node fetches it when it starts,
 	//		with self.server.credentials('clickhouse'), and sends the login only
 	//		to the connection's server; the database, table and query settings
-	//		stay the node's.
+	//		stay the node's. The connection says which databases it may reach
+	//		(scopes): the node's database must be one of them, and a node that
+	//		names none takes the one database the connection allows.
 	//
 	"credentials": {
 		"type": "clickhouse",
 		"label": "ClickHouse",
 		"description": "A ClickHouse server (self-hosted or ClickHouse Cloud) on its native protocol: its host and port, the user to log in as with an optional password, and whether to use TLS. The node sends the login only to that server.",
-		"properties": ["clickhouse_connection.host", "clickhouse_connection.port", "clickhouse_connection.user", "clickhouse_connection.password", "clickhouse_connection.tls"]
+		"properties": ["clickhouse_connection.host", "clickhouse_connection.port", "clickhouse_connection.user", "clickhouse_connection.password", "clickhouse_connection.tls"],
+		"scopes": [{ "field": "database" }]
 	}
 }

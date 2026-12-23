@@ -91,12 +91,13 @@ or 120-second async defaults.
 
 ### Authentication and write access
 
-The node holds no URL or credential of its own: it uses its **n8n**
-connection (Settings > Agent Connections): the instance's URL, an optional
-public API key, and the webhook credential (basic username and password,
-header value, or bearer/JWT token), sent only to the connection's URL, and
-whether the instance's TLS certificate is checked. The webhook auth kind, its
-header name and the workflow are the node's settings.
+The node holds no URL, webhook auth or credential of its own: it uses its
+**n8n** connection (Settings > Agent Connections): the instance's URL, an
+optional public API key, whether the instance's TLS certificate is checked,
+and its **Webhook auth**, the connection's credential mode, with that kind's
+credential (header auth's header name and value, basic auth's username and
+password, or a bearer/JWT token), sent only to the connection's URL. The
+workflow is the node's setting.
 
 A request that carries the API key or a webhook credential follows no
 redirect: the node stops with an error naming the host the redirect points
@@ -104,11 +105,14 @@ to, and sends the credential nowhere else. Set the connection's URL to the
 address n8n answers on itself. A webhook call with no credential follows
 redirects.
 
-Webhook authentication is independent of the public API key. Set **Webhook
-auth** to match the target Webhook node (for header auth, with the header's
-name); the connection holds the credential that kind sends, and a connection
-without it fails the start naming the missing field. Basic auth needs the
-username; its password may be empty, and an empty one is sent as it is. Keep the connection's TLS
+Webhook authentication is independent of the public API key: the key and the
+URL apply whatever the webhook auth. Set the connection's **Webhook auth** to
+match the target Webhook nodes, and fill in the fields that kind shows (for
+header auth, the header's name and value); a connection whose credential is
+blank fails the start naming the field. Basic auth needs the username; its
+password may be empty, and an empty one is sent as it is. One connection has
+one webhook auth: workflows whose Webhook nodes check different credentials
+take a connection each. Keep the connection's TLS
 verification on unless a self-signed local HTTPS instance requires otherwise: the node verifies
 certificates against the system's certificate store and the bundled public CA
 list, so an instance behind a private CA that the system trusts works with
@@ -166,8 +170,6 @@ On whichever of `image`, `audio` or `video` the returned mime names:
 | `mode` | `string (selector)` | **Result mode**<br/>Sync requires the workflow to end in a 'Respond to Webhook' node. Async polls the execution via the public API (the n8n connection's API key required).<br/>One of: `sync`, `async` | `"sync"` |
 | `sync.syncTimeout` | `integer` | **Response timeout (seconds)**<br/>Max seconds to wait for the webhook response in sync mode (raise for slow workflows). | `30` |
 | `async.asyncTimeout` | `integer` | **Execution timeout (seconds)**<br/>Max seconds to wait for an async execution to finish before raising an error. | `120` |
-| `webhookAuth` | `string (selector)` | **Webhook auth**<br/>Authentication on the workflow's Webhook node: the kind of credential the node sends. The credential itself is the n8n connection's (its webhook user and password, header value, or token). Separate from the connection's API key.<br/>One of: `none`, `header`, `basic`, `bearer`, `jwt` | `"none"` |
-| `header.webhookHeaderName` | `string` | **Header name**<br/>Header name (when Webhook auth = Header auth). The header's value is the n8n connection's Webhook header value. |  |
 | `readOnly` | `boolean` | **Read-only mode**<br/>When ON, write operations (activate/deactivate workflow) are blocked. | `true` |
 
 ## Dependencies

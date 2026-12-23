@@ -113,22 +113,29 @@ def test_one_client_serves_every_call_and_end_global_closes_it(monkeypatch):
     driver = _load(monkeypatch, rec)
 
     from rocketlib.process import ProcessApi
+    from rocketlib.testing.credentials import StandInServer
     from ai.common.schema import Question
 
     from ..framework.controls import control_config
 
     base = importlib.import_module('nodes.llm_vision_ollama.IGlobal').IGlobal
+    # The node's Ollama connection: its server, and every model allowed
+    served = StandInServer({'ollama': {'serverbase': 'http://localhost:11434'}}, scopes={'ollama': {'model': '*'}})
 
     class _Global(base):
-        """The node's IGlobal with the control's config, endpoint and process the engine would give it."""
+        """The node's IGlobal with the control's config, endpoint, process and server the engine would give it."""
 
         config = control_config('rocketride.image_vision_ollama')
         IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
         process = ProcessApi()
+        server = served
 
     glb = _Global()
     glb.beginGlobal()
     chat = glb._chat
+    # The connection is fetched once, in beginGlobal, and the chat is built on its server
+    assert served.fetches == ['ollama']
+    assert chat.connection is not None
 
     # Two calls, each on its own model, through the one chat
     for model in ('llava:7b', 'llama3.2-vision:11b'):
@@ -143,6 +150,8 @@ def test_one_client_serves_every_call_and_end_global_closes_it(monkeypatch):
     (client,), (llm,) = rec.http_clients, rec.llms
     assert rec.sent == [(llm, 'llava:7b'), (llm, 'llama3.2-vision:11b')]
     assert llm.kwargs['http_client'] is client and llm.kwargs['openai_proxy'] is None
+    # The connection's server, with the /v1 the node appends
+    assert llm.kwargs['base_url'] == 'http://localhost:11434/v1'
 
     # It reads nothing from the environment, connects within the SDK's 5 s, and reads no longer than an attempt lasts
     assert client.kwargs['trust_env'] is False

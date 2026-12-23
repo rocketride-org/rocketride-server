@@ -29,7 +29,9 @@ Thin driver over ``GraphGlobalBase``: it owns the Bolt driver, the Neo4J
 schema procedures and the execute gate (the node's setting), and inherits the
 lifecycle, config parsing, schema caching and LLM query loop from the base
 class. The node signs in with its Neo4j connection's URI and login, held on
-the instance; the database is its own.
+the instance; the database is its own, narrowed by the connection: it must be
+one the connection allows, and a node that names none takes the one database
+the connection allows.
 """
 
 from __future__ import annotations
@@ -50,13 +52,18 @@ import neo4j
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from rocketlib import error, warning
+from rocketlib.credentials import Credential
 
 from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
+from ai.common.scopes import ALL
 from ai.common.utils import parse_bool, refuse_login
 from ai.common.utils.outbound import connection_context, roots_pem
 
-DEFAULT_DATABASE = 'neo4j'
 DEFAULT_USER = 'neo4j'
+
+#: A ``USE`` clause, read on a statement whose literals, comments and back-quoted names are removed: it runs the
+#: statement, or a part of it, on a database other than the session's
+_USE_CLAUSE = re.compile(r'(?<![\w.$:])USE(?=\s|$)', re.IGNORECASE)
 
 #: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'neo4j'
@@ -112,7 +119,9 @@ class IGlobal(GraphGlobalBase):
     driver: Optional[neo4j.Driver] = None
 
     uri: str = ''
-    database: str = DEFAULT_DATABASE
+
+    #: The database the session runs on: the node's, or the one its connection allows when it names none
+    database: str = ''
 
     #: Whether raw Cypher may run (the execute tool and QuestionType.EXECUTE): the node's setting,
     #: which a call cannot turn on
@@ -121,6 +130,9 @@ class IGlobal(GraphGlobalBase):
     #: The connection's URI and login (``uri``, ``auth_method``, and the user and password, the token, or none),
     #: held on the instance from the start to endGlobal; None before and after
     connection: Optional[Dict[str, str]] = None
+
+    #: The connection itself, for what it allows for the database (``check_databases``); None before and after
+    credential: Optional[Credential] = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -139,12 +151,15 @@ class IGlobal(GraphGlobalBase):
 
         The URI and the login are the node's Neo4j connection's, fetched once
         here, before the base opens the driver, and held on this instance; the
-        database is the node's.
+        database is the node's, or the one the connection allows when it names
+        none (``_open_driver``).
 
         Raises:
             ValueError: No connection could be had (the server's words), or it
                 holds no URI or a login in its URI, or a login that does not
                 fit its No authentication switch (``_fetch_connection``).
+            CredentialRefused: The connection does not allow the node's
+                database, or allows no one database for a node that names none.
         """
         self.allow_execute = self.config.get('allow_execute') is True
         try:
@@ -156,18 +171,20 @@ class IGlobal(GraphGlobalBase):
             raise
 
     def endGlobal(self) -> None:
-        """Close the driver as the base does, and let the connection's login go."""
+        """Close the driver as the base does, and let the connection and its login go."""
         try:
             super().endGlobal()
         finally:
             self.connection = None
+            self.credential = None
 
     def _fetch_connection(self) -> Dict[str, str]:
         """
         The node's Neo4j connection, fetched from the server for this control: its URI and its login.
 
         The connection holds one of a password and a token, or neither with its No authentication switch on, for a
-        server with authentication off. The login is returned the way ``_build_auth`` reads it.
+        server with authentication off. The login is returned the way ``_build_auth`` reads it; the connection
+        itself is kept as ``credential``, for what it allows for the database.
 
         Returns:
             ``{'uri', 'auth_method': 'token', 'token'}``, ``{'uri', 'auth_method': 'userpass', 'user',
@@ -179,12 +196,13 @@ class IGlobal(GraphGlobalBase):
                 them with No authentication on. Never quotes a password, a token or the URI.
         """
         try:
-            fields = self.server.credentials(CONNECTION_TYPE).fields
+            credential = self.server.credentials(CONNECTION_TYPE)
         except Exception as e:
             raise ValueError(
                 f'Neo4j signs in with a Neo4j connection, but none could be had ({e}); choose a connection '
                 'for this node in its settings, or add one under Settings > Agent Connections'
             ) from None
+        fields = credential.fields
         uri = str(fields.get('uri') or '').strip()
         if not uri:
             raise ValueError("Neo4j: the Neo4j connection's URI is empty")
@@ -206,6 +224,7 @@ class IGlobal(GraphGlobalBase):
                 'Neo4j: the Neo4j connection holds neither a password nor a token: set one, or turn on No '
                 'authentication for a server with authentication off'
             )
+        self.credential = credential
         if no_login:
             return {'uri': uri, 'auth_method': 'none'}
         if token:
@@ -220,10 +239,18 @@ class IGlobal(GraphGlobalBase):
     def _open_driver(self, config: Dict[str, Any]) -> None:
         """Open the Bolt driver and verify both the DBMS and the target database.
 
-        The URI and the login are the connection's (fetched in beginGlobal); the database is the node's.
+        The URI and the login are the connection's (fetched in beginGlobal). The database is the node's, or the one
+        the connection allows when the node names none, and the connection must allow it: checked before any
+        driver is built.
+
+        Raises:
+            CredentialRefused: The connection does not allow the node's database, or allows no one database for a
+                node that names none (code ``not_allowed``, naming the connection).
         """
         self.uri = self.connection['uri']
-        self.database = str(config.get('database') or DEFAULT_DATABASE).strip() or DEFAULT_DATABASE
+        database = str(config.get('database') or '').strip() or self.credential.only('database')
+        self.credential.require('database', database)
+        self.database = str(database)
 
         try:
             uri, trust = _with_operator_ca(self.uri)
@@ -262,6 +289,7 @@ class IGlobal(GraphGlobalBase):
         """
         if not is_cypher_safe(query):
             raise ValueError('Refusing to execute unsafe (write/admin) Cypher statement')
+        self.check_databases(query)
 
         row_cap = self.read_row_cap(settings)
         cap = row_cap if limit is None else min(int(limit), row_cap) + 1
@@ -294,6 +322,7 @@ class IGlobal(GraphGlobalBase):
         # The gate is the control's (beginGlobal), never the call's: whatever a call's settings say
         if not self.allow_execute:
             raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+        self.check_databases(query)
 
         max_rows = max_execute_rows(settings)
         with self.driver.session(database=self.database) as session:
@@ -304,6 +333,28 @@ class IGlobal(GraphGlobalBase):
             # Leaving the block commits; an exception inside it, the row cap's included, rolls back.
             with session.begin_transaction(timeout=self.QUERY_TIMEOUT) as tx:
                 return self._read_execute_result(tx.run(query, params or {}), max_rows)
+
+    def check_databases(self, query: str) -> None:
+        """Refuse a statement that names its own database (``USE``) while the connection allows only some.
+
+        The session runs on the node's database, but a ``USE`` clause runs the statement, or a part of it, on
+        another one the login may read. A connection that allows every database is not checked; while its list is
+        limited, a statement holding a ``USE`` clause is refused before it is sent, whatever database it names.
+        The database user's own grants remain the wall; this keeps the node to what its connection says.
+
+        Args:
+            query: The statement about to be sent.
+
+        Raises:
+            CredentialRefused: Code ``not_allowed``: ``<connection> (<whose>) does not allow a statement that names
+                its database (USE)``.
+        """
+        credential = self.credential
+        held = credential.scopes.get('database') if credential is not None else ALL
+        if held == ALL or (isinstance(held, (list, tuple)) and ALL in held):
+            return
+        if _USE_CLAUSE.search(strip_cypher_literals(query)):
+            raise credential.refusal('a statement that names its database (USE)')
 
     @staticmethod
     def _read_execute_result(result: neo4j.Result, max_rows: int) -> Dict[str, Any]:
@@ -328,8 +379,9 @@ class IGlobal(GraphGlobalBase):
         return {'rows': rows, 'affected_rows': affected}
 
     def _validate_query(self, query: str, *, settings: Mapping) -> Tuple[bool, str]:
-        """Run EXPLAIN to check syntax without executing the query."""
+        """Run EXPLAIN to check syntax without executing the query; one naming its database is refused unplanned."""
         try:
+            self.check_databases(query)
             with self.driver.session(database=self.database) as session:
                 session.run(f'EXPLAIN {query}').consume()
             return True, ''

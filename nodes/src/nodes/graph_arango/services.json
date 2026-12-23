@@ -96,9 +96,8 @@
 		"arangodb.database": {
 			"type": "string",
 			"title": "Database name",
-			"default": "_system",
 			"minLength": 1,
-			"description": "Name of the ArangoDB database to query. '_system' is the built-in default - point this at your application database."
+			"description": "Name of the ArangoDB database to query. The node's connection must allow it. Leave it empty to use the one database the connection allows."
 		},
 		"arangodb_connection.endpoint": {
 			"type": "string",
@@ -182,12 +181,15 @@
 	//		when it starts, with self.server.credentials('arangodb'), refuses a
 	//		connection holding both or neither (without the switch), and sends
 	//		the login only to the connection's endpoint; the Database name stays
-	//		the node's.
+	//		the node's. The connection says which databases it may reach
+	//		(scopes): the node's database must be one of them, and a node that
+	//		names none takes the one database the connection allows.
 	//
 	"credentials": {
 		"type": "arangodb",
 		"label": "ArangoDB",
 		"description": "An ArangoDB server (self-hosted or ArangoGraph cloud) at its HTTP(S) endpoint, with a user's password, a JWT bearer token, or No password for a server with authentication off. The node sends the login only to that endpoint.",
-		"properties": ["arangodb_connection.endpoint", "arangodb_connection.user", "arangodb_connection.password", "arangodb_connection.token", "arangodb_connection.noLogin"]
+		"properties": ["arangodb_connection.endpoint", "arangodb_connection.user", "arangodb_connection.password", "arangodb_connection.token", "arangodb_connection.noLogin"],
+		"scopes": [{ "field": "database" }]
 	}
 }
