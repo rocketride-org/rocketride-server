@@ -652,6 +652,61 @@ async def test_on_restart_authorizes_against_the_tasks_team():
     server.restart_task.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('extra', [{}, {'token': None}, {'token': ''}, {'token': 'rocketride.pipe.webhook_1'}])
+async def test_on_restart_without_control_id_returns_coded_migration_hint(extra):
+    """A 1.x restart() without a control id gets TASK_INVALID_ARGUMENT naming get_task_token/getTaskToken (not submit())."""
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import TaskError
+
+    server = MagicMock()
+    server.restart_task = AsyncMock()
+    server.control_by_id = MagicMock(
+        side_effect=lambda token, account, require: TaskServer.control_by_id(server, token, account, require)
+    )
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = lambda req, perm='': TaskConn.get_control(conn, req, perm)
+    conn.get_token_slot = lambda req: TaskConn.get_token_slot(conn, req)
+
+    with pytest.raises(TaskError) as excinfo:
+        await TaskCommands.on_restart(conn, {'arguments': {'projectId': 'pipe', 'source': 'webhook_1', **extra}})
+
+    msg = str(excinfo.value)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'token'
+    assert 'get_task_token' in msg and 'getTaskToken' in msg and 'submit()' not in msg
+    server.restart_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('message', ['Not authenticated', 'a refusal that mentions a control id'])
+async def test_on_restart_keeps_other_permission_errors_whatever_their_wording(message):
+    """Only the typed NotAControlId becomes the migration hint: a plain PermissionError is re-raised as it came."""
+    from ai.modules.task.types import TaskError
+
+    server = MagicMock()
+    server.restart_task = AsyncMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = MagicMock(side_effect=PermissionError(message))
+    conn.get_token_slot = MagicMock(return_value='acme.pipe.x')
+
+    with pytest.raises(PermissionError, match=message) as excinfo:
+        await TaskCommands.on_restart(conn, {'arguments': {'token': 'acme.pipe.x'}})
+    assert not isinstance(excinfo.value, TaskError)
+    server.restart_task.assert_not_called()
+
+
+def test_control_by_id_refuses_a_token_that_is_not_a_control_id_with_its_own_type():
+    """The shape refusal is NotAControlId (still a PermissionError), so on_restart tells it apart by type."""
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import NotAControlId
+
+    with pytest.raises(NotAControlId) as excinfo:
+        TaskServer.control_by_id(MagicMock(), 'acme.pipe.x', _account_info(), 'task.control')
+    assert isinstance(excinfo.value, PermissionError)
+
+
 # ---------------------------------------------------------------------------
 # on_rrext_get_task_status
 # ---------------------------------------------------------------------------
@@ -1288,6 +1343,22 @@ async def test_store_fs_open_write_returns_handle_id(monkeypatch):
     response = await StoreCommands._store_fs_open(conn, {}, args)
     fs.open_write.assert_awaited_once_with('foo.txt')
     assert response['body'] == {'handle': 'h-123'}
+
+
+@pytest.mark.asyncio
+async def test_store_fs_close_with_discard_ends_a_write_without_committing_it(monkeypatch):
+    """fs_close commits a write handle; with discard it ends the write and the file keeps what it had."""
+    fs = MagicMock()
+    fs.close_write = AsyncMock()
+    fs.discard_write = AsyncMock()
+    _patch_store_file_store(monkeypatch, fs)
+    conn = _make_conn(account_info=_account_info())
+
+    await StoreCommands._store_fs_close(conn, {}, {'handle': 'h-1', 'mode': 'w', 'discard': True})
+    await StoreCommands._store_fs_close(conn, {}, {'handle': 'h-2', 'mode': 'w'})
+
+    fs.discard_write.assert_awaited_once_with('h-1')
+    fs.close_write.assert_awaited_once_with('h-2')
 
 
 @pytest.mark.asyncio

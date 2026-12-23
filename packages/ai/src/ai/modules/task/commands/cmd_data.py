@@ -39,13 +39,14 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
 from ai.account.base import OutOfCreditsError
+from ai.common.close_body import object_failed
 from ai.common.dap import DAPConn, TransportBase
 from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -131,23 +132,6 @@ def _stream_settled(record: OpenPipe) -> None:
 
 #: The frames that carry a caller's data into the run's source: a pipe's open and a one-frame request
 _DATA_FRAMES = frozenset({'open', 'process'})
-
-
-def _object_failed(body: Any) -> bool:
-    """
-    Whether a close body reports the object as failed.
-
-    ``DataConn._close`` answers normally for an object the pipeline failed and
-    puts the completion error on the body (``error``), so the transport's
-    success says nothing about the object's.
-
-    Args:
-        body: The engine's close response body.
-
-    Returns:
-        True when the body carries the object's error.
-    """
-    return isinstance(body, dict) and 'error' in body
 
 
 def _answered_trace(body: Any) -> str:
@@ -281,6 +265,12 @@ class DataCommands(DAPConn):
             arguments = request.get('arguments')
             if not isinstance(arguments, dict):
                 raise ValueError('arguments must be an object')
+            if 'pipe_id' in arguments:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "Argument 'pipe_id' is retired on protocol 2: use 'pipeId'",
+                    field='pipe_id',
+                )
             subcommand = arguments.get('subcommand')
             pipe_id = arguments.get('pipeId')
 
@@ -360,6 +350,9 @@ class DataCommands(DAPConn):
                 seq = request.get('seq') if subcommand == 'process' else None
                 self._claim(control, claimed, publication, seq if isinstance(seq, int) else None, frame.trace_level)
                 frame.engine.bind_tree(frame.correlation_id, claimed)
+            if subcommand == 'process':
+                # A one-frame request is in flight from its send to its answer (ControlStats.in_flight)
+                control.stats.totalCount += 1
             try:
                 try:
                     body = await self._forward(control, frame, request, arguments)
@@ -371,12 +364,12 @@ class DataCommands(DAPConn):
                         # when the pipeline failed it. The record retired is the
                         # one the frame resolved to: another engine's pipe on the
                         # same slot stays open
-                        self._retire(control, frame.record, succeeded and not _object_failed(body))
+                        self._retire(control, frame.record, succeeded and not object_failed(body))
                     elif subcommand == 'process':
                         # A binding that opened and closed in the one frame: it
                         # counts in the control's own totals as an open and its
                         # close do, by what the engine answered
-                        self._note_processed(control, arguments, succeeded and not _object_failed(body))
+                        self._note_processed(control, arguments, succeeded and not object_failed(body))
 
                 # Step 4: a successful open is a binding the control now has open,
                 # answered with the control it opened on: an open that named an
@@ -822,7 +815,9 @@ class DataCommands(DAPConn):
     @staticmethod
     def _note_processed(control: 'TaskControl', arguments: Dict[str, Any], succeeded: bool) -> None:
         """
-        Count a one-frame request in the control's own totals (plan 7.5): one binding, completed or failed.
+        Count a one-frame request's end in the control's own totals (plan 7.5): completed or failed.
+
+        Its binding was counted when the frame went out, so it shows in flight until now.
 
         Args:
             control: The caller's control.
@@ -830,7 +825,6 @@ class DataCommands(DAPConn):
             succeeded: Whether the engine answered and the object did not fail.
         """
         size = len(arguments.get('data') or b'')
-        control.stats.totalCount += 1
         if succeeded:
             control.stats.completedCount += 1
             control.stats.completedSize += size
@@ -914,7 +908,7 @@ class DataCommands(DAPConn):
         finally:
             # Retiring ends the binding too, as a client's close does
             if frame.record is not None:
-                self._retire(control, frame.record, succeeded and not _object_failed(closed))
+                self._retire(control, frame.record, succeeded and not object_failed(closed))
             if control.draining:
                 await self._server.settle_drains(control)
 

@@ -429,7 +429,7 @@ Every value goes in one of three places:
    A node never holds a secret in its settings. A node that needs one takes a connection, and the
    pipeline file names it: `"config": { "connection": "OpenAI", ... }`. The person who runs it
    (or their team, or the workspace) holds a connection of the node's type by that name in
-   Settings > Agent Connections; over MCP, `list_integrations` gives the setup steps. See
+   Settings > Agent Connections; over MCP, `describe_component` gives the setup steps. See
    "Connections" below.
 2. **Any other value is written in the node's setting:** model name, URL, collection, ids, paths
    and prompts (`"instructions": ["Answer questions about our refund policy."]`). A setting the
@@ -1269,7 +1269,7 @@ key each entry is `{ "mime_type": ..., "audio": "<base64>" }`. For long audio, o
 caller wants a link instead of a payload, persist and return a reference instead:
 `... → tts_1 → filestore (emitUrl on) → response_json` — the response then carries
 `{ "path": ..., "url": ... }` per file: `url` is a signed download link (TTL `urlExpiresIn`,
-max 3600s), `path` stays fetchable later via the SDK's `fs_*` methods (Pattern 18).
+max 3600s), `path` (`.node-storage/output/...`) stays fetchable later via the SDK's `fs_*` methods (Pattern 18).
 
 ### Pattern 18: Drop-zone uploads and fetching files after the run
 
@@ -1288,12 +1288,15 @@ written explicitly, and the sink for that is `filestore`, config
 - `filestore` accepts `documents`/`text`/`table`/`image`/`audio`/`video` — not `tags`, so it
   persists processed lane data, not the raw upload (media lanes do carry the original bytes;
   parsed text stores as `.txt`/`.md`).
-- Files land in the account file store under `targetDir` (default `output/`), named from the
-  source file's stem; `onConflict` = `unique` (default, `_1`/`_2` suffixes) / `overwrite` /
-  `skip`. One `{ "path": ..., "url"? }` reference per file goes out on `json`.
+- Files land in the `.node-storage` folder of the caller's file store under `targetDir`
+  (default `output/`), named from the source file's stem; `onConflict` = `unique` (default,
+  `_1`/`_2` suffixes) / `overwrite` / `skip`. One `{ "path": ..., "url"? }` reference per file
+  goes out on `json`; `path` is the file's path in the caller's files
+  (`.node-storage/output/report.md`), which `fs_read` takes as-is.
 - **Fetching afterwards:** the same store is the one the client SDK reaches — `fs_list_dir()`,
   `fs_read()` / `fs_read_string()`, `fs_get_url()` (signed browser URL) — or re-ingest with
-  `filestore_source` (config `path`, optional `recursive`). Runs of a pipeline you sent anchor
+  `filestore_source` (config `path` relative to `.node-storage`, so `output/report.md`;
+  optional `recursive`). Runs of a pipeline you sent anchor
   to your user file tree, deployed runs to the task's team subtree; relative paths behave identically.
 
 ### Pattern 19: Video understanding (`twelvelabs`)
@@ -1685,8 +1688,9 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 
 - Start once with `client.use(filepath='...')` and reuse the returned token (the CONTROL ID:
   transient, valid for the life of the control, never persisted; the address rides beside it
-  as `address`). The same spec reuses your live control; `use_existing=True` attaches to the
-  control live for the `project_id` whatever its configuration. A control is keyed by owner +
+  as `address`). The same spec reuses your live control; `use_existing=True` validates and
+  resolves the submitted pipeline, then attaches to the control live for that `(project_id, source)`
+  whatever its configuration. A control is keyed by owner +
   `project_id` + resolved configuration, so to run the same pipe more than once at a time give
   each `use()` its own `token=` segment (it becomes that instance's `project_id`). `project_id`
   is required on every spec.
@@ -1715,7 +1719,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 - [ ] `project_id` is a fresh literal short id, one dot-free segment (never a variable, never reused)
 - [ ] Every component `id` unique; every `provider` exists in the catalog (`getServices()`)
 - [ ] Every component has a `config` object (even `{}`)
-- [ ] Source config has all of `hideForm`, `mode: "Source"`, `type` (a source with no `mode` in its schema is named in top-level `source`)
+- [ ] Source config: a source whose schema has `mode` has all of `hideForm`, `mode: "Source"`, `type` (a marked source wins). A source whose schema has no `mode` (`telegram`, `filestore_source`) has only `type`: its schema refuses `hideForm` and `mode`. With none marked, a single such source is implied; two or more, or a modeless source beside other starts, need top-level `source`
 - [ ] More than one start? Top-level `source` names the entry component
 - [ ] Lane types match on every connection (upstream output = downstream input, per catalog)
 - [ ] Non-source, non-invoked components all have `input`; no cycles, no orphans
@@ -1749,7 +1753,7 @@ Validation errors (pipeline rejected before running):
 | `'pipeline.source' must be a non-empty string` | `source` is a number, `true` or a non-empty list or object — write one component's id (an empty list or object, like `false`, counts as no `source`) |
 | `"<id>" is not a source: its node ... cannot start a pipeline` | `source` names a component whose node is no source — name a source component |
 | `"roots" must be a list of storage paths` / `roots: '<path>' names no team or org tree` | Write `roots` as a list of `@<team>/...` or `@org/...` paths, or leave it out |
-| `Pipeline has multiple source components, please specify one explicitly` | Two+ `mode: "Source"` components — add top-level `source` (or pass `source` to `client.use()`) |
+| `Pipeline has multiple source components, please specify one explicitly` | Two+ `mode: "Source"` components, or no marked source and two+ source nodes without `mode` — add top-level `source` (or pass `source` to `client.use()`) |
 | `...must not be shared with the main pipeline or another start` | Sub-pipeline node also reachable from a start — make the sub-pipeline self-contained (ownership rule 3) |
 | `...is reachable from two control roots...a node has exactly one lifecycle owner` | Node shared between two invoke nodes' sub-pipelines — one sub-pipeline per invoke node (rule 2) |
 | `...drives a sub-pipeline and is also data-fed...` | Remove the data input from the invoke node (rule 1) |

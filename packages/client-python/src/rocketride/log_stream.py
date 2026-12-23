@@ -655,7 +655,9 @@ class LogEventStream:
         Returns:
             The chapters list (freshly fetched when the cache aged out).
         """
+        self._assert_open()
         await self._refresh_timeline()
+        self._assert_open()
         return list((self._timeline or {}).get('chapters', []))
 
     async def _refresh_timeline(self, force: bool = False) -> None:
@@ -683,7 +685,7 @@ class LogEventStream:
             owner=self._owner,
             version=self._version,
         )
-        if asked < self._timeline_stored:
+        if self._closed or asked < self._timeline_stored:
             return
         self._timeline_stored = asked
         self._timeline = reply
