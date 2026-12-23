@@ -788,6 +788,36 @@ size, display settings) per user automatically over the grid config channel
 from project state, no bridge = declared defaults. "Reset layout" restores
 the declared column contract.
 
+**Keyboard rows** — opt-in: set `onRowActivate`. Every
+DataGrid is `role="grid"` (Tabulator sets it); keyboard rows add an
+`aria-label` from `title`. Rows
+are focusable but not tab stops; the grid's tab stop is the row area
+(Tabulator's row holder, which contains the rows), so Shift+Tab from a
+focused row stops on the row area before it leaves the grid. From the row
+area, or from a focused row, Arrow Up/Down move one row, Page Up/Down
+move by the rows the viewport shows, and Home/End (also with Ctrl) go to the first/last displayed row (the
+current page when paginated). A click focuses its row, and tabbing back
+into the grid continues from the row focused last. Enter calls
+`onRowActivate` on the focused row, once per press (a held Enter does not
+repeat). Keys pressed
+on a control inside a row (an action button) are left alone. When a redraw drops
+the focused row (data replace, sort, filter, page turn, `deleteRow`), focus
+returns to that row if it is still displayed; otherwise to the displayed
+row with the same Tabulator index value (`id` unless `options.index` names
+another field), which after a data replace is the same record. When several
+displayed rows repeat that value, it is the one in the same order among
+them (the second stays the second), so focus can land on another record
+when a row repeating the value is added or removed above it. With no such
+row, focus goes to the row now in its place, else to the row before. A
+refocus never scrolls the row into view
+(a row scrolled too far off to be drawn leaves focus on the row area).
+Scrolling the focused row out of the drawn rows also moves focus to the row
+area, and the keys continue from that row. The same happens when the row
+focused last is scrolled out while nothing on the page has focus (the user
+clicked blank page space after the row); focus is never taken from another
+element.
+Grids without this prop are unchanged.
+
 | Prop | Type | Dir | Note |
 | --- | --- | --- | --- |
 | `columns` | `GridColumnDefinition[]` | in (req) | Declare EVERY available column (contract below). Memoize. |
@@ -809,6 +839,7 @@ the declared column contract.
 | `persistence` | `IDataGridPersistence` | in | Adapter override. Normally OMITTED — `tableId` alone persists via the channel. |
 | `options` | `Options` | in | Native Tabulator options escape hatch, merged over defaults. |
 | `onRowClick` | `(row: Row) => void` | out | Row activation — typically opens the record DetailPanel. Ignored for clicks on action buttons. |
+| `onRowActivate` | `(row: Row) => void` | out | Enter on the focused row. Turns on keyboard rows (below). Pass the `onRowClick` handler too when Enter should do what a click does. |
 | `onLoadError` | `(error: Error) => void` | out | Remote load failure (prior rows kept; brief overlay). |
 
 `GridColumnDefinition` — any native Tabulator column option (`title`,
