@@ -123,13 +123,15 @@
 			"type": "string",
 			"title": "Bearer token",
 			"description": "JWT bearer token for token-based authentication (e.g. ArangoGraph cloud). Set the password or the token, not both.",
-			"secret": true
+			"secret": true,
+			"advanced": true
 		},
 		"arangodb_connection.noLogin": {
 			"type": "boolean",
 			"title": "No password",
 			"default": false,
-			"description": "On for a server with authentication off, or a user whose password is empty: the node sends the user (root when empty) with an empty password. Leave the password and the token empty."
+			"description": "On for a server with authentication off, or a user whose password is empty: the node sends the user (root when empty) with an empty password. Leave the password and the token empty.",
+			"advanced": true
 		},
 		"arangodb.max_attempts": {
 			"advanced": true,
