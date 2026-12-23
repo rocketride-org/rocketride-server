@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { REDACTED, redactPayload } from './debugRedact.ts';
+
+const KEY = `rr_${'a'.repeat(32)}`;
+
+test('a login payload loses its key and keeps the rest, and the payload itself is untouched', () => {
+	const payload = { user: { userToken: KEY, userId: 'u-1', teams: [{ id: 't-1' }] } };
+	assert.deepEqual(redactPayload(payload), { user: { userToken: REDACTED, userId: 'u-1', teams: [{ id: 't-1' }] } });
+	assert.equal(payload.user.userToken, KEY);
+});
+
+test('a key is found by its value under any name, inside text and lists; a run id under `token` stays', () => {
+	const shown = JSON.stringify(redactPayload({ token: KEY, note: `use ${KEY} now`, list: [KEY], header: 'Bearer abcdefgh12345678' }));
+	assert.ok(!shown.includes(KEY) && !shown.includes('abcdefgh12345678'), shown);
+	assert.deepEqual(redactPayload({ token: 'ctl-42', author: 'ada' }), { token: 'ctl-42', author: 'ada' });
+});
+
+test('named secrets go whatever they look like; empty ones and non-strings stay', () => {
+	assert.deepEqual(redactPayload({ apikey: 'x', client_secret: 'y', password: '', auth: true }), {
+		apikey: REDACTED,
+		client_secret: REDACTED,
+		password: '',
+		auth: true,
+	});
+});
+
+test('cycles end at the redacted copy, and binary data and dates pass through', () => {
+	const bytes = new Uint8Array([1, 2]);
+	const when = new Date(0);
+	const loop: Record<string, unknown> = { userToken: KEY, bytes, when };
+	loop.self = loop;
+	const out = redactPayload(loop) as Record<string, unknown>;
+	assert.equal(out.self, out);
+	assert.equal(out.userToken, REDACTED);
+	assert.equal(out.bytes, bytes);
+	assert.equal(out.when, when);
+	assert.equal(redactPayload(undefined), undefined);
+});

@@ -1,0 +1,58 @@
+// =============================================================================
+// DEBUG REDACT — the debug log's copy of a payload, without its credentials
+//
+// The ALT+D trace is what people screenshot into a bug report, and the
+// shell:login payload carries the signed-in user's live rr_ key. No imports:
+// unit-tested under node:test.
+// =============================================================================
+
+/** What stands in for a credential. */
+export const REDACTED = '[redacted]';
+
+/**
+ * Field names whose string value is a credential whatever it looks like. A plain `token` is not one of them: in this
+ * codebase it is most often a run's control id, which a trace needs; a key stored under it is caught by its value.
+ */
+const SECRET_KEY = /^(user_?token|access_?token|refresh_?token|id_?token|api_?key|auth|authorization|password|passphrase|credential|secret|client_?secret|code_?verifier|private_?key)$/i;
+
+/** Credentials recognised by their value: an rr_ key, a JSON web token, an Authorization header's value. */
+const SECRET_TEXT: Array<[RegExp, string]> = [
+	[/\brr_[A-Za-z0-9_-]{8,}/g, `rr_${REDACTED}`],
+	[/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g, REDACTED],
+	[/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
+];
+
+function redactText(text: string): string {
+	return SECRET_TEXT.reduce((out, [pattern, label]) => out.replace(pattern, label), text);
+}
+
+/**
+ * A payload as the debug log may show it: every credential in it replaced, the rest as it was.
+ *
+ * The payload itself is never changed (its listeners need the real values). Binary data, dates and the like are passed
+ * through, and an object that contains itself is walked once.
+ *
+ * @param payload - The event's payload.
+ * @returns The payload, or a copy of it without its credentials.
+ */
+export function redactPayload(payload: unknown): unknown {
+	const seen = new Map<object, unknown>();
+
+	const walk = (value: unknown): unknown => {
+		if (typeof value === 'string') return redactText(value);
+		if (!value || typeof value !== 'object') return value;
+		const isArray = Array.isArray(value);
+		if (!isArray && Object.prototype.toString.call(value) !== '[object Object]') return value;
+		if (seen.has(value)) return seen.get(value);
+
+		// Registered before its children, so a cycle ends at the copy and never leads back to the original
+		const copy: Record<string, unknown> | unknown[] = isArray ? [] : {};
+		seen.set(value, copy);
+		for (const [key, child] of Object.entries(value)) {
+			(copy as Record<string, unknown>)[key] = !isArray && typeof child === 'string' && child !== '' && SECRET_KEY.test(key) ? REDACTED : walk(child);
+		}
+		return copy;
+	};
+
+	return walk(payload);
+}

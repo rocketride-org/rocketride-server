@@ -7375,7 +7375,7 @@ class TaskServer(DAPBase):
         # that serves the address (``_serving_published``)
         def _serving_me() -> Optional[TaskControl]:
             """What serves the pipe for the caller now: a sent pipeline's call only; a deployment's run is refused."""
-            live = self._live_under(control.index_key, control.address)
+            live = self._live_under(control.index_key, control.address, unattended=not sent and not control.caller_id)
             if live and not sent:
                 raise ValueError(f'Pipeline is already running (task {live[0].id}); stop it and run again.')
             # Two files of one app version may name the same address: a run of an
@@ -7671,7 +7671,7 @@ class TaskServer(DAPBase):
 
     # ==== Spec calls: the checks a start and a restart share =====================
 
-    def _live_under(self, index_key: str, address: str) -> List[TaskControl]:
+    def _live_under(self, index_key: str, address: str, *, unattended: bool = False) -> List[TaskControl]:
         """
         The live controls under one index key, the most recently touched first; a finished one goes.
 
@@ -7681,9 +7681,14 @@ class TaskServer(DAPBase):
         engine is done is replaced: unregistered here, its holds going by the hold rule; its subscriptions stay,
         they are the replacement's too.
 
+        A dormant one waits for its caller's next request. An unattended run (a schedule, a run-now) has no
+        caller, so for its next start a dormant one is done as well: left registered, it would refuse every
+        later run of the publication as already running. One a restart moved to another engine is not done.
+
         Args:
             index_key: The index key a start registers under.
             address: The start's address, carried by a refusal.
+            unattended: The start is a deployment's run with no caller.
 
         Returns:
             The live (or dormant) controls under the key.
@@ -7701,7 +7706,7 @@ class TaskServer(DAPBase):
             # The control's own stop has begun, while its shared engine runs on for its other holders
             if existing.stopping:
                 continue
-            if engine.is_task_complete() and not existing.dormant:
+            if engine.is_task_complete() and (not existing.dormant or (unattended and not existing.moved)):
                 self._unregister_control(existing, keep_hold=True)
                 self._release_holds_soon(existing, 'restart')
                 self.debug_message(f'Replaced finished task "{existing.id}"...')

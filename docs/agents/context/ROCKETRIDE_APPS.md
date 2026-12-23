@@ -946,7 +946,9 @@ empty; no app exposes a `./telemetry` module any more.
 
 Every emitted event is captured in a circular buffer (500 entries) shown in
 the Debug Panel (ALT+D) — the fastest way to see what the platform is doing
-under your app. Programmatic access lives on the same singleton:
+under your app. Credentials in a payload (`rr_` keys, tokens, passwords) are shown
+as `[redacted]`, there and in what the calls below return. Programmatic access
+lives on the same singleton:
 
 ```typescript
 const cm = ConnectionManager.getInstance();

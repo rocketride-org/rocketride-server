@@ -54,9 +54,10 @@
 # sees their own personal space and the teams they are a MEMBER of —
 # membership alone grants sight. Registry rail reads (versions/artifact and
 # unscoped history) need org membership only. MUTATIONS are the gated
-# surface: add needs task.control on at least one membership team (the
-# artifact is inert until a team is pointed at it), and pointing/controlling
-# a team needs task.control on THAT team (cmd_pipe.py).
+# surface: add needs the pipe publish permission (pipeline.publish) on at
+# least one membership team (the artifact is inert until a team is pointed at
+# it), pointing a team needs it on THAT team, and starting or scheduling a run
+# there needs task.control on it (cmd_pipe.py).
 # =============================================================================
 
 import asyncio
@@ -847,9 +848,11 @@ class DeployCommands(_DeployBase):
         deploy and no reply.
         """
         # Publishing puts an inert artifact in the org registry — gate it on
-        # holding task.control SOMEWHERE (anyone who could deploy it anyway).
-        if not self._teams_with('task.control'):
-            raise PermissionError("Permission 'task.control' denied")
+        # the publish permission SOMEWHERE (anyone who could point a team at
+        # it anyway), as an uploaded node is.
+        permission = PUBLISH_PERMISSIONS['pipe']
+        if not self._teams_with(permission):
+            raise PermissionError(f"Permission '{permission}' denied")
 
         # The BUNDLE (plan 9, C.17b): the binary ``data`` frame is the zip of
         # the pipeline folder — the pipe at its root plus the files its store
@@ -1221,9 +1224,8 @@ class DeployCommands(_DeployBase):
         sibling content dir, the registry entry — leaving the history's
         deploy line plus a delete line; the number is never reused.
 
-        Permission: the deploy permission on the artifact's org, i.e. the
-        gate ``add`` applies — ``task.control`` on at least one membership
-        team (an org admin holds it on every team). Deleting is destructive
+        Permission: ``task.control`` on at least one membership team (an org
+        admin holds it on every team). Deleting is destructive
         for every rung that could later be pointed at the version, so the
         org-open posture the app add verb takes is deliberately NOT enough
         here.
@@ -1289,8 +1291,8 @@ class DeployCommands(_DeployBase):
         ``connection_uses.audience_uses``, the publish replies' own function.
 
         The caller is refused as that publish refuses them: for a version, the publish permission of its kind on
-        the target (``_require_publish_target``); for a body, ``task.control`` on one of their teams and the pipe
-        publish permission on the target (``_require_team``); for a personal target, a development team set
+        the target (``_require_publish_target``); for a body, the pipe publish permission on one of their teams
+        and on the target (``_require_team``); for a personal target, a development team set
         (``_billing_team_of``).
 
         Args:
@@ -1318,8 +1320,8 @@ class DeployCommands(_DeployBase):
             # A working copy: the add door's checks of the caller, then its pipeline read as that door reads it
             if not isinstance(pipeline, dict) or not pipeline:
                 raise ValueError('pipeline must be an object')
-            if not self._teams_with('task.control'):
-                raise PermissionError("Permission 'task.control' denied")
+            if not self._teams_with(PUBLISH_PERMISSIONS['pipe']):
+                raise PermissionError(f"Permission '{PUBLISH_PERMISSIONS['pipe']}' denied")
             team_id = self._require_team(args, PUBLISH_PERMISSIONS['pipe'])
             self._billing_team_of(team_id)
             from .. import node_store

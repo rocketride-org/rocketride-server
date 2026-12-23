@@ -54,6 +54,7 @@ import { RemoteManager } from './remote-manager';
 import { RocketRideClientProxy } from './RocketRideClientProxy';
 import { AUTH_REJECTED_MESSAGE, ConnectionFailure } from './errors';
 import { shouldReloadForTokenStorageUpdate } from './tokenStorageUpdate';
+import { redactPayload } from './debugRedact';
 import { createOpBus } from '../ops/busOps';
 import { CLIENT_EVENT_OP, CLIENT_LOGOUT_OP } from '../ops/clientOps';
 import type { IOpBus, IBusRequestOptions, BusOpHandler } from '../ops/busOps';
@@ -119,7 +120,7 @@ export interface DebugLogEntry {
 	timestamp: string;
 	/** The event name (e.g. 'shell:login'). */
 	event: string;
-	/** The raw payload passed to emit. */
+	/** The payload passed to emit; as read through getDebugLog() or onAny(), its credentials are redacted. */
 	payload: unknown;
 }
 
@@ -2404,9 +2405,9 @@ export class ConnectionManager implements IConnectionManager {
 	// DEBUG LOG
 	// =========================================================================
 
-	/** Returns a snapshot of the debug log (newest last). */
+	/** Returns a snapshot of the debug log (newest last), its credentials redacted. */
 	public getDebugLog(): DebugLogEntry[] {
-		return [...this.debugLog];
+		return this.debugLog.map((entry) => ({ ...entry, payload: redactPayload(entry.payload) }));
 	}
 
 	/** Clears all entries from the debug log. */
@@ -2419,10 +2420,13 @@ export class ConnectionManager implements IConnectionManager {
 		if (this.debugLog.length >= DEBUG_LOG_MAX) this.debugLog.shift();
 		this.debugLog.push({ timestamp: new Date().toISOString(), event, payload });
 
-		// Notify wildcard listeners
+		// Notify wildcard listeners: a trace, so they get the payload without its credentials, as getDebugLog does.
+		// Redacted only when somebody listens (every event and op of the shell passes here)
+		if (this.wildcardListeners.size === 0) return;
+		const shown = redactPayload(payload);
 		for (const fn of this.wildcardListeners) {
 			try {
-				fn(event, payload);
+				fn(event, shown);
 			} catch (err) {
 				console.error('[ConnectionManager] Wildcard listener threw:', err);
 			}

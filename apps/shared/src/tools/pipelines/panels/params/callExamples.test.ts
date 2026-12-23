@@ -70,6 +70,33 @@ describe('buildCallExamples', () => {
 		assert.match(raw.http, /^<binary request body>$/m);
 	});
 
+	it('writes SDK calls that run as copied: the server and key filled in, connected first, the body the HTTP example sends with its type', () => {
+		const out = buildCallExamples({ address: 'acme.p.webhook_1', params: [], host: 'https://api.example.com/', apiKey: 'rr_minted', body: callBodyOf(['text']) });
+		for (const source of [out.javascript, out.typescript]) {
+			assert.match(source, /new RocketRideClient\(\{ uri: "https:\/\/api\.example\.com", auth: "rr_minted" \}\)/);
+			assert.match(source, /data: "Hello from RocketRide",\n\s*mimetype: "text\/plain",/);
+			assert.ok(source.indexOf('client.connect()') < source.indexOf('client.submit('), 'connects before it calls');
+			assert.doesNotMatch(source, /^\s{0,1}(const .*)?await /m, 'no top-level await');
+		}
+		assert.doesNotThrow(() => new Function('require', out.javascript), 'the JavaScript parses as a script');
+		assert.match(out.python, /async with RocketRideClient\(uri="https:\/\/api\.example\.com", auth="rr_minted"\) as client:/);
+		assert.match(out.python, /data="Hello from RocketRide",\n\s*mimetype="text\/plain",/);
+		assert.match(out.python, /^asyncio\.run\(main\(\)\)$/m);
+		assert.doesNotMatch(Object.values(out).join('\n'), /apikey|apiKey|input_?bytes/i);
+	});
+
+	it("reads a file for a source that takes files, sent as the file's own type and not as multipart", () => {
+		const out = buildCallExamples({ address: 'acme.p', params: [], body: callBodyOf(['tags']) });
+		assert.match(out.javascript, /data: await readFile\("document\.pdf"\),\n\s*mimetype: "application\/pdf",/);
+		assert.match(out.typescript, /import \{ readFile \} from 'node:fs\/promises'/);
+		assert.match(out.python, /data=Path\("document\.pdf"\)\.read_bytes\(\),\n\s*mimetype="application\/pdf",/);
+	});
+
+	it('repeats the key for each item of a list on the query string, so an item with a comma stays one item', () => {
+		const out = buildCallExamples({ address: 'acme.p', params: [{ name: 'instructions', value: ['A', 'B, C & D'] }, { name: 'opts', value: { a: 1 } }] });
+		assert.match(out.http, /\?instructions=A&instructions=B%2C%20C%20%26%20D&opts=%7B%22a%22%3A1%7D$/m);
+	});
+
 	it('shows an empty params map and a host placeholder when nothing is exposed and no host is known', () => {
 		const out = buildCallExamples({ address: 'acme.p', params: [] });
 		assert.match(out.javascript, /params: \{\},/);
@@ -153,6 +180,20 @@ describe('pipelineExampleParams', () => {
 			{ name: 'other', value: 'value' },
 		]);
 		assert.deepEqual(pipelineExampleParams({ other: 'thumb_1.unknown' }, COMPONENTS, (provider) => DESCRIPTORS[provider]), [{ name: 'other', value: 'value' }]);
+	});
+
+	it('leaves out a field under a selector branch the config does not choose, and keeps the chosen one and the shared ones', () => {
+		const leaf = (path: string) => ({ name: path.split('.').pop() as string, path, type: 'string' });
+		const properties = [
+			{ name: 'profile', path: 'profile', type: 'string', default: 'basic', enum: { basic: { properties: [] }, custom: { properties: [leaf('custom.policy')] } } },
+			leaf('note'),
+		] as never[];
+		const params = [descriptor({ field: 'profile' }), descriptor({ field: 'custom.policy', default: 'block' }), descriptor({ field: 'note', default: 'n' })];
+		const names = (config: Record<string, unknown>) =>
+			pipelineExampleParams({ profile: 'g_1.profile', policy: 'g_1.custom.policy', note: 'g_1.note' }, [{ id: 'g_1', provider: 'g', config }], () => params, () => properties).map((p) => p.name);
+		assert.deepEqual(names({ profile: 'basic', custom: { policy: 'warn' } }), ['profile', 'note']);
+		assert.deepEqual(names({}), ['profile', 'note'], "the selector's default chooses when the config does not");
+		assert.deepEqual(names({ profile: 'custom' }), ['profile', 'policy', 'note']);
 	});
 
 	it('answers nothing for a pipeline without a parameters map', () => {

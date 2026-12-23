@@ -44,7 +44,7 @@ from rocketlib import warning
 from rocketride.types.client import AppManifestEntry
 
 from .audience import AudienceError, org_audience, team_audience
-from .roots import team_name_key
+from .roots import team_name_key, team_name_new_key
 
 #: One app entry as the SDK's ``AppManifestEntry`` declares it: what
 #: ``AccountInfo.apps`` validates each entry against at sign-in, and what the
@@ -783,7 +783,10 @@ def team_id_of_name(account_info: AccountInfo, name: str) -> str:
     The id of the caller's team called ``name``, matched ignoring case (plan 2.5).
 
     Names compare by ``roots.team_name_key``, the key the teams table is
-    unique on, so ``@development`` and ``@Development`` are one team. Only the
+    unique on, so ``@development`` and ``@Development`` are one team. A name
+    that matches none that way is read by ``roots.team_name_new_key``, the key
+    a new team's name is compared by, so a name typed with a decomposed ``é``
+    (as macOS writes file names) finds the team stored with a composed one. Only the
     caller's own membership is consulted, so another org's names are
     inexpressible by construction.
 
@@ -798,11 +801,15 @@ def team_id_of_name(account_info: AccountInfo, name: str) -> str:
     """
     org = getattr(account_info, 'organization', None) or {}
     teams = org.get('teams') if isinstance(org, dict) else getattr(org, 'teams', None)
-    key = team_name_key(name)
-    matches = []
-    for team in teams or []:
-        team_id = team.get('id') if isinstance(team, dict) else getattr(team, 'id', None)
-        team_name = team.get('name') if isinstance(team, dict) else getattr(team, 'name', None)
-        if team_id and team_name_key(team_name or '') == key:
-            matches.append(str(team_id))
-    return matches[0] if len(matches) == 1 else ''
+    # The stored key first: a team it finds is found as before, whatever other encodings of its name exist
+    for key_of in (team_name_key, team_name_new_key):
+        key = key_of(name)
+        matches = []
+        for team in teams or []:
+            team_id = team.get('id') if isinstance(team, dict) else getattr(team, 'id', None)
+            team_name = team.get('name') if isinstance(team, dict) else getattr(team, 'name', None)
+            if team_id and key_of(team_name or '') == key:
+                matches.append(str(team_id))
+        if matches:
+            return matches[0] if len(matches) == 1 else ''
+    return ''

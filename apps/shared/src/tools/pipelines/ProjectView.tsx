@@ -62,7 +62,7 @@ import type { SourceKind } from './panels/deploy/sourceKind';
 import { sourceInputLanes } from './panels/params/callBody';
 import { paramTargetProviders, pipelineExampleParams } from './panels/params/callExamples';
 import { watchOpenNode } from './openNodeRequest';
-import type { ServiceParamDescriptor } from 'rocketride';
+import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
 
 
 // =============================================================================
@@ -445,7 +445,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 	// each (a failure is asked again when the catalog or the map changes). The
 	// values are the API Params page's own rule (pipelineExampleParams).
 
-	const [fetchedParams, setFetchedParams] = useState<Record<string, ServiceParamDescriptor[]>>({});
+	const [fetchedParams, setFetchedParams] = useState<Record<string, { params: ServiceParamDescriptor[]; properties?: ServiceProperty[] }>>({});
 	const askedParamsRef = useRef(new Set<string>());
 	// A definition that lands after the view is gone is dropped
 	const mountedRef = useRef(true);
@@ -466,7 +466,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			askedParamsRef.current.add(provider);
 			handleGetNodeSchema(provider).then(
 				(definition) => {
-					if (mountedRef.current) setFetchedParams((prev) => ({ ...prev, [provider]: (definition?.params as ServiceParamDescriptor[] | undefined) ?? [] }));
+					if (mountedRef.current) setFetchedParams((prev) => ({ ...prev, [provider]: { params: (definition?.params as ServiceParamDescriptor[] | undefined) ?? [], properties: definition?.properties as ServiceProperty[] | undefined } }));
 				},
 				() => {
 					askedParamsRef.current.delete(provider);
@@ -474,7 +474,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			);
 		}
 	}, [targetedProviders, servicesJson, getNodeSchema, handleGetNodeSchema]);
-	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, (provider) => servicesJson?.[provider]?.params ?? fetchedParams[provider]), [project?.parameters, components, servicesJson, fetchedParams]);
+	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, (provider) => servicesJson?.[provider]?.params ?? fetchedParams[provider]?.params, (provider) => servicesJson?.[provider]?.properties ?? fetchedParams[provider]?.properties), [project?.parameters, components, servicesJson, fetchedParams]);
 
 	// --- Mode switch ---------------------------------------------------------
 

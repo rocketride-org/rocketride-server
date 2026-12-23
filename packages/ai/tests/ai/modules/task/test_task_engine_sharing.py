@@ -76,6 +76,7 @@ from ai.modules.task.engine_key import (
     stack_order,
     written_config_digest,
 )
+from ai.modules.task.task_conn import TaskConn
 from ai.modules.task.task_engine import TaskEngine, component_facts
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, Resolution, TaskServer
 from ai.modules.task.types import EngineState, TaskError
@@ -2611,6 +2612,27 @@ async def test_an_owner_may_stop_the_engine_their_key_names(sys_permissions=()):
         await TaskCommands.on_rrext_engine_stop(conn, {'arguments': {'engineKey': 'abc:someone-else'}})
     conn.verify_team_permission.assert_called_once_with('someone-else', 'task.control')
     assert conn._server.stop_engine.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'granted, stops', [(['task.monitor'], False), (['task.data'], False), (['task.control'], True)]
+)
+async def test_an_owners_key_stops_their_engine_only_with_task_control(granted, stops):
+    """A key acts with what it was granted: the owner's identity on it does not stop the owner's engine."""
+    conn = _conn([])
+    conn._account_info = _account('ops-1')
+    conn._account_info.organization['teams'][0]['permissions'] = granted
+    conn.has_permission = lambda perm: TaskConn.has_permission(conn, perm)
+    conn.verify_permission = lambda perm: TaskConn.verify_permission(conn, perm)
+    request = {'arguments': {'engineKey': 'abc:ops-1'}}
+    if stops:
+        await TaskCommands.on_rrext_engine_stop(conn, request)
+        conn._server.stop_engine.assert_awaited_once_with('abc:ops-1', 'ops')
+    else:
+        with pytest.raises(PermissionError, match='task.control'):
+            await TaskCommands.on_rrext_engine_stop(conn, request)
+        conn._server.stop_engine.assert_not_awaited()
 
 
 @pytest.mark.asyncio
