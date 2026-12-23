@@ -46,6 +46,8 @@ jobs:
           node-version: 20
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Check generated Profiles tables
+        run: python3 scripts/gen-node-profiles.py --check
       - name: Build docs
         run: node scripts/build.js docs:build
       - name: Check docs export drift

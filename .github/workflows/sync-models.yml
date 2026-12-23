@@ -177,7 +177,27 @@ jobs:
         id: profiles
         if: always()
         shell: bash
-        run: python scripts/gen-node-profiles.py
+        run: |
+          set +e
+          python scripts/gen-node-profiles.py 2>&1 | tee /tmp/profiles.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            # Tell the reviewer in the PR body: the manifests may be updated while a README is not.
+            {
+              echo 'SYNC_OUTPUT<<SYNC_EOF'
+              echo "$SYNC_OUTPUT"
+              echo
+              echo '## README Profiles tables: regeneration FAILED'
+              echo
+              echo 'The manifests in this PR may be updated while some READMEs are not. Fix the input, then re-run the sync or run `python scripts/gen-node-profiles.py`.'
+              echo
+              echo '```'
+              cat /tmp/profiles.log
+              echo '```'
+              echo 'SYNC_EOF'
+            } >> "$GITHUB_ENV"
+          fi
+          exit "$rc"
 
       # A PR opened with GITHUB_TOKEN holds its CI for "Approve workflows to run"; an App
       # token's PR starts CI itself. Minted after the sync steps so their code can't read it.

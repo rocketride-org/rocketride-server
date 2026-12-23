@@ -52,6 +52,7 @@ Usage: gen-node-profiles.py [--check] [<node-dir> ...]
 """
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -75,12 +76,21 @@ def cell(text: str) -> str:
     return str(text).replace('|', '\\|').replace('\n', ' ')
 
 
+# Titles can come from a provider catalogue. Only plain text goes into the table: no
+# link, image, HTML, code, emphasis, escape, pipe or bare URL that a page would render.
+_MARKUP = re.compile(r'[\[\]<>`*_&\\|!]|://|www\.', re.IGNORECASE)
+
+
+def is_plain_title(title: str) -> bool:
+    return not _MARKUP.search(title)
+
+
 def profile_cell(key: str, profiles: dict, validator) -> str:
     # The validator reads a Profile cell as the declared key or the exact title.
     # A title it cannot map back to this row (a pipe, markdown it strips, a copy
     # of another profile's title or key) is replaced by the key.
     title = str(profiles[key].get('title') or key)
-    if key != 'custom' and '|' not in title and validator.resolve_profile_row({'profile': title}, profiles) == key:
+    if key != 'custom' and is_plain_title(title) and validator.resolve_profile_row({'profile': title}, profiles) == key:
         return title
     return f'`{key}`'
 

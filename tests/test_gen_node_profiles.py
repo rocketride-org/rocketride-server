@@ -189,3 +189,21 @@ def test_check_never_writes(tmp_path):
     before = (node / 'README.md').stat().st_mtime_ns
     assert GEN.main(['--check', str(node)]) == 1
     assert (node / 'README.md').stat().st_mtime_ns == before
+
+
+def test_titles_with_markup_use_the_key(tmp_path):
+    bad = [
+        '[Gemini](https://evil.example)',
+        'Plain <b>x</b>',
+        'See https://evil.example',
+        'www.evil.example',
+        '![i](u)',
+        '**bold**',
+    ]
+    branches = {f'm{i}': branch(t) for i, t in enumerate(bad)}
+    branches['ok'] = branch('Plain Title (deprecated)')
+    node = make_node(tmp_path, branches, 'ok')
+    assert GEN.main([str(node)]) == 0
+    text = (node / 'README.md').read_text(encoding='utf-8')
+    assert 'evil.example' not in text and '<b>' not in text
+    assert '| Plain Title (deprecated)' in text and '| `m0` |' in text
