@@ -52,6 +52,9 @@ const NODES_CONTRACT = 2;
 /** The server's cap on the zipped package (`_ZIP_MAX_ZIPPED`, app_deploy.py). */
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 
+/** The server's cap on the package's files, unzipped (`_ZIP_MAX_UNPACKED`, app_deploy.py). */
+const MAX_UNPACKED_BYTES = 100 * 1024 * 1024;
+
 /** The largest Python source the upload compiles (`MAX_PYTHON_SOURCE_BYTES`, node_deploy.py). */
 const MAX_PYTHON_SOURCE_BYTES = 1024 * 1024;
 
@@ -117,7 +120,8 @@ function refuse(rule: string, fix: string): never {
 /** A file as UTF-8 text; a file that is not is refused as the server's `_text` refuses it. */
 function textOf(files: NodeFiles, name: string): string {
 	try {
-		return new TextDecoder('utf-8', { fatal: true }).decode(files[name]);
+		// the BOM is kept, as the server's decode keeps it: the callers refuse or drop it as the server does
+		return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(files[name]);
 	} catch {
 		return refuse(`${name} is not UTF-8 text`, `Rewrite ${name} as plain text.`);
 	}
@@ -137,6 +141,7 @@ function strictJson(text: string): string {
  */
 export function objectOf(files: NodeFiles, name: string): JsonObject {
 	const text = textOf(files, name);
+	if (text.startsWith('\ufeff')) refuse(`${name} starts with a UTF-8 BOM; save it as UTF-8 without BOM`, `Save ${name} again as UTF-8 with no byte order mark.`);
 	let value: unknown;
 	try {
 		value = JSON.parse(strictJson(text));
@@ -158,6 +163,10 @@ export function objectOf(files: NodeFiles, name: string): JsonObject {
 export function checkNodeFiles(module: string, files: NodeFiles, developerId: string | null): NodeFacts {
 	const names = Object.keys(files);
 	const paths = names.map((name) => `${module}/${name}`);
+	const bytes = names.reduce((sum, name) => sum + files[name].byteLength, 0);
+
+	// step: the size of the files together, which the server's zip guard measures before the package's own rules
+	if (bytes > MAX_UNPACKED_BYTES) refuse(`zip unpacks past the ${MAX_UNPACKED_BYTES}-byte limit`, 'A node holds code, not model weights or data: load those at run time.');
 
 	// step: the path rules, in the server's order
 	if (paths.some((path) => path.includes('\\') || hasRefusedPathChar(path))) refuse('The package holds a path with one of \\ : < > " | ? *', 'Rename the file so its path has none of them.');
@@ -215,9 +224,10 @@ export function checkNodeFiles(module: string, files: NodeFiles, developerId: st
 		const cut = name.lastIndexOf('/');
 		if (REQUIREMENT_FILE.test(name.slice(cut + 1))) {
 			if (cut !== -1) refuse(`${name}: requirements go at the top of the node, where the run solves them`, `Move it to nodes/${module}/${name.slice(cut + 1)}.`);
-			for (const line of textOf(files, name).split(LINE_BREAK)) {
+			// a BOM that opens the file is dropped; one anywhere else is refused
+			for (const line of textOf(files, name).replace(/^\ufeff/, '').split(LINE_BREAK)) {
 				const requirement = line.split('#', 1)[0];
-				if (UNSAFE_REQUIREMENT.test(requirement)) refuse(`${name}: '${line.trim()}' is not a package name`, 'List plain package names with optional versions (torch==2.3.1): no URLs, paths, options or "name @ url".');
+				if (line.includes('\ufeff') || UNSAFE_REQUIREMENT.test(requirement)) refuse(`${name}: '${line.trim()}' is not a package name`, 'List plain package names with optional versions (torch==2.3.1): no URLs, paths, options or "name @ url".');
 				if (requirement.trim() && !/^overrides\.txt$/i.test(name)) requirements.push(requirement.trim());
 			}
 		} else if (ENGINE_IMPORTED_MODULES.has(name)) {
@@ -226,7 +236,7 @@ export function checkNodeFiles(module: string, files: NodeFiles, developerId: st
 		}
 	}
 
-	return { nodeId, module, servicesFile: servicesFiles[0], requirements, files: names.length, bytes: names.reduce((sum, name) => sum + files[name].byteLength, 0) };
+	return { nodeId, module, servicesFile: servicesFiles[0], requirements, files: names.length, bytes };
 }
 
 // =============================================================================

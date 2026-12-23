@@ -1788,6 +1788,8 @@ test('the finish rule asks once for a test run of a saved pipeline, and takes on
 	await send({ name: 'x', objectId: '1', result_types: { out: 'text' }, out: [''] });
 	assert.match(rule.checksLine(), /test run returned nothing/, 'a reply with nothing in it is not called OK');
 	assert.deepEqual(rule.results().find((c) => c.step === 'test run')?.status, 'not_run', 'the card shows the same verdict');
+	await rule.endWave([{ tool: 'try_sample', args: { token: MINE, file: 'a.jpg' }, result: '{"text":["{\\"error\\": \\"Traceback… (cut)' }]);
+	assert.match(rule.checksLine(), /test run failed/, 'a reply cut inside its error is not called OK');
 	await send({ text: ['{"error": "404 from the API"}'] }, `${TRACE_MARK}, in the order steps received data:`);
 	assert.match(rule.unchecked() ?? '', /its last run failed: 404 from the API/);
 	assert.match(rule.checksLine(), /test run failed/);
@@ -1908,8 +1910,10 @@ function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER
 
 test("Auto stops the conversation's own run after a fresh status read, and refuses any other: one it did not start, a gone status, another team", async () => {
 	const runs = new Map([[OTHER, OTHER_RUN]]);
+	let during = (): unknown => undefined;
 	const { client, calls } = scriptedClient({
 		use: () => {
+			during();
 			runs.set(MINE, MINE_RUN);
 			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false, converged: 'started' };
 		},
@@ -1941,6 +1945,10 @@ test("Auto stops the conversation's own run after a fresh status read, and refus
 		'the status was read again right before the call'
 	);
 	assert.equal(asked.cards.length, 0, 'Auto showed no card');
+
+	during = () => vfs.write('pipelines/chat.pipe', '{}');
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	assert.equal(ledger.owned({ token: MINE })?.path, undefined, 'a file saved while use was out is not the one its run loaded');
 });
 
 test('with runStops on in Ask mode, terminate stops its own run with no card after a fresh status read and shows a card for any other; Auto still refuses the other', async () => {
@@ -4012,9 +4020,11 @@ test("ask_sample starts an upload pipeline of its own and ends the turn on its p
 
 test("deleting a chat removes its own samples and no other chat's", async () => {
 	const root = '.node-storage/org1/agent-samples';
-	const { gone, fs } = sampleStore({ '.node-storage': [{ name: 'org1', type: 'dir' }], [root]: [{ name: 'a', type: 'dir' }, { name: 'ab', type: 'dir' }] });
+	// a server with no organizations keeps them one folder up
+	const bare = '.node-storage/agent-samples';
+	const { gone, fs } = sampleStore({ '.node-storage': [{ name: 'org1', type: 'dir' }, { name: 'agent-samples', type: 'dir' }], [root]: [{ name: 'a', type: 'dir' }, { name: 'ab', type: 'dir' }], [bare]: [{ name: 'a', type: 'dir' }] });
 	await deleteSamples(fs as unknown as RocketRideClient, 'a');
-	assert.deepEqual(gone, [`${root}/a`]);
+	assert.deepEqual(gone, [`${root}/a`, `${bare}/a`]);
 });
 
 test('a traced request says what each step received and which wired inputs stayed empty', async () => {
@@ -4143,6 +4153,8 @@ test('check_node stops on a .env and on a key, token or password in any file', a
 	const hex = '0a1b2c3d4e5f60718293a4b5c6d7e8f9';
 
 	await assert.rejects(checkWith('.env', 'A=1'), /\.env file: a node never ships one/);
+	await assert.rejects(checkWith('logo.png', '\uFFFDPNG'), /logo\.png is not a text file/);
+	await assert.rejects(checkWith('services.dev.json', '\uFEFF{}'), /starts with a UTF-8 BOM/);
 	const python = [`URL = 'https://api.test/?key=sk-${'a1'.repeat(12)}'`, `HF = 'hf_${'aB3'.repeat(11)}'`, `login(password='${hex}')`, `t = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.${hex}"`, `url = "https://api.test/v1?api_key=${hex}"`, 'h = {"Authorization": "Basic YWRtaW46YWRtaW4="}', `h = {"Authorization": "Bearer ${hex}"}`, `os.environ.setdefault("API_KEY", "${hex}")`];
 	for (const line of python) await assert.rejects(checkWith('helper.py', `# one\n${line}\n`), /helper\.py line 2/, line);
 	await assert.rejects(checkWith('notes.json', `[{ "name": "api_key", "type": "string", "default": "${hex}" }]`), /notes\.json line 1/);
@@ -4180,10 +4192,10 @@ test('every starter passes check_node as created, and what the checker finds is 
 		);
 	}
 
-	// step: a tags node whose handler's signature spans lines is read right; the undeclared import and the wrong config are reported
+	// step: a tags node whose handler's signature spans lines is read right, with its return type and its try/finally; the undeclared import and the wrong config are reported
 	const root = 'nodes/acme__my_web_api';
 	ws.files.set(`${root}/services.json`, (ws.files.get(`${root}/services.json`) as string).replace('"lanes": { "text"', '"lanes": { "tags"'));
-	ws.files.set(`${root}/IInstance.py`, 'import yaml\nfrom rocketlib import IInstanceBase\n\n\nclass IInstance(IInstanceBase):\n    def writeTag(\n        self,\n        tag,\n    ) -> None:\n        self.instance.writeText(self.config.url)\n        self.preventDefault()\n');
+	ws.files.set(`${root}/IInstance.py`, 'import yaml\nfrom rocketlib import IInstanceBase\n\n\nclass IInstance(IInstanceBase):\n    def writeTag(\n        self,\n        tag,\n    ) -> dict[str, str]:\n        try:\n            self.instance.writeText(self.config.url)\n            self.preventDefault()\n        finally:\n            pass\n');
 	const said = await toolOf(nodes, 'publish_node').execute({
 		folder: root,
 		message: 'Tags',
@@ -4201,7 +4213,9 @@ test("the upload rules check_node repeats are still the server's", () => {
 	for (const sentence of sentences) assert.ok(server.includes(sentence), `node_deploy.py no longer says: ${sentence}`);
 	for (const rule of ['MAX_PYTHON_SOURCE_BYTES = 1024 * 1024', "'IInstance.py', 'IInstance/__init__.py'", "'IGlobal', 'IEndpoint', 'IValidator'", String.raw`^\s*[-.~]|[/\\@]|\bfile:`, String.raw`(requirement[^/]*|overrides)\.txt`, String.raw`services.*\.json`, '[a-z][a-z0-9_]*']) assert.ok(ours.includes(rule) && server.includes(rule), `not in both files: ${rule}`);
 	assert.ok(ours.includes('NODES_CONTRACT = 2;') && /^CONST_NODES_CONTRACT = 2$/m.test(read('packages/ai/src/ai/constants.py')));
-	assert.ok(ours.includes('MAX_ZIP_BYTES = 50 * 1024 * 1024;') && /^_ZIP_MAX_ZIPPED = 50 \* 1024 \* 1024\b/m.test(read('packages/ai/src/ai/account/app_deploy.py')));
+	const guard = read('packages/ai/src/ai/account/app_deploy.py');
+	assert.ok(ours.includes('MAX_ZIP_BYTES = 50 * 1024 * 1024;') && /^_ZIP_MAX_ZIPPED = 50 \* 1024 \* 1024\b/m.test(guard));
+	assert.ok(ours.includes('MAX_UNPACKED_BYTES = 100 * 1024 * 1024;') && /^_ZIP_MAX_UNPACKED = 100 \* 1024 \* 1024\b/m.test(guard));
 });
 
 

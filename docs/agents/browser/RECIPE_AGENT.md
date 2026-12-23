@@ -30,7 +30,7 @@ Every tool takes the same `control` entry with `"classType": "tool"`. Read a too
 
 ## Memory
 
-`memory_internal` holds what the agent works with during one run. `memory_persistent` keeps things between runs. Each chat call you make with the client stands alone, so a second call that asks about the first is not a fair test of memory: don't rebuild because of it.
+`memory_internal` holds what the agent works with during one run. `memory_persistent` stores nothing for chat calls today: to continue a conversation, send the history with each question. Each chat call you make with the client stands alone, so a second call that asks about the first is not a fair test of memory: don't rebuild because of it.
 
 ## Testing
 

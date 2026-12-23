@@ -178,7 +178,7 @@ where an operator will see it; streaming large payloads and carrying binary;
 secrets; dependency declaration; testing under `./builder` and against a live
 pipeline; the deploy-server environment checklist; config versioning; and
 promoting a local node into the catalog. Carry over verbatim the two traps that
-already score 8–9, corrected for today's rule (`scaffold_node` writes a local node, which a store app
+already score 8–9, corrected for today's rule (`scaffold_node` returns the files of a local node for the caller to write, which a store app
 cannot use until it is published; a custom node ships in a store app's pipeline once it is public, after review).
 
 **2. AC's holes are all wire-level** and belong in one new section of

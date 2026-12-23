@@ -48,6 +48,7 @@ import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
 import { PUBLISH_NODE } from './approval';
 import { checkNode, report, secretLines } from './checkNode';
 import { messageOf, requireClient, textArg, workspacePath, type ClientGetter } from './common';
+import { isText } from './filesystem';
 import { checkNodeFiles, packNodeFiles, type NodeFacts, type NodeFiles } from './nodePackage';
 import { NODE_TEMPLATES } from './nodeTemplates.generated';
 
@@ -101,7 +102,7 @@ Example: publish_node { "folder": "nodes/acme__echo", "message": "First version"
  * @returns The folder's name under nodes/, which is the node's module.
  * @throws When `folder` is missing or names anything but one folder under nodes/.
  */
-function folderArg(args: Record<string, unknown>): string {
+export function folderArg(args: Record<string, unknown>): string {
 	const raw = textArg(args, 'folder');
 	if (!raw) throw new Error('folder is required. Pass the node folder, such as "nodes/acme__echo"; list_workspace shows them.');
 	const parts = workspacePath(raw).split('/');
@@ -142,7 +143,7 @@ async function readNodeFolder(vfs: IWorkspaceFileSystem, module: string): Promis
 	const files: Record<string, Uint8Array> = Object.create(null);
 	for (const path of paths) {
 		const content = await vfs.read(`${root}/${path}`);
-		if (typeof content !== 'string') throw new Error(`${root}/${path} is not a text file, and a node published from here holds text files only. Remove it, or load it at run time.`);
+		if (!isText(content)) throw new Error(`${root}/${path} is not a text file, and a node published from here holds text files only. Remove it, or load it at run time.`);
 		files[path] = encoder.encode(content);
 	}
 	return files;

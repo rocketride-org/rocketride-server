@@ -78,6 +78,8 @@ const MARKERS_LOAD_LIMIT_MS = 10_000;
 
 /** Why a run that answered with nothing in it is not a test. */
 const NO_RESULT = 'it returned no result';
+/** An error a cut reply still shows: the reply, or a text or answer of it, opens with a set "error". */
+const CUT_ERROR = /(?:^\{|[[,]\s*\{)\s*"error"\s*:(?!\s*(?:null|false|""))|[[,]\s*"\{\s*\\"error\\"\s*:(?!\s*(?:null|false|\\"\\"))/;
 
 const NOT_CHECKED = 'Not checked: the run stopped before a check passed after the last change.';
 
@@ -223,8 +225,8 @@ function isBlank(value: unknown): boolean {
  */
 function runError(text: string): string | undefined {
 	const reply = parsed(text);
-	// step: a long reply is cut, so it is JSON no more, and it held a result
-	if (!isJsonObject(reply)) return text.startsWith('{') ? undefined : NO_RESULT;
+	// step: a long reply is cut, so it is JSON no more: it held a result, unless what is left opens with an error
+	if (!isJsonObject(reply)) return !text.startsWith('{') ? NO_RESULT : CUT_ERROR.test(text) ? 'the reply was cut, and what is left of it holds an error' : undefined;
 	const lanes = { text: 'text', answers: 'answers', ...(isJsonObject(reply.result_types) ? reply.result_types : {}) };
 	const sent = Object.entries(lanes).flatMap(([field, type]) => (type === 'text' || type === 'answers' ? reply[field] : []));
 	const error = [reply, ...sent].map(errorIn).find((found) => found !== undefined);
@@ -711,12 +713,16 @@ function carriedNote(carried: CarriedWork | undefined, vfs: { version(path: stri
 		return inside.length > 0 && inside.every((file) => file.same);
 	});
 	const passed = known.filter(([, left]) => left === '').map(([target]) => target);
+	// step: a pipeline's check read the one file, so it still holds; an app's read the whole folder, of which only these files are known
+	const whole = passed.filter((target) => carried.files.has(target));
+	const part = passed.filter((target) => !carried.files.has(target));
 	const open = known.filter(([, left]) => left !== '').map(([target, left]) => `${target}: ${left}.`);
 	const unnamed = same.length > CARRIED_FILES_SHOWN ? ` and ${same.length - CARRIED_FILES_SHOWN} more` : '';
 	return [
 		[
 			`Earlier in this chat you created or changed these files, and nobody has changed them since: ${same.slice(-CARRIED_FILES_SHOWN).join(', ')}${unnamed}.`,
-			...(passed.length > 0 ? [`Checked and passing, which still holds: ${passed.join(', ')}.`] : []),
+			...(whole.length > 0 ? [`Checked and passing, which still holds: ${whole.join(', ')}.`] : []),
+			...(part.length > 0 ? [`Checked and passing when you last changed them, and your files there are as you left them (a file you did not change may differ): ${part.join(', ')}.`] : []),
 			...(same.length < files.length ? ['Other files you changed were changed again since, so check again after your changes.'] : []),
 			'Do not list the workspace, read the guides or read these files again only to confirm them: read just the file this message makes you change (a long one as several windows in one step).',
 			...(open.length > 0 ? [`For your information, when the last turn ended: ${open.join(' ')} Act on that only where this message calls for it.`] : []),

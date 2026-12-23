@@ -268,7 +268,7 @@ const SECRET_CHECK_MAX_CHARS = WRITE_MAX_BYTES;
  * Whether content is text Undo can put back and lines can be counted in. The store decodes every file as UTF-8, so a
  * binary file still reads as a string, with NUL or U+FFFD characters in it.
  */
-function isText(content: unknown): content is string {
+export function isText(content: unknown): content is string {
 	return typeof content === 'string' && !content.includes('\0') && !content.includes('\uFFFD');
 }
 

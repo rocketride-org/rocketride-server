@@ -36,4 +36,4 @@ webhook `tags` -> parse, parse `image` -> `rocketride.ocr` (config `{}`), ocr `t
 
 ## Testing
 
-You can send text with send, but you cannot upload a file. Test the text path yourself, then tell the user to try a real file in the pipeline's Playground, and say the file path is untested.
+You can send text with send, but you cannot upload a file. Test the text path yourself. For a photo, recording or video, ask_sample gets one from the user and try_sample sends it to your running pipeline. For any other file, tell the user to try a real one in the pipeline's Playground, and say the file path is untested.

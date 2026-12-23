@@ -13,7 +13,7 @@ Documents go in by upload: the user opens the storing pipeline's Playground and 
 ## Common changes
 
 - **Other embeddings:** change the embedding node in both places to the same model: the storing side and the asking side. For OpenAI: `rocketride.embedding_openai` with config `{ "connection": "OpenAI", "model": "text-embedding-3-small" }`. Vectors from different models do not mix, so use a new collection name and tell the user to upload the documents again.
-- **Hide personal data before storing:** put `rocketride.anonymize_text` (config `{}`) between parse and the splitter. Every `text` input of the splitter must come from it, or some text skips it. Documents stored earlier are unchanged.
+- **Hide personal data before storing:** put `rocketride.anonymize_text` (config `{}`) between parse and the splitter. Every `text` input of the splitter must come from it, or some text skips it. It takes `text` only, so parse's `table` lane still reaches the splitter as it is: remove that input when tables may hold personal data, and tell the user tables are then not stored. Documents stored earlier are unchanged.
 - **Scans and photos:** add `rocketride.ocr` between parse's `image` lane and the splitter's `text` input.
 - **Another vector database:** swap the store node on both sides for `qdrant`, `pinecone`, `chroma`, `postgres` or another one, with its connection name. Read its settings with getService.
 - **Passage size:** the splitter's `strlen` (characters, default 512).

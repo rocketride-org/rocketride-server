@@ -1122,7 +1122,7 @@ reference" in `ROCKETRIDE_typescript_API.md`. This form works only once the app
 is deployed: a dev preview refuses it unless `app.version` names a deployed
 version. While building, import the pipe
 (`import pipe from '../pipelines/summarizer.pipe'`) and run
-`use({ pipeline: pipe })`:
+`use({ pipeline: pipe })`. The example below is the deployed form:
 
 ```typescript
 import { useEffect, useState } from 'react';

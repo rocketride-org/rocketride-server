@@ -30,6 +30,8 @@ Photo or text in -> read it -> pull out facts -> save a row and return it. A sec
 }
 ```
 
+Behind an app where people correct the fields first (RECIPE_APP.md), leave `save_1` out: it inserts each row as soon as it is read. The app saves the corrected row itself.
+
 Ask later: chat `questions` -> `rocketride.rocketride_sql` with the same `table` and `scope`, an LLM on `control`, its `answers` -> `response_answers`.
 
 ## What to use for each step

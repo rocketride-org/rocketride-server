@@ -28,7 +28,7 @@ NODE_RULES.md has all of them with the reasons. The ones broken most:
 - "lanes" in services.json and the code must agree: a write<Lane> method for each input lane, self.instance.write<Lane>(...) for each output lane.
 - self.preventDefault() is the last line of each lane method, outside any try. Without it the input goes out next to your result.
 - Settings are self.settings.<name> in IInstance and self.config.<name> in IGlobal. A name that "properties" does not declare fails the run.
-- An image or audio file arrives in pieces: BEGIN, WRITE, END. Keep the template's writeImage as it is.
+- An image or audio file arrives in pieces: BEGIN, WRITE, END. Keep the template's writeImage as it is. The hf_model template's audio lane answers with an error when a model server runs the model.
 - An error that leaves a lane method fails the whole run. Catch it and send {"error": "..."}, as the templates do.
 - No key, token or password in any file or setting: read NODE_SECRETS.md.
 - Load a model or open a client once, in IGlobal.py beginGlobal, never in IInstance.

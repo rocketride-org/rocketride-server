@@ -45,6 +45,8 @@ import { requireClient, textArg, type ClientGetter } from './common';
 
 /** Where nodes keep files, as the user's own file list shows it: one folder per organization inside. */
 const NODE_STORAGE = '.node-storage';
+/** The folder of samples inside node storage: one folder per conversation inside. */
+const SAMPLES = 'agent-samples';
 /** The largest sample sent: what one fsReadMany call returns. */
 const MAX_BYTES = 32 * 1024 * 1024;
 /** The longest answer the model is shown. */
@@ -70,7 +72,8 @@ async function sampleFolders(client: RocketRideClient): Promise<Array<{ key: str
 	const folders: Array<{ key: string; path: string }> = [];
 	for (const org of (await client.fsListDir(NODE_STORAGE)).entries) {
 		if (org.type !== 'dir') continue;
-		const root = `${NODE_STORAGE}/${org.name}/agent-samples`;
+		// a server with no organizations keeps the samples at the top of node storage
+		const root = org.name === SAMPLES ? `${NODE_STORAGE}/${SAMPLES}` : `${NODE_STORAGE}/${org.name}/${SAMPLES}`;
 		// an org nobody uploaded a sample in has no such folder
 		const listed = await client.fsListDir(root).catch(() => ({ entries: [] }));
 		for (const entry of listed.entries) if (entry.type === 'dir') folders.push({ key: entry.name, path: `${root}/${entry.name}` });
@@ -93,7 +96,7 @@ function uploadPipeline(conversation: string): PipelineConfig {
 		components: [
 			{ id: 'dropper_1', provider: 'rocketride.dropper', config: { hideForm: true, mode: 'Source', type: 'rocketride.dropper' } },
 			{ id: 'parse_1', provider: 'rocketride.parse', config: {}, input: [{ lane: 'tags', from: 'dropper_1' }] },
-			{ id: 'filestore_1', provider: 'rocketride.filestore', config: { targetDir: `agent-samples/${conversation}`, onConflict: 'unique' }, input: LANES.map((lane) => ({ lane, from: 'parse_1' })) },
+			{ id: 'filestore_1', provider: 'rocketride.filestore', config: { targetDir: `${SAMPLES}/${conversation}`, onConflict: 'unique' }, input: LANES.map((lane) => ({ lane, from: 'parse_1' })) },
 			{ id: 'response_1', provider: 'rocketride.response_json', config: { laneName: 'json' }, input: [{ lane: 'json', from: 'filestore_1' }] },
 		],
 	};

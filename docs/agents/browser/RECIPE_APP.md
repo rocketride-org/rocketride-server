@@ -5,7 +5,7 @@ When the request says pull, read, detect, score, answer or draft, that step is t
 ## Order of work
 
 1. create_app (Dashboard for lists and queues, Blank otherwise). Its answer shows the starter `src/App.tsx`; don't read it again.
-2. Write the pipeline to `apps/<folder>/pipelines/<name>.pipe` (RECIPE_CHAIN.md: webhook `image` straight into the vision node, no parse or OCR). `extract_data` needs its own LLM node, wired by `control`; validate and check_app do NOT notice when it is missing. So never call the app ready before a run has answered: use the pipeline with that filepath, send it text like the photo would hold, read the fields that come back, terminate. An error or empty fields means it is not done.
+2. Write the pipeline to `apps/<folder>/pipelines/<name>.pipe` (RECIPE_CHAIN.md, without its `save_1` node so nothing is saved before the person corrects it: webhook `image` straight into the vision node, no parse or OCR). `extract_data` needs its own LLM node, wired by `control`; validate and check_app do NOT notice when it is missing. So never call the app ready before a run has answered: use the pipeline with that filepath, send it text like the photo would hold, read the fields that come back, terminate. An error or empty fields means it is not done. Text tests the extraction only, not the photo reading: for that, ask_sample then try_sample a real photo, or say the photo step is untested.
 3. Write the screen in one go, then check_app. Read RECIPE_UI.md (the look) and RECIPE_SCREEN.md (the structure and the shell components) first. Open ROCKETRIDE_UI_COMPONENTS.md only for a component it doesn't list.
 
 ## Call the pipeline from the screen
@@ -21,7 +21,8 @@ async function read(file: File) {
 	const { token } = await client.use({ pipeline: readPhoto as never, useExisting: true, ttl: 900 });
 	const bytes = new Uint8Array(await file.arrayBuffer());
 	const result = (await client.send(token, bytes, { name: file.name }, file.type || 'image/jpeg')) as Record<string, unknown> | undefined;
-	if (result?.error) throw new Error('The photo could not be read.');
+	const rows = (result?.answers as unknown[][] | undefined)?.[0];
+	if (result?.error || !rows?.length) throw new Error('The photo could not be read.');
 	return result?.answers; // extract_data gives [[{ field: value }]]
 }
 ```

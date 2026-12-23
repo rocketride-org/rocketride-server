@@ -34,6 +34,7 @@
 
 import { isJsonObject, redactText, workspacePath } from '../toolkits/common';
 import { stripAppsPrefix } from '../toolkits/inventory';
+import { folderArg } from '../toolkits/nodeTools';
 import { PIPELINE_METHODS } from '../toolkits/rocketrideClient';
 import type { SecretMarkers } from '../toolkits/secretMarkers';
 import { RefusedError, type AgentTool, type ToolAct, type ToolStep, type UserTime } from '../tools';
@@ -434,10 +435,13 @@ function writePaths(call: ToolCall): string[] {
 		case 'create_node':
 			return ['nodes'];
 		case 'check_node':
-		case 'publish_node': {
-			const folder = cleanPath(args.folder)[0]?.split('/').pop();
-			return folder ? [`nodes/${folder}`] : [];
-		}
+		case 'publish_node':
+			try {
+				return [`nodes/${folderArg(args)}`];
+			} catch {
+				// a folder the tool refuses holds nothing
+				return [];
+			}
 		// show_view refuses any path but apps/<folder> or a pipelines/ .pipe file, spelled as here, so the key is the view's own
 		case 'show_view':
 			return cleanPath(args.path);

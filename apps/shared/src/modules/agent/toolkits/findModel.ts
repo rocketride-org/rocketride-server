@@ -167,16 +167,22 @@ export class FindModelToolkit extends AgentToolkit {
 				() => null
 			)) as { id2label?: Record<string, string> } | null;
 			const known = Object.values(config?.id2label ?? {}).map(String);
-			const labels = known.map(plain);
+			// a label may list several names for one answer ("tabby, tabby cat")
+			const labels = known.flatMap((label) => [label, ...label.split(',')]).map(plain);
 			const needed = Array.isArray(args.needs) ? args.needs.filter((one): one is string => typeof one === 'string') : [];
-			const missing = needed.filter((one) => !labels.some((label) => ` ${label} `.includes(` ${plain(one)} `)));
+			const inside = (one: string): boolean => labels.some((label) => ` ${label} `.includes(` ${plain(one)} `));
+			const missing = needed.filter((one) => !inside(one));
+			// "dog" inside "hot dog" is not the answer "dog": said, not counted as covered
+			const partial = needed.filter((one) => inside(one) && !labels.includes(plain(one)));
 			const answers = known.length
 				? `\nIt can only answer one of ${known.length} labels, such as: ${known
 						.slice(0, LABELS_SHOWN)
 						.map((label) => label.replace(/\s+/g, ' ').slice(0, LABEL_CHARS))
 						.join(', ')}`
 				: '\nIts config lists no labels.';
-			const gap = needed.length && known.length ? (missing.length ? `\nNOT among its labels: ${missing.join(', ')}. It would name something else for these, and sound sure.` : '\nEvery answer you need is among its labels.') : '';
+			const absent = missing.length ? `\nNOT among its labels: ${missing.join(', ')}. It would name something else for these, and sound sure.` : '';
+			const unsure = partial.length ? `\nOnly part of a longer label, which may mean something else: ${partial.join(', ')}. Check the labels.` : '';
+			const gap = needed.length && known.length ? absent + unsure || '\nEvery answer you need is among its labels.' : '';
 			return `${facts}${answers}${gap}\n\nModel card (written by its author):\n${
 				card
 					.replace(/^---[\s\S]*?\n---\n/, '')

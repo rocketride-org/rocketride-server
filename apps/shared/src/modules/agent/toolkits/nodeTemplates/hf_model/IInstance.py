@@ -10,6 +10,9 @@ class IInstance(IInstanceBase):
 
     def _answer(self, inputs):
         try:
+            # raw audio bytes cannot be sent to a model server: only a model the engine loads itself takes them
+            if isinstance(inputs, bytes) and hasattr(self.IGlobal.pipe, '_client'):
+                raise ValueError('audio is not supported when a model server runs the model')
             out = self.IGlobal.pipe(inputs)
         except Exception as e:
             out = {'error': str(e)[:300]}

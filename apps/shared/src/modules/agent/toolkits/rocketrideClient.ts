@@ -365,6 +365,7 @@ export class RocketRideClientToolkit extends AgentToolkit {
 		const given = paramsOf(args.params);
 		const { owner, fn } = resolveMethod(requireClient(this.client), method);
 		const { params, path } = await withPipelineFile(method, given, this.vfs);
+		const version = path === undefined ? undefined : this.vfs.version(path);
 		const shaped = method === 'chat' ? chatParams(params) : params;
 		// step: a run the agent starts records its flow, so each answer can say what every step received
 		const clientParams = method === 'use' && isJsonObject(shaped[0]) && isJsonObject(shaped[0].pipeline) && shaped[0].pipelineTraceLevel === undefined ? [{ ...shaped[0], pipelineTraceLevel: AGENT_TRACE_LEVEL }, ...shaped.slice(1)] : shaped;
@@ -377,7 +378,9 @@ export class RocketRideClientToolkit extends AgentToolkit {
 				const run = this.runs?.owned(byToken(sentTo(method, clientParams)));
 				const from = run?.logSeq;
 				const result = await this.call(method, clientParams, () => fn.apply(owner, clientParams));
-				await this.runs?.afterCall(method, actParams, result);
+				// step: a file saved since it was read is not what the run loaded, so the run is recorded as a run of no file
+				const loaded = path === undefined || this.vfs.version(path) === version ? actParams : clientParams;
+				await this.runs?.afterCall(method, loaded, result);
 				return resultText(method, result, this.hide) + (await this.traceNote(run, from, result));
 			},
 		};

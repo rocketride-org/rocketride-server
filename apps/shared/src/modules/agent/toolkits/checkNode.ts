@@ -161,8 +161,10 @@ function signatureOf(lines: PyLine[], at: number): { params: string[]; end: numb
 	do {
 		for (const c of lines[end].code) {
 			if ('([{'.includes(c)) depth++;
-			else if (')]}'.includes(c)) depth--;
-			else if (depth === 1) text += c;
+			else if (')]}'.includes(c)) {
+				// the list is closed: a return annotation after it holds no parameter
+				if (--depth === 0) break;
+			} else if (depth === 1) text += c;
 		}
 	} while (depth > 0 && ++end < lines.length);
 	const params = text.split(',').map((p) => p.trim().split(/[:=]/)[0].trim());
@@ -556,7 +558,12 @@ export function checkNode(facts: NodeFacts, files: NodeFiles): NodeProblem[] {
 				if (/^\s*(except|else|finally)\b/.test(l.code) && tries.length && l.indent === tries[tries.length - 1]) tries.pop();
 				if (/^\s*try\s*:/.test(l.code)) tries.push(l.indent);
 				if (/\bpreventDefault\s*\(/.test(l.code)) {
-					if (tries.length) error('Y6', ifile, l.n, `${ifile} line ${l.n}: self.preventDefault() is inside a try block. It works by raising, so "except" swallows it and the input is passed on too. Move it after the try/except, as the last line of ${m.name}.`);
+					// a try with no except (try/finally) lets the raise through
+					const caught = tries.some((indent) => {
+						const after = m.body.slice(i + 1).find((x) => x.indent >= 0 && x.indent <= indent && !/^\s*(else|finally)\b/.test(x.code));
+						return after?.indent === indent && /^\s*except\b/.test(after.code);
+					});
+					if (caught) error('Y6', ifile, l.n, `${ifile} line ${l.n}: self.preventDefault() is inside a try block. It works by raising, so "except" swallows it and the input is passed on too. Move it after the try/except, as the last line of ${m.name}.`);
 					const next = m.body.slice(i + 1).find((x) => x.indent >= 0);
 					if (next && next.indent === l.indent && !/^\s*(el)?if\b|^\s*else\b|^\s*except\b|^\s*finally\b/.test(next.code)) warning('Y7', ifile, next.n, `${ifile} line ${next.n} comes after self.preventDefault() and never runs: preventDefault stops the method. Move that line above it.`);
 				}

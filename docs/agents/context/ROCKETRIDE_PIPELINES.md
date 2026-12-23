@@ -1672,7 +1672,7 @@ The Qdrant server and its key are not in the file, and neither is the OpenAI key
 two connections, `Qdrant` and `OpenAI`. Set them up in two steps:
 
 1. In Settings > Agent Connections, add a Qdrant connection named `Qdrant` that allows the
-   collection `documents`, and an OpenAI connection named `OpenAI` that allows `gpt-5` (a new
+   collection `documents`, and an OpenAI connection named `OpenAI` that allows `gpt-6.2-sol` (a new
    one allows every model). A team admin or workspace admin may add them for a team or the
    workspace instead; a run finds yours first, then your home team's, then the workspace's.
 2. Validate the pipeline: each entry of `credentials[]` must be `bound`.

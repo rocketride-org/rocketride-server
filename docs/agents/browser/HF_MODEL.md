@@ -18,7 +18,7 @@ Built in already: ocr, caption, detect, detect_segment, audio_transcribe; ner an
 
 find_model { "search": "bird species", "task": "image-classification" }, then find_model { "model": "<id>", "needs": ["blue jay", "robin", "house finch"] } with answers this user will really meet. **A model that lacks an answer names something else and sounds 99% sure**, so drop it if any common one is missing. Also drop it unless:
 
-- task is image-classification, object-detection, image-segmentation, automatic-speech-recognition, text-classification, token-classification, summarization or translation
+- task is image-classification, object-detection, image-segmentation, automatic-speech-recognition (not on RocketRide Cloud: section 4), text-classification, token-classification, summarization or translation
 - library transformers, not gated, under 600M parameters, no trust_remote_code
 - it states a license; tell the user which
 
@@ -30,7 +30,7 @@ create_node { "template": "hf_model", "name": "hf_model", "title": "Hugging Face
 
 ## 4. The pipeline
 
-Images come straight from the webhook's image lane; audio from its audio lane. The answer is JSON on the text lane, such as [{"label": ["cat"], "score": [0.97]}]. A label may be a list or a plain string: handle both.
+Images come straight from the webhook's image lane. Audio from its audio lane does not run on RocketRide Cloud, where a model server runs the model and the answer is {"error": "audio is not supported..."}: use audio_transcribe for speech, and tell the user other sound models do not run there. The answer is JSON on the text lane, such as [{"label": ["cat"], "score": [0.97]}]. A label may be a list or a plain string: handle both.
 
 ```
 { "id": "hf_1", "provider": "<the provider create_node returned>",

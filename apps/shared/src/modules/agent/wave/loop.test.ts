@@ -492,7 +492,7 @@ test('deploy_app and publish_node wait for an earlier edit of their folder in th
 			events.push(`${name} end`);
 			return 'ok';
 		});
-	const wave = plan(['edit_file', { path: 'apps/daybook-ui/src/App.tsx', n: 0 }], ['deploy_app', { app: 'daybook-ui' }], ['publish_app', { app: 'daybook-ui' }], ['edit_file', { path: 'nodes/acme__dict/words.py', n: 1 }], ['publish_node', { folder: 'acme__dict' }]);
+	const wave = plan(['edit_file', { path: 'apps/daybook-ui/src/App.tsx', n: 0 }], ['deploy_app', { app: 'daybook-ui' }], ['publish_app', { app: 'daybook-ui' }], ['edit_file', { path: 'nodes/acme__dict/words.py', n: 1 }], ['publish_node', { folder: 'nodes/acme__dict/.' }]);
 	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [edit, held('deploy_app'), held('publish_app'), held('publish_node')]);
 	assert.ok(at(events, 'write 0') < at(events, 'deploy_app start'), 'the deploy packed the app after the edit');
 	assert.ok(at(events, 'deploy_app end') < at(events, 'publish_app start'), 'the publish picked a version after the deploy');
