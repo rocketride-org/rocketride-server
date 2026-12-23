@@ -17,14 +17,17 @@ If you do not have a `.pipe` file yet, build one first with the
 
 ## Versions on this page
 
-Every command and snippet here was written for these versions. Pin them in your
+Every command and snippet here was written for these versions. They are the
+upcoming 4.0 release and are not published yet: PyPI and npm have `rocketride`
+1.7.0 and the newest engine image is 3.7.0. Until 4.0 is out, the install
+commands below get those releases. Once it is out, pin the versions in your
 project so a later release does not change what you run.
 
-| Part | Version | Install |
+| Part | Written for | Install |
 | --- | --- | --- |
-| Engine (self-hosted) | 4.0.0 | `ghcr.io/rocketride-org/rocketride-engine:4.0.0` |
-| Python SDK and CLI | `rocketride` 2.0.0, Python 3.10 or newer | `python -m pip install "rocketride==2.0.0"` |
-| TypeScript SDK and CLI | `rocketride` 2.0.0 | `npm install rocketride@2.0.0` |
+| Engine (self-hosted) | 4.0 | `ghcr.io/rocketride-org/rocketride-engine:latest` |
+| Python SDK and CLI | `rocketride` 2.0, Python 3.10 or newer | `python -m pip install rocketride` |
+| TypeScript SDK and CLI | `rocketride` 2.0 | `npm install rocketride` |
 
 ## What runs in your app and what runs in the engine
 
@@ -59,7 +62,7 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 -v rocketride-data:/opt/data \
   -v rocketride-home:/home/rocketride \
   -e RR_APIKEY=rr_local \
-  ghcr.io/rocketride-org/rocketride-engine:4.0.0
+  ghcr.io/rocketride-org/rocketride-engine:latest
 
 export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local
@@ -85,7 +88,7 @@ Needs Python 3.10 or newer. Check the version first (`python3 --version`, or `py
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install "rocketride==2.0.0"
+python -m pip install rocketride
 ```
 
 On Windows, create and activate it with:
@@ -93,7 +96,7 @@ On Windows, create and activate it with:
 ```powershell
 py -3 -m venv .venv
 .venv\Scripts\activate
-python -m pip install "rocketride==2.0.0"
+python -m pip install rocketride
 ```
 
 ```python
@@ -128,7 +131,7 @@ events, and persist-mode reconnection.
 ## TypeScript
 
 ```bash
-npm install rocketride@2.0.0
+npm install rocketride
 ```
 
 ```typescript
