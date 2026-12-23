@@ -335,7 +335,7 @@ function matchesSearch(entry: RegistryEntry, query: string): boolean {
 function navOption(entry: ViewMenuEntry): React.ReactNode {
 	const notes = [entry.count, entry.severity === 'error' ? 'needs attention' : undefined].filter((n) => n !== undefined);
 	return (
-		<option key={entry.id} value={entry.id} disabled={entry.disabled}>
+		<option key={entry.id} value={entry.id}>
 			{notes.length ? `${entry.label} (${notes.join(', ')})` : entry.label}
 		</option>
 	);
