@@ -33,6 +33,9 @@ is served by a control of its own beside the published one (C.36).
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 import pytest
 
 from ai.modules.task.address import (
@@ -43,8 +46,8 @@ from ai.modules.task.address import (
     parse_target,
     refuse_team_option,
 )
-from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, RESOLVE_START
-from ai.modules.task.types import TaskError
+from ai.modules.task.task_control import RESOLVE_ATTACH, RESOLVE_READ, RESOLVE_START, DeploymentRef
+from ai.modules.task.types import TaskError, TaskPermissionDenied
 
 from . import test_task_engine_sharing as sharing
 from .test_security_matrix_identity import _account, _control, _server
@@ -2019,3 +2022,747 @@ async def test_start_task_implies_modeless_source_from_owners_resolved_nodes(cat
             developer_id='acme',
             owner_account=other,
         )
+
+
+# =============================================================================
+# A BARE NAME GOES ON TO THE NEXT RUNG THAT SERVES IT
+# =============================================================================
+
+ME, TEAM, PUBLIC = '=user/user-a', '=team/team-1', '@public'
+
+
+class _Ticking:
+    """The ``time`` module with a ``monotonic`` of its own, which moves on every read."""
+
+    def __init__(self) -> None:
+        self._now = 1000.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        self._now += 0.001
+        return self._now
+
+
+@pytest.fixture
+def ticking(monkeypatch):
+    """A fake monotonic clock, so no two steps of a call share an instant on any platform."""
+    from ai.modules.task import task_control, task_engine, task_server
+    from ai.modules.task.commands import engine_access
+
+    clock = _Ticking()
+    for module in (task_control, task_engine, task_server, engine_access):
+        if hasattr(module, 'time'):
+            monkeypatch.setattr(module, 'time', clock)
+
+
+class _Rungs:
+    """What each rung publishes, changed the way the publisher's commands change it, and what the engines were sent."""
+
+    def __init__(self, deployments) -> None:
+        self.deployments = deployments
+        self.ts = sharing._server()
+        self.sent = []
+
+    def publish(self, audience, version=1, *, source=True, pipeline=None):
+        """Publish ``version`` on ``audience`` (``pipeline``, else the default); with ``source=False`` it has no
+        ``webhook_1``.
+        """
+        pipeline = pipeline or (_pipeline(instructions=[f'v{version}']) if source else _renamed_source(f'v{version}'))
+        if audience == PUBLIC:
+            self.deployments.publish(version=version)
+            self.deployments.artifacts[('org-1', 'acme.docBrain', version)] = pipeline
+        else:
+            self.deployments.deploy(audience, version=version, pipeline=pipeline)
+
+    async def unpublish(self, audience):
+        """A remove: the publication goes, then its runs (``deploy_events.release_deployment_holds``)."""
+        if audience == PUBLIC:
+            self.deployments.publics.clear()
+        else:
+            self.deployments.deployments.pop(('org-1', audience, 'acme.docBrain'), None)
+        await self.ts.release_deployment_holds(DeploymentRef('org-1', audience, 'acme.docBrain'))
+
+    def control(self, rung):
+        """The caller's registered run on ``rung``, or None."""
+        return next((c for c in self.ts._task_control.values() if c.rung == rung), None)
+
+
+@pytest.fixture
+def rungs(catalog, engines, deployments, ticking, monkeypatch):
+    """The rungs of one pipe, and engines that answer every request."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    world = _Rungs(deployments)
+
+    async def send(self, request, **_):
+        arguments = request['arguments']
+        world.sent.append(self)
+        if arguments['subcommand'] == 'open':
+            return {'body': {'pipeId': len(world.sent), 'traceId': f'1.1.{len(world.sent)}'}}
+        return {'body': {'answer': 'ok'}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    return world
+
+
+async def _call(world, door='submit', name=ADDRESS, params=None):
+    """One request by ``name`` through ``door``: a submit, or a data frame that starts a binding."""
+    from .commands.test_cmd_submit import _conn
+
+    conn = _conn(world.ts, _caller())
+    if door == 'submit':
+        arguments = {'name': name, 'data': b'ping'}
+        if params is not None:
+            arguments['params'] = params
+        return (await conn.on_rrext_submit(conn.build_request('rrext_submit', arguments=arguments)))['body']
+    frame = {'token': name, 'subcommand': door, 'object': {'name': 'x'}, 'mimeType': 'text/plain'}
+    if params is not None:
+        frame['params'] = params
+    if door == 'process':
+        frame['data'] = b'ping'
+    return (await conn.on_rrext_process(conn.build_request('rrext_process', arguments=frame)))['body']
+
+
+def _after_each_read(monkeypatch, act, *, times=1):
+    """Run ``act`` right after each of the next ``times`` reads of the publications (``times=None``: every read)."""
+    from ai.modules.task import task_server as task_server_module
+
+    real, count = task_server_module.resolve_pins, []
+
+    async def wrapped(*args, **kwargs):
+        pins = await real(*args, **kwargs)
+        if times is None or len(count) < times:
+            count.append(1)
+            await act(pins)
+        return pins
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', wrapped)
+
+
+def _nothing_left(world):
+    """No open request, hold or start lock without a registered run behind it."""
+    controls = list(world.ts._task_control.values())
+    assert [c for c in controls if c.inflight] == []
+    held = {key for engine in world.ts._engines.values() for key in engine.holds}
+    assert held == {c.key for c in controls if c.task is not None and c.task.is_live}
+    assert world.ts._engines.starting == frozenset() and not world.ts._engines._control_starts
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_bare_name_whose_publication_is_removed_while_it_starts_is_answered_by_the_next_rung(
+    rungs, monkeypatch, door
+):
+    """R02-C04-01-b1. @me is removed after the call read it: its start was refused "disabled or removed while it
+    started", though the team served the name throughout. The call reads the rungs again and the team answers.
+    """
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+
+    async def removed(_pins):
+        await rungs.unpublish(ME)
+
+    _after_each_read(monkeypatch, removed)
+    body = await _call(rungs, door)
+
+    team = rungs.control('team')
+    assert team is not None and team.version == 7 and rungs.control('me') is None
+    if door == 'submit':
+        assert (body['resolved'], body['team'], body['version'], body['token']) == (
+            '@team',
+            'team-1',
+            7,
+            team.control_id,
+        )
+    elif door != 'tool':
+        assert body['controlId'] == team.control_id
+    assert rungs.sent == [team.task]
+    _nothing_left(rungs)
+
+
+async def test_a_bare_name_whose_run_the_removal_has_not_reached_yet_is_answered_by_the_next_rung(rungs, monkeypatch):
+    """R02-C04-01-b1. @me is removed, its run not ended yet: the call was told "stopped (unpublished)"."""
+    from unittest.mock import AsyncMock
+
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    assert (await _call(rungs))['resolved'] == '@me'
+    mine = rungs.control('me')
+    rungs.sent.clear()
+    with monkeypatch.context() as patch:
+        # The removal's pass has not reached the run: only the stamp has landed
+        patch.setattr(rungs.ts, 'remove_task', AsyncMock())
+        await rungs.unpublish(ME)
+    assert rungs.ts._task_control.get(mine.key) is mine
+
+    body = await _call(rungs)
+    assert (body['resolved'], body['version']) == ('@team', 7)
+    assert rungs.ts._task_control.get(mine.key) is None and rungs.sent == [rungs.control('team').task]
+
+
+@pytest.mark.parametrize('name', [f'@me/{ADDRESS}', f'{ADDRESS}:1'])
+async def test_a_name_with_a_root_or_a_version_is_still_refused_when_its_publication_is_removed(
+    rungs, monkeypatch, name
+):
+    """Only a bare name means the first rung that serves: a rooted name or a version is read once."""
+    rungs.publish(ME)
+    rungs.publish(TEAM, 1)
+
+    async def removed(_pins):
+        await rungs.unpublish(ME)
+
+    _after_each_read(monkeypatch, removed)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, name=name)
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'unpublished')
+    assert rungs.control('team') is None and rungs.sent == []
+    _nothing_left(rungs)
+
+
+@pytest.mark.parametrize('reason', ['CONSENT_REVOKED_REASON', 'PUBLISHER_LEFT', 'CONST_DELETED_REASON'])
+async def test_a_start_refused_for_another_reason_does_not_read_the_rungs_again(rungs, monkeypatch, reason):
+    """A revoked consent, a publisher who left and a deleted team are answers to the caller, the team notwithstanding."""
+    from ai.modules.task import task_server as task_server_module
+
+    reason = getattr(task_server_module, reason)
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    monkeypatch.setattr(rungs.ts, '_spec_revoked', lambda control: reason)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs)
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, reason)
+    assert rungs.control('team') is None and rungs.sent == []
+    _nothing_left(rungs)
+
+
+async def test_a_bare_name_walks_the_rungs_a_bounded_number_of_times(rungs, monkeypatch):
+    """A publisher that removes and publishes again under every walk ends the call, not the server."""
+    from ai.modules.task import task_server as task_server_module
+
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+    looks = []
+    candidates = rungs.ts._candidates
+
+    async def counted(*args, **kwargs):
+        looks.append(1)
+        return await candidates(*args, **kwargs)
+
+    async def flap(_pins):
+        await rungs.unpublish(ME)
+        rungs.publish(ME)
+
+    monkeypatch.setattr(rungs.ts, '_candidates', counted)
+    _after_each_read(monkeypatch, flap, times=None)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs)
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'unpublished')
+    assert len(looks) == task_server_module.CONST_NAME_LOOKS and rungs.sent == []
+    _nothing_left(rungs)
+
+
+async def test_an_me_version_without_the_source_gives_way_to_the_next_rung(rungs):
+    """R02-C03-05-b2. @me moved to a version whose source has another name, the caller's run of the old one still up:
+    the call was refused "tried @me", though @public served it. A read and a start now go on to @public.
+    """
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7, source=False)
+    rungs.publish(PUBLIC, 9)
+    assert (await _call(rungs))['resolved'] == '@me'
+    mine = rungs.control('me')
+    rungs.publish(ME, 2, source=False)
+
+    read = await rungs.ts.resolve_target(_caller(), ADDRESS, 'task.data', mode=RESOLVE_READ)
+    assert (read.control, read.pin.rung, read.pin.version) == (None, 'public', 9)
+    body = await _call(rungs)
+    assert (body['resolved'], body['version'], body['converged']) == ('@public', 9, 'started')
+
+    # The run passed over is left as it is, on its version
+    assert mine.live and mine.version == 1 and rungs.ts._task_control.get(mine.key) is mine
+
+    # A rooted @me/ name has no rung after @me
+    for mode in (RESOLVE_READ, RESOLVE_START):
+        with pytest.raises(TaskError) as refused:
+            await rungs.ts.resolve_target(_caller(), f'@me/{ADDRESS}', 'task.data', mode=mode)
+        assert (refused.value.code, refused.value.rungsTried) == (TaskError.NOT_REGISTERED, ['@me'])
+    _nothing_left(rungs)
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process', 'tool'])
+async def test_a_rollback_after_the_call_read_the_promotion_is_answered_by_the_run(rungs, monkeypatch, door):
+    """R02-C04-01-b2. The run is on version 1, the team promoted to 2, and rolled back to 1 after the call read 2:
+    the call was refused "Version 1 ... still runs on the team rung". The run serves what the team publishes.
+    """
+    rungs.publish(TEAM, 1)
+    await _call(rungs)
+    mine = rungs.control('team')
+    rungs.sent.clear()
+    rungs.publish(TEAM, 2)
+
+    async def rolled_back(pins):
+        if pins.first is not None and pins.first.version == 2:
+            rungs.publish(TEAM, 1)
+
+    _after_each_read(monkeypatch, rolled_back)
+    body = await _call(rungs, door)
+
+    assert rungs.control('team') is mine and mine.version == 1 and list(rungs.ts._task_control) == [mine.key]
+    if door == 'submit':
+        assert (body['resolved'], body['version'], body['token']) == ('@team', 1, mine.control_id)
+    assert rungs.sent == [mine.task]
+    _nothing_left(rungs)
+
+
+# =============================================================================
+# A REFUSAL OF PARAMETERS SAYS WHICH COPY REFUSED
+# =============================================================================
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process'])
+@pytest.mark.parametrize(
+    ('audience', 'place'),
+    [(ME, '@me, version 4'), (TEAM, '@team team-1, version 4'), (PUBLIC, '@public, version 4')],
+)
+async def test_a_parameter_refusal_names_the_place_and_version_that_answered(rungs, audience, place, door):
+    """R03-C10-07-b2. Before: the same sentence from the caller's sent pipeline and from every published copy."""
+    rungs.publish(audience, 4)
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, door, params={'mood': 'x', 'tone': 'y'})
+    assert str(refused.value) == f"params rejected on '{ADDRESS}' ({place}): mood, tone"
+    assert refused.value.code == TaskError.PARAM_REJECTED
+    assert [error['name'] for error in refused.value.errors] == ['mood', 'tone']
+
+
+@pytest.mark.parametrize('door', ['submit', 'open', 'process'])
+async def test_a_parameter_refusal_by_the_callers_sent_pipeline_says_so(rungs, door):
+    """R03-C10-07-b2. The published copy takes the parameter; the caller's sent pipeline, which answers the name on
+    @me, does not. Its refusal named no copy, so it read as the publication's.
+    """
+    takes = _pipeline(instructions=['v1'], parameters={'instructions': 'prompt_1.instructions'})
+    rungs.deployments.deploy(ME, version=1, pipeline=takes)
+    await sharing._start(rungs.ts, _pipeline())
+    with pytest.raises(TaskError) as refused:
+        await _call(rungs, door, params={'instructions': 'x'})
+    assert str(refused.value) == f"params rejected on '{ADDRESS}' (your sent pipeline on @me): instructions"
+    assert refused.value.code == TaskError.PARAM_REJECTED
+
+
+# =============================================================================
+# THE END OF A MOVED RUN NAMES THE VERSION THAT ENDED
+# =============================================================================
+
+#: One node more than ``_pipeline``: a version with it runs on another engine
+_PROMPT_2 = {
+    'id': 'prompt_2',
+    'provider': 'rocketride.prompt',
+    'config': {},
+    'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+}
+
+
+def _versions_told(listener):
+    """The ``(action, version)`` of every task-channel event ``listener`` received, in order."""
+    sent = [call.kwargs['body'] for call in listener.send_event.await_args_list if call.args[0] == 'apaevt_task']
+    return [(body['action'], body.get('version')) for body in sent]
+
+
+async def _told_begun(control):
+    """Its engine tells the run began, as a real start does."""
+    from .test_task_lifecycle_events import _engine_says
+
+    await _engine_says(control.task, 'begin')
+
+
+@pytest.mark.parametrize('late', [False, True], ids=['end-at-once', 'end-before-the-next-begin'])
+async def test_the_end_of_a_move_names_the_version_that_ended(rungs, late):
+    """R01-C11-03-b2. Before: the end of version 1's run, moved to another engine, named version 2."""
+    from unittest.mock import AsyncMock
+
+    from .test_restart_in_place import _task_listener
+    from .test_task_lifecycle_events import _engine_says, _Writer
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    await _told_begun(mine)
+    listener = _task_listener(rungs.ts)
+    if late:
+        # The move's own end does not get through; the next run's begin finds the old one still open
+        rungs.ts._announce_ended = AsyncMock()
+    rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
+    await _call(rungs)
+    mine.task._run_logs[mine.key] = writer = _Writer(chapter=1)
+    await _told_begun(mine)
+    assert mine.version == 2
+    assert _versions_told(listener) == [('end', 1), ('begin', 2)]
+
+    # The run on version 2 ends by its own engine after the control has moved on: that end names version 2, in its
+    # log too
+    mine.version = 3
+    await _engine_says(mine.task, 'end', reason='ttl')
+    assert _versions_told(listener)[-1] == ('end', 2)
+    assert [event['body']['version'] for event in writer.appended] == [2, 2]
+
+
+async def test_the_end_after_a_move_on_the_same_engine_names_the_new_version(rungs):
+    """R01-C11-03-b2. The run went on as version 2 (its listeners heard ``restart``), so version 2 is what ends."""
+    from .test_restart_in_place import _task_listener
+    from .test_task_lifecycle_events import _engine_says
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    await _told_begun(mine)
+    listener = _task_listener(rungs.ts)
+    rungs.publish(ME, 2)
+    await _call(rungs)
+    await _engine_says(mine.task, 'end', reason='ttl')
+    assert _versions_told(listener) == [('restart', 2), ('end', 2)]
+
+
+# =============================================================================
+# AN ENGINE THAT FAILS TO START ANSWERS EVERY CALL WAITING ON THAT START
+# =============================================================================
+
+
+#: How an engine that was launched and never served a request ends, and what its start raises
+ENDINGS = {
+    'fails': (TaskError.STOPPED, 'The shared engine failed to start'),
+    'exits': (TaskError.COMPLETED, 'Task has already completed'),
+    'hangs': (TaskError.ENGINE_START_FAILED, 'did not confirm running'),
+}
+
+
+def _queued(monkeypatch):
+    """
+    Count the calls that come to a control's start lock. Returns ``until(n)``: it waits until ``n`` have come.
+
+    A call counted is waiting on the lock (or holds it) when ``until`` returns: nothing awaits between the count and
+    the lock's own wait.
+    """
+    from contextlib import asynccontextmanager
+
+    from ai.modules.task.task_server import EngineRegistry
+
+    real, came, changed = EngineRegistry.control_start_lock, [], asyncio.Event()
+
+    @asynccontextmanager
+    async def counted(self, key, *args, **kwargs):
+        came.append(key)
+        changed.set()
+        async with real(self, key, *args, **kwargs) as held:
+            yield held
+
+    async def until(n):
+        while len(came) < n:
+            changed.clear()
+            await changed.wait()
+
+    monkeypatch.setattr(EngineRegistry, 'control_start_lock', counted)
+    return until
+
+
+def _starts(rungs, monkeypatch, *outcomes, hold=None):
+    """
+    What the next engine starts come to, in turn; a start after the last one succeeds. Returns the starts made.
+
+    ``'fails'``: the engine ends before it runs. ``'exits'``: so, with exit code 0. ``'hangs'``: it never confirms
+    running. ``'raises'``: it cannot be launched. ``'refused'``: the one caller is. ``'cancelled'``: the start is.
+    Each start first awaits ``hold()`` (the test's own event: every call it waits for is queued), when given.
+    """
+    from ai.modules.task.task_engine import TaskEngine
+    from ai.modules.task.types import EngineState
+
+    real_start, real_wait, made, ends = TaskEngine.start_task, TaskEngine.wait_for_running, [], {}
+
+    async def start(self):
+        outcome = outcomes[len(made)] if len(made) < len(outcomes) else 'runs'
+        made.append(self)
+        if hold is not None:
+            await hold()
+        if outcome == 'refused':
+            # Whatever its start raises, an engine whose start did not finish reads FAILED
+            self.state = EngineState.FAILED
+            raise TaskPermissionDenied('no credit')
+        if outcome == 'cancelled':
+            raise asyncio.CancelledError
+        if outcome == 'raises':
+            self.state = EngineState.FAILED
+            raise OSError(2, 'no launcher')
+        if outcome in ENDINGS:
+            ends[self] = outcome
+            self.state = EngineState.STARTING
+            return
+        await real_start(self)
+
+    async def wait(self, **kwargs):
+        if self in ends:
+            if ends[self] == 'hangs':
+                raise TimeoutError('No subprocess events received')
+            self.state = EngineState.FAILED if ends[self] == 'fails' else EngineState.STOPPED
+            # Its process ended: the engine's own teardown takes it out of the pool
+            rungs.ts._drop_engine(self)
+            raise TaskError(*ENDINGS[ends[self]])
+        await real_wait(self, **kwargs)
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', wait)
+    return made
+
+
+async def _ask(rungs, times, name=ADDRESS):
+    """``times`` calls at once: what each got, its version or its error."""
+    answers = await asyncio.gather(*[_call(rungs, name=name) for _ in range(times)], return_exceptions=True)
+    return [a['version'] if isinstance(a, dict) else a for a in answers]
+
+
+@pytest.mark.parametrize('outcome', ['fails', 'exits', 'hangs', 'raises'])
+async def test_every_call_waiting_on_a_start_that_fails_gets_that_failure(rungs, monkeypatch, outcome):
+    """R03-C04-03-b1. Before: each call in turn started the engine again and waited for it to fail again."""
+    rungs.publish(ME)
+    until = _queued(monkeypatch)
+    made = _starts(rungs, monkeypatch, outcome, hold=lambda: until(5))
+    errors = await _ask(rungs, 5)
+    assert len(made) == 1 and len({id(e) for e in errors}) == 5
+    assert len({(type(e), str(e), getattr(e, 'code', None)) for e in errors}) == 1
+    code, said = ENDINGS.get(outcome, (None, '[Errno 2] no launcher'))
+    assert said in str(errors[0]) and getattr(errors[0], 'code', None) == code
+    # What the error names beside its sentence is on every copy of it
+    assert len({getattr(e, 'engineKey', None) for e in errors}) == 1
+    assert (getattr(errors[0], 'engineKey', None) is not None) is (outcome == 'hangs')
+
+    # Nothing is kept: the next call starts afresh
+    _nothing_left(rungs)
+    assert await _ask(rungs, 1) == [1] and len(made) == 2
+
+
+async def test_calls_waiting_on_a_start_that_succeeds_share_one_engine(rungs, monkeypatch):
+    """R03-C04-03-b1. The healthy start is as before."""
+    rungs.publish(ME)
+    until = _queued(monkeypatch)
+    made = _starts(rungs, monkeypatch, hold=lambda: until(5))
+    assert await _ask(rungs, 5) == [1] * 5 and len(made) == 1
+
+
+@pytest.mark.parametrize('outcome', ['refused', 'cancelled'])
+async def test_a_start_that_ends_for_its_own_caller_alone_is_not_passed_on(rungs, monkeypatch, outcome):
+    """R03-C04-03-b1. The first call is refused or cancelled; the second starts the engine, and the others attach."""
+    rungs.publish(ME)
+    until = _queued(monkeypatch)
+    made = _starts(rungs, monkeypatch, outcome, hold=lambda: until(4))
+    answers = await _ask(rungs, 4)
+    assert answers[1:] == [1] * 3 and isinstance(answers[0], (TaskPermissionDenied, asyncio.CancelledError))
+    assert len(made) == 2
+
+
+async def test_a_start_lost_to_an_unpublish_is_not_passed_on(rungs, monkeypatch):
+    """R03-C04-03-b1. The copy was withdrawn while the calls waited: each walks the rungs again and the team answers."""
+    rungs.publish(ME)
+    rungs.publish(TEAM, 7)
+
+    async def removed(_pins):
+        await rungs.unpublish(ME)
+
+    _after_each_read(monkeypatch, removed)
+    assert await _ask(rungs, 3) == [7] * 3
+    _nothing_left(rungs)
+
+
+async def test_a_waiting_call_starts_the_newer_version_it_read(rungs, monkeypatch):
+    """R03-C04-03-b1. Versions 1 and 2 both fail: each is started once, whatever the order of the calls waiting."""
+    rungs.publish(ME)
+    until, second = _queued(monkeypatch), []
+
+    async def hold():
+        if second:
+            return
+        # Version 1's start: both its calls wait on it, then version 2 is published and two calls read it
+        await until(2)
+        rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
+        second.extend(asyncio.ensure_future(_call(rungs)) for _ in range(2))
+        await until(4)
+
+    made = _starts(rungs, monkeypatch, 'fails', 'fails', hold=hold)
+    first = [asyncio.ensure_future(_call(rungs)) for _ in range(2)]
+    errors = await asyncio.gather(*first, return_exceptions=True)
+    errors += await asyncio.gather(*second, return_exceptions=True)
+    assert all(isinstance(e, TaskError) and 'failed to start' in str(e) for e in errors), errors
+    assert len(made) == 2 and made[0].engine_key != made[1].engine_key
+
+
+async def test_a_waiting_call_hears_of_the_failures_it_waited_through_and_no_other():
+    """R03-C04-03-b1. A call hears of the failure of its own version only, and only of one it waited through."""
+    from ai.modules.task.task_server import EngineRegistry
+
+    starts, heard = EngineRegistry(), {}
+
+    async def call(name, version, queued):
+        queued.set()
+        # No await between the event and the lock's own wait: the call is queued when its event is seen
+        async with starts.control_start_lock('run', version) as (_gate, failed):
+            heard[name] = str(failed) if failed else None
+
+    async with starts.control_start_lock('run', 1) as (gate, failed):
+        assert failed is None
+        events = {name: asyncio.Event() for name in ('same', 'other')}
+        waiting = [
+            asyncio.ensure_future(call('same', 1, events['same'])),
+            asyncio.ensure_future(call('other', 2, events['other'])),
+        ]
+        for event in events.values():
+            await event.wait()
+        gate.note_failure(1, TaskError(TaskError.STOPPED, 'v1 failed'))
+    await asyncio.gather(*waiting)
+    after = asyncio.Event()
+    await call('after', 1, after)
+    assert heard == {'same': 'v1 failed', 'other': None, 'after': None}
+    assert not starts._control_starts
+
+
+# =============================================================================
+# A MOVE IS RECORDED IN THE RUN'S LOG
+# =============================================================================
+
+
+class _Log:
+    """An open run log that keeps its ``restart`` markers."""
+
+    def __init__(self, *, live=True, fails=False):
+        self.is_live, self.is_opening, self.fails, self.last_seq, self.markers = live, False, fails, 7, []
+
+    def append_restart(self, **fields):
+        if self.fails:
+            raise OSError('disk full')
+        self.markers.append(fields)
+
+
+def _moved_by(mine, user='user-a', old=1, new=2):
+    return {'user': user, 'controlId': mine.key, 'fromVersion': old, 'toVersion': new}
+
+
+async def _on_version_1(rungs):
+    """The caller's @me run of version 1, and version 2 published since."""
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    rungs.publish(ME, 2)
+    rungs.sent.clear()
+    return mine
+
+
+@pytest.fixture
+def server_log(monkeypatch):
+    """The warnings of the server log; no run log is open unless the test opens one."""
+    from ai.modules.task import run_log, task_server
+
+    monkeypatch.setattr(task_server, 'live_writer', lambda *stream: None)
+    lines = []
+    monkeypatch.setattr(run_log, 'warning', lines.append)
+    return lines
+
+
+@pytest.mark.parametrize('extra', [None, '_PROMPT_2'], ids=['same-engine', 'another-engine'])
+async def test_a_move_is_recorded_once_in_the_runs_open_log(rungs, monkeypatch, extra):
+    """R01-C11-03-b1. Before: one debug line, which the default log level drops, and nothing in the run's log."""
+    from ai.modules.task import task_server as task_server_module
+
+    log, asked = _Log(), []
+    rungs.publish(ME)
+    await _call(rungs)
+    mine = rungs.control('me')
+    monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: asked.append(stream) or log)
+    rungs.publish(ME, 2, pipeline=_pipeline(instructions=['v2'], extra=extra and _PROMPT_2))
+    await _call(rungs)
+    await _call(rungs)
+    assert log.markers == [_moved_by(mine)] and mine.unlogged_moves == []
+    assert asked == [(mine.owner, mine.project_id, mine.source, mine.run_kind, None)]
+
+
+async def test_a_rollback_and_a_run_already_moved_leave_no_record(rungs, monkeypatch):
+    """R01-C11-03-b1. One move, one record: none for a rollback met on the way, none for the calls that come after."""
+    from ai.modules.task import task_server as task_server_module
+
+    mine = await _on_version_1(rungs)
+    log = _Log()
+    monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: log)
+
+    async def rolled_back(pins):
+        if pins.first is not None and pins.first.version == 2:
+            rungs.publish(ME, 1)
+
+    with monkeypatch.context() as patched:
+        _after_each_read(patched, rolled_back)
+        await _call(rungs)
+    assert mine.version == 1 and log.markers == [] and mine.unlogged_moves == []
+    rungs.publish(ME, 2)
+    await asyncio.gather(_call(rungs), _call(rungs), _call(rungs))
+    assert log.markers == [_moved_by(mine)]
+
+
+async def test_a_move_made_while_the_log_is_closed_is_recorded_when_it_opens(rungs, server_log):
+    """R01-C11-03-b1. The log is closed: the record waits on the run, and goes into the next log, once."""
+    mine = await _on_version_1(rungs)
+    await _call(rungs)
+    assert mine.unlogged_moves == [_moved_by(mine)]
+    engine, log = mine.task, _Log()
+    engine._run_logs[mine.key] = log
+    assert await engine._run_log_for(mine.key) is log and await engine._run_log_for(mine.key) is log
+    assert log.markers == [_moved_by(mine)] and mine.unlogged_moves == [] and server_log == []
+
+
+async def test_a_record_the_log_refuses_is_said_in_the_server_log_and_fails_no_call(rungs, monkeypatch, server_log):
+    """R01-C11-03-b1. The log refuses the write: the server log has who moved which run, and between which versions."""
+    from ai.modules.task import task_server as task_server_module
+
+    mine = await _on_version_1(rungs)
+    monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: _Log(fails=True))
+    assert (await _call(rungs))['version'] == 2
+    assert len(server_log) == 1 and mine.key in server_log[0] and mine.unlogged_moves == []
+    assert 'from version 1 to version 2 by user-a: disk full' in server_log[0]
+
+
+async def test_a_record_waits_past_a_launch_that_could_not_open_the_log(rungs, server_log):
+    """R01-C11-03-b1. One launch runs unlogged; the next one opens the log, and the marker goes into it."""
+    mine = await _on_version_1(rungs)
+    engine = mine.task
+    engine._run_log_failed.add(mine.key)
+    await _call(rungs)
+    assert await engine._run_log_for(mine.key) is None and mine.unlogged_moves == [_moved_by(mine)]
+    engine._run_log_failed.clear()
+    engine._run_logs[mine.key] = log = _Log()
+    await engine._run_log_for(mine.key)
+    assert log.markers == [_moved_by(mine)] and server_log == []
+
+
+async def test_a_record_whose_run_ends_first_is_said_in_the_server_log(rungs, server_log):
+    """R01-C11-03-b1. The run ends before its log opens again."""
+    await _on_version_1(rungs)
+    await _call(rungs)
+    await rungs.unpublish(ME)
+    assert len(server_log) == 1 and 'from version 1 to version 2 by user-a' in server_log[0]
+
+
+async def test_a_move_whose_run_is_removed_while_its_old_engine_stops_is_recorded(rungs, monkeypatch):
+    """R01-C11-03-b1. The record is written before the swap awaits, while the old engine's log is still open."""
+    from ai.modules.task import task_server as task_server_module
+    from ai.modules.task.task_engine import TaskEngine
+
+    rungs.publish(ME)
+    await _call(rungs)
+    mine, log, stop = rungs.control('me'), _Log(), TaskEngine.stop_task
+    monkeypatch.setattr(task_server_module, 'live_writer', lambda *stream: log)
+    rungs.publish(ME, 2, pipeline=_pipeline(extra=_PROMPT_2))
+
+    async def stopping(self, reason='user'):
+        await stop(self, reason)
+        log.is_live = False
+        if reason == 'restart':
+            await rungs.unpublish(ME)
+
+    monkeypatch.setattr(TaskEngine, 'stop_task', stopping)
+    try:
+        await _call(rungs)
+    except TaskError:
+        pass
+    assert log.markers == [_moved_by(mine)] and mine.unlogged_moves == []

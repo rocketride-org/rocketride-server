@@ -128,7 +128,7 @@ import type { ConnectionPaneRequest, ConnectionTestTarget, IAgentConnectionsCont
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNameProblem, credentialTypeLabel, errorMessage } from './connectionForm';
 import { nameKey, ownerWords } from './connections';
-import { CHANGED_ELSEWHERE, GRANT_FIELD, ONLY_YOURS, addLevels, allValuesQuestion, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, levelHeading, levelKey, pointsToWords, providedForLabel, rangeProblem, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInTypeOf, startingLevel, startingScopes, testVerb, withoutTypedSecrets } from './model';
+import { CHANGED_ELSEWHERE, GRANT_FIELD, ONLY_YOURS, addLevels, allValuesQuestion, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, levelHeading, notAdvanced, levelKey, pointsToWords, providedForLabel, rangeProblem, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInTypeOf, startingLevel, startingScopes, testVerb, withoutTypedSecrets } from './model';
 import type { IKeyAgainRefusal, ITestRun } from './model';
 import type { AgentConnectionsStore, IStoreActions } from './store';
 import { TypeTile } from './TypeTile';
@@ -467,7 +467,8 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 	const parts = useMemo(() => {
 		if (!short) return null;
 		const top = keyFieldPaths(schema.properties);
-		return { top, rest: new Set(flattenLeaves(schema.properties).map(({ path }) => path).filter((path) => !top.has(path))) };
+		// Drawn under the pane's own More options, a field its type marks advanced is drawn in place, never under a second one
+		return { top, rest: new Set(flattenLeaves(schema.properties).map(({ path }) => path).filter((path) => !top.has(path))), schema: { properties: notAdvanced(schema.properties) } as INodeSchema };
 	}, [short, schema]);
 	// A sign-in's grant, once the person signed in here; what the connection allows as the allowed part holds it
 	const [grant, setGrant] = useState<string | undefined>(undefined);
@@ -900,7 +901,7 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 	const nameBlock = (
 		<>
 			<PropertyField id={NAME_ID} title="Name" description={nameHint} required={!viewing} error={nameProblem}>
-				<InputField id={NAME_ID} value={name} disabled={locked} readOnly={viewing || mode === 'override'} aria-invalid={nameProblem ? true : undefined} aria-describedby={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`} data-rr-autofocus={(mode === 'add' && !short) || undefined} onChange={(event) => setName(event.target.value)} />
+				<InputField id={NAME_ID} value={name} disabled={locked} readOnly={viewing || mode === 'override'} invalid={!!nameProblem} aria-describedby={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`} data-rr-autofocus={(mode === 'add' && !short) || undefined} onChange={(event) => setName(event.target.value)} />
 			</PropertyField>
 			{takenHint && (
 				<div style={styles.block}>
@@ -1040,7 +1041,7 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 								<>
 									{!nameOnTop && nameBlock}
 									{ownerShown && ownerBlock}
-									{fields && parts && parts.rest.size > 0 && <NodeConfigForm key={`${type.type}-more-${formEpoch}`} schema={schema} config={config} onChange={setConfig} onSubmit={() => undefined} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={heldForForm} onHeldSecretsChange={handleHeldChange} removableSecrets={removable} drawnElsewhere={parts.top} />}
+									{fields && parts && parts.rest.size > 0 && <NodeConfigForm key={`${type.type}-more-${formEpoch}`} schema={parts.schema} config={config} onChange={setConfig} onSubmit={() => undefined} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={heldForForm} onHeldSecretsChange={handleHeldChange} removableSecrets={removable} drawnElsewhere={parts.top} />}
 									{allowedBlock}
 								</>
 							)}

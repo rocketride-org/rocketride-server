@@ -145,6 +145,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     # Started by a request, not on the deploy rail, as an interactive run's engine is
     t._run_trigger = ''
     t._status = status if status is not None else SimpleNamespace(name='', state=0, exitMessage='')
+    t._control_notes = {}
     t._last_activity = 0.0
     t._last_pipeline_event = 0.0
     # No profile session open on it, as __init__ leaves it
@@ -838,6 +839,177 @@ def test_merge_status_notes_unkeyed_notes_keep_the_replace_semantics():
     assert merge_status_notes([webhook], [{'nodeId': '', 'x': 1}]) == [{'nodeId': '', 'x': 1}]
     # Two keyed notes of one node in one message: one note per node, the first
     assert merge_status_notes([], [{'nodeId': 'a', 'v': 1}, {'nodeId': 'a', 'v': 2}]) == [{'nodeId': 'a', 'v': 1}]
+
+
+def test_stamped_status_user_notes_isolate_per_control_and_preserve_engine_notes():
+    """Stamped monitorUser notes stay scoped to the owning control and clearing them preserves engine-level notes (R14-C01-18-b2)."""
+    t = _task(status=_make_status_for_update())
+    t.id = 'eng-1'
+    t.shared = False
+    t._holds = {'ctrl-a': True, 'ctrl-b': True}
+    t._control_notes = {}
+    t._launch_id = 1
+    t._trace_prefix = 'eng-1:1:'
+    t.trace_ref = lambda tid: f'eng-1:1:{tid}'
+
+    owners_map = {
+        'eng-1:1:10': SimpleNamespace(control_key='ctrl-a', conn_id=None, late=False),
+        'eng-1:1:11': SimpleNamespace(control_key='ctrl-a', conn_id=None, late=False),
+        'eng-1:1:20': SimpleNamespace(control_key='ctrl-b', conn_id=None, late=False),
+    }
+    t._server = SimpleNamespace(trace_owners=SimpleNamespace(owner=lambda wire: owners_map.get(wire)))
+
+    # Engine-level webhook note (unstamped)
+    webhook_note = {'url-text': 'Endpoint URL', 'url-link': '{host}/webhook/{address}'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'notes': [webhook_note]}})
+
+    # Control A emits a stamped note: visible only to A, never B
+    a_note = {'nodeId': 'probe_1', 'note': 'A-only'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [a_note]}})
+    assert t._status.notes == [webhook_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-a', t._status.notes) == [webhook_note, a_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note]
+
+    # Control A clears via stamped empty list: clears A's per-control notes, preserves engine-level webhook note
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 11, 'notes': []}})
+    assert t._status.notes == [webhook_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-a', t._status.notes) == [webhook_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note]
+
+    # Control B emits its own stamped note: visible only to B
+    b_note = {'nodeId': 'probe_1', 'note': 'B-only'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 20, 'notes': [b_note]}})
+    assert TaskEngine.notes_for_control(t, 'ctrl-a', t._status.notes) == [webhook_note]
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
+
+    # Unkeyed per-control note lives alongside engine-level unkeyed webhook note (does not replace it)
+    unkeyed_a = {'note': 'A-unkeyed'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [unkeyed_a]}})
+    assert TaskEngine.notes_for_control(t, 'ctrl-a', t._status.notes) == [webhook_note, unkeyed_a]
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
+
+    # Late stamped event/clear from a released control must NOT fall through to the sole remaining holder,
+    # even after trace_owners forgets A's owner record (unregister / grace expiry).
+    del owners_map['eng-1:1:10']
+    del t._holds['ctrl-a']
+    t._control_notes.pop('ctrl-a', None)
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': []}})
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
+    TaskEngine._update_status(
+        t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'late-A'}]}}
+    )
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note]
+
+    # Verify TaskControl.project_status for B still presents only B's note + engine note
+    from ai.modules.task.task_control import TaskControl
+
+    ctrl_b = TaskControl()
+    ctrl_b.key = 'ctrl-b'
+    ctrl_b.id = 'ctrl-b'
+    ctrl_b.address = 'org.projB.webhook_1'
+    ctrl_b.project_id = 'projB'
+    ctrl_b.source = 'webhook_1'
+    ctrl_b.pipeline = {'name': 'Pipe B'}
+    ctrl_b.engine_starting = False
+    ctrl_b.task = t
+    assert ctrl_b.project_status({'notes': t._status.notes}, shared=False)['notes'] == [
+        {'url-text': 'Endpoint URL', 'url-link': '{host}/webhook/org.projB.webhook_1'},
+        b_note,
+    ]
+
+    # Self-driven source engines (scans, listeners) own their engine exclusively and call getPipe()
+    # without a trace_owners claim, so an unclaimed stamped note routes to the sole running holder.
+    t.self_driven = True
+    src_note = {'nodeId': 'scan_1', 'note': 'source-work'}
+    TaskEngine._update_status(t, {'event': 'apaevt_status_user', 'body': {'traceId': 99, 'notes': [src_note]}})
+    assert TaskEngine.notes_for_control(t, 'ctrl-b', t._status.notes) == [webhook_note, b_note, src_note]
+
+    # _reset_status clears both engine-level and per-control notes
+    TaskEngine._reset_status(t)
+    assert t._status.notes == []
+    assert t._control_notes == {}
+
+
+@pytest.mark.asyncio
+async def test_unowned_traced_status_user_note_drops_detail_routing_and_run_log():
+    """A late traced apaevt_status_user note from a released control neither delivers DETAIL nor logs to a sibling control."""
+    t = _task(status=_make_status_for_update())
+    t.id = 'eng-1'
+    t.shared = False
+    t.self_driven = False
+    t._holds = {'ctrl-b': True}
+    t._control_notes = {}
+    t._launch_id = 1
+    t._trace_prefix = 'eng-1:1:'
+    t.trace_ref = lambda tid: f'eng-1:1:{tid}'
+
+    ctrl_b = SimpleNamespace(
+        key='ctrl-b',
+        id='ctrl-b',
+        project_id='projB',
+        source='webhook_1',
+        task=t,
+        engine_starting=False,
+        on_event=AsyncMock(),
+    )
+    t._server = SimpleNamespace(
+        trace_owners=SimpleNamespace(owner=lambda _wire: None),
+        control_by_key=lambda key: ctrl_b if key == 'ctrl-b' else None,
+        emit_ops=AsyncMock(),
+    )
+    writer = SimpleNamespace(record=MagicMock())
+    t._run_logs = {'ctrl-b': writer}
+
+    # On a non-self-driven private engine, an unowned traced note must not leak to B's detail stream or run log.
+    await TaskEngine.on_event(
+        t, {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'late-A'}]}}
+    )
+    assert t._control_notes == {}
+    ctrl_b.on_event.assert_not_awaited()
+    writer.record.assert_not_called()
+
+    # On a self-driven private engine with a single holder, an unclaimed traced note still routes to that holder.
+    from ai.modules.task.task_engine import EVENT_TYPE
+
+    t.self_driven = True
+    assert TaskEngine._route(t, EVENT_TYPE.DETAIL, 'apaevt_status_user', {'traceId': 'eng-1:1:99'}) == [
+        ('ctrl-b', None, False)
+    ]
+
+
+def test_project_status_merges_per_control_notes_and_expands_placeholders():
+    """TaskControl.project_status merges per-control notes on private engines, expands placeholders, and scrubs on shared/moved."""
+    from ai.modules.task.task_control import TaskControl
+
+    t = _task(status=_make_status_for_update())
+    t.shared = False
+    t._control_notes = {'ctrl-a': [{'nodeId': 'db_1', 'address': '{address}', 'project': '{project_id}'}]}
+    t._status.notes = [{'url-text': 'Endpoint URL', 'url-link': '{host}/webhook/{address}'}]
+
+    ctrl_a = TaskControl()
+    ctrl_a.key = 'ctrl-a'
+    ctrl_a.id = 'ctrl-a'
+    ctrl_a.address = 'org.projA.webhook_1'
+    ctrl_a.project_id = 'projA'
+    ctrl_a.source = 'webhook_1'
+    ctrl_a.pipeline = {'name': 'Pipe A'}
+    ctrl_a.engine_starting = False
+    ctrl_a.task = t
+
+    body = ctrl_a.project_status({'notes': t._status.notes}, shared=False)
+    assert body['notes'] == [
+        {'url-text': 'Endpoint URL', 'url-link': '{host}/webhook/org.projA.webhook_1'},
+        {'nodeId': 'db_1', 'address': 'org.projA.webhook_1', 'project': 'projA'},
+    ]
+
+    # Shared engine scrubs notes to []
+    shared_body = ctrl_a.project_status({'notes': t._status.notes}, shared=True, in_flight=0)
+    assert shared_body['notes'] == []
+
+    # Moved control does not pull per-control notes from the old engine
+    ctrl_a.moved_to = SimpleNamespace(key='enginehash:new')
+    moved_body = ctrl_a.project_status({'notes': []}, shared=False)
+    assert moved_body['notes'] == []
 
 
 def test_update_status_info_event_merges_into_info_dict():

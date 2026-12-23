@@ -1021,6 +1021,12 @@ class TaskControl:
             that began there ends there, even once a request moved the hold
             to a successor. A successor's ``begin`` reaching a control whose
             run there was never told ended tells that ``end`` first.
+        run_version: The version that run was told with, by its ``begin`` or
+            a ``restart``, recorded under ``lifecycle``: what its ``end``
+            names (``ended_body``), since a move puts the new version on the
+            control before its listeners hear that the old run ended.
+        unlogged_moves: The version moves not yet written to the run's log,
+            which was not open when they were made (``run_log.record_moves``).
     """
 
     # Display id: the address
@@ -1220,6 +1226,12 @@ class TaskControl:
 
     # The engine whose run the control's listeners last heard begin
     run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
+
+    # The version of the run the control's listeners last heard begin or restart
+    run_version: Optional[int] = field(default=None, repr=False, compare=False)
+
+    # The version moves its run log was not open to take (``run_log.record_moves`` writes them when it next opens)
+    unlogged_moves: List[Dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
 
     @property
     def run_kind(self) -> str:
@@ -1684,6 +1696,37 @@ class TaskControl:
                 identity['pinned'] = True
         return identity
 
+    @property
+    def place(self) -> str:
+        """
+        Which copy answers through this run, for a sentence a caller reads.
+
+        A publication's run names its rung and version (``@team team-1, version 3``); the caller's own sent
+        pipeline, which answers their calls by name on ``@me`` too, says it is that.
+        """
+        if self.deployment is None:
+            return 'your sent pipeline on @me'
+        team = f' {self.teamId}' if self.rung == 'team' and self.teamId else ''
+        version = f', version {self.version}' if self.version is not None else ''
+        return f'@{self.rung}{team}{version}'
+
+    def ended_body(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        An ``end`` body naming the version whose run ended, not the one the control has moved to since.
+
+        A move puts the new version on the control before its listeners hear
+        that the old run ended, and an engine's own end can arrive later still.
+
+        Args:
+            body: The ``apaevt_task`` ``end`` body.
+
+        Returns:
+            The body; a copy when it named another version.
+        """
+        if self.run_version is None or body.get('version', self.run_version) == self.run_version:
+            return body
+        return {**body, 'version': self.run_version}
+
     def connections(self) -> Dict[str, Dict[str, str]]:
         """
         The connection each credentialed node of the run resolved, by node id: its id, name and level, never a secret.
@@ -1791,7 +1834,7 @@ class TaskControl:
         if not isinstance(params, Mapping):
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                'params must be a mapping of public name to value',
+                f'params rejected on {self.address!r} ({self.place}): params must be a mapping of public name to value',
                 address=self.address,
                 errors=[{'name': '', 'reason': 'params is not a mapping'}],
             )
@@ -1805,7 +1848,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1847,7 +1890,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1883,6 +1926,7 @@ class TaskControl:
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
         in_flight: Optional[int] = None,
+        notes: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1920,6 +1964,8 @@ class TaskControl:
                 (``TaskEngine.control_in_flight``). The engine passes its own
                 when it emits a status, because the control may have moved to
                 another engine since; None reads the control's current engine.
+            notes: Pre-merged notes list for this control on a private engine;
+                None merges this control's per-control notes from its current engine.
 
         Returns:
             The projected status body.
@@ -1937,7 +1983,14 @@ class TaskControl:
         # controls of one owner may hold one private engine under different
         # addresses; each sees its own door, never the first holder's.
         if isinstance(body.get('notes'), list):
-            body['notes'] = [expand_note(note, self.address, self.project_id) for note in body['notes']]
+            raw_notes = notes
+            if raw_notes is None:
+                raw_notes = body['notes']
+                if not shared and not self.moved:
+                    merge_fn = getattr(self.task, 'notes_for_control', None)
+                    if callable(merge_fn):
+                        raw_notes = merge_fn(self.key, raw_notes)
+            body['notes'] = [expand_note(note, self.address, self.project_id) for note in raw_notes]
         # Step 1d: the body names THIS control's pipeline on every engine. A
         # private engine's own name is the control that started it, and
         # another control of the owner may hold it under its own pipeline

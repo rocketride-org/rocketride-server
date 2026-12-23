@@ -214,7 +214,7 @@ in the SDK pages' [Error Handling](/clients/python/errors#connection-refusals).
 | `code` | Meaning |
 | --- | --- |
 | `TASK_NOT_REGISTERED` | A project/source (or address) lookup names no live control of yours: never started, terminated, restarted, or the server restarted (the control registry is in-memory and rebuilt at boot). A request that names a CONTROL ID never gets this code: an id that is not yours, or that no longer exists (terminated, or issued before a server restart; a restart keeps it), is `TASK_PERMISSION_DENIED` either way, so the registry is no existence oracle. Recover by resolving the id again (`rrext_get_token`) or starting the pipeline. |
-| `TASK_PERMISSION_DENIED` | The address or control id resolved, or would, to something the caller may not reach: a control id that is not yours or no longer exists, a run you hold no permission on (or not the one the request needs), a team root you are not a member of (or, for a key scoped to endpoints, not its own team), another organization's root, an address outside the key's endpoints, or a `:<version>` you may not run. Asking again does not help until your permissions change. |
+| `TASK_PERMISSION_DENIED` | The address or control id resolved, or would, to something the caller may not reach: a control id that is not yours or no longer exists, a run you hold no permission on (or not the one the request needs), a team root you are not a member of (or, for a key scoped to endpoints, not its own team), another organization's root, an address outside the key's endpoints, a pipeline that is not free (for a key scoped to endpoints), or a `:<version>` you may not run. Asking again does not help until your permissions change. |
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
 | `TASK_STOPPED` | The task was stopped or cancelled before the request. |
@@ -263,7 +263,9 @@ the frame's bytes, as a request's payload is:
   per write (`json`, `questions`, `tags`) receives the frames since the previous
   end as one value at that point, at most 250 MB; the byte lanes and `text` receive
   each frame as it comes in order. An ordinary `write` sent after the response
-  therefore lands after the streamed one.
+  therefore lands after the streamed one. A sender that learns of the end only
+  after its last data ends the streamed write with an empty frame, which a byte
+  lane or `text` does not receive.
 
 ```json
 {

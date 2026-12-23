@@ -122,13 +122,15 @@
 			"type": "string",
 			"title": "Bearer token",
 			"description": "Bearer token for token-based authentication (e.g. Neo4j Aura with single sign-on). Set the password or the token, not both.",
-			"secret": true
+			"secret": true,
+			"advanced": true
 		},
 		"graph_neo4j_connection.noLogin": {
 			"type": "boolean",
 			"title": "No authentication",
 			"default": false,
-			"description": "On for a server with authentication off: the node signs in with no user, password or token. Leave the password and the token empty."
+			"description": "On for a server with authentication off: the node signs in with no user, password or token. Leave the password and the token empty.",
+			"advanced": true
 		},
 		"graph_neo4j.max_attempts": {
 			"advanced": true,
