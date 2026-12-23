@@ -11,6 +11,8 @@
 
 import { beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import type { FakeElement } from '../../../packages/shell/src/util/testDom';
+import { propsOf } from '../../../packages/shell/src/util/testDom';
 import { getAnnouncement } from 'shared/explorer/a11y/announce';
 import { DOCS, act, box, buttons, callsOf, click, elements, key, mountEach, openDocuments, press, reason, role, row, show, space, text, tick, type, world } from './mount';
 import type { ToolCall } from './mount';
@@ -112,11 +114,34 @@ describe('moving to the trash', () => {
 		await stage(7);
 		await press('Move to trash');
 		assert.equal(role('dialog')[0]!.getAttribute('aria-label'), 'Move 7 documents to the trash?');
-		assert.match(dialog(), /\/files\/a\/files\/ b \/files\/c\/files\/d\/files\/eand 2 more.*chunks are kept.*restore them from the Trash tab/);
+		assert.match(dialog(), /\/files\/aa\/files\/ b {2}b \/files\/cc\/files\/dd\/files\/ee\/files\/ff\/files\/gg.*chunks are kept.*restore them from the Trash tab/);
 		assert.deepEqual(sent(), []);
 		await press('Cancel');
 		assert.deepEqual([dialog(), sent()], ['', []]);
 		assert.match(bar(), /^7 documents/);
+	});
+
+	it('names every document as plain text, with its id, in a list the keyboard can scroll', async () => {
+		docs = ['1', '/<b>same</b>.txt'];
+		world.answer = () => ({ success: true, documents: docs.map((id) => ({ object_id: id, parent: '/<b>same</b>.txt', chunk_count: 1 })), total: 2, offset: 0, has_more: false });
+		await stage(2);
+		await press('Move to trash');
+		const names = elements().find((e) => e.tagName === 'UL' && e.getAttribute('aria-label') === 'Documents')!;
+		assert.equal(names.textContent, '/<b>same</b>.txt1/<b>same</b>.txt');
+		assert.equal(propsOf(names).tabIndex, 0);
+	});
+
+	it('the key that opened the question, held down, does not answer it', async () => {
+		await stage(1);
+		await press('Move to trash');
+		let above = role('dialog')[0]!.parentNode as FakeElement;
+		while (!propsOf(above).onKeyDownCapture) above = above.parentNode as FakeElement;
+		const stopped = (repeat: boolean): boolean => {
+			let was = false;
+			propsOf(above).onKeyDownCapture!({ key: 'Enter', repeat, preventDefault: () => { was = true; } });
+			return was;
+		};
+		assert.deepEqual([stopped(true), stopped(false)], [true, false]);
 	});
 
 	it('sends every staged id in one soft_delete, as listed, and reads the lists again', async () => {
@@ -180,17 +205,87 @@ describe('moving to the trash', () => {
 		assert.match(text(), /1–6 of 6/, 'the list is read again');
 	});
 
-	it('is one call at a time, and what is staged meanwhile stays staged', async () => {
+	it('is one call at a time, and nothing is staged or paged meanwhile', async () => {
 		await stage(2);
 		let land = (): void => undefined;
 		world.write = (call) => new Promise((resolve) => { land = () => resolve(write(call)); });
 		await apply();
 		for (const name of ['Undo', 'Undo all', 'Move to trash']) assert.equal(reason(buttons(name)[0]!), 'Moving…');
-		await tick(4);
+		assert.equal(reason(buttons('Refresh').at(-1)!), '');
+		assert.equal(reason(buttons('Next').at(-1)!), 'Loading…');
+		assert.deepEqual([box(0), box(4)].map((b) => (b as { disabled?: boolean }).disabled), [true, true]);
+		await space(4);
+		assert.match(bar(), /^2 documents/);
 		await act(() => land());
-		assert.match(bar(), /^1 document/);
+		assert.equal(bar(), '');
+		assert.equal((box(0) as { disabled?: boolean }).disabled, false);
 		assert.deepEqual(sent(), [['a', ' b ']]);
-		assert.equal(reason(buttons('Move to trash')[0]!), '');
+	});
+
+	it('an outcome does not come back once something else was staged', async () => {
+		await stage(1);
+		await apply();
+		await tick(0);
+		await press('Undo');
+		assert.doesNotMatch(text(), /moved to the trash/);
+	});
+
+	it('an outcome goes when the lists are read again', async () => {
+		await stage(1);
+		await apply();
+		assert.match(text(), /1 document moved to the trash/);
+		await press('Refresh');
+		assert.doesNotMatch(text(), /moved to the trash/);
+		await tick(0);
+		await apply();
+		await press('Trash');
+		await tick(0);
+		await press('Restore');
+		assert.doesNotMatch(text(), /moved to the trash/);
+	});
+
+	it('stays where it is when the page was moved whole and the next rows move up', async () => {
+		docs = Array.from({ length: 350 }, (_, i) => `id-${i}`);
+		await openDocuments();
+		await press('Next');
+		for (let nth = 0; nth < 100; nth++) await tick(nth);
+		await apply();
+		assert.match(text(), /101–200 of 250/);
+	});
+
+	it('stays on the page of a folder that keeps rows, whatever left other folders', async () => {
+		docs = Array.from({ length: 107 }, (_, i) => `id-${i}`);
+		const parentOf = (id: string): string => (Number(id.slice(3)) < 5 ? '/other' : '/big');
+		world.paths = ['/big', '/other'];
+		world.answer = ({ input }) => {
+			const { parent, offset, limit } = input as { parent?: string; offset: number; limit: number };
+			const all = docs.filter((id) => !trash.has(id) && (parent === undefined || parentOf(id) === parent));
+			return { success: true, documents: all.slice(offset, offset + limit).map((id) => ({ object_id: id, parent: parentOf(id), chunk_count: 1 })), total: all.length, offset, has_more: offset + limit < all.length };
+		};
+		await stage(5);
+		await press('/big');
+		await press('Next');
+		await tick(0);
+		await apply();
+		assert.match(text(), /101–101 of 101/);
+	});
+
+	it('a folder chosen meanwhile opens at its first page', async () => {
+		docs = Array.from({ length: 202 }, (_, i) => `id-${i}`);
+		world.paths = ['/files/id-0', '/files/id-1'];
+		await openDocuments();
+		await press('/files');
+		await press('Next');
+		await press('Next');
+		await tick(0);
+		await tick(1);
+		let land = (): void => undefined;
+		world.write = (call) => new Promise((resolve) => { land = () => resolve(write(call)); });
+		await apply();
+		await press('id-1');
+		const read = callsOf('list_documents').length;
+		await act(() => land());
+		assert.deepEqual(callsOf('list_documents').slice(read).map((c) => c.input), [{ parent: '/files/id-1', offset: 0, limit: 100 }]);
 	});
 
 	it('goes to the page before when nothing is left of the last one', async () => {

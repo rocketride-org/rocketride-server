@@ -57,6 +57,8 @@ export interface Ticks {
 	ids: ReadonlySet<string>;
 	/** Ticks a document, or unticks it. */
 	onTick: (document: VectorDocument) => void;
+	/** Whether the ticks cannot be changed now. */
+	disabled?: boolean;
 }
 
 /** What the grid shows and does. */
@@ -92,9 +94,10 @@ const DocumentGrid: React.FC<DocumentGridProps> = ({ title, page, documents = pa
 		const draw = (cell: GridCellComponent): HTMLElement => {
 			const doc = cell.getData() as VectorDocument;
 			const box = document.createElement('input');
-			const tick = (): void => current.current?.onTick(doc);
+			const tick = (): void => { if (!current.current?.disabled) current.current?.onTick(doc); };
 			box.type = 'checkbox';
 			box.checked = current.current?.ids.has(doc.object_id) ?? false;
+			box.disabled = current.current?.disabled ?? false;
 			// The arrow keys move between the rows and Space ticks one, so a page is not a hundred stops of the Tab key.
 			box.tabIndex = -1;
 			box.setAttribute('aria-label', `Select ${doc.parent || doc.object_id}`);
@@ -110,9 +113,13 @@ const DocumentGrid: React.FC<DocumentGridProps> = ({ title, page, documents = pa
 	}, [ticked]);
 
 	const ids = ticks?.ids;
+	const disabled = ticks?.disabled ?? false;
 	useEffect(() => {
-		for (const [id, { box }] of boxes.current) box.checked = ids?.has(id) ?? false;
-	}, [ids]);
+		for (const [id, { box }] of boxes.current) {
+			box.checked = ids?.has(id) ?? false;
+			box.disabled = disabled;
+		}
+	}, [ids, disabled]);
 
 	const onKeyDown = (event: React.KeyboardEvent): void => {
 		const target = event.target as HTMLElement;

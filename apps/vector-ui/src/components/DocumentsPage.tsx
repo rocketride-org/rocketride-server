@@ -23,7 +23,7 @@ import ChunkDrawer from './ChunkDrawer';
 import DocumentGrid, { positionOf, saidOf } from './DocumentGrid';
 import FolderRail from './FolderRail';
 import Page from './Page';
-import { Pager, usePagedRead, useSaid } from './paging';
+import { Pager, offsetAfter, usePagedRead, useSaid } from './paging';
 import StagedRemovals from './StagedRemovals';
 import { useWriteAccess } from './useWriteAccess';
 
@@ -58,6 +58,8 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 	const { access, ask } = useWriteAccess(conn);
 	// In the order they were staged. They stay while other pages, folders and tabs are shown.
 	const [staged, setStaged] = useState<VectorDocument[]>([]);
+	const [moving, setMoving] = useState(false);
+	const [refreshed, setRefreshed] = useState(0);
 	const stagedIds = useMemo(() => new Set(staged.map((doc) => doc.object_id)), [staged]);
 
 	useSaid(page, turn, saidOf);
@@ -90,8 +92,11 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 
 	const moved = (ids: ReadonlySet<string>): void => {
 		unstage(ids);
-		// Nothing is left of a page that was moved whole.
-		if (page?.documents.every((doc) => ids.has(doc.object_id))) go(Math.max(0, page.offset - DOCUMENTS_PER_PAGE));
+		if (!page) return;
+		// Of the chosen path, only its own documents left the list.
+		const gone = staged.filter((doc) => ids.has(doc.object_id) && (path === undefined || doc.parent === path)).length;
+		const next = offsetAfter(positionOf(page), gone, DOCUMENTS_PER_PAGE);
+		if (next !== page.offset) go(next);
 	};
 
 	let content: React.ReactNode = null;
@@ -118,7 +123,7 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 					emptyTitle={page.documents.length > 0 ? 'No loaded row matches' : undefined}
 					emptyDescription={page.documents.length > 0 ? 'Other pages may hold a match.' : undefined}
 					onOpen={setOpened}
-					ticks={{ ids: stagedIds, onTick: tick }}
+					ticks={{ ids: stagedIds, onTick: tick, disabled: moving }}
 				/>
 			</>
 		);
@@ -133,8 +138,8 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 			subtitle={`${conn.storeNodeId} on ${conn.address}`}
 			actions={isConnected && (
 				<>
-					{page && page.total > 0 && <Pager label="Document pages" at={positionOf(page)} size={DOCUMENTS_PER_PAGE} reading={reading} onGo={go} />}
-					<Button variant="secondary" disabled={reading} disabledReason="Loading…" onClick={() => { again(); folders.again(); ask(); }}>{error ? 'Try again' : 'Refresh'}</Button>
+					{page && page.total > 0 && <Pager label="Document pages" at={positionOf(page)} size={DOCUMENTS_PER_PAGE} reading={reading || moving} onGo={go} />}
+					<Button variant="secondary" disabled={reading} disabledReason="Loading…" onClick={() => { again(); folders.again(); ask(); setRefreshed((n) => n + 1); }}>{error ? 'Try again' : 'Refresh'}</Button>
 				</>
 			)}
 		>
@@ -154,7 +159,7 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 					<div style={styles.list}>
 						{error && <Banner variant="error">{error}</Banner>}
 						{content}
-						<StagedRemovals conn={conn} staged={staged} access={access} onUnstage={unstage} onMoved={moved} onChanged={onChanged} />
+						<StagedRemovals conn={conn} staged={staged} access={access} round={turn + refreshed} moving={moving} onMoving={setMoving} onUnstage={unstage} onMoved={moved} onChanged={onChanged} />
 					</div>
 				</div>
 			) : 'Not connected to a server.'}

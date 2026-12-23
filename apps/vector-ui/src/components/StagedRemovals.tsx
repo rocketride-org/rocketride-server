@@ -11,21 +11,18 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ConfirmDialog, useShellConnection } from 'shell';
+import { Banner, Button, useShellConnection } from 'shell';
 import { announce } from 'shared/explorer';
 import { moveDocuments } from '../connect';
 import type { SavedVectorConnection, VectorDocument, WriteAccess } from '../connect';
+import AskAbout from './AskAbout';
 import { countOf } from './DocumentGrid';
 import { READ_ONLY } from './useWriteAccess';
 
 const styles = {
 	bar: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', border: '1px solid var(--rr-border)', borderRadius: 8, color: 'var(--rr-text-primary)' } as CSSProperties,
 	count: { flex: 1 } as CSSProperties,
-	names: { margin: '8px 0', paddingLeft: 20, overflowWrap: 'anywhere' } as CSSProperties,
 };
-
-/** The documents the confirmation names; more are counted. */
-const NAMED = 5;
 
 /** What the bar shows and does. */
 export interface StagedRemovalsProps {
@@ -34,6 +31,11 @@ export interface StagedRemovalsProps {
 	staged: VectorDocument[];
 	/** Whether the node takes writes. */
 	access: WriteAccess;
+	/** The reads of the page's list so far, other than for paging. A move makes one more; what it did is said until the next. */
+	round: number;
+	/** Whether a move is on its way. */
+	moving: boolean;
+	onMoving: (moving: boolean) => void;
 	/** Takes documents off the list. */
 	onUnstage: (ids: ReadonlySet<string>) => void;
 	/** Called with the documents that were moved. */
@@ -47,12 +49,15 @@ export interface StagedRemovalsProps {
  *
  * @param props - {@link StagedRemovalsProps}.
  */
-const StagedRemovals: React.FC<StagedRemovalsProps> = ({ conn, staged, access, onUnstage, onMoved, onChanged }) => {
+const StagedRemovals: React.FC<StagedRemovalsProps> = ({ conn, staged, access, round, moving, onMoving, onUnstage, onMoved, onChanged }) => {
 	const { client } = useShellConnection();
 	const [asking, setAsking] = useState(false);
-	const [moving, setMoving] = useState(false);
 	const [failure, setFailure] = useState('');
-	const [done, setDone] = useState('');
+	const [last, setLast] = useState({ sentence: '', round: 0 });
+	const done = last.round === round ? last.sentence : '';
+	// The page can be another one by the time the move is done.
+	const moved = useRef(onMoved);
+	moved.current = onMoved;
 	const outcome = useRef<HTMLDivElement>(null);
 
 	// The bar takes the focused button along when it goes: the focus stays with what became of it.
@@ -60,25 +65,30 @@ const StagedRemovals: React.FC<StagedRemovalsProps> = ({ conn, staged, access, o
 		if (done && document.activeElement === document.body) outcome.current?.focus();
 	}, [done]);
 
+	// What was moved before is old news once something else is staged.
+	const some = staged.length > 0;
+	useEffect(() => {
+		if (some) setLast({ sentence: '', round: 0 });
+	}, [some]);
+
 	const move = async (): Promise<void> => {
 		setAsking(false);
 		if (!client) return;
 		const ids = staged.map((doc) => doc.object_id);
-		setMoving(true);
+		onMoving(true);
 		setFailure('');
-		setDone('');
 		try {
 			if (await moveDocuments(client, conn, 'soft_delete', ids)) {
 				const sentence = `${countOf(ids.length)} moved to the trash.`;
-				setDone(sentence);
+				setLast({ sentence, round: round + 1 });
 				announce(sentence);
-				onMoved(new Set(ids));
+				moved.current(new Set(ids));
 			} else setFailure('Nothing was moved: the store found none of these documents.');
 			onChanged();
 		} catch (err) {
 			setFailure(err instanceof Error ? err.message : String(err));
 		}
-		setMoving(false);
+		onMoving(false);
 	};
 
 	const undo = (docs: VectorDocument[]): void => {
@@ -100,21 +110,15 @@ const StagedRemovals: React.FC<StagedRemovalsProps> = ({ conn, staged, access, o
 				<Button small disabled={!!why} disabledReason={why} onClick={() => setAsking(true)}>Move to trash</Button>
 			</div>
 			{asking && (
-				<ConfirmDialog
+				<AskAbout
 					title={`Move ${countOf(staged.length)} to the trash?`}
-					message={(
-						<>
-							<ul style={styles.names}>
-								{staged.slice(0, NAMED).map((doc) => <li key={doc.object_id}>{doc.parent || doc.object_id}</li>)}
-								{staged.length > NAMED && <li>and {(staged.length - NAMED).toLocaleString()} more</li>}
-							</ul>
-							Searches no longer find them. Their chunks are kept, and you can restore them from the Trash tab.
-						</>
-					)}
+					documents={staged}
 					confirmLabel="Move to trash"
 					onConfirm={() => void move()}
 					onCancel={() => setAsking(false)}
-				/>
+				>
+					Searches no longer find them. Their chunks are kept, and you can restore them from the Trash tab.
+				</AskAbout>
 			)}
 		</>
 	);
