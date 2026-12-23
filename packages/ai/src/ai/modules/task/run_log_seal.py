@@ -374,24 +374,36 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
     Returns:
         The two copies; the same object for a copy where nothing changed.
     """
-    if isinstance(value, str):
-        spans = held_spans(value, forms) if forms and value else []
-        if not spans:
-            return value, escape(value)
-        return replace_spans(value, spans, lambda _held: MASK), replace_spans(value, spans, seal, escape)
-    if isinstance(value, Mapping):
-        client: Dict[Any, Any] = {}
-        stored: Dict[Any, Any] = {}
-        for name, item in value.items():
-            # A key holding a held value is masked in both copies: readers never unseal a key
-            spans = held_spans(name, forms) if forms and isinstance(name, str) and name else []
-            key = replace_spans(name, spans, lambda _held: MASK) if spans else name
-            client[key], stored[key] = seal_copies(item, forms, seal)
-        return client, stored
-    if isinstance(value, list):
-        pairs = [seal_copies(item, forms, seal) for item in value]
-        return [pair[0] for pair in pairs], [pair[1] for pair in pairs]
-    return value, value
+    if forms:
+        min_len = getattr(forms, '_min_len', None)
+        if min_len is None:
+            min_len = min(len(form) for form in forms)
+    else:
+        min_len = 0
+
+    def _walk_seal(node: Any) -> Tuple[Any, Any]:
+        if isinstance(node, str):
+            spans = held_spans(node, forms) if forms and node and len(node) >= min_len else []
+            if not spans:
+                return node, escape(node)
+            return replace_spans(node, spans, lambda _held: MASK), replace_spans(node, spans, seal, escape)
+        if isinstance(node, Mapping):
+            client: Dict[Any, Any] = {}
+            stored: Dict[Any, Any] = {}
+            for name, item in node.items():
+                # A key holding a held value is masked in both copies: readers never unseal a key
+                spans = (
+                    held_spans(name, forms) if forms and isinstance(name, str) and name and len(name) >= min_len else []
+                )
+                key = replace_spans(name, spans, lambda _held: MASK) if spans else name
+                client[key], stored[key] = _walk_seal(item)
+            return client, stored
+        if isinstance(node, list):
+            pairs = [_walk_seal(item) for item in node]
+            return [pair[0] for pair in pairs], [pair[1] for pair in pairs]
+        return node, node
+
+    return _walk_seal(value)
 
 
 def escape_record(record: Any) -> Any:

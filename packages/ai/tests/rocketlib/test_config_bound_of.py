@@ -163,14 +163,8 @@ def test_a_rule_naming_no_other_reachable_setting_judges_nothing(other):
         ({'chunk_size': 200}, 'parameters: ' + SENTENCE),  # the stored overlap against the call's size
         ({'chunk_size': 100, 'chunk_overlap': 99}, None),
         ({'strategy': 'token', 'token.chunk_overlap': 511}, None),  # re-resolved: a selector moved
-        (
-            {'strategy': 'token', 'token.chunk_overlap': 600},
-            'parameters: "strategy" selects a branch that does not resolve: ' + TOKEN,
-        ),
-        (
-            {'strategy': 'token', 'token.chunk_size': 40},
-            'parameters: "strategy" selects a branch that does not resolve: ' + TOKEN,
-        ),
+        ({'strategy': 'token', 'token.chunk_overlap': 600}, 'parameters: ' + TOKEN),
+        ({'strategy': 'token', 'token.chunk_size': 40}, 'parameters: ' + TOKEN),
     ],
 )
 def test_a_call_is_held_to_the_same_bound(params, refusal):
@@ -210,3 +204,17 @@ def test_a_calls_bound_problem_is_keyed_by_the_parameter_the_caller_supplied(par
     with pytest.raises(ConfigError) as refused:
         resolveConfig(SCHEMA, {}).overlay(params)
     assert refused.value.problems == {key: SENTENCE}
+
+
+@pytest.mark.parametrize(
+    ('params', 'key'),
+    [
+        ({'strategy': 'token', 'token.chunk_overlap': 600}, 'token.chunk_overlap'),
+        ({'strategy': 'token', 'token.chunk_size': 40}, 'token.chunk_size'),
+    ],
+)
+def test_a_call_that_moves_the_selector_keys_the_bound_to_its_own_parameter(params, key):
+    """The selector's branch resolves; the bound then fails on the caller's value, not on the selector."""
+    with pytest.raises(ConfigError) as refused:
+        resolveConfig(SCHEMA, {}).overlay(params)
+    assert refused.value.problems == {key: TOKEN}

@@ -49,6 +49,7 @@ from ai.account.deployment_backend import (
 )
 from ai.account.store import StorageError, StorageNotFoundError
 from ai.account.store_providers.filesystem import FilesystemStore
+from ai.account.store_providers.memory.memory import MemoryStore
 
 
 # ============================================================================
@@ -1826,7 +1827,7 @@ class TestNamesTheVolumeFolds:
         # Nothing of the refused deploy was stored beside the first one's files
         files = await store.list_entries('orgs/org-1/files/.deployments/', recursive=True)
         assert sorted(os.path.basename(f.rstrip('/')) for f in files if not f.endswith('/')) == sorted(
-            ['meta.json', os.path.basename(versions[0]['artifactPath'])]
+            ['history.jsonl', 'meta.json', os.path.basename(versions[0]['artifactPath'])]
         )
 
     @pytest.mark.asyncio
@@ -1969,6 +1970,311 @@ class TestAMetaStoredUnderAnotherName:
         await store.write_file(path, json.dumps(meta))
 
         assert [v['version'] for v in await backend.versions('org-1', 'acme.mypipe')] == [1]
+
+
+@pytest.mark.asyncio
+async def test_meta_json_stays_bounded_across_publish_delete_cycles_and_migrates_legacy(tmp_path):
+    """R01-C07-02-b3: history appends to sibling history.jsonl so meta.json stays O(1) across churn."""
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'churn',
+        'name': 'Churn',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    meta_path = tmp_path / 'orgs' / 'org-1' / 'files' / '.deployments' / 'acme.churn' / 'meta.json'
+    first_size = None
+    for i in range(1, 21):
+        entry = await backend.publish('org-1', 'acme.churn', pipe, ACTOR, f'c{i}')
+        await backend.delete_version('org-1', 'acme.churn', entry['version'], ACTOR)
+        if i == 1:
+            first_size = meta_path.stat().st_size
+
+    last_size = meta_path.stat().st_size
+    assert first_size is not None and last_size < first_size * 2
+    assert 'history' not in json.loads(meta_path.read_text())
+    hist = await backend.history('org-1', 'acme.churn', None, {'page_size': 100})
+    assert hist['total'] == 40
+    assert [r['seq'] for r in hist['rows']] == list(range(39, -1, -1))
+
+    # Legacy inline meta['history'] stays in meta.json across mutations so a rollback to a previous binary
+    # still sees the pre-upgrade trail, while only the new rows append to history.jsonl without duplicating.
+    legacy_row = {'at': 1.0, 'action': 'publish', 'teamId': '', 'version': 1, 'actor': ACTOR}
+    legacy_path = 'orgs/org-1/files/.deployments/acme.legacy/meta.json'
+    await store.write_file(
+        legacy_path,
+        json.dumps(
+            {
+                'projectId': 'acme.legacy',
+                'orgId': 'org-1',
+                'kind': 'pipe',
+                'versions': [],
+                'publishes': {},
+                'history': [legacy_row],
+            }
+        ),
+    )
+    assert (await backend.history('org-1', 'acme.legacy'))['total'] == 1
+    await backend.history_append('org-1', 'acme.legacy', 'reply', ACTOR, version=1, data={'body': 'hi'})
+    after = await backend.history('org-1', 'acme.legacy')
+    assert [r['action'] for r in after['rows']] == ['reply', 'publish']
+    raw_meta = json.loads(await store.read_file(legacy_path))
+    assert raw_meta['history'] == [legacy_row]
+    assert 'pendingHistory' not in raw_meta
+    log_rows = await backend._read_history_log('org-1', 'acme.legacy')
+    assert [r['action'] for r in log_rows] == ['reply']
+
+
+@pytest.mark.asyncio
+async def test_delete_version_and_legacy_migration_recover_when_history_append_fails(tmp_path):
+    """Unwritable history.jsonl preserves pending audit rows and delete-retry records until flushed."""
+    from ai.account.store import StorageError
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'recover',
+        'name': 'Recover',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    entry = await backend.publish('org-1', 'acme.recover', pipe, ACTOR, 'v1')
+    artifact_file = entry['artifactPath']
+    assert (tmp_path / artifact_file).exists()
+
+    # Plant a legacy inline row alongside the published version to verify legacy preservation too
+    meta_rel = backend._meta_path('org-1', 'acme.recover')
+    meta_obj = json.loads(await store.read_file(meta_rel))
+    meta_obj['history'] = [{'at': 0.5, 'action': 'legacy_note', 'teamId': '', 'version': 1, 'actor': ACTOR}]
+    await store.write_file(meta_rel, json.dumps(meta_obj))
+
+    # Fail history.jsonl append during delete_version
+    real_append = store.append_file
+    fail_append = True
+
+    async def flaky_append(path: str, content: str) -> None:
+        if fail_append and path.endswith('history.jsonl'):
+            raise StorageError('history.jsonl read-only')
+        await real_append(path, content)
+
+    store.append_file = flaky_append  # type: ignore[method-assign]
+
+    # delete_version still returns and removes the artifact after meta.json commits;
+    # pendingHistory preserves the delete row while legacy inline history stays in meta.json.
+    deleted = await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
+    assert deleted['deleted'] is True
+    assert not (tmp_path / artifact_file).exists()
+    meta_during = json.loads(await store.read_file(meta_rel))
+    assert meta_during.get('pendingHistory')
+    assert [r['action'] for r in meta_during.get('history', [])] == ['legacy_note']
+    hist_during_outage = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
+    assert [r['action'] for r in hist_during_outage['rows']] == ['delete', 'publish', 'legacy_note']
+
+    # Once history.jsonl recovers, retrying delete_version is idempotent and flushes pendingHistory
+    fail_append = False
+    retried = await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
+    assert retried['deleted'] is True
+    hist_after = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
+    assert [r['action'] for r in hist_after['rows']] == ['delete', 'publish', 'legacy_note']
+    meta_after = json.loads(await store.read_file(meta_rel))
+    assert 'pendingHistory' not in meta_after
+    assert [r['action'] for r in meta_after.get('history', [])] == ['legacy_note']
+
+
+@pytest.mark.asyncio
+async def test_publish_returns_committed_entry_when_history_flush_fails(tmp_path):
+    """A history.jsonl flush error after meta.json commit still returns the committed entry for content/compensation."""
+    from ai.account.store import StorageError
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'pub-flush',
+        'name': 'Publish Flush',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    real_append = store.append_file
+    fail_append = True
+
+    async def flaky_append(path: str, content: str) -> None:
+        if fail_append and path.endswith('history.jsonl'):
+            raise StorageError('history.jsonl unavailable')
+        await real_append(path, content)
+
+    store.append_file = flaky_append  # type: ignore[method-assign]
+
+    entry = await backend.publish('org-1', 'acme.pub-flush', pipe, ACTOR, 'v1')
+    assert entry['version'] == 1
+    assert entry['artifactPath']
+    meta_rel = backend._meta_path('org-1', 'acme.pub-flush')
+    assert json.loads(await store.read_file(meta_rel)).get('pendingHistory')
+    hist_during = await backend.history('org-1', 'acme.pub-flush', None, {'page_size': 20})
+    assert [r['action'] for r in hist_during['rows']] == ['publish']
+
+    # Caller can still compensate (mark failed) and recovery flushes pendingHistory once history.jsonl returns
+    fail_append = False
+    await backend.set_artifact_state('org-1', 'acme.pub-flush', entry['version'], 'failed', ACTOR)
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    hist_after = await backend.history('org-1', 'acme.pub-flush', None, {'page_size': 20})
+    assert len(hist_after['rows']) == 2
+    assert hist_after['rows'][1]['action'] == 'publish'
+
+
+@pytest.mark.asyncio
+async def test_history_flush_delimits_incomplete_json_tail_before_clearing_pending(tmp_path):
+    """Retrying pending history after a torn JSON tail starts new rows on a fresh line so rows stay readable."""
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'torn-tail',
+        'name': 'Torn Tail',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    await backend.publish('org-1', 'acme.torn-tail', pipe, ACTOR, 'v1')
+    history_rel = backend._history_path('org-1', 'acme.torn-tail')
+    meta_rel = backend._meta_path('org-1', 'acme.torn-tail')
+
+    # Simulate a partial/torn JSON fragment left by a crashed append while the batch remains in pendingHistory
+    existing_log = await store.read_file(history_rel)
+    await store.write_file(history_rel, existing_log + '{"action":"delet')
+    meta_obj = json.loads(await store.read_file(meta_rel))
+    meta_obj['pendingHistory'] = [
+        {
+            'id': 'torn-batch',
+            'rows': [
+                {'at': 2.0, 'action': 'delete', 'teamId': '', 'version': 1, 'actor': ACTOR, 'data': {'sha256': 'abc'}}
+            ],
+        }
+    ]
+    await store.write_file(meta_rel, json.dumps(meta_obj))
+
+    # Next mutation flushes the pending batch over the torn tail without fusing lines
+    await backend.publish('org-1', 'acme.torn-tail', pipe, ACTOR, 'v2')
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    hist = await backend.history('org-1', 'acme.torn-tail', None, {'page_size': 20})
+    assert [r['action'] for r in hist['rows']] == ['publish', 'delete', 'publish']
+
+
+@pytest.mark.asyncio
+async def test_history_flush_terminates_logged_tail_before_clearing_pending(tmp_path):
+    """A pending batch already in the log on an unterminated last line gets its newline before it is cleared."""
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    history_rel = backend._history_path('org-1', 'acme.tail')
+    meta_rel = backend._meta_path('org-1', 'acme.tail')
+    logged = {'at': 1.0, 'action': 'delete', 'teamId': '', 'version': 1, 'actor': ACTOR}
+    # A failed append wrote the whole row but not its newline; the batch is still pending in meta.json
+    await store.write_file(history_rel, json.dumps({**logged, '_batch': 'b1:0'}, separators=(',', ':')))
+    await store.write_file(
+        meta_rel, json.dumps({'projectId': 'acme.tail', 'pendingHistory': [{'id': 'b1', 'rows': [logged]}]})
+    )
+
+    await backend._flush_pending_history('org-1', 'acme.tail', [{'id': 'b1', 'rows': [logged]}], had_prior=True)
+
+    assert (await store.read_file(history_rel)).endswith('\n')
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    # The next batch is appended with no read of the tail, and both rows stay readable
+    await backend._append_history('org-1', 'acme.tail', [{'at': 2.0, 'action': 'publish', 'teamId': '', 'version': 2}])
+    rows = await backend._read_history_log('org-1', 'acme.tail')
+    assert [r['action'] for r in rows] == ['delete', 'publish']
+
+
+class _NoAppendStore(MemoryStore):
+    """A MemoryStore with no ``append_file``, as S3 and Azure have none: history appends take the conditional path."""
+
+    @property
+    def append_file(self):  # type: ignore[override]
+        """Absent, so ``hasattr(store, 'append_file')`` is False."""
+        raise AttributeError('append_file')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('log_exists', [False, True])
+async def test_history_append_without_append_file_keeps_concurrent_writers_rows(log_exists):
+    """Two replicas that read the same history.jsonl and then append both keep their rows (no blind overwrite)."""
+    import asyncio
+
+    store = _NoAppendStore()
+    assert not hasattr(store, 'append_file')
+    backend = FileDeploymentBackend(store)
+    path = backend._history_path('org-1', 'acme.race')
+    if log_exists:
+        await store.write_file(path, json.dumps({'at': 0.0, 'action': 'publish', '_batch': 'b0:0'}) + '\n')
+
+    # Both writers read the log before either writes, the interleaving an unconditional write loses a row in
+    real_read = store.read_file_with_metadata
+    both_read = asyncio.Event()
+    reads = 0
+
+    async def read_together(filename):
+        nonlocal reads
+        try:
+            return await real_read(filename)
+        finally:
+            reads += 1
+            if reads == 2:
+                both_read.set()
+            if reads <= 2:
+                await both_read.wait()
+
+    store.read_file_with_metadata = read_together  # type: ignore[method-assign]
+    await asyncio.gather(
+        backend._append_history('org-1', 'acme.race', [{'at': 1.0, 'action': 'publish', '_batch': 'b1:0'}]),
+        backend._append_history('org-1', 'acme.race', [{'at': 2.0, 'action': 'delete', '_batch': 'b2:0'}]),
+    )
+
+    rows = await backend._read_history_log('org-1', 'acme.race')
+    expected = {1.0, 2.0} | ({0.0} if log_exists else set())
+    assert {r['at'] for r in rows} == expected
+    assert reads >= 3  # the writer that lost the race read the log again before it wrote
+
+
+@pytest.mark.asyncio
+async def test_history_append_without_append_file_gives_up_after_bounded_contention():
+    """A conditional append that loses every race raises, so the caller leaves the rows in pendingHistory."""
+    from ai.account.store import VersionMismatchError
+
+    store = _NoAppendStore()
+    backend = FileDeploymentBackend(store)
+    path = backend._history_path('org-1', 'acme.busy')
+    await store.write_file(path, '{"at":0.0}\n')
+    attempts = 0
+
+    async def always_stale(filename, data, expected_version):
+        nonlocal attempts
+        attempts += 1
+        raise VersionMismatchError(filename=filename, expected_version=expected_version)
+
+    store.write_object_if_version = always_stale  # type: ignore[method-assign]
+    with pytest.raises(StorageError, match='contention'):
+        await backend._append_history('org-1', 'acme.busy', [{'at': 1.0}])
+    assert attempts > 1
+    assert await store.read_file(path) == '{"at":0.0}\n'
 
 
 class TestFailIncompleteDeploys:
@@ -2259,7 +2565,12 @@ class TestFailIncompleteDeploys:
 
         monkeypatch.setattr(db_mod, '_UPLOAD_LEASE_TTL', 0.3)
         monkeypatch.setattr(oss_mod, '_RECOVERY_RECHECK_MARGIN', 0.05)
-        content = await self._crashed_upload(backend, store, 'rocketride.killed', time.time() + 0.3)
+        # The clock stands still until the lease is meant to have lapsed: a runner that spends 0.3 s writing the
+        # upload and running the first pass (a slow store on macOS) would otherwise see it lapsed already (#3531).
+        # The recheck task's sleeps still run on the event loop's clock, so the later pass comes round as before
+        clock = [time.time()]
+        monkeypatch.setattr(db_mod.time, 'time', lambda: clock[0])
+        content = await self._crashed_upload(backend, store, 'rocketride.killed', clock[0] + 0.3)
         account = Account.__new__(Account)
         account._deployments_backend = backend
 
@@ -2267,6 +2578,8 @@ class TestFailIncompleteDeploys:
         assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'private'
         assert account._recovery_recheck_task is not None
 
+        # A pass that comes round before this finds the lease live still and is looked at again a TTL later
+        clock[0] += 1.0
         await asyncio.wait_for(account._recovery_recheck_task, 5)
         assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'failed'
         with pytest.raises(StorageNotFoundError):

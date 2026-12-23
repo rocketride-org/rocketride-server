@@ -21,7 +21,10 @@ import type { ChatAskAnswer, ChatAskCard, ChatAsking, ChatAskView, ChatMessage, 
 const STOP_GRACE_MS = 3_000;
 
 /** The `sseType` of the row an answered card leaves. Not 'thinking', so it shows on its own, outside the Thinking fold. */
-const ASK_ROW_TYPE = 'approval';
+export const ASK_ROW_TYPE = 'approval';
+
+/** The status row type of a step label ("Read pipelines/x.pipe"). */
+export const STEP_ROW_TYPE = 'step';
 
 /** The request one turn runs. v0's optional-argument `request` fits it as it is. */
 export type ChatRequest = (text: string, onStatus: ChatStatusSink, turn: ChatTurn) => Promise<TextResult[]>;
@@ -43,6 +46,8 @@ export interface ChatSnapshot {
 	readonly returned: ChatTurnView['returned'];
 	/** The running turn's waiting cards, oldest first; [] when none. */
 	readonly asks: readonly ChatAskView[];
+	/** When the running turn began (epoch ms); absent while idle. */
+	readonly startedAt?: number;
 }
 
 /** The turn in the slot. */
@@ -50,6 +55,8 @@ interface LiveTurn {
 	readonly abort: AbortController;
 	/** The id of the turn's opening user row; the turn's progress rows are the status rows from it on. */
 	readonly openingId: number;
+	/** When the turn began (epoch ms). */
+	readonly startedAt: number;
 }
 
 /** A card waiting in a turn. */
@@ -200,7 +207,7 @@ export class TurnController {
 
 	/** Opens a turn on a user row that is already in the list and not queued. */
 	private begin(opening: ChatMessage): void {
-		const turn: LiveTurn = { abort: new AbortController(), openingId: opening.id };
+		const turn: LiveTurn = { abort: new AbortController(), openingId: opening.id, startedAt: Date.now() };
 		this.slot = { phase: 'running', turn };
 		const sink: ChatStatusSink = (type, text) => {
 			if (!this.holds(turn)) return;
@@ -312,15 +319,16 @@ export class TurnController {
 		this.rows = at < 0 ? [...this.rows, row] : [...this.rows.slice(0, at), row, ...this.rows.slice(at)];
 	}
 
-	/** The status rows from the turn's opening row to the end. */
+	/** The status rows from the turn's opening row to the end. Step labels are for people only, never quoted back to the model. */
 	private progressOf(turn: LiveTurn): ChatMessage[] {
 		const start = this.rows.findIndex((row) => row.id === turn.openingId);
-		return start < 0 ? [] : this.rows.slice(start).filter((row) => row.sender === 'status');
+		return start < 0 ? [] : this.rows.slice(start).filter((row) => row.sender === 'status' && row.sseType !== STEP_ROW_TYPE);
 	}
 
 	/** Replaces the snapshot and tells every subscriber. */
 	private publish(): void {
-		this.snap = { messages: this.rows, phase: this.slot.phase, returned: this.returned, asks: this.askViews };
+		const startedAt = this.slot.phase === 'idle' ? undefined : this.slot.turn.startedAt;
+		this.snap = { messages: this.rows, phase: this.slot.phase, returned: this.returned, asks: this.askViews, ...(startedAt === undefined ? {} : { startedAt }) };
 		for (const listener of this.listeners) listener();
 	}
 
