@@ -1940,6 +1940,7 @@ class TaskControl:
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
         in_flight: Optional[int] = None,
+        notes: Optional[List[Any]] = None,
         *,
         multi_holder: bool = False,
     ) -> Dict[str, Any]:
@@ -1979,6 +1980,8 @@ class TaskControl:
                 (``TaskEngine.control_in_flight``). The engine passes its own
                 when it emits a status, because the control may have moved to
                 another engine since; None reads the control's current engine.
+            notes: Pre-merged notes list for this control on a private engine;
+                None merges this control's per-control notes from its current engine.
 
         Returns:
             The projected status body.
@@ -1996,7 +1999,14 @@ class TaskControl:
         # controls of one owner may hold one private engine under different
         # addresses; each sees its own door, never the first holder's.
         if isinstance(body.get('notes'), list):
-            body['notes'] = [expand_note(note, self.address, self.project_id) for note in body['notes']]
+            raw_notes = notes
+            if raw_notes is None:
+                raw_notes = body['notes']
+                if not shared and not self.moved:
+                    merge_fn = getattr(self.task, 'notes_for_control', None)
+                    if callable(merge_fn):
+                        raw_notes = merge_fn(self.key, raw_notes)
+            body['notes'] = [expand_note(note, self.address, self.project_id) for note in raw_notes]
         # Step 1d: the body names THIS control's pipeline on every engine. A
         # private engine's own name is the control that started it, and
         # another control of the owner may hold it under its own pipeline

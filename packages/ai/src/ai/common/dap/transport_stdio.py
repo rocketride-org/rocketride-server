@@ -1045,7 +1045,7 @@ class TransportStdio(TransportBase):
                     }
                 )
 
-        # Parse user messages: '>USR*htmlstr'
+        # Parse user messages: '>USR*json' (bare list, or {'traceId': int, 'notes': [...]})
         elif message.startswith('>USR*'):
             try:
                 parts = message.split('*', 1)
@@ -1054,11 +1054,17 @@ class TransportStdio(TransportBase):
                     value = json.loads(jsonmessage)
                 else:
                     value = []
-                await self._transport_receive(
-                    {'type': 'event', 'event': 'apaevt_status_user', 'body': {'notes': value}}
-                )
+                if isinstance(value, dict):
+                    if 'notes' not in value or not isinstance(value['notes'], list):
+                        raise ValueError('USR object must contain a list in "notes"')
+                    body: Dict[str, Any] = {'notes': value['notes']}
+                    if 'traceId' in value:
+                        body['traceId'] = value['traceId']
+                else:
+                    body = {'notes': value}
+                await self._transport_receive({'type': 'event', 'event': 'apaevt_status_user', 'body': body})
             # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
-            except (json.JSONDecodeError, RecursionError, IndexError) as e:
+            except (ValueError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed USR message: {message}, error: {e}')
                 await self._transport_receive(
                     {

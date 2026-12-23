@@ -300,7 +300,7 @@ TEXT_LANE_FALLBACK_TYPES = frozenset(
 )
 
 
-def _is_text_format(mime_base: str) -> bool:
+def is_text_format(mime_base: str) -> bool:
     """
     Tell whether a MIME type without parameters is a structured text format.
 
@@ -497,7 +497,7 @@ class ToolCall:
     label: str  # 'node.tool()' or 'tool()': the document name of the call's BEGIN/END
 
 
-def _declared_charset(mime_type: Optional[str]) -> Optional[str]:
+def declared_charset(mime_type: Optional[str]) -> Optional[str]:
     """
     The charset a MIME type declares (``text/plain; charset=ISO-8859-1``), or None.
 
@@ -541,7 +541,7 @@ REFUSED_TEXT_CODECS = frozenset(
 )
 
 
-def _text_decoder(charset: str) -> Any:
+def text_decoder(charset: str) -> Any:
     """
     An incremental decoder for a body in ``charset``, when it is a plain text charset.
 
@@ -925,6 +925,7 @@ class DataConn(DAPConn):
             ValueError: A frame has no data, or a streamed value passes STREAM_VALUE_MAX_BYTES.
         """
         framed = conn_pipe.lane in STREAM_FRAME_LANES
+        begun = conn_pipe.stream_open
         for data, end in frames:
             if data is None:
                 raise ValueError('No data specified')
@@ -932,7 +933,11 @@ class DataConn(DAPConn):
             if isinstance(data, memoryview):
                 data = bytes(data)
             if framed:
-                self._write_sync(conn_pipe, data)
+                # An empty frame that ends a streamed write only ends it: a sender that learns
+                # of the end after its last piece has no data left to send with it
+                if data or not (end and begun):
+                    self._write_sync(conn_pipe, data)
+                begun = not end
                 continue
             # A lane that takes one write as one value: the frames are kept until the one that ends
             # the streamed write, then written as one write, as an unstreamed send makes it. Only
@@ -1176,7 +1181,7 @@ class DataConn(DAPConn):
         # nobody: no reader on its own lane and none on raw (tags, e.g. parse),
         # but a text listener. A question keeps its own path.
         elif (
-            _is_text_format(mime_base)
+            is_text_format(mime_base)
             and not mime_base.startswith('application/rocketride-question')
             and 'text' in listeners
             and 'tags' not in listeners
@@ -1503,7 +1508,7 @@ class DataConn(DAPConn):
         a character split between chunks intact, and invalid bytes still fail
         this write. A charset name Python does not know at all is read as
         UTF-8; a codec Python knows that is no plain text charset (``zlib``,
-        ``base64``, ``unicode_escape``, ...: see _text_decoder) fails the first
+        ``base64``, ``unicode_escape``, ...: see text_decoder) fails the first
         write, naming it (LookupError).
 
         A body larger than TEXT_LANE_HOLD_BYTES is not held whole: the chunk that
@@ -1520,7 +1525,7 @@ class DataConn(DAPConn):
         """
         if conn_pipe.text_decoder is None:
             # The charset the sender declared with the type, else UTF-8: a body is decoded the way it was encoded
-            conn_pipe.text_decoder = _text_decoder(_declared_charset(conn_pipe.mime_type) or 'utf-8')
+            conn_pipe.text_decoder = text_decoder(declared_charset(conn_pipe.mime_type) or 'utf-8')
             conn_pipe.text_parts = []
             conn_pipe.text_bytes = 0
 
@@ -2022,8 +2027,12 @@ class DataConn(DAPConn):
                 except Exception:
                     failed_trace_id = None
                 try:
+                    failed_pipe_id = pipe_instance.pipeId
+                except Exception:
+                    failed_pipe_id = None
+                try:
                     self._require_target().putPipe(pipe_instance)
-                    self.debug_message(f'Returned pipe {pipe_instance.pipeId} due to error')
+                    self.debug_message(f'Returned pipe {failed_pipe_id} due to error')
                 except Exception as cleanup_error:
                     self.debug_message(f'Error returning pipe during cleanup: {cleanup_error}')
                 # The step's CPU goes to the tree before the hold closes it
@@ -2050,7 +2059,7 @@ class DataConn(DAPConn):
             ValueError: The request has no data, the lane is unknown, or the data does not parse for its lane.
             UnicodeDecodeError: Text-lane data is not valid in its declared charset (UTF-8 when none is declared).
             LookupError: The text lane's declared charset is a codec Python knows that is not a text charset
-                (_text_decoder); a name Python does not know is read as UTF-8.
+                (text_decoder); a name Python does not know is read as UTF-8.
         """
         # Get the data to write
         if data is None:
