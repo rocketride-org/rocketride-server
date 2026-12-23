@@ -47,6 +47,30 @@ server-sent events (token-by-token output) as they arrive. The final answer is i
 the result body. `pipelineTraceLevel` (`'none'`, `'metadata'`, `'summary'`, `'full'`)
 traces this question's run; see `flowCalls()` in [Logs](/clients/typescript/logs).
 
+A failed model call or agent run does not throw and is not answer text: its entry
+is `{ error: { code, message } }`. Check for it before you read the text:
+
+```typescript
+import { Answer } from 'rocketride';
+
+const failed = Answer.fromResult(response).error;
+if (failed) throw new Error(`${failed.code}: ${failed.message}`);
+```
+
+`Answer.fromResult` reads the last entry under the key. When several nodes answer
+into one response node, read each entry with `Answer.fromResult({ answers: [entry] })`.
+An entry is a failure only when it is `error` (a known code and a string message)
+with nothing beside it but `tokens`, and a turn only when it is `message` (role
+`assistant`) and `stopReason`, with nothing beside them but `tokens`. Any other JSON
+answer, including one with an `error` or `message` field of its own, is the answer.
+A JSON answer shaped exactly like an error or turn entry cannot be told apart from one.
+
+`response.stop_reason` says why an agent's run stopped, when one reported it. The
+RocketRide agent (`agent_rocketride`) reports `done`, or `max_waves` or `empty_plan`
+when the answer is a best effort and not a finished one; any agent whose run failed
+reports `error`. Other agents' answers and model answers carry no stop reason, so it
+may be `undefined`. `Answer.fromResult` reads it as `agentStopReason`.
+
 ## Parse the response with Answer
 
 `Answer` extracts structure from AI text, which often arrives wrapped in markdown

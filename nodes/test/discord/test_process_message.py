@@ -1746,6 +1746,8 @@ class TestErrorReplies:
             "Unable to produce final answer: Error code: 429 - {'error': 'quota'}",
             'An error occurred (ThrottlingException) when calling the InvokeModel operation: Rate exceeded',
             'An error occurred with the Baidu Qianfan API.',
+            # A failed model call or agent run arrives as an error entry, not as text.
+            {'error': {'code': 'provider_error', 'message': 'the model provider call failed (NotFoundError): x'}},
         ],
     )
     def test_an_error_is_never_posted_even_with_sanitizing_off(self, answer):

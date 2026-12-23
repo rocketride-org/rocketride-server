@@ -1353,6 +1353,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
     def writeAnswers(self, answer: Answer) -> None:
         """Handle incoming structured answer data — extract JSON rows and insert."""
+        # A failed model call or agent run has no rows: fail the run rather than insert nothing
+        if answer.error is not None:
+            raise RuntimeError(f'The answer is a failed model call or agent run: {answer.error.message}')
         items = answer.getJson()
 
         if not items:

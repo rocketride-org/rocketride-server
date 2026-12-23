@@ -143,13 +143,16 @@ StopReason = Literal['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'ref
 
 class AnswerError(BaseModel):
     """
-    Why a turn produced no message.
+    Why a question produced no answer.
 
     `tools_unsupported` and `invalid_request` are decided before any provider call, so
     they cost no tokens. `invalid_request` means two tool names become the same provider
     name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
     A Question sent with a broken turn rule is refused when the engine reads it.
-    `provider_error` gives only the exception type; the full text is in the engine log.
+    `provider_error` means the model call failed. For a turn it gives only the exception
+    type, and the full text is in the engine log; for a plain question it also gives the
+    provider's message, with keys and URLs removed. An agent's failed run has this code
+    too, whatever failed, and `message` says why.
     A value the node's connection does not allow (a model it does not list) is an
     `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
     call, and `message` is the server's sentence naming the connection.
@@ -158,6 +161,14 @@ class AnswerError(BaseModel):
     code: Literal['tools_unsupported', 'invalid_request', 'provider_error']
     message: str
     reason: Optional[Literal['not_allowed']] = None
+
+
+# The codes an AnswerError can have.
+_ANSWER_ERROR_CODES = ('tools_unsupported', 'invalid_request', 'provider_error')
+
+# The top-level keys of a turn and of a failure entry, as the response node writes them.
+_TURN_KEYS = {'message', 'stopReason', 'tokens'}
+_FAILURE_KEYS = {'error', 'tokens'}
 
 
 class Answer(BaseModel):
@@ -194,7 +205,11 @@ class Answer(BaseModel):
     # Set only for a turn-mode Question: the model's turn and why it stopped, or the error.
     message: Optional[AssistantMessage] = None
     stopReason: Optional[StopReason] = None
+    # Set, with no text, when the model call or the agent's run failed.
     error: Optional[AnswerError] = None
+    # Why an agent's run stopped, when the agent reports it: `done`, or why the answer is not
+    # a finished one, such as `max_waves` or `error`. Read from the result's `stop_reason`.
+    agentStopReason: Optional[str] = None
 
     @field_validator('answer', mode='before')
     @classmethod
@@ -206,9 +221,9 @@ class Answer(BaseModel):
 
     @model_serializer(mode='wrap')
     def _omit_unset_turn_fields(self, handler):
-        """Leave the turn fields out of a text answer's dump, so it stays as it was."""
+        """Leave the turn and agent fields out of a text answer's dump, so it stays as it was."""
         data = handler(self)
-        for key in ('message', 'stopReason', 'error'):
+        for key in ('message', 'stopReason', 'error', 'agentStopReason'):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -226,27 +241,65 @@ class Answer(BaseModel):
     @classmethod
     def fromResult(cls, result: Dict[str, Any], key: str = 'answers') -> 'Answer':
         """
-        Read the answer a turn-mode `client.chat()` call returned.
+        Read the answer a `client.chat()` call returned.
 
         Args:
             result: The dict `client.chat()` returned.
             key: The result key the response node wrote to.
 
         Returns:
-            Answer: With `message` and `stopReason` set, or `error` set. A text entry
-            (an engine that predates turn mode answers as text) gives a text Answer.
+            Answer: For a turn, with `message` and `stopReason` set. With `error` set and
+            no text when the model call or the agent's run failed. A JSON answer (any other
+            object or list) gives a JSON Answer; otherwise a text Answer. Only the last
+            entry under `key` is read. `agentStopReason` is the result's `stop_reason`,
+            when an agent reported one.
 
         Raises:
-            ValueError: If `result` has no entry under `key` (a blocked guardrail, or a wrong key).
+            ValueError: If `result` has no entry under `key` (a blocked guardrail, or a wrong key),
+                or a pydantic ValidationError if its turn or error entry does not validate.
         """
         entries = result.get(key) or []
         if not entries:
             raise ValueError(f"no '{key}' entry in the result")
         entry = entries[-1]
-        if isinstance(entry, dict):
-            return cls.model_validate(entry)
-        answer = cls()
-        answer.setAnswer(entry)
+        # A turn or failure has exactly the top-level keys the response node writes; anything else is a
+        # JSON answer. The TypeScript Answer.fromResult decides the same way.
+        fields = entry if isinstance(entry, dict) else {}
+        message, error = fields.get('message'), fields.get('error')
+        is_turn = (
+            set(fields) <= _TURN_KEYS
+            and isinstance(fields.get('stopReason'), str)
+            and isinstance(message, dict)
+            and message.get('role') == 'assistant'
+        )
+        is_failure = (
+            set(fields) <= _FAILURE_KEYS
+            and isinstance(error, dict)
+            and error.get('code') in _ANSWER_ERROR_CODES
+            and isinstance(error.get('message'), str)
+        )
+        if is_turn or is_failure:
+            # The response node writes a null `reason`; it and an unknown one are dropped
+            failure = None
+            if is_failure:
+                failure = {'code': error['code'], 'message': error['message']}
+                if error.get('reason') == 'not_allowed':
+                    failure['reason'] = 'not_allowed'
+            # A turn or failure that does not validate raises, so it is never read as a reply
+            answer = cls.model_validate(
+                {
+                    'message': message if is_turn else None,
+                    'stopReason': fields.get('stopReason'),
+                    'error': failure,
+                    'tokens': fields.get('tokens'),
+                }
+            )
+        else:
+            answer = cls(expectJson=isinstance(entry, (dict, list)))
+            answer.setAnswer(entry)
+        stop_reason = result.get('stop_reason')
+        if isinstance(stop_reason, str):
+            answer.agentStopReason = stop_reason
         return answer
 
     def parsePython(self, value: str) -> Any:

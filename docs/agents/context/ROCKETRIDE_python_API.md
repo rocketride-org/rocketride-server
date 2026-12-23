@@ -599,6 +599,8 @@ Ask a question to RocketRide's AI and get an intelligent response. All arguments
 
 **Raises:** `RuntimeError` if the question is empty or the chat operation fails; `PipeException` on transfer failure.
 
+A failed model call or agent run does not raise: its answer entry is an error, so check `Answer.fromResult(response).error` before reading the answer. `response.get('stop_reason')` says why an agent's run stopped (`done`, `max_waves`, `empty_plan` or `error`), when one reported it.
+
 **Important:** Use this method with pipelines that have `chat` as the source component. This is for ALL conversational interfaces (web, console, API, mobile), not just web-based UIs. For document processing/uploads, use `send()` or `send_files()` with a `webhook` source instead.
 
 ```python

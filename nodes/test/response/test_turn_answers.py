@@ -89,6 +89,18 @@ def test_text_answers_keep_their_tokens_beside_them():
     assert 'tokens' not in response['result_types']
 
 
+def test_the_first_stop_reason_other_than_done_is_kept():
+    """An agent's stop reason never reached the result."""
+    node = _response_node()
+    for reason in ('done', 'max_waves', 'error'):
+        answer = Answer()
+        answer.setAnswer(reason)
+        answer.agentStopReason = reason
+        node.writeAnswers(answer)
+
+    assert node.instance.currentObject.response['stop_reason'] == 'max_waves'
+
+
 def test_a_count_that_is_not_a_number_does_not_fail_the_answer():
     """An answer written from outside may carry anything as a count; its text is kept and the real counts are summed."""
     node = _response_node()

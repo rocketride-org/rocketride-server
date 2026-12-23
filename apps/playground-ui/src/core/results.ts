@@ -9,9 +9,10 @@
  * type) and every field is an array of items; these helpers turn that into
  * ordered lanes, tell a record-shaped answer from text, and give a media
  * item a source whether it came back as a file-store link or as base64.
- * Pure functions, no imports beyond types, so node:test drives them directly.
+ * Pure functions, so node:test drives them directly.
  */
 
+import { Answer, type PIPELINE_RESULT } from 'rocketride';
 import type { ResultBody } from './model';
 
 // =============================================================================
@@ -52,8 +53,8 @@ export function lanesOf(result: ResultBody | undefined | null): ResultLane[] {
 // ANSWERS
 // =============================================================================
 
-/** An answer item as drawn: text, or a record of fields. */
-export type AnswerItem = { kind: 'text'; text: string } | { kind: 'record'; record: Record<string, unknown> };
+/** An answer item as drawn: text, a record of fields, or a failed model call or agent run. */
+export type AnswerItem = { kind: 'text'; text: string } | { kind: 'record'; record: Record<string, unknown> } | { kind: 'error'; message: string };
 
 /**
  * Whether a value is a plain object (not an array, not null).
@@ -66,14 +67,18 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * One `answers` item as text or a record. A string holding a JSON object is
- * a record; anything else that is not an object is text.
+ * One `answers` item as text, a record or an error (a failed call, as
+ * Answer.fromResult reads it). A string holding a JSON object is a record;
+ * anything else that is not an object is text.
  *
  * @param item - The item as returned.
  * @returns The drawn form.
  */
 export function readAnswer(item: unknown): AnswerItem {
-	if (isRecord(item)) return { kind: 'record', record: item };
+	if (isRecord(item)) {
+		const failure = Answer.fromResult({ answers: [item] } as unknown as PIPELINE_RESULT).error;
+		return failure ? { kind: 'error', message: failure.message } : { kind: 'record', record: item };
+	}
 	if (typeof item === 'string') {
 		const trimmed = item.trim();
 		if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
@@ -209,6 +214,7 @@ export function readDocument(item: unknown): DocumentPassage {
 /**
  * A close body's answer as plain text, for a message's fallback `text` and
  * for the next question's history: the text lanes and text answers joined.
+ * A failed call adds nothing.
  *
  * @param result - The close body.
  * @returns The text ('' when the answer carries none).
@@ -219,7 +225,8 @@ export function plainTextOf(result: ResultBody | undefined | null): string {
 		if (lane.type !== 'answers' && lane.type !== 'text') continue;
 		for (const item of lane.items) {
 			const read = readAnswer(item);
-			parts.push(read.kind === 'text' ? read.text : JSON.stringify(read.record));
+			if (read.kind === 'text') parts.push(read.text);
+			else if (read.kind === 'record') parts.push(JSON.stringify(read.record));
 		}
 	}
 	return parts.join('\n\n');

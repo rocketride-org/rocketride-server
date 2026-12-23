@@ -29,6 +29,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
+from rocketride.schema import AnswerError
 
 from ._operator_ca import built_contexts, certifi_names, common_names, no_operator_ca, operator_ca
 from ._operator_ca import private_ca as _operator_private_ca
@@ -100,9 +101,10 @@ class _StubAnswer:
     would hide the failure the answers lane exists to survive.
     """
 
-    def __init__(self, payload=None):
+    def __init__(self, payload=None, error=None):
         self._payload = payload
         self.answer = None
+        self.error = error
 
     def getJson(self):
         if self._payload is None:
@@ -2193,6 +2195,14 @@ def test_answers_lane_rejects_a_bare_scalar():
     inst = _instance(g)
     with pytest.raises(ValueError, match='got int'):
         inst.writeAnswers(_StubAnswer('5'))
+
+
+def test_answers_lane_fails_the_run_on_a_failed_model_call():
+    """A failed call has no rows: the run fails with its message, as it did when the failure was text."""
+    inst = _instance(_loaded_global())
+    failed = _StubAnswer(error=AnswerError(code='provider_error', message='bad key'))
+    with pytest.raises(RuntimeError, match='failed model call or agent run: bad key'):
+        inst.writeAnswers(failed)
 
 
 def test_answers_lane_ignores_blank_text():

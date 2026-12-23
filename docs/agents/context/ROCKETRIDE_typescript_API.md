@@ -681,6 +681,8 @@ chat(options: { token: string; question: Question; onSSE?: (type: string, data: 
 
 **Important:** use this with pipelines that have `chat` as the source component — for ALL conversational interfaces (web, console, API, mobile). For document processing/uploads, use `send()`/`sendFiles()` with a `webhook` source instead.
 
+A failed model call or agent run does not throw: its answer entry is an error, so check `Answer.fromResult(response).error` before reading the answer. `response.stop_reason` says why an agent's run stopped (`done`, `max_waves`, `empty_plan` or `error`), when one reported it.
+
 ```typescript
 import { Question } from 'rocketride';
 

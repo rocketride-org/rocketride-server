@@ -97,6 +97,10 @@ class IInstance(IInstanceBase):
         The payload is extracted here (not the ``Answer`` object) so nothing
         depends on the engine reusing the object after this call returns.
         """
+        # A failed model call or agent run goes on as it came: with no preventDefault, the engine forwards it
+        if answer is not None and answer.error is not None:
+            return
+
         payload = None
         if answer is not None and answer.isJson():
             try:

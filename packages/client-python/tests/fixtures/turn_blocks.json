@@ -57,5 +57,7 @@
 				"tokens": { "input": 120, "output": 18, "cache_read": 100, "cache_creation": 0, "model": "claude-sonnet-4-5" }
 			}
 		]
-	}
+	},
+	"agentResult": { "answers": ["C = 42, from the first step only"], "stop_reason": "max_waves" },
+	"errorResult": { "answers": [{ "tokens": { "input": 3, "output": 0 }, "error": { "code": "provider_error", "message": "The model provider call failed (RateLimitError)", "reason": null } }] }
 }

@@ -101,6 +101,28 @@ describe('Question turn mode', () => {
 		expect(answer.message).toBeUndefined();
 	});
 
+	it('reads a JSON entry as a JSON answer, not an error', () => {
+		for (const entry of [{ answer: 'yes', error: { code: 'E42', message: 'not found' } }, { error: { code: 'invalid_request', message: 'Missing field: email' }, message: 'Please supply an email' }, { message: { role: 'assistant', content: 'Hello!' } }]) {
+			const answer = Answer.fromResult({ answers: [entry] } as never);
+
+			expect(answer.error).toBeUndefined();
+			expect(answer.message).toBeUndefined();
+			expect(answer.getJson()).toEqual(entry);
+		}
+	});
+
+	it('reads the error entry the response node writes, with its null reason, as the failure', () => {
+		const answer = Answer.fromResult(FIXTURE.errorResult);
+
+		expect(answer.error).toEqual({ code: 'provider_error', message: 'The model provider call failed (RateLimitError)' });
+		expect(answer.tokens).toEqual({ input: 3, output: 0 });
+		expect(answer.isJson()).toBe(false);
+	});
+
+	it("reads an agent result's stop reason", () => {
+		expect(Answer.fromResult(FIXTURE.agentResult).agentStopReason).toBe('max_waves');
+	});
+
 	it('names the key when the result has no entry under it', () => {
 		expect(() => Answer.fromResult({} as never)).toThrow("no 'answers' entry in the result");
 		expect(() => Answer.fromResult({ answers: [] } as never)).toThrow("no 'answers' entry in the result");

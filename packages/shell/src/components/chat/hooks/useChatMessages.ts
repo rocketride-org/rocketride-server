@@ -4,7 +4,7 @@
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { Question, QuestionType, type PIPELINE_RESULT } from 'rocketride';
+import { Answer, Question, QuestionType, type PIPELINE_RESULT } from 'rocketride';
 import type { ChatMessage, ChatTurnView, TextResult, UseChatMessagesOptions } from '../types';
 import { TurnController, type ChatRequest } from '../turns/turnController';
 
@@ -24,12 +24,18 @@ function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 		return out;
 	}
 
+	// A failed model call or agent run is an error entry, as Answer.fromResult reads it, not text
+	let failure: string | undefined;
 	for (const [field, type] of Object.entries(result.result_types)) {
 		if (type !== 'text' && type !== 'answers') continue;
 		const data = result[field];
 
 		if (Array.isArray(data)) {
 			data.filter((v) => typeof v === 'string' && v.trim()).forEach((v) => out.push({ text: v, key: field }));
+			for (const v of data) {
+				if (v === null || typeof v !== 'object' || Array.isArray(v)) continue;
+				failure ??= Answer.fromResult({ answers: [v] } as unknown as PIPELINE_RESULT).error?.message;
+			}
 		} else if (typeof data === 'string' && data.trim()) {
 			out.push({ text: data, key: field });
 		} else if (data !== null && typeof data === 'object' && typeof (data as Record<string, unknown>).answer === 'string') {
@@ -38,6 +44,8 @@ function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 		}
 	}
 
+	// Nothing to show but a failure: the turn failed, and the chat shows it as an error
+	if (!out.length && failure) throw new Error(failure);
 	return out;
 }
 

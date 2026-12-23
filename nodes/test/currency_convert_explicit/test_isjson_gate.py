@@ -24,6 +24,7 @@ import types
 import pytest
 import rocketlib
 from rocketlib.config import NodeInfo, resolveConfig
+from rocketride.schema import Answer, AnswerError
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'currency_convert_explicit')
@@ -31,6 +32,9 @@ _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'currency_convert_ex
 
 class FakeAnswer:
     """Fake Answer matching the ai.common.schema.Answer surface the node uses."""
+
+    # Set on a failed call's answer; unset on a reply
+    error = None
 
     def __init__(self, expectJson=False):
         self.expectJson = expectJson
@@ -197,6 +201,16 @@ def test_a_blank_currency_code_passes_answers_through_unchanged(blank):
     inst.close()
     (out,) = captured.answers
     assert out.getJson() == {'amount': 10, 'currency': 'EUR'}
+
+
+def test_a_failed_call_is_left_for_the_engine_to_forward_unchanged():
+    inst, captured = _build_instance(_CFG)
+    prevented = []
+    inst.preventDefault = lambda: prevented.append(True)
+    inst.open(types.SimpleNamespace())
+    inst.writeAnswers(Answer(error=AnswerError(code='provider_error', message='bad key')))
+    inst.flush()
+    assert (prevented, captured.answers) == ([], [])
 
 
 def test_each_answer_goes_out_once_however_often_the_node_is_flushed():

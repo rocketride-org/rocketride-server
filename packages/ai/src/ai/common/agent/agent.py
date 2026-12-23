@@ -19,7 +19,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Union
 
 from rocketlib import debug, error, warning
-from ai.common.schema import Answer, Question
+from ai.common.schema import Answer, AnswerError, Question
 from ai.common.llm_adapter import turn_usage
 
 from ai.common.utils import parse_bool, safe_str
@@ -165,6 +165,9 @@ class AgentBase(ABC):
         # a failure occurs before the context is built or `_run` returns.
         context = None
         raw = None
+        # Set when the run gave no answer (it raised, or its answer was refused): the
+        # answers lane then carries the reason as an error, not as answer text.
+        failed = False
         # Scope this turn's model calls. The agent reaches the model through many ask()
         # invokes (and may drive sub-agents), possibly on a worker thread with a copied
         # context (CrewAI); turn_usage collects them all and reads back the whole turn's
@@ -263,6 +266,7 @@ class AgentBase(ABC):
                 # unambiguous in traces and to downstream handling.
                 guard_message = str(e)
                 error(f'agent base tool-call guard tripped run_id={run_id}: {guard_message}')
+                failed = True
                 ended_at = now_iso()
                 answer_payload = {
                     'content': guard_message,
@@ -298,6 +302,7 @@ class AgentBase(ABC):
                 error_type = type(e).__name__
                 error_message = str(e)
                 error(f'agent base _run failed run_id={run_id} type={error_type} message={error_message}')
+                failed = True
                 # A driver can raise before it sends any status (agent_rocketride checks its
                 # verify_tool first), so this exit must report its stop reason itself. A
                 # sub-agent does not: its failure is its parent's tool result.
@@ -332,7 +337,15 @@ class AgentBase(ABC):
                     f'agent base emitting answer run_id={answer_payload.get("meta", {}).get("run_id")} framework={answer_payload.get("meta", {}).get("framework")}'
                 )
                 answer = Answer(expectJson=False)
-                answer.setAnswer(answer_payload.get('content', ''))
+                if failed:
+                    # The code set is frozen in released client contracts, so an agent's failure,
+                    # whatever failed, takes the model failure's code; the message says what failed
+                    answer.error = AnswerError(code='provider_error', message=answer_payload.get('content', ''))
+                else:
+                    answer.setAnswer(answer_payload.get('content', ''))
+                # Why the run stopped goes with the answer, so the caller of chat() can tell
+                # a best-effort answer (max_waves) from a finished one
+                answer.agentStopReason = answer_payload.get('meta', {}).get('stop_reason')
                 # The whole turn's total (every model call the run made, across threads
                 # and sub-agents), read back from the turn collector.
                 usage = read_usage()

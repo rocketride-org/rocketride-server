@@ -3,6 +3,7 @@
 // =============================================================================
 
 import { ReactElement } from 'react';
+import { Answer, type PIPELINE_RESULT } from 'rocketride';
 import { RS } from './styles';
 import { JsonTree } from 'shared/components/json-tree';
 
@@ -30,12 +31,22 @@ export interface AnswerFields {
 	answer?: string | Record<string, unknown> | unknown[];
 	expectJson?: boolean;
 	tokens?: TokenUsage;
+	/** Set instead of `answer` when the model call or agent run failed. */
+	error?: { code: string; message: string };
 }
 
-/** Short summary string for the collapsed row — first line of the answer. */
+/** Whether an `answers` entry is a failed model call or agent run, as Answer.fromResult reads it. */
+export function isAnswerErrorEntry(v: unknown): v is { error: { code: string; message: string } } {
+	if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+	return Answer.fromResult({ answers: [v] } as unknown as PIPELINE_RESULT).error !== undefined;
+}
+
+/** Short summary string for the collapsed row — first line of the answer, or the failure. */
 export function summaryAnswerFields(a: AnswerFields | null | undefined): string {
-	if (!a?.answer) return '';
-	const s = typeof a.answer === 'string' ? a.answer : JSON.stringify(a.answer);
+	let s: string;
+	if (a?.error) s = `Failed: ${a.error.message}`;
+	else if (!a?.answer) return '';
+	else s = typeof a.answer === 'string' ? a.answer : JSON.stringify(a.answer);
 	return s.length > 60 ? s.slice(0, 60) + '\u2026' : s;
 }
 
@@ -66,6 +77,15 @@ export function renderAnswerFields(a: AnswerFields | null | undefined): ReactEle
 
 	return (
 		<div>
+			{a.error && (
+				<div style={RS.section}>
+					<div style={RS.label}>Error ({a.error.code})</div>
+					<div style={RS.sectionContent}>
+						<div style={{ ...RS.textBlock, borderLeft: '3px solid var(--rr-color-error)' }}>{a.error.message}</div>
+					</div>
+				</div>
+			)}
+
 			{answer != null && (
 				<div style={RS.section}>
 					<div style={RS.label}>Answer{isJson ? ' (JSON)' : ''}</div>

@@ -13,6 +13,8 @@ import os
 import sys
 import types
 
+from rocketride.schema import AnswerError
+
 # normalize.py is engine-free (no rocketlib import), so it is imported directly
 # with no stubs; the IInstance section below installs (and restores) the full
 # stub set it needs.
@@ -460,6 +462,9 @@ def test_dedupe_end_to_end_distinct_line_items_survive():
 class _FakeAnswer:
     """Minimal stand-in for ai.common.schema.Answer as IInstance uses it."""
 
+    # Set on a failed call's answer; unset on a reply
+    error = None
+
     def __init__(self, expectJson=False):
         self.expectJson = expectJson
         self._data = None
@@ -607,6 +612,15 @@ def test_instance_extras_emitted_after_facts_as_text():
     assert isinstance(emitted[0].getJson(), list)
     assert emitted[1].expectJson is False
     assert emitted[1].getText() == 'a plain note'
+
+
+def test_instance_failed_call_is_left_for_the_engine_to_forward_unchanged():
+    inst, emitted, prevented = _make_instance()
+    failed = _FakeAnswer()
+    failed.error = AnswerError(code='provider_error', message='bad key')
+    inst.writeAnswers(failed)
+    inst.flush()
+    assert (prevented, emitted) == ([], [])
 
 
 def test_instance_scalar_in_list_emitted_as_text():

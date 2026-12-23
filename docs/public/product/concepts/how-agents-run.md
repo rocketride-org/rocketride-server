@@ -83,10 +83,11 @@ check result and the stop reason (see [Watch the agent work](#watch-the-agent-wo
 - **An LLM call hits a network error or rate limit.** The LLM node retries it
   with exponential backoff before giving up.
 - **An LLM call fails for good** (for example, a rejected API key). If nothing
-  was gathered yet, the answer text starts with `LLM error:`. If earlier waves
-  already ran, the agent answers from what it gathered. Either way the run stops
-  with the reason `error`, so check the stop reason (see
-  [Watch the agent work](#watch-the-agent-work)) rather than the answer text.
+  was gathered yet, the run fails: the answer is an error, not text
+  (`Answer.fromResult(result).error`, with the code `provider_error`). If earlier
+  waves already ran, the agent answers from what it gathered. Either way the run
+  stops with the reason `error`, and the `chat()` result's `stop_reason` says so
+  (see [Watch the agent work](#watch-the-agent-work)).
 - **The engine stops in the middle of a run.** The run is lost. Runs are not
   checkpointed and do not resume; start the question again.
 
