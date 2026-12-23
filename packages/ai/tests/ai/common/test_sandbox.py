@@ -2761,10 +2761,17 @@ def test_linux_worker_whose_parent_already_died_exits():
     """A worker whose parent died before it asked for the parent-death signal exits at once."""
     import subprocess
 
-    code = 'import os\nfrom ai.common.sandbox import _die_with_parent_linux\n_die_with_parent_linux(os.getppid() + 1)\n'
+    # The markers tell this exit apart from an import failure (also code 1) and from a worker that lived on.
+    code = (
+        'import os\nfrom ai.common.sandbox import _die_with_parent_linux\n'
+        "print('imported', flush=True)\n"
+        '_die_with_parent_linux(os.getppid() + 1)\n'
+        "print('survived', flush=True)\n"
+    )
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if isinstance(p, str)))
-    proc = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, timeout=60)
+    proc = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 1, proc.stderr
+    assert proc.stdout == 'imported\n', (proc.stdout, proc.stderr)
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows kill-on-close Job Object')
@@ -2862,3 +2869,25 @@ def test_worker_does_not_wait_on_another_processs_install_lock():
     assert res['timed_out'] is False, res
     assert 'Waiting' not in res['stdout'], res
     assert res['result'] == 2, res
+
+
+def test_depends_done_survives_another_thread_adding_mid_walk(monkeypatch):
+    """``_depends_done`` copes with another thread's ``depends()`` adding to ``_processed`` during its walk."""
+    from ai.common import sandbox
+
+    processed = {f'/reqs/{i}.txt' for i in range(8)}
+    monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(_processed=processed))
+    added: list[str] = []
+
+    def isinstance_that_lets_another_thread_in(obj, cls):
+        # Stand-in for the GIL passing to a thread in depends() between two items of the walk.
+        if cls is str and not added:
+            added.append('/reqs/late.txt')
+            processed.add(added[0])
+        return builtins.isinstance(obj, cls)
+
+    monkeypatch.setattr(sandbox, 'isinstance', isinstance_that_lets_another_thread_in, raising=False)
+    done = sandbox._depends_done()
+    assert added == ['/reqs/late.txt']
+    assert set(done) <= processed
+    assert done == sorted(done)

@@ -1956,7 +1956,8 @@ def _depends_done() -> list[str]:
     """Requirement files this process's ``depends()`` has installed, for the worker to skip."""
     module = sys.modules.get('depends')
     processed = getattr(module, '_processed', None)
-    return sorted(p for p in processed if isinstance(p, str)) if isinstance(processed, set) else []
+    # list() copies the set in one C step, so another thread's depends() adding to it cannot break the walk
+    return sorted(p for p in list(processed) if isinstance(p, str)) if isinstance(processed, set) else []
 
 
 def _worker_main(payload: Dict[str, Any]) -> None:
