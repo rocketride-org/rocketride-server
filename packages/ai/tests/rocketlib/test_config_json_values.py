@@ -78,6 +78,35 @@ class TestWholeNumberIntegers:
         assert view.counts == [1, 2] and all(type(count) is int for count in view.counts)
         assert view.rows == [{'n': 3, 'label': 'x'}, {'label': 'y'}] and type(view.rows[0]['n']) is int
 
+    def test_in_a_row_the_selected_branch_block_is_ints_too(self):
+        bounded = {'name': 'max', 'type': 'integer', 'minimum': 0}
+        mode = {
+            'name': 'mode',
+            'type': 'string',
+            'enum': {'open': {'properties': []}, 'bounded': {'properties': [bounded]}},
+        }
+        window = {'name': 'window', 'properties': [mode]}
+        schema = {
+            'properties': [
+                _leaf('rules', type='array', default=[], item={'name': 'rule', 'properties': [mode, window]})
+            ],
+            'params': [{'field': 'rules', 'type': 'array'}],
+        }
+        rows = [
+            {'mode': 'bounded', 'bounded': {'max': 3.0}},
+            {'mode': 'open', 'window': {'mode': 'bounded', 'bounded': {'max': 4.0}}},
+            {'mode': 'open', 'bounded': None},
+        ]
+        expected = [
+            {'mode': 'bounded', 'bounded': {'max': 3}},
+            {'mode': 'open', 'window': {'mode': 'bounded', 'bounded': {'max': 4}}},
+            {'mode': 'open', 'bounded': None},
+        ]
+        for view in (resolveConfig(schema, {'rules': rows}), resolveConfig(schema, {}).overlay({'rules': rows})):
+            assert view.rules == expected
+            assert type(view.rules[0]['bounded']['max']) is int
+            assert type(view.rules[1]['window']['bounded']['max']) is int
+
     def test_a_number_leaf_keeps_its_float(self):
         view = resolveConfig(INTEGERS, {'ratio': 5.0})
         assert view.ratio == 5.0 and type(view.ratio) is float

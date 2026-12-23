@@ -585,14 +585,26 @@ def _as_declared(value: Any, descriptor: Dict[str, Any]) -> Any:
 
 
 def _object_as_declared(element: Any, fields: List[Dict[str, Any]]) -> Any:
-    """An array element whose item is a group of fields, each field as it declares (see :func:`_as_declared`)."""
+    """
+    An array element whose item is a group of fields, each field as it declares (see :func:`_as_declared`).
+
+    Walks what :func:`_validate_object` checks: the declared fields, and a selector's branch block beside it (only
+    the selected branch's block can hold a value once the element is valid).
+    """
     if not isinstance(element, dict):
         return element
     declared = {str(child['name']): child for child in fields if child.get('name')}
+    blocks = {
+        branch: branch_fields
+        for child in declared.values()
+        for branch, branch_fields in (_selector_branches(child) or {}).items()
+    }
     out = dict(element)
     for name, member in element.items():
         child = declared.get(name)
         if child is None:
+            if name in blocks:
+                out[name] = _object_as_declared(member, blocks[name])
             continue
         grouped = _group_fields(child)
         out[name] = _object_as_declared(member, grouped) if grouped is not None else _as_declared(member, child)
