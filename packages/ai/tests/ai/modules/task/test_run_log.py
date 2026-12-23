@@ -1510,6 +1510,60 @@ async def test_failed_end_run_stays_readable_and_retries_after_store_recovery(is
 
 
 @pytest.mark.asyncio
+async def test_a_worker_that_wakes_while_end_run_awaits_the_store_waits_for_the_lock_and_keeps_the_flush(
+    istore, spool_root, monkeypatch
+):
+    """
+    The worker decides whether to stop under the lock only.
+
+    end_run marks the writer closed and then awaits its store writes while it holds the lock. A worker
+    that woke then and looked without the lock saw a closed writer with no pending flush and quit, so the
+    flush end_run then left pending had no worker and the run never reached the store.
+    """
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 0.01)
+    real_write = istore.write_object
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    state = {'first': True, 'recovered': False}
+
+    async def blocked_then_refused(*args, **kwargs):
+        if state['recovered']:
+            return await real_write(*args, **kwargs)
+        if state['first']:
+            state['first'] = False
+            entered.set()
+            await release.wait()
+        raise StorageError('store read-only')
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('raced')))
+    # The open wrote its catalog already; from here the first store write blocks, then the store refuses
+    monkeypatch.setattr(istore, 'write_object', blocked_then_refused)
+
+    ending = asyncio.create_task(writer.end_run('ok', ''))
+    await asyncio.wait_for(entered.wait(), timeout=5.0)
+    # end_run holds the lock and has closed the writer; the worker wakes many times meanwhile
+    assert writer.is_live is False and writer.has_pending_flush is False
+    await asyncio.sleep(0.1)
+    worker = writer._worker
+    assert worker is not None and not worker.done(), 'the worker quit while end_run held the lock'
+
+    release.set()
+    assert await asyncio.wait_for(ending, timeout=5.0) is False
+    assert writer.has_pending_flush is True and writer._worker is worker and not worker.done()
+
+    # The store recovers: the worker that waited out end_run flushes the run and deregisters the writer
+    state['recovered'] = True
+    await asyncio.wait_for(worker, timeout=5.0)
+    assert run_log.WRITERS == {} and writer.has_pending_flush is False and writer._worker is None
+    control = stored_control(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(control['chapters']) == 1 and control['chapters'][0]['outcome'] == 'ok'
+    assert [(s['id'], s['state']) for s in control['segments']] == [(0, 'uploaded')]
+
+
+@pytest.mark.asyncio
 async def test_reopen_while_previous_run_pending_flush_preserves_segment_and_seqs(istore, spool_root, monkeypatch):
     """Opening a second run before a pending-flush predecessor drains adopts its catalog and avoids logSeq reuse."""
     monkeypatch.setattr(run_log, 'WRITERS', {})

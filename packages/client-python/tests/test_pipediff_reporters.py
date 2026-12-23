@@ -1493,6 +1493,36 @@ class TestDeterminism(unittest.TestCase):
     def test_markdown_is_order_independent(self) -> None:
         self.assertEqual(render_markdown(_mixed_diff()), render_markdown(self._scrambled_diff()))
 
+    def test_control_and_input_edges_render_distinctly(self) -> None:
+        diff = PipeDiff(
+            edge_changes=[
+                EdgeChange(from_id='agent_1', lane='llm', to_id='llm_1', kind='added', wire='input'),
+                EdgeChange(from_id='agent_1', lane='llm', to_id='llm_1', kind='added', wire='control'),
+                EdgeChange(from_id='agent_1', lane='llm', to_id='llm_1', kind='removed', wire='control'),
+            ]
+        )
+        human = render_human(diff, use_color=False)
+        self.assertIn('  + agent_1 --llm--> llm_1 (control)\n  + agent_1 --llm--> llm_1\n', human)
+        self.assertIn('  - agent_1 --llm--> llm_1 (control)', human)
+
+        doc = render_json(diff)
+        self.assertEqual(
+            doc['edges']['added'],
+            [
+                {'from': 'agent_1', 'lane': 'llm', 'to': 'llm_1', 'wire': 'control'},
+                {'from': 'agent_1', 'lane': 'llm', 'to': 'llm_1'},
+            ],
+        )
+        self.assertEqual(
+            doc['edges']['removed'],
+            [{'from': 'agent_1', 'lane': 'llm', 'to': 'llm_1', 'wire': 'control'}],
+        )
+
+        md = render_markdown(diff)
+        self.assertIn('- `+` `agent_1` --`llm`--> `llm_1` (control)', md)
+        self.assertIn('- `+` `agent_1` --`llm`--> `llm_1`\n', md + '\n')
+        self.assertIn('- `-` `agent_1` --`llm`--> `llm_1` (control)', md)
+
 
 if __name__ == '__main__':
     unittest.main()

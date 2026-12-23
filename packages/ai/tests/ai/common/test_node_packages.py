@@ -284,3 +284,46 @@ def test_a_package_unpacks_when_only_nodes_is_writable(nodes, monkeypatch):
 
     assert node_packages.digest_of(node_dir) == sha256
     assert os.listdir(nodes) == ['railnode']
+
+
+def test_digest_of_raises_when_digest_marker_is_a_directory(nodes):
+    data, sha256 = _package()
+    node_dir = os.path.join(nodes, 'railnode')
+    os.makedirs(os.path.join(node_dir, node_packages.DIGEST_FILE))
+    expected = PermissionError if os.name == 'nt' else IsADirectoryError
+
+    with pytest.raises(expected):
+        node_packages.digest_of(node_dir)
+    with pytest.raises(expected):
+        node_packages.unpack('railnode', data, sha256, nodes)
+
+
+def test_digest_of_raises_on_non_utf8_digest_marker(nodes):
+    data, sha256 = _package()
+    node_dir = os.path.join(nodes, 'railnode')
+    os.makedirs(node_dir)
+    with open(os.path.join(node_dir, node_packages.DIGEST_FILE), 'wb') as f:
+        f.write(b'\xff\xfe')
+
+    with pytest.raises(UnicodeDecodeError):
+        node_packages.digest_of(node_dir)
+    with pytest.raises(UnicodeDecodeError):
+        node_packages.unpack('railnode', data, sha256, nodes)
+
+
+@pytest.mark.skipif(os.name == 'nt' or os.geteuid() == 0, reason='POSIX non-root permission check')
+def test_digest_of_raises_when_digest_marker_is_unreadable(nodes):
+    data, sha256 = _package()
+    node_dir = os.path.join(nodes, 'railnode')
+    os.makedirs(node_dir)
+    marker = os.path.join(node_dir, node_packages.DIGEST_FILE)
+    with open(marker, 'w', encoding='utf-8') as f:
+        f.write('0' * 64)
+    os.chmod(marker, 0o000)
+    try:
+        with pytest.raises(PermissionError):
+            node_packages.digest_of(node_dir)
+        with pytest.raises(PermissionError):
+            node_packages.unpack('railnode', data, sha256, nodes)
+    finally:
+        os.chmod(marker, 0o644)

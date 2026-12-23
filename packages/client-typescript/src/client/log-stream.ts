@@ -554,7 +554,9 @@ export class LogEventStream {
 	 * @returns The chapters list (freshly fetched when the cache aged out).
 	 */
 	async getChapters(): Promise<LogChaptersResult['chapters']> {
+		this.assertOpen();
 		await this.refreshTimeline();
+		this.assertOpen();
 		return this.timeline?.chapters ?? [];
 	}
 
@@ -568,7 +570,7 @@ export class LogEventStream {
 		const asked = ++this.timelineAsked;
 		const askedAt = ++this.clock;
 		const reply = await this.client.log.chapters(this.stream);
-		if (asked < this.timelineStored) return;
+		if (this.closed || asked < this.timelineStored) return;
 		this.timelineStored = asked;
 		this.timeline = reply;
 		this.timelineAt = Date.now();

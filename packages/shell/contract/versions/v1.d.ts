@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV1 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T07:35:32.503Z
-// Source commit: 1bb71df1cd46d04ebbe8e8ad2351da7c51345440
+// Generated:     2026-12-23T07:28:11.161Z
+// Source commit: 7e22c1c564cfba9ada793250eba710d3d7928e23
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -2272,21 +2272,6 @@ export interface BillingDetail {
     labels: Record<string, string> | null;
 }
 /**
- * Alternative click action for a plan card. Plans without an action
- * proceed to Stripe checkout. Plans with an action navigate the user
- * elsewhere (e.g. GitHub repo for free tier, mailto for enterprise).
- */
-export interface PlanAction {
-    /** ``link`` opens a URL, ``mailto`` opens email compose. */
-    type: "link" | "mailto";
-    /** Target URL (for ``link``) or email address (for ``mailto``). */
-    url: string;
-    /** Optional email subject line (only for ``mailto``). */
-    subject?: string;
-    /** Button label shown on the card (e.g. "Get started", "Contact us"). */
-    label: string;
-}
-/**
  * App pricing tier row from the ``app_prices`` table.
  * Returned by the ``prices`` subcommand. Used in the checkout plan picker.
  */
@@ -2648,14 +2633,7 @@ export interface CatalogCost {
     /** YYYYMM month the figure is from. */
     period: number;
 }
-/**
- * Result of resolving a promo code via `promo_validate`.
- *
- * `valid: false` carries a human-readable `reason`. A grant/hackathon code
- * is recognisable by `appId` + `creditsGranted`; a discount-only code has
- * neither and applies to whichever plan is selected at checkout.
- */
-export interface PromoValidation {
+interface PromoValidation {
     /** Whether the code resolved to an active Stripe promotion code. */
     valid: boolean;
     /** Human-readable failure reason when `valid` is false. */
@@ -2685,10 +2663,7 @@ export interface PromoValidation {
     /** First-invoice price in cents after the discount (if priceId given). */
     discountedAmountCents?: number;
 }
-/**
- * Result of redeeming a credit-grant code via `promo_redeem`.
- */
-export interface PromoRedemption {
+interface PromoRedemption {
     /** True when the redemption succeeded. */
     redeemed: boolean;
     /** 'subscribed' = new $0 subscription created; 'credits_only' = org was already subscribed. */
@@ -3497,9 +3472,8 @@ export interface LogChapter {
     endTime?: number | null;
     /** 'ok' | 'error' | 'cancelled'; null while the run is live. */
     outcome?: string | null;
-    /** The trace level the run was started with, or a higher one that a
-        request in it was recorded at (null/'none' = nothing traced; absent
-        on chapters recorded before the stamp existed). */
+    /** The run's trace level (null/'none' = tracing off; absent on
+        chapters recorded before the stamp existed). */
     traceLevel?: string | null;
 }
 /** One activity span (segment time range) for the activity bar. */
@@ -4120,12 +4094,6 @@ export interface ConnectResult {
      */
     defaultOrgId?: string;
 }
-/**
- * A single app entry in the server-provided manifest.
- *
- * Same shape as the build-time apps.json entries, extended with
- * optional pricing and visibility metadata for SaaS deployments.
- */
 interface AppManifestEntry {
     /** Unique app identifier (e.g. "rocketride.pipeBuilder"). */
     id: string;
@@ -5221,6 +5189,28 @@ export interface TASK_STATUS {
     idleLongestSeconds?: number;
     /** Epoch when the longest unused stretch began (0 while none is recorded). */
     idleLongestAt?: number;
+    /**
+     * Run address (`developerId.pipelineId[.source]`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    address?: string;
+    /**
+     * Opaque control id (`=control/<32 hex>`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    controlId?: string;
+    /**
+     * Engine availability projection (`{ availability: 'starting' | 'running' | 'stopped' }`).
+     * Present on status projections; absent on servers that predate it.
+     */
+    engine?: {
+        availability: "starting" | "running" | "stopped";
+    };
+    /**
+     * Engine availability (`'starting' | 'running' | 'stopped'`), matching `engine.availability`.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    engineState?: "starting" | "running" | "stopped";
     /**
      * True when a restart moved this control off its engine and no request has
      * started or joined the engine of its new pipeline yet: the status reads
@@ -7637,13 +7627,7 @@ export declare class LogEventStream {
      * A seek only positions: it stops the current delivery at once (events
      * that arrive meanwhile are kept), and nothing is delivered until the
      * next `play()` or `show()`. A later transport call supersedes a seek
-     * still reading: it then positions nothing (see OWNERSHIP). Seeking before
-     * the first surviving segment span (for example, into a deleted or evicted
-     * range) succeeds without error or a truncation marker: seeded reads return
-     * empty state (`getStatus()` is `null`, `getConsole()` is `[]`,
-     * `getTraces()` has empty `open`/`closed` arrays) when no segments survive
-     * or when the first surviving segment starts a run, or that segment's
-     * opening keyframe state if it is a mid-run continuation.
+     * still reading: it then positions nothing (see OWNERSHIP).
      *
      * @param pos - Epoch seconds, or 'live' to pin to now.
      */
@@ -7657,16 +7641,8 @@ export declare class LogEventStream {
      */
     getStatus(): Promise<Record<string, unknown> | null>;
     /**
-     * Console scrollback at the position (terminal semantics: the segment
-     * keyframe scrollback plus output printed since, last `n` lines).
-     *
-     * After a mid-run segment seal (16 MB or 24-hour backstop), the keyframe
-     * scrollback holds at most the trailing 2,000 lines, truncates lines to
-     * 400 characters without a marker, and normalizes line endings via Python's
-     * `splitlines()` (preserving blank lines as `''`). Use
-     * `client.log.read(stream, { types: ['output'] })` or `client.log.segment()`
-     * to avoid the keyframe scrollback limits across seals (individual output
-     * events remain subject to event-level recording truncation caps).
+     * The console exactly as it read at the position (terminal semantics:
+     * the keyframe scrollback + everything printed since, last `n` lines).
      *
      * @param n - Number of trailing lines wanted.
      * @returns The last `n` console lines as of the position.
@@ -7684,9 +7660,7 @@ export declare class LogEventStream {
      * One trace's complete event set (its call tree's raw material).
      *
      * IDENTITY CONTRACT: a trace is identified by its BEGIN event's continuum
-     * seq — monotonic and unique across normal runs, segment seals, and engine
-     * restarts (it may restart from 1 only after the stream is wiped with
-     * `delete(stream, { all: true })`). The flow events' `body.id`
+     * seq — the only key that is unique forever. The flow events' `body.id`
      * is a pipe SLOT, reused across requests, and cannot name a trace.
      * Resolution is deterministic and position-independent: locate the
      * segment containing the seq (the span table carries each segment's
@@ -7845,16 +7819,8 @@ declare class LogApi {
      * Deletes log data for a stream (destructive).
      *
      * Provide `beforeTime` to drop segments wholly older than the cutoff
-     * (chapters trimmed, horizon advanced), or `all: true` to delete all sealed
-     * historical segments, clear the chapter list, and remove the control file
-     * (when no live writer is active, the next fresh run may restart `logSeq`
-     * from 1; an engine kept idle from before the delete goes on above the old
-     * numbers). Calling `delete(stream, { all: true })` during a live run removes
-     * historical sealed segments and clears the chapter list while the active
-     * writer retains `lastSeq`, continues writing its active segment, and
-     * recreates the control file so later runs continue above that sequence;
-     * terminate the live run before deletion to wipe the stream and let
-     * `logSeq` restart from 1.
+     * (chapters trimmed, horizon advanced), or `all: true` to remove the
+     * entire stream including its control file.
      *
      * @param stream - Stream identity (projectId + source; teamId = a team deploy continuum).
      * @param options - Cutoff time and/or the delete-all flag.
@@ -8398,8 +8364,6 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
      * @param options.appId - The app a `pipeline` is labelled for, `developerId.slug`, exactly as on {@link use}; never beside `app`
-     * @param options.structureOnly - When true, validate structure, wiring, config, and static
-     *        credential declarations without failing on missing keyring connections
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
      *          whether the connection it names serves it for the caller, and if not why (`CredentialBinding`)
@@ -8428,7 +8392,6 @@ export declare class RocketRideClient extends DAPClient {
         app?: AppPipeRef;
         source?: string;
         appId?: string;
-        structureOnly?: boolean;
     }): Promise<ValidationResult>;
     /**
      * Start an RocketRide pipeline for processing data.
@@ -8523,7 +8486,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
      * @param options.source - Override pipeline source
      * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
-     * @param options.useExisting - Attach to your run that serves this pipe as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+     * @param options.useExisting - Validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
      * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
@@ -9038,11 +9001,6 @@ export declare class RocketRideClient extends DAPClient {
      * The filename is derived from `contents.body.startTime` so logs are
      * naturally sortable by execution start time.
      *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
-     * server-recorded run logs, or `fsWriteJson` under a regular path outside `.logs/`.
-     *
      * @param options.projectId - Project identifier that owns this log
      * @param options.source - Source component identifier the log is associated with
      * @param options.contents - Log payload; must contain `body.startTime`
@@ -9057,11 +9015,6 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Retrieve a previously saved pipeline execution log from the account store.
      *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
-     * server-recorded run logs, or `fsReadJson` under a regular path outside `.logs/`.
-     *
      * @param options.projectId - Project identifier that owns the log
      * @param options.name - Filename of the log (as returned by saveLog)
      * @returns The log payload that was saved
@@ -9074,11 +9027,6 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Delete a pipeline execution log from the account store.
      *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.delete()` (`rrext_log`)
-     * for server-recorded run logs, or `fsDelete` under a regular path outside `.logs/`.
-     *
      * @param options.projectId - Project identifier that owns the log
      * @param options.name - Filename of the log to delete
      * @throws Error if the log does not exist or projectId is invalid
@@ -9089,12 +9037,6 @@ export declare class RocketRideClient extends DAPClient {
     }): Promise<void>;
     /**
      * List pipeline execution logs stored for a project, optionally filtered by source.
-     *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.streams()` /
-     * `client.log.chapters()` (`rrext_log`) for server-recorded run logs, or
-     * `fsListDir` under a regular path outside `.logs/`.
      *
      * Results are sorted ascending by `modified` timestamp so the oldest log
      * appears first. The caller can page through or slice the array as needed.
@@ -10590,13 +10532,31 @@ export interface AppConfiguration {
  * Lightweight descriptor for an app, available at boot before the app's
  * JavaScript bundle has been loaded.
  *
- * Extends the SDK's wire `AppManifestEntry` (`ClientAppManifestEntry`) with the
- * runtime `load` function (synthesised at runtime by `bootstrap.tsx` to trigger
- * the dynamic MF import) and shell-local metadata (`dev`, `costPer1k`,
- * `shellApiVersion`), narrowing `shells` and `configuration` to the shell's
- * normalized shapes.
+ * Generated at build time from each app's `package.json` `appManifest` field.
+ * The `load` function is the only non-JSON field — it is synthesised at
+ * runtime by `bootstrap.tsx` to trigger the dynamic MF import.
  */
-interface AppManifestEntry$1 extends Omit<AppManifestEntry, "shells" | "configuration"> {
+interface AppManifestEntry$1 {
+    /** Stable unique identifier — matches the AppDescriptor id. */
+    id: string;
+    /**
+     * Module Federation container name.  Derived from id by replacing
+     * non-identifier characters with underscores (e.g. 'rocketride.pipeBuilder' → 'rocketride_pipeBuilder').
+     * Populated at build time by the registerApp script; not declared in package.json.
+     */
+    moduleId: string;
+    /** Publisher name shown in the app store (e.g. 'Aparavi Software AG'). */
+    publisher?: string;
+    /** Display name shown in the app switcher. */
+    name: string;
+    /** Short description shown in the app store. */
+    description?: string;
+    /** URL to the app's icon (e.g. /apps/rocket-ui/icon.svg). */
+    icon?: string;
+    /** Markdown description shown on the app detail card. */
+    readme?: string;
+    /** Categories for filtering/grouping in the app store. */
+    categories?: string[];
     /**
      * Shell editions this app serves ('saas' | 'oss' | 'vscode'). Absent means
      * the app works on every shell. Matches the catalog wire's `shell` filter
@@ -10609,8 +10569,48 @@ interface AppManifestEntry$1 extends Omit<AppManifestEntry, "shells" | "configur
      * flattened from the configurations of all desktop apps.
      */
     configuration?: AppConfiguration;
+    /**
+     * Resolved app version (semver) for the desktop tile version chip —
+     * a built-in's package version, a marketplace app's active version, or
+     * a deployed pin's appVersion. Absent when the server sent none.
+     */
+    version?: string;
+    /**
+     * Registry version number the entry resolves to (the scope-walk winner) —
+     * present for published store apps; absent for built-ins and dev overlays.
+     * The desktop's version drop list matches on this (the wire identity),
+     * never the display semver.
+     */
+    registryVersion?: number;
     /** True when the entry is a dev-overlay override (live watch build). */
     dev?: boolean;
+    /**
+     * When false, the app can run without authentication (e.g. home/landing page).
+     * Defaults to true — most apps require the user to be logged in.
+     */
+    authenticated?: boolean;
+    /**
+     * The app's MONETIZATION MODEL: 'free' | 'paywall' | 'subscription'
+     * (absent = free). Declared in the app's manifest and passed through the
+     * wire. Distinct from {@link appStatus}, which is THIS account's current
+     * relationship to it — a free app never has subscription state, and a
+     * paid app's status varies per account.
+     */
+    mode?: string;
+    /** App lifecycle status: auth | free | unsubscribed | subscribed | trialing | past_due | canceled. */
+    appStatus?: string;
+    /** Whether this app is on the user's desktop. */
+    onDesktop?: boolean;
+    /**
+     * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
+     * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`
+     * bound to `pipe`. Absent on an app.
+     */
+    kind?: "app" | "pipe";
+    /** An agent entry's address `developerId.pipeId` (`id` carries the same name). */
+    pipe?: string;
+    /** The app an agent entry opens with `?pipe=<address>`; `moduleId` is that app's module. */
+    hostAppId?: string;
     /**
      * What 1,000 requests cost on average across every customer in the last
      * full month (`period`, `YYYYMM`): `tokens`, and `cents` at the floor price
@@ -11218,6 +11218,29 @@ export interface IAuthProvider {
     isSignedIn(): Promise<boolean>;
 }
 /**
+ * Checkout module type definitions.
+ *
+ * Shapes for the plan picker and checkout flow. These mirror the server's
+ * DAP response shapes from the `rrext_account_billing` `prices` subcommand.
+ */
+/**
+ * Defines an alternative click action for a plan card.
+ *
+ * Plans without an action proceed to Stripe checkout as normal.
+ * Plans with an action navigate the user elsewhere instead (e.g. a
+ * GitHub repo for a free/OSS tier, or a mailto for enterprise sales).
+ */
+export interface PlanAction {
+    /** Action type: ``link`` opens a URL, ``mailto`` opens an email compose. */
+    type: "link" | "mailto";
+    /** Target URL (for ``link``) or email address (for ``mailto``). */
+    url: string;
+    /** Optional email subject line (only used when type is ``mailto``). */
+    subject?: string;
+    /** Button label shown on the card (e.g. "Get started", "Contact us"). */
+    label: string;
+}
+/**
  * A single plan card shown in the CheckoutModal plan picker.
  *
  * Mirrors the ``app_prices`` DB row shape returned by ``_price_to_dict``.
@@ -11245,17 +11268,68 @@ export interface CheckoutPlan {
     /** ISO 8601 creation timestamp. */
     createdAt: string | null;
 }
+/**
+ * UI-local result of validating a promo code via the host callback.
+ *
+ * Mirrors the SDK's `PromoValidation` response shape. A grant/hackathon
+ * code is recognisable by `appId` + `creditsGranted`; a discount-only code
+ * has neither and applies to whichever plan is selected.
+ */
+interface PromoValidation$1 {
+    /** Whether the code resolved to an active Stripe promotion code. */
+    valid: boolean;
+    /** Human-readable failure reason when `valid` is false. */
+    reason?: string;
+    /** Canonical code string as stored in Stripe. */
+    code?: string;
+    /** Human-readable description, e.g. "25% off for 3 months". */
+    description?: string;
+    /** Percentage discount (e.g. 25 or 100), if percent-based. */
+    percentOff?: number | null;
+    /** Fixed discount in cents, if amount-based. */
+    amountOffCents?: number | null;
+    /** ISO currency for `amountOffCents`. */
+    currency?: string | null;
+    /** Coupon duration: 'once' | 'repeating' | 'forever'. */
+    duration?: string | null;
+    /** Months the discount repeats for (duration === 'repeating'). */
+    durationInMonths?: number | null;
+    /** Credits granted on redemption ({resource: amount}) — grant codes only. */
+    creditsGranted?: Record<string, number> | null;
+    /** Target app for a grant code — presence marks a hackathon/grant code. */
+    appId?: string | null;
+    /** List price in cents of the plan passed as priceId (if any). */
+    amountCents?: number;
+    /** First-invoice price in cents after the discount (if priceId given). */
+    discountedAmountCents?: number;
+}
+/**
+ * UI-local result of redeeming a credit-grant code via the host callback.
+ * Mirrors the SDK's `PromoRedemption` response shape.
+ */
+interface PromoRedemption$1 {
+    /** True when the redemption succeeded. */
+    redeemed: boolean;
+    /** 'subscribed' = new $0 subscription; 'credits_only' = already subscribed. */
+    mode: "subscribed" | "credits_only";
+    /** App the code targets. */
+    appId: string;
+    /** Subscription status after redemption (e.g. 'active'). */
+    status?: string;
+    /** Credits granted ({resource: amount}). */
+    credits: Record<string, number>;
+}
 type CheckoutModalPromoProps = {
     /**
      * Resolves a promo code without side effects. Providing the pair
      * renders a Promo Code box under the plan cards.
      */
-    onValidatePromoCode: (code: string, priceId?: string) => Promise<PromoValidation>;
+    onValidatePromoCode: (code: string, priceId?: string) => Promise<PromoValidation$1>;
     /**
      * Redeems a credit-grant (hackathon) code — $0 subscription plus
      * immediate credits, no plan selection or payment step.
      */
-    onRedeemPromoCode: (code: string) => Promise<PromoRedemption>;
+    onRedeemPromoCode: (code: string) => Promise<PromoRedemption$1>;
 } | {
     onValidatePromoCode?: undefined;
     onRedeemPromoCode?: undefined;
@@ -11289,7 +11363,7 @@ interface CheckoutModalBaseProps {
      * preselected-plan checkout. Seeds the applied promo so the auto-advanced
      * payment step shows and charges the discounted amount.
      */
-    preselectedPromo?: PromoValidation | null;
+    preselectedPromo?: PromoValidation$1 | null;
     /** Fetches available subscription plans from the server. */
     onFetchPlans: () => Promise<CheckoutPlan[]>;
     /**
@@ -11582,7 +11656,7 @@ interface ShellConnectionEventMap {
     "shell:subscribe": {
         app: ShellAppEntry;
         plan?: CheckoutPlan;
-        promo?: PromoValidation | null;
+        promo?: PromoValidation$1 | null;
         team?: string;
     };
     /**
@@ -21100,7 +21174,7 @@ export declare function PlanBox({ minimised, onMinimise, instant, foldRef }: Pla
  * @returns The card, or null.
  */
 export declare function PlanTokensCard(): React$1.ReactElement | null;
-declare function shareWithTeam(client: Pick<RocketRideClient, "listDeployments" | "publishApp">, r: AppRequestRecord): Promise<string | null>;
+declare function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Promise<string | null>;
 /** What an Approve did. */
 export type ApproveResult = {
     state: "checkout";
@@ -21756,7 +21830,7 @@ export type ShellApiShape = typeof shellApi;
  * @returns The frozen `shellApi` object.
  */
 export declare function getShellApi(): ShellApiShape;
-export { AppManifestEntry as ClientAppManifestEntry, AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, ConsentApi$1 as ConsentApi, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
+export { AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, ConsentApi$1 as ConsentApi, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, PromoRedemption$1 as PromoRedemption, PromoValidation$1 as PromoValidation, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
 export {};
 // ===== END FROZEN BUNDLE =====
 export type ShellApiV1 = ShellApiShape;

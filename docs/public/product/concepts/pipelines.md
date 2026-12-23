@@ -29,9 +29,13 @@ Components are wired together two ways:
 
 ## The `.pipe` JSON shape
 
-A `.pipe` file is JSON conforming to the pipeline schema. The full field-by-field
-reference is generated from the schema source and published at
-[Pipeline JSON reference](/reference/pipeline-reference).
+A `.pipe` file is JSON conforming to the pipeline schema. Workspace discovery
+recognizes only `.pipe` files (`.rrpipe` and `*.pipe.json` are ignored; rename
+`*.pipe.json` files to `.pipe` for discovery; direct SDK `filepath` loading
+reads whatever path you pass), and a pipeline's store listing lives in its root
+`store` block. The
+full field-by-field reference is generated from the schema source and published
+at [Pipeline JSON reference](/reference/pipeline-reference).
 
 ## Minimal example
 

@@ -206,17 +206,18 @@ test('a failed re-mint whose rollback also fails still restores, and leaves the 
 	}
 });
 
-test('v1 exports unshadowed SDK billing types and ClientAppManifestEntry alongside aligned AppManifestEntry', () => {
+test('v2 exports unshadowed SDK billing types and ClientAppManifestEntry alongside aligned AppManifestEntry', () => {
 	const shellRoot = path.resolve(__dirname, '..');
-	const v1Path = path.join(shellRoot, 'contract', 'versions', 'v1.d.ts');
-	const v1Text = fs.readFileSync(v1Path, 'utf8');
+	const v2Path = path.join(shellRoot, 'contract', 'versions', 'v2.d.ts');
+	const v2Text = fs.readFileSync(v2Path, 'utf8');
 
-	// PlanAction, PromoValidation, and PromoRedemption must have no shadowed $1 duplicates in v1
-	assert.doesNotMatch(v1Text, /\b(?:PlanAction|PromoValidation|PromoRedemption)\$1\b/);
-	assert.match(v1Text, /\bpromotionCodeId\?:\s*string\b/);
-	assert.match(v1Text, /\bAppManifestEntry as ClientAppManifestEntry\b/);
+	// PlanAction, PromoValidation, and PromoRedemption must have no shadowed $1 duplicates in v2,
+	// the version that first froze them unshadowed (v1 holds them shadowed)
+	assert.doesNotMatch(v2Text, /\b(?:PlanAction|PromoValidation|PromoRedemption)\$1\b/);
+	assert.match(v2Text, /\bpromotionCodeId\?:\s*string\b/);
+	assert.match(v2Text, /\bAppManifestEntry as ClientAppManifestEntry\b/);
 
-	// Type-check an external consumer against both live src/index.ts and frozen v1.d.ts
+	// Type-check an external consumer against both live src/index.ts and frozen v2.d.ts
 	const consumerSrc = [
 		'import type { AppManifestEntry, ClientAppManifestEntry, ConnectResult, PlanAction, ' +
 			'PromoRedemption, PromoValidation, ServerInfoResult, useSubscriptions } from ' +
@@ -252,7 +253,7 @@ test('v1 exports unshadowed SDK billing types and ClientAppManifestEntry alongsi
 
 		for (const [label, shellTarget] of [
 			['src/index.ts', path.join(shellRoot, 'src', 'index.ts')],
-			['contract/versions/v1.d.ts', v1Path],
+			['contract/versions/v2.d.ts', v2Path],
 		]) {
 			const program = ts.createProgram([consumerPath], {
 				target: ts.ScriptTarget.ES2022,
