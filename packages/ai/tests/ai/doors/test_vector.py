@@ -475,7 +475,7 @@ def test_upsert_needs_the_collection(lite):
 
 
 def test_an_empty_batch_creates_nothing(lite, db_path):
-    assert _call(lite, 'upsert', collection='docs', chunks=[]) == {'written': 0}
+    assert _call(lite, 'upsert', collection='docs', chunks=[]) == {'written': 0, 'wasTrashed': []}
     with _raw(db_path) as raw:
         assert raw.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'docs'").fetchone() == (0,)
 
@@ -489,7 +489,7 @@ def test_upsert_writes_the_wire_fields_and_defaults(lite, db_path):
     # a key the table has no column for is not written (DocMetadata's signature and extras)
     full['signature'] = 'test-signature'
     full['extraField'] = 'ignored'
-    assert _call(lite, 'upsert', collection='docs', chunks=[full, bare]) == {'written': 2}
+    assert _call(lite, 'upsert', collection='docs', chunks=[full, bare]) == {'written': 2, 'wasTrashed': []}
     with _raw(db_path) as raw:
         rows = raw.execute(
             'SELECT content, objectId, nodeId, parent, permissionId, isDeleted, chunkId, isTable, tableId, '
@@ -570,7 +570,10 @@ def test_upsert_refuses_another_model(lite):
     _call(lite, 'ensure', collection='docs', dims=2, model='m1')
     with pytest.raises(DoorRefusal, match='uses m1 but the document was encoded with m2'):
         _call(lite, 'upsert', collection='docs', model='m2', chunks=[_chunk('a', 0, [1, 0])])
-    assert _call(lite, 'upsert', collection='docs', model='m1', chunks=[_chunk('a', 0, [1, 0])]) == {'written': 1}
+    assert _call(lite, 'upsert', collection='docs', model='m1', chunks=[_chunk('a', 0, [1, 0])]) == {
+        'written': 1,
+        'wasTrashed': [],
+    }
 
 
 @pytest.mark.parametrize(
@@ -601,7 +604,10 @@ def test_upsert_stores_a_chunks_matching_vector_size_and_model_or_the_defaults(l
     # A chunk that gives them stores them; one that does not stores the embedding's width and ''
     _call(lite, 'ensure', collection='docs', dims=2, model='m1')
     given = _chunk('a', 0, [1, 0], vectorSize=2, modelName='m1')
-    assert _call(lite, 'upsert', collection='docs', chunks=[given, _chunk('b', 0, [0, 1])]) == {'written': 2}
+    assert _call(lite, 'upsert', collection='docs', chunks=[given, _chunk('b', 0, [0, 1])]) == {
+        'written': 2,
+        'wasTrashed': [],
+    }
     assert _sizes_and_models(lite) == [('a', 2, 'm1'), ('b', 2, '')]
 
 
@@ -636,7 +642,10 @@ def test_a_chunk_read_back_with_no_model_name_is_written_again(lite):
     _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])])
     (row,) = _call(lite, 'get', collection='docs', withEmbeddings=True)['rows']
     assert row['modelName'] == ''
-    assert _call(lite, 'upsert', collection='docs', chunks=[{**row, 'content': 'edited'}]) == {'written': 1}
+    assert _call(lite, 'upsert', collection='docs', chunks=[{**row, 'content': 'edited'}]) == {
+        'written': 1,
+        'wasTrashed': [],
+    }
     assert [(r['objectId'], r['content'], r['modelName']) for r in _call(lite, 'get', collection='docs')['rows']] == [
         ('a', 'edited', '')
     ]
@@ -671,7 +680,7 @@ def test_a_document_cannot_write_remove_or_hide_the_setup_record(lite, write):
     assert _setup_record(lite) == before
     # Nothing else the call named changed, and the collection still takes writes
     assert [(r['objectId'], r['isDeleted']) for r in _call(lite, 'get', collection='docs')['rows']] == [('a', False)]
-    assert _call(lite, 'upsert', collection='docs', chunks=[_chunk('b', 0, [0, 1])]) == {'written': 1}
+    assert _call(lite, 'upsert', collection='docs', chunks=[_chunk('b', 0, [0, 1])]) == {'written': 1, 'wasTrashed': []}
 
 
 # ==== search (SQLite) ========================================================
@@ -1055,6 +1064,31 @@ def test_documents_move_between_the_active_list_and_the_trash(lite):
     assert _call(lite, 'set_deleted', collection='docs', objectIds=['b'], deleted=False) == {'updated': 0}
 
 
+def _check_a_resent_chunk_replaces_its_stored_copy(backend, collection):
+    """A batch without chunk 0 replaces the rows of its (object, chunk) keys; an object sharing a token is kept."""
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(
+        backend,
+        'upsert',
+        collection=collection,
+        chunks=[_chunk(o, i, [1, 0]) for o in ('x', 'x y') for i in range(3)],
+    )
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('x', i, [1, 0], content='new') for i in (1, 2)])
+    rows = _call(backend, 'get', collection=collection, filter=_filter(limit=None))['rows']
+    assert [(r['objectId'], r['chunkId'], r['content']) for r in rows] == [
+        ('x', 0, 'x:0'),
+        ('x', 1, 'new'),
+        ('x', 2, 'new'),
+        ('x y', 0, 'x y:0'),
+        ('x y', 1, 'x y:1'),
+        ('x y', 2, 'x y:2'),
+    ]
+
+
+def test_a_resent_chunk_replaces_its_stored_copy(lite):
+    _check_a_resent_chunk_replaces_its_stored_copy(lite, 'docs')
+
+
 def test_counts_are_zero_without_a_collection(lite):
     assert _call(lite, 'set_deleted', collection='none', objectIds=['a'], deleted=True) == {'updated': 0}
     assert _call(lite, 'set_deleted', collection='none', objectIds=['a'], deleted=False) == {'updated': 0}
@@ -1276,15 +1310,18 @@ def test_render_whole_object_still_reads_every_chunk_once(lite):
 
 
 def test_render_keeps_the_highest_id_of_a_repeated_chunk_id(lite):
-    # A second flush with no chunk 0 keeps the first one's rows, so chunk 1 is there twice: the later row is used
+    # One batch may hold chunk 1 twice and keeps both rows: the later row is used
     _call(lite, 'ensure', collection='docs', dims=2)
     _call(
         lite,
         'upsert',
         collection='docs',
-        chunks=[_chunk('a', 0, [1, 0], content='A'), _chunk('a', 1, [1, 0], content='B')],
+        chunks=[
+            _chunk('a', 0, [1, 0], content='A'),
+            _chunk('a', 1, [1, 0], content='B'),
+            _chunk('a', 1, [1, 0], content='Zz'),
+        ],
     )
-    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 1, [1, 0], content='Zz')])
     assert _call(lite, 'render', collection='docs', objectId='a') == {
         'text': 'AZz',
         'offset': 0,
@@ -1393,7 +1430,7 @@ def _append(backend, collection):
 
 
 def _rewrite_chunk(backend, collection):
-    # A later row of chunk 1: render keeps the highest id of a chunk, so the text changes
+    # Chunk 1 again: its row is replaced by one of a new id, so the text changes
     _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 1, [1, 0], content='XYZ')])
 
 
@@ -2014,7 +2051,7 @@ def test_an_upsert_sliced_in_a_transaction_is_all_or_nothing_on_rollback(lite, d
     _call(lite, 'ensure', collection='docs', dims=2)
     assert _call(lite, 'begin') == {'inTransaction': True}
     assert lite.in_transaction is True
-    assert _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])]) == {'written': 1}
+    assert _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])]) == {'written': 1, 'wasTrashed': []}
     # the operation ran inside the handle's transaction: nothing is committed yet
     assert _other_view(db_path) == []
     # the second slice fails (another vector size): the door's own refusal undoes that slice alone
@@ -2448,7 +2485,8 @@ def test_live_pgvector_writes_marks_and_deletes(live_pgvector):
     _live_seed(backend, collection, count=3)
     # a chunk 0 replaces its object; a chunk past it adds to the object
     assert _call(backend, 'upsert', collection=collection, chunks=[_chunk('o01', 0, [0, 1], content='new')]) == {
-        'written': 1
+        'written': 1,
+        'wasTrashed': [],
     }
     _call(backend, 'upsert', collection=collection, chunks=[_chunk('o01', 1, [0, 1], content='more')])
     assert _call(backend, 'render', collection=collection, objectId='o01')['text'] == 'newmore'
@@ -2461,6 +2499,26 @@ def test_live_pgvector_writes_marks_and_deletes(live_pgvector):
     assert _committed(admin, collection) == ['o00']
     assert _call(backend, 'drop', collection=collection) == {}
     assert _call(backend, 'info', collection=collection)['exists'] is False
+
+
+def test_live_pgvector_reingest_of_a_trashed_object_is_live_and_the_answer_names_it(live_pgvector):
+    # The SQLite backend's case is nodes/test/rocketride_vector/test_door_reingest.py
+    backend, _, collection = live_pgvector
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', i, [1, 0]) for i in range(3)])
+    _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=True)
+    # A chunk past 0 comes back alone; chunk 0 replaces the object, so nothing of it is left in the trash
+    for chunk_id, live, trashed in ((1, 1, 2), (0, 1, 0)):
+        again = _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', chunk_id, [1, 0])])
+        assert again == {'written': 1, 'wasTrashed': ['a']}
+        for deleted, chunks in ((False, live), (True, trashed)):
+            items = _call(backend, 'list', collection=collection, deleted=deleted)['items']
+            assert [item['chunks'] for item in items] == ([chunks] if chunks else [])
+
+
+def test_live_pgvector_a_resent_chunk_replaces_its_stored_copy(live_pgvector):
+    backend, _, collection = live_pgvector
+    _check_a_resent_chunk_replaces_its_stored_copy(backend, collection)
 
 
 def test_live_pgvector_ensure_creates_the_table_its_index_and_the_setup_record(live_pgvector):

@@ -83,6 +83,32 @@ Postgres drivers implement it with `GROUP BY objectId` and
 `COUNT(DISTINCT objectId)`; other drivers keep their tool surface unchanged
 until they implement both methods.
 
+## Writes: chunk keys and `exact_object_match`
+
+`addChunks` replaces every stored chunk of an object whose chunk 0 is in the
+batch (`objectIdsToReplace`). Any other chunk must replace the stored chunk of
+the same object and chunk ID, so a re-sent batch leaves one copy and a
+document written in several batches keeps every batch. The base gives each
+chunk its key with `chunkKeys(chunks)`: a uuid5 of the JSON array
+`[objectId, chunkId, n]`, where `n` counts earlier chunks of the batch with
+the same pair, so a batch that repeats a chunk ID keeps both. The driver
+writes that key as its point ID, encoded as the store needs (Milvus takes a
+63-bit hash of it and refuses a write over an ID that holds another chunk). The Postgres drivers key on their `objectId` and `chunkId` columns
+instead and replace inside the write's transaction.
+
+A driver that matches an object ID exactly sets `exact_object_match = True`
+(the two Postgres drivers do). Its `addChunks` returns the IDs of the batch's
+objects that were in the trash, and the `upsert` tool lists them as
+`was_trashed`. This is a report only: every driver writes the new chunks live,
+so an object written again from chunk 0 is out of the trash, and one written
+without chunk 0 has the new chunks live and its other chunks still trashed. A
+trashed chunk whose number is written again is replaced like a live one, so
+`restore` cannot bring the old copy back. On every other driver `addChunks`
+returns `None` and `upsert` answers `"trash_checked": false`; it answers the same
+when an exact-match driver returns `None` because it could not check
+(`rocketride_vector` on a server older than the door's `wasTrashed` field). As
+with `supports_document_listing`, only the literal `True` counts.
+
 ## Trash: `markDeleted` and `markActive`
 
 `soft_delete` and `restore` call the driver methods every store already has.

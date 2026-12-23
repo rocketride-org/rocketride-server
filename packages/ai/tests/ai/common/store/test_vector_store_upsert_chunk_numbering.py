@@ -31,7 +31,7 @@ def test_chunks_sent_without_numbers_are_numbered_in_order_per_object():
 
     result = Tools(store).upsert({'documents': [_doc('a', 'a0'), _doc('b', 'b0'), _doc('a', 'a1'), _doc('a', 'a2')]})
 
-    assert result == {'success': True, 'count': 4, 'skipped': 0}
+    assert result == {'success': True, 'count': 4, 'skipped': 0, 'trash_checked': False}
     assert _written(store) == [('a', 0, 'a0'), ('b', 0, 'b0'), ('a', 1, 'a1'), ('a', 2, 'a2')]
 
 
@@ -132,7 +132,7 @@ def test_skipped_documents_take_no_number():
         {'documents': [_doc('a', 'a0'), {'content': '', 'object_id': 'a'}, 'not a document', _doc('a', 'a1')]}
     )
 
-    assert result == {'success': True, 'count': 2, 'skipped': 2}
+    assert result == {'success': True, 'count': 2, 'skipped': 2, 'trash_checked': False}
     assert _written(store) == [('a', 0, 'a0'), ('a', 1, 'a1')]
 
 
@@ -144,3 +144,16 @@ def test_a_missing_embedder_is_still_reported_after_numbering():
 
     assert result['success'] is False and 'embedding' in result['error']
     store.addChunks.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'returned, reported', [(['a'], {'was_trashed': ['a']}), ([], {}), (None, {'trash_checked': False})]
+)
+def test_the_answer_names_the_documents_an_exact_match_store_found_in_the_trash(returned, reported):
+    store = make_store()
+    store.exact_object_match = True
+    store.addChunks.return_value = returned
+
+    result = Tools(store).upsert({'documents': [_doc('a', 'a0')]})
+
+    assert result == {'success': True, 'count': 1, 'skipped': 0, **reported}

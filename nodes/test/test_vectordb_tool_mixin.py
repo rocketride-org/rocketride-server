@@ -604,7 +604,7 @@ def test_upsert_adds_chunks() -> None:
         }
     )
 
-    assert result == {'success': True, 'count': 2, 'skipped': 0}
+    assert result == {'success': True, 'count': 2, 'skipped': 0, 'trash_checked': False}
     assert len(store.added_chunks) == 1
     chunks = store.added_chunks[0]
     assert len(chunks) == 2
