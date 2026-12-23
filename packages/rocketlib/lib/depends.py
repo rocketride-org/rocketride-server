@@ -1549,6 +1549,8 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
             it was read (another run replacing that node). Either way, and for a conflict
             too, the cached combined, overrides and constraints files are left
             as they were.
+        RuntimeError: This thread holds the engine's install.lock already (``FileLock``); a holder calls
+            ``_ensure_constraints``.
         OSError: The engine's install.lock cannot be opened or locked (``FileLock``).
     """
     if _env_dir is not None:
@@ -2812,6 +2814,7 @@ def depends(requirements: Optional[str] = None, shared: bool = False):
     Raises:
         RuntimeError: ``shared`` and the file does not resolve under the
             engine's versions; the message carries the resolver's.
+        RuntimeError: This thread holds the engine's install.lock already (``FileLock``).
         OSError: The engine's install.lock cannot be opened or locked (``FileLock``).
     """
     debug(f'depends({requirements})')
@@ -2939,6 +2942,7 @@ def install_nodes() -> None:
         RequirementsConflict: The nodes resolve neither under the base nor with it, and a node was named.
         RuntimeError: No environment is set, a compile failed and no node could be named, an exclude
             hook refused, or the install failed.
+        RuntimeError: This thread holds the engine's install.lock already (``FileLock``).
         OSError: The engine's install.lock cannot be opened or locked (``FileLock``).
     """
     target = target_dir()
