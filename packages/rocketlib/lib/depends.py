@@ -118,7 +118,7 @@ LIB_REQUIREMENTS_GLOBS = ['rocketlib/requirement*.txt']
 # of every requirements file. See the "Hook files" section below.
 HOOKS_GLOBS = [
     '_depends_hooks.py',
-    'nodes/**/_depends_hooks.py',
+    'nodes/core/**/_depends_hooks.py',
     'ai/**/_depends_hooks.py',
 ]
 
@@ -1151,7 +1151,7 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
         return []
     seen.add(key)
     try:
-        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+        with open(path, 'r', encoding='utf-8-sig', errors='replace') as f:
             raw = f.read().replace('\\\n', '').splitlines()
     except OSError:
         return []
@@ -1305,7 +1305,7 @@ def _combine_requirements(file_paths: list[str], output_path: str):
         for path in file_paths:
             out.write(f'# Source: {path}\n')
             base_dir = os.path.dirname(os.path.abspath(path))
-            with open(path, 'r', encoding='utf-8') as inp:
+            with open(path, 'r', encoding='utf-8-sig') as inp:
                 for line in inp.read().splitlines():
                     out.write(_absolute_include(line, base_dir) + '\n')
             out.write('\n')
@@ -2339,7 +2339,7 @@ def _requirements_closure(requirements_path: str) -> list[str]:
             # errors='replace' because this decode only feeds directive
             # scanning: the digest is taken from the bytes in _file_digest, so a
             # non-UTF-8 requirements file must not fail the node it belongs to.
-            with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            with open(path, 'r', encoding='utf-8-sig', errors='replace') as f:
                 # A trailing backslash continues the line, as in pip and uv.
                 lines = f.read().replace('\\\n', '').splitlines()
         except OSError:
@@ -2613,7 +2613,7 @@ def _install_requirements(requirements_path: str, constraints_path: str):
     debug(f'Installing requirements from: {requirements_path}')
 
     # Skip empty requirements files (comments/blanks only) to avoid uv warnings
-    with open(requirements_path, 'r', encoding='utf-8') as f:
+    with open(requirements_path, 'r', encoding='utf-8-sig') as f:
         has_deps = any(line.strip() and not line.strip().startswith('#') for line in f)
     if not has_deps:
         debug(f'  Empty requirements file, skipping: {requirements_path}')
@@ -2955,7 +2955,7 @@ def _install_file_closure(requirements_path: str, constraints_path: str, target:
     Raises:
         RuntimeError: The resolve or the install failed, or an exclude hook refused.
     """
-    with open(requirements_path, 'r', encoding='utf-8') as f:
+    with open(requirements_path, 'r', encoding='utf-8-sig') as f:
         if not any(line.strip() and not line.strip().startswith('#') for line in f):
             debug(f'  Empty requirements file, skipping: {requirements_path}')
             return

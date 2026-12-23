@@ -40,6 +40,11 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     server.app.state.scheduler = scheduler
     scheduler.start()
 
+    # The MCP search index: this engine's own address, and the function rows brought up to date
+    from . import search_index
+
+    search_index.start(server)
+
     # The app BUILD WORKER: compiles deployed app source zips into their
     # servable dist/ trees. Lives beside the scheduler (same lifecycle
     # ownership); its startup sweep requeues builds a previous process left

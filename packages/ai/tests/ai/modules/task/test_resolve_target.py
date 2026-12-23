@@ -1727,6 +1727,331 @@ async def test_a_team_publication_the_member_may_not_use_is_refused_with_the_per
     assert _denied(excinfo) and "'task.data' denied for this task" in str(excinfo.value)
 
 
+@pytest.mark.parametrize('retired', ['tk_0123456789abcdef0123456789abcdef', 'pk_0123456789abcdef0123456789abcdef'])
+def test_retired_task_tokens_refused_with_migration_hint_and_no_echo(retired):
+    """Retired tk_/pk_ tokens get TASK_INVALID_ARGUMENT with migration guidance and never echo the raw token."""
+    from ai.modules.task.address import parse_address, parse_target
+
+    for fn in (parse_address, parse_target):
+        with pytest.raises(TaskError) as excinfo:
+            fn(retired)
+        msg = str(excinfo.value)
+        assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+        assert retired not in msg and 'retired' in msg.lower() and 'rr_' in msg and '=control/' in msg
+
+    with pytest.raises(TaskError) as excinfo:
+        _server().control_by_id(retired, _caller())
+    msg = str(excinfo.value)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert retired not in msg and 'retired' in msg.lower() and 'rr_' in msg
+
+    # Dotted addresses whose developer id starts with tk_/pk_ still parse normally
+    parsed = parse_target('tk_org.my_pipe.webhook_1')
+    assert parsed.address == ('tk_org', 'my_pipe', 'webhook_1')
+
+
+# =============================================================================
+# MODELESS RAIL-SERVED SOURCES IN _published_default, _start_from_pin & start_task
+# =============================================================================
+
+
+def _modeless_node(provider: str, *, mode_declared: bool = False) -> dict:
+    """A resolved rail-served source node entry as ``node_store`` returns it."""
+    props = ['type', 'mode'] if mode_declared else ['type']
+    schema_props = [{'name': 'type'}, {'name': 'mode'}] if mode_declared else [{'name': 'type'}]
+    return {
+        'sha256': f'sha-{provider}-{"mode" if mode_declared else "modeless"}',
+        'module': provider.replace('.', '__'),
+        'entry': {},
+        'definition': {'classType': ['source'], 'properties': props},
+        'schema': {'properties': schema_props},
+    }
+
+
+async def test_published_default_resolves_modeless_rail_served_node_via_node_store(engines, deployments, monkeypatch):
+    """A published artifact whose only source is a modeless rail-served node gets its default from node_store."""
+    from ai.account.pipe_deploy import resolve_pins
+    from ai.modules.task import task_server as task_server_module
+
+    pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'components': [{'id': 'rail_src', 'provider': 'acme.rail_source', 'config': {'type': 'acme.rail_source'}}],
+    }
+    deployments.deploy('=team/team-1', version=1, pipeline=pipeline)
+    reader = _team_reader(['task.data'])
+    [pin] = (await resolve_pins('pipe', reader, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+
+    calls = []
+
+    async def fake_resolve(account_info, pipe, *, strict=True):
+        calls.append((account_info, strict))
+        return {'acme.rail_source': _modeless_node('acme.rail_source')} if account_info is reader else {}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve', fake_resolve)
+
+    default = await _server()._published_default(pin, Address('acme', 'docBrain', None), account_info=reader)
+    assert default == 'rail_src'
+    assert calls == [(reader, False)]
+
+
+async def test_published_default_caches_only_builtin_artifacts_and_not_rail_served_ones(
+    engines, deployments, monkeypatch
+):
+    """Rail-served artifacts (even rocketride.* overrides) skip _default_sources; engine built-in ones cache."""
+    import rocketlib
+
+    from ai.account.pipe_deploy import resolve_pins
+    from ai.modules.task import task_server as task_server_module
+
+    caller_a = _caller('user-a')
+    caller_b = _caller('user-b')
+
+    custom_pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'components': [
+            {'id': 'custom_src', 'provider': 'acme.caller_source', 'config': {'type': 'acme.caller_source'}}
+        ],
+    }
+    deployments.deploy('=team/team-1', version=1, pipeline=custom_pipeline)
+    [pin_custom] = (await resolve_pins('pipe', caller_a, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+
+    rail_platform_pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'components': [
+            {
+                'id': 'plat_src',
+                'provider': 'rocketride.seeded_modeless',
+                'config': {'type': 'rocketride.seeded_modeless'},
+            }
+        ],
+    }
+    deployments.deploy('=team/team-1', version=2, pipeline=rail_platform_pipeline)
+    [pin_rail_platform] = (
+        await resolve_pins('pipe', caller_a, 'acme.docBrain', rungs=('team',), teams=('team-1',))
+    ).pins
+
+    builtin_pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'components': [
+            {
+                'id': 'disc_src',
+                'provider': 'rocketride.discord',
+                'config': {'type': 'rocketride.discord'},
+            }
+        ],
+    }
+    deployments.deploy('=team/team-1', version=3, pipeline=builtin_pipeline)
+    [pin_builtin] = (await resolve_pins('pipe', caller_a, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+
+    orig_service_def = rocketlib.getServiceDefinition
+    monkeypatch.setattr(
+        rocketlib,
+        'getServiceDefinition',
+        lambda p: None if p in ('acme.caller_source', 'rocketride.seeded_modeless') else orig_service_def(p),
+    )
+
+    resolve_calls = []
+
+    async def fake_resolve(account_info, pipe, *, strict=True):
+        providers = {c.get('provider') for c in pipe.get('components') or [] if isinstance(c, dict)}
+        resolve_calls.append((account_info.userId, tuple(sorted(providers))))
+        if 'acme.caller_source' in providers:
+            if account_info.userId == 'user-a':
+                return {'acme.caller_source': _modeless_node('acme.caller_source', mode_declared=False)}
+            return {'acme.caller_source': _modeless_node('acme.caller_source', mode_declared=True)}
+        if 'rocketride.seeded_modeless' in providers:
+            if account_info.userId == 'user-a':
+                return {'rocketride.seeded_modeless': _modeless_node('rocketride.seeded_modeless', mode_declared=False)}
+            return {'rocketride.seeded_modeless': _modeless_node('rocketride.seeded_modeless', mode_declared=True)}
+        return {}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve', fake_resolve)
+    ts = _server()
+
+    # Non-platform rail-served artifact: NOT cached, so caller_a and caller_b each get their own answer
+    custom_key = (pin_custom.deployment.org_id, pin_custom.deployment.project_id, pin_custom.version)
+    assert (
+        await ts._published_default(pin_custom, Address('acme', 'docBrain', None), account_info=caller_a)
+        == 'custom_src'
+    )
+    assert custom_key not in task_server_module._default_sources
+    assert await ts._published_default(pin_custom, Address('acme', 'docBrain', None), account_info=caller_b) is None
+    assert custom_key not in task_server_module._default_sources
+
+    # Rail-served platform-namespace artifact: NOT cached either (platform-org callers can override per user/team)
+    rail_plat_key = (
+        pin_rail_platform.deployment.org_id,
+        pin_rail_platform.deployment.project_id,
+        pin_rail_platform.version,
+    )
+    assert (
+        await ts._published_default(pin_rail_platform, Address('acme', 'docBrain', None), account_info=caller_a)
+        == 'plat_src'
+    )
+    assert rail_plat_key not in task_server_module._default_sources
+    assert (
+        await ts._published_default(pin_rail_platform, Address('acme', 'docBrain', None), account_info=caller_b) is None
+    )
+    assert rail_plat_key not in task_server_module._default_sources
+
+    # Engine built-in artifact: cached on first call; second caller hits _default_sources without re-resolving
+    builtin_key = (pin_builtin.deployment.org_id, pin_builtin.deployment.project_id, pin_builtin.version)
+    assert (
+        await ts._published_default(pin_builtin, Address('acme', 'docBrain', None), account_info=caller_a) == 'disc_src'
+    )
+    assert task_server_module._default_sources[builtin_key] == 'disc_src'
+    builtin_calls_after_first = sum(1 for _, p in resolve_calls if 'rocketride.discord' in p)
+    assert (
+        await ts._published_default(pin_builtin, Address('acme', 'docBrain', None), account_info=caller_b) == 'disc_src'
+    )
+    assert sum(1 for _, p in resolve_calls if 'rocketride.discord' in p) == builtin_calls_after_first == 1
+
+
+async def test_published_default_caches_a_marked_source_on_a_rail_served_artifact(engines, deployments, monkeypatch):
+    """A component marked mode 'Source' wins for every caller: the artifact is read once and never sent to the rail."""
+    import rocketlib
+
+    from ai.account.pipe_deploy import resolve_pins
+    from ai.modules.task import task_server as task_server_module
+
+    pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'components': [
+            {
+                'id': 'marked_src',
+                'provider': 'acme.caller_source',
+                'config': {'type': 'acme.caller_source', 'mode': 'Source'},
+            },
+            {'id': 'rail_src', 'provider': 'acme.rail_source', 'config': {'type': 'acme.rail_source'}},
+        ],
+    }
+    deployments.deploy('=team/team-1', version=1, pipeline=pipeline)
+    caller_a = _caller('user-a')
+    caller_b = _caller('user-b')
+    [pin] = (await resolve_pins('pipe', caller_a, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+
+    orig_service_def = rocketlib.getServiceDefinition
+    monkeypatch.setattr(
+        rocketlib,
+        'getServiceDefinition',
+        lambda p: None if p in ('acme.caller_source', 'acme.rail_source') else orig_service_def(p),
+    )
+    resolve_calls = []
+
+    async def fake_resolve(account_info, pipe, *, strict=True):
+        resolve_calls.append(account_info.userId)
+        return {'acme.rail_source': _modeless_node('acme.rail_source')}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve', fake_resolve)
+    reads = _artifact_reads(monkeypatch, deployments)
+    ts = _server()
+
+    key = (pin.deployment.org_id, pin.deployment.project_id, pin.version)
+    for caller in (caller_a, caller_b):
+        assert await ts._published_default(pin, Address('acme', 'docBrain', None), account_info=caller) == 'marked_src'
+    assert task_server_module._default_sources[key] == 'marked_src'
+    assert len(reads) == 1
+    assert resolve_calls == []
+
+
+async def test_start_from_pin_source_required_lists_modeless_sources(engines, deployments, monkeypatch):
+    """When _start_from_pin raises SOURCE_REQUIRED for an ambiguous artifact, sources includes modeless sources."""
+    from ai.account.pipe_deploy import resolve_pins
+    from ai.modules.task import task_server as task_server_module
+
+    pipeline = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'components': [
+            {'id': 'disc_1', 'provider': 'rocketride.discord', 'config': {'type': 'rocketride.discord'}},
+            {'id': 'rail_1', 'provider': 'acme.rail_source', 'config': {'type': 'acme.rail_source'}},
+        ],
+    }
+    deployments.deploy('=team/team-1', version=1, pipeline=pipeline)
+    reader = _team_reader(['task.data'])
+    [pin] = (await resolve_pins('pipe', reader, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+
+    async def fake_resolve(account_info, pipe, *, strict=True):
+        return {'acme.rail_source': _modeless_node('acme.rail_source')}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve', fake_resolve)
+
+    with pytest.raises(TaskError) as excinfo:
+        await _server()._start_from_pin(pin, Address('acme', 'docBrain', None), reader, 'task.data')
+    assert excinfo.value.code == TaskError.SOURCE_REQUIRED
+    assert excinfo.value.sources == ['disc_1', 'rail_1']
+
+
+async def test_start_task_implies_modeless_source_from_owners_resolved_nodes(catalog, engines, monkeypatch):
+    """start_task resolves the owner's rail-served nodes via node_store to infer a modeless source."""
+    from unittest.mock import MagicMock
+
+    import rocketlib
+
+    from ai.modules.task import task_server as task_server_module
+
+    owner = _caller('user-a')
+    other = _caller('user-b')
+
+    def _rail_pipeline():
+        return {
+            'schema': 2,
+            'project_id': 'docBrain',
+            'components': [{'id': 'rail_src', 'provider': 'acme.rail_source', 'config': {'type': 'acme.rail_source'}}],
+        }
+
+    catalog_def = rocketlib.getServiceDefinition
+    monkeypatch.setattr(
+        rocketlib,
+        'getServiceDefinition',
+        lambda p: None if p == 'acme.rail_source' else catalog_def(p),
+    )
+    monkeypatch.setitem(sharing.DEFAULTS, 'acme.rail_source', {'type': 'acme.rail_source'})
+
+    async def fake_resolve_kinds(account_info, pipe, *, strict=True, engine_rows=True):
+        if account_info is owner:
+            return {'acme.rail_source': _modeless_node('acme.rail_source')}, {}
+        return {}, {}
+
+    async def fake_requirement_files(node):
+        return {}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve_kinds', fake_resolve_kinds)
+    monkeypatch.setattr(task_server_module.node_store, 'requirement_files', fake_requirement_files)
+
+    ts = _server()
+    result = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': _rail_pipeline()}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+        owner_account=owner,
+    )
+    control = ts._task_control[result['token']]
+    assert control.source == 'rail_src'
+    assert control.address == 'acme.docBrain.rail_src'
+
+    with pytest.raises(ValueError, match='Pipeline has no source'):
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': _rail_pipeline()}},
+            MagicMock(),
+            client_id='user-b',
+            user_id='user-b',
+            team_id='team-1',
+            org_id='org-1',
+            developer_id='acme',
+            owner_account=other,
+        )
+
+
 # =============================================================================
 # A BARE NAME GOES ON TO THE NEXT RUNG THAT SERVES IT
 # =============================================================================

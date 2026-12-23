@@ -73,7 +73,13 @@ from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, us
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
 from ai.account.file_store import normalize_path, parse_scope, roots_problem
 from ai.account.roots import KIND_TEAM
-from ai.account.pipe_deploy import incomplete_build_of, incomplete_build_refusal, listing_of, version_deploy_failed
+from ai.account.pipe_deploy import (
+    incomplete_build_of,
+    incomplete_build_refusal,
+    listing_of,
+    version_deploy_failed,
+    version_readme_refusal,
+)
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
@@ -412,6 +418,11 @@ class DeployPipeCommands(_DeployBase):
                 )
             if refusal:
                 raise ValueError(refusal)
+
+        # A pipe version goes live on any audience only with a real README (plan 5)
+        refusal = await version_readme_refusal(account, org_id, project_id, version)
+        if refusal:
+            raise ValueError(refusal)
 
         now = await look_at_rung(account, org_id, team_id, project_id)
         self._require_same_session(standing)
@@ -924,16 +935,17 @@ class DeployPipeCommands(_DeployBase):
         for one team's publication). The retired ``team`` option is refused.
 
         Body: ``{address, rung, version, teamId?, handle?, interfaces,
-        sources, parameters}``. ``teamId`` (the team's audience, as a
-        deployment row carries it) and ``handle`` (the team as the caller
+        sources, permission, parameters}``. ``teamId`` (the team's audience,
+        as a deployment row carries it) and ``handle`` (the team as the caller
         knows it) are there only when a team's rung answers. ``interfaces``
         is ``{address: {classType: [{nodeId, name}]}}`` — sources under their own address, every other
         node under the pipe address (see ``interfaces.pipe_interfaces``) —
         and ``sources`` is ``{source address: {nodeId, name, title, kind,
         entry, lanes}}``, what each source's service declares about it (see
-        ``interfaces.pipe_sources``). The caller's own ``@me`` control
-        answers before any publication (for a pipeline they sent, the spec
-        it submitted; ``version`` is None), as it does for ``submit()``; a
+        ``interfaces.pipe_sources``); ``permission`` is the most permissive of
+        its nodes' (``interfaces.pipe_permission``). The caller's own ``@me``
+        control answers before any publication (for a pipeline they sent, the
+        spec it submitted; ``version`` is None), as it does for ``submit()``; a
         live control of a publication reports the version it serves, and a
         publication with no live control the version that would start;
         nothing has to be running on any rung.
@@ -942,7 +954,7 @@ class DeployPipeCommands(_DeployBase):
         from ..address import build_address, refuse_team_option
         from ai.common.parameters import describe_parameters
 
-        from ..interfaces import pipe_interfaces, pipe_sources
+        from ..interfaces import pipe_interfaces, pipe_permission, pipe_sources
         from ..task_control import RESOLVE_READ
 
         # Step 1: who asks, for what
@@ -983,20 +995,22 @@ class DeployPipeCommands(_DeployBase):
         team = self._team_fields(deployment.team) if pin.rung == 'team' else {}
 
         # Step 3: the pinned artifact the decision read, projected through the catalog: its nodes resolved
-        # once, as the rail serves them to the caller (one it is not served describes nothing), for the
-        # interfaces, the sources and the parameters alike
+        # once, as the rail serves them to the caller (one it is not served describes nothing, and counts
+        # as destructive), for the interfaces, the sources, the permission and the parameters alike
         nodes = await node_store.resolve(account_info, resolution.artifact, strict=False)
         self._require_same_session(standing)
         node_store.use(nodes)
         lookup = services_catalog.lookup_in(nodes)
         interfaces = await pipe_interfaces(resolution.artifact, parsed.developer_id, parsed.pipe_id, lookup)
         sources = await pipe_sources(resolution.artifact, parsed.developer_id, parsed.pipe_id, lookup)
+        permission = await pipe_permission(resolution.artifact, lookup)
         body: Dict[str, Any] = {
             'address': pipe_address,
             'rung': pin.rung,
             'version': pin.version,
             'interfaces': interfaces,
             'sources': sources,
+            'permission': permission,
             'parameters': describe_parameters(resolution.artifact),
         }
         name = _pipeline_name(resolution.artifact)
@@ -1029,18 +1043,22 @@ class DeployPipeCommands(_DeployBase):
             control: The resolved control.
 
         Returns:
-            ``{address, rung, version, name?, teamId?, handle?, interfaces,
-            sources, parameters}``: ``version`` is the registry version a live
-            run of a publication serves (the one a ``:N`` call named, or the
+            ``{address, rung, version, name?, teamId?, handle?, app?, interfaces,
+            sources, permission, parameters}``: ``version`` is the registry version
+            a live run of a publication serves (the one a ``:N`` call named, or the
             rung's), None for a pipeline its caller sent. ``teamId`` and
             ``handle`` name the answering team as a deployment row does
-            (``_team_fields``), on the team rung only.
+            (``_team_fields``), on the team rung only. ``app`` is ``{appId, pipe,
+            version}`` on a run of an app's own pipe (R252), the app version it
+            was loaded from. ``runKind`` is ``deploy`` for a publication's run,
+            a run-now or a schedule included (whose ``version`` may be None),
+            and ``dev`` for a pipeline its caller sent.
         """
         from .. import node_store, services_catalog
         from ..address import build_address, parse_address
         from ai.common.parameters import describe_parameters
 
-        from ..interfaces import pipe_interfaces, pipe_sources
+        from ..interfaces import pipe_interfaces, pipe_permission, pipe_sources
 
         # ONE reading of the control, before anything awaits: a restart may
         # put another spec on the control while the catalog is being read
@@ -1051,6 +1069,8 @@ class DeployPipeCommands(_DeployBase):
         pipeline = control.pipeline
         rung = control.rung
         version = control.version
+        run_kind = control.run_kind
+        ref = control.by_reference
         team = self._team_fields(control.owner_id) if rung == 'team' else {}
         # The spec's nodes as the control resolved them at its start, read with the spec
         nodes = {**control.platform_nodes, **control.nodes}
@@ -1059,16 +1079,21 @@ class DeployPipeCommands(_DeployBase):
 
         interfaces = await pipe_interfaces(pipeline, parsed.developer_id, parsed.pipe_id, lookup)
         sources = await pipe_sources(pipeline or {}, parsed.developer_id, parsed.pipe_id, lookup)
+        permission = await pipe_permission(pipeline or {}, lookup)
         body: Dict[str, Any] = {
             'address': build_address(parsed.developer_id, parsed.pipe_id),
             'rung': rung,
             'version': version,
+            'runKind': run_kind,
             'interfaces': interfaces,
             'sources': sources,
+            'permission': permission,
             'parameters': describe_parameters(pipeline or {}),
         }
         name = _pipeline_name(pipeline)
         if name:
             body['name'] = name
         body.update(team)
+        if ref is not None:
+            body['app'] = {'appId': ref.app_id, 'pipe': ref.path, 'version': ref.version}
         return body
