@@ -2045,13 +2045,17 @@ def resolveConfig(
         if name in paths:
             problems.append(f'"{path}" and "{paths[name]}" both resolve to "{name}"; one of them must be renamed')
             continue
-        # As its leaf declares it: a whole-number float on an integer leaf is the int the node reads
-        values[name] = _as_declared(value, leaf.descriptor)
+        values[name] = value
         descriptors[name] = leaf.descriptor
         paths[name] = path
 
     if problems:
         raise ConfigError(problems.format())
+
+    # As each leaf declares it: a whole-number float on an integer leaf is the int the node reads. Only a valid
+    # configuration is converted, so a refused one is never walked past its refusal (a list over maxItems included)
+    for name, value in values.items():
+        values[name] = _as_declared(value, descriptors[name])
 
     capabilities = schema.get('capabilities')
     if not isinstance(capabilities, int) or isinstance(capabilities, bool):
