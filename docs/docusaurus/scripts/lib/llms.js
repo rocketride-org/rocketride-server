@@ -54,7 +54,7 @@ const SITE_WHEN = [
 ];
 const SITE_DESC =
 	'RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, ' +
-	'for companies and pro-builders building durable AI agents at production scale.';
+	'for companies and pro-builders building durable AI at production scale.';
 // Official identifiers, so an agent asked about RocketRide by name does not
 // guess a look-alike org, repo, branch or package. Keep in step with the
 // "Official identifiers" section of the coding-agents page.
