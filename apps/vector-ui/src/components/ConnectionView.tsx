@@ -28,8 +28,9 @@ const PAGES = { entries: [{ id: 'overview', label: 'Overview' }, { id: 'document
  * read on both.
  *
  * @param props.conn - The saved connection.
+ * @param props.shown - Whether its document is the one on screen in its group.
  */
-const ConnectionView: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
+const ConnectionView: React.FC<{ conn: SavedVectorConnection; shown: boolean }> = ({ conn, shown }) => {
 	const [page, setPage] = useState('overview');
 	const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
 	const [turn, setTurn] = useState(0);
@@ -49,7 +50,7 @@ const ConnectionView: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => 
 					panels={{
 						overview: { content: <Overview conn={conn} /> },
 						documents: { content: opened.has('documents') && <DocumentsPage key={store} conn={conn} turn={turn} onChanged={changed} /> },
-						trash: { content: opened.has('trash') && <TrashPage key={store} conn={conn} turn={turn} onChanged={changed} /> },
+						trash: { content: opened.has('trash') && <TrashPage key={store} conn={conn} shown={shown && page === 'trash'} turn={turn} onChanged={changed} /> },
 					}}
 				/>
 			</div>

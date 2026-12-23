@@ -240,26 +240,51 @@ export async function readPaths(client: ExplorerClient, conn: SavedVectorConnect
 }
 
 /**
- * Asks whether a connection's node takes writes, without writing: it calls
- * `soft_delete` with no ids. A node that takes writes refuses the empty list;
- * one that does not has no such tool.
+ * Asks whether a connection's node offers a tool that takes object ids, without
+ * changing anything: it calls the tool with none. A node that offers it refuses
+ * the empty list; another has no such tool.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @param tool - The tool's name.
+ * @returns Whether it does, null when that was not found out; never throws.
+ */
+async function offers(client: ExplorerClient, conn: SavedVectorConnection, tool: string): Promise<boolean | null> {
+	let sentence: string;
+	try {
+		sentence = (await sessionFor(client, conn).invoke<Refusal>(tool, { object_ids: [] })).error ?? '';
+	} catch (err) {
+		sentence = err instanceof Error ? err.message : String(err);
+	}
+	// No code tells these apart, only the server's and the node's own sentences.
+	if (sentence.includes('requires a non-empty "object_ids"')) return true;
+	if (NO_SUCH_TOOL.test(sentence) || /writes through tools are off|is not available: this store does not/.test(sentence)) return false;
+	return null;
+}
+
+/**
+ * Asks whether a connection's node takes writes, without writing.
  *
  * @param client - The realm's client.
  * @param conn - The saved connection.
  * @returns The access; never throws.
  */
 export async function readWriteAccess(client: ExplorerClient, conn: SavedVectorConnection): Promise<WriteAccess> {
-	let sentence: string;
-	try {
-		sentence = (await sessionFor(client, conn).invoke<Refusal>('soft_delete', { object_ids: [] })).error ?? '';
-	} catch (err) {
-		sentence = err instanceof Error ? err.message : String(err);
-	}
-	// No code tells these apart, only the server's and the node's own sentences.
-	if (sentence.includes('requires a non-empty "object_ids"')) return 'writable';
-	if (NO_SUCH_TOOL.test(sentence) || sentence.includes('writes through tools are off')) return 'read-only';
-	return 'unknown';
+	const offered = await offers(client, conn, 'soft_delete');
+	if (offered === null) return 'unknown';
+	return offered ? 'writable' : 'read-only';
 }
+
+/**
+ * Asks whether a connection's node can remove trashed documents for good. A
+ * node that takes no writes, a store that cannot and a server that predates the
+ * tool all offer none.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @returns Whether it can, null when that was not found out; never throws.
+ */
+export const readPurgeOffer = (client: ExplorerClient, conn: SavedVectorConnection): Promise<boolean | null> => offers(client, conn, 'purge');
 
 /**
  * Moves documents to the trash or out of it, in one call. The ids are sent as
@@ -275,4 +300,20 @@ export async function readWriteAccess(client: ExplorerClient, conn: SavedVectorC
 export async function moveDocuments(client: ExplorerClient, conn: SavedVectorConnection, tool: 'soft_delete' | 'restore', ids: string[]): Promise<boolean> {
 	const answer = await ask<{ matched_chunks: number | null }>(client, conn, tool, { object_ids: ids }, 'Allow writes through tools');
 	return answer.matched_chunks !== 0;
+}
+
+/**
+ * Removes trashed documents for good, in one call. The node deletes only the
+ * chunks that are in the trash when it gets the call, so a document that was
+ * restored in the meantime stays. The ids are sent as they were listed.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @param ids - The documents' ids.
+ * @returns The ids that are still stored. The node does not tell a document it
+ *          removed from one that was gone already.
+ * @throws As {@link ask}.
+ */
+export async function purgeDocuments(client: ExplorerClient, conn: SavedVectorConnection, ids: string[]): Promise<string[]> {
+	return (await ask<{ kept: string[] }>(client, conn, 'purge', { object_ids: ids }, 'Allow writes through tools')).kept;
 }

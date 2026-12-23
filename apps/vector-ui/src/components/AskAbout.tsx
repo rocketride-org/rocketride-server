@@ -22,6 +22,10 @@ export interface AskAboutProps {
 	title: string;
 	documents: VectorDocument[];
 	confirmLabel: string;
+	/** Whether it cannot be taken back. */
+	destructive?: boolean;
+	/** Whether it cannot be confirmed yet. */
+	confirmDisabled?: boolean;
 	onConfirm: () => void;
 	onCancel: () => void;
 	/** What the list does not say. */
