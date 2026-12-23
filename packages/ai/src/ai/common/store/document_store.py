@@ -2,7 +2,7 @@ import json
 import threading
 import uuid
 from abc import abstractmethod, ABC
-from typing import List, Callable, Dict, Any, Optional, Set, Tuple
+from typing import List, Callable, Dict, Any, Iterable, Optional, Set, Tuple
 from rocketlib import IInstanceBase, tool_function, warning
 from ..schema import Doc, DocFilter, DocMetadata, Question, QuestionText, QuestionType, Answer
 
@@ -158,6 +158,56 @@ class DocumentStoreBase(ABC):
             seen[docKey] = repeat + 1
             keys.append(uuid.uuid5(uuid.NAMESPACE_OID, json.dumps([*docKey, repeat])))
         return keys
+
+    @staticmethod
+    def objectsFound(objectIds: List[str], read: Callable[[List[str]], Iterable[str]], batch: int = 1000) -> List[str]:
+        """
+        Return those of the given object IDs that have a row ``read`` looks for.
+
+        For a driver whose store cannot answer with distinct values. ``read`` is asked again without
+        the IDs it already found until it finds none, so one bounded page per call is enough, however
+        many chunks an object has, and nothing to find costs one call.
+
+        Args:
+            objectIds: The object IDs to look for.
+            read: Takes some of the IDs and returns the object IDs of matching rows, one page of them;
+                it returns none only when no row matches.
+            batch: The most IDs handed to one ``read``.
+
+        Returns:
+            The IDs found, each once, in the order given.
+        """
+        distinct = list(dict.fromkeys(objectIds))
+        found: Set[str] = set()
+        for start in range(0, len(distinct), batch):
+            wanted = distinct[start : start + batch]
+            while wanted:
+                hits = set(read(wanted)).intersection(wanted)
+                if not hits:
+                    break
+                found |= hits
+                wanted = [objectId for objectId in wanted if objectId not in hits]
+        return [objectId for objectId in distinct if objectId in found]
+
+    def trashedObjects(
+        self, chunks: List[Doc], read: Callable[[List[str]], Iterable[str]], batch: int = 1000
+    ) -> Optional[List[str]]:
+        """
+        Return the batch's objects that are in the trash, for addChunks to report; call it before anything is replaced.
+
+        Args:
+            chunks: The batch about to be written.
+            read: See objectsFound; it looks for rows whose isDeleted is true.
+            batch: The most IDs handed to one ``read``.
+
+        Returns:
+            The object IDs, in batch order; None when the read failed, which must not fail the write it reports on.
+        """
+        try:
+            return self.objectsFound([chunk.metadata.objectId for chunk in chunks], read, batch)
+        except Exception as exc:  # noqa: BLE001 - a client library's own errors, all of them only cost the report
+            warning(f'{type(self).__name__}: the trash was not checked before a write ({type(exc).__name__})')
+            return None
 
     @abstractmethod
     def remove(self, objectIds: List[str]) -> None:

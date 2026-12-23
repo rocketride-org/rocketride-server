@@ -67,6 +67,9 @@ READ_CONSISTENCY = 'Session'
 # configured as Strong. A Strong read waits for the server's next time tick (about 0.4 s).
 STRONG_CONSISTENCY = 'Strong'
 
+# Chunks read at a time to find which objects of a batch are in the trash
+TRASH_PAGE = 100
+
 # What stands in a connect error's text where the connection's token was
 SCRUBBED = '<scrubbed>'
 
@@ -163,6 +166,12 @@ class Store(DocumentStoreBase):
     # The level of plain reads: Strong once the collection turns out to be configured as Strong
     readConsistency: str = READ_CONSISTENCY
     levelChecked: bool = False
+    # objectId is compared as a JSON string, so an ID matches only itself.
+    # supports_document_listing stays off: a query has neither a grouping nor an order for the JSON
+    # meta field, so a page of documents would mean reading every chunk's meta.
+    # supports_purge stays off: Milvus runs a filtered delete as a read of the matching IDs and then
+    # a delete by ID, and a chunk written live under its ID in between is deleted with them.
+    exact_object_match: bool = True
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
@@ -557,7 +566,27 @@ class Store(DocumentStoreBase):
 
         return paths
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
+    def _trashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Read one page of the chunks of these objects that are in the trash.
+
+        Args:
+            objectIds: The object IDs to look for.
+
+        Returns:
+            The object ID of each chunk read.
+        """
+        joined = ', '.join(f"'{_escape_milvus_str(o)}'" for o in objectIds)
+        rows = self.client.query(
+            collection_name=self.collection,
+            filter=f"meta['objectId'] in [{joined}] and meta['isDeleted'] == True",
+            output_fields=['meta'],
+            limit=TRASH_PAGE,
+            consistency_level=self.readConsistency,
+        )
+        return [row['meta']['objectId'] for row in rows]
+
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> List[str] | None:
         """
         Add document chunks to the document store using batched bulk upsert.
 
@@ -565,6 +594,9 @@ class Store(DocumentStoreBase):
             chunks: The batch to write.
             checkCollection: Create the collection if it is missing and check that the chunks match its
                 embedding model and vector size; createCollection passes False when it writes its control row.
+
+        Returns:
+            The batch's objects that were in the trash; None when that could not be read.
         """
         # If no documents present, get out
         if not len(chunks):
@@ -595,6 +627,9 @@ class Store(DocumentStoreBase):
                         f'Milvus id {row["id"]} holds chunk {stored[1]} of {stored[0]!r}, not chunk '
                         f'{wanted[row["id"]][1]} of {wanted[row["id"]][0]!r}; nothing of the batch was written'
                     )
+
+        # The objects in the trash, read before anything is replaced, to report them
+        trashed = self.trashedObjects(chunks, self._trashed)
 
         # The objects this batch starts over
         objectIds = self.objectIdsToReplace(chunks)
@@ -651,6 +686,7 @@ class Store(DocumentStoreBase):
 
         # Flush any remaining chunks
         flush_batch()
+        return trashed
 
     def remove(self, objectIds: List[str]) -> None:
         """
