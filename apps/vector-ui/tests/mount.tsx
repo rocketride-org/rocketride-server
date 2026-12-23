@@ -24,6 +24,17 @@ void (load('shell') as typeof import('shell')).DetailPanel;
 export const DOCS = { id: 'v1', name: 'Docs', address: 'acme.kb', storeNodeId: 'rrvector_1' };
 export const STATS = { success: true, count: 6, document_count: 5, model: 'm', vector_size: 384 };
 
+/** A source of the pipeline as the server describes it: a dropper that feeds the store unless a test says otherwise. */
+export const source = (nodeId: string, more: Record<string, unknown> = {}): Record<string, unknown> => ({
+	nodeId, name: nodeId, title: 'Dropper', kind: 'request', entry: 'data', lanes: ['tags'], stores: [{ nodeId: DOCS.storeNodeId, lanes: ['documents'] }], ...more,
+});
+
+/** What `interfaces()` says of a pipeline with these sources. */
+export const described = (...sources: Array<Record<string, unknown>>): unknown => ({ interfaces: {}, sources: Object.fromEntries(sources.map((one) => [`acme.kb.${String(one.nodeId)}`, one])) });
+
+/** A file on its way: where it was sent, and what the test makes of its steps. */
+export interface SentFile { address: string; name: string; steps: string[] }
+
 export interface ToolCall { address: string; nodeId: string; tool: string; input: Record<string, unknown> }
 
 /** One answer of `objdir`: the paths of its offset and limit, each with an id. */
@@ -54,6 +65,12 @@ export const world = {
 	answer: (_call: ToolCall): unknown => undefined,
 	/** Answers `stats`. */
 	stats: (): unknown => STATS,
+	/** Answers `interfaces()`; a server that says nothing of sources unless a test says otherwise. */
+	interfaces: (_address: string): unknown => ({ interfaces: {} }),
+	/** The files sent, in order. */
+	sent: [] as SentFile[],
+	/** Answers a step of a file: `open`, `write`, `cancel` or `close`, whose answer is the result. */
+	step: (_file: SentFile, _step: string): unknown => undefined,
 };
 let root: Root;
 
@@ -65,6 +82,29 @@ const CLIENT = {
 		if (call.tool === 'soft_delete' || call.tool === 'restore') return world.write(call);
 		if (call.tool === 'purge') return world.purge(call);
 		return world.answer(call);
+	},
+	interfaces: async (address: string) => world.interfaces(address),
+	pipe: async (address: string, { name }: { name: string }) => {
+		const file: SentFile = { address, name, steps: [] };
+		world.sent.push(file);
+		const step = async (name: string): Promise<unknown> => {
+			file.steps.push(name);
+			return world.step(file, name);
+		};
+		const pipe = {
+			isOpened: false,
+			open: async () => { await step('open'); pipe.isOpened = true; },
+			write: () => step('write'),
+			cancel: () => step('cancel'),
+			close: async () => {
+				try {
+					return await step('close');
+				} finally {
+					pipe.isOpened = false;
+				}
+			},
+		};
+		return pipe;
 	},
 };
 
@@ -160,6 +200,9 @@ export function mountEach(): void {
 		world.write = refuseWrites;
 		world.purge = refuseWrites;
 		world.stats = () => STATS;
+		world.interfaces = () => ({ interfaces: {} });
+		world.sent = [];
+		world.step = (file, step) => (step === 'close' ? { objectId: `id of ${file.name}` } : undefined);
 		connect();
 		const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
 		root = createRoot(world.page.document.body.appendChild(world.page.document.createElement('div')) as unknown as HTMLElement);

@@ -87,8 +87,10 @@ const REAL = {
 	Button: 'button/Button.tsx',
 	DetailPanel: 'detail-panel/DetailPanel.tsx',
 	Documents: 'docs/Documents.tsx',
+	DropZone: 'drop-zone/DropZone.tsx',
 	InputField: 'input-field/InputField.tsx',
 	TabPanel: 'tab-panel/TabPanel.tsx',
+	ToggleGroup: 'toggle-group/ToggleGroup.tsx',
 };
 for (const [name, file] of Object.entries(REAL)) {
 	// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source.

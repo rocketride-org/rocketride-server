@@ -193,6 +193,20 @@ export function readChunks(client: ExplorerClient, conn: SavedVectorConnection, 
 }
 
 /**
+ * Counts the chunks the store holds of a document.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @param objectId - The document's id.
+ * @returns The count, in words where the node stopped counting.
+ * @throws As {@link readChunks}.
+ */
+export async function readChunkCount(client: ExplorerClient, conn: SavedVectorConnection, objectId: string): Promise<string> {
+	const { total, truncated } = await ask<ChunkPage>(client, conn, 'get', { object_id: objectId, offset: 0, limit: 1 });
+	return `${truncated ? 'at least ' : ''}${total.toLocaleString()}`;
+}
+
+/**
  * Reads one page of a connection's documents. This is the only place that says
  * how a page is asked for.
  *

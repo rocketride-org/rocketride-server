@@ -99,6 +99,42 @@ the node says. If the call does not get through, it shows why and keeps the
 chunks it had. The node reads 10,000 chunks of a document at most, and the panel
 says when it stopped there. Escape closes the panel.
 
+### Uploading files
+
+Above the list you can drop files, or click to choose them. They are listed
+first and sent when you press **Upload**. They go through a source of the
+pipeline, such as its dropper, and are parsed, split and embedded by the nodes
+behind it like any other file. If several sources feed the store, you choose
+one; none is assumed. A folder cannot be dropped.
+
+The app offers only sources that take any file and that the server says feed
+this store. A source that is wired to nothing takes a file all the same and
+stores it nowhere, so the app does not guess: with a server that does not say
+which source feeds the store, or a pipeline without such a source, the tab says
+so and offers no upload. It asks again when you press **Upload** and on
+**Refresh**.
+
+- **Names**: a file is stored under its name, as listed. If the store has a
+  document of that name, in the trash too, the file takes its place under the
+  same object ID and is not in the trash afterwards. Of two chosen files with
+  one name, the later one counts.
+- **Progress**: a few files are sent at a time, and each shows how far it is.
+  When the pipeline is done with a file, the app asks the store for the document
+  and says how many chunks it has, or that there is none, for example because
+  the file held no text.
+- **Failures**: a file that fails says why, and the others go on. Choose it
+  again to send it again.
+- **Cancel** stops one file and **Cancel all** all of them. What was stored of a
+  file before that stays. If the server was already finishing the file, it is
+  stored and says so.
+
+An upload goes on while you look at another tab. Closing the connection, or
+signing in anew, stops it. When all files are through, the lists are read again;
+the count on the Overview is read again when you press **Refresh** there.
+
+On a read-only node **Upload files** is disabled and says which setting to turn
+on.
+
 ### Moving to the trash
 
 Tick the box of a row, or press Space on it, to stage the document. A bar under
