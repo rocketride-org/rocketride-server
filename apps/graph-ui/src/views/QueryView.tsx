@@ -43,7 +43,9 @@
 // it returns the same way (askForDraft), under a banner, without running it:
 // only Run sends it, as read_query. When it would replace unrun text, the
 // prompt shows the Cypher, so it is seen even if the user keeps their text.
-// Overview counts what the node's `get_schema` lists.
+// Overview counts what the node's `get_schema` lists. Write sends the
+// editor's text to the node's `execute` tool, always after a confirmation;
+// after a refusal its button is disabled with the node's sentence.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -59,6 +61,7 @@ import { HistoryPanel } from '../components/HistoryPanel';
 import { OverviewPanel } from '../components/OverviewPanel';
 import { ResultTable } from '../components/ResultTable';
 import { StylesPanel } from '../components/StylesPanel';
+import { WriteConsole, useWriteRunner } from '../components/WriteConsole';
 import { probeGraphEndpoint } from '../connect';
 import type { GraphEndpoint, GraphProbe } from '../connect';
 import type { ICompletionModel } from '../cypher/completion';
@@ -131,7 +134,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	// The editor text now, so a failure is marked only in the text it was found in.
 	const queryRef = useRef(DEFAULT_QUERY);
 	const [mark, setMark] = useState<CypherMark | null>(null);
-	const [drawer, setDrawer] = useState<'saved' | 'styles' | 'history' | 'overview' | null>(null);
+	const [drawer, setDrawer] = useState<'saved' | 'styles' | 'history' | 'overview' | 'write' | null>(null);
 	// A load waiting on the replace prompt, with the question when it came from Ask.
 	const [pendingLoad, setPendingLoad] = useState<{ cypher: string; asked: string | null } | null>(null);
 	// The question whose Cypher the editor holds, unedited and not yet run.
@@ -187,6 +190,8 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	// A new session (a reconnect, an edited connection) drops the old one's call, so its answer is never shown.
 	const { dropRun } = runner;
 	useEffect(() => () => dropRun('The connection changed, so the answer to the last run was dropped. The query may still be running on the node.'), [session, dropRun]);
+	// A write's answer or failure lives in the Write drawer, so it opens when the write settles.
+	const writes = useWriteRunner(session, endpoint.key, dialect, () => setDrawer('write'));
 	const shown = runner.selectedRun !== null ? runner.runs[runner.selectedRun] ?? null : null;
 	const resolved = useMemo(() => (shown?.reply ? resolveResult(shown.reply) : null), [shown]);
 	const row = useMemo(() => (resolved && inspected !== null ? inspectRow(resolved, inspected) : null), [resolved, inspected]);
@@ -272,6 +277,9 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 				<Button variant="ghost" pressed={drawer === 'overview'} ariaExpanded={drawer === 'overview'} title="Labels, relationship types and property keys of this node" onClick={() => setDrawer(drawer === 'overview' ? null : 'overview')}>
 					Overview
 				</Button>
+				<Button variant="ghost" pressed={drawer === 'write'} ariaExpanded={drawer === 'write'} title="Send the editor's statement to the node's execute tool, after a confirmation" onClick={() => setDrawer(drawer === 'write' ? null : 'write')}>
+					Write
+				</Button>
 				{resolved && <span style={styles.count}>{countText(resolved.rows.length, 'row')} · {countText(resolved.entities.nodes.size, 'node')} · {countText(resolved.entities.relationships.size, 'relationship')}</span>}
 			</div>
 			{failure && (
@@ -299,6 +307,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			<HistoryPanel endpoint={endpoint} open={drawer === 'history'} onClose={() => setDrawer(null)} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
 			<OverviewPanel session={session} dialect={probe.dialect} open={drawer === 'overview'} onClose={() => setDrawer(null)} />
+			<WriteConsole runner={writes} endpoint={endpoint} dialect={dialect} open={drawer === 'write'} onClose={() => setDrawer(null)} editorText={query} />
 			{pendingLoad !== null && (
 				<ConfirmDialog
 					title="Replace editor text?"

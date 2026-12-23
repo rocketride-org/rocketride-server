@@ -31,7 +31,8 @@
 //
 //   `execute tool is disabled for this node (set allow_execute=true)`
 //        (db_instance_base.py:287), or db_hotdata's `raw SQL execution is
-//        disabled` — execute is switched off on the node.
+//        disabled` — execute is switched off on the node (matched by
+//        shared/explorer `isExecuteRefusal`, which the execute gate uses too).
 //   `EXECUTE query exceeded max_execute_rows=<n>`
 //        (db_instance_base.py:600) — the node's own row cap, not the app's.
 //   `SQL execution failed (check server logs for details)`
@@ -57,6 +58,8 @@
 // quoting a name (`Table 'shop.execute tool is disabled' doesn't exist`) and
 // not a refusal. Nor is it matched on `allow_execute` alone.
 // =============================================================================
+
+import { isExecuteRefusal } from 'shared/explorer';
 
 // =============================================================================
 // TYPES
@@ -113,9 +116,6 @@ const GENERIC_FAILURE = /SQL execution failed \(check server logs for details\)/
  */
 const NODE_EXECUTE_PREFIX = /^SQL execution failed:\s*/i;
 
-/** The node's refusal to execute (db_instance_base.py, db_hotdata), at the start only. */
-const EXECUTE_REFUSAL = /^\s*(?:execute tool is disabled|db_hotdata: raw SQL execution is disabled)/i;
-
 /** The node's row-cap overflow, carrying the cap. */
 const MAX_ROWS = /max_execute_rows[=:\s]+(\d+)/i;
 
@@ -131,16 +131,6 @@ const MAX_ROWS = /max_execute_rows[=:\s]+(\d+)/i;
  */
 export function maxRowsText(cap: number): string {
 	return `The node caps results at ${cap.toLocaleString()} rows; choose a lower limit or add LIMIT.`;
-}
-
-/**
- * Whether a failure is the node refusing `execute` (`allow_execute` is off).
- *
- * @param message - The error text as it reached the app.
- * @returns True for the node's refusal, false for anything else.
- */
-export function isExecuteRefusal(message: string): boolean {
-	return EXECUTE_REFUSAL.test(message ?? '');
 }
 
 /**

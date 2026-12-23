@@ -34,7 +34,7 @@
 // =============================================================================
 
 import { ExplorerToolError, checkValidFlag, describeError } from 'shared/explorer';
-import type { ExplorerErrorKind, IBatchHooks, IFailureNotice, IStatementRunBase } from 'shared/explorer';
+import type { ExplorerErrorKind, IBatchHooks, IFailureNotice, IRunTarget, IStatementRunBase } from 'shared/explorer';
 import type { GraphSession, ReadQueryResult } from '../connect/types';
 
 /** One read_query run. */
@@ -65,6 +65,18 @@ export function checkReplyLists(reply: unknown): ExplorerToolError | null {
 }
 
 /**
+ * A run not sent yet, for the read and the write hooks.
+ *
+ * @param target - The statement.
+ * @param index - Its position in the batch.
+ * @param kind - `read` (read_query) or `write` (execute).
+ * @returns The pending run.
+ */
+export function pendingRun(target: IRunTarget, index: number, kind: 'read' | 'write'): IStatementRunBase & { cypher: string } {
+	return { index, kind, verb: (target.text.trim().split(/\s+/)[0] ?? '').toUpperCase(), cypher: target.text, outcome: 'pending' };
+}
+
+/**
  * The runner hooks for one session.
  *
  * @param session - The endpoint's session, or null while not connected.
@@ -72,13 +84,7 @@ export function checkReplyLists(reply: unknown): ExplorerToolError | null {
  */
 export function graphRunHooks(session: Pick<GraphSession, 'readQuery'> | null): IBatchHooks<IGraphRun, ReadQueryResult, IGraphFailureNotice> {
 	return {
-		initRun: (target, index) => ({
-			index,
-			kind: 'read',
-			verb: (target.text.trim().split(/\s+/)[0] ?? '').toUpperCase(),
-			cypher: target.text,
-			outcome: 'pending',
-		}),
+		initRun: (target, index) => pendingRun(target, index, 'read'),
 		execute: async (run) => {
 			if (!session) throw new Error('Not connected to a server.');
 			const reply = await session.readQuery(run.cypher);

@@ -30,6 +30,8 @@ export type { IHistoryStore } from './history/historyStore';
 export { announce } from './a11y/announce';
 export { LiveRegion } from './a11y/LiveRegion';
 export { StatementStrip } from './StatementStrip';
+export { clearExecuteOff, executeGate, gatedControl, isExecuteRefusal, learnExecuteOff, subscribeExecuteGate, useExecuteGate } from './executeGate';
+export type { ExecuteGate, GatedControl } from './executeGate';
 export { createSavedQueriesStore } from './savedQueries';
 export type { ISavedQueriesStore, SavedQueriesOptions, SavedQuery, SavedQueryEdit } from './savedQueries';
 export { SavedQueriesPanel } from './SavedQueriesPanel';

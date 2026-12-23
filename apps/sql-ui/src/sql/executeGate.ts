@@ -24,61 +24,19 @@
 // SQL — EXECUTE GATE (connections whose node refuses `execute`)
 // =============================================================================
 //
-// The node does not report `allow_execute` up front: `dialect` and
-// `get_schema` do not carry it, and `execute` is always listed and refuses
-// at call time. So the state is learned from the first refusal and kept per
-// endpoint key, module-level like the schema store, so every view of the
-// connection sees it. Until it is cleared (Try again on the warning, or
-// Refresh Schema), Run, Run all, Explain and Apply stay disabled with
-// ALLOW_EXECUTE_OFF_TEXT as the reason.
+// The store lives in shared/explorer. SQL learns with ALLOW_EXECUTE_OFF_TEXT
+// as the reason, so Run, Run all, Explain and Apply say it while the
+// connection's node refuses `execute`, until the state is cleared (Try again
+// on the warning, or Refresh Schema).
 // =============================================================================
 
-import { useSyncExternalStore } from 'react';
+import { clearExecuteOff, learnExecuteOff as learn } from 'shared/explorer';
 import type { SqlSession } from '../connect';
 import { refreshSchema } from '../schema/schemaStore';
-import { ALLOW_EXECUTE_OFF_TEXT, isExecuteRefusal } from './failure';
+import { ALLOW_EXECUTE_OFF_TEXT } from './failure';
 
-/** Whether statements may be sent, and why not when they may not. */
-export interface ExecuteGate {
-	/** True once the node has refused `execute` on this connection. */
-	off: boolean;
-	/** The disabled reason for controls that send statements. */
-	reason: string | undefined;
-}
-
-/** Disabled state for a Button that sends statements. */
-export interface GatedControl {
-	disabled: boolean;
-	/** The gate's reason; the other causes have none to give. */
-	disabledReason: string | undefined;
-}
-
-const OPEN: ExecuteGate = { off: false, reason: undefined };
-const OFF: ExecuteGate = { off: true, reason: ALLOW_EXECUTE_OFF_TEXT };
-
-const offKeys = new Set<string>();
-const listeners = new Set<() => void>();
-
-/**
- * Subscribe to every change of the gate.
- *
- * @param cb - Called after any connection's state changes.
- * @returns The unsubscribe function.
- */
-export function subscribeExecuteGate(cb: () => void): () => void {
-	listeners.add(cb);
-	return () => { listeners.delete(cb); };
-}
-
-/**
- * The gate for one connection.
- *
- * @param key - The endpoint key.
- * @returns A stable object, safe as a useSyncExternalStore snapshot.
- */
-export function executeGate(key: string): ExecuteGate {
-	return offKeys.has(key) ? OFF : OPEN;
-}
+export { clearExecuteOff, executeGate, gatedControl, subscribeExecuteGate, useExecuteGate } from 'shared/explorer';
+export type { ExecuteGate, GatedControl } from 'shared/explorer';
 
 /**
  * Mark a connection as execute-off when a failure says so.
@@ -88,33 +46,7 @@ export function executeGate(key: string): ExecuteGate {
  * @returns True when the message was the node's `allow_execute` refusal.
  */
 export function learnExecuteOff(key: string, message: string): boolean {
-	// Same predicate as describeFailure, so the gate and the failure text agree.
-	if (!isExecuteRefusal(message)) return false;
-	if (!offKeys.has(key)) {
-		offKeys.add(key);
-		listeners.forEach((fn) => fn());
-	}
-	return true;
-}
-
-/**
- * Disable a control that sends statements while the gate is off.
- *
- * @param gate - The connection's gate.
- * @param otherwise - Whether the control is disabled for another cause.
- * @returns The Button's `disabled` and `disabledReason`.
- */
-export function gatedControl(gate: ExecuteGate, otherwise: boolean): GatedControl {
-	return { disabled: otherwise || gate.off, disabledReason: gate.reason };
-}
-
-/**
- * Let statements through again: the next refusal re-learns the state.
- *
- * @param key - The endpoint key.
- */
-export function clearExecuteOff(key: string): void {
-	if (offKeys.delete(key)) listeners.forEach((fn) => fn());
+	return learn(key, message, ALLOW_EXECUTE_OFF_TEXT);
 }
 
 /**
@@ -127,14 +59,4 @@ export function clearExecuteOff(key: string): void {
 export function refreshSchemaAndRecheck(session: SqlSession): Promise<void> {
 	clearExecuteOff(session.endpoint.key);
 	return refreshSchema(session, { fresh: true });
-}
-
-/**
- * Subscribe a view to one connection's gate.
- *
- * @param key - The endpoint key.
- * @returns The current gate.
- */
-export function useExecuteGate(key: string): ExecuteGate {
-	return useSyncExternalStore(subscribeExecuteGate, () => executeGate(key));
 }
