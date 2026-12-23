@@ -91,6 +91,14 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 		restart();
 	};
 
+	// With no path left there is no rail to go back with, and what the store still holds has no path.
+	const lost = path !== undefined && folders.page?.paths.length === 0;
+	useEffect(() => {
+		if (!lost) return;
+		setPath(undefined);
+		restart();
+	}, [lost, restart]);
+
 	let content: React.ReactNode = null;
 	if (page === null) content = CANNOT_LIST;
 	else if (page?.total === 0 && page.documents.length === 0) {
