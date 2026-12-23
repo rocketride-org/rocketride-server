@@ -303,12 +303,19 @@ CONST_SHAPE_SPEC_KEYS = ('version', 'source', 'avoidMocks')
 
 
 def avoid_mocks_flag(pipeline: Mapping[str, Any]) -> bool:
-    """Read ``avoidMocks`` as ``stack.cpp`` does: bool, non-zero int, or non-zero 32-bit integral float, else False."""
+    """
+    Read ``avoidMocks`` as ``stack.cpp`` does: a bool, or a non-zero int, else False.
+
+    ``stack.cpp`` reads only JSON bools and int/uint values. A float, even
+    ``1.0``, is a real value there and reads False; so is an int outside
+    int64/uint64, which the Python bridge (``pyIntToJson``) and the JSON
+    reader both turn into a real.
+    """
     value = pipeline.get('avoidMocks')
+    if isinstance(value, bool):
+        return value
     if isinstance(value, int):
-        return bool(value)
-    if isinstance(value, float):
-        return -(1 << 31) <= value <= (1 << 31) - 1 and value.is_integer() and value != 0.0
+        return value != 0 and -(1 << 63) <= value <= (1 << 64) - 1
     return False
 
 

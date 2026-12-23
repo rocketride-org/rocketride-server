@@ -472,7 +472,28 @@ def test_configuration_names_and_avoid_mocks_against_the_shape_hash():
 
     from ai.modules.task.engine_key import avoid_mocks_flag
 
-    for raw in (True, 1, -1, 1.0, -1.0, False, 0, 0.0, 'false', 'true', 0.5, 1e20, -1e20, None, [1], {'a': 1}):
+    for raw in (
+        True,
+        1,
+        -1,
+        (1 << 64) - 1,
+        -(1 << 63),
+        1 << 64,
+        -(1 << 63) - 1,
+        1.0,
+        -1.0,
+        False,
+        0,
+        0.0,
+        'false',
+        'true',
+        0.5,
+        1e20,
+        -1e20,
+        None,
+        [1],
+        {'a': 1},
+    ):
         spec = {**CHAIN, 'avoidMocks': raw}
         expected_hash = unmocked if avoid_mocks_flag(spec) else base
         assert pipeline_stack(spec, 'hook')['hash'] == expected_hash, f'avoidMocks={raw!r}'
