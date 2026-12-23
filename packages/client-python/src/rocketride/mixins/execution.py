@@ -538,10 +538,11 @@ class ExecutionMixin(DAPClient):
             threads: Number of processing threads to use. Not applied on a
                 shared engine, where it is listed in ``ignored``; the
                 builder's Play runs on an engine of its own, where it applies
-            use_existing: Attach to your run that serves this pipe as it
-                runs, whatever its pipeline (the result's ``reused`` flag
-                says it happened; ``ignored`` lists ``pipeline`` when it
-                runs another one)
+            use_existing: Validate and resolve the submitted pipeline, then
+                attach to your run already live for this ``(project_id, source)``
+                as it runs, whatever its pipeline (the result's ``reused`` flag
+                says it happened; ``ignored`` lists ``pipeline`` when it runs
+                another one)
             args: Command-line style arguments to pass to the pipeline. Not
                 applied on a shared engine, where they are listed in
                 ``ignored``; the builder's Play runs on an engine of its own,
@@ -666,7 +667,7 @@ class ExecutionMixin(DAPClient):
         elif pipeline is not None and filepath is not None:
             # Both given: one of them would be run and the other ignored without a word
             raise ValueError('Pass exactly one of pipeline, filepath or app')
-        elif not pipeline and not filepath:
+        elif pipeline is None and not filepath:
             raise ValueError('Pipeline configuration or file path is required and must be specified')
 
         # Build execution request with all parameters: the pipeline (a deep
@@ -679,7 +680,7 @@ class ExecutionMixin(DAPClient):
                 arguments['source'] = source
         else:
             # Load pipeline configuration from file if needed
-            if not pipeline:
+            if pipeline is None:
                 pipeline_config = await self._read_pipeline_file(filepath)
             else:
                 # Keep behavior consistent with filepath-based loading
