@@ -150,8 +150,8 @@ const styles: Record<string, React.CSSProperties> = {
 	// The input itself is the shell InputField — only layout and the invalid
 	// border live here (inline styles merge into the component's own).
 	input: { width: '100%', boxSizing: 'border-box' },
-	inputInvalid: { borderColor: 'var(--rr-error, #be1100)' },
-	fieldError: { color: 'var(--rr-error, #f48771)', fontSize: 11, marginTop: 4 },
+	inputInvalid: { borderColor: 'var(--rr-color-error)' },
+	fieldError: { color: 'var(--rr-color-error)', fontSize: 11, marginTop: 4 },
 	identity: { border: '1px solid var(--rr-border)', borderRadius: 4, padding: '10px 12px' },
 	identityRow: { display: 'flex', alignItems: 'center', gap: 10, padding: '3px 0' },
 	identityKey: { width: 104, color: 'var(--rr-text-secondary)', fontSize: 11, flex: 'none' },
@@ -159,10 +159,10 @@ const styles: Record<string, React.CSSProperties> = {
 	chip: { display: 'inline-block', background: 'var(--rr-bg-input)', border: '1px solid var(--rr-border)', borderRadius: 10, padding: '1px 10px 2px', fontFamily: 'var(--rr-font-mono, monospace)', fontSize: 11.5, color: 'var(--rr-brand)' },
 	chipSource: { color: 'var(--rr-text-secondary)', fontSize: 11 },
 	devHint: { color: 'var(--rr-text-secondary)', fontSize: 11, lineHeight: 1.4, marginLeft: 114, marginTop: 2 },
-	linkage: { color: 'var(--rr-success, var(--rr-brand))' },
+	linkage: { color: 'var(--rr-color-success)' },
 	footer: { display: 'flex', alignItems: 'center', gap: 8 },
 	footerNote: { flex: 1, color: 'var(--rr-text-secondary)', fontSize: 11, lineHeight: 1.4 },
-	footerError: { flex: 1, color: 'var(--rr-error, #f48771)', fontSize: 11, lineHeight: 1.4 },
+	footerError: { flex: 1, color: 'var(--rr-color-error)', fontSize: 11, lineHeight: 1.4 },
 };
 
 // =============================================================================

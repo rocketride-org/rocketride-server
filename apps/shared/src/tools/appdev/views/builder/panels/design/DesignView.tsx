@@ -227,7 +227,7 @@ const styles: Record<string, React.CSSProperties> = {
 		background: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 4,
-		boxShadow: '0 4px 14px rgba(0,0,0,0.18)',
+		boxShadow: '0 4px 14px var(--rr-shadow-widget)',
 	},
 	// One row of the gear menu (checkbox row and action rows alike).
 	gearMenuRow: {
@@ -257,7 +257,7 @@ const styles: Record<string, React.CSSProperties> = {
 		background: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 4,
-		boxShadow: '0 4px 14px rgba(0,0,0,0.18)',
+		boxShadow: '0 4px 14px var(--rr-shadow-widget)',
 	},
 	resMenuItem: {
 		display: 'flex',
@@ -312,9 +312,10 @@ const styles: Record<string, React.CSSProperties> = {
 		flexShrink: 0,
 		position: 'relative',
 		padding: 12,
+		// Literal: a picture of device hardware (bezel), not UI chrome; no theme token draws hardware
 		background: '#1c1c1e',
 		borderRadius: 26,
-		boxShadow: '0 2px 12px rgba(0,0,0,0.25)',
+		boxShadow: '0 2px 12px var(--rr-shadow-widget)',
 	},
 	// Desktop hardware: no bezel ring — just the frame slot the outlined
 	// glass sits in. Same DOM position as deviceShell.
@@ -326,6 +327,7 @@ const styles: Record<string, React.CSSProperties> = {
 	// (portrait), on tablet and phone alike — both device classes have one.
 	// Lit ring + glint so it reads against the near-black bezel even when
 	// the frame is scaled far below actual size.
+	// Literal lens colours (here and landscape): a picture of camera hardware; no theme token draws hardware.
 	cameraDot: {
 		position: 'absolute',
 		top: 2,
@@ -367,7 +369,7 @@ const styles: Record<string, React.CSSProperties> = {
 		overflow: 'hidden',
 		background: 'var(--rr-bg-default)',
 		isolation: 'isolate',
-		boxShadow: '0 2px 12px rgba(0,0,0,0.18)',
+		boxShadow: '0 2px 12px var(--rr-shadow-widget)',
 	},
 	// The device "glass": exact device CSS dimensions (set inline), clipped
 	// so the app's corners round with it. position:relative is load-bearing:
@@ -498,6 +500,10 @@ const styles: Record<string, React.CSSProperties> = {
 	},
 	devBadgeErr: {
 		color: 'var(--rr-color-error)',
+	},
+	// Waiting for the user's Reload preview: no failure, so the neutral text colour
+	devBadgeHeld: {
+		color: 'var(--rr-text-secondary)',
 	},
 };
 
@@ -933,8 +939,8 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 											) : watch.target}
 										</span>
 									) : null}
-									<span style={watch.state === 'error' ? styles.devBadgeErr : styles.devBadgeOk}>
-										watch: {watch.state}
+									<span style={watch.state === 'error' ? styles.devBadgeErr : watch.state === 'held' ? styles.devBadgeHeld : styles.devBadgeOk}>
+										watch: {watch.state === 'held' ? 'waiting for reload' : watch.state}
 										{watch.durationMs != null ? ` · ${(watch.durationMs / 1000).toFixed(1)}s` : ''}
 									</span>
 								</>
