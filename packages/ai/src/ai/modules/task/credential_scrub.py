@@ -41,11 +41,14 @@ A control's values are kept while the control lives, and after it ends while an 
 them (its IGlobals' teardown, the engine's exit message): each engine pins the controls it holds (:func:`pin`)
 and lets go when that output is over (:func:`unpin`).
 
-The scan compiles nothing: each held form is looked for with a plain substring search, and every occurrence of every
+The scan keeps no external/unbounded regex cache (such as Python's ``re._cache``): each control's held forms are
+indexed by per-control literal RE2 Sets (owned by :class:`_Held` and freed on :func:`_drop`), and multi-control
+snapshots share a bounded module-local cache (:data:`_merged_cache`) cleared on every mutation or drop so dropped
+controls' forms never linger. Scanning releases the GIL so large answers never stall the server event loop, and falls
+back to a plain substring scan when RE2 cannot encode the text or is unavailable. Every occurrence of every matched
 form is found as a span of the original text before the text is cut once, so two values that overlap are both masked
-whole. A regular expression built from the forms would put the secrets' text in the regular expression library's
-process-wide cache, which nothing here could empty. The held forms are taken once per event (one lock and one merge
-of the holders' lists, :func:`_snapshot`), never once per string the event holds.
+whole. The held forms are taken once per event (one lock and one merge of the holders' lists, :func:`_snapshot`),
+never once per string the event holds.
 
 What is NOT masked, by design:
 
@@ -60,7 +63,7 @@ What is NOT masked, by design:
   list.
 - **A short line of a multi-line secret, written on a line of its own.** The secret is held whole (with its real line
   breaks, with them escaped, and as the engine flattens them into one line of a warning's or an error's text), and
-  line by line only for lines of :data:`MIN_LINE_LENGTH` characters or more.
+  line by line for every distinct line of :data:`MIN_LINE_LENGTH` characters or more.
 - **Fewer than** :data:`MIN_TAIL` **characters of a value a cut split.** Where a text is cut inside a value (a capped
   trace's preview; a lane's text the engine cut at :data:`ENGINE_TRACE_TEXT_BYTES`; a node's output line the engine's
   output sink ended at its longest line or after its partial wait), the value's start left at the text's end is
@@ -89,7 +92,6 @@ Registered once, when the server starts (:func:`register_operator`); what reache
 """
 
 import base64
-import bisect
 import heapq
 import json
 import re
@@ -98,6 +100,11 @@ import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+try:
+    import re2 as _re2
+except ImportError:
+    _re2 = None
 
 #: The shortest form masked; a shorter one would mask common text
 MIN_LENGTH = 8
@@ -481,13 +488,18 @@ def basic_form(user: Optional[str], password: Optional[str]) -> Optional[str]:
     return f'{user}:{password}'
 
 
+#: A real line break (CR LF or LF), or a JSON-escaped one (optionally after a JSON-escaped CR)
+_LINE_BREAK = re.compile(r'\r?\n|(?:\\r)?\\n')
+
+
 def lines_of(value: str) -> List[str]:
     """
     The lines of a multi-line secret worth holding on their own: a PEM key's body lines, a JSON key's lines.
 
     Lines are split at real line breaks and at JSON-escaped ones (``\\n``, a key quoted inside JSON). A line
     shorter than :data:`MIN_LINE_LENGTH` is left out, and so is a PEM armour line (``-----BEGIN ...``), which is
-    the same in every key.
+    the same in every key. Every distinct qualifying line is returned so large PEM bundles and RSA-8192 keys keep
+    every body line masked.
 
     Args:
         value: A secret value.
@@ -497,9 +509,19 @@ def lines_of(value: str) -> List[str]:
     """
     if '\n' not in value and '\\n' not in value:
         return []
-    # A real break (CR LF or LF), or a JSON-escaped one: a backslash and n, optionally after a backslash and r
-    lines = (line.strip() for line in re.split(r'\r?\n|(?:\\r)?\\n', value))
-    return [line for line in lines if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----')]
+    result: List[str] = []
+    seen: Set[str] = set()
+    pos = 0
+    for match in _LINE_BREAK.finditer(value):
+        line = value[pos : match.start()].strip()
+        pos = match.end()
+        if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----') and line not in seen:
+            seen.add(line)
+            result.append(line)
+    line = value[pos:].strip()
+    if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----') and line not in seen:
+        result.append(line)
+    return result
 
 
 #: How deep, and how many string members, :func:`json_members` reads in one secret that is a JSON document
@@ -620,21 +642,128 @@ def handed_forms(secrets: Iterable[Any], users: Iterable[Any]) -> List[str]:
         The values to register.
     """
     given = list(dict.fromkeys(value for value in secrets if isinstance(value, str) and value))
-    members = [member for value in given for member in json_members(value)]
+    members: List[str] = []
+    json_given: List[str] = []
+    non_json_given: List[str] = []
+    for value in given:
+        found = json_members(value)
+        if found:
+            members.extend(found)
+            json_given.append(value)
+        else:
+            non_json_given.append(value)
     pairing = {
         value
         for value in users
         if isinstance(value, str) and value and '\n' not in value and len(value) <= MAX_BASIC_USER
     }
     values: List[str] = list(dict.fromkeys(given + members))
-    for secret in list(values):
-        values.extend(lines_of(secret))
+    seen_lines: Set[str] = set()
+    # Extract every distinct qualifying line per individual secret (members and non-JSON secrets first) so
+    # multi-cert PEM bundles, RSA-8192 keys, and multi-member JSON secrets keep every secret body line masked.
+    for secret in list(dict.fromkeys(members + non_json_given + json_given)):
+        for line in lines_of(secret):
+            if line not in seen_lines:
+                seen_lines.add(line)
+                values.append(line)
     for secret in given:
         # Every secret as handed out is paired, a multi-line one too: a one-line password may hold a literal
         # backslash-n, which reads as a JSON-escaped break, and it must still be masked in a Basic header. A user
         # equal to the secret is paired too: the pair's base64 holds neither value's own form
         values.extend(basic_form(user, secret) for user in pairing)
     return [value for value in values if value]
+
+
+#: Prefix length indexed by each per-control RE2 literal Set: short enough to keep every shard's DFA small and fast
+#: to compile, long enough to avoid false-positive prefix hits on ordinary text.
+_MATCHER_PREFIX = 24
+
+#: Maximum distinct prefixes per RE2 Set shard so compilation and DFA states stay well within :data:`_MATCHER_MAX_MEM`.
+_MATCHER_SHARD = 2048
+
+#: RE2 memory budget per shard (16 MiB): 2,048 literal prefixes of <=24 chars need at most ~49k states (<5 MiB).
+_MATCHER_MAX_MEM = 16 * 1024 * 1024
+
+#: Exceptions from RE2 or UTF-8 encoding (e.g. lone surrogates) that fall back to the plain Python substring scan.
+_MATCHER_ERRORS: Tuple[type, ...] = (
+    (_re2.error, UnicodeEncodeError, ValueError) if _re2 is not None else (UnicodeEncodeError, ValueError)
+)
+
+
+class _Matcher:
+    """
+    Per-control literal multi-pattern prefilter backed by sharded ``re2.Set`` instances.
+
+    Owned by :class:`_Held` (or the epoch-invalidated :data:`_merged_cache`, never placed in ``re._cache``) and freed
+    when the control is dropped. ``Set.Match`` runs in C++ with the GIL released, returning candidate forms whose exact
+    spans are then located by :func:`held_spans`.
+    """
+
+    __slots__ = ('min_len', '_shards')
+
+    def __init__(self, min_len: int, shards: Tuple[Tuple[Any, Tuple[Tuple[str, ...], ...]], ...]) -> None:
+        self.min_len = min_len
+        self._shards = shards
+
+    def candidates(self, encoded: bytes) -> List[str]:
+        found: List[str] = []
+        for re2_set, groups in self._shards:
+            hits = re2_set.Match(encoded)
+            if hits:
+                for idx in hits:
+                    found.extend(groups[idx])
+        return found
+
+
+class _Forms(list):
+    """A longest-first list of held forms carrying the per-control :class:`_Matcher` instances that index them."""
+
+    __slots__ = ('_matchers', '_min_len')
+
+    def __init__(self, items: Iterable[str], matchers: Optional[Tuple[_Matcher, ...]]) -> None:
+        super().__init__(items)
+        self._matchers = matchers
+        self._min_len = min((m.min_len for m in matchers), default=MIN_LENGTH) if matchers else MIN_LENGTH
+
+
+def _compile_matcher(ordered: List[str]) -> Optional[_Matcher]:
+    """Build a :class:`_Matcher` for ``ordered`` (longest-first); None if RE2 is unavailable or cannot encode a form."""
+    if _re2 is None or not ordered:
+        return None
+    by_prefix: Dict[str, List[str]] = {}
+    for form in ordered:
+        by_prefix.setdefault(form[:_MATCHER_PREFIX], []).append(form)
+    items = list(by_prefix.items())
+    shards: List[Tuple[Any, Tuple[Tuple[str, ...], ...]]] = []
+    try:
+        for offset in range(0, len(items), _MATCHER_SHARD):
+            chunk = items[offset : offset + _MATCHER_SHARD]
+            opts = _re2.Options()
+            opts.literal = True
+            opts.log_errors = False
+            opts.max_mem = _MATCHER_MAX_MEM
+            re2_set = _re2.Set.SearchSet(opts)
+            groups: List[Tuple[str, ...]] = []
+            for prefix, group in chunk:
+                re2_set.Add(prefix.encode('utf-8'))
+                groups.append(tuple(group))
+            re2_set.Compile()
+            shards.append((re2_set, tuple(groups)))
+    except _MATCHER_ERRORS:
+        return None
+    return _Matcher(len(ordered[-1]), tuple(shards))
+
+
+def _ensure_matcher(
+    held: '_Held', ordered: List[str], compiled: Optional[Tuple[List[str], Optional[_Matcher]]]
+) -> Optional[_Matcher]:
+    """Return the cached :class:`_Matcher` for ``ordered``, compiling it lock-free if needed."""
+    if compiled is not None and compiled[0] is ordered:
+        return compiled[1]
+    matcher = _compile_matcher(ordered)
+    if held.ordered is ordered:
+        held.compiled = (ordered, matcher)
+    return matcher
 
 
 @dataclass
@@ -646,17 +775,35 @@ class _Held:
         groups: Each fetch's forms, oldest first. A fetch handing out the same forms again moves its group last.
         counts: How many groups hold each form, so a form two groups share goes with the last of them.
         ordered: Every held form, longest first. Replaced, never changed in place, so a reader holding it is safe;
-            kept in order as forms come and go, never sorted again.
+            maintained in longest-first order as forms come and go.
+        groups_key: Frozen set of held groups, used to collapse controls holding identical keys in :func:`_snapshot`.
+        compiled: Cached ``(ordered, matcher)`` pair matching the current ``ordered`` list identity.
     """
 
     groups: 'OrderedDict[FrozenSet[str], None]' = field(default_factory=OrderedDict)
     counts: Dict[str, int] = field(default_factory=dict)
     ordered: List[str] = field(default_factory=list)
+    groups_key: FrozenSet[FrozenSet[str]] = field(default_factory=frozenset)
+    compiled: Optional[Tuple[List[str], Optional[_Matcher]]] = None
 
 
 #: The held forms, per control
 _held: Dict[str, _Held] = {}
 _lock = threading.Lock()
+
+#: Bounded cache of deduplicated multi-control snapshots, cleared on any registry mutation or control drop so no
+#: evicted or dropped control's forms ever linger here.
+_MAX_MERGED_CACHE = 64
+_merged_cache: Dict[FrozenSet[int], _Forms] = {}
+_cache_epoch = 0
+
+
+def _invalidate_merged_cache() -> None:
+    """Clear cached multi-control snapshots; the caller holds ``_lock``."""
+    global _cache_epoch
+    _cache_epoch += 1
+    _merged_cache.clear()
+
 
 #: The engines each control held whose output may still quote its values, and the controls that ended meanwhile
 _pins: Dict[str, Set[str]] = {}
@@ -697,26 +844,30 @@ def _remove_group(held: _Held, forms: FrozenSet[str]) -> None:
     if gone:
         # A filter keeps the order: nothing is sorted
         held.ordered = [form for form in held.ordered if form not in gone]
+        held.compiled = None
 
 
-def register_values(control_key: str, values: Iterable[Any]) -> None:
+def collect_forms(values: Iterable[Any]) -> FrozenSet[str]:
     """
-    Hold the values a fetch handed out, so the logs, traces, statuses and errors of the control's engines mask them.
+    Every encoded form of ``values`` (:func:`forms_of`), ready to register with :func:`register_forms`.
 
-    One fetch's forms are one group, kept while the control's values are. A control keeps at most
-    :data:`MAX_GROUPS_PER_CONTROL` groups; past it the oldest goes. New forms are put in their place in the
-    control's longest-first list, which is never sorted again.
-
-    Args:
-        control_key: The control the fetch was answered for.
-        values: The values handed out (:func:`handed_forms`); each is held in every form of :data:`FORMS`.
+    Pure and lock-free, so callers on an event loop can run it in a worker thread before registering.
     """
     forms: Set[str] = set()
     for value in values:
         forms |= forms_of(value)
-    if not forms or not control_key:
+    return frozenset(forms)
+
+
+def register_forms(control_key: str, group: FrozenSet[str]) -> None:
+    """
+    Hold a precomputed group of forms (from :func:`collect_forms`) for ``control_key``.
+
+    One fetch's forms are one group, kept while the control's values are. A control keeps at most
+    :data:`MAX_GROUPS_PER_CONTROL` groups; past it the oldest goes.
+    """
+    if not group or not control_key:
         return
-    group = frozenset(forms)
     with _lock:
         held = _held.setdefault(control_key, _Held())
         if group in held.groups:
@@ -727,16 +878,39 @@ def register_values(control_key: str, values: Iterable[Any]) -> None:
         new = [form for form in group if form not in held.counts]
         for form in group:
             held.counts[form] = held.counts.get(form, 0) + 1
+        changed = False
         if new:
-            # A new list, so a reader holding the old one is never changed under it
-            ordered = list(held.ordered)
-            for form in new:
-                bisect.insort(ordered, form, key=_longest_first)
+            # A new list, so a reader holding the old one is never changed under it; Timsort merges the
+            # already-sorted held.ordered with new in C without O(M^2) insertions
+            ordered = held.ordered + new
+            ordered.sort(key=len, reverse=True)
             held.ordered = ordered
+            held.compiled = None
+            changed = True
         while len(held.groups) > MAX_GROUPS_PER_CONTROL:
             oldest = next(iter(held.groups))
             del held.groups[oldest]
             _remove_group(held, oldest)
+            changed = True
+        held.groups_key = frozenset(held.groups)
+        if changed:
+            _invalidate_merged_cache()
+
+
+def register_values(control_key: str, values: Iterable[Any]) -> None:
+    """
+    Hold the values a fetch handed out, so the logs, traces, statuses and errors of the control's engines mask them.
+
+    One fetch's forms are one group, kept while the control's values are. A control keeps at most
+    :data:`MAX_GROUPS_PER_CONTROL` groups; past it the oldest goes.
+
+    Args:
+        control_key: The control the fetch was answered for.
+        values: The values handed out (:func:`handed_forms`); each is held in every form of :data:`FORMS`.
+    """
+    if not control_key:
+        return
+    register_forms(control_key, collect_forms(values))
 
 
 def _keys(control_keys: Iterable[str]) -> Tuple[str, ...]:
@@ -814,27 +988,61 @@ def register_operator(proxy_auth: str, environ: Mapping[str, str]) -> None:
         if user and password:
             values.append(f'{user}:{password}')
     with _lock:
-        _held.pop(OPERATOR_KEY, None)
+        if _held.pop(OPERATOR_KEY, None) is not None:
+            _invalidate_merged_cache()
     register_values(OPERATOR_KEY, values)
 
 
 def _holds_any(control_keys: Sequence[str]) -> bool:
-    """Whether any of the named controls holds a form (a quick test before any text is walked)."""
-    return any(key in _held and _held[key].counts for key in control_keys)
+    """Whether any of the named controls holds a form (a quick, TOCTOU-safe test before any text is walked)."""
+    return any((held := _held.get(key)) is not None and bool(held.counts) for key in control_keys)
+
+
+def holds_any(control_keys: Iterable[str]) -> bool:
+    """Whether any of the named controls (or the operator's group) holds a form: lock-free truthiness check."""
+    return _holds_any(_keys(control_keys))
 
 
 def _snapshot(control_keys: Sequence[str]) -> List[str]:
     """
-    The held forms of the named controls, longest first, taken once: one lock and one merge for a whole event.
+    The held forms of the named controls, longest first and deduplicated, taken once for a whole event.
 
-    Each control's list is kept in order as forms come and go, so this merges them and sorts nothing. A form two
-    controls hold comes twice; the second finds its span already masked.
+    Controls holding the exact same set of groups collapse before merging (common on a shared engine where N
+    controls use the same connection), and distinct multi-control merges are deduplicated and cached until any
+    control's forms change or are dropped.
     """
     with _lock:
-        lists = [_held[key].ordered for key in control_keys if key in _held and _held[key].ordered]
-    if len(lists) <= 1:
-        return list(lists[0]) if lists else []
-    return list(heapq.merge(*lists, key=_longest_first))
+        epoch = _cache_epoch
+        seen_groups: Set[FrozenSet[FrozenSet[str]]] = set()
+        entries: List[Tuple[_Held, List[str], Optional[Tuple[List[str], Optional[_Matcher]]]]] = []
+        for key in control_keys:
+            held = _held.get(key)
+            if held is None or not held.ordered:
+                continue
+            if held.groups_key in seen_groups:
+                continue
+            seen_groups.add(held.groups_key)
+            entries.append((held, held.ordered, held.compiled))
+        if len(entries) > 1:
+            cache_key = frozenset(id(ordered) for _, ordered, _ in entries)
+            cached = _merged_cache.get(cache_key)
+            if cached is not None:
+                return cached
+    if not entries:
+        return []
+    if len(entries) == 1:
+        held, ordered, compiled = entries[0]
+        matcher = _ensure_matcher(held, ordered, compiled)
+        return _Forms(ordered, (matcher,) if matcher is not None else None)
+    merged = list(dict.fromkeys(heapq.merge(*(ordered for _, ordered, _ in entries), key=_longest_first)))
+    matcher = _compile_matcher(merged)
+    result = _Forms(merged, (matcher,) if matcher is not None else None)
+    with _lock:
+        if _cache_epoch == epoch:
+            if len(_merged_cache) >= _MAX_MERGED_CACHE:
+                _merged_cache.clear()
+            _merged_cache[cache_key] = result
+    return result
 
 
 def _mask_with(text: str, forms: Sequence[str]) -> str:
@@ -883,14 +1091,40 @@ def held_spans(text: str, forms: Sequence[str]) -> List[Tuple[int, int]]:
     """
     Where held forms occur in ``text``: merged ``(start, end)`` spans of the original text, in order; none is empty.
 
+    When ``forms`` carries compiled per-control RE2 matchers (:class:`_Forms`), a single C++ multi-pattern pass
+    (releasing the GIL) identifies the candidate forms present in ``text`` before locating their exact spans.
+
     The scan of one form is linear in the text, however its occurrences overlap. A run of occurrences one period
     apart (a value that repeats itself, in a line that repeats it) grows by the form's period, comparing only the
     characters it adds, and the next search starts where an occurrence could still reach past the span so far:
     any occurrence starting earlier ends inside it. Searching again one character after every match would cost a
     whole comparison of the form for each character of such a run.
     """
+    if not forms or not text:
+        return []
+    scan: Sequence[str] = forms
+    if isinstance(forms, _Forms) and forms._matchers is not None:
+        if len(text) < forms._min_len:
+            return []
+        try:
+            encoded = text.encode('utf-8')
+            if len(forms._matchers) == 1:
+                candidates = forms._matchers[0].candidates(encoded)
+            else:
+                candidates = []
+                for matcher in forms._matchers:
+                    if len(text) >= matcher.min_len:
+                        hits = matcher.candidates(encoded)
+                        if hits:
+                            candidates.extend(hits)
+        except _MATCHER_ERRORS:
+            scan = forms
+        else:
+            if not candidates:
+                return []
+            scan = candidates
     spans: List[Tuple[int, int]] = []
-    for form in forms:
+    for form in scan:
         start = text.find(form)
         if start == -1:
             # Most lines hold none of the forms: one search each, and nothing more per form
@@ -1185,7 +1419,10 @@ def mask(text: Any, control_keys: Iterable[str]) -> Any:
     if not isinstance(text, str) or not text:
         return text
     try:
-        return _mask_with(text, _snapshot(_keys(control_keys)))
+        keys = _keys(control_keys)
+        if not _holds_any(keys):
+            return text
+        return _mask_with(text, _snapshot(keys))
     except Exception:
         return WITHHELD
 
@@ -1290,7 +1527,43 @@ def held_forms(control_keys: Iterable[str]) -> List[str]:
         The forms.
     """
     keys = _keys(control_keys)
-    return _snapshot(keys) if _holds_any(keys) else []
+    if not _holds_any(keys):
+        return []
+    forms = _snapshot(keys)
+    if isinstance(forms, _Forms):
+        return _Forms(forms, forms._matchers)
+    return list(forms)
+
+
+#: Matches leading JSON whitespace (RFC 8259) followed by '{' or '[' without copying the string via ``lstrip()``.
+_JSON_OPEN = re.compile(r'[ \t\r\n]*[{\[]')
+
+
+def _odd_backslashes(text: str, pos: int) -> bool:
+    """Whether an odd run of backslashes immediately precedes ``pos`` (without slicing ``text[:pos]``)."""
+    count = 0
+    while pos > 0 and text[pos - 1] == '\\':
+        count += 1
+        pos -= 1
+    return bool(count & 1)
+
+
+def _mask_json_spans(text: str, spans: Sequence[Tuple[int, int]], forms: Sequence[str]) -> str:
+    """Mask ``text`` using precomputed non-empty ``spans``, preserving valid JSON on escape collisions."""
+    masked = replace_spans(text, spans, lambda _held: MASK)
+    # Only an escape collision (every match starting after an odd run of backslashes, turning e.g. \n into \***)
+    # requires falling back to parsing and walking the JSON document.
+    if not all(_odd_backslashes(text, start) for start, _end in spans):
+        return masked
+    try:
+        json.loads(masked)
+        return masked
+    except ValueError:
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return masked
+        return json.dumps(_walk(parsed, forms), separators=(',', ':'), ensure_ascii=False)
 
 
 def _mask_json_text(text: str, forms: Sequence[str]) -> str:
@@ -1306,16 +1579,7 @@ def _mask_json_text(text: str, forms: Sequence[str]) -> str:
     spans = held_spans(text, forms)
     if not spans:
         return text
-    masked = replace_spans(text, spans, lambda _held: MASK)
-    try:
-        json.loads(masked)
-        return masked
-    except ValueError:
-        # Walked again only when every match starts inside an escape (an odd run of backslashes before it): then no
-        # match is a value of the data, and the parsed value holds whatever held value there is as a value
-        if all((start - len(text[:start].rstrip('\\'))) % 2 for start, _end in spans):
-            return json.dumps(_walk(json.loads(text), forms), separators=(',', ':'), ensure_ascii=False)
-        return masked
+    return _mask_json_spans(text, spans, forms)
 
 
 def mask_answer(body: Any, forms: Sequence[str]) -> Any:
@@ -1343,14 +1607,12 @@ def mask_answer(body: Any, forms: Sequence[str]) -> Any:
     def mask_leaf(text: str) -> str:
         if not text:
             return text
-        # JSON text may open after whitespace, as json.loads reads it
-        if text.lstrip()[:1] in '{[':
-            try:
-                json.loads(text)
-            except ValueError:
-                return _mask_with(text, forms)
-            return _mask_json_text(text, forms)
-        return _mask_with(text, forms)
+        spans = held_spans(text, forms)
+        if not spans:
+            return text
+        if _JSON_OPEN.match(text) is not None:
+            return _mask_json_spans(text, spans, forms)
+        return replace_spans(text, spans, lambda _held: MASK)
 
     try:
         return _walk(body, forms, leaf=mask_leaf)
@@ -1489,7 +1751,8 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str], cuts: Op
 
 def _drop(control_key: str) -> None:
     """Forget a control's forms; the caller holds the lock."""
-    _held.pop(control_key, None)
+    if _held.pop(control_key, None) is not None:
+        _invalidate_merged_cache()
     _retired.discard(control_key)
 
 

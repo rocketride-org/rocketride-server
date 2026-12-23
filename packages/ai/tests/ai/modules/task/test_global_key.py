@@ -985,6 +985,59 @@ async def test_a_release_the_engine_was_not_told_stops_the_control_only_on_a_rev
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('revoked', [False, True], ids=['edit', 'revocation'])
+async def test_await_live_controls_waits_for_release_globals_to_finish_before_returning(
+    catalog, engines, monkeypatch, revoked
+):
+    """credentials.update/delete must not report released: N before release_globals finishes on the engine."""
+    from ai.modules.task.commands.cmd_credentials import CredentialsCommands
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    finished = False
+
+    async def slow_release(self, control_id, global_key=None):
+        nonlocal finished
+        await asyncio.sleep(0.03)
+        finished = True
+        return True
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', slow_release)
+    cmd = CredentialsCommands.__new__(CredentialsCommands)
+    cmd._server = ts
+    cmd._account_info = None
+
+    result = await cmd._await_live_controls('row-1', revoked=revoked)
+
+    assert result is not None and result['released'] == 1
+    assert finished is True, 'returned before release_globals finished on the engine'
+
+
+@pytest.mark.asyncio
+async def test_wait_connection_releases_is_bounded_by_timeout(catalog, engines, monkeypatch):
+    """A hung engine release does not hang wait_connection_releases past its timeout."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    _on_row(control)
+    gate = asyncio.Event()
+
+    async def hung_release(self, control_id, global_key=None):
+        await gate.wait()
+        return True
+
+    monkeypatch.setattr(TaskEngine, 'release_globals', hung_release)
+    pending: List[asyncio.Task] = []
+    result = ts.connection_changed('row-1', revoked=False, may_see=lambda c: True, _pending=pending)
+    assert result['released'] == 1 and len(pending) == 1
+
+    await ts.wait_connection_releases('row-1', pending, timeout=0.05)
+    assert not pending[0].done()
+    gate.set()
+    await _drain(ts)
+
+
+@pytest.mark.asyncio
 async def test_two_controls_with_the_same_address_report_distinct_control_ids(catalog, engines, released, monkeypatch):
     """Two controls of one project_id share an address (control.id) but must appear in controls by control_id."""
     ts = _server()

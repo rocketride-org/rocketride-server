@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from ai.account.store import StorageError, StorageNotFoundError
+from ai.account.store_providers.filesystem import filesystem as filesystem_module
 from ai.account.store_providers.filesystem.filesystem import FilesystemStore
 
 needs_non_root = pytest.mark.skipif(os.name != 'posix' or os.geteuid() == 0, reason='root bypasses permission checks')
@@ -120,15 +121,16 @@ async def test_windows_read_lock_opens_existing_readonly_lockfile_for_shared_loc
                 raise PermissionError(errno.EACCES, 'read-only lock file')
         return real_open(path, flags, *args, **kwargs)
 
-    async def fake_acquire(lock_fd, shared=False, filename=''):
+    # The read takes its lock in its worker thread (_run_with_open_lock -> _lock_blocking), not through _acquire_lock
+    def fake_lock(lock_fd, shared=False, filename='', cancel=None):
         acquired.append((lock_fd, shared))
 
-    async def fake_release(_lock_fd):
+    def fake_unlock(_lock_fd):
         return None
 
     monkeypatch.setattr(os, 'open', deny_rw_allow_ro)
-    monkeypatch.setattr(store, '_acquire_lock', fake_acquire)
-    monkeypatch.setattr(store, '_release_lock', fake_release)
+    monkeypatch.setattr(filesystem_module, '_lock_blocking', fake_lock)
+    monkeypatch.setattr(filesystem_module, '_unlock_blocking', fake_unlock)
 
     assert await store.read_file('doc.txt') == 'hello'
     content, version = await store.read_file_with_metadata('doc.txt')

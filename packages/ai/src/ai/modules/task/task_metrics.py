@@ -30,7 +30,13 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, TYPE_CHECKING, Tuple, Union
 from rocketlib import debug, error, warning
-from ai.llm_usage import llm_model_name_within
+from ai.llm_usage import (
+    count_llm_names,
+    is_llm_model_name,
+    is_llm_overflow_name,
+    is_llm_usage_name,
+    llm_model_name_within,
+)
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
@@ -1189,6 +1195,9 @@ class TaskMetrics:
         if sampler is not None:
             self.sample_interval = max(self.sample_interval, sampler.min_interval)
         self._on_update_callback = on_update_callback
+        # Controls whose shown tokens or advisory counts mutated since the last
+        # engine status poll (covers post-completion >MET* and CPU-share settlements).
+        self._dirty_controls: set[str] = set()
 
         # Per-trace accumulators: traceId -> the owning control and its
         # usage. Fresh with every engine start, like everything here.
@@ -1237,8 +1246,8 @@ class TaskMetrics:
         # The LLM counts a tree whose pricing failed already showed on its
         # control, with when (R520): its late copy is claimed as a new tree, and
         # shows only what it adds (_finalize_advisory). Forgotten after the
-        # closed-tree window, as _final_usage is
-        self._advisory_shown: Dict[int, Tuple[float, Dict[str, int]]] = {}
+        # closed-tree window, as _final_usage is (OrderedDict so expired entries pop in O(1))
+        self._advisory_shown: 'OrderedDict[int, Tuple[float, Dict[str, int]]]' = OrderedDict()
         # What the sink has already posted per resource, so the engine owner's
         # cumulative debit never charges a caller's request a second time
         self._attributed: Dict[str, float] = {}
@@ -1289,6 +1298,11 @@ class TaskMetrics:
         # the split like a control, its share reserved until the claim lands
         # or the tree is given up
         self._unclaimed: Dict[int, Dict[str, float]] = {}
+        # Full open buckets (all timers and counters, highest seen) for open
+        # trees that arrived before their claim: dirty-trace snapshots omit
+        # unchanged open traces once written, so adopting them once the claim
+        # lands recovers every timer/counter without waiting for another copy.
+        self._unclaimed_buckets: Dict[int, Dict[str, Any]] = {}
         # On a shared engine, per unclaimed tree: the split timers (thread and
         # child CPU) already weighed in a split, and the share of the split reserved for
         # it (ms), posted to its control when the claim lands. A tree given up
@@ -1298,6 +1312,7 @@ class TaskMetrics:
         # pays for it (_give_up)
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
+        self._reserved_claims: Dict[int, Tuple[ControlUsage, str]] = {}
         # Per tree given up since the last split: the thread and child CPU (ms) it
         # measured that no split weighed. It weighs in the next split only, its
         # share charged to nobody, so the window's other callers never pay it
@@ -1920,6 +1935,16 @@ class TaskMetrics:
         record = self._in_flight.get(control_key)
         return max(0, record.in_flight) if record is not None else 0
 
+    def active_control_keys(self) -> set[str]:
+        """Registry keys of controls that currently have requests in flight."""
+        return {key for key, record in self._in_flight.items() if record.in_flight > 0}
+
+    def drain_dirty_control_keys(self) -> set[str]:
+        """Pop and return registry keys whose shown tokens or advisory counts mutated."""
+        dirty = set(self._dirty_controls)
+        self._dirty_controls.clear()
+        return dirty
+
     @staticmethod
     def _advance(record: InFlightTime, now: float) -> None:
         """
@@ -2004,7 +2029,7 @@ class TaskMetrics:
         """
         return max(0.0, in_flight_ms.get(control_key, 0.0)) * self._cpu_count
 
-    def _headroom(self, control_key: str) -> float:
+    def _headroom(self, control_key: str, now: Optional[float] = None) -> float:
         """
         How much more CPU (ms) a control may be charged on this engine over its life.
 
@@ -2019,6 +2044,7 @@ class TaskMetrics:
 
         Args:
             control_key: The control's registry key.
+            now: Optional ``time.monotonic()`` reading shared across a batch.
 
         Returns:
             Milliseconds, never negative; 0 for a control that never had a request in flight here.
@@ -2026,7 +2052,7 @@ class TaskMetrics:
         record = self._in_flight.get(control_key)
         if record is None:
             return 0.0
-        self._advance(record, time.monotonic())
+        self._advance(record, time.monotonic() if now is None else now)
         return max(0.0, record.in_flight_ms * self._cpu_count - record.charged_ms)
 
     def _bounded(
@@ -2044,9 +2070,10 @@ class TaskMetrics:
         what is left of the cumulative one (``_headroom``); for a share
         settled outside a window, the cumulative one alone. With ``spread``,
         what is over goes to the other controls of the same split that still
-        have room, in proportion to their weights, round after round until it
-        is placed or no control has room left. What no control can take is
-        charged to nobody, and so is all of the excess without ``spread``.
+        have room, in proportion to their weights, via weighted water-filling
+        in O(N log N) until it is placed or no control has room left. What no
+        control can take is charged to nobody, and so is all of the excess
+        without ``spread``.
 
         Args:
             shares: CPU ms per control key, as the split computed them.
@@ -2060,12 +2087,13 @@ class TaskMetrics:
         Returns:
             The bounded CPU ms per control key (the same keys).
         """
+        now = time.monotonic()
         if in_flight_ms is not None:
             # The window's bound, and never more than what is left of the bound over the engine's life: a
             # reserved share settled since the last split (_settle_claim) has used part of that already
-            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key)) for key in shares}
+            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key, now)) for key in shares}
         else:
-            room = {key: self._headroom(key) for key in shares}
+            room = {key: self._headroom(key, now) for key in shares}
         bounded: Dict[str, float] = {}
         excess = 0.0
         for key, ms in shares.items():
@@ -2073,26 +2101,39 @@ class TaskMetrics:
             bounded[key] = take
             room[key] -= take
             excess += max(0.0, ms) - take
-        if not spread:
-            return bounded
-        # Each round fills at least one control's headroom or places all of the excess
-        for _round in range(len(shares)):
-            if excess <= 1e-9:
-                break
-            open_weights = {
-                key: weights.get(key, 0.0) for key in shares if room[key] > 1e-9 and weights.get(key, 0.0) > 0
-            }
-            total = sum(open_weights.values())
-            if total <= 0:
-                break
-            left = 0.0
-            for key, weight in open_weights.items():
-                part = excess * weight / total
-                take = min(part, room[key])
-                bounded[key] += take
-                room[key] -= take
-                left += part - take
-            excess = left
+        if spread and excess > 1e-9:
+            # Weighted water-filling in O(N log N): sort open controls by ascending
+            # room / weight (using log difference to avoid float overflow across
+            # extreme weight spans) and precompute right-to-left suffix weight sums
+            # to avoid catastrophic cancellation during redistribution.
+            open_items = [
+                (key, room[key], w)
+                for key in shares
+                if room[key] > 1e-9 and (w := weights.get(key, 0.0)) > 0 and math.isfinite(w)
+            ]
+            if open_items:
+                open_items.sort(key=lambda item: math.log(item[1]) - math.log(item[2]))
+                m = len(open_items)
+                suffix_w = [0.0] * m
+                acc = 0.0
+                for i in range(m - 1, -1, -1):
+                    acc += open_items[i][2]
+                    suffix_w[i] = acc
+                for i in range(m):
+                    if excess <= 1e-9:
+                        break
+                    total = suffix_w[i]
+                    if total <= 0.0:
+                        break
+                    key, r_i, w_i = open_items[i]
+                    if excess * (w_i / total) >= r_i:
+                        bounded[key] += r_i
+                        excess -= r_i
+                    else:
+                        for j in range(i, m):
+                            k_j, r_j, w_j = open_items[j]
+                            bounded[k_j] += min(excess * (w_j / total), r_j)
+                        break
         return bounded
 
     def _prune_controls(self) -> None:
@@ -2123,7 +2164,7 @@ class TaskMetrics:
             key
             for key, record in self._in_flight.items()
             if record.in_flight > 0 or record.window_ms > 0 or record.requests > 0
-        }
+        } | {key for _control, key in self._reserved_claims.values()}
         # And its end, so an entry the split that takes them makes (_known_control) is ended too
         for key in [key for key, ended in self._ended.items() if now - ended >= window and key not in busy]:
             del self._ended[key]
@@ -2199,6 +2240,8 @@ class TaskMetrics:
         for name, tokens in custom.items():
             control.shown_custom[name] = control.shown_custom.get(name, 0.0) + tokens
             self._posted_custom[name] = self._posted_custom.get(name, 0.0) + tokens
+        if fields or custom:
+            self._dirty_controls.add(control.attribution.control_key)
 
     def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float, requests: int = 0) -> None:
         """
@@ -2224,6 +2267,8 @@ class TaskMetrics:
         if has_payer(control.attribution):
             self._shared_cpu_tokens += tokens
             control.shown['cpu_utilization'] = control.shown.get('cpu_utilization', 0.0) + tokens
+            if tokens:
+                self._dirty_controls.add(control.attribution.control_key)
 
     def _post_requests(self, control_key: str, requests: int) -> None:
         """
@@ -2296,8 +2341,7 @@ class TaskMetrics:
         )
         return body
 
-    @staticmethod
-    def _add_advisory(control: ControlUsage, counts: Dict[str, int]) -> None:
+    def _add_advisory(self, control: ControlUsage, counts: Dict[str, int]) -> None:
         """
         Add a tree's LLM token counts to what its control shows as usage not charged (R520).
 
@@ -2311,10 +2355,27 @@ class TaskMetrics:
             control: The tree's control.
             counts: Counts by counter name.
         """
-        for name, count in TaskMetrics._advisory_counts(counts).items():
-            # A model past the control's bound counts under its provider's overflow
-            booked = llm_model_name_within(control.advisory, name)
-            control.advisory[booked] = control.advisory.get(booked, 0) + count
+        advisory_counts = TaskMetrics._advisory_counts(counts)
+        if not advisory_counts:
+            return
+        advisory = control.advisory
+        counts_state: Optional[List[int]] = None
+        for name, count in advisory_counts.items():
+            # Count existing per-model and per-provider overflow names at most once per batch
+            if name not in advisory:
+                if counts_state is None:
+                    m_cnt, o_cnt = count_llm_names(advisory)
+                    counts_state = [m_cnt, o_cnt]
+                booked = llm_model_name_within(advisory, name, held=counts_state[0], overflow_held=counts_state[1])
+                if booked not in advisory:
+                    if is_llm_model_name(booked):
+                        counts_state[0] += 1
+                    elif is_llm_overflow_name(booked):
+                        counts_state[1] += 1
+            else:
+                booked = llm_model_name_within(advisory, name)
+            advisory[booked] = advisory.get(booked, 0) + count
+        self._dirty_controls.add(control.attribution.control_key)
 
     @staticmethod
     def _advisory_counts(counters: Dict[str, Any]) -> Dict[str, int]:
@@ -2330,11 +2391,13 @@ class TaskMetrics:
         Returns:
             Counts by name.
         """
-        # Only a JSON number is a count (R530): text, numeric text included, is skipped
+        # Only a JSON number is a count (R530): text, numeric text included, is skipped.
+        # Only 3-part llm.<kind>:<provider>:<model> names are advisory LLM counts so
+        # arbitrary non-3-part llm.* keys cannot bypass CONST_LLM_MODEL_NAMES_MAX.
         return {
             name: int(number)
             for name, number in _finite_figures(counters, CONST_COUNTER_MAX).items()
-            if name.startswith(CONST_ADVISORY_PREFIXES) and number >= 1
+            if name.startswith(CONST_ADVISORY_PREFIXES) and is_llm_usage_name(name) and number >= 1
         }
 
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
@@ -2756,6 +2819,9 @@ class TaskMetrics:
         # private engine's owner (the line below), split across the controls
         # of a shared one (posted to their usage rows here)
         try:
+            # Adopt any now-claimable unclaimed/orphan trees and retry any deferred CPU reservations
+            self._adopt_orphans()
+            self._settle_pending_reservations()
             # A tree the server ended whose wait for the engine's last copy is
             # over is final first: its GPU is posted, its figures its control's
             self._settle_trees()
@@ -2766,6 +2832,11 @@ class TaskMetrics:
             self._prune_controls()
         except Exception as e:
             error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
+        finally:
+            # Always prune expired closed-tree records and advisory baselines,
+            # even if billing-rate lookup failed during _bill_cpu().
+            self._prune_closed()
+            self._prune_advisory_shown()
 
         # ── The task's tokens, as this report billed them ───────────────
         # The split moved the billed CPU: the status, the debit's context and
@@ -3137,8 +3208,14 @@ class TaskMetrics:
             # A copy that is not a map carries no figures (R530)
             if not isinstance(bucket, dict):
                 continue
-            if self._take_bucket(trace_id, bucket):
+            try:
+                taken = self._take_bucket(trace_id, bucket)
+            except Exception as e:  # noqa: BLE001 - one failing bucket must not drop later trees in this snapshot
+                error(f'[TaskMetrics] Error ingesting request tree {trace_id}: {e}')
+                continue
+            if taken:
                 self._unclaimed.pop(trace_id, None)
+                self._unclaimed_buckets.pop(trace_id, None)
             elif bucket.get('closed'):
                 # Nobody has claimed the tree yet: its last copy waits for the
                 # claim (a borrowed tool pipe's arrives with the tool
@@ -3152,8 +3229,15 @@ class TaskMetrics:
                 # copy never lowers a figure a split already weighed, and a
                 # figure of the copy that is not a figure leaves the held one
                 earlier = self._orphans.get(trace_id)
-                held = _finite_figures(earlier[0].get('timers')) if earlier else self._unclaimed.get(trace_id, {})
-                held_counts = _finite_figures(earlier[0].get('counters'), CONST_COUNTER_MAX) if earlier else {}
+                earlier_bucket = earlier[0] if earlier else self._unclaimed_buckets.get(trace_id)
+                held = (
+                    _finite_figures(earlier_bucket.get('timers'))
+                    if earlier_bucket
+                    else self._unclaimed.get(trace_id, {})
+                )
+                held_counts = (
+                    _finite_figures(earlier_bucket.get('counters'), CONST_COUNTER_MAX) if earlier_bucket else {}
+                )
                 timers = _finite_figures(bucket.get('timers'))
                 counts = _finite_figures(bucket.get('counters'), CONST_COUNTER_MAX)
                 bucket = {
@@ -3163,13 +3247,24 @@ class TaskMetrics:
                 }
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
+                self._unclaimed_buckets.pop(trace_id, None)
             elif trace_id not in self._orphans:
-                # An open one comes again with the next snapshot; until then
-                # its figures so far are kept, at their highest
+                # Keep the full open bucket (all timers + counters, at their highest)
+                # so once the claim lands it is adopted even if the trace goes idle
+                # and dirty-trace snapshots omit it until close.
                 timers = _finite_figures(bucket.get('timers'))
+                counts = _whole_counts(bucket.get('counters'))
                 held = self._unclaimed.setdefault(trace_id, {})
                 for name in CONST_SPLIT_TIMERS:
                     held[name] = max(timers.get(name, 0.0), held.get(name, 0.0))
+                prev = self._unclaimed_buckets.get(trace_id)
+                prev_timers = prev.get('timers', {}) if prev else {}
+                prev_counts = prev.get('counters', {}) if prev else {}
+                self._unclaimed_buckets[trace_id] = {
+                    'timers': {k: max(timers.get(k, 0.0), prev_timers.get(k, 0.0)) for k in {*timers, *prev_timers}},
+                    'counters': {k: max(counts.get(k, 0), prev_counts.get(k, 0)) for k in {*counts, *prev_counts}},
+                    'closed': False,
+                }
         # The trees the server ended whose final copy is in now
         self._settle_trees()
 
@@ -3194,6 +3289,18 @@ class TaskMetrics:
         if trace_id in self._closed_trees:
             return
         self._ending[trace_id] = max(time.time(), self._ending.get(trace_id, 0.0))
+        # Adopt an open unclaimed bucket if its claim has now landed, so _settle_trees
+        # can finalize it even if no further snapshot carries that idle trace.
+        pending = self._unclaimed_buckets.get(trace_id)
+        if pending is not None:
+            try:
+                self._take_bucket(trace_id, pending)
+            except Exception as e:  # noqa: BLE001 - the binding's close goes on; an operator sees what failed
+                error(f'[TaskMetrics] Error adopting unclaimed request tree {trace_id} at the end of its binding: {e}')
+            finally:
+                if trace_id in self.traces or trace_id in self._closed_trees:
+                    self._unclaimed_buckets.pop(trace_id, None)
+                    self._unclaimed.pop(trace_id, None)
         # Its last copy already in: final now (the rest wait for the next snapshot or report, _settle_trees).
         # The caller is a binding's close (end_binding): a failure here is
         # logged and never interrupts that close
@@ -3249,6 +3356,11 @@ class TaskMetrics:
             return
         control = self._control(usage)
         try:
+            if trace_id in self._reserved:
+                try:
+                    self._settle_claim(trace_id, control, usage.control_key)
+                except Exception as e:  # noqa: BLE001 - keep reservation and attribution for retry
+                    error(f'[TaskMetrics] Error settling reserved CPU for finalized tree {trace_id}: {e}')
             priced = self._trace_priced(usage)
             tokens = self._by_resource(priced)
             self.usage_sink.post(usage, tokens, requests=0)
@@ -3285,10 +3397,7 @@ class TaskMetrics:
         """
         now = time.time()
         # A late copy can arrive only within the closed-tree window: older baselines are forgotten
-        for forgotten in [
-            key for key, (at, _counts) in self._advisory_shown.items() if now - at >= CONST_CLOSED_TREE_SECONDS
-        ]:
-            del self._advisory_shown[forgotten]
+        self._prune_advisory_shown(now)
         counts = self._advisory_counts(usage.counters)
         _at, shown = self._advisory_shown.pop(trace_id, (now, {}))
         self._add_advisory(control, {name: count - shown.get(name, 0) for name, count in counts.items()})
@@ -3406,21 +3515,44 @@ class TaskMetrics:
             key: That control's key.
         """
         # Its totals now count with its control's: what earlier splits
-        # already weighed for it is counted as seen, so it is not weighed twice
+        # already weighed for it is counted as seen once, so retries never weigh it twice
         for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
             control.seen[name] = control.seen.get(name, 0.0) + ms
-        reserved = self._reserved.pop(trace_id, 0.0)
+        reserved = self._reserved.get(trace_id, 0.0)
         if reserved <= 0:
+            self._reserved.pop(trace_id, None)
+            self._reserved_claims.pop(trace_id, None)
             return
-        # At the rate in force now, not the windows' it was reserved in
+        # Retain claim attribution until settlement completes so a finalized tree
+        # whose reservation fails during a rate outage can still retry later.
+        self._reserved_claims[trace_id] = (control, key)
+        # At the rate in force now, not the windows' it was reserved in; keep the
+        # reservation pending if reading billing rates fails so a later report retries it.
         from ai.account import account
 
         # A rate that is no price (_usable_rate) posts nothing: the reserved share goes to nobody
         rate = _usable_rate(account.get_billing_rates().get('cpu_compute'))
         # Held to the control's bound like any share; what it cannot take is charged to nobody
-        reserved = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
-        if rate is not None and reserved > 0:
-            self._post_cpu_share(control, reserved, rate)
+        bounded = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
+        if rate is not None and bounded > 0:
+            self._post_cpu_share(control, bounded, rate)
+        self._reserved.pop(trace_id, None)
+        self._reserved_claims.pop(trace_id, None)
+
+    def _settle_pending_reservations(self) -> None:
+        """Retry CPU reservations whose earlier settlement failed (e.g. billing-rate outage)."""
+        for trace_id in list(self._reserved):
+            usage = self.traces.get(trace_id) or self._final_usage.get(trace_id)
+            if usage is not None:
+                control, key = self._control(usage), usage.control_key
+            elif trace_id in self._reserved_claims:
+                control, key = self._reserved_claims[trace_id]
+            else:
+                continue
+            try:
+                self._settle_claim(trace_id, control, key)
+            except Exception as e:  # noqa: BLE001 - retry remaining reservations and keep this one pending
+                error(f'[TaskMetrics] Error settling pending CPU reservation for trace {trace_id}: {e}')
 
     def _give_up(self, trace_id: int) -> None:
         """
@@ -3457,6 +3589,7 @@ class TaskMetrics:
             self._given_up_weights[trace_id] = self._given_up_weights.get(trace_id, 0.0) + unweighed
         # What was held for it goes; an end the server sent for it is done
         self._reserved.pop(trace_id, None)
+        self._reserved_claims.pop(trace_id, None)
         self._weighed.pop(trace_id, None)
         self._ending.pop(trace_id, None)
         self._engine_final.discard(trace_id)
@@ -3514,8 +3647,11 @@ class TaskMetrics:
             k: max(counters.get(k, 0), int(usage.counters.get(k, 0))) for k in {*counters, *usage.counters}
         }
         control = self._control(usage)
-        if claimed:
-            self._settle_claim(trace_id, control, usage.control_key)
+        if claimed or trace_id in self._reserved:
+            try:
+                self._settle_claim(trace_id, control, usage.control_key)
+            except Exception as e:  # noqa: BLE001 - keep the bucket adopted and reservation pending for retry
+                error(f'[TaskMetrics] Error settling reserved CPU for request tree {trace_id}: {e}')
         # The engine's last copy of the tree (a mark node code can forge: it
         # closes nothing, R327). An open copy after a marked one shows that
         # mark was not the last, so the end waits for the next one; a copy of
@@ -3529,28 +3665,63 @@ class TaskMetrics:
             self._ending[trace_id] = max(self._ending[trace_id], time.time())
         return True
 
+    def _prune_closed(self, now: Optional[float] = None) -> None:
+        """Forget closed-tree records older than ``CONST_CLOSED_TREE_SECONDS``."""
+        if not self._closed_order:
+            return
+        now = time.time() if now is None else now
+        while self._closed_order and now - self._closed_order[0][0] >= CONST_CLOSED_TREE_SECONDS:
+            forgotten = self._closed_order.popleft()[1]
+            self._closed_trees.discard(forgotten)
+            self._final_usage.pop(forgotten, None)
+
+    def _prune_advisory_shown(self, now: Optional[float] = None) -> None:
+        """Forget advisory-shown baselines older than ``CONST_CLOSED_TREE_SECONDS`` in O(1) amortized."""
+        if not self._advisory_shown:
+            return
+        now = time.time() if now is None else now
+        while self._advisory_shown:
+            at = next(iter(self._advisory_shown.values()))[0]
+            if now - at < CONST_CLOSED_TREE_SECONDS:
+                break
+            self._advisory_shown.popitem(last=False)
+
     def _remember_closed(self, trace_id: int) -> None:
         """Remember a tree that is done (final, or given up) while a late copy could still arrive; forget older ones."""
         now = time.time()
         self._closed_trees.add(trace_id)
         self._closed_order.append((now, trace_id))
-        while now - self._closed_order[0][0] >= CONST_CLOSED_TREE_SECONDS:
-            forgotten = self._closed_order.popleft()[1]
-            self._closed_trees.discard(forgotten)
-            self._final_usage.pop(forgotten, None)
+        self._prune_closed(now)
 
     def _adopt_orphans(self) -> None:
-        """Attribute the closed buckets that arrived before their claim; drop those past the grace."""
-        if not self._orphans:
-            return
-        now = time.time()
-        for trace_id, (bucket, arrived) in list(self._orphans.items()):
-            if self._take_bucket(trace_id, bucket):
-                self._orphans.pop(trace_id, None)
-            elif now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
-                # Given up while still held, so what it measured unweighed is read
-                self._give_up(trace_id)
-                self._orphans.pop(trace_id, None)
+        """Attribute closed orphans and open unclaimed buckets whose claims have landed; drop expired closed orphans."""
+        if self._orphans:
+            now = time.time()
+            for trace_id, (bucket, arrived) in list(self._orphans.items()):
+                adopted = False
+                try:
+                    adopted = self._take_bucket(trace_id, bucket)
+                except Exception as e:  # noqa: BLE001 - isolate per-bucket failures so incoming snapshots still ingest
+                    error(f'[TaskMetrics] Error adopting closed orphan request tree {trace_id}: {e}')
+                finally:
+                    if trace_id in self.traces or trace_id in self._closed_trees:
+                        self._orphans.pop(trace_id, None)
+                if adopted:
+                    self._orphans.pop(trace_id, None)
+                elif trace_id in self._orphans and now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
+                    # Given up while still held, so what it measured unweighed is read
+                    self._give_up(trace_id)
+                    self._orphans.pop(trace_id, None)
+        if self._unclaimed_buckets:
+            for trace_id, bucket in list(self._unclaimed_buckets.items()):
+                try:
+                    self._take_bucket(trace_id, bucket)
+                except Exception as e:  # noqa: BLE001 - isolate per-bucket failures so incoming snapshots still ingest
+                    error(f'[TaskMetrics] Error adopting open unclaimed request tree {trace_id}: {e}')
+                finally:
+                    if trace_id in self.traces or trace_id in self._closed_trees:
+                        self._unclaimed_buckets.pop(trace_id, None)
+                        self._unclaimed.pop(trace_id, None)
 
     def tokens_for(self, usage: TraceUsage) -> Dict[str, float]:
         """
@@ -3785,6 +3956,7 @@ class TaskMetrics:
                     self._give_up(trace_id)
                 self._orphans.clear()
                 self._unclaimed.clear()
+                self._unclaimed_buckets.clear()
                 # No later copy can come either: every claimed tree is final now,
                 # whether or not the server ended its binding (R327)
                 self._settle_trees(final=True)

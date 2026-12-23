@@ -158,7 +158,7 @@ class Account(AccountBase):
     # AUTH
     # =========================================================================
 
-    async def authenticate(self, credential: str) -> Union[Any, Tuple[int, str]]:
+    async def authenticate(self, credential: str, *, include_apps: bool = True) -> Union[Any, Tuple[int, str]]:
         """
         Authenticate a credential against the ``RR_APIKEY`` environment variable.
 
@@ -175,10 +175,6 @@ class Account(AccountBase):
                 fails, or when only the client's ``ROCKETRIDE_APIKEY`` is set
                 (``init_account`` refuses that start; this refuses it again).
         """
-        # Import AccountInfo here (not at module level) to avoid a circular
-        # import because ai.account.__init__ imports this module.
-        from ai.account.models import AccountInfo
-
         # Step 1: the server's key, without the whitespace around it (a line
         # break from a .env or a secret file is never part of what a client
         # sends); empty means authentication is not configured and every
@@ -194,17 +190,35 @@ class Account(AccountBase):
         if oss_key and not hmac.compare_digest(oss_key.encode('utf-8'), (credential or '').encode('utf-8')):
             return (401, 'Invalid API key')
 
-        # The app list: a registry that cannot answer must never block
-        # sign-in — the connect proceeds with no apps (the shell has nothing
-        # to register), and the desktop is NOT seeded from the outage.
-        try:
-            apps = await self._assemble_apps()
-        except InventoryUnavailableError:
-            apps = []
+        if include_apps:
+            with self._deployments_read_snapshot():
+                # The app list: a registry that cannot answer must never block
+                # sign-in — the connect proceeds with no apps (the shell has nothing
+                # to register), and the desktop is NOT seeded from the outage.
+                try:
+                    apps = await self._assemble_apps()
+                except InventoryUnavailableError:
+                    apps = []
 
-        # Credential matched — synthesise a local AccountInfo that grants the
-        # connecting developer full admin access to the single 'local' team.
-        info = AccountInfo(
+                info = self._build_local_info(credential, apps)
+                # The desktop's agents (plan 9.1, Step 6b.4): the pipe addresses on
+                # the stored list, each as this identity reaches it now. Resolved
+                # with the identity itself (the one resolver needs the caller), so
+                # appended once it exists; never fails the sign-in.
+                tiles = await self.desktop_pipe_tiles(info)
+                if tiles:
+                    info.apps = [*info.apps, *tiles]
+            return info
+        return self._build_local_info(credential, [])
+
+    async def authenticate_headless(self, credential: str) -> Union[Any, Tuple[int, str]]:
+        """Authenticate an OSS credential without scanning the deployment registry for UI apps."""
+        return await self.authenticate(credential, include_apps=False)
+
+    def _build_local_info(self, credential: str, apps: List[Dict]) -> Any:
+        from ai.account.models import AccountInfo
+
+        return AccountInfo(
             auth=credential,
             userToken=credential,
             userId=LOCAL_USER_ID,
@@ -219,39 +233,16 @@ class Account(AccountBase):
             locale='',
             devTeam='local',
             teamOrder=['local'],
-            # Single synthetic organisation with org.admin so that
-            # resolve_team_permissions expands to the full permission set.
             organization={
                 'id': LOCAL_ORG_ID,
                 'name': 'Local',
-                # Standalone publishes under the shared platform namespace:
-                # anyone running the OSS server can deploy modified
-                # rocketride.* apps to any of their own server's rungs —
-                # including @public, which publishes directly here
-                # (review_ladder=False above; no review on a
-                # single-operator server). Upstreaming a change to the
-                # common apps still happens via PR, and every rung is local
-                # to this install, so the namespace grant never leaves it.
                 'developerId': CONST_DEVELOPER_ID,
                 'permissions': ['org.admin'],
                 'teams': _local_teams(),
             },
-            # OSS: full manifest entries, free, with the user's real desktop
-            # membership (seeded with the whole inventory on the first
-            # sign-in) — so the shell can register MF remotes after auth. The
-            # scope walk resolves EVERY app (built-ins are seeded registry
-            # rows) so the INITIAL connect sees them, not just refreshes.
             apps=apps,
             capabilities=self.capabilities,
         )
-        # The desktop's agents (plan 9.1, Step 6b.4): the pipe addresses on
-        # the stored list, each as this identity reaches it now. Resolved
-        # with the identity itself (the one resolver needs the caller), so
-        # appended once it exists; never fails the sign-in.
-        tiles = await self.desktop_pipe_tiles(info)
-        if tiles:
-            info.apps = [*info.apps, *tiles]
-        return info
 
     async def _assemble_apps(self) -> List[Dict]:
         """The full OSS app list — registry-only (single source of truth).
@@ -701,11 +692,17 @@ class Account(AccountBase):
         from ai.account.app_deploy import resolve_app_pins
 
         try:
-            # Snapshot 'public' flags live on the binding rows; the walk
-            # output does not carry them, so read both and subtract.
-            rows = await self.publish_list('local', 'app', [{'type': 'public', 'id': ''}])
-            hidden = {r.get('appId') for r in rows if (r.get('snapshot') or {}).get('public', True) is False}
-            entries = [e for e in await resolve_app_pins('local', None, []) if e.get('id') not in hidden]
+            # Snapshot 'public' flags live on the binding rows; fetch once for
+            # both the hidden filter and the pin walk.
+            audiences = [{'type': 'public', 'id': ''}, {'type': 'org', 'id': 'local'}]
+            rows = await self.publish_list('local', 'app', audiences)
+            hidden = {
+                r.get('appId')
+                for r in rows
+                if (r.get('audience') or {}).get('type') == 'public'
+                and (r.get('snapshot') or {}).get('public', True) is False
+            }
+            entries = [e for e in await resolve_app_pins('local', None, [], rows=rows) if e.get('id') not in hidden]
         except Exception as exc:
             debug(f'[oss] public app resolution failed: {exc}')
             entries = []

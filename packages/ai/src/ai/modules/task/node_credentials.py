@@ -74,7 +74,7 @@ from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Mapping, Optional,
 
 from rocketlib import debug
 
-from .credential_scrub import handed_forms, register_values, user_values
+from .credential_scrub import collect_forms, handed_forms, register_forms, user_values
 from .engine_key import IndexMap
 from .task_channel import ChannelRefused, ChannelReply, register_channel_command
 
@@ -648,6 +648,15 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
         await _report_refusal(task, control, node_id, type_name, refused, arguments.get('correlationId'))
         raise
 
+    # Precompute the scrub forms off the event loop before re-checking the binding, so no await sits between the
+    # binding check and registration
+    handed = [value for name, value in fields.items() if name in secret_names]
+    forms = (
+        await asyncio.to_thread(lambda: collect_forms(handed_forms(handed, user_values(fields, secret_names))))
+        if handed
+        else frozenset()
+    )
+
     # Step 4b: the binding is still the control's, read again after the read above with no await before the
     # registration below: a control that ended meanwhile (its values already dropped) is handed nothing
     again, again_caller = _control_of(task, arguments)
@@ -657,8 +666,7 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # Step 4c: every secret handed out is masked in this control's logs, traces, statuses and errors from now on
     # (credential_scrub): each value, each member of a JSON one, each line of a multi-line one (a PEM key), and
     # each user-like plain field paired with each secret as an HTTP Basic pair, in every encoded form
-    handed = [value for name, value in fields.items() if name in secret_names]
-    register_values(control.key, handed_forms(handed, user_values(fields, secret_names)))
+    register_forms(control.key, forms)
 
     # Step 5: a record of what was served to whom, at the level the failure line uses: ids and the type only,
     # never a field's value nor the row's scopes

@@ -3948,6 +3948,24 @@ async def test_on_event_engine_event_records_pipeline_activity_on_a_private_engi
 
 
 @pytest.mark.asyncio
+async def test_on_event_status_metrics_merges_without_forwarding():
+    """Regression R14-C07-03-b1: apaevt_status_metrics updates _task_metrics and
+    dev activity without forwarding to _forward_task_event / run logs.
+    """
+    t = _event_task()
+    t._update_status = lambda msg: TaskEngine._update_status(t, msg)
+    t._task_metrics = MagicMock()
+    t._forward_task_event = AsyncMock()
+    payload = {'traces': {'t1': {'ms': 12}}}
+
+    await TaskEngine.on_event(t, {'event': 'apaevt_status_metrics', 'body': {'metrics': payload}})
+
+    t._task_metrics.merge_subprocess_metrics.assert_called_once_with(payload)
+    t._forward_task_event.assert_not_called()
+    assert t._last_pipeline_event > 0.0
+
+
+@pytest.mark.asyncio
 async def test_readiness_keeps_the_notes_the_nodes_published():
     """Readiness never touches the notes slot. A database node announces its
     Explore button once, possibly before the source reports ready (plan 3.6),
@@ -5136,6 +5154,8 @@ async def test_stop_task_cancel_and_teardown_abort_drain(monkeypatch):
 @pytest.mark.asyncio
 async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
     """During STOPPING before _is_terminating, admitted pipe continuations pass while new bindings fail."""
+    from ai.modules.task.types import TaskError
+
     t = _stoppable_task()
     t.state = EngineState.STOPPING
     t._is_terminating = False
@@ -5170,9 +5190,11 @@ async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
     resp = await TaskEngine._send_data(t, cont)
     assert resp == {'success': True, 'body': {'ok': True}}
 
+    # Once the teardown starts, the engine's end cuts a frame of a pipe open on it: the request may have run in part
     t._is_terminating = True
-    with pytest.raises(RuntimeError, match='terminating'):
+    with pytest.raises(TaskError) as cut:
         await TaskEngine._send_data(t, cont)
+    assert (cut.value.code, cut.value.wire_fields()) == (TaskError.STOPPED, {'mayHaveRun': True})
 
 
 @pytest.mark.asyncio
@@ -6985,6 +7007,86 @@ async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeyp
     assert len(set(folders)) == 2
 
 
+def test_stamped_fields_clean_falls_back_when_identity_holds_secret():
+    """Stamped identity or envelope strings matching a held secret bypass the already_masked fast path."""
+    from ai.modules.task import credential_scrub
+
+    key = 'ctrl-stamped-clean-test'
+    secret = 'project-secret-' + 'z' * 10
+    credential_scrub.register_values(key, [secret])
+    try:
+        assert TaskEngine._stamped_fields_clean(key, {'project_id': 'plain-project', 'output': secret}) is True
+        assert TaskEngine._stamped_fields_clean(key, {'project_id': secret, 'output': 'masked'}) is False
+        assert (
+            TaskEngine._stamped_fields_clean(
+                key,
+                {'project_id': 'plain-project', 'output': 'masked'},
+                {'type': 'event', 'event': 'output', '__id': secret},
+            )
+            is False
+        )
+    finally:
+        credential_scrub.release_control(key)
+
+
+@pytest.mark.asyncio
+async def test_resolve_run_logs_prefetches_key_when_stamped_field_holds_secret(monkeypatch):
+    """When an already_masked recipient fails _stamped_fields_clean, _resolve_run_logs still prefetches its org key."""
+    from ai.modules.task import credential_scrub, run_log_seal
+
+    key = 'ctrl-prefetch-secret-test'
+    secret = 'stamped-secret-' + 'q' * 10
+    credential_scrub.register_values(key, [secret])
+    prefetched: list[str] = []
+    try:
+        engine = TaskEngine.__new__(TaskEngine)
+        engine.debug_message = lambda _msg: None
+        engine._run_logs_left = {}
+        engine._run_logs_left_borrowed = {}
+        ctrl = SimpleNamespace(
+            id='ctrl-id',
+            project_id=secret,
+            source='src',
+            run_kind='dev',
+            teamId='',
+            userId='u1',
+            audience='',
+            display_name='Demo',
+            run_identity=lambda: {},
+        )
+        engine._server = SimpleNamespace(control_by_key=lambda k: ctrl)
+        writer = SimpleNamespace(seal_scope=('org-prefetch', 'stream-1'), is_live=True)
+
+        async def _run_log_for(_k):
+            return writer
+
+        engine._run_log_for = _run_log_for
+        monkeypatch.setattr(run_log_seal.KEYS, 'cached', lambda _org: None)
+        monkeypatch.setattr(run_log_seal.KEYS, 'for_sealing', lambda org: prefetched.append(org) or (1, b'k' * 32))
+
+        # Clean stamped fields skip prefetch for already_masked recipients
+        ctrl.project_id = 'plain-project'
+        await engine._resolve_run_logs(
+            [(key, None, False)],
+            already_masked=frozenset({key}),
+            message={'type': 'event', 'event': 'output', '__id': 'eng-1'},
+            body={'output': 'masked'},
+        )
+        assert prefetched == []
+
+        # Dirty stamped identity triggers org key prefetch so Step 5 seals instead of masking the stored copy
+        ctrl.project_id = secret
+        await engine._resolve_run_logs(
+            [(key, None, False)],
+            already_masked=frozenset({key}),
+            message={'type': 'event', 'event': 'output', '__id': 'eng-1'},
+            body={'output': 'masked'},
+        )
+        assert prefetched == ['org-prefetch']
+    finally:
+        credential_scrub.release_control(key)
+
+
 @pytest.mark.asyncio
 async def test_masking_failed_records_status_error_run_log_and_warning(monkeypatch):
     """R14-C11-03-b3: refusing an answer with masking_failed surfaces in status, run log, and server log."""
@@ -7008,9 +7110,11 @@ async def test_masking_failed_records_status_error_run_log_and_warning(monkeypat
         t._launch = object()
         t._data_token = 'tok'
 
-        deep_json = '[' * 10000 + f'"{secret}"' + ']' * 10000
+        # An answer the masking walk cannot finish (a container that holds itself) must be refused, never sent
+        cyclic_body = {'text': f'key={secret}'}
+        cyclic_body['self'] = cyclic_body
         data_client = MagicMock()
-        data_client.dap_request = AsyncMock(return_value={'success': True, 'body': {'text': deep_json}})
+        data_client.dap_request = AsyncMock(return_value={'success': True, 'body': cyclic_body})
         data_client.did_fail = MagicMock(return_value=False)
         t._data_client = data_client
 
@@ -7077,9 +7181,11 @@ async def test_masking_failed_on_shared_engine_emits_ops_without_touching_shared
         t._launch = object()
         t._data_token = 'tok'
 
-        deep_json = '[' * 10000 + f'"{secret}"' + ']' * 10000
+        # An answer the masking walk cannot finish (a container that holds itself) must be refused, never sent
+        cyclic_body = {'text': f'key={secret}'}
+        cyclic_body['self'] = cyclic_body
         data_client = MagicMock()
-        data_client.dap_request = AsyncMock(return_value={'success': True, 'body': {'text': deep_json}})
+        data_client.dap_request = AsyncMock(return_value={'success': True, 'body': cyclic_body})
         data_client.did_fail = MagicMock(return_value=False)
         t._data_client = data_client
 

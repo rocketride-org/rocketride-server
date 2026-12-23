@@ -237,6 +237,7 @@ async def _require_store() -> None:
         SystemExit: The store is missing, cannot be reached, or cannot be opened; the message says what to do.
     """
     from ai.account.store import Store, StoreUnavailable, store_display_url
+    from ai.account.store_providers.filesystem.filesystem import defer_startup_sweep
     from ai.web.access_log import redact_text
 
     def redact(text: str) -> str:
@@ -254,7 +255,8 @@ async def _require_store() -> None:
         'identity), then start the server again.'
     )
     try:
-        store = Store.instance()
+        with defer_startup_sweep():
+            store = Store.instance()
     except Exception as e:  # noqa: BLE001 - any failure to open the store refuses the start, named
         raise SystemExit(redact(f'The store RR_STORE_URL names could not be opened: {e}. {reach}')) from None
     try:
@@ -511,6 +513,16 @@ async def _prepare_server(
     await register_public_pages(server)
     if is_engine_cancelled():
         return None
+
+    # Launch the filesystem store's stale-temporary sweep only after Uvicorn
+    # has bound its listening sockets so a large store never contends for the
+    # GIL during server boot.
+    from ai.account.store import Store
+
+    start_sweep = getattr(Store.instance().raw_store(), 'start_sweep', None)
+    on_bound = getattr(server, 'on_bound', None)
+    if callable(start_sweep) and callable(on_bound):
+        on_bound(start_sweep)
 
     return server
 

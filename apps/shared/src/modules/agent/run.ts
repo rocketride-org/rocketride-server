@@ -54,7 +54,7 @@ import { RocketRideClientToolkit, RunLedger } from './toolkits/rocketrideClient'
 import { SHOW_VIEW_TOOL, ShowViewToolkit } from './toolkits/showView';
 import { UNDO_ROW, type UndoRecord } from './toolkits/undo';
 import { composeToolkits, UserTime } from './tools';
-import { keyRequest, outcomeOf, TurnError, type NeedsInputRequest, type RunRecord, type TurnCheck, type TurnReport, type TurnResult, type TurnUsage } from './turn';
+import { CHECKED, keyRequest, outcomeOf, TurnError, type NeedsInputRequest, type RunRecord, type TurnCheck, type TurnReport, type TurnResult, type TurnUsage } from './turn';
 import { UsageMeter } from './usage';
 import { runLoop, TOOL_TIMEOUT_MS, type FinishRule, type LoopResult, type RanCall } from './wave/loop';
 import { buildPrefix } from './wave/plan';
@@ -287,8 +287,8 @@ export class CheckRecord implements FinishRule {
 		for (const [path, v] of this.pipelines) groups.push({ target: path, text: validateSummary(v) });
 		const said = groups.filter((g) => g.text.length > 0);
 		if (said.length === 0) return '';
-		if (said.length === 1) return `Checked: ${said[0].text}`;
-		return `Checked: ${said.map((g) => `${g.target}: ${g.text}`).join('; ')}`;
+		if (said.length === 1) return `${CHECKED}${said[0].text}`;
+		return `${CHECKED}${said.map((g) => `${g.target}: ${g.text}`).join('; ')}`;
 	}
 
 	/**
@@ -446,12 +446,12 @@ function finalText(result: LoopResult, checks: CheckRecord, shown: (text: string
 }
 
 /**
- * A "Needs your OK" card with its title and detail passed through `shown`: card
+ * A "Needs your OK" card with its title, detail and calls passed through `shown`: card
  * text comes from model arguments and server names, and the answered card's
  * status row copies the title into the thread, saved session and later history.
  */
 function redactCard(card: ChatAskCard, shown: (text: string) => string): ChatAskCard {
-	return { ...card, title: shown(card.title), detail: card.detail === undefined ? undefined : shown(card.detail) };
+	return { ...card, title: shown(card.title), detail: card.detail === undefined ? undefined : shown(card.detail), ...(card.calls ? { calls: card.calls.map((call) => shown(call)) } : {}) };
 }
 
 /**
@@ -524,7 +524,12 @@ export async function runAgent(request: string, callback: (type: string, content
 	// card a check, a use or a shown builder asks while it builds (Approvals.confirmBoot)
 	const userTime = new UserTime();
 	const { ask, allow } = options;
-	const approvals = new Approvals({ client, vfs, ask: ask && ((card) => ask(redactCard(card, shown))), settings: host.approvals?.run, signal: options.signal, runs: ledger, userTime });
+	// step: every card's wait counts toward the turn's time waiting on the user (waitMs); only a card asked from inside a tool holds the tool clocks
+	const askCounted = ask && ((card: ChatAskCard): ChatAsking => {
+		const asking = ask(redactCard(card, shown));
+		return { answer: userTime.measure(asking.answer), approve: () => asking.approve() };
+	});
+	const approvals = new Approvals({ client, vfs, ask: askCounted, settings: host.approvals?.run, signal: options.signal, runs: ledger, userTime });
 	const afterSave = async (path: string): Promise<string> => {
 		const appFile = APP_TYPESCRIPT_FILE.exec(path);
 		if (appFile) return typesNote(vfs, markers, appFile[1], appFile[2], hide);
@@ -611,6 +616,7 @@ export async function runAgent(request: string, callback: (type: string, content
 			...(request ? { request: hideRequest(request, hide) } : {}),
 			...(ledger.started.length ? { runsStarted: [...ledger.started] } : {}),
 			...(undo === 'none' ? {} : { undoAvailable: typeof undo !== 'object' }),
+			waitMs: userTime.waitedMs,
 		});
 	};
 

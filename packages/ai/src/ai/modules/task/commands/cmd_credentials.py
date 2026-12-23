@@ -2101,15 +2101,18 @@ class CredentialsCommands(DAPConn):
         if status is not None and status not in STATUSES:
             raise _refuse('status', f'status is {", ".join(STATUSES)}')
 
-        # Step 2: the caller's levels, then the status asked for
+        # Step 2: the caller's levels, then the status asked for. Take one point-in-time snapshot when the
+        # backend supports it so every visible layer and every ``used`` lookup come from the same keyring version.
         backend = _admin('list', 'list')
         reach = await self._credentials_reach(caller)
-        rows = await _visible(backend, reach, provider=kind, scope_kind=scope_kind)
+        snapshot_fn = getattr(backend, 'snapshot', None)
+        reader: Any = await asyncio.to_thread(snapshot_fn) if callable(snapshot_fn) else backend
+        rows = await _visible(reader, reach, provider=kind, scope_kind=scope_kind)
         if status is not None:
             rows = [row for row in rows if row.status == status]
 
         # Step 3: which of them the caller's own lookup by name finds, off the loop
-        used = await asyncio.to_thread(_used, backend, reach, rows)
+        used = await asyncio.to_thread(_used, reader, reach, rows)
         return self.build_response(request, body={'credentials': [_listed(row, reach, row.id in used) for row in rows]})
 
     async def _credentials_get(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -2181,7 +2184,9 @@ class CredentialsCommands(DAPConn):
             raise PermissionError(NOT_YOURS)
         return self.build_response(request, body=body)
 
-    def _reach_live_controls(self, row_id: str, *, revoked: bool) -> Optional[Dict[str, Any]]:
+    def _reach_live_controls(
+        self, row_id: str, *, revoked: bool, _pending: Optional[List[Any]] = None
+    ) -> Optional[Dict[str, Any]]:
         """
         After a connection's write has committed, make it reach the live controls that run on it.
 
@@ -2195,6 +2200,7 @@ class CredentialsCommands(DAPConn):
         Args:
             row_id: The row written.
             revoked: The write disabled or deleted the row.
+            _pending: Optional list filled with the scheduled release tasks when the server supports awaiting them.
 
         Returns:
             ``released``, ``stillHeld``, ``ended`` and the ``controls`` the caller may see, or None when no task
@@ -2216,6 +2222,8 @@ class CredentialsCommands(DAPConn):
                 return False
 
         try:
+            if _pending is not None and callable(getattr(server, 'wait_connection_releases', None)):
+                return server.connection_changed(row_id, revoked=revoked, may_see=may_see, _pending=_pending)
             return server.connection_changed(row_id, revoked=revoked, may_see=may_see)
         except Exception as error:  # noqa: BLE001 - the write stands; its reach is reported in the log
             # The exception's type only: its text could carry what the row holds
@@ -2231,6 +2239,20 @@ class CredentialsCommands(DAPConn):
                     warning(
                         f'The connection change could not be sent to the other server processes ({type(error).__name__})'
                     )
+
+    async def _await_live_controls(self, row_id: str, *, revoked: bool) -> Optional[Dict[str, Any]]:
+        """Reach live controls and wait for scheduled ``release_globals`` frames to finish before replying."""
+        pending: List[Any] = []
+        live = self._reach_live_controls(row_id, revoked=revoked, _pending=pending)
+        if pending:
+            server = getattr(self, '_server', None)
+            wait_fn = getattr(server, 'wait_connection_releases', None)
+            if callable(wait_fn):
+                try:
+                    await wait_fn(row_id, pending)
+                except Exception as error:  # noqa: BLE001 - the write stands; its reach is reported in the log
+                    warning(f'Waiting for live control releases failed ({type(error).__name__})')
+        return live
 
     async def _credentials_update(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2622,7 +2644,7 @@ class CredentialsCommands(DAPConn):
 
         # The live controls on it pick the change up before anything that can fail (the audit write included): by
         # count, and by id only where the caller may see them
-        live = self._reach_live_controls(row.id, revoked=updated.status != 'active')
+        live = await self._await_live_controls(row.id, revoked=updated.status != 'active')
         await _audit(caller, 'update', receipt)
 
         used = await asyncio.to_thread(_used, backend, reach, [updated])
@@ -2677,8 +2699,9 @@ class CredentialsCommands(DAPConn):
         except KeyError:
             raise PermissionError(NOT_YOURS_TO_CHANGE) from None
 
-        # Step 4: no live control keeps using it, before anything that can fail: each one on it is ended
-        live = self._reach_live_controls(row.id, revoked=True)
+        # Step 4: no live control keeps using it, before anything that can fail: each one on it is ended, and the
+        # reply waits for their scheduled releases
+        live = await self._await_live_controls(row.id, revoked=True)
 
         # Step 5: the receipt as soon as the row is gone
         await _audit(caller, 'delete', {'credentialId': row.id, 'type': row.provider, 'scope': row.scope_kind})

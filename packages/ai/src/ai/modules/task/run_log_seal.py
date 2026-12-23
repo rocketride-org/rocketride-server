@@ -397,9 +397,16 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
     Returns:
         The two copies; the same object for a copy where nothing changed.
     """
+    # The shortest held form: a text shorter than it cannot hold one, so it is never scanned
+    if forms:
+        min_len = getattr(forms, '_min_len', None)
+        if min_len is None:
+            min_len = min(len(form) for form in forms)
+    else:
+        min_len = 0
 
     def _seal_str(text: str) -> Tuple[str, str]:
-        spans = held_spans(text, forms) if forms and text else []
+        spans = held_spans(text, forms) if forms and text and len(text) >= min_len else []
         if not spans:
             return text, escape(text)
         return replace_spans(text, spans, lambda _held: MASK), replace_spans(text, spans, seal, escape)
@@ -421,7 +428,7 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
             stack.pop()
             active.discard(id(src))
             continue
-        if isinstance(src, Mapping) and forms and isinstance(raw_key, str) and raw_key:
+        if isinstance(src, Mapping) and forms and isinstance(raw_key, str) and len(raw_key) >= max(min_len, 1):
             # A key holding a held value is masked in both copies: readers never unseal a key
             spans = held_spans(raw_key, forms)
             key = replace_spans(raw_key, spans, lambda _held: MASK) if spans else raw_key
