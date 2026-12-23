@@ -10,10 +10,10 @@
  * Plain React + inline styles using --rr-* theme tokens. No MUI.
  *
  * CSS token mappings (vscode -> rr):
- *   --vscode-charts-blue   -> --rr-chart-blue   (#1976d2)
- *   --vscode-charts-red    -> --rr-chart-red     (#c62828)
- *   --vscode-charts-green  -> --rr-chart-green   (#2e7d32)
- *   --vscode-charts-purple -> --rr-chart-purple  (#9c27b0)
+ *   --vscode-charts-blue   -> --rr-chart-blue
+ *   --vscode-charts-red    -> --rr-chart-red
+ *   --vscode-charts-green  -> --rr-chart-green
+ *   --vscode-charts-purple -> --rr-chart-purple
  *   --vscode-descriptionForeground  -> --rr-text-secondary
  *   --vscode-editorWidget-background -> --rr-bg-widget
  *   --vscode-widget-border -> --rr-border
@@ -62,9 +62,9 @@ interface CompletionsChartProps {
 // =============================================================================
 
 /**
- * Read a CSS custom property from :root, falling back to a default value.
+ * Read a theme token's resolved value from :root (Chart.js paints a canvas, so it needs the colour itself).
  */
-const getCssVar = (name: string, fallback: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+const getCssVar = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 /**
  * Convert a hex color to an rgba string.
@@ -78,16 +78,16 @@ const hexToRgba = (hex: string, alpha: number): string => {
 };
 
 /**
- * Resolve all --rr-* theme colors (with sensible fallbacks).
+ * Resolve all --rr-* theme colors.
  */
 const getThemeColors = () => {
-	const chartBlue = getCssVar('--rr-chart-blue', '#1976d2');
-	const chartRed = getCssVar('--rr-chart-red', '#c62828');
-	const chartGreen = getCssVar('--rr-chart-green', '#2e7d32');
-	const chartPurple = getCssVar('--rr-chart-purple', '#9c27b0');
-	const chartOrange = getCssVar('--rr-chart-orange', '#ff9800');
-	const foreground = getCssVar('--rr-text-secondary', 'rgba(204, 204, 204, 0.6)');
-	const gridColor = 'rgba(128, 128, 128, 0.1)';
+	const chartBlue = getCssVar('--rr-chart-blue');
+	const chartRed = getCssVar('--rr-chart-red');
+	const chartGreen = getCssVar('--rr-chart-green');
+	const chartPurple = getCssVar('--rr-chart-purple');
+	const chartOrange = getCssVar('--rr-chart-orange');
+	const foreground = getCssVar('--rr-text-secondary');
+	const gridColor = getCssVar('--rr-border');
 
 	return {
 		blue: chartBlue,
@@ -102,10 +102,11 @@ const getThemeColors = () => {
 		orangeFill: hexToRgba(chartOrange, 0.15),
 		foreground,
 		gridColor,
-		tooltipBg: getCssVar('--rr-bg-widget', '#ffffff'),
-		tooltipBorder: getCssVar('--rr-border', '#e0e0e0'),
-		tooltipForeground: getCssVar('--rr-text-primary', '#1e1e1e'),
-		white: '#ffffff',
+		tooltipBg: getCssVar('--rr-bg-widget'),
+		tooltipBorder: getCssVar('--rr-border'),
+		tooltipForeground: getCssVar('--rr-text-primary'),
+		// Ring round a hovered point: the card surface, so the point lifts off its line
+		white: getCssVar('--rr-bg-card'),
 	};
 };
 

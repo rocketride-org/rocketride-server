@@ -273,8 +273,8 @@ export interface AppErrorRow {
 
 /** Watch/build state for the DEV badge over the preview. */
 export interface WatchStatus {
-	/** Watch state word. */
-	state: 'idle' | 'installing' | 'building' | 'ok' | 'error';
+	/** Watch state word. `held`: nothing was built because the preview waits for the user's Reload preview. */
+	state: 'idle' | 'installing' | 'building' | 'ok' | 'held' | 'error';
 	/** Last build duration in ms, when known. */
 	durationMs?: number;
 	/** Where the dev bundle is served from ("localhost:3011"). */
@@ -283,6 +283,7 @@ export interface WatchStatus {
 	 * WHY the state is 'error', human-readable ("Not connected to a
 	 * RocketRide server — ...", the failing pnpm line, ...). Every error
 	 * producer must supply one: "see the log" is not an error message.
+	 * For 'held', what the preview waits for.
 	 */
 	reason?: string;
 }

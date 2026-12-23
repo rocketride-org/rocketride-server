@@ -45,6 +45,7 @@ const styles: Record<string, CSSProperties> = {
 		flex: 1,
 		width: '100%',
 		border: 'none',
+		// Literal (pending the owner): the backdrop of the light intro document, whose own palette the tokens cannot reach (see shared/tools/introStyle.ts)
 		background: '#ffffff',
 	},
 	invalid: {
