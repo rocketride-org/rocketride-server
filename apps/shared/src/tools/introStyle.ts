@@ -32,6 +32,8 @@
 // Browser floor: Chrome 81 / Safari 13 (no :has, aspect-ratio, color-mix).
 // =============================================================================
 
+// Literal palette (pending the owner): these pages render in a sandboxed srcdoc iframe (and a VS Code
+// webview) where the --rr-* tokens do not reach; theming them needs the tokens injected into the srcdoc.
 /** The intro pages' shared CSS (the contents of a <style> element). */
 export const INTRO_STYLE = `
   :root {
