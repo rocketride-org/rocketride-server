@@ -1,5 +1,6 @@
 """Tests for ALLOWED_MODULES allowlist and WebServer.use() validation."""
 
+import contextlib
 import logging
 import os
 import signal
@@ -92,7 +93,11 @@ class TestAccessLogRedaction:
             shutdown_ran.set()
 
         ws = WebServer(config={'host': '127.0.0.1', 'port': 0}, on_shutdown=on_shutdown, load_env=False)
+        # No signal handlers: under the engine the saved SIGTERM handler cannot be restored
+        # (_build_signal_safe_capture skips it), so this stopped server's handle_exit would stay
+        # installed, and sse_starlette, which reads SIGTERM's handler, would end every later SSE stream
         ws.server.install_signal_handlers = lambda: None
+        ws.server.capture_signals = contextlib.nullcontext
 
         async def stuck_start():
             in_flight.set()
