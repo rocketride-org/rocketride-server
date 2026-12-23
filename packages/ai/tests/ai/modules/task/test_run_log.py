@@ -2128,3 +2128,32 @@ async def test_store_write_failures_emit_server_warnings(istore, spool_root, mon
 
     assert any('upload of segment' in w and 'read-only store' in w for w in warnings)
     assert any('control write failed' in w and 'read-only store' in w for w in warnings)
+
+
+@pytest.mark.asyncio
+async def test_a_version_move_is_one_restart_marker_in_the_chapter_it_happens_in(istore, spool_root):
+    """R01-C11-03-b1. The marker comes after everything offered, names ids and versions only, and starts no chapter."""
+    from types import SimpleNamespace
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    chapter = writer.chapter_begin_seq
+    writer.append({'type': 'event', 'event': 'output', 'body': {'eventTime': 1000.0, 'logSeq': 500, 'output': 'x'}})
+    # A status the log samples away went to clients under its number all the same
+    for seq in (501, 502):
+        writer.append({'type': 'event', 'event': 'apaevt_status_update', 'body': {'eventTime': 5000.0, 'logSeq': seq}})
+    assert (writer.last_seq, writer.last_offered_seq) == (501, 502)
+    move = {'user': 'user-1', 'controlId': '=control/1', 'fromVersion': 1, 'toVersion': 2}
+    control = SimpleNamespace(unlogged_moves=[move])
+
+    run_log.record_moves(control, writer)
+    run_log.record_moves(control, writer)
+
+    markers = [e['body'] for e in read_spool_lines(spool_root) if e['body'].get('action') == 'restart']
+    assert [{k: v for k, v in m.items() if k not in ('eventTime', 'logSeq')} for m in markers] == [
+        {'action': 'restart', **move}
+    ]
+    assert markers[0]['logSeq'] == writer.last_seq == 503 and writer.chapter_begin_seq == chapter
+    assert await writer.end_run('ok') is True
+    control_file = stored_control(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(control_file['chapters']) == 1 and control.unlogged_moves == []
