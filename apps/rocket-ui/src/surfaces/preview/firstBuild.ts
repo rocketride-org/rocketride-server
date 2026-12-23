@@ -21,13 +21,15 @@ export const STARTER_MARK = 'Edit src/App.tsx and save';
 export type FirstBuildView = 'working' | 'needs-you' | 'held' | 'failed' | 'stopped' | 'empty' | 'unread' | 'unloaded';
 
 /** What to show over the app; null shows the app. A half-written version that builds stays covered until the turn ends. */
-export function firstBuildView(o: { starter: boolean; running: boolean; asking: boolean; talked: boolean; unread?: boolean; unloaded?: boolean; unbuilt?: boolean; watch: WatchStatus['state'] }): FirstBuildView | null {
+export function firstBuildView(o: { starter: boolean; running: boolean; asking: boolean; talked: boolean; unread?: boolean; unloaded?: boolean; unbuilt?: boolean; ran?: boolean; watch: WatchStatus['state'] }): FirstBuildView | null {
 	if (o.asking) return 'needs-you';
 	if (o.running) return 'working';
 	if (o.starter && o.unread) return o.unloaded ? 'unloaded' : 'unread';
 	if (o.starter) return o.talked ? 'stopped' : 'empty';
 	// what runs is still the starter page: the agent's version waits for the person
 	if (o.unbuilt && o.watch === 'ok') return 'held';
+	// the person ran it: its page is loading, and the build comes next
+	if (o.ran && o.watch === 'idle') return 'working';
 	// idle: nothing is building, so there is nothing to wait for
 	if (o.watch === 'ok' || o.watch === 'idle') return null;
 	return o.watch === 'held' ? 'held' : o.watch === 'error' ? 'failed' : 'working';

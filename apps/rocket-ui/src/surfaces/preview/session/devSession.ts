@@ -814,6 +814,11 @@ export class WebDevSession {
 		return this.unbuilt;
 	}
 
+	/** The build's status, as the watch feed last said it. */
+	get watch(): WatchStatus {
+		return this.watchStatus;
+	}
+
 	/** Whether the session adopts file changes on its own (false: held, it builds only through an approved catch-up). */
 	get adoptsExternalChanges(): boolean {
 		return this.adoptsOnItsOwn;
@@ -1396,7 +1401,8 @@ export class WebDevSession {
 
 		// step: a foreign BINARY change never becomes a model — record the
 		// entry (new assets appear in the tree) and drop stale cached bytes;
-		// a binary ICON still re-registers through a rebuild
+		// a binary ICON still re-registers through a rebuild. No other is noted
+		// as unbuilt: no build links binaries
 		if (!isTextFile(path)) {
 			this.vfs.invalidate(path);
 			this.vfs.upsert(path, 'file');

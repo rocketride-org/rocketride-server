@@ -555,7 +555,7 @@ const AppBuilderProvider: React.FC<{
 						}
 					/>
 				</div>
-				<FirstBuildCover build={firstBuild} name={app.name} onRun={reloadPreview} />
+				<FirstBuildCover build={firstBuild} name={app.name} />
 			</div>
 		</div>
 	);

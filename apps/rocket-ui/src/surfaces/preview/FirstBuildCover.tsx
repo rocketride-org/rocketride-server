@@ -70,12 +70,14 @@ export interface FirstBuild {
 	view: FirstBuildView | null;
 	steps: BuildStep[];
 	startedAt?: number;
-	/** The app runs something other than the starter page, so the person may look at it early. */
+	/** What runs, or is about to, is not the starter page, so the person may look at it early. */
 	canShow: boolean;
 	/** The first version came up while its building was watched; not when the person asked to see the app early. */
 	finished: boolean;
 	/** Shows the app now, whatever it is. */
 	show(): void;
+	/** Runs the agent's version, the person's own approval: it stays covered until that is up. */
+	run(): void;
 }
 
 /**
@@ -91,6 +93,7 @@ export function useFirstBuild(on: boolean, appId: string, folder: string | undef
 	// true from the starter page until the app is shown
 	const [covered, setCovered] = useState(false);
 	const shown = useRef(false);
+	const [ran, setRan] = useState(false);
 	const [watch, setWatch] = useState<WatchStatus['state']>('idle');
 
 	useEffect(() => host?.subscribeWatch?.((status) => setWatch(status.state)), [host]);
@@ -125,7 +128,11 @@ export function useFirstBuild(on: boolean, appId: string, folder: string | undef
 		shown.current = true;
 		setCovered(false);
 	};
-	const view = covered ? firstBuildView({ starter, ...chat, talked: chat.messages.some((m) => m.sender === 'user'), unbuilt, watch }) : null;
+	const run = (): void => {
+		setRan(true);
+		host?.reloadPreview?.();
+	};
+	const view = covered ? firstBuildView({ starter, ...chat, talked: chat.messages.some((m) => m.sender === 'user'), unbuilt, ran, watch }) : null;
 	const [done, setDone] = useState(false);
 	const finished = on && covered && view === null;
 	useEffect(() => {
@@ -133,7 +140,7 @@ export function useFirstBuild(on: boolean, appId: string, folder: string | undef
 		setDone(true);
 		show();
 	}, [finished]);
-	return { view: on ? view : null, finished: finished || (on && done), steps: buildSteps(chat.messages, chat.running), startedAt: chat.startedAt, canShow: !starter && !unbuilt && watch === 'ok', show };
+	return { view: on ? view : null, finished: finished || (on && done), steps: buildSteps(chat.messages, chat.running), startedAt: chat.startedAt, canShow: !starter && !unbuilt && (watch === 'ok' || (ran && watch === 'idle')), show, run };
 }
 
 // =============================================================================
@@ -249,11 +256,9 @@ const Clock: React.FC<{ since: number }> = ({ since }) => {
 export interface FirstBuildCoverProps {
 	build: FirstBuild;
 	name: string;
-	/** Runs the agent's changes: the person's own approval. */
-	onRun: () => void;
 }
 
-export const FirstBuildCover: React.FC<FirstBuildCoverProps> = ({ build, name, onRun }) => {
+export const FirstBuildCover: React.FC<FirstBuildCoverProps> = ({ build, name }) => {
 	// step: when the app takes over, the last view stays for the planet's hop and the fade
 	const [last, setLast] = useState(build.view);
 	if (build.view && build.view !== last) setLast(build.view);
@@ -328,7 +333,7 @@ export const FirstBuildCover: React.FC<FirstBuildCoverProps> = ({ build, name, o
 			<div style={styles.actions}>
 				{working && build.startedAt !== undefined && <Clock since={build.startedAt} />}
 				{view === 'held' && !leaving && (
-					<Button variant="primary" small onClick={onRun}>
+					<Button variant="primary" small onClick={build.run}>
 						Run it
 					</Button>
 				)}
