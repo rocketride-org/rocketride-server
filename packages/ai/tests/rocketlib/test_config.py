@@ -763,26 +763,68 @@ class TestSelectorParams:
         assert info.value.problems['nope'] == 'is not a config key of this node'
         assert 'must be <= 20.0' in info.value.problems['criticalThreshold']
 
-    def test_reresolution_is_cached_per_params_map(self, view, monkeypatch):
+    def test_reresolution_is_cached_per_selector_values(self, view, monkeypatch):
         import rocketlib.config as config_module
 
         calls = []
+        index_calls = []
         resolve = config_module.resolveConfig
+        index_fn = config_module._index_schema
 
         def counting(*args, **kwargs):
             calls.append(1)
             return resolve(*args, **kwargs)
 
+        def counting_index(*args, **kwargs):
+            index_calls.append(1)
+            return index_fn(*args, **kwargs)
+
         monkeypatch.setattr(config_module, 'resolveConfig', counting)
+        monkeypatch.setattr(config_module, '_index_schema', counting_index)
+
         first = view.overlay({'method': 'iqr'})
         again = view.overlay({'method': 'iqr'})
         other = view.overlay({'method': 'iqr', 'iqr.sensitivity': 0.7})
+        another = view.overlay({'method': 'iqr', 'iqr.sensitivity': 0.9, 'criticalThreshold': 6.0})
         assert first.to_dict() == again.to_dict()
         assert other.sensitivity == 0.7
-        assert len(calls) == 2, 'one resolution per distinct params map'
+        assert (another.sensitivity, another.criticalThreshold) == (0.9, 6.0)
+        assert len(calls) == 1, 'varying non-selector params must reuse the selector branch cache'
+        assert len(index_calls) == 0, 're-resolution must reuse the cached schema index'
+
+        # Switching to a different selector value triggers a second resolution (still reusing the index)
+        switched = view.overlay({'method': 'z_score', 'criticalThreshold': 4.5})
+        assert (switched.method, switched.criticalThreshold) == ('z_score', 4.5)
+        assert len(calls) == 2
+        assert len(index_calls) == 0
+
         # A plain overlay (no selector among the params) never re-resolves
         view.overlay({'criticalThreshold': 5.0})
         assert len(calls) == 2
+
+    def test_reresolution_handles_required_param_leaf_supplied_with_selector(self, monkeypatch):
+        """A branch with a required param leaf (no stored/default value) resolves when supplied per-call and caches."""
+        import rocketlib.config as config_module
+
+        schema = copy.deepcopy(DETECTOR)
+        schema['params'] = list(schema['params']) + [{'field': 'iqr.quantiles', 'type': 'integer'}]
+        bare = resolveConfig(schema, {})
+
+        # Omitting the required leaf still fails naming the selector
+        with pytest.raises(ConfigError) as info:
+            bare.overlay({'method': 'iqr'})
+        assert list(info.value.problems) == ['method']
+
+        calls = []
+        resolve = config_module.resolveConfig
+        monkeypatch.setattr(config_module, 'resolveConfig', lambda *a, **kw: (calls.append(1), resolve(*a, **kw))[1])
+
+        s1 = bare.overlay({'method': 'iqr', 'iqr.quantiles': 4})
+        s2 = bare.overlay({'method': 'iqr', 'iqr.quantiles': 8})
+        assert s1.quantiles == 4
+        assert s2.quantiles == 8
+        # Second call with a different value for the same required param key hits the fallback cache
+        assert len(calls) == 2  # 1 failed selector-only attempt + 1 succeeded fallback on s1; 0 on s2
 
     def test_scalar_array_items_are_validated(self, view):
         assert view.overlay({'frames': [1, 456, 712]}).frames == [1, 456, 712]
@@ -1295,3 +1337,194 @@ class TestPattern:
         problems = str(refused.value)
         assert problems.count('at most 24 characters') == 1, problems
         assert 'must have the form' not in problems, problems
+
+
+def test_array_over_max_items_short_circuits_without_validating_elements():
+    """Regression for R09-C07-04-b1: exceeding maxItems fails in O(1) without scanning all elements.
+
+    Counts reads of the elements instead of timing the call: over the cap no element and no
+    iteration of the array is touched; at the cap the same counters see the elements validated.
+    """
+    touched = [0]
+
+    class CountedElement(dict):
+        """An object element that counts every read of its fields."""
+
+        def __getitem__(self, key):
+            touched[0] += 1
+            return super().__getitem__(key)
+
+        def get(self, *args):
+            touched[0] += 1
+            return super().get(*args)
+
+        def items(self):
+            touched[0] += 1
+            return super().items()
+
+        def keys(self):
+            touched[0] += 1
+            return super().keys()
+
+        def __iter__(self):
+            touched[0] += 1
+            return super().__iter__()
+
+        def __contains__(self, key):
+            touched[0] += 1
+            return super().__contains__(key)
+
+    class CountedList(list):
+        """An array that counts every iteration and indexed read of it."""
+
+        def __iter__(self):
+            touched[0] += 1
+            return super().__iter__()
+
+        def __getitem__(self, index):
+            touched[0] += 1
+            return super().__getitem__(index)
+
+    object_array_schema = {
+        'properties': [
+            {
+                'name': 'fields',
+                'path': 'fields',
+                'type': 'array',
+                'maxItems': 32,
+                'item': {
+                    'type': 'object',
+                    'properties': [
+                        {'name': 'column', 'type': 'string', 'minLength': 2, 'required': True},
+                        {'name': 'type', 'type': 'string', 'enum': ['text', 'number']},
+                    ],
+                },
+            }
+        ]
+    }
+    scalar_array_schema = {
+        'properties': [
+            {
+                'name': 'frames',
+                'path': 'frames',
+                'type': 'array',
+                'maxItems': 10,
+                'item': {'type': 'integer', 'minimum': 0},
+            }
+        ]
+    }
+
+    bad_objects = CountedList(CountedElement({'column': 'a', 'type': 'bad', 'extra': 1}) for _ in range(100_000))
+    bad_scalars = CountedList(['not-an-int'] * 100_000)
+
+    with pytest.raises(ConfigError) as obj_refused:
+        resolveConfig(object_array_schema, {'fields': bad_objects})
+    with pytest.raises(ConfigError) as scalar_refused:
+        resolveConfig(scalar_array_schema, {'frames': bad_scalars})
+
+    assert str(obj_refused.value) == '"fields" must have at most 32 items'
+    assert str(scalar_refused.value) == '"frames" must have at most 10 items'
+    assert touched[0] == 0, f'{touched[0]} element reads before the maxItems refusal'
+
+    # At maxItems, element validation still runs as before, and the counters see it
+    with pytest.raises(ConfigError, match=r'"fields\[0\]\.column"'):
+        resolveConfig(
+            object_array_schema, {'fields': [CountedElement({'column': 'a', 'type': 'text'}) for _ in range(32)]}
+        )
+    assert touched[0] > 0
+    touched[0] = 0
+    with pytest.raises(ConfigError, match=r'"frames\[0\]"'):
+        resolveConfig(scalar_array_schema, {'frames': CountedList(['bad'] * 10)})
+    assert touched[0] > 0
+
+
+def test_array_without_max_items_enforces_default_cap_and_overlay_cap():
+    """Regression for R09-C07-04-b2: unbounded array leaves enforce _MAX_ARRAY_ITEMS in resolveConfig and overlay."""
+    from rocketlib.config import _MAX_ARRAY_ITEMS
+
+    unbounded_schema = {
+        'properties': [
+            {
+                'name': 'skills',
+                'path': 'skills',
+                'type': 'array',
+                'item': {
+                    'type': 'object',
+                    'properties': [{'name': 'skillName', 'type': 'string', 'required': True}],
+                },
+            }
+        ],
+        'params': [{'field': 'skills'}],
+    }
+
+    # At default cap resolves cleanly
+    at_cap = [{'skillName': 's'}] * _MAX_ARRAY_ITEMS
+    view = resolveConfig(unbounded_schema, {'skills': at_cap})
+    assert len(view['skills']) == _MAX_ARRAY_ITEMS
+
+    # Over default cap is refused in O(1)
+    over_cap = [{'skillName': 's'}] * (_MAX_ARRAY_ITEMS + 1)
+    with pytest.raises(ConfigError, match=f'"skills" must have at most {_MAX_ARRAY_ITEMS} items'):
+        resolveConfig(unbounded_schema, {'skills': over_cap})
+
+    # Runtime overlay refuses oversized arrays before deep-copying
+    with pytest.raises(ConfigError, match=f'"skills" must have at most {_MAX_ARRAY_ITEMS} items'):
+        view.overlay({'skills': [{'skillName': 's'}] * 100_000})
+
+
+def test_schema_index_tracks_has_reserved_accurately():
+    """Regression for R09-C07-04-b2: _Schema.has_reserved distinguishes nodes with and without reserved rules."""
+    from rocketlib.config import _index_schema
+
+    plain = {'properties': [{'name': 'name', 'path': 'name', 'type': 'string'}]}
+    assert _index_schema(plain).has_reserved is False
+
+    nested_reserved = {
+        'properties': [
+            {
+                'name': 'lanes',
+                'path': 'lanes',
+                'type': 'array',
+                'item': {
+                    'type': 'object',
+                    'properties': [
+                        {
+                            'name': 'laneName',
+                            'type': 'string',
+                            'reserved': {'values': ['metadata'], 'message': '{keys} reserved ({reserved})'},
+                        }
+                    ],
+                },
+            }
+        ]
+    }
+    assert _index_schema(nested_reserved).has_reserved is True
+
+
+def test_resolve_config_caps_problem_count_and_message_size():
+    """Regression for R07-C07-03-b1: thousands of unknown keys produce a bounded ConfigError."""
+    from rocketlib.config import _MAX_ERROR_CHARS, _MAX_PROBLEMS
+
+    schema = {'properties': [{'name': 'name', 'path': 'name', 'type': 'string'}]}
+
+    # Exact cap emits no truncation marker
+    exact_unknown = {f'k{i}': i for i in range(_MAX_PROBLEMS)}
+    with pytest.raises(ConfigError) as exact_refused:
+        resolveConfig(schema, exact_unknown)
+    assert str(exact_refused.value).count('unknown config key') == _MAX_PROBLEMS
+    assert 'additional problems omitted' not in str(exact_refused.value)
+
+    many_unknown = {f'k{i}': i for i in range(5000)}
+    with pytest.raises(ConfigError) as refused:
+        resolveConfig(schema, many_unknown)
+    msg = str(refused.value)
+    assert msg.count('unknown config key') == _MAX_PROBLEMS
+    assert 'additional problems omitted' in msg
+    assert len(msg) <= _MAX_ERROR_CHARS + 64
+
+    # Huge single unknown key name is also bounded by _MAX_ERROR_CHARS
+    huge_key = {'x' * (_MAX_ERROR_CHARS * 2): 1}
+    with pytest.raises(ConfigError) as huge_refused:
+        resolveConfig(schema, huge_key)
+    assert len(str(huge_refused.value)) <= _MAX_ERROR_CHARS + 64
+    assert 'additional problems omitted' in str(huge_refused.value)
