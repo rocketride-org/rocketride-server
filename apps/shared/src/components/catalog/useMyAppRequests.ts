@@ -12,7 +12,7 @@
 // after its own ask or cancel. Admins, signed-out viewers and servers that
 // take no requests load nothing.
 //
-// Keep in step with packages/shell/src/modules/requests/myRequests.ts.
+// Keep in step with ../requests/myRequests.ts.
 // =============================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react';

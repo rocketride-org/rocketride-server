@@ -32,7 +32,7 @@ import { IIconProps } from './types';
  * @param props - Standard icon props for controlling color, size, style, and opacity.
  */
 const CodeIcon: FunctionComponent<IIconProps> = ({
-	color = '#000',
+	color = 'var(--rr-text-primary)',
 	height = '18',
 	style,
 	width = '22',

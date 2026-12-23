@@ -32,6 +32,7 @@ import { IIconProps } from './types';
  * @param props - Standard icon props for controlling color, size, style, and opacity.
  */
 const ConfigIcon: FunctionComponent<IIconProps> = ({
+	// Literal: part of a fixed multi-colour illustration (white cut-outs inside the SVG); no theme token
 	color = '#c0c1ca',
 	height = '20',
 	style,
