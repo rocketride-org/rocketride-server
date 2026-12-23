@@ -36,6 +36,7 @@
  * does not move.
  */
 
+import { lineCounts } from '../../../utils/lineDiff';
 import { getMediaInfo } from '../../../utils/mediaTypes';
 import { envFileKind, isEnvFile } from '../../vfs/envFiles';
 import { sha256Hex } from '../../vfs/hash';
@@ -264,6 +265,14 @@ const SECRET_CHECK_MAX_FILES = 5_000;
 const SECRET_CHECK_MAX_CHARS = WRITE_MAX_BYTES;
 
 /**
+ * Whether content is text Undo can put back and lines can be counted in. The store decodes every file as UTF-8, so a
+ * binary file still reads as a string, with NUL or U+FFFD characters in it.
+ */
+function isText(content: unknown): content is string {
+	return typeof content === 'string' && !content.includes('\0') && !content.includes('\uFFFD');
+}
+
+/**
  * Whether the key check reads a file: text by extension (the search set, or any extension the viewer
  * opens inline as text, which includes no extension at all, `.npmrc` and `.ini`). Images, media and
  * archives are not read.
@@ -360,6 +369,8 @@ export interface TrackedFile {
 	change?: FileChange;
 	/** The path a renamed file came from. */
 	from?: string;
+	/** Lines the run added and removed in it; null once unknown (not text, too big), and it stays unknown. Unset when never counted. */
+	lines?: { added: number; removed: number } | null;
 }
 
 /** The files one run read or changed. It keeps no file content. */
@@ -420,6 +431,8 @@ export class FileTracker {
 			file.readHash = undefined;
 			file.storedHash = undefined;
 			file.from = undefined;
+			// step: what the run counted before is not what the delete removed; a file's own delete counts again (count), a folder's does not
+			file.lines = undefined;
 		}
 		// step: a file the folder held that the run never read is deleted too, with a row of its own, so the folder coming back does not hide it
 		for (const file of held) if (!this.files.has(file) && !created.has(file)) this.files.set(file, { path: file, change: 'deleted', readVersion: version });
@@ -454,11 +467,25 @@ export class FileTracker {
 		return [...this.files.values()].filter((file) => file.change !== 'deleted' && file.readVersion !== undefined && file.readVersion < vfs.version(file.path));
 	}
 
-	/** What the run changed, one row per file, in the order first seen. */
-	changes(): Array<{ path: string; change: FileChange; from?: string }> {
-		const out: Array<{ path: string; change: FileChange; from?: string }> = [];
-		for (const { path, change, from } of this.files.values()) {
-			if (change !== undefined) out.push(from === undefined ? { path, change } : { path, change, from });
+	/**
+	 * Counts lines on a changed file.
+	 *
+	 * @param delta - The lines a change added and removed; undefined when they cannot be known, which makes the file's counts unknown for good.
+	 * @param net - The delta is the file's whole change this turn (taken against what it held before the turn), so it replaces the counts; else it adds to them.
+	 */
+	count(path: string, delta: { added: number; removed: number } | undefined, net: boolean): void {
+		const file = this.files.get(path);
+		if (!file || file.change === undefined || file.lines === null) return;
+		if (!delta) file.lines = null;
+		else if (net || !file.lines) file.lines = { ...delta };
+		else file.lines = { added: file.lines.added + delta.added, removed: file.lines.removed + delta.removed };
+	}
+
+	/** What the run changed, one row per file, in the order first seen, with its line counts when they are known. */
+	changes(): Array<{ path: string; change: FileChange; from?: string; added?: number; removed?: number }> {
+		const out: Array<{ path: string; change: FileChange; from?: string; added?: number; removed?: number }> = [];
+		for (const { path, change, from, lines } of this.files.values()) {
+			if (change !== undefined) out.push({ path, change, ...(from === undefined ? {} : { from }), ...(lines ? { added: lines.added, removed: lines.removed } : {}) });
 		}
 		return out;
 	}
@@ -921,7 +948,26 @@ export class FilesystemTools extends AgentToolkit {
 		}
 		this.tracker.wrote(path, mine, await sha256Hex(content), existed);
 		await this.undo.landed(path, before, expect, { version: mine, content });
+		// a file that held something not text has `before` null, as a new one does: its counts are unknown
+		this.countChange(path, existed && before === null ? undefined : before, content);
 		return mine;
+	}
+
+	/**
+	 * Counts a landed change's lines on the tracker. While Undo keeps what the file held before the turn, the count is
+	 * the net change against that (an edit and its revert count 0, a delete counts what the file had); otherwise this
+	 * change's own lines add to what was counted, an estimate once Undo is unavailable (renamed files count this way too).
+	 *
+	 * @param before - What the change replaced (null: no file); undefined when it was not text, so the counts are unknown.
+	 * @param after - What it left (null: deleted).
+	 */
+	private countChange(path: string, before: string | null | undefined, after: string | null): void {
+		const change = this.tracker.get(path)?.change;
+		if (change === undefined) return;
+		if (before === undefined || (after !== null && !isText(after))) return this.tracker.count(path, undefined, true);
+		const base = this.undo.base(path);
+		if (typeof base === 'string' || (base === null && change === 'added')) return this.tracker.count(path, lineCounts(base, after), true);
+		this.tracker.count(path, lineCounts(before, after), change === 'deleted');
 	}
 
 	/**
@@ -930,7 +976,7 @@ export class FilesystemTools extends AgentToolkit {
 	 * cannot be undone.
 	 */
 	private undoText(content: unknown): string | null {
-		if (typeof content === 'string' && !content.includes('\0') && !content.includes('\uFFFD')) return content;
+		if (isText(content)) return content;
 		this.undo.unavailable('this turn changed a file that is not text');
 		return null;
 	}
@@ -1328,6 +1374,8 @@ export class FilesystemTools extends AgentToolkit {
 		}
 		this.tracker.deleted(path, mine, held);
 		if (read && before !== null) await this.undo.landed(path, before, from, { version: mine, content: null }, read.version);
+		// a file's delete counts the lines it removed; a folder's leaves its files uncounted
+		if (type === 'file') this.countChange(path, read && before !== null ? before : undefined, null);
 		return `Deleted ${path}.`;
 	}
 

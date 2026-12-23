@@ -65,12 +65,15 @@ def _error_envelope(e: Exception) -> Dict[str, Any]:
         e: The failure.
 
     Returns:
-        ``{status: 'Error', error: {message, file?, lineno?, code?}}``.
+        ``{status: 'Error', error: {message, file?, lineno?, code?, mayHaveRun?}}``.
     """
     envelope = formatException(e).model_dump()
     code = getattr(e, 'code', None)
     if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
         envelope['error']['code'] = code
+        # Whether it may have run in part: sending it again is then the caller's decision
+        if (getattr(e, 'dap_result', None) or {}).get('mayHaveRun') is True:
+            envelope['error']['mayHaveRun'] = True
     return envelope
 
 
