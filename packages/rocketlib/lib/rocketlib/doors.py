@@ -174,7 +174,7 @@ class DoorQueryError(DoorError):
     - ``no_transaction_work``: a commit or rollback with no transaction open,
       where work of the last one may already be in the database;
     - ``generated_in_transaction``: a generated query while a transaction is open;
-    - ``overflow``: a result over ``max_rows`` or 1 MiB, its unit rolled back;
+    - ``overflow``: a result over ``max_rows`` or 16 MiB, its unit rolled back;
     - ``timeout``: a statement over its timeout, its unit rolled back;
 
     ``cursor_gone`` and ``busy`` were kinds of the doors before they moved
@@ -207,7 +207,7 @@ class DoorMemoryError(DoorQueryError):
 
     The doors kept a memory budget for results before they moved onto the task's
     connection, and a statement that budget held back was answered with
-    this class. There is no budget now: a reply is 1 MiB at most, and a
+    this class. There is no budget now: a reply is 16 MiB at most, and a
     result that does not fit is a ``DoorQueryError`` of kind ``overflow``.
     It stays a ``DoorQueryError``, so every ``except`` that names either
     class reads as before.
@@ -1796,7 +1796,7 @@ class NodeDatabase(_TransactionDoor):
         Raises:
             DoorRefused: The scope or its target was refused.
             DoorQueryError: The database refused the statement, or the result
-                was over ``max_rows`` or 1 MiB (``overflow``) or the statement
+                was over ``max_rows`` or 16 MiB (``overflow``) or the statement
                 over its timeout (``timeout``); a unit of its own is rolled back.
         """
         body = self._call(
@@ -1944,7 +1944,7 @@ class NodeVector(_TransactionDoor):
 
     The calls that return chunks (``search``, ``keyword``, ``get``) leave each
     chunk's embedding out unless ``with_embeddings=True`` asks for it:
-    the reply's 1 MiB cap is spent on what the node reads.
+    the reply's 16 MiB cap is spent on what the node reads.
 
     Every operation is a transaction of its own, unless ``begin`` opened one
     (an upsert sliced into several calls): then the operations run in it

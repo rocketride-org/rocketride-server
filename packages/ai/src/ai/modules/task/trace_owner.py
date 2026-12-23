@@ -38,6 +38,7 @@ ops stream, never to the next holder of the reused slot.
 """
 
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -109,10 +110,14 @@ class TraceOwners:
         """Start empty."""
         # traceId -> owner, for every binding currently open
         self._live: Dict[str, TraceOwner] = {}
-        # traceId -> (owner, released_at) for bindings closed within the grace
-        self._released: Dict[str, tuple] = {}
-        # traceId -> forgotten_at for trees whose owning control was removed
-        self._forgotten: Dict[str, float] = {}
+        # traceId -> (owner, released_at) in OrderedDict insertion order so
+        # head peek and popitem(last=False) are strictly O(1) without dict tombstones
+        self._released: 'OrderedDict[str, Tuple[TraceOwner, float]]' = OrderedDict()
+        self._last_released_at: float = float('-inf')
+        self._released_ordered: bool = True
+        # traceId -> forgotten_at for trees whose owning control was removed, oldest first like _released
+        self._forgotten: 'OrderedDict[str, float]' = OrderedDict()
+        self._forgotten_ordered: bool = True
 
     def claim(
         self,
@@ -179,6 +184,13 @@ class TraceOwners:
         now = time.monotonic() if now is None else now
         owner = self._live.pop(trace_id, None)
         if owner is not None:
+            # Pop before inserting so a re-released trace_id moves to the tail
+            # and preserves monotonic timestamp order across self._released.
+            self._released.pop(trace_id, None)
+            if now < self._last_released_at:
+                self._released_ordered = False
+            else:
+                self._last_released_at = now
             self._released[trace_id] = (owner, now)
         # Every release sweeps what the grace has already retired, so the
         # released set never outgrows one grace window of closes
@@ -227,11 +239,34 @@ class TraceOwners:
         Args:
             now: ``time.monotonic()``.
         """
+        if not self._released and not self._forgotten:
+            return
         now = time.monotonic() if now is None else now
-        for trace_id in [t for t, (_owner, at) in self._released.items() if now - at >= CONST_BINDING_GRACE_SECONDS]:
-            self._released.pop(trace_id, None)
-        for trace_id in [t for t, at in self._forgotten.items() if now - at >= CONST_BINDING_GRACE_SECONDS]:
-            self._forgotten.pop(trace_id, None)
+        if self._released_ordered:
+            while self._released:
+                _trace_id, (_owner, at) = next(iter(self._released.items()))
+                if now - at < CONST_BINDING_GRACE_SECONDS:
+                    break
+                self._released.popitem(last=False)
+        else:
+            for trace_id in [
+                t for t, (_owner, at) in self._released.items() if now - at >= CONST_BINDING_GRACE_SECONDS
+            ]:
+                self._released.pop(trace_id, None)
+        if not self._released:
+            self._last_released_at = float('-inf')
+            self._released_ordered = True
+        if self._forgotten_ordered:
+            while self._forgotten:
+                _trace_id, at = next(iter(self._forgotten.items()))
+                if now - at < CONST_BINDING_GRACE_SECONDS:
+                    break
+                self._forgotten.popitem(last=False)
+        else:
+            for trace_id in [t for t, at in self._forgotten.items() if now - at >= CONST_BINDING_GRACE_SECONDS]:
+                self._forgotten.pop(trace_id, None)
+        if not self._forgotten:
+            self._forgotten_ordered = True
 
     def forget_control(self, control_key: str, now: Optional[float] = None) -> None:
         """
@@ -248,11 +283,22 @@ class TraceOwners:
         now = time.monotonic() if now is None else now
         for trace_id in [t for t, o in self._live.items() if o.control_key == control_key]:
             self._live.pop(trace_id, None)
-            self._forgotten[trace_id] = now
+            self._forget(trace_id, now)
         for trace_id in [t for t, (o, _at) in self._released.items() if o.control_key == control_key]:
             self._released.pop(trace_id, None)
-            self._forgotten[trace_id] = now
+            self._forget(trace_id, now)
+        if not self._released:
+            self._last_released_at = float('-inf')
+            self._released_ordered = True
         self.sweep(now)
+
+    def _forget(self, trace_id: str, now: float) -> None:
+        """Remember a removed control's tree for the grace window, keeping ``_forgotten`` oldest first."""
+        self._forgotten.pop(trace_id, None)
+        last = next(reversed(self._forgotten.values()), None)
+        if last is not None and now < last:
+            self._forgotten_ordered = False
+        self._forgotten[trace_id] = now
 
     def is_forgotten(self, trace_id: str, now: Optional[float] = None) -> bool:
         """

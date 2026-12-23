@@ -153,7 +153,10 @@ class TaskError(RuntimeError):
       on any rung the caller may reach — never started, terminated,
       replaced, or the engine restarted and rebuilt its in-memory registry
     - TASK_COMPLETED: the task finished before the request could be served
-    - TASK_STOPPED: the task was stopped or cancelled before the request
+    - TASK_STOPPED: the task was stopped or cancelled before the request,
+      or its engine ended while it had the request: then ``mayHaveRun`` is
+      true, the request may have run in part, and the server never sends it
+      again by itself
     - TASK_PERMISSION_DENIED: the caller may not do what the request asks
       (``TaskPermissionDenied``, also a ``PermissionError``): rrext_monitor's
       refusals for want of permission carry it, and so does every access
@@ -182,7 +185,12 @@ class TaskError(RuntimeError):
       on its rung, ``reason='stopping'`` while an engine of the same pipeline
       still runs a self-driven source after a stop its runtime did not take,
       ``reason='concurrency_limit'`` (with ``limit``) while the paying org
-      already has as many controls as its limit on active controls allows
+      already has as many controls as its limit on active controls allows.
+      It also says that the engine stopped before it took a request (nothing
+      of it ran: send it again), and, with ``mayHaveRun`` true, that the
+      run was withdrawn (unpublished, disabled, a consent revoked, its
+      publisher gone, its team or organization deleted) while a pipe of the
+      caller's was open on it
     - TASK_ENGINE_START_FAILED: an engine never confirmed running (plan 3.8,
       7.2): no event from the subprocess for ``CONST_MAX_READY_TIME``, a
       spec that cannot be keyed; ``engineKey``
@@ -242,7 +250,6 @@ class TaskError(RuntimeError):
     #: the prose. A field not named here stays on the exception only.
     WIRE_FIELDS: Dict[str, Tuple[str, ...]] = {
         AUTH_REQUIRED: ('missing', 'reason', 'authUrl', 'consent'),
-        ENGINE_UNAVAILABLE: ('reason',),
         # The argument refused, by its NAME (``name``, ``scopes``, a node's id),
         # never its value: a form shows the refusal at that field (R307). And,
         # where a refusal is met by sending another argument or by something
@@ -253,6 +260,10 @@ class TaskError(RuntimeError):
         # argument a refusal names when it names several (T1: each field an
         # update moved), ``field`` the first
         INVALID_ARGUMENT: ('field', 'fields', 'requires'),
+        # True when an engine may have had the request: it may have run in part, and cost money.
+        # ENGINE_UNAVAILABLE also says why the engine is down (``reason='crash'``)
+        STOPPED: ('mayHaveRun',),
+        ENGINE_UNAVAILABLE: ('reason', 'mayHaveRun'),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):

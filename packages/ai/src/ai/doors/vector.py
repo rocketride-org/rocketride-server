@@ -92,6 +92,7 @@ from .backend import (
     DoorRefusal,
     Target,
     pg_connect_args,
+    reply_bytes,
 )
 
 _log = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ OPCLASSES = {'cosine': 'vector_cosine_ops', 'l2': 'vector_l2_ops', 'ip': 'vector
 #: The width of the chunkId window ``render`` reads (``rocketride_vector``'s ``renderChunkSize``).
 RENDER_WINDOW = 32 * 1024 * 1024
 
-#: The most characters one ``render`` page holds: a character is at most 12 bytes of JSON (an astral one, as two
+#: The most characters one ``render`` page holds: a character is at most 4 bytes of a reply (UTF-8; 12 as two
 #: ``\\u`` escapes), so a page always fits one reply.
 RENDER_PAGE_CHARS = MAX_REPLY_BYTES // 16
 
@@ -986,8 +987,8 @@ class VectorBackend:
             raise DoorRefusal('this vector handle is closed')
         # Step 2: run it
         body = handler(self, args)
-        # Step 3: measured as the listener measures it; past the limit nothing is returned and the node is told why
-        if len(json.dumps(body, default=str)) > MAX_REPLY_BYTES:
+        # Step 3: measured as the service measures it; past the limit nothing is returned and the node is told why
+        if reply_bytes(body) > MAX_REPLY_BYTES:
             raise DoorQueryFailure(KIND_OVERFLOW, _TOO_LARGE)
         return body, None
 

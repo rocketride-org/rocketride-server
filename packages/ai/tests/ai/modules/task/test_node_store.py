@@ -1146,3 +1146,59 @@ async def test_a_process_that_never_read_the_declarations_reads_none_for_an_unkn
 
     assert sorted(await node_store.resolve(None, X_PIPELINE)) == ['rocketride.provider_x']
     assert asked == [] and node_store.declarations() == (False, [])
+
+
+@pytest.mark.asyncio
+async def test_node_store_caches_resist_sequential_scan_thrashing_and_adapt_on_shift(store, monkeypatch):
+    """R09-C07-02-b3: expanded and requirements caches degrade gracefully past capacity and adapt to new working sets."""
+    assert node_store.EXPANDED_CACHE_SIZE == 2048
+    assert node_store.REQUIREMENTS_CACHE_SIZE == 2048
+
+    monkeypatch.setattr(node_store, 'EXPANDED_CACHE_SIZE', 50)
+    monkeypatch.setattr(node_store, '_expanded', OrderedDict())
+    exp_calls = 0
+
+    async def fake_expand(node):
+        nonlocal exp_calls
+        exp_calls += 1
+        return {'definition': {'id': node['sha256']}, 'entry': {}, 'schema': {}}
+
+    monkeypatch.setattr(node_store, '_expand', fake_expand)
+    nodes = [{'nodeId': f'acme.n{i}', 'sha256': f's{i}'} for i in range(55)]
+    for n in nodes:
+        await node_store.expanded(n)
+    exp_calls = 0
+    for _ in range(3):
+        for n in nodes:
+            await node_store.expanded(n)
+    # Pure LRU has 0% hit rate (165/165 misses) on +10% overflow; scan-resistant index keeps >=70% hits
+    assert 1.0 - (exp_calls / (3 * len(nodes))) >= 0.70
+
+    # Working-set shift: 50 brand-new nodes displace the old working set within several passes
+    new_nodes = [{'nodeId': f'acme.m{i}', 'sha256': f'new{i}'} for i in range(50)]
+    for _ in range(15):
+        for n in new_nodes:
+            await node_store.expanded(n)
+    exp_calls = 0
+    for n in new_nodes:
+        await node_store.expanded(n)
+    assert exp_calls <= 5
+
+    # Requirements cache also resists scan thrashing (including empty {} requirement dicts)
+    monkeypatch.setattr(node_store, 'REQUIREMENTS_CACHE_SIZE', 50)
+    monkeypatch.setattr(node_store, '_requirements', OrderedDict())
+    req_calls = 0
+
+    async def fake_reqs(node):
+        nonlocal req_calls
+        req_calls += 1
+        return {}
+
+    monkeypatch.setattr(node_store, '_read_requirement_files', fake_reqs)
+    for n in nodes:
+        assert await node_store.requirement_files(n) == {}
+    req_calls = 0
+    for _ in range(2):
+        for n in nodes:
+            assert await node_store.requirement_files(n) == {}
+    assert 1.0 - (req_calls / (2 * len(nodes))) >= 0.70
