@@ -128,6 +128,11 @@ text, 1 KiB error) and `MAX_HISTORY_BAG_CHARS` (256 KiB).
   write.
 - Writes batch for 300 ms, except the recording switch, which writes through.
 - Runs that finish before the switch is read wait until hydrate.
+- Vector Explorer attaches its own accessor instead of the bridge
+  (`attachPrefs`, in `apps/vector-ui/src/connect/history.ts`): a file of its
+  own, because the shell reports no failed preference write.
+- An entry's `ms` and `outcome` are optional in `HistoryEntryBase`: Vector
+  keeps the question and its time only.
 - Before each write, `history/trim.ts` collapses repeats, bounds text and
   errors, caps the count (pins go last) and keeps the bag within budget.
 

@@ -40,10 +40,10 @@ export interface HistoryEntryBase<K extends string = string> {
 	id: string;
 	/** Unix ms the run started. */
 	at: number;
-	/** Round-trip milliseconds (tool call out and back, not database time). */
-	ms: number;
-	/** How the run ended. */
-	outcome: HistoryOutcome;
+	/** Round-trip milliseconds (tool call out and back, not database time), for an app that keeps it. */
+	ms?: number;
+	/** How the run ended, for an app that keeps it. */
+	outcome?: HistoryOutcome;
 	/** Rows returned, when the outcome is `rows`. */
 	rows?: number;
 	/**
