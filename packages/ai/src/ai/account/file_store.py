@@ -998,6 +998,80 @@ class DeclaredRoot(NamedTuple):
     text: str
 
 
+def _parsed_roots(roots: Any) -> 'list[tuple[str, Any]]':
+    """
+    A ``roots`` value's entries, each with its parsed root, refusing what no run of any owner could declare.
+
+    Args:
+        roots: The spec's ``roots`` value (absent: None or empty).
+
+    Returns:
+        ``(text, root)`` per entry, in the spec's order.
+
+    Raises:
+        ValueError: ``roots`` is not a list of non-empty strings, or an entry
+            is outside the grammar or names no team or org tree.
+        PermissionError: An entry names a folder no declaration may name.
+    """
+    if roots is None or roots == []:
+        return []
+    if not isinstance(roots, list) or not all(isinstance(entry, str) and entry for entry in roots):
+        raise ValueError('"roots" must be a list of storage paths such as "@Development/kb"')
+    out = []
+    for text in roots:
+        root = parse_scope(normalize_path(text))
+        rest = root.rest
+        if root.kind not in (KIND_TEAM, KIND_ORG):
+            raise ValueError(
+                f'roots: {text!r} names no team or org tree (declare @<team>/..., =team/<tid>/... or @org/...)'
+            )
+        # A declaration names no store, so every spelling any store opens as a system tree is refused: each
+        # letter case and Unicode form, a name ending in a dot or a space, and a Windows short name
+        if _system_tree(rest, fold_names=True):
+            raise PermissionError(f'roots: {text!r} enters a system tree')
+        if any(_ends_in_dropped_character(segment) for segment in rest.split('/')):
+            raise PermissionError(
+                f'roots: {text!r} names a folder ending in "." or a space, which may be a system tree'
+            )
+        if _WINDOWS_SHORT_NAME.fullmatch(rest.split('/', 1)[0]):
+            raise PermissionError(
+                f'roots: {text!r} names its folder by a Windows short name, which may be a system tree'
+            )
+        out.append((text, root))
+    return out
+
+
+#: How many entries of a ``roots`` the publish and validate checks read, as they run on the server's request loop and a
+#: list may be very long. The start reads every one, so a mistake past this is found there
+MAX_CHECKED_ROOTS = 1000
+
+
+def roots_problem(roots: Any) -> Optional[str]:
+    """
+    Why every start refuses a ``roots`` value, whoever runs it, or None when a start may take it.
+
+    What publish and validate can say of a pipeline's declaration, read up to :data:`MAX_CHECKED_ROOTS` entries. Whether a
+    person reaches a root is theirs to find at the start
+    (:func:`declared_roots`): a publisher may name a team only its callers are in.
+
+    Args:
+        roots: The spec's ``roots`` value.
+
+    Returns:
+        The start's own sentence, or None.
+    """
+    try:
+        _parsed_roots(roots[:MAX_CHECKED_ROOTS] if isinstance(roots, list) else roots)
+    except (ValueError, PermissionError) as error:
+        return str(error)
+    return None
+
+
+def roots_text(roots: Any) -> str:
+    """A ``roots`` value as a refusal names it: its entries, or the value itself when it is no list."""
+    return ', '.join(map(str, roots)) if isinstance(roots, list) else repr(roots)
+
+
 def declared_roots(
     roots: Any,
     *,
@@ -1035,30 +1109,9 @@ def declared_roots(
         PermissionError: The owner could not reach an entry (the start is
             refused, naming it).
     """
-    if roots is None or roots == []:
-        return ()
-    if not isinstance(roots, list) or not all(isinstance(entry, str) and entry for entry in roots):
-        raise ValueError('"roots" must be a list of storage paths such as "@Development/kb"')
     out = []
-    for text in roots:
-        root = parse_scope(normalize_path(text))
+    for text, root in _parsed_roots(roots):
         rest = root.rest
-        if root.kind not in (KIND_TEAM, KIND_ORG):
-            raise ValueError(
-                f'roots: {text!r} names no team or org tree (declare @<team>/..., =team/<tid>/... or @org/...)'
-            )
-        # A declaration names no store, so every spelling any store opens as a system tree is refused: each
-        # letter case and Unicode form, a name ending in a dot or a space, and a Windows short name
-        if _system_tree(rest, fold_names=True):
-            raise PermissionError(f'roots: {text!r} enters a system tree')
-        if any(_ends_in_dropped_character(segment) for segment in rest.split('/')):
-            raise PermissionError(
-                f'roots: {text!r} names a folder ending in "." or a space, which may be a system tree'
-            )
-        if _WINDOWS_SHORT_NAME.fullmatch(rest.split('/', 1)[0]):
-            raise PermissionError(
-                f'roots: {text!r} names its folder by a Windows short name, which may be a system tree'
-            )
         refused = PermissionError(f"roots: {text!r} is outside what this run's owner may reach")
 
         # The org tree: the run's own org, for an org owner or an org admin

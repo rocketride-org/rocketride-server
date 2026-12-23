@@ -17,8 +17,8 @@ fix to the right phase. No re-running until the cause is identified and the fix 
    `projectId` + `source` returned by `run_pipeline`/`run_dropper_pipe` (never the task token):
    `log_chapters` to find the run → `log_read` for paged events (≤200/page; follow the cursor) →
    `log_traces` to list per-object traces → `log_trace` for one object's full per-node
-   `enter`/`leave` with `lane`, `data`, `result`, `error`. Retention: 30 days. A run started with `pipelineTraceLevel="none"` has chapters/console but **empty
-   traces** — re-run with `"summary"`/`"full"` for flow evidence. SDK: the same run log through a DVR session's
+   `enter`/`leave` with `lane`, `data`, `result`, `error`. Retention: 30 days. A run whose chapter says `traceLevel` `none` has chapters/console but **empty
+   traces**, or only rows that name no level — re-run with `"summary"`/`"full"` for flow evidence. SDK: the same run log through a DVR session's
    `get_traces()` / `get_trace()` (Python) or `getTraces()` / `getTrace()` (TypeScript)
    (`client.log`); a `'flow'` monitor subscription shows a running run's `apaevt_flow` events
    from the moment you subscribe and does not replay earlier ones. Either way, find the **first** node whose op

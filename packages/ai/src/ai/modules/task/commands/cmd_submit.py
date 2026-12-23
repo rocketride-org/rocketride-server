@@ -464,6 +464,7 @@ class SubmitCommands(DAPConn):
             owners = self._server.trace_owners
             team, version = control.publication()
             trace_id = task.trace_ref(trace_number)
+            trace_level = caller_stamp.level_of(process_arguments, control)
             owners.claim(
                 trace_id,
                 control.key,
@@ -475,6 +476,7 @@ class SubmitCommands(DAPConn):
                 version=version,
                 app_id=control.app_id,
                 request_seq=request_seq,
+                trace_level=trace_level,
             )
             task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
@@ -498,6 +500,7 @@ class SubmitCommands(DAPConn):
                         team=team,
                         version=version,
                         app_id=control.app_id,
+                        trace_level=trace_level,
                     )
                     owners.release(ran_as)
                     task.bind_tree(correlation_id, ran_as)
