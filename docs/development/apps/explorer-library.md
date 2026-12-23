@@ -67,10 +67,11 @@ keeps the user's list in one server-store file per app. Records extend `SavedCon
 
 `createExplorerBridge({ store, active, serveOps, sendSave })` returns:
 
-- `createSidebarBridge(ctx)`: the controller. It publishes the retained
-  `connections` state once the list is ready and on every change, follows
-  `active` and `openError`, and serves the app's ops (saves among them).
-  Open failures reach `subscribeError` as an
+- `createSidebarBridge(ctx)`: the controller. Call its `dispose()` when the
+  sidebar unmounts: until then it listens to the store, so `reset()` is
+  skipped. It publishes the retained `connections` state once the list is
+  ready and on every change, follows `active` and `openError`, and serves the
+  app's ops (saves among them). Open failures reach `subscribeError` as an
   `ExplorerOpenFailure` with `connId: null` and `chooseConnections: false`;
   in the shell the frame handles an authorization refusal itself.
 - `attachDocumentHost(ctx)`: the frame side, ref-counted per realm. It applies

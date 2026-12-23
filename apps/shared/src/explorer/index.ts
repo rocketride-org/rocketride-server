@@ -29,4 +29,4 @@ export { announce } from './a11y/announce';
 export { LiveRegion } from './a11y/LiveRegion';
 export { StatementStrip } from './StatementStrip';
 export { createExplorerBridge } from './bridge';
-export type { ExplorerEventMap, ExplorerOpenFailure, ExplorerSidebarBridge, ExplorerStateMap, ExplorerToolMountContext } from './bridge';
+export type { ExplorerEventMap, ExplorerControllerBridge, ExplorerOpenFailure, ExplorerSidebarBridge, ExplorerStateMap, ExplorerToolMountContext } from './bridge';

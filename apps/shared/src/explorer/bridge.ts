@@ -78,6 +78,12 @@ export interface ExplorerSidebarBridge<C extends SavedConnectionBase> {
 	subscribeError(cb: (failure: ExplorerOpenFailure) => void): () => void;
 }
 
+/** The controller's bridge, and how to let go of what it wired. */
+export interface ExplorerControllerBridge<C extends SavedConnectionBase> extends ExplorerSidebarBridge<C> {
+	/** Stop publishing the list, following the frames' events and serving the ops. Call when the sidebar unmounts. */
+	dispose(): void;
+}
+
 /** What a mount hands the bridge builders — straight from DevToolProps. */
 export interface ExplorerToolMountContext {
 	/** The mount's channel (host-built over its transport). */
@@ -122,8 +128,8 @@ export interface ExplorerBridgeOptions<C extends SavedConnectionBase> {
 export interface IExplorerBridge<C extends SavedConnectionBase> {
 	/** The full app's in-document bridge. Create once. */
 	createLocalSidebarBridge(actions: ExplorerLocalActions<C>): ExplorerSidebarBridge<C>;
-	/** The controller's bridge, wiring its channel duties. Call once per sidebar mount. */
-	createSidebarBridge(ctx: ExplorerToolMountContext): ExplorerSidebarBridge<C>;
+	/** The controller's bridge, wiring its channel duties. Call once per sidebar mount, and dispose it with the mount. */
+	createSidebarBridge(ctx: ExplorerToolMountContext): ExplorerControllerBridge<C>;
 	/** Attach the document side for this realm (ref-counted); returns detach. */
 	attachDocumentHost(ctx: ExplorerToolMountContext): () => void;
 	/**
@@ -239,7 +245,7 @@ export function createExplorerBridge<C extends SavedConnectionBase>(options: Exp
 			// pipelines are refcounted, and the refcount must have a single owner —
 			// and editor SAVES, committed here and answered once the write landed
 			// (a save made during the owner load waits for it; a failed load fails it).
-			serveOps(ctx.channel);
+			const offOps = serveOps(ctx.channel);
 
 			// The list rides to every document as retained state — now, whenever
 			// the store changes, and never before the owner load has read the file.
@@ -248,14 +254,14 @@ export function createExplorerBridge<C extends SavedConnectionBase>(options: Exp
 				channel.publishState('connections', store.list());
 			};
 			publishConnections();
-			store.subscribe(publishConnections);
+			const offStore = store.subscribe(publishConnections);
 
 			// Frame → sidebar feeds.
-			channel.onEvent('active', (payload) => {
+			const offActive = channel.onEvent('active', (payload) => {
 				activeKey = payload ?? null;
 				activeSubs.forEach((fn) => fn(activeKey));
 			});
-			channel.onEvent('openError', (payload) => {
+			const offOpenError = channel.onEvent('openError', (payload) => {
 				// A frame's report carries words only; its document shows any offer itself
 				const failure: ExplorerOpenFailure = { message: String(payload), connId: null, chooseConnections: false };
 				errorSubs.forEach((fn) => fn(failure));
@@ -277,6 +283,12 @@ export function createExplorerBridge<C extends SavedConnectionBase>(options: Exp
 				subscribeError(cb) {
 					errorSubs.add(cb);
 					return () => { errorSubs.delete(cb); };
+				},
+				dispose() {
+					offOps();
+					offStore();
+					offActive();
+					offOpenError();
 				},
 			};
 		},
