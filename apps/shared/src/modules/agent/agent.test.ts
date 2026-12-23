@@ -925,6 +925,32 @@ test("a send whose control the server ended (its connection deleted, disabled or
 	}
 });
 
+test('a model call the engine cut while it ran is billed and asked once more; a refusal, or an answer of an older server without the field, is as before', async () => {
+	const [{ id: provider }] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	const cases: [Record<string, unknown>, { retryable: boolean; billed: boolean }][] = [
+		// step: the request may have run, so the provider may have charged for it
+		[{ code: 'TASK_STOPPED', mayHaveRun: true }, { retryable: true, billed: true }],
+		[{ code: 'TASK_ENGINE_UNAVAILABLE', reason: 'unpublished', mayHaveRun: true }, { retryable: true, billed: true }],
+		// step: refused before the model was asked, so the reserved money goes back
+		[{ code: 'TASK_ENGINE_UNAVAILABLE' }, { retryable: true, billed: false }],
+		[{ code: 'OUT_OF_CREDITS' }, { retryable: false, billed: false }],
+		// step: only the field's own true counts
+		[{ code: 'TASK_STOPPED', mayHaveRun: false }, { retryable: true, billed: false }],
+		[{ code: 'TASK_STOPPED', mayHaveRun: 'yes' }, { retryable: true, billed: false }],
+		// step: an older server sends no field, and no code for a cut request
+		[{ code: 'TASK_STOPPED' }, { retryable: true, billed: false }],
+		[{}, { retryable: true, billed: true }],
+	];
+	for (const [sent, told] of cases) {
+		const client = { ...MODEL_READS, submit: async () => Promise.reject(new PipeException({ message: 'The engine stopped', ...sent })) };
+		const failure = await openChatModel({ provider, model: 'any' } as never, () => client as never)
+			.send({ kind: 'text', spec: { instructions: [], history: [], goals: [], context: [], question: 'Hi.' } as never })
+			.catch((error: unknown) => error);
+		assert.ok(failure instanceof ModelFailure);
+		assert.deepEqual({ retryable: failure.retryable, billed: failure.billed }, told, JSON.stringify(sent));
+	}
+});
+
 test('a send to a provider whose node could not be read fails as retryable, and one the engine lacks does not', async (t) => {
 	t.mock.method(console, 'log', () => undefined);
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };

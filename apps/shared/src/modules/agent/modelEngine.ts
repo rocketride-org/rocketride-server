@@ -345,6 +345,7 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  *   submit() threw TASK_AUTH_REQUIRED, consent   no         no      -
  *   submit() threw TASK_AUTH_REQUIRED            no         no      missing
  *   submit() threw an ENGINE_GONE_CODES code     yes        no      -
+ *   submit() threw a code with `mayHaveRun`      yes        yes     -
  *   submit() threw any other server code         no         no      -
  *   submit() threw with no code                  yes        yes     -
  *   a refusal in the answer                      yes        no      rejected
@@ -355,7 +356,9 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  *   a turn the provider failed (provider_error)  as any other answer's text: it names the exception type
  *
  * A server code (OUT_OF_CREDITS, for one) is a refusal before the request reached the provider, so
- * nothing was billed and the server's own message says why. A thrown submit() with no code counts
+ * nothing was billed and the server's own message says why. One that carries `mayHaveRun` is no
+ * refusal: the engine ended, or the run was taken away, while the request ran, and the provider may
+ * have charged for it. A thrown submit() with no code counts
  * as billed because it hides whether the start or the request failed, and keeping the meter's
  * reservation is the safe side. Retrying a refusal is what makes a fixed key
  * work: the fresh send ends the control that refused, and the next one reads the connection again, so
@@ -373,6 +376,8 @@ function failureOf(provider: Provider, named: Named, cause: { thrown: unknown } 
 			return new ModelFailure(`The agent cannot ask ${title}: ${key.text}.`, { retryable: false, billed: false, key });
 		}
 		const code = typeof cause.thrown === 'object' && cause.thrown !== null && 'code' in cause.thrown ? cause.thrown.code : undefined;
+		const details = (cause.thrown as { dapResult?: { mayHaveRun?: unknown } } | null)?.dapResult;
+		if (typeof code === 'string' && details?.mayHaveRun === true) return new ModelFailure(`The model pipeline stopped responding: ${messageOf(cause.thrown)}`, { retryable: true, billed: true });
 		if (typeof code === 'string') return new ModelFailure(messageOf(cause.thrown), { retryable: ENGINE_GONE_CODES.has(code), billed: false });
 		return new ModelFailure(`The model pipeline stopped responding: ${messageOf(cause.thrown)}`, { retryable: true, billed: true });
 	}
