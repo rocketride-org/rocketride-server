@@ -50,7 +50,7 @@ interface IUnsavedIconProps {
  * @param props - UnsavedIcon props for controlling color, size, style, and opacity.
  */
 const UnsavedIcon: FunctionComponent<IUnsavedIconProps> = ({
-	color = '#FF9200',
+	color = 'var(--rr-color-warning)',
 	height = '20',
 	width = '20',
 	style,
