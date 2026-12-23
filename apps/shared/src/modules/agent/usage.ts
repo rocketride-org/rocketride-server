@@ -38,12 +38,23 @@
 // =============================================================================
 
 /**
- * Tokens as the chat shows them.
+ * Tokens as the chat shows them, grouped the reader's way.
  *
- * @returns "12,345 tokens".
+ * @returns "12,345 tokens" (en-US).
  */
 export function tokensText(tokens: number): string {
-	return `${tokens.toLocaleString('en-US')} tokens`;
+	return `${tokens.toLocaleString()} tokens`;
+}
+
+/**
+ * A duration as the usage line shows it, in whole seconds and never under one, worded as the shell's
+ * thinking header words its own ("Thought for 38s").
+ *
+ * @returns "38s", or "2m 40s" from a minute up.
+ */
+export function durationText(ms: number): string {
+	const total = Math.max(1, Math.round(ms / 1000));
+	return total < 60 ? `${total}s` : `${Math.floor(total / 60)}m ${total % 60}s`;
 }
 
 /**
