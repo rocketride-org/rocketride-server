@@ -26,12 +26,22 @@ export const STATS = { success: true, count: 6, document_count: 5, model: 'm', v
 
 export interface ToolCall { address: string; nodeId: string; tool: string; input: Record<string, unknown> }
 
+/** One answer of `objdir`: the paths of its offset and limit, each with an id. */
+function listPaths({ input }: ToolCall): unknown {
+	const { offset, limit } = input as { offset: number; limit: number };
+	return { success: true, paths: Object.fromEntries(world.paths.slice(offset, offset + limit).map((path) => [path, `id of ${path}`])) };
+}
+
 /** What a test reads and sets; each test starts afresh. */
 export const world = {
 	page: undefined as unknown as FakePage,
 	/** Every tool call, in order. */
 	calls: [] as ToolCall[],
-	/** Answers every tool call but `stats` and the write probe. */
+	/** The paths `objdir` answers. */
+	paths: [] as string[],
+	/** Answers `objdir`, as the tool does over `paths`. */
+	objdir: listPaths as (call: ToolCall) => unknown,
+	/** Answers every tool call but `stats`, `objdir` and the write probe. */
 	answer: (_call: ToolCall): unknown => undefined,
 	/** Answers `stats`. */
 	stats: (): unknown => STATS,
@@ -42,6 +52,7 @@ const CLIENT = {
 	tool: async (call: ToolCall) => {
 		world.calls.push(call);
 		if (call.tool === 'stats') return world.stats();
+		if (call.tool === 'objdir') return world.objdir(call);
 		if (call.tool === 'soft_delete') return { success: false, error: 'writes through tools are off' };
 		return world.answer(call);
 	},
@@ -76,6 +87,9 @@ export const press = (label: string): Promise<void> => {
 /** Clicks an element. */
 export const click = (element: FakeElement): Promise<void> => act(() => element.click());
 
+/** Types into a field, replacing what it held. */
+export const type = (field: FakeElement, value: string): Promise<void> => act(() => { propsOf(field).onChange!({ target: { value } }); });
+
 /** Presses a key on an element. */
 export const key = (element: FakeElement, name: string): Promise<void> => act(() => { propsOf(element).onKeyDown!({ key: name }); });
 
@@ -107,6 +121,8 @@ export function mountEach(): void {
 		// The record panel starts its slide with the window's own timer.
 		Object.assign(world.page.window, { setTimeout });
 		world.calls = [];
+		world.paths = [];
+		world.objdir = listPaths;
 		world.stats = () => STATS;
 		connect();
 		const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');

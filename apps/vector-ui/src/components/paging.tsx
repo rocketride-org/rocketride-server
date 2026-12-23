@@ -42,6 +42,8 @@ export interface PagedRead<T> {
 	go: (offset: number) => void;
 	/** Reads the page asked for last once more. */
 	again: () => void;
+	/** Forgets the page and reads the first one, for when `read` turns to another list. */
+	restart: () => void;
 }
 
 /**
@@ -82,7 +84,11 @@ export function usePagedRead<T>(read: (client: ExplorerClient, offset: number) =
 
 	const go = useCallback((offset: number) => setRequest({ offset }), []);
 	const again = useCallback(() => setRequest(({ offset }) => ({ offset })), []);
-	return { isConnected, page, error, reading, go, again };
+	const restart = useCallback(() => {
+		setPage(undefined);
+		setRequest({ offset: 0 });
+	}, []);
+	return { isConnected, page, error, reading, go, again, restart };
 }
 
 /**

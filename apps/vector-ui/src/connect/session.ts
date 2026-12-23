@@ -50,6 +50,17 @@ export interface DocumentPage {
 /** The documents asked for per page. */
 export const DOCUMENTS_PER_PAGE = 100;
 
+/** The paths a store's documents were stored under, as far as they were read. */
+export interface PathList {
+	/** The paths, each once. Documents without a path are not in it. */
+	paths: string[];
+	/** Whether the store may hold more. */
+	more: boolean;
+}
+
+/** The paths asked for per call: the most the tool answers. */
+export const PATHS_PER_CALL = 1000;
+
 /** One piece of a document, as `get` answers it. */
 export interface VectorChunk {
 	/** Its text, as the pipeline stored it. */
@@ -167,13 +178,14 @@ export function readChunks(client: ExplorerClient, conn: SavedVectorConnection, 
  * @param client - The realm's client.
  * @param conn - The saved connection.
  * @param offset - The documents before the page.
+ * @param path - Only the documents stored under exactly this path; all of them when left out.
  * @returns The page, or null when the store does not list documents.
  * @throws The node's sentence when it refuses, or the call's own error.
  */
-export async function readDocuments(client: ExplorerClient, conn: SavedVectorConnection, offset: number): Promise<DocumentPage | null> {
+export async function readDocuments(client: ExplorerClient, conn: SavedVectorConnection, offset: number, path?: string): Promise<DocumentPage | null> {
 	let answer: DocumentPage & Refusal;
 	try {
-		answer = await sessionFor(client, conn).invoke('list_documents', { offset, limit: DOCUMENTS_PER_PAGE });
+		answer = await sessionFor(client, conn).invoke('list_documents', { ...(path !== undefined && { parent: path }), offset, limit: DOCUMENTS_PER_PAGE });
 	} catch (err) {
 		if (!isNoSuchTool(err)) throw err;
 		// A store that cannot list offers no such tool, and neither does a node whose tools are off: `stats` tells which.
@@ -183,6 +195,27 @@ export async function readDocuments(client: ExplorerClient, conn: SavedVectorCon
 	if (answer.success) return answer;
 	if (answer.error?.includes('does not list documents')) return null;
 	throw new Error(answer.error || 'The store refused the call.');
+}
+
+/**
+ * Reads the paths a connection's documents are stored under, from the first
+ * one on. The tool does not say how many there are: a full answer means there
+ * may be more.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @param upTo - The paths wanted, in steps of {@link PATHS_PER_CALL}.
+ * @returns The paths.
+ * @throws As {@link ask}.
+ */
+export async function readPaths(client: ExplorerClient, conn: SavedVectorConnection, upTo: number): Promise<PathList> {
+	const paths: string[] = [];
+	for (let offset = 0; ; offset += PATHS_PER_CALL) {
+		const found = Object.keys((await ask<{ paths: Record<string, string> }>(client, conn, 'objdir', { offset, limit: PATHS_PER_CALL })).paths);
+		paths.push(...found.filter((path) => path !== ''));
+		const more = found.length >= PATHS_PER_CALL;
+		if (!more || offset + PATHS_PER_CALL >= upTo) return { paths, more };
+	}
 }
 
 /**
