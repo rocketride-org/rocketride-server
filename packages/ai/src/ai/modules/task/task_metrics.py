@@ -637,9 +637,9 @@ class UsageSink:
         self._refused: List[Dict[str, Any]] = []
         # The outage, while writes fail: when it began (monotonic seconds) and the attempts that failed in it
         self._outage: Optional[Dict[str, float]] = None
-        # The backoff: the flushes the last wait spans, and how many of them are still to be skipped
-        self._backoff: int = 0
-        self._skips: int = 0
+        # Per-increment backoff after a failed write: {increment_id: {'backoff': flushes, 'skips': remaining}}.
+        # Tracked per increment so one row that keeps failing never blocks or backs off other rows.
+        self._retry: Dict[str, Dict[str, int]] = {}
         # Open-entry increment ids brought in via adopt() under an active outage
         self._adopted_outage_ids: Set[str] = set()
 
@@ -725,7 +725,7 @@ class UsageSink:
 
     async def flush(self, force: bool = False) -> None:
         """
-        Write what is waiting: first the writes that went unanswered, then the open entries, one ledger row at a time.
+        Write what is waiting: fresh unanswered writes, open entries, then due failed retries, one ledger row at a time.
 
         A write that went unanswered is retried under its SAME increment id:
         the ledger records applied increment ids with the addition in one
@@ -737,12 +737,18 @@ class UsageSink:
         into its open entry, so each row holds at most one of each, however
         long an outage lasts.
 
-        The first write that fails ends the flush (the ledger is down; the
-        rest wait, merged per row) and backs the next attempt off: the next
-        flush, then after 2, 4, 8 ... flushes, up to
-        ``CONST_USAGE_RETRY_MAX_SECONDS``. Its first failure is one error line
-        for the whole outage, and the flush that writes everything waiting is
-        one line saying it recovered. An increment the ledger refuses for good
+        A failed write backs THAT increment off: the next flush, then after 2,
+        4, 8 ... flushes, up to ``CONST_USAGE_RETRY_MAX_SECONDS``, moving it to
+        the back of ``_unconfirmed``. A failed fresh write skips the other
+        fresh writes of the pass, not the due retries; a failed retry ends the
+        pass. Each increment backs off on its own, so during an outage the
+        attempts grow with the number of rows. On later flushes, increments that
+        have not failed yet (fresh unanswered writes and open entries for other
+        rows) are written before due retries, so one row whose write keeps
+        failing cannot block other rows in the sink or in the process-wide
+        carrier. Its first failure is one error line for the whole outage, and
+        the flush that writes every failed increment is one line saying it
+        recovered. An increment the ledger refuses for good
         (``UsageRefusedError``: its validation would refuse every retry) is
         logged once and dropped, for the owner to name on the ops stream
         (``take_refused``). Nothing else is ever dropped: any other exception,
@@ -753,34 +759,71 @@ class UsageSink:
         """
         if not self._pending and not self._unconfirmed:
             return
-        # Step 1: within the backoff, nothing is tried; posts keep merging per row
-        if self._skips > 0 and not force:
-            self._skips -= 1
-            return
         post = self._post
         if post is None:
             from ai.account import account
 
             post = account.apply_usage
 
-        # Step 2: the writes that went unanswered, each under its own id
-        for increment_id, pending in list(self._unconfirmed.items()):
-            if not await self._write(post, increment_id, pending):
-                return
+        async def _drain_pending() -> bool:
+            waiting = {pending['row']['idempotency_key'] for pending in self._unconfirmed.values()}
+            for key in [key for key in self._pending if key not in waiting]:
+                pending = self._pending.pop(key, None)
+                if pending is None:
+                    continue
+                self._unconfirmed[pending['increment_id']] = pending
+                if not await self._write(post, pending['increment_id'], pending):
+                    return False
+            return True
 
-        # Step 3: the open entries, one row at a time, detached then written;
-        # a row whose earlier write is still unanswered keeps merging
-        waiting = {pending['row']['idempotency_key'] for pending in self._unconfirmed.values()}
-        for key in [key for key in self._pending if key not in waiting]:
-            pending = self._pending.pop(key, None)
+        # Snapshot existing retries before fresh writes run so a brand-new failure is not
+        # retried in the same flush, and a failing fresh row does not starve existing retries.
+        prior_retries = set(self._retry)
+        fresh_failed = False
+
+        # Step 1: unanswered writes that have not failed yet (e.g. adopted before an attempt)
+        for increment_id, pending in list(self._unconfirmed.items()):
+            if increment_id in self._retry:
+                continue
+            if not await self._write(post, increment_id, pending):
+                fresh_failed = True
+                break
+
+        # Step 2: open entries for rows with no unanswered write
+        if not fresh_failed and not await _drain_pending():
+            fresh_failed = True
+
+        # Step 3: previously failed writes whose per-increment backoff has elapsed,
+        # in the rotation order maintained by _failed so newer lower-backoff failures
+        # cannot starve older retries with higher backoff
+        due = []
+        for increment_id in list(self._unconfirmed):
+            if increment_id not in prior_retries:
+                continue
+            state = self._retry.get(increment_id)
+            if state is None:
+                continue
+            if state['skips'] > 0 and not force:
+                state['skips'] -= 1
+                continue
+            due.append(increment_id)
+
+        unblocked = False
+        for increment_id in due:
+            pending = self._unconfirmed.get(increment_id)
             if pending is None:
                 continue
-            self._unconfirmed[pending['increment_id']] = pending
-            if not await self._write(post, pending['increment_id'], pending):
+            if not await self._write(post, increment_id, pending):
                 return
+            unblocked = True
 
-        # Step 4: every write went through: an outage is over
-        self._recovered()
+        # Step 4: a retry that just succeeded may have unblocked a row's open entry
+        if unblocked and not await _drain_pending():
+            return
+
+        # Step 5: no increment is still failing: an outage is over
+        if not self._retry:
+            self._recovered()
 
     async def _write(self, post: Callable[..., Any], increment_id: str, pending: Dict[str, Any]) -> bool:
         """
@@ -821,6 +864,7 @@ class UsageSink:
             # from a transient path, and is retried below with the rest
             self._unconfirmed.pop(increment_id, None)
             self._adopted_outage_ids.discard(increment_id)
+            self._retry.pop(increment_id, None)
             self._refused.append(
                 {
                     'key': key,
@@ -845,6 +889,7 @@ class UsageSink:
             return False
         self._unconfirmed.pop(increment_id, None)
         self._adopted_outage_ids.discard(increment_id)
+        self._retry.pop(increment_id, None)
         return True
 
     def _failed(self, key: str, increment_id: str, failure: Exception) -> None:
@@ -856,10 +901,14 @@ class UsageSink:
             increment_id: The increment whose write failed.
             failure: What the write raised.
         """
-        # Step 1: the next wait, in flushes: the next one, then twice the last, up to the cap
+        # Step 1: this increment's next wait, in flushes: the next one, then twice the last, up to the cap;
+        # rotate it to the back so equal-backoff retries take turns instead of head-of-line blocking
         cap = max(1, int(CONST_USAGE_RETRY_MAX_SECONDS // max(CONST_BILLING_REPORT_INTERVAL, 1e-9)))
-        self._backoff = min(max(1, self._backoff * 2), cap)
-        self._skips = self._backoff - 1
+        prev = self._retry.get(increment_id, {'backoff': 0})['backoff']
+        backoff = min(max(1, prev * 2), cap)
+        self._retry[increment_id] = {'backoff': backoff, 'skips': backoff - 1}
+        if increment_id in self._unconfirmed:
+            self._unconfirmed[increment_id] = self._unconfirmed.pop(increment_id)
 
         # Step 2: one error line for the outage (unbilled usage until it ends: an operator must see it)
         if self._outage is None:
@@ -874,16 +923,17 @@ class UsageSink:
         debug(f'[TaskMetrics] Usage ledger still failing (attempt {int(self._outage["failures"])}): {failure}')
 
     def _recovered(self) -> None:
-        """Every waiting write went through: the backoff resets, and an outage that was on is reported over."""
-        if self._unconfirmed or self._adopted_outage_ids:
+        """Every failed increment went through: the backoff resets, and an outage that was on is reported over."""
+        # An outage adopted from another sink is over only once its open entries are written too
+        if self._adopted_outage_ids:
             return
-        self._backoff, self._skips = 0, 0
+        self._retry.clear()
         if self._outage is None:
             return
         outage, self._outage = self._outage, None
         warning(
             f'[TaskMetrics] Usage ledger writes recovered after {int(outage["failures"])} failed attempt(s) over '
-            f'{time.monotonic() - outage["since"]:.0f} s: every waiting increment is written'
+            f'{time.monotonic() - outage["since"]:.0f} s: every failed increment is written'
         )
 
     def take_refused(self) -> List[Dict[str, Any]]:
@@ -902,9 +952,10 @@ class UsageSink:
 
         Its unanswered writes keep their own ids (each may have committed);
         its open entries, never sent, merge into this sink's open entry of
-        the same row. Any active outage state (start time, failure count and
-        backoff) is carried over or merged so one outage still pairs one
-        start line with one recovery line.
+        the same row. Each unanswered write keeps its own backoff, and an
+        active outage (start time and failure count) is carried over or
+        merged so one outage still pairs one start line with one recovery
+        line.
 
         Args:
             other: The sink handing its increments on.
@@ -915,6 +966,7 @@ class UsageSink:
         taken = len(other._unconfirmed) + len(other._pending)
         adopted_pending_ids: Set[str] = set()
         self._unconfirmed.update(other._unconfirmed)
+        self._retry.update(other._retry)
         for key, pending in other._pending.items():
             mine = self._pending.get(key)
             if mine is None:
@@ -924,7 +976,7 @@ class UsageSink:
                 mine['amount'] += pending['amount']
                 mine['request_count'] += pending['request_count']
                 adopted_pending_ids.add(mine['increment_id'])
-        other._unconfirmed, other._pending = {}, {}
+        other._unconfirmed, other._pending, other._retry = {}, {}, {}
         other._adopted_outage_ids.clear()
         if taken and other._outage is not None:
             self._adopted_outage_ids.update(adopted_pending_ids)
@@ -933,9 +985,7 @@ class UsageSink:
             else:
                 self._outage['since'] = min(self._outage['since'], other._outage['since'])
                 self._outage['failures'] += other._outage['failures']
-            self._backoff = max(self._backoff, other._backoff)
             other._outage = None
-            other._backoff, other._skips = 0, 0
         return taken
 
     @property

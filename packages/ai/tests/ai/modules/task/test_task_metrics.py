@@ -968,6 +968,192 @@ def test_a_value_error_that_is_not_the_ledgers_refusal_is_retried_never_dropped(
     assert lines == [] and not tm.usage_sink.waiting
 
 
+def test_a_persistently_failing_row_does_not_block_other_rows_or_the_carrier(monkeypatch):
+    """R06-C05-02-b1: one row whose write keeps failing backs off on its own without starving healthy rows.
+
+    The failing row raises a non-UsageRefusedError (e.g. an FK error for a
+    deleted org), so it is kept and retried with backoff rather than dropped.
+    Other rows' open entries, another row that recovers after a transient
+    failure, and usage carried from a later engine still write through.
+    """
+    errors, warnings = [], []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    monkeypatch.setattr(task_metrics, 'warning', warnings.append)
+    monkeypatch.setattr(task_metrics, '_CARRIED', None)
+    monkeypatch.setattr(task_metrics, '_CARRIER_TASK', None)
+
+    written: dict[str, float] = {}
+    transient_fail = {'on': True}
+    poison_attempts = 0
+
+    async def post(**row):
+        nonlocal poison_attempts
+        if row['org_id'] == 'org-deleted':
+            poison_attempts += 1
+            raise ValueError('violates foreign key constraint')
+        if row['org_id'] == 'org-flaky' and transient_fail['on']:
+            raise RuntimeError('transient blip')
+        written[row['org_id']] = written.get(row['org_id'], 0.0) + row['amount']
+        return True
+
+    async def run():
+        sink = task_metrics.UsageSink(post=post)
+        sink.post(_usage(1, billing=_attribution(org='org-deleted')), {'tokens': 1.0})
+        sink.post(_usage(2, billing=_attribution(org='org-flaky')), {'tokens': 3.0})
+        for _ in range(10):
+            sink.post(_usage(3, billing=_attribution(org='org-deleted')), {'tokens': 1.0})
+            sink.post(_usage(4, billing=_attribution(org='org-good')), {'tokens': 1.0})
+            await sink.flush()
+        transient_fail['on'] = False
+        sink.post(_usage(5, billing=_attribution(org='org-flaky')), {'tokens': 2.0})
+        for _ in range(10):
+            await sink.flush()
+        await sink.flush(force=True)
+
+        assert written == {'org-good': 10.0, 'org-flaky': 5.0}
+        assert len(sink.unconfirmed) == 1 and len(sink.pending) == 1, 'poison row kept and bounded'
+        assert poison_attempts < 10, 'poison row backed off instead of retrying every flush'
+        assert len(errors) == 1 and warnings == [], 'one outage error line, no false recovery'
+
+        # Carry into the process-wide carrier ahead of a second sink's fresh unconfirmed entry
+        task_metrics.carry_unwritten(sink)
+        other = task_metrics.UsageSink(post=post)
+        other.post(_usage(6, billing=_attribution(org='org-other')), {'tokens': 7.0})
+        other._unconfirmed['fresh-id'] = other._pending.pop(next(iter(other._pending)))
+        task_metrics.carry_unwritten(other)
+        task_metrics._CARRIER_TASK.cancel()
+        try:
+            await task_metrics._CARRIER_TASK
+        except asyncio.CancelledError:
+            pass
+        await task_metrics._CARRIED.flush()
+
+        assert written['org-other'] == 7.0
+        assert task_metrics._CARRIED.waiting and len(task_metrics._CARRIED.unconfirmed) == 1
+
+    asyncio.run(run())
+
+
+def test_failing_fresh_rows_do_not_starve_existing_retries(monkeypatch):
+    """A failing fresh row on every flush must not stop an existing retry from counting down and succeeding."""
+    monkeypatch.setattr(task_metrics, 'error', lambda _msg: None)
+    monkeypatch.setattr(task_metrics, 'warning', lambda _msg: None)
+
+    written: list[str] = []
+    a_fails = {'on': True}
+
+    async def post(**row):
+        org = row['org_id']
+        if org.startswith('org-bad-'):
+            raise RuntimeError('fresh failure')
+        if org == 'org-a' and a_fails['on']:
+            raise RuntimeError('transient')
+        written.append(org)
+        return True
+
+    async def run():
+        sink = task_metrics.UsageSink(post=post)
+        sink.post(_usage(1, billing=_attribution(org='org-a')), {'tokens': 1.0})
+        await sink.flush()
+        assert written == []
+
+        a_fails['on'] = False
+        for i in range(4):
+            sink.post(_usage(10 + i, billing=_attribution(org=f'org-bad-{i}')), {'tokens': 1.0})
+            await sink.flush()
+
+        sink.post(_usage(99, billing=_attribution(org='org-a')), {'tokens': 2.0})
+        await sink.flush()
+
+    asyncio.run(run())
+    assert written == ['org-a', 'org-a']
+
+
+def test_higher_backoff_retry_is_not_starved_by_continual_fresh_failures(monkeypatch):
+    """A recovered row at backoff >= 2 is retried in rotation order instead of starving behind backoff-1 failures."""
+    monkeypatch.setattr(task_metrics, 'error', lambda _msg: None)
+    monkeypatch.setattr(task_metrics, 'warning', lambda _msg: None)
+
+    written: list[str] = []
+    a_fails = {'remaining': 2}
+
+    async def post(**row):
+        org = row['org_id']
+        if org.startswith('org-bad-'):
+            raise RuntimeError('fresh failure')
+        if org == 'org-a' and a_fails['remaining'] > 0:
+            a_fails['remaining'] -= 1
+            raise RuntimeError('transient')
+        written.append(org)
+        return True
+
+    async def run():
+        sink = task_metrics.UsageSink(post=post)
+        sink.post(_usage(1, billing=_attribution(org='org-a')), {'tokens': 1.0})
+        await sink.flush()  # fail 1 -> backoff=1, skips=0
+        await sink.flush()  # fail 2 -> backoff=2, skips=1
+        assert written == []
+
+        # org-a is now healthy; introduce one distinct failing fresh row per flush.
+        for i in range(4):
+            sink.post(_usage(10 + i, billing=_attribution(org=f'org-bad-{i}')), {'tokens': 1.0})
+            await sink.flush()
+
+        sink.post(_usage(99, billing=_attribution(org='org-a')), {'tokens': 2.0})
+        await sink.flush()
+
+    asyncio.run(run())
+    assert written == ['org-a', 'org-a']
+
+
+def test_outage_recovers_when_new_posts_arrive_during_the_recovering_write(monkeypatch):
+    """A busy engine that posts new usage while the last failed retry writes still ends the outage.
+
+    When a new post lands during the write that clears ``_retry``, ``_pending`` is non-empty
+    at Step 5, so ``_recovered()`` must fire once ``_retry`` is empty; otherwise the outage
+    never closes and the next outage logs no operator ``error`` line.
+    """
+    errors, warnings = [], []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    monkeypatch.setattr(task_metrics, 'warning', warnings.append)
+
+    down = {'on': True}
+    inject_on_write = {'remaining': 2}
+
+    async def post(**row):
+        if down['on']:
+            raise ConnectionError('ledger down')
+        # Simulate new usage landing on the event loop during both Step 3 and Step 4 writes
+        # so ``sink.pending`` is still non-empty when Step 5 runs.
+        if inject_on_write['remaining'] > 0:
+            inject_on_write['remaining'] -= 1
+            sink.post(_usage(10 + inject_on_write['remaining']), {'tokens': 1.0}, requests=1)
+        return True
+
+    sink = task_metrics.UsageSink(post=post)
+
+    async def run():
+        # Outage 1
+        sink.post(_usage(1), {'tokens': 1.0}, requests=1)
+        await sink.flush()
+        assert len(errors) == 1 and warnings == []
+
+        # Recovery while new posts keep arriving mid-flush
+        down['on'] = False
+        await sink.flush()
+        assert sink.pending, 'a post arrived during the recovering flush so the sink is still busy'
+        assert len(warnings) == 1
+        assert 'recovered' in warnings[0]
+        assert 'every failed increment is written' in warnings[0]
+
+        # Outage 2 must log a fresh error line because the first outage closed
+        down['on'] = True
+        await sink.flush()
+        assert len(errors) == 2
+
+    asyncio.run(run())
+
+
 def test_usage_unwritten_at_the_engines_end_is_carried_on_and_written_later(fake_psutil, monkeypatch):
     """R308, review #6: the ledger is down when the engine ends; its usage is handed to the carrier, which writes it once up.
 
@@ -1030,7 +1216,7 @@ def test_carrier_handoff_preserves_outage_start_and_logs_single_recovery(monkeyp
         await sink.flush(force=True)
         await sink.flush(force=True)
         task_metrics.carry_unwritten(sink)
-        assert sink._outage is None and sink._backoff == 0 and sink._skips == 0
+        assert sink._outage is None and not sink._retry
         await asyncio.wait_for(task_metrics._CARRIER_TASK, timeout=5)
 
     asyncio.run(run())
@@ -1044,22 +1230,22 @@ def test_carrier_handoff_preserves_outage_start_and_logs_single_recovery(monkeyp
     assert sum(w['amount'] for w in state['writes']) == 1.0
 
 
-def test_adopt_merges_two_failing_sinks_outage_and_backoff():
-    """Adopting a second failing sink merges outage start (earliest since), summed failures, and max backoff."""
+def test_adopt_merges_two_failing_sinks_outage():
+    """Adopting a second failing sink merges outage start (earliest since) and summed failures."""
     carrier = task_metrics.UsageSink(post=AsyncMock())
     a = task_metrics.UsageSink(post=AsyncMock())
     b = task_metrics.UsageSink(post=AsyncMock())
     a.post(_usage(1), {'tokens': 1.0})
     b.post(_usage(2), {'tokens': 2.0})
-    a._outage, a._backoff, a._skips = {'since': 100.0, 'failures': 2}, 4, 3
-    b._outage, b._backoff, b._skips = {'since': 80.0, 'failures': 3}, 2, 1
+    a._outage = {'since': 100.0, 'failures': 2}
+    b._outage = {'since': 80.0, 'failures': 3}
 
     assert carrier.adopt(a) == 1
     assert carrier.adopt(b) == 1
     assert carrier._outage == {'since': 80.0, 'failures': 5}
-    assert carrier._backoff == 4
-    assert a._outage is None and a._backoff == 0 and a._skips == 0
-    assert b._outage is None and b._backoff == 0 and b._skips == 0
+    assert carrier._adopted_outage_ids == {entry['increment_id'] for entry in carrier.pending.values()}
+    assert a._outage is None and not a._retry
+    assert b._outage is None and not b._retry
 
 
 @pytest.mark.asyncio
@@ -1070,7 +1256,7 @@ async def test_flush_keeps_adopted_outage_state_until_adopted_increments_finish(
 
     failing = task_metrics.UsageSink(post=AsyncMock())
     failing.post(_usage(2), {'tokens': 5.0})
-    failing._outage, failing._backoff, failing._skips = {'since': 50.0, 'failures': 3}, 2, 1
+    failing._outage = {'since': 50.0, 'failures': 3}
 
     adopted_during_write = False
     written = []
@@ -1120,18 +1306,17 @@ async def test_busy_engine_recovers_while_new_posts_arrive_and_logs_next_outage(
     sink = task_metrics.UsageSink(post=post)
     sink.post(_usage(1), {'tokens': 1.0})
 
-    # First outage: two failed flushes raise backoff above 1
+    # First outage: two failed flushes raise the increment's backoff above 1
     await sink.flush(force=True)
     await sink.flush(force=True)
     assert sink._outage is not None
-    assert sink._backoff == 2
+    assert [r['backoff'] for r in sink._retry.values()] == [2]
 
     # Ledger comes back while new traffic keeps posting during each awaited write
     state['mode'] = 'ok'
     await sink.flush(force=True)
     assert sink._outage is None
-    assert sink._backoff == 0
-    assert sink._skips == 0
+    assert not sink._retry
     assert sink.waiting is True
 
     # Next outage must log a fresh ERROR line and start backoff at 1
@@ -1139,7 +1324,7 @@ async def test_busy_engine_recovers_while_new_posts_arrive_and_logs_next_outage(
     await sink.flush(force=True)
     assert sink._outage is not None
     assert sink._outage['failures'] == 1
-    assert sink._backoff == 1
+    assert [r['backoff'] for r in sink._retry.values()] == [1]
 
     errors = [m for lvl, m in logs if lvl == 'error' and 'writes are failing' in m]
     recoveries = [m for lvl, m in logs if lvl == 'warning' and 'recovered' in m]

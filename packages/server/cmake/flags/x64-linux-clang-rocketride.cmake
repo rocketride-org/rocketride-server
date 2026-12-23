@@ -123,12 +123,19 @@ set(CMAKE_CXX_FLAGS_UBSAN
 # typeinfo for its classes, so the vptr check fails to link (undefined reference
 # to typeinfo for crashpad::Settings). Recover is on for ASan so that, with
 # halt_on_error=0, one run reports every error instead of stopping at the first.
+# libc++ container annotations are off (C++ only): the vcpkg libraries are built
+# without ASan, so an inlined push_back there does not update the annotation of
+# the vector's unused capacity, while the slow path that the engine exports
+# (-export-dynamic) does, and ASan reports container-overflow (an AWS SDK
+# vector<string>). Both sides must agree; heap checks are not affected.
+# The macro is the one of libc++ 18 (the clang of the Sanitizers job); a newer
+# libc++ renames it.
 set(CMAKE_C_FLAGS_SANITIZE
     "${CMAKE_C_FLAGS_ASAN} -fsanitize=undefined -fno-sanitize=vptr -fsanitize-recover=address"
     CACHE STRING "Flags used by the C compiler during Sanitize (ASan + UBSan) builds."
     FORCE)
 set(CMAKE_CXX_FLAGS_SANITIZE
-    "${CMAKE_CXX_FLAGS_ASAN} -fsanitize=undefined -fno-sanitize=vptr -fsanitize-recover=address"
+    "${CMAKE_CXX_FLAGS_ASAN} -fsanitize=undefined -fno-sanitize=vptr -fsanitize-recover=address -D_LIBCPP_HAS_NO_ASAN"
     CACHE STRING "Flags used by the C++ compiler during Sanitize (ASan + UBSan) builds."
     FORCE)
 
