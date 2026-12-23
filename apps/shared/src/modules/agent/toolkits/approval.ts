@@ -742,6 +742,22 @@ function allowed(rule: AskRule, prefs: ApprovalPrefs): boolean {
 	return prefs.mode === 'auto' || (rule.grant !== undefined && prefs.grants[rule.grant]);
 }
 
+/** An ask for running code the agent wrote or deployed (agentMade): no grant covers it, so only Auto lets it through with no card (Approvals.rated). */
+function agentCodeRule(rule: AskRule): AskRule {
+	return { ...rule, grant: undefined };
+}
+
+/**
+ * Whether the settings let the boot of code the agent wrote or deployed through with no card now: the boot
+ * act's rule as Approvals.rated rates it for such code (agentCodeRule), let through as approve() lets any ask
+ * through (allowed). So Auto does, and the appUse grant alone never does. The App Builder's standing approval
+ * of a folder the agent opened (devSession.ts) holds only while this answers true.
+ */
+export function agentBootLetThrough(prefs: ApprovalPrefs): boolean {
+	const rule = listedRule(BOOT_ACT, true);
+	return rule !== FREE && rule.tier === 'ask' && allowed(agentCodeRule(rule), prefs);
+}
+
 // =============================================================================
 // CARDS — the action and its target, in the user's words
 // =============================================================================
@@ -1333,7 +1349,7 @@ export class Approvals {
 	 */
 	private async rated(act: ToolAct): Promise<Rule> {
 		const rule = rate(act.name, act.params, true, this.o.runs, this.o.vfs);
-		if (rule !== FREE && rule.tier === 'ask' && rule.grant && (act.name === BOOT_ACT || act.name === USE_APP || PIPELINE_RUNS.has(act.name)) && (await this.agentMade(act))) return { ...rule, grant: undefined };
+		if (rule !== FREE && rule.tier === 'ask' && rule.grant && (act.name === BOOT_ACT || act.name === USE_APP || PIPELINE_RUNS.has(act.name)) && (await this.agentMade(act))) return agentCodeRule(rule);
 		// step: a deploy of a folder whose app id another folder also claims ships this folder as that app's next version, so it asks with no grant
 		if (rule !== FREE && rule.tier === 'ask' && act.name === DEPLOY_APP) {
 			const others = await this.otherClaimants(act.params[0], act.params[1]);

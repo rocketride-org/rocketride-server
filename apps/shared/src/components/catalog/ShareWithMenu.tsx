@@ -15,8 +15,9 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Building2, Check, Users } from 'lucide-react';
-import { AnchoredPopup, ShareConfirm, shareTargets } from 'shell';
+import { AnchoredPopup, shareTargets } from 'shell';
 import type { AppManifestEntry, ShareTarget } from 'shell';
+import { ShareConfirm } from '../desktop/ShareConfirm';
 import { isAgentEntry } from './agentEntry';
 import { marksOf } from './listingFacts';
 import { publisherOf, type ListingEntry } from './listingPublisher';

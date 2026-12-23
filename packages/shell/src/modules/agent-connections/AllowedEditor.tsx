@@ -28,8 +28,9 @@
  * node:
  *
  *   - choice: "All, including ones added later" (the entry `'*'`). While All
- *     is ticked one line under it says how many choices there are, "and any
- *     added later"; unticked, a checkbox per choice is drawn under it.
+ *     is ticked one line under it names the choices it covers (the first
+ *     few, then "+N more"), "and any added later"; unticked, a checkbox per
+ *     choice is drawn under it.
  *     Unticking All starts with nothing ticked, and
  *     while nothing is ticked a line says the connection allows none of
  *     them. Over several services, unticking All empties the group the
@@ -346,7 +347,7 @@ export function AllowedEditor({ scopes, value, saved, onChange, onAskAll, from, 
 				<div style={styles.divider} />
 				{/* While All is ticked the choices are one line; unticked, each is drawn to be ticked, by group when there are several */}
 				{all ? (
-					<span style={styles.none}>{allChoicesLine(new Set(choices.map((choice) => choice.value)).size)}</span>
+					<span style={styles.none}>{allChoicesLine(choices)}</span>
 				) : groups.length > 1 ? (
 					<div style={styles.groups}>
 						{why && <span style={styles.groupsLine}>{why}</span>}

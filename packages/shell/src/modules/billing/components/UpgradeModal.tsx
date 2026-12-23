@@ -97,8 +97,8 @@ const S = {
 	error: {
 		marginTop: 8,
 		padding: 10,
-		background: 'var(--rr-bg-error, #ffe5e5)',
-		color: 'var(--rr-color-error, #c62828)',
+		background: 'var(--rr-bg-surface-alt)',
+		color: 'var(--rr-color-error)',
 		borderRadius: 8,
 		fontSize: 13,
 	} as CSSProperties,
