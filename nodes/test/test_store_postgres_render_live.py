@@ -3,7 +3,12 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Live tests of the text store_postgres renders from rows its own writes do not leave: NULL content, a repeated chunkId.
+"""Live tests of the text store_postgres renders from a chunk with NULL content and from a repeated chunkId.
+
+The store's own writes can leave both: addChunks stores a page_content of None as
+NULL, and it deletes an object's old rows only when the batch holds its chunk 0, so
+a batch sent again without chunk 0 adds a second row per chunkId. The tests insert
+the rows directly only to control their ids.
 
 The vector door renders such rows the same way (``_render`` in
 packages/ai/src/ai/doors/vector.py). The store, its isolated table and the
@@ -15,7 +20,11 @@ from typing import List, Optional, Tuple
 
 import pytest
 
-from .test_vector_store_writes_live import store_env  # noqa: F401 - the tests' fixture
+from .test_vector_store_writes_live import store_env as _shared_store_env
+
+# pytest registers a fixture under the name it is bound to in the module, so the
+# shared fixture serves this file as store_env too.
+store_env = _shared_store_env
 
 # The worker that runs every module writing the RR_TEST_PG_DSN database
 pytestmark = pytest.mark.xdist_group('rocketride_pg_live')
@@ -38,7 +47,7 @@ def _render(store) -> List[str]:
     return rendered
 
 
-def test_null_content_renders_as_empty_text(store_env):  # noqa: F811 - the fixture
+def test_null_content_renders_as_empty_text(store_env):
     """A chunk stored with NULL content adds nothing to the text; it does not fail the render."""
     store, raw, table = store_env
     _seed(store, raw, table, [(1, 0, 'one '), (2, 1, None), (3, 2, 'three')])
@@ -46,7 +55,7 @@ def test_null_content_renders_as_empty_text(store_env):  # noqa: F811 - the fixt
 
 
 @pytest.mark.parametrize('ids', [(3, 2, 1), (2, 3, 1)], ids=['descending', 'mixed'])
-def test_a_repeated_chunk_id_renders_the_highest_id(store_env, ids):  # noqa: F811 - the fixture
+def test_a_repeated_chunk_id_renders_the_highest_id(store_env, ids):
     """Of the rows sharing a chunkId the highest id is rendered, in whatever order the table holds them."""
     store, raw, table = store_env
     _seed(store, raw, table, [(row_id, 0, f'row {row_id}') for row_id in ids] + [(4, 1, ', end')])
