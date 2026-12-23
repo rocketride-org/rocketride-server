@@ -25,7 +25,8 @@
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
  * region; MiniContainer, MiniCard, Section and LabelValue as their text;
- * useAuthUser as the identity a test installs, none by default; TabControl as
+ * useAuthUser as the identity a test installs, none by default;
+ * useOptionalWorkspace as the workspace a test installs, none by default; TabControl as
  * nothing and TabPanel as its active panel; SidebarMenu as its labels;
  * Explorer as its rows' paths, or its config's empty words with no row),
  * serves the shell's own category formatter (a pure module, loaded from its
@@ -33,8 +34,12 @@
  * serves and no copy can drift) and its README image rule the same way,
  * serves the tool-channel plumbing the explorer bridge drives
  * (`typedToolChannel` as the shell's identity cast, the op client and server
- * from the shell's pure toolOps source, and `ConnectionManager` as a realm
- * with no connected client),
+ * from the shell's pure toolOps source, `PrefsProvider` and `usePrefs` from
+ * the shell's own PrefsContext source (so a provider a test mounts is the one
+ * its components read), `realmPrefsHub` and `appPartition` from their own
+ * sources, and `ConnectionManager` as a realm not connected, whose client is
+ * the one a test installs on `globalThis.__shellTestClient` and whose prefs bus
+ * is the one a test installs on `globalThis.__shellTestPrefsBus`),
  * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
  * the same way (the form, its OAuth environment, the model, the validator
  * and the rest of its barrel members this package imports,
@@ -157,15 +162,20 @@ const stub = {
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
 	// The bus: a test's emits (file-change notices and the like) go nowhere;
-	// not connected, the realm has no client (the explorer bridge reads that),
-	// and retained topics never publish.
+	// not connected, and its client is the one getClient answers, none by default
+	// (the explorer bridge reads that). Its events come from the `on` a test
+	// installs on globalThis.__shellTestOn, none by default.
+	// Prefs topics and ops go to the bus a test installs on
+	// globalThis.__shellTestPrefsBus, none by default; other retained topics
+	// never publish.
 	ConnectionManager: {
 		getInstance: () => ({
 			emit: () => {},
-			on: () => () => {},
-			getClient: () => null,
+			on: (event, cb) => globalThis.__shellTestOn?.(event, cb) ?? (() => {}),
+			getClient: () => globalThis.__shellTestClient ?? null,
 			isConnected: () => false,
-			subscribe: () => () => {},
+			subscribe: (topic, cb) => globalThis.__shellTestPrefsBus?.subscribe(topic, cb) ?? (() => {}),
+			emitOp: (op, params) => globalThis.__shellTestPrefsBus?.emitOp(op, params),
 		}),
 	},
 	// The retained system topic hosts publish the connection level on.
@@ -235,6 +245,9 @@ const stub = {
 	// The shell's signed-in identity: the one a test installs on globalThis.__shellTestAuthUser,
 	// none by default (a host outside the shell's identity context, as the VS Code sidebar is).
 	useAuthUser: () => globalThis.__shellTestAuthUser ?? null,
+	// The workspace context: the one a test installs on globalThis.__shellTestWorkspace,
+	// none by default (a host without a workspace).
+	useOptionalWorkspace: () => globalThis.__shellTestWorkspace ?? null,
 	// The tab strip draws nothing; the panel stack draws the active panel's content only.
 	TabControl: () => null,
 	TabPanel: ({ activeId, panels }) => React.createElement('div', null, panels?.[activeId]?.content ?? null),
@@ -301,6 +314,8 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
  */
 const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
+	'components/contexts/PrefsContext.tsx': ['PrefsProvider', 'usePrefs'],
+	'components/workspace/prefsStore.ts': ['realmPrefsHub'],
 	'components/workspace/toolOps.ts': ['createToolOpServer', 'createToolOpClient'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
 	'modules/billing/platform.ts': ['PLATFORM_APP_ID', 'PLATFORM_APP_NAME', 'holdsPlatformPlan', 'isPlatformAppId'],

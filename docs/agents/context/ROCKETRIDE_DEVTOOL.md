@@ -190,6 +190,28 @@ fronted document's row, and clear the highlight and any dependent panels on
 `null` (meaning the active editor is *not* one of your documents). It is
 `undefined` on hosts that cannot tell, and on frame mounts.
 
+**Prefs.** Inside either mount, `usePrefs()` reads and writes your app's own
+partition, `app:<appId>`: the same bag your full app uses, on every host, so a
+value written in one is read in the other. The host mounts your surface only
+once that partition's first snapshot has arrived, so a synchronous read at
+mount sees what is stored. A write replaces the whole key (last writer wins
+across realms); if two realms append to one key, re-read it before you write
+and merge, as the shared explorer history store does. When the connection moves
+to another server or user, `usePrefs()` re-renders with that workspace's bag,
+in a frame already open and in one opened later, and a write lands in its
+file. While that bag is being read `usePrefs()` reads an empty one, and a
+write made then is applied when the read lands and replaces the key the file
+holds. State your tool copied out of prefs is yours to drop, and nothing
+re-reads it for you. The shared explorer history store does so by the server
+address and user id its client reads: when it notices another one (on a
+connection status, a new bag, a run or a write) it drops its entries, its
+unwritten batch and its recording switches, and reads the next bag it is given.
+In a frame that can be the empty one, if another pref is written or the
+explorer is opened during the read: a run saved then replaces the history in
+the file, and a recording-switch flip replaces the history and the switches.
+Until it notices, a VS Code frame still lists the earlier entries.
+The same user at another server address counts as another one.
+
 ---
 
 ## The three bus lanes
