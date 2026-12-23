@@ -418,12 +418,17 @@ class RocketRideClient(
             ``@Development``) where ``interfaces`` is
             ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
             what each source is, by the source's address,
-            ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``
+            ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes',
+            'stores'?}}``
             (``kind`` is its service's ``sourceKind``: ``request``,
             ``listener`` or ``scan``, a service that declares none being a
             scan; ``entry`` is ``tool`` for a source that hosts tools or is
             one, else ``data``; ``lanes`` are those it declares on
-            ``_source``); and ``parameters`` is the pipeline's per-call
+            ``_source``; ``stores`` is ``[{'nodeId', 'lanes'}]``, the stores
+            that what is sent to it arrives at through any number of nodes
+            and the store's own input lanes it arrives on (``documents`` adds
+            to it, ``questions`` only searches it): empty when it feeds none,
+            absent when the server did not say); and ``parameters`` is the pipeline's per-call
             parameters as a caller sees them, ``[{'name', 'default', 'type'?,
             'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?,
             'items'?}]`` (no node or field is told; ``items`` is

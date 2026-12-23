@@ -901,8 +901,8 @@ class DeployPipeCommands(_DeployBase):
         is ``{address: {classType: [{nodeId, name}]}}`` — sources under their own address, every other
         node under the pipe address (see ``interfaces.pipe_interfaces``) —
         and ``sources`` is ``{source address: {nodeId, name, title, kind,
-        entry, lanes}}``, what each source's service declares about it (see
-        ``interfaces.pipe_sources``). The caller's own ``@me`` control
+        entry, lanes, stores?}}``, what each source's service declares about
+        it and the stores its data arrives at (see ``interfaces.pipe_sources``). The caller's own ``@me`` control
         answers before any publication (for a pipeline they sent, the spec
         it submitted; ``version`` is None), as it does for ``submit()``; a
         live control of a publication reports the version it serves, and a

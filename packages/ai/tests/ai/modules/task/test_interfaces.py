@@ -24,7 +24,8 @@
 address, every other node under the pipe address, one entry per catalog
 classType, ``name`` always present, no reachability, no engine. And what
 each source is (``pipe_sources``): its kind, entry, title and lanes, from its
-provider's declaration, under the same address.
+provider's declaration, under the same address, and the stores its data reaches,
+by the engine's own walk.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import pytest
 
@@ -73,6 +74,16 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     'rocketride.db_mysql': {'classType': ['database', 'tool']},
     'rocketride.extract_data': {'classType': ['tool']},
     'rocketride.legacy_source': {'classType': 'source'},
+    'rocketride.dropper': {
+        'title': 'Dropper',
+        'classType': ['source', 'dropper'],
+        'sourceKind': 'request',
+        'lanes': {'_source': ['tags']},
+    },
+    'rocketride.parse': {'classType': ['data']},
+    'rocketride.embedding': {'classType': ['embedding']},
+    'rocketride.vector_db': {'classType': ['store', 'tool']},
+    'rocketride.other_db': {'classType': ['store']},
 }
 
 
@@ -208,6 +219,7 @@ async def test_a_source_is_described_by_what_its_service_declares():
         'kind': 'request',
         'entry': 'data',
         'lanes': ['questions'],
+        'stores': [],
     }
 
 
@@ -270,6 +282,7 @@ async def test_a_source_the_catalog_does_not_know_is_a_scan_titled_by_its_name()
             'kind': 'scan',
             'entry': 'data',
             'lanes': [],
+            'stores': [],
         }
     }
 
@@ -289,6 +302,147 @@ async def test_components_that_are_not_sources_are_not_described():
 
     assert await pipe_sources(pipeline, 'acme', 'p', lookup) == {}
     assert await pipe_sources({}, 'acme', 'p', lookup) == {}
+
+
+# ==== The stores a source reaches ==============================================
+
+
+@pytest.fixture
+def engine_walk():
+    """These cases follow the wiring with the engine's own walk; without its binding there is nothing to check."""
+    from ai.modules.task import engine_key
+
+    if engine_key.pipeline_stack({'components': []}, '') is None:
+        pytest.skip('the engine walk is not loaded')
+
+
+def _node(node_id: str, provider: str, *inputs: Tuple[str, str], control: str = '') -> Dict[str, Any]:
+    """One component fed by ``(lane, from)`` pairs, and called as a tool by ``control`` when it names a node."""
+    node: Dict[str, Any] = {'id': node_id, 'provider': f'rocketride.{provider}', 'config': {}}
+    if inputs:
+        node['input'] = [{'lane': lane, 'from': source} for lane, source in inputs]
+    if control:
+        node['control'] = [{'classType': 'tool', 'from': control}]
+    return node
+
+
+async def _stores(*components: Dict[str, Any]) -> Dict[str, Any]:
+    """The ``stores`` of every source of a spec, by the source's id."""
+    sources = await pipe_sources({'schema': 2, 'components': list(components)}, 'acme', 'p', lookup)
+    return {source['nodeId']: source['stores'] for source in sources.values()}
+
+
+@pytest.mark.asyncio
+async def test_a_source_wired_to_a_store_reaches_it(engine_walk):
+    assert await _stores(_node('drop', 'dropper'), _node('db', 'vector_db', ('documents', 'drop'))) == {
+        'drop': [{'nodeId': 'db', 'lanes': ['documents']}]
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_store_behind_intermediate_nodes_is_reached(engine_walk):
+    # The file lists the store first: the walk follows the wiring, not the file's order
+    assert await _stores(
+        _node('db', 'vector_db', ('documents', 'embed')),
+        _node('embed', 'embedding', ('documents', 'parse')),
+        _node('parse', 'parse', ('tags', 'drop')),
+        _node('drop', 'dropper'),
+    ) == {'drop': [{'nodeId': 'db', 'lanes': ['documents']}]}
+
+
+@pytest.mark.asyncio
+async def test_of_two_like_sources_only_the_wired_one_reaches_the_store(engine_walk):
+    # The second dropper ends in a parser that feeds nothing: a file sent to it completes and is stored nowhere
+    assert await _stores(
+        _node('drop_1', 'dropper'),
+        _node('parse_1', 'parse', ('tags', 'drop_1')),
+        _node('db', 'vector_db', ('documents', 'parse_1')),
+        _node('drop_2', 'dropper'),
+        _node('parse_2', 'parse', ('tags', 'drop_2')),
+    ) == {'drop_1': [{'nodeId': 'db', 'lanes': ['documents']}], 'drop_2': []}
+
+
+@pytest.mark.asyncio
+async def test_the_lanes_tell_a_source_that_stores_from_one_that_searches(engine_walk):
+    assert await _stores(
+        _node('chat', 'chat'),
+        _node('drop', 'dropper'),
+        _node('embed', 'embedding', ('questions', 'chat')),
+        _node('db', 'vector_db', ('questions', 'embed'), ('documents', 'drop')),
+    ) == {
+        'chat': [{'nodeId': 'db', 'lanes': ['questions']}],
+        'drop': [{'nodeId': 'db', 'lanes': ['documents']}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_several_stores_are_in_the_order_of_the_pipeline_each_lane_once(engine_walk):
+    assert await _stores(
+        _node('drop', 'dropper'),
+        _node('z_db', 'other_db', ('questions', 'parse'), ('documents', 'parse'), ('documents', 'drop')),
+        _node('parse', 'parse', ('tags', 'drop')),
+        _node('a_db', 'vector_db', ('documents', 'parse')),
+    ) == {'drop': [{'nodeId': 'z_db', 'lanes': ['questions', 'documents']}, {'nodeId': 'a_db', 'lanes': ['documents']}]}
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_ends_the_walk_and_hides_no_store(engine_walk):
+    assert await _stores(
+        _node('drop', 'dropper', ('tags', 'two')),
+        _node('one', 'parse', ('tags', 'drop'), ('text', 'two')),
+        _node('two', 'parse', ('text', 'one')),
+        _node('db', 'vector_db', ('documents', 'two')),
+        _node('lone', 'vector_db', ('documents', 'lone')),
+    ) == {'drop': [{'nodeId': 'db', 'lanes': ['documents']}]}
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_is_only_called_as_a_tool_is_not_reached(engine_walk):
+    # A control connection is a call, with arguments of its own: what the source is sent never arrives there
+    assert await _stores(
+        _node('drop', 'dropper'),
+        _node('agent', 'llm_agent', ('questions', 'drop')),
+        _node('db', 'vector_db', control='agent'),
+        _node('tools', 'tools'),
+        _node('fed', 'vector_db', ('documents', 'drop'), control='tools'),
+    ) == {'drop': [{'nodeId': 'fed', 'lanes': ['documents']}], 'tools': []}
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_with_no_stores_says_so_without_a_walk(monkeypatch):
+    from ai.modules.task import engine_key
+
+    monkeypatch.setattr(engine_key, 'pipeline_stack', lambda *_: pytest.fail('nothing to look for, nothing to walk'))
+
+    assert await _stores(_node('drop', 'dropper'), _node('parse', 'parse', ('tags', 'drop'))) == {'drop': []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['no engine', 'refused'])
+async def test_wiring_that_cannot_be_followed_is_not_reported_as_reaching_nothing(monkeypatch, failure):
+    from ai.modules.task import engine_key
+
+    def walk(pipeline, source):
+        if failure == 'refused':
+            raise ValueError('two components have one id')
+        return None
+
+    monkeypatch.setattr(engine_key, 'pipeline_stack', walk)
+    pipeline = {'schema': 2, 'components': [_node('drop', 'dropper'), _node('db', 'vector_db', ('documents', 'drop'))]}
+    sources = await pipe_sources(pipeline, 'acme', 'p', lookup)
+
+    assert 'stores' not in sources['acme.p.drop']
+    assert sources['acme.p.drop']['lanes'] == ['tags']
+
+
+@pytest.mark.asyncio
+async def test_following_the_wiring_leaves_the_pipeline_as_it_was(engine_walk):
+    components = [_node('drop', 'dropper'), _node('db', 'vector_db', ('documents', 'drop'), control='drop')]
+    before = json.dumps(components)
+
+    await _stores(*components)
+
+    assert json.dumps(components) == before
 
 
 @pytest.mark.parametrize(

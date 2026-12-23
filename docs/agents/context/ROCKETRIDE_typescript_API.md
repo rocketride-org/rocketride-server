@@ -536,11 +536,11 @@ const { parameters = [] } = await client.interfaces('acme.docBrain');
 // [{ name: 'maxEdge', default: 1024, type: 'integer', minimum: 256, maximum: 4096, description: 'Largest input edge' }]
 ```
 
-It also carries `sources` (`PipeSourceMap`): what each source IS, by the source's own address, from its service's declaration (the classType words cannot tell a Telegram bot from the local file system; both carry `source` alone). Each is `{ nodeId, name, title, kind, entry, lanes }`: `kind` is the service's `sourceKind` (`request`: every unit arrives as a caller's request; `listener`: it listens on an outside channel; `scan`: it reads a store on its own; a service that declares none is a scan), `entry` is `tool` for a source that hosts tools or is one, else `data`, and `lanes` are the lanes it declares on `_source`. Only a `request` source is sent to.
+It also carries `sources` (`PipeSourceMap`): what each source IS, by the source's own address, from its service's declaration (the classType words cannot tell a Telegram bot from the local file system; both carry `source` alone). Each is `{ nodeId, name, title, kind, entry, lanes, stores? }`: `kind` is the service's `sourceKind` (`request`: every unit arrives as a caller's request; `listener`: it listens on an outside channel; `scan`: it reads a store on its own; a service that declares none is a scan), `entry` is `tool` for a source that hosts tools or is one, else `data`, and `lanes` are the lanes it declares on `_source`. Only a `request` source is sent to. `stores` is `[{ nodeId, lanes }]`: the stores (catalog classType `store`) that what is sent to the source arrives at, through any number of nodes, with the store's own input lanes it arrives on (`documents` adds to the store, `questions` only searches it). It is empty for a source that feeds no store: a file sent there completes and is kept nowhere. A store the source reaches only as an agent's tool is not listed. It is absent when the server did not say (one that predates it, or a pipeline it could not follow), which means not known, not none.
 
 ```typescript
 const { sources = {} } = await client.interfaces('acme.docBrain');
-// { 'acme.docBrain.chat': { nodeId: 'chat', name: 'chat', title: 'Chat', kind: 'request', entry: 'data', lanes: ['questions'] } }
+// { 'acme.docBrain.chat': { nodeId: 'chat', name: 'chat', title: 'Chat', kind: 'request', entry: 'data', lanes: ['questions'], stores: [] } }
 ```
 
 ### `validate(options): Promise<ValidationResult>`
