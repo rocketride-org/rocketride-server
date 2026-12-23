@@ -52,6 +52,9 @@ _NODE_FETCH_COMMAND = 'node.fetch'
 # live install renews its lock with every chunk of the package (_HeldPackage),
 # so the age is the time since its last chunk, never the length of the transfer
 _NODE_LOCK_WAIT_SECONDS = 120.0
+#: How long a rollback (``_remove_installed``) waits for a node's lock: a run that holds it longer is installing
+#: that node itself, and the folder is its to keep
+_NODE_LOCK_ROLLBACK_WAIT_SECONDS = 5.0
 _NODE_LOCK_STALE_SECONDS = 300.0
 _NODE_LOCK_POLL_SECONDS = 0.1
 
@@ -522,7 +525,7 @@ def _prepare_environment() -> None:
     _env_dir, _env_holds_nodes = env_dir, holds_nodes
 
 
-def _acquire_node_lock(path: str) -> None:
+def _acquire_node_lock(path: str, wait: Optional[float] = None) -> None:
     """Take the lock file of one node's folder, waiting for another run that holds it.
 
     Runs on one host share the nodes folder, and two that need the same node
@@ -533,11 +536,12 @@ def _acquire_node_lock(path: str) -> None:
 
     Args:
         path: The lock file.
+        wait: How long to wait for another run's lock, in seconds; ``_NODE_LOCK_WAIT_SECONDS`` when None.
 
     Raises:
-        TaskNodesError: Another run still holds the lock after ``_NODE_LOCK_WAIT_SECONDS``.
+        TaskNodesError: Another run still holds the lock after the wait.
     """
-    deadline = time.monotonic() + _NODE_LOCK_WAIT_SECONDS
+    deadline = time.monotonic() + (_NODE_LOCK_WAIT_SECONDS if wait is None else wait)
     while True:
         try:
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
@@ -700,13 +704,20 @@ def _install_nodes() -> Optional[List[str]]:
                 f'Refusing to run: node {node["provider"]} and another node of this run share the folder '
                 f'{node["module"]} and are served at two versions of it'
             )
+
+    def _digest(folder: str, provider: str) -> Optional[str]:
+        try:
+            return node_packages.digest_of(folder)
+        except (OSError, UnicodeDecodeError) as e:
+            raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
+
     for node in served:
         provider, module, sha256 = str(node['provider']), str(node['module']), str(node['sha256'])
         # The node sources first: a node defined there is the one that runs
         if sources and _has_definition(sources, module) and not _is_compiled_source(sources, module):
             continue
         folder = os.path.join(nodes_dir, module)
-        if node_packages.digest_of(folder) == sha256:
+        if _digest(folder, provider) == sha256:
             continue
         lock = os.path.join(nodes_dir, f'.rrnode-lock-{module}')
         try:
@@ -717,9 +728,10 @@ def _install_nodes() -> Optional[List[str]]:
             raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
         try:
             # Another run may have installed it while this one waited
-            if node_packages.digest_of(folder) == sha256:
+            current = _digest(folder, provider)
+            if current == sha256:
                 continue
-            if _env_dir and _env_holds_nodes and node_packages.digest_of(folder) is None:
+            if _env_dir and _env_holds_nodes and current is None:
                 # The run's own folder holds only the node's requirement files so far
                 # (_prepare_environment); the package brings the same files with the rest of the node
                 shutil.rmtree(folder, ignore_errors=True)
@@ -732,7 +744,7 @@ def _install_nodes() -> Optional[List[str]]:
             replace_unmarked = (
                 bool(_env_dir) and bool(sources) and not _env_holds_nodes and not _same_folder(sources, nodes_dir)
             )
-            was_unmarked = replace_unmarked and os.path.isdir(folder) and node_packages.digest_of(folder) is None
+            was_unmarked = replace_unmarked and os.path.isdir(folder) and _digest(folder, provider) is None
             backup_dir: Optional[str] = None
             backup_copy: Optional[str] = None
             if was_unmarked:
@@ -748,28 +760,27 @@ def _install_nodes() -> Optional[List[str]]:
                     raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
             try:
                 node_packages.unpack(module, package.getvalue(), sha256, nodes_dir, replace_unmarked=replace_unmarked)
-            except (node_packages.NodePackageInvalid, OSError) as e:
+            except (node_packages.NodePackageInvalid, OSError, UnicodeDecodeError) as e:
                 if backup_copy is not None and backup_dir is not None:
-                    if not os.path.exists(folder) and os.path.isdir(backup_copy):
-                        try:
-                            shutil.move(backup_copy, folder)
-                        except OSError:
-                            pass
-                    if not os.path.isdir(backup_copy):
-                        shutil.rmtree(backup_dir, ignore_errors=True)
+                    _restore_kept(folder, backup_copy, backup_dir)
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
             if was_unmarked:
                 warning(f'Replaced unmarked node folder {folder} with served {provider}')
             # Only a folder this run wrote: unpack keeps a folder with no digest mark (the engine's own copy)
-            if node_packages.digest_of(folder) == sha256:
+            try:
+                installed = _digest(folder, provider) == sha256
+            except TaskNodesError:
+                if backup_copy is not None and backup_dir is not None:
+                    # The copy just unpacked over the engine's folder cannot be told apart: put the engine's back
+                    shutil.rmtree(folder, ignore_errors=True)
+                    _restore_kept(folder, backup_copy, backup_dir)
+                raise
+            if installed:
                 _installed_now.append((folder, sha256))
                 if backup_copy is not None and backup_dir is not None:
                     _replaced_now[folder] = (backup_copy, backup_dir)
             elif backup_copy is not None and backup_dir is not None:
-                if not os.path.exists(folder) and os.path.isdir(backup_copy):
-                    shutil.move(backup_copy, folder)
-                if not os.path.isdir(backup_copy):
-                    shutil.rmtree(backup_dir, ignore_errors=True)
+                _restore_kept(folder, backup_copy, backup_dir)
             debug(f'installed node {provider} v{node.get("version")} into {folder}')
         finally:
             try:
@@ -785,6 +796,17 @@ _installed_now: List[Tuple[str, str]] = []
 
 #: Kept backups of unmarked node folders replaced by ``_install_nodes``: folder -> (backup_copy, backup_dir)
 _replaced_now: Dict[str, Tuple[str, str]] = {}
+
+
+def _restore_kept(folder: str, backup_copy: str, backup_dir: str) -> None:
+    """Put a replaced unmarked folder's kept copy back where nothing stands now, then drop its emptied staging folder."""
+    if not os.path.exists(folder) and os.path.isdir(backup_copy):
+        try:
+            shutil.move(backup_copy, folder)
+        except OSError:
+            pass
+    if not os.path.isdir(backup_copy):
+        shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 def _discard_replaced() -> None:
@@ -815,9 +837,14 @@ def _remove_installed() -> None:
     while _installed_now:
         folder, sha256 = _installed_now.pop()
         replaced = _replaced_now.pop(folder, None)
-        lock = os.path.join(os.path.dirname(folder), f'.rrnode-lock-{os.path.basename(folder)}')
+        parent, module = os.path.dirname(folder), os.path.basename(folder)
+        if not parent or not module:
+            if replaced is not None:
+                shutil.rmtree(replaced[1], ignore_errors=True)
+            continue
+        lock = os.path.join(parent, f'.rrnode-lock-{module}')
         try:
-            _acquire_node_lock(lock)
+            _acquire_node_lock(lock, wait=min(_NODE_LOCK_ROLLBACK_WAIT_SECONDS, _NODE_LOCK_WAIT_SECONDS))
         except (TaskNodesError, OSError) as e:
             # Another run holds the folder: it is that run's to install, so this one leaves it as it is
             debug(f'kept {folder}: its lock could not be taken to remove it ({e})')
@@ -825,8 +852,12 @@ def _remove_installed() -> None:
                 shutil.rmtree(replaced[1], ignore_errors=True)
             continue
         try:
-            if node_packages.digest_of(folder) != sha256:
-                # Another run installed its own version here after this one released the lock
+            try:
+                current = node_packages.digest_of(folder)
+            except (OSError, UnicodeDecodeError):
+                current = None
+            if current != sha256:
+                # Another run installed its own version here after this one released the lock (or took it away)
                 debug(f'kept {folder}: another run installed it since')
                 if replaced is not None:
                     shutil.rmtree(replaced[1], ignore_errors=True)

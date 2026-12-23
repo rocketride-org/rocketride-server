@@ -420,31 +420,40 @@ export function promptHidden(question: string): Promise<string> {
 	return new Promise((resolve) => {
 		const stdin = process.stdin;
 		const stdout = process.stdout;
-		stdout.write(`${question}: `);
 		const wasRaw = stdin.isTTY ? stdin.isRaw : false;
 		if (stdin.isTTY) {
 			stdin.setRawMode(true);
 		}
+		stdout.write(`${question}: `);
 		let value = '';
-		const onData = (chunk: Buffer) => {
-			const char = chunk.toString('utf-8');
-			if (char === '\r' || char === '\n' || char === String.fromCharCode(4)) {
-				// Enter / EOF finishes the secret
-				stdin.removeListener('data', onData);
-				if (stdin.isTTY) {
-					stdin.setRawMode(wasRaw);
+		const cleanup = () => {
+			stdin.removeListener('data', onData);
+			if (stdin.isTTY) {
+				stdin.setRawMode(wasRaw);
+			}
+			stdin.pause();
+			stdout.write('\n');
+		};
+		const onData = (chunk: Buffer | string) => {
+			const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+			for (const ch of text) {
+				if (ch === '\r' || ch === '\n' || ch === '\x04') {
+					// Enter / EOF finishes the secret
+					cleanup();
+					resolve(value.trim());
+					return;
 				}
-				stdin.pause();
-				stdout.write('\n');
-				resolve(value.trim());
-			} else if (char === String.fromCharCode(3)) {
-				// Ctrl+C aborts the process, matching normal terminal behavior
-				stdout.write('\n');
-				process.exit(130);
-			} else if (char === String.fromCharCode(127) || char === '\b') {
-				value = value.slice(0, -1);
-			} else {
-				value += char;
+				if (ch === '\x03') {
+					// Ctrl+C aborts the process, matching normal terminal behavior
+					cleanup();
+					process.exit(130);
+					return;
+				}
+				if (ch === '\x7f' || ch === '\b') {
+					value = value.slice(0, -1);
+				} else {
+					value += ch;
+				}
 			}
 		};
 		stdin.resume();

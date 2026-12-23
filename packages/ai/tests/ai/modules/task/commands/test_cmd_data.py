@@ -2444,3 +2444,22 @@ async def test_protocol_1_revoked_control_preserves_coded_unavailable_after_remo
     with pytest.raises(PermissionError):
         await _frame(conn, subcommand='write', token=addr, pipeId=0, data=b'after-expiry')
     assert (addr, 0) not in conn._legacy_pipe_controls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['process', 'open', 'tool', 'write', 'close', 'cancel'])
+async def test_rrext_process_rejects_retired_pipe_id_on_protocol_2(catalog, engines, results_log, subcommand):
+    """Protocol 1 renames pipe_id to pipeId in legacy_wire.decode; a bare pipe_id reaching on_rrext_process is refused."""
+    from ai.modules.task.types import TaskError
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _conn_as(ts, control, _caller('user-a'), 1)
+
+    with pytest.raises(TaskError) as raised:
+        await _frame(conn, subcommand=subcommand, pipe_id=99)
+    assert raised.value.code == TaskError.INVALID_ARGUMENT
+    assert raised.value.field == 'pipe_id'
+    assert 'pipeId' in str(raised.value)
+    assert results_log == []
+    assert control.open_pipes == {}
