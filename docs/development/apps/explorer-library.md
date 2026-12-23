@@ -27,8 +27,9 @@ now (a revived direct connection gets a new control id); `reviveFor(key)`
 returns the revival, if any; `idempotentTools` lists the tools that may be
 retried once after a revival. A call that is not idempotent is re-sent in
 one case only: it was refused with `TASK_NOT_REGISTERED` (its run was gone
-before it reached the node), so it never ran. A call refused with
-`TASK_STOPPED` revives the endpoint for the next call and is not sent again.
+before it reached the node), so it never ran. A call that is not idempotent
+and is refused with `TASK_STOPPED` revives the endpoint for the next call and
+is not sent again; an idempotent one is retried.
 SQL passes its resolver's `directAddressFor` and `revivalFor`, with
 `get_schema`, `refresh_schema` and `dialect`; `execute` opts in per statement.
 
