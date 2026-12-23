@@ -334,6 +334,38 @@ describe('DatabaseApi.transaction', () => {
 		expect(f.pipes[0].closes).toBe(1);
 	});
 
+	it.each(['execute', 'commit'])('a callback that swallows the reclaim still rejects with it (call: %s)', async (call) => {
+		// The callback's earlier statements were rolled back: resolving would read as a commit
+		const reaped = new PipeException({ message: 'Tool pipe with id 1 not found', code: 'PIPE_RECLAIMED' });
+		const f = fakeClient({ [call]: reaped });
+		const db = new DatabaseApi(f.client);
+		let wentOn = false;
+		await expect(
+			db.transaction({ token: 't' }, async (tx) => {
+				await (call === 'execute' ? tx.query({ sql: 'select 1' }) : tx.commit()).catch(() => undefined);
+				wentOn = true;
+				return 'done';
+			})
+		).rejects.toBe(reaped);
+		expect(wentOn).toBe(true);
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', call]);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
+	it.each(['rollback', 'close'] as const)('a callback that gives a reclaimed transaction up resolves (with %s)', async (end) => {
+		const f = fakeClient({ execute: new PipeException({ message: 'Tool pipe with id 1 not found', code: 'PIPE_RECLAIMED' }) });
+		const db = new DatabaseApi(f.client);
+		await expect(
+			db.transaction({ token: 't' }, async (tx) => {
+				await expect(tx.query({ sql: 'select 1' })).rejects.toThrow('not found');
+				await tx[end]();
+				return 'given up';
+			})
+		).resolves.toBe('given up');
+		expect(toolsOf(f.pipes[0])).toEqual(['begin', 'execute']);
+		expect(f.pipes[0].closes).toBe(1);
+	});
+
 	it.each([undefined, 'TASK_ENGINE_UNAVAILABLE'])('any other commit failure the server reports leaves the outcome unknown (code %s)', async (code) => {
 		// A commit failure without the not-committed code: a lost acknowledgement looks like this
 		const packet: Record<string, unknown> = { message: 'commit failed: server closed the connection unexpectedly' };

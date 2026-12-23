@@ -123,6 +123,8 @@ server reaps a pipe that receives no call for 60 seconds and rolls its
 transaction back; the SDK sends no keepalive, so keep a transaction's statements
 together. After that the next statement or commit fails with `code`
 `PIPE_RECLAIMED`, the transaction has ended, and `rollback()` answers `ok: true`.
+The callback form rejects with that error even when `fn` caught it and resolved,
+unless `fn` called `rollback()` or `close()`.
 The server remembers the last 1,024 pipes it reaped: a call on one reaped before those fails as on an unknown pipe, without the code. Of the pipes one task token opened, it keeps only the last 256 whose slot went to a later request, so on a busy token a late call can lose the code sooner. After a commit that failed so, `rollback()` answers `ok: false`; after a statement that did, `rollback()` throws an error too, not always the same one (keep the statement's own error if you need it), and the transaction has then ended.
 The node's insert lanes on that pipe join the open transaction and
 see its uncommitted writes, each batch in a savepoint that a failed batch is

@@ -167,9 +167,12 @@ class DatabaseTransaction:
         self._node_id = node_id
         # 'open' until commit, rollback or close; 'committed' only after a commit the server confirmed; 'ended'
         # once it ended without a commit (rolled back, closed, reaped idle, or a commit refused with
-        # TRANSACTION_NOT_COMMITTED: nothing of it can have been committed); 'unknown' while a commit is unanswered, and after any other
-        # commit failure: the server may have committed some or all of it
+        # TRANSACTION_NOT_COMMITTED: nothing of it can have been committed); 'unknown' while a commit is unanswered,
+        # and after any other commit failure: the server may have committed some or all of it
         self._state = 'open'
+        # The PIPE_RECLAIMED error that ended the transaction, until the caller rolls back or closes it: a block that
+        # caught it and went on must not end as if its work had been committed
+        self._reclaimed: Optional[PipeException] = None
         # Set once the pipe has closed: a rollback of a transaction that ended without a commit waits for it, so a
         # rollback or close still under way is never reported done while the server may still hold the transaction
         self._closed = asyncio.Event()
@@ -224,6 +227,7 @@ class DatabaseTransaction:
             # Step 4: the server had taken the pipe back and rolled the transaction back: it has ended
             if e.code == _PIPE_RECLAIMED:
                 await self.close()
+                self._reclaimed = e
             raise
 
     async def commit(self) -> Dict[str, Any]:
@@ -267,6 +271,8 @@ class DatabaseTransaction:
             # the commit reached it, ended it without a commit; any other failure keeps the outcome unknown
             if e.code in (_TRANSACTION_NOT_COMMITTED, _PIPE_RECLAIMED):
                 self._state = 'ended'
+            if e.code == _PIPE_RECLAIMED:
+                self._reclaimed = e
             raise
         finally:
             # Step 4: one pipe per transaction: it closes with the transaction
@@ -298,6 +304,9 @@ class DatabaseTransaction:
                 open transaction; the pipe is closed, which rolls it back.
                 Not for a pipe reaped idle: that is ``ok: True``.
         """
+        # Step 0: the caller gives the work up, so the end of the block has nothing left to report
+        self._reclaimed = None
+
         # Step 1: an ended transaction has nothing to roll back: say how it ended instead of raising; only an end
         # known to be without a commit is ok, and only once the pipe has closed, so a rollback or close another
         # caller still has under way is never reported done while the server may hold the transaction
@@ -324,7 +333,9 @@ class DatabaseTransaction:
 
         Never raises, and does nothing once the pipe is closed.
         """
-        # Step 1: closing without a commit ends the transaction: the node rolls it back with the pipe
+        # Step 1: closing without a commit ends the transaction: the node rolls it back with the pipe. The caller
+        # gives the work up, so the end of the block has nothing left to report
+        self._reclaimed = None
         if self._state == 'open':
             self._state = 'ended'
 
@@ -341,11 +352,19 @@ class DatabaseTransaction:
 
         Returns:
             False: an error the block raised is never swallowed.
+
+        Raises:
+            PipeException: The block ended normally, but the commit failed, or
+                the block caught a ``PIPE_RECLAIMED`` and neither rolled back
+                nor closed: its statements were rolled back, so that error is
+                raised again.
         """
         # Step 1: the block finished: commit what it did, unless it already committed, rolled back or closed
         if exc_type is None:
             if self._state == 'open':
                 await self.commit()
+            elif self._reclaimed is not None:
+                raise self._reclaimed
             return False
 
         # Step 2: the block raised: roll back; a rollback that fails (the connection was lost) must not replace the
