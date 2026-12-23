@@ -75,6 +75,7 @@ import {
 	maxRowsText,
 } from '../sql/failure';
 import type { FailureNotice } from '../sql/failure';
+import { clearExecuteOff, executeGate, gatedControl, learnExecuteOff, useExecuteGate } from '../sql/executeGate';
 import { inferColumnTypes } from '../sql/resultTypes';
 import { buildCompletionModel } from '../sql/completion';
 import { buildExplain } from '../sql/explain';
@@ -265,10 +266,12 @@ function clock(at: number): string {
  * @param dialect - The engine dialect.
  * @param sql - The statement exactly as it would be sent.
  * @param connected - Whether the shell connection is live.
+ * @param executeOff - Whether the node has refused `execute` (EXPLAIN runs through it).
  * @returns The reason, or null when the statement can be explained.
  */
-function explainRefusal(dialect: SqlDialect, sql: string, connected: boolean): string | null {
+function explainRefusal(dialect: SqlDialect, sql: string, connected: boolean, executeOff: boolean): string | null {
 	if (!connected) return 'Not connected.';
+	if (executeOff) return ALLOW_EXECUTE_OFF_TEXT;
 	if (!sql.trim()) return 'Write a statement to explain.';
 	if (buildExplain(dialect, sql) === null) return `EXPLAIN is not available for this engine (${dialect}).`;
 	return null;
@@ -330,6 +333,7 @@ function toHistoryEntry(run: StatementRun): HistoryEntry {
 export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSql, origin }) => {
 	const env = useSqlEnv();
 	const snapshot = useSchema(endpoint.key);
+	const gate = useExecuteGate(endpoint.key);
 	const prefs = usePrefs();
 
 	// ── Editor + run state ───────────────────────────────────────────────────
@@ -347,7 +351,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const [showVerbatim, setShowVerbatim] = useState(false);
 	const [abandonNotice, setAbandonNotice] = useState<string | null>(null);
 	const [txRefused, setTxRefused] = useState(false);
-	const [allowExecuteOff, setAllowExecuteOff] = useState(false);
 	const [canStop, setCanStop] = useState(false);
 	const [untouchedGenerated, setUntouchedGenerated] = useState(origin === 'generated');
 
@@ -595,6 +598,12 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const runTargets = useCallback(async (targets: RunTarget[], opts?: { fromEditor?: boolean }): Promise<void> => {
 		if (!env.ready || runningRef.current || targets.length === 0) return;
 
+		// The keybindings and the history drawer bypass the disabled buttons.
+		if (executeGate(endpoint.key).off) {
+			announce(ALLOW_EXECUTE_OFF_TEXT);
+			return;
+		}
+
 		// Transaction control cannot work through per-call autocommit, so it is
 		// refused before anything is sent rather than run and misunderstood.
 		if (targets.some((target) => classifyStatement(target.sql, dialect) === 'tx')) {
@@ -687,7 +696,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 					// batch rolled back.
 					prior: formatPriorStatements(results, i),
 				});
-				if (notice.allowExecuteOff) setAllowExecuteOff(true);
+				learnExecuteOff(endpoint.key, message);
 				record(results[i]);
 				break;
 			}
@@ -710,7 +719,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		if (opts?.fromEditor) committedTextRef.current = sql;
 		// A statement that actually ran is the only proof the node's execute
 		// gate is open again, so a successful run retires the warning.
-		if (resolved) setAllowExecuteOff(false);
+		if (resolved) clearExecuteOff(endpoint.key);
 
 		// Only outcomes that have NO live region of their own are announced. A
 		// failure is not one: the error Banner is an assertive alert already
@@ -784,14 +793,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		// nothing can be explained, say why: Ctrl/Cmd+Shift+E has no tooltip,
 		// and a keybinding that does nothing at all reads as a broken app.
 		const sent = targetSqlAsSent();
-		const refusal = explainRefusal(dialect, sent, env.ready);
+		const refusal = explainRefusal(dialect, sent, env.ready, executeGate(endpoint.key).off);
 		if (refusal) {
 			announce(refusal);
 			return;
 		}
 		setExplainSql(sent);
 		setExplainOpen(true);
-	}, [targetSqlAsSent, dialect, env.ready]);
+	}, [targetSqlAsSent, dialect, env.ready, endpoint.key]);
 
 	/**
 	 * Whether Explain can run right now, and why not when it cannot. Derived
@@ -804,12 +813,12 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 			: '';
 		const statement = selected || statementAtOffset(sql, cursor.offset, dialect)?.sql || '';
 		const candidate = statement ? applyRowLimit(statement, limit, dialect).sql : '';
-		const refusal = explainRefusal(dialect, candidate, env.ready);
+		const refusal = explainRefusal(dialect, candidate, env.ready, gate.off);
 		return {
 			disabled: refusal !== null,
 			title: refusal ?? "Show the database's plan for the statement Run would send (Ctrl+Shift+E)",
 		};
-	}, [env.ready, cursor, sql, dialect, limit]);
+	}, [env.ready, cursor, sql, dialect, limit, gate.off]);
 
 	/**
 	 * Put a statement into the editor, asking first when doing so would throw
@@ -952,6 +961,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 							variant="secondary"
 							onClick={openExplain}
 							disabled={explainState.disabled}
+							disabledReason={explainState.disabled ? explainState.title : undefined}
 							ariaExpanded={explainOpen}
 							title={explainState.title}
 						>
@@ -965,16 +975,16 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 						<Button
 							variant="secondary"
 							onClick={runAll}
-							disabled={!canRun}
-							title="Run every statement in order, stop at the first error (Ctrl+Shift+Enter)"
+							{...gatedControl(gate, !canRun)}
+							title={gate.reason ?? 'Run every statement in order, stop at the first error (Ctrl+Shift+Enter)'}
 						>
 							Run all
 						</Button>
 						<Button
 							variant="primary"
 							onClick={runOne}
-							disabled={!canRun}
-							title="Run selection, or the statement at the cursor (Ctrl+Enter)"
+							{...gatedControl(gate, !canRun)}
+							title={gate.reason ?? 'Run selection, or the statement at the cursor (Ctrl+Enter)'}
 						>
 							{running ? 'Running…' : 'Run'}
 						</Button>
@@ -984,7 +994,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 
 			<div style={styles.body}>
 				{/* The node refuses to execute anything — schema browsing still works. */}
-				{allowExecuteOff && <Banner variant="warning">{ALLOW_EXECUTE_OFF_TEXT}</Banner>}
+				{gate.off && (
+					<Banner variant="warning">
+						{ALLOW_EXECUTE_OFF_TEXT}{' '}
+						<Button variant="ghost" small title="Allow statements again; the next one shows whether execute is still off" onClick={() => clearExecuteOff(endpoint.key)}>
+							Try again
+						</Button>
+					</Banner>
+				)}
 
 				{/* SQL the app wrote, shown before it runs. */}
 				{untouchedGenerated && <Banner variant="info">Generated preview: review, then Run</Banner>}

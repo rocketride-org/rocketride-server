@@ -57,10 +57,12 @@ describe('describeFailure', () => {
 	it('recognises the allow_execute refusal', () => {
 		const notice = describeFailure('execute tool is disabled for this node (set allow_execute=true)');
 		assert.equal(notice.allowExecuteOff, true);
+		assert.equal(describeFailure('db_hotdata: raw SQL execution is disabled; enable allow_execute on the node').allowExecuteOff, true);
 	});
 
 	it('does not claim allow_execute for an ordinary failure', () => {
 		assert.equal(describeFailure('deadlock found when trying to get lock').allowExecuteOff, false);
+		assert.equal(describeFailure('SQL execution failed: column "allow_execute" does not exist').allowExecuteOff, false);
 	});
 
 	it('reads the node row cap out of an overflow', () => {
@@ -132,10 +134,11 @@ describe('describeFailure — the node execute prefix', () => {
 		assert.equal(notice.verbatim, 'SQL execution failed:');
 	});
 
-	it('keeps reading the node flags through the prefix', () => {
+	it('reads the row cap through the prefix, and no refusal behind it', () => {
+		// Behind the prefix the refusal's words are the database quoting a name.
 		assert.equal(
-			describeFailure('SQL execution failed: execute tool is disabled for this node (set allow_execute=true)').allowExecuteOff,
-			true,
+			describeFailure("SQL execution failed: Table 'shop.execute tool is disabled' doesn't exist").allowExecuteOff,
+			false,
 		);
 		assert.equal(
 			describeFailure('SQL execution failed: EXECUTE query exceeded max_execute_rows=1000').maxExecuteRows,
