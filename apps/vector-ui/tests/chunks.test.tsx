@@ -130,7 +130,7 @@ describe('a document\'s chunks', () => {
 describe('the title of the drawer', () => {
 	it('is the last part of the path, short enough for the header, with the file\'s ending', () => {
 		assert.equal(titleOf('/mnt/share/finance/Q3_2026_consolidated_financial_statement_final_signed_v2.pdf'), 'Q3_2026_consol…ed_v2.pdf');
-		assert.equal(titleOf('C:\\reports\\a.txt'), 'a.txt');
+		assert.equal(titleOf('reports\\a.txt'), 'reports\\a.txt', 'only a slash divides a path, as in the folder rail');
 		assert.equal(titleOf('/files/docs/'), 'docs');
 		assert.equal(titleOf('x'.repeat(24)), 'x'.repeat(24));
 	});
