@@ -631,7 +631,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - **server (stopping an engine needs `task.control`)**: an API key without `task.control` can no longer stop the engine its owner's runs are on. Being the owner was enough before, so a monitor-only key could.
-- **shell (the debug panel hides credentials)**: the Alt+D panel and the debug log show `[redacted]` in place of API keys, sign-in tokens and passwords. A field named just `token` is shown, since it usually holds a run's id, unless its value has the shape of a key.
+- **shell (the debug panel hides credentials)**: the Alt+D panel and the debug log show `[redacted]` in place of API keys, sign-in tokens and passwords. A field named just `token` is shown, since it usually holds a run's id, unless its value has the shape of a key. A password written in plain text, such as `password=...` in a message, is not recognised, so read a log through before sharing it.
 - **server (an expired API key ends its open connections)**: a connection opened with a key that has an end date is signed out when the key ends. It used to go on working until it disconnected.
 - **server (keys limited to one team)**: such a key no longer lists, watches or reads the status of its owner's runs on another team's publication.
 - **server (publishing a pipeline needs `pipeline.publish`)**: adding a version of a pipeline, and reading what it would use, ask for the same permission as publishing it. `task.control` was enough before.
