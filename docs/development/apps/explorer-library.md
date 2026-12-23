@@ -48,10 +48,15 @@ keeps the user's list in one server-store file per app. Records extend `SavedCon
   rejects when the write or the load failed, or when `reset()` closes the list
   before a queued save was written. A caller that needs nothing durable may
   ignore it.
-- `remove` works only in the owner realm while the status is `ready`. During a
-  load, or after one failed, it removes nothing and only reports through `log`
-  (as a failed read or write also does), so offer a delete only when the list
-  is ready.
+- `remove` returns the same kind of promise, but is never queued for a load: it
+  rejects and removes nothing where no writer is installed (a document realm,
+  during a load, or after one failed). `ready` alone does not prove a writer,
+  since `apply` sets it too. Offer a delete only in the owner realm while
+  `ready`, and show a rejection.
+- Changes are written one at a time, and each joins the list once its write
+  landed. After a failed write the list is what the file has, and no later
+  write carries the failed change. A change still waiting its turn when the
+  list is reloaded or closed rejects.
 - Document realms call `apply(list)` with the controller's published list: a
   read-only replica. An identical list is ignored, which stops the
   publish/apply loop when both realms share the store.
