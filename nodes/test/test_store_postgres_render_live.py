@@ -17,6 +17,8 @@ test_vector_store_writes_live.py.
 """
 
 import re
+import sys
+import types
 from typing import List, Optional, Tuple
 
 import pytest
@@ -63,8 +65,10 @@ def test_a_repeated_chunk_id_renders_the_highest_id(store_env, ids):
     assert _render(store) == ['row 3, end']
 
 
-def test_render_orders_by_chunk_id_then_id():
+def test_render_orders_by_chunk_id_then_id(monkeypatch):
     """The query itself orders a repeated chunkId by id: without it PostgreSQL may return ties in any order. No database."""
+    # The import installs the node's packages; on Windows that cannot replace a psycopg2 another test has loaded
+    monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda *args, **kwargs: None))
     from nodes.store_postgres.postgres import SQL_QUERIES
 
     assert re.search(r'ORDER\s+BY\s+chunkId\s*,\s*id(\s+ASC)?\s*;?\s*$', SQL_QUERIES['render_document'], re.IGNORECASE)
