@@ -1313,11 +1313,8 @@ async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkey
         await _launcher(cli).start(_spec())
 
 
-@pytest.mark.full
 async def test_a_start_that_times_out_still_says_why_the_address_inspect_failed(monkeypatch):
-    """Slow, failing inspects can use up the start's time before the polling ends (#4537)."""
-    # Long enough that a stalled loop still runs one inspect before the start's time is up
-    monkeypatch.setattr(dk, 'CONST_CLI_TIMEOUT', 2.0)
+    """A start that runs out of time still names why the address inspect failed (#4537)."""
     cli = FakeCli()
     answer = cli.responses['inspect']
 
@@ -1329,16 +1326,43 @@ async def test_a_start_that_times_out_still_says_why_the_address_inspect_failed(
 
     cli.responses['inspect'] = refused
     original = cli.run
+    time_is_up = asyncio.Event()
+    looks = []
+    deadlines = []
 
     async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI, whose address inspect takes a while to answer."""
+        """The fake CLI: the first address inspect is refused, and the start's time is up at the second one."""
         if args[0] == 'inspect' and '{{.State.Status}}' not in args:
-            await asyncio.sleep(0.05)
+            looks.append(args)
+            if len(looks) > 1:
+                time_is_up.set()
+                await asyncio.Event().wait()
         return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
 
+    async def wait_for(awaitable, timeout):
+        """The start's deadline, reached when the test says so rather than by a clock."""
+        deadlines.append(timeout)
+        task = asyncio.ensure_future(awaitable)
+        up = asyncio.ensure_future(time_is_up.wait())
+        await asyncio.wait({task, up}, return_when=asyncio.FIRST_COMPLETED)
+        up.cancel()
+        if task.done():
+            return task.result()
+        task.cancel()
+        await asyncio.wait({task})
+        raise asyncio.TimeoutError
+
     cli.run = run
-    with pytest.raises(DockerError, match=r'did not start within 2 s: docker inspect failed: .*permission denied'):
+    # The module's own view of asyncio, then its wait_for: patched in this order, the real asyncio is never touched
+    patch_module_sleep(monkeypatch, dk, instantly())
+    monkeypatch.setattr(dk.asyncio, 'wait_for', wait_for)
+    with pytest.raises(
+        DockerError,
+        match=f'did not start within {dk.CONST_CLI_TIMEOUT:g} s: docker inspect failed: .*permission denied',
+    ):
         await _launcher(cli).start(_spec())
+    # Both waits of the start went through the fake, so no clock decided the outcome
+    assert deadlines == [dk.CONST_CLI_TIMEOUT, dk.CONST_CLI_TIMEOUT]
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
 
 
