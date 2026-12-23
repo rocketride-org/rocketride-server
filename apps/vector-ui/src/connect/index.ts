@@ -5,6 +5,7 @@
 
 /** Connect: the public surface (the rest of the app imports only this barrel). */
 
+export { askQuestion, findChatSource } from './chat';
 export { STORE_CLASS_TYPE, pickerClient } from './pickerClient';
 export { readStats, readWriteAccess } from './session';
 export type { VectorStats, WriteAccess } from './session';

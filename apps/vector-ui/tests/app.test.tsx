@@ -21,8 +21,9 @@ import type { FakeElement, FakePage } from '../../../packages/shell/src/util/tes
 import VectorApp from '../src/VectorApp';
 
 const load = createRequire(__filename);
-// Documents brings in the federation runtime, which must load before a stand-in document is in place.
-void (load('shell') as typeof import('shell')).Documents;
+// These bring in the federation runtime and the highlighter, which must load before a stand-in document is in place.
+const shell = load('shell') as typeof import('shell');
+void [shell.Documents, shell.MarkdownRenderer, shell.TabPanel];
 const PATH = '.workspace/rocketride.vector.json';
 const DOCS = { id: 'v1', name: 'Docs', address: 'acme.kb', storeNodeId: 'rrvector_1' };
 const COPY = { ...DOCS, id: 'v2', name: 'Copy' };

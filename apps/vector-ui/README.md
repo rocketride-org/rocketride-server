@@ -48,3 +48,21 @@ The figures are read when you open the connection and when you press
 through tools", `allow_write`, is off). The app finds out by calling
 `soft_delete` with an empty list, which changes nothing. If that call fails for
 another reason, no badge is shown.
+
+## Ask
+
+The **Ask** tab sends a question to the pipeline's chat source and shows the
+answer. Press **Ask** or Enter (Shift+Enter starts a new line). The pipeline
+decides how it answers and what it looks up; the page shows what comes back.
+Each question is asked on its own, without the ones before it, and nothing is
+saved: closing the tab drops the answer.
+
+A pipeline without a chat source takes no questions, and the tab says so. For
+one that has both a chat source and a store whose tools are on, see
+[`rocketride-vector-agent.pipe`](../../examples/README.md#rocketride-vector-agentpipe).
+If a pipeline has several chat sources, the first one is asked; its name and
+address are under the page's title.
+
+Answers are drawn as Markdown written by someone else: images show their
+description and are never loaded, and HTML shows as text. If the question is
+refused or fails, the page shows why, and **Try again** sends it again.
