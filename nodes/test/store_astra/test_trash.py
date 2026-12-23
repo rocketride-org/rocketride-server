@@ -10,6 +10,7 @@ what the real one refuses (more than 100 values in one ``$in``) and deletes at m
 request, as the real one does. It cannot show the server's own per-document check of the filter.
 """
 
+import threading
 from unittest.mock import Mock
 
 import pytest
@@ -197,3 +198,31 @@ def test_the_driver_offers_purge_and_no_listing(store):
     assert driver.exact_object_match is True
     assert driver.supports_purge is True
     assert driver.supports_document_listing is False
+
+
+class _ControlRowUnreadable(Exception):
+    """The second write of the test below was refused."""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=_ControlRowUnreadable,
+    reason='The driver drops the setup record it writes, so a collection takes one checked write (#4175); #4395 fixes that',
+)
+def test_a_second_checked_write_reports_the_trash_too(store):
+    """The upsert tool's own path: the collection the first write made is checked before the second."""
+    driver, _api = store
+    del driver.createCollection
+    driver.collectionLock = threading.Lock()
+    made = []
+    driver._doesCollectionExist = lambda: bool(made)
+    driver._createCollection = lambda size: made.append(size) or True
+    chunks = _chunks('a', [0])
+    chunks[0].embedding_model = 'test-model'
+    assert driver.addChunks(chunks, reportTrash=True) == []
+    driver.markDeleted(['a'])
+    try:
+        reported = driver.addChunks(chunks, reportTrash=True)
+    except Exception as exc:
+        raise _ControlRowUnreadable from exc
+    assert reported == ['a']
