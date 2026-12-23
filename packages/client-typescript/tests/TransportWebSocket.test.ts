@@ -24,6 +24,7 @@
 
 import { EventEmitter } from 'node:events';
 import { TransportWebSocket } from '../src/client/core/TransportWebSocket';
+import { RocketRideClient } from '../src/client';
 import type { DAPMessage } from '../src/client/types';
 
 /**
@@ -891,4 +892,68 @@ test('the node socket accepts an answer as large as the server may send', async 
 	await transport.disconnect();
 	await connected;
 	await harness.cleanup();
+});
+
+test("the handshake carries the login's key, only where it belongs", async () => {
+	FakeNodeWebSocket.instances = [];
+	const client = new RocketRideClient({ uri: 'http://127.0.0.1:9', persist: false, env: {} });
+
+	// A server that opens every socket and accepts every request, until the call settles
+	const answered = new Map<FakeNodeWebSocket, number>();
+	const serve = async (call: Promise<unknown>): Promise<void> => {
+		let settled = false;
+		void call.finally(() => (settled = true)).catch(() => undefined);
+		while (!settled) {
+			for (const socket of FakeNodeWebSocket.instances) {
+				if (socket.readyState === FakeNodeWebSocket.CONNECTING) socket.open();
+				for (const sent of socket.sent.slice(answered.get(socket) ?? 0)) {
+					answered.set(socket, (answered.get(socket) ?? 0) + 1);
+					const request = JSON.parse(String(sent)) as DAPMessage;
+					const key = request.command === 'auth' ? (request.arguments as { auth: string }).auth : undefined;
+					const body = key ? { userToken: `tok_${key}` } : {};
+					socket.message({ type: 'response', request_seq: request.seq, command: request.command, success: key !== 'rr_bad', message: 'Invalid API key', body } as DAPMessage);
+				}
+			}
+			await new Promise<void>((resolve) => setTimeout(resolve, 5));
+		}
+		await call;
+	};
+
+	await serve(client.login('rr_one'));
+	// logout() keeps the socket; the server lets its handshake header win over the auth message, so rr_two does not sign in on it
+	await serve(client.logout());
+	await serve(client.login('rr_two'));
+	await serve(client.disconnect());
+	// attach() opens the socket the next login() uses, so it carries the key that login sends
+	const keyed = new RocketRideClient({ uri: 'http://127.0.0.1:9', auth: 'rr_three', persist: true, env: {} });
+	await serve(keyed.attach());
+	await serve(keyed.login());
+	// Its userToken is the same account, which the server lets the token keep, so the socket stays
+	await serve(keyed.logout());
+	await serve(keyed.login());
+	// The key was given for the address the client was on: an attach() to another one sends none, nor does the
+	// reconnect after the server drops that socket (past the 250 ms delay), nor a later attach() there
+	await serve(keyed.attach('http://localhost:9'));
+	FakeNodeWebSocket.instances[FakeNodeWebSocket.instances.length - 1].emitClose(1006, 'dropped');
+	await serve(new Promise((resolve) => setTimeout(resolve, 400)));
+	await serve(keyed.detach());
+	await serve(keyed.attach());
+	await serve(keyed.disconnect());
+	// A socket opened with no key is opened again for a login whose key can ride the header
+	const bare = new RocketRideClient({ uri: 'http://127.0.0.1:9', persist: false, env: {} });
+	await serve(bare.attach());
+	await serve(bare.login('rr_five'));
+	await serve(bare.disconnect());
+	// A plain ws:// address other than this machine: the request goes out before any TLS, so no key in it
+	const remote = new RocketRideClient({ uri: 'http://rocketride.example:9', persist: false, env: {} });
+	await serve(remote.login('rr_four'));
+	await serve(remote.disconnect());
+	// A refused key rides its login's socket only, never the reconnect after it
+	const refused = new RocketRideClient({ uri: 'http://127.0.0.1:9', auth: 'rr_bad', persist: true, env: {} });
+	await serve(refused.connect().catch(() => undefined));
+	await serve(new Promise((resolve) => setTimeout(resolve, 400)));
+	await serve(refused.disconnect());
+
+	expect(FakeNodeWebSocket.instances.map((socket) => (socket.options as { headers?: unknown }).headers)).toEqual([{ Authorization: 'Bearer rr_one' }, { Authorization: 'Bearer rr_two' }, { Authorization: 'Bearer rr_three' }, undefined, undefined, undefined, undefined, { Authorization: 'Bearer rr_five' }, undefined, { Authorization: 'Bearer rr_bad' }, undefined]);
+	FakeNodeWebSocket.instances = [];
 });

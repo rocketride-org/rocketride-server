@@ -1,0 +1,9 @@
+[
+	{
+		"name": "login-probe-sends-no-key",
+		"why": "The sign-in probe sends no key from the environment to the server it probes; only the key being checked rides the handshake.",
+		"argv": ["login", "--uri", "{URI}", "--apikey", "rr_flag"],
+		"env": { "ROCKETRIDE_APIKEY": "rr_env" },
+		"expect": { "exit": 0, "authorization": [null, "Bearer rr_flag"] }
+	}
+]

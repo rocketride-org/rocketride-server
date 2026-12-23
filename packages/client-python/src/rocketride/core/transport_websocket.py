@@ -54,6 +54,7 @@ Usage (Internal):
 """
 
 import json
+import logging
 import re
 import asyncio
 from typing import Dict, Any, Union, Optional
@@ -83,7 +84,7 @@ except ImportError:
     WebSocketDisconnect = None
 
 from .._json_numbers import dumps_json
-from .redaction import traced
+from .redaction import WITHHELD, traced
 from .transport import MESSAGE_HANDLER_TRANSPORT, TransportBase
 
 
@@ -225,6 +226,16 @@ def _headers_keyword() -> str:
     # websockets 14 replaced the legacy client and renamed the keyword
     major = int(websockets.__version__.split('.')[0])
     return 'additional_headers' if major >= 14 else 'extra_headers'
+
+
+class _HandshakeLog(logging.LoggerAdapter):
+    """The websockets client's log, with the handshake's ``Authorization`` header withheld (it logs each header at DEBUG)."""
+
+    def log(self, level: int, msg: object, *args: Any, **kwargs: Any) -> None:
+        """Log as websockets does, with the value of an ``Authorization`` header line withheld."""
+        if len(args) == 2 and str(args[0]).lower() == 'authorization':
+            args = (args[0], WITHHELD)
+        self.logger.log(level, msg, *args, **kwargs)
 
 
 class TransportWebSocket(TransportBase):
@@ -639,7 +650,7 @@ class TransportWebSocket(TransportBase):
             # Only callers that set headers pass the keyword
             header_kwargs = {_headers_keyword(): self._headers} if self._headers else {}
 
-            # Auth rides the first DAP message unless the caller set handshake headers
+            # Auth rides the first DAP message; the client also sets its key as a handshake header
             opening = asyncio.ensure_future(
                 websockets.connect(
                     self._uri,
@@ -649,6 +660,7 @@ class TransportWebSocket(TransportBase):
                     open_timeout=effective_open_timeout,
                     max_size=CONST_WS_MAX_SIZE,  # the server's own limit, so no answer it may send is refused
                     compression=None,
+                    logger=_HandshakeLog(logging.getLogger('websockets.client'), {}),
                     **header_kwargs,
                 )
             )

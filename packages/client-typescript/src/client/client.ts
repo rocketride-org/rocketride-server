@@ -53,6 +53,30 @@ const NO_AUTH_HINT =
 // Global counter for generating unique client IDs
 let clientId = 0;
 
+/**
+ * The key as the WebSocket handshake's `Authorization` header, or none.
+ *
+ * Node only, on `wss://` or this machine (plain `ws://` elsewhere goes out
+ * before any TLS), never for a `cd_` code or a key no header can carry.
+ *
+ * @param key - The credential the login sends
+ * @param uri - The WebSocket address the socket opens
+ * @returns `{ Authorization: 'Bearer <key>' }`, or undefined
+ */
+function handshakeHeaders(key: string, uri: string): Record<string, string> | undefined {
+	const trimmed = (key ?? '').trim();
+	let address: URL;
+	try {
+		address = new URL(uri);
+	} catch {
+		// The transport reports an address it cannot read, naming it
+		return undefined;
+	}
+	// This machine: the parser writes IPv4 as four numbers, IPv6 loopback as [::1] and an IPv4-mapped one as [::ffff:7f..:..]
+	const local = ['localhost', '[::1]'].includes(address.hostname) || /^127\.\d+\.\d+\.\d+$/.test(address.hostname) || /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(address.hostname);
+	return typeof window === 'undefined' && (address.protocol === 'wss:' || local) && /^[\x21-\x7e]{1,4096}$/.test(trimmed) && !trimmed.startsWith('cd_') ? { Authorization: `Bearer ${trimmed}` } : undefined;
+}
+
 /** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
 const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
 
@@ -841,6 +865,12 @@ export class RocketRideClient extends DAPClient {
 	private _wsPath?: string;
 	private _env: Record<string, string>;
 	private _setEnvKey?: string;
+	// A probe (getServerInfo) never signs in, so its socket carries no key, whatever the environment holds
+	private _probe = false;
+	/** The key the client holds was given for another address, or refused here: no socket carries it until a login is accepted. */
+	private _keyElsewhere = false;
+	/** The userToken a login earned with the key its socket's handshake carried: a later login with it is the same account, so it keeps that socket. */
+	private _handshakeToken?: { transport: TransportWebSocket; token: string };
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
@@ -1188,6 +1218,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	public static async getServerInfo(uri: string, timeout?: number): Promise<ServerInfoResult> {
 		const client = new RocketRideClient({ uri, persist: false });
+		client._probe = true;
 		try {
 			// Open a public connection (no auth handshake)
 			await client.attach(uri, { timeout });
@@ -1443,8 +1474,14 @@ export class RocketRideClient extends DAPClient {
 
 	private async _prepareOperationTransport(operation: LoginLifecycleOperation, timeout?: number): Promise<TransportWebSocket> {
 		this._assertCurrentOperation(operation);
+		// The key also rides the handshake as an Authorization header: a sandbox or proxy that holds the real key can rewrite a header, never a WebSocket message
+		const headers = handshakeHeaders(operation.credentialKey, operation.endpoint);
 		const existing = this._transport;
-		if (existing?.getConnectionInfo() === operation.endpoint) {
+		// A socket whose handshake carried another key, or none when this one can ride a header, would not sign in with this one's header (the server can let the header win), so it is opened again with this one.
+		// Not for the userToken that socket's key earned: the same account, which the server lets the token keep
+		const openedWith = (existing as TransportWebSocket | undefined)?.headers?.Authorization;
+		const earned = !!existing && this._handshakeToken?.transport === existing && this._handshakeToken.token === operation.credentialKey;
+		if (existing?.getConnectionInfo() === operation.endpoint && (openedWith === headers?.Authorization || earned)) {
 			const transport = existing as TransportWebSocket;
 			operation.transport = transport;
 			await transport.connect(timeout);
@@ -1458,7 +1495,7 @@ export class RocketRideClient extends DAPClient {
 			this._assertCurrentOperation(operation);
 		}
 
-		const transport = new TransportWebSocket(operation.endpoint);
+		const transport = new TransportWebSocket(operation.endpoint, headers);
 		operation.transport = transport;
 		this._bindTransport(transport);
 		await transport.connect(timeout);
@@ -1563,6 +1600,11 @@ export class RocketRideClient extends DAPClient {
 			this._authenticated = true;
 			this._desiredState = 'authenticated';
 			this._apikey = result.userToken || operation.credentialKey;
+			this._keyElsewhere = false;
+			const openedWith = operation.transport?.headers?.Authorization;
+			if (result.userToken && operation.transport && openedWith && openedWith === handshakeHeaders(operation.credentialKey, operation.endpoint)?.Authorization) {
+				this._handshakeToken = { transport: operation.transport, token: result.userToken };
+			}
 			operation.accepted = true;
 			if (operation.priority === 'foreground') this._currentReconnectDelay = 250;
 
@@ -1578,6 +1620,7 @@ export class RocketRideClient extends DAPClient {
 				this._connectResult = undefined;
 				if (error instanceof AuthenticationException) {
 					this._desiredState = 'attached';
+					this._keyElsewhere = true;
 				} else if (operation.transport && this._transport === operation.transport) {
 					await this._discardTransport(operation.transport, 'Login failed');
 				}
@@ -1611,6 +1654,7 @@ export class RocketRideClient extends DAPClient {
 		const operation = this._createLifecycleOperation(endpoint, credentialKey, priority);
 		operation.pkce = pkce;
 		this._lifecycleOperation = operation;
+		if (endpoint !== this._uri) this._keyElsewhere = true;
 		this._uri = endpoint;
 		this._desiredState = 'authenticated';
 
@@ -1675,7 +1719,9 @@ export class RocketRideClient extends DAPClient {
 			if (this._lifecycleGeneration !== generation || this._isDetached()) return;
 		}
 
-		const transport = new TransportWebSocket(endpoint);
+		// The client's key rides the handshake, as on a login's socket, so a login() after attach() uses this socket.
+		// Not after an attach() to another address (this socket, a reconnect, a later attach()): the key the client holds was given for the address it was on
+		const transport = new TransportWebSocket(endpoint, (this._probe || this._keyElsewhere ? undefined : handshakeHeaders(this._resolveCredential(), endpoint)));
 		this._bindTransport(transport);
 		await transport.connect(timeout);
 		if (this._lifecycleGeneration !== generation || this._desiredState === 'detached') {
@@ -1754,6 +1800,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async attach(uri?: string, options?: { timeout?: number }): Promise<void> {
 		const endpoint = this._endpoint(uri);
+		if (endpoint !== this._uri) this._keyElsewhere = true;
 		this._clearReconnectTimer();
 		const current = this._lifecycleOperation;
 		if ((!current || current.settled) && this._desiredState !== 'detached' && this._transport?.getConnectionInfo() === endpoint && this._transport.isConnected()) {
@@ -1842,6 +1889,8 @@ export class RocketRideClient extends DAPClient {
 	 * updated after authentication), then the configured environment. The server ends a connection
 	 * whose login it refused, so the client closes it too and the next login opens a new one. The
 	 * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
+	 * A login with another key than the open socket was opened with opens a new socket; requests still
+	 * pending on the old one fail.
 	 */
 	async login(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);

@@ -52,7 +52,10 @@ Usage:
 
 import asyncio
 import inspect
+import ipaddress
 import os
+import re
+import socket
 import urllib.parse
 from contextvars import ContextVar
 from typing import Any, Dict, Optional
@@ -76,6 +79,40 @@ _NO_AUTH_HINT = (
     'A local engine accepts any non-empty value unless RR_APIKEY is set on the engine. '
     'RocketRide Cloud needs a key: run `rocketride login`.'
 )
+
+
+def _authorization(key: Optional[str], uri: str) -> Optional[str]:
+    """
+    The key as the WebSocket handshake's ``Authorization`` header value, or None.
+
+    Only on ``wss://`` or this machine (plain ``ws://`` elsewhere goes out before any TLS), never for
+    a ``cd_`` code, a key no header can carry, or an address whose user info is its own header.
+
+    Args:
+        key: The credential the next login sends.
+        uri: The WebSocket address the socket opens.
+
+    Returns:
+        ``Bearer <key>``, or None.
+    """
+    address = urllib.parse.urlsplit(uri or '')
+    host = address.hostname or ''
+    try:
+        ip = ipaddress.ip_address(host)
+        mapped = getattr(ip, 'ipv4_mapped', None)
+        local = ip.is_loopback or bool(mapped and mapped.is_loopback)
+    except ValueError:
+        # The other spellings of an IPv4 address (127.1, 0x7f.0.0.1, 2130706433), read as the system and
+        # the TypeScript client's URL parser read them
+        try:
+            local = bool(host) and socket.inet_aton(host)[0] == 127
+        except OSError:
+            local = host == 'localhost'
+    if '@' in address.netloc or (address.scheme != 'wss' and not local):
+        return None
+    key = (key or '').strip()
+    return f'Bearer {key}' if re.fullmatch(r'[\x21-\x7e]{1,4096}', key) and not key.startswith('cd_') else None
+
 
 #: The attach this task belongs to, as a MARK: one object per attach, never the client.
 #:
@@ -142,6 +179,16 @@ class ConnectionMixin(DAPClient):
     #: ``request()``. Only ``detach()`` moves this, so only a detach stops an attach.
     #: Declared on the class so a subclass that does not call ``__init__`` reads 0.
     _detach_requests: int = 0
+
+    #: The key the socket being opened carries on its handshake ('' is none); None is the client's own.
+    _attach_key: Optional[str] = None
+    #: The client's key was given for another address, or refused here: no socket carries it until a login adopts one.
+    _key_elsewhere: bool = False
+    #: The ``Authorization`` the open socket's handshake carried, and the userToken that key earned on it.
+    _handshake_auth: Optional[str] = None
+    _handshake_token: Optional[str] = None
+    #: The key ``connect()``'s login sends, for the socket its ``attach()`` opens.
+    _connect_credential: Optional[str] = None
 
     def __init__(self, persist: bool = False, max_retry_time: Optional[float] = None, **kwargs):
         """
@@ -366,7 +413,15 @@ class ConnectionMixin(DAPClient):
             # `auth` on the new connection at all.
             self._authenticated = False
             self._connect_result = None
-            self._transport = TransportWebSocket(uri=self._uri)
+            # The key also rides the handshake as an Authorization header: a sandbox or proxy that holds the
+            # real key can rewrite a header, never a WebSocket message. A public client never signs in: none
+            key = self._attach_key
+            if key is None:
+                key = '' if self._key_elsewhere else getattr(self, '_apikey', None)
+            self._handshake_auth = None if getattr(self, '_public', False) else _authorization(key, self._uri)
+            self._handshake_token = None
+            headers = {'Authorization': self._handshake_auth} if self._handshake_auth else None
+            self._transport = TransportWebSocket(uri=self._uri, headers=headers)
             self._bind_transport(self._transport)
         await DAPClient.connect(self, timeout)
 
@@ -402,6 +457,8 @@ class ConnectionMixin(DAPClient):
             # on_disconnected as the server's own close does, and a login that follows waits it out
             if sent_on is not None and sent_on.is_connected():
                 sent_on.disconnect()
+            # The refused key rides no later handshake (a reconnect, an attach()) until a login adopts one
+            self._key_elsewhere = True
             message = response.get('message', 'Authentication failed')
             result: Dict[str, Any] = {'message': message}
             if message == _NO_AUTH_MESSAGE and not str(auth_args['auth'] or '').strip():
@@ -418,6 +475,9 @@ class ConnectionMixin(DAPClient):
 
         # Store userToken for future reconnects
         if auth_body.get('userToken'):
+            # Earned by this socket's handshake key: the same account, so a later login with it keeps the socket
+            if self._handshake_auth and self._handshake_auth == _authorization(self._apikey, self._uri):
+                self._handshake_token = auth_body['userToken']
             self._apikey = auth_body['userToken']
 
         connection_info = self._transport.get_connection_info() if self._transport else None
@@ -599,9 +659,11 @@ class ConnectionMixin(DAPClient):
         If ``uri`` is provided and differs from the current URI, detaches
         first. If already attached to the same URI, this is a no-op.
         """
+        moved = False
         if uri:
             normalised = self._get_websocket_uri(uri) if hasattr(self, '_get_websocket_uri') else uri
             if normalised != self._uri:
+                moved = True
                 if self.is_attached():
                     await self.detach()
                 else:
@@ -617,7 +679,20 @@ class ConnectionMixin(DAPClient):
         # left a second attempt to wake up behind this one and connect over the transport this
         # call opens. Cancelled before connecting, not after, so the window is this method's own.
         self._clear_reconnect_timer()
-        await self._internal_attach(timeout)
+        # The handshake carries the key the next login() sends, so that login keeps this socket. A key held
+        # from another address, or refused here, does not ride: then only the key connect() sends does
+        if moved:
+            self._key_elsewhere = True
+        if self._authenticated:
+            self._attach_key = None
+        elif self._key_elsewhere:
+            self._attach_key = (self._connect_credential or '').strip()
+        else:
+            self._attach_key = self._resolve_credential(self._connect_credential)
+        try:
+            await self._internal_attach(timeout)
+        finally:
+            self._attach_key = None
 
     async def detach(self) -> None:
         """Detach from the server (close WebSocket, cancel reconnection).
@@ -687,20 +762,37 @@ class ConnectionMixin(DAPClient):
         persistent client reconnects without sending the refused credential
         again. The server allows a connection five logins
         (``CONST_AUTH_MAX_ATTEMPTS_PER_CONN``); the sixth is refused.
+
+        A login with another key than the open socket was opened with opens a
+        new socket; requests still pending on the old one fail.
         """
         resolved = self._resolve_credential(credential)
 
-        # URI change → detach + re-attach
-        if uri:
-            normalised = self._get_websocket_uri(uri) if hasattr(self, '_get_websocket_uri') else uri
-            if normalised != self._uri:
-                await self.detach()
-                self._set_uri(normalised)
-                await self._internal_attach(timeout)
+        # Not signed in: this login's key is the client's from here on; a socket that never opens puts the
+        # old one back, as in the TypeScript client. The socket this login opens carries this key
+        previous = self._apikey
+        set_here = not self._authenticated
+        if set_here:
+            self._set_auth(resolved)
+        self._attach_key = resolved or ''
+        try:
+            # URI change → detach; the ensure-attached step below opens the new address
+            if uri:
+                normalised = self._get_websocket_uri(uri) if hasattr(self, '_get_websocket_uri') else uri
+                if normalised != self._uri:
+                    await self.detach()
+                    self._set_uri(normalised)
+                    self._key_elsewhere = True
 
-        # Ensure attached
-        if not self.is_attached():
-            await self._internal_attach(timeout)
+            # Ensure attached. A detach the caller asks for from here on cancels this login
+            detaches = self._detach_requests
+            if not self.is_attached():
+                await self._internal_attach(timeout)
+        except BaseException:
+            self._set_auth(previous)
+            raise
+        finally:
+            self._attach_key = None
 
         # An explicit login supersedes a retry still sleeping, as an explicit attach does: the close of a
         # refused login schedules one on a persistent client, and it would wake to log in again on the
@@ -712,8 +804,10 @@ class ConnectionMixin(DAPClient):
         # This call is about to return that login's result as its own, and cancelling the retry there would
         # leave the remaining monitors unasked for and the listeners untold. The retry is left to finish. The
         # session's credential is the one it logged in with, or the userToken the server answered with, which
-        # _apikey keeps for reconnects: neither is a change
-        unchanged = resolved in (self._apikey, getattr(self, '_login_credential', None))
+        # _apikey keeps for reconnects: neither is a change. The key this call set above is not the session's,
+        # so the one held before it is compared instead
+        held = previous if set_here and self._apikey == resolved else self._apikey
+        unchanged = resolved in (held, getattr(self, '_login_credential', None))
         if not (unchanged and self._authenticated):
             self._clear_reconnect_timer()
 
@@ -723,14 +817,33 @@ class ConnectionMixin(DAPClient):
                 await self._internal_logout()
             except Exception:
                 pass
+            if self._detach_requested_since(detaches):
+                raise ConnectionError('Disconnected by request')
         if not (unchanged and self._authenticated):
             self._set_auth(resolved)
             self._login_credential = resolved
+            self._key_elsewhere = False
+
+        # The server can let a handshake's key win over the message's, so a socket opened with another key
+        # (or none) is opened again with this one. Not for the userToken that socket's key earned
+        if (
+            not self._authenticated
+            and self._handshake_auth != _authorization(self._apikey, self._uri)
+            and not (self._handshake_token and self._apikey == self._handshake_token)
+        ):
+            await self.detach()
+            detaches += 1  # that detach was this login's own
+            if not self._detach_requested_since(detaches):
+                await self._internal_attach(timeout)
 
         # Already authenticated with same credential → no-op
         if self._authenticated:
             self._desired_state = 'authenticated'
             return self._connect_result or {}  # type: ignore[return-value]
+
+        # A later login() set its own key while this one waited (that login signs in, not this one), or a detach came
+        if self._apikey != resolved or self._detach_requested_since(detaches):
+            raise ConnectionError('Disconnected by request')
 
         self._desired_state = 'authenticated'
         try:
@@ -780,15 +893,20 @@ class ConnectionMixin(DAPClient):
             # in either -- a public connection that reconnected into a login would fail there
             # instead of here.
             return ConnectResult()
+        resolved = self._resolve_credential(credential)
         # Record authenticated intent (and credential) before attach() so a failed first handshake
         # on a persist=True client logs in once reconnect succeeds instead of staying attached-only.
         if getattr(self, '_persist', False):
             self._desired_state = 'authenticated'
             if not getattr(self, '_authenticated', False) or not self.is_attached():
-                resolved = self._resolve_credential(credential)
                 self._set_auth(resolved)
                 self._login_credential = resolved
-        await self.attach(timeout=timeout)
+        # The socket attach() opens carries the key login() is about to send on its handshake
+        self._connect_credential = resolved
+        try:
+            await self.attach(timeout=timeout)
+        finally:
+            self._connect_credential = None
         return await self.login(credential, timeout=timeout)
 
     def get_account_info(self) -> Optional[ConnectResult]:

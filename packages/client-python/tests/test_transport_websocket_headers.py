@@ -7,10 +7,12 @@ handshake. websockets 14 renamed the client keyword that carries such headers
 """
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import websockets
 
 import rocketride.core.transport_websocket as transport_module
 from rocketride.core.transport_websocket import TransportWebSocket
@@ -92,3 +94,15 @@ async def test_no_headers_leaves_the_connect_call_unchanged(monkeypatch):
     kwargs = connect.call_args.kwargs
     assert 'additional_headers' not in kwargs
     assert 'extra_headers' not in kwargs
+
+
+async def test_the_handshake_log_withholds_the_authorization_header(caplog):
+    """The WebSocket library logs each handshake header at DEBUG; the key in Authorization is withheld there."""
+    async with websockets.serve(lambda socket: socket.wait_closed(), '127.0.0.1', 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        with caplog.at_level(logging.DEBUG, logger='websockets.client'):
+            transport = TransportWebSocket(f'ws://127.0.0.1:{port}', headers={'Authorization': 'Bearer rr_secret'})
+            await _connect_and_close(transport)
+
+    assert 'Authorization: <withheld>' in caplog.text
+    assert 'rr_secret' not in caplog.text

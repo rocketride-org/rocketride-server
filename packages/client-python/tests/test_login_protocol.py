@@ -123,7 +123,8 @@ class _ServerSocket:
 
     instances: list = []
 
-    def __init__(self, uri=None):
+    def __init__(self, uri=None, headers=None):
+        self.headers = headers
         self.callbacks = {}
         self.auths = []
         self._connected = False
@@ -215,6 +216,147 @@ def test_a_login_right_after_a_refused_one_succeeds(persist):
     assert [socket.auths for socket in _ServerSocket.instances] == [['rr_bad'], [GOOD_KEY]]
 
 
+def test_the_key_rides_the_handshake_and_another_key_opens_a_new_socket(monkeypatch):
+    """Each socket's handshake carries the key its login sends; another key, or none, opens a new socket."""
+    from unittest.mock import patch
+
+    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
+    _ServerSocket.instances = []
+    client = RocketRideClient(uri='http://localhost:5565', auth='rr_other', env={})
+    keyless = RocketRideClient(uri='http://localhost:5565', env={})
+    set_env = RocketRideClient(uri='http://localhost:5565', auth='rr_other', env={})
+    set_env.set_env({'ROCKETRIDE_APIKEY': GOOD_KEY})
+    cleared = RocketRideClient(uri='http://localhost:5565', auth=GOOD_KEY, env={})
+    cleared.set_env({'ROCKETRIDE_APIKEY': 'rr_other'})
+    remote = RocketRideClient(uri='http://rocketride.example:5565', auth=GOOD_KEY, env={})
+    bare = RocketRideClient(uri='http://localhost:5565', env={})
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _ServerSocket):
+            await client.attach()
+            await client.login(GOOD_KEY)
+            await client.disconnect()
+            await keyless.connect(GOOD_KEY)
+            await keyless.disconnect()
+            await set_env.attach()
+            await set_env.login()
+            await set_env.disconnect()
+            await cleared.attach()
+            cleared.set_env({})
+            await cleared.login()
+            await cleared.disconnect()
+            await remote.connect()
+            await remote.disconnect()
+            await bare.attach()
+            await bare.login(GOOD_KEY)
+            await bare.disconnect()
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+    assert [(socket.headers, socket.auths) for socket in _ServerSocket.instances] == [
+        ({'Authorization': 'Bearer rr_other'}, []),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+        ({'Authorization': 'Bearer rr_other'}, []),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+        (None, [GOOD_KEY]),
+        (None, []),
+        ({'Authorization': f'Bearer {GOOD_KEY}'}, [GOOD_KEY]),
+    ]
+    # This machine however it is spelled, as the TypeScript client's URL parser reads it
+    from rocketride.mixins.connection import _authorization
+
+    for host in ('127.1', '0x7f.0.0.1', '2130706433', '[::ffff:127.0.0.1]'):
+        assert _authorization(GOOD_KEY, f'ws://{host}:5565/task/service') == f'Bearer {GOOD_KEY}', host
+
+
+class _AccountSocket(_ServerSocket):
+    """A server whose account signs in any key and answers with it as the userToken, as the open-source account does."""
+
+    def __init__(self, uri=None, headers=None):
+        super().__init__(uri, headers)
+        self.uri = uri
+
+    def get_connection_info(self):
+        return self.uri
+
+    async def send(self, message):
+        reply = {'type': 'response', 'request_seq': message['seq'], 'command': message['command'], 'success': True}
+        if message['command'] == 'auth':
+            key = message['arguments']['auth']
+            self.auths.append(key)
+            reply['body'] = {'userId': key, 'userToken': key}
+        asyncio.get_running_loop().call_soon(lambda: asyncio.ensure_future(self.callbacks['on_receive'](reply)))
+
+
+def test_a_key_given_for_one_address_never_goes_to_another(monkeypatch):
+    """A key (or the userToken it earned) never rides a socket to another address until a login there."""
+    from unittest.mock import patch
+
+    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
+    _ServerSocket.instances = []
+    client = RocketRideClient(uri='http://localhost:5565', env={}, persist=True)
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _AccountSocket):
+            await client.login('rr_one')
+            await client.login('rr_two', uri='http://127.0.0.1:5566')
+            client.set_env({'ROCKETRIDE_APIKEY': 'rr_two_env'})
+            await client.attach('http://127.0.0.1:5567')
+            # The server drops the socket; past the 250 ms delay the client has reconnected
+            await _ServerSocket.instances[-1].disconnect()
+            await asyncio.sleep(0.75)
+            await client.detach()
+            await client.attach()
+            await client.login('rr_three')
+            await client.disconnect()
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+    assert [(socket.uri.split('/')[2], socket.headers, socket.auths) for socket in _ServerSocket.instances] == [
+        ('localhost:5565', {'Authorization': 'Bearer rr_one'}, ['rr_one']),
+        ('127.0.0.1:5566', {'Authorization': 'Bearer rr_two'}, ['rr_two']),
+        ('127.0.0.1:5567', None, []),
+        ('127.0.0.1:5567', None, []),
+        ('127.0.0.1:5567', None, []),
+        ('127.0.0.1:5567', {'Authorization': 'Bearer rr_three'}, ['rr_three']),
+    ]
+
+
+def test_a_login_a_later_one_superseded_never_returns_its_result(monkeypatch):
+    """Logins with different keys at once: only the last signs in, and none returns another key's sign-in."""
+    from unittest.mock import patch
+
+    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
+    client = RocketRideClient(uri='http://localhost:5565', env={})
+    keys = ('rr_a', 'rr_b', 'rr_c')
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _AccountSocket):
+            results = await asyncio.gather(*(client.login(key) for key in keys), return_exceptions=True)
+            await client.disconnect()
+            return results
+
+    loop = asyncio.new_event_loop()
+    try:
+        results = loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+    for key, result in zip(keys, results):
+        assert isinstance(result, ConnectionError) or result['userId'] == key, (key, result)
+    assert results[-1]['userId'] == 'rr_c'
+
+
 def test_a_persistent_client_never_sends_a_refused_key_again():
     """
     After a refused login a persistent client stays attached and reconnects without logging in, as TypeScript does.
@@ -233,6 +375,10 @@ def test_a_persistent_client_never_sends_a_refused_key_again():
             # Past the 250 ms reconnect delay, so a reconnect that logs in has had its chance to
             await asyncio.sleep(0.75)
             await client.detach()
+            # A connect() is a login: its one socket carries the key it sends
+            with pytest.raises(AuthenticationException, match='Invalid API key'):
+                await client.connect()
+            await client.detach()
 
     loop = asyncio.new_event_loop()
     try:
@@ -240,8 +386,12 @@ def test_a_persistent_client_never_sends_a_refused_key_again():
     finally:
         loop.close()
 
-    # One auth in all, over every socket the client opened
-    assert [key for socket in _ServerSocket.instances for key in socket.auths] == ['rr_bad']
+    # The reconnect's handshake carries no key
+    assert [(socket.headers, socket.auths) for socket in _ServerSocket.instances] == [
+        ({'Authorization': 'Bearer rr_bad'}, ['rr_bad']),
+        (None, []),
+        ({'Authorization': 'Bearer rr_bad'}, ['rr_bad']),
+    ]
 
 
 def test_logout_gives_up_on_a_silent_server_after_5_s():
@@ -273,8 +423,8 @@ class _HoldingSocket(_ServerSocket):
     hold = False
     held: list = []
 
-    def __init__(self, uri=None):
-        super().__init__(uri)
+    def __init__(self, uri=None, headers=None):
+        super().__init__(uri, headers)
         self.monitors = []
 
     async def send(self, message):
