@@ -25,9 +25,10 @@
 // =============================================================================
 //
 // On mount the node is probed for Cypher (connect/session.ts). A Cypher node
-// gets the Cypher editor, a Run button and the rows as a plain table, with each
-// node, relationship and path cell resolved (graph/results.ts); a
-// node without Cypher gets a notice and nothing to run. read_query reports a
+// gets the Cypher editor, a Run button and the rows, shown as a table, with
+// each node, relationship and path cell resolved (graph/results.ts), or on the
+// graph canvas (components/GraphView.tsx); a node without Cypher gets a notice
+// and nothing to run. read_query reports a
 // refusal or a Cypher error as a value (`valid: false`), shown as an error
 // banner; when the error names a position, the editor marks it and puts the
 // caret there. Only a transport failure throws. The editor's completion comes
@@ -39,11 +40,13 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ConfirmDialog, EmptyState } from 'shell';
+import { Banner, Button, ConfirmDialog, EmptyState, TabControl } from 'shell';
+import type { ViewMenu } from 'shell';
 import { announce } from 'shared/explorer';
 import { createLatestGate } from 'shared/utils/latestGate';
 import { CypherEditor } from '../components/CypherEditor';
 import type { CypherMark } from '../components/CypherEditor';
+import { GraphView } from '../components/GraphView';
 import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
 import { StylesPanel } from '../components/StylesPanel';
 import { probeGraphEndpoint } from '../connect';
@@ -120,6 +123,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const [runError, setRunError] = useState<string | null>(null);
 	const [drawer, setDrawer] = useState<'saved' | 'styles' | null>(null);
 	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
+	const [tab, setTab] = useState<'table' | 'graph'>('table');
 	// The text last run or loaded: anything else in the editor is the user's draft.
 	const committed = useRef(DEFAULT_QUERY);
 	// Only the newest run writes its answer: an older one that lands last is dropped.
@@ -207,6 +211,12 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	}
 
 	const cut = resolved ? truncationText(resolved.truncation) : null;
+	const menu: ViewMenu | null = resolved && {
+		entries: [
+			{ id: 'table', label: 'Table', count: resolved.rows.length },
+			{ id: 'graph', label: 'Graph', count: resolved.entities.nodes.size },
+		],
+	};
 	return (
 		<div style={styles.root}>
 			<div style={styles.header}>{endpoint.nodeName} · {endpoint.pipelineName} · {probe.dialect}</div>
@@ -224,7 +234,9 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			{runError && <Banner variant="error">{runError}</Banner>}
 			{result && !result.valid && <Banner variant="error">{result.error ?? 'The node refused the query.'}</Banner>}
 			{cut && <Banner variant="warning">{cut}</Banner>}
-			{resolved && (
+			{menu && <TabControl menu={menu} activeId={tab} onSelect={(id) => setTab(id === 'graph' ? 'graph' : 'table')} />}
+			{resolved && tab === 'graph' && <GraphView entities={resolved.entities} endpointKey={endpoint.key} />}
+			{resolved && tab === 'table' && (
 				<div style={styles.tableWrap}>
 					<table style={styles.table}>
 						<thead>

@@ -75,7 +75,7 @@ function toHex(color: string): string {
  * Detect whether the app is currently in dark mode by checking the
  * `--rr-palette-mode` token (set by applyTheme / rocketride-default.css).
  */
-function isDarkMode(): boolean {
+export function isDarkMode(): boolean {
 	const mode = cssVar('--rr-palette-mode', 'light').replace(/['"]/g, '');
 	return mode === 'dark';
 }
