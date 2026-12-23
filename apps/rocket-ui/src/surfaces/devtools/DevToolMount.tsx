@@ -42,6 +42,7 @@ import type { ToolDescriptorSource } from 'shared/tools/core';
 import type { DevToolProps, Documents } from 'shell';
 import { getToolChannel } from './peer';
 import { getDocs } from '../../docs';
+import { openTarget } from '../../agent/userView';
 
 // =============================================================================
 // COMPONENT
@@ -83,7 +84,10 @@ const DevToolMount: React.FC<DevToolMountProps> = ({ appId, name, slot, docKey }
 	const documents = useMemo<NonNullable<DevToolProps['documents']>>(() => ({
 		// The EMPTY key names the tool's generic/single pane (`tool:<id>`,
 		// no suffix) — the pane a single-pane tool opens on activation.
-		open: (key: string, title: string) => getDocs()?.openStaticDocument(toolDocUri(appId, key), title),
+		open: (key: string, title: string) => {
+			const docs = getDocs();
+			if (docs) openTarget(docs, toolDocUri(appId, key), title);
+		},
 		close: (key: string) => getDocs()?.discardDocument(toolDocUri(appId, key)),
 	}), [appId]);
 

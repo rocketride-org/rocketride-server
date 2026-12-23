@@ -32,6 +32,8 @@ export interface AgentMascotProps {
 	size?: number;
 	/** Draws the glyph this much larger inside the same box by cropping the viewBox around the planet; edge ornaments spill out. Defaults to 1. */
 	zoom?: number;
+	/** Draws the pose with no loops, blink or transitions (history rows): the reduced-motion rule, always on. */
+	still?: boolean;
 }
 
 // =============================================================================
@@ -157,6 +159,8 @@ const MASCOT_CSS = `
 .rr-mascot *{animation:none!important;transition-property:opacity!important}
 .rr-mascot-dot{opacity:1}
 }
+.rr-mascot-still,.rr-mascot-still *{animation:none!important;transition:none!important}
+.rr-mascot-still .rr-mascot-dot{opacity:1}
 `;
 
 /** Injects the stylesheet once (found by id, so duplicate module copies skip it); a no-op outside the DOM. */
@@ -220,7 +224,7 @@ const LOOPS: Record<AgentMascotState, string> = {
  *
  * @param props - {@link AgentMascotProps}.
  */
-export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size = 20, zoom = 1 }) => {
+export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size = 20, zoom = 1, still = false }) => {
 	// The visible window of the 24-unit canvas, centred on the planet (12,12).
 	const span = 24 / zoom;
 	const origin = 12 - span / 2;
@@ -238,7 +242,7 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 	const maskId = `${uid}m`;
 	const blushId = `${uid}b`;
 
-	const svgClass = `rr-mascot rr-mascot-s-${state}${compact ? ' rr-mascot-compact' : ''}`;
+	const svgClass = `rr-mascot rr-mascot-s-${state}${compact ? ' rr-mascot-compact' : ''}${still ? ' rr-mascot-still' : ''}`;
 	const eye = (side: 'l' | 'r', cx: number) => (
 		<g className={`rr-mascot-t rr-mascot-eye rr-mascot-eye-${side}`}>
 			<ellipse className="rr-mascot-blinker" cx={cx} cy="10.6" rx="0.65" ry="0.85" />
@@ -270,7 +274,7 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 			</defs>
 			<g className="rr-mascot-t rr-mascot-root">
 				<g className="rr-mascot-t rr-mascot-pose">
-					<g className={`rr-mascot-loop ${LOOPS[state]}`}>
+					<g className={`rr-mascot-loop${still ? '' : ` ${LOOPS[state]}`}`}>
 						<circle className="rr-mascot-body" cx="12" cy="12" r="6" mask={`url(#${maskId})`} />
 						<g className="rr-mascot-t rr-mascot-tilt">
 							<path className="rr-mascot-ring rr-mascot-p rr-mascot-p-ring" d={RING_D} />
@@ -280,7 +284,7 @@ export const AgentMascot: React.FC<AgentMascotProps> = ({ state = 'ready', size 
 							{blush(BLUSH_L)}
 							{blush(BLUSH_R)}
 						</g>
-						<g className={`rr-mascot-gaze${state === 'thinking' ? ' rr-mascot-glance' : ''}`}>
+						<g className={`rr-mascot-gaze${state === 'thinking' && !still ? ' rr-mascot-glance' : ''}`}>
 							<g className="rr-mascot-lids" fill="currentColor" stroke="none">
 								{eye('l', 10.2)}
 								{eye('r', 13.8)}
