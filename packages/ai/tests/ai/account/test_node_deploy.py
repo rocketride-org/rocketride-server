@@ -745,14 +745,11 @@ def test_an_instance_package_is_accepted_and_its_init_compiled():
     ],
 )
 def test_a_module_the_engine_does_not_import_by_name_is_neither_compiled_nor_size_limited(monkeypatch, name):
-    """
-    A fixture, a template or a helper need not parse and may pass 1 MiB: only the modules the engine imports are
-    compiled. Every .py file is read for its imports, so its lines are held to MAX_PYTHON_LINE_BYTES.
-    """
+    """A fixture, a template or a helper may hold any text: only the modules the engine imports are checked."""
     compiled = []
     real_compile = compile
     monkeypatch.setattr('builtins.compile', lambda *a, **k: compiled.append(a[1]) or real_compile(*a, **k))
-    package = _package(files={name: 'x = = 1\n' + ('#' * 1023 + '\n') * 1025})
+    package = _package(files={name: 'x = = 1\n' + '#' * (1024 * 1024)})
 
     node = node_deploy.inspect_package(package, 'acme')
 

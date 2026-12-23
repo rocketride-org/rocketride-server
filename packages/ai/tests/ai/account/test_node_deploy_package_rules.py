@@ -13,9 +13,9 @@ keep the rule are accepted.
 """
 
 import io
+import json
 import os
 import sys
-import time
 import zipfile
 
 import pytest
@@ -59,6 +59,44 @@ def test_an_upload_may_not_take_the_name_of_a_node_the_build_ships_before_it_is_
 
     with pytest.raises(node_deploy.NodePackageInvalid, match='rocketride.qa_shipped is a node the platform provides'):
         _inspect(_package(module='rocketride__qa_shipped'), developer_id='rocketride')
+
+
+def _nodes_folder(monkeypatch, tmp_path, folder, capabilities=()):
+    """A server started ``--nodes`` with a folder holding the Python node rocketride.<folder>, which it defines."""
+    import rocketlib
+
+    sources = tmp_path / 'node-sources'
+    (sources / folder).mkdir(parents=True)
+    definition = {'protocol': f'rocketride.{folder}://', 'node': 'python', 'capabilities': list(capabilities)}
+    (sources / folder / 'services.json').write_text(json.dumps(definition), encoding='utf-8')
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: str(sources), raising=False)
+    real = rocketlib.getServiceDefinition
+    monkeypatch.setattr(
+        rocketlib,
+        'getServiceDefinition',
+        lambda name: definition if name == f'rocketride.{folder}' else real(name),
+    )
+
+
+def test_a_node_of_the_servers_own_node_sources_may_be_uploaded_under_its_name(monkeypatch, tmp_path):
+    """task-containers.md: a --nodes node is published this way to run it in a task container."""
+    from ai.account import seed_nodes
+
+    monkeypatch.setattr(seed_nodes, 'seed_root', lambda: str(tmp_path / 'no-seed'))
+    _nodes_folder(monkeypatch, tmp_path, 'qdev')
+
+    inspected = _inspect(_package(module='rocketride__qdev'), developer_id='rocketride')
+    assert inspected['nodeId'] == 'rocketride.qdev'
+
+
+def test_a_test_node_of_the_servers_node_sources_is_still_the_platforms(monkeypatch, tmp_path):
+    from ai.account import seed_nodes
+
+    monkeypatch.setattr(seed_nodes, 'seed_root', lambda: str(tmp_path / 'no-seed'))
+    _nodes_folder(monkeypatch, tmp_path, 'qa_crash', capabilities=('internal', 'experimental'))
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match='rocketride.qa_crash is a node the platform provides'):
+        _inspect(_package(module='rocketride__qa_crash'), developer_id='rocketride')
 
 
 def test_a_server_with_no_seed_manifest_still_refuses_the_engines_own_nodes_and_takes_any_other(monkeypatch, tmp_path):
@@ -135,10 +173,10 @@ def test_a_seed_manifest_that_links_to_nothing_refuses_a_platform_name(monkeypat
 
 
 def test_python_s_own_tokenizer_error_text_is_not_shown():
-    # The engine's Python 3.12 raises SystemError here, its text naming a memory address
+    # The engine's Python 3.12 tokenizer raises SystemError here, its text naming a memory address
     with pytest.raises(node_deploy.NodePackageInvalid) as refused:
-        _inspect(_package(files={'helper.py': 'def f():\n    return 1\n\x00'}))
-    assert 'helper.py does not compile (Python cannot tokenize it)' in str(refused.value)
+        _inspect(_package(files={'IInstance.py': 'def f():\n    return 1\n\x00'}))
+    assert str(refused.value).startswith('IInstance.py does not compile: ')
     assert ' at 0x' not in str(refused.value)
 
 
@@ -187,6 +225,17 @@ def test_the_longest_name_and_path_a_run_can_unpack_are_accepted():
 
     inspected = _inspect(_package(files={f'acme__echo/{name}': 'x', f'acme__echo/{path}': 'x'}))
     assert inspected['nodeId'] == 'acme.echo'
+
+
+def test_a_node_folder_with_no_room_for_its_install_lock_is_refused_and_the_longest_with_room_accepted():
+    # A run installs the node beside .rrnode-lock-<folder>: 13 bytes more, held to 255
+    longest = 'acme__' + 'e' * (node_deploy.MAX_NODE_FOLDER_BYTES - len('acme__'))
+    assert len(longest) == 242
+    assert len(f'.rrnode-lock-{longest}') == node_deploy.MAX_ENTRY_NAME_BYTES
+    assert _inspect(_package(module=longest))['module'] == longest
+
+    with pytest.raises(node_deploy.NodePackageInvalid, match='is over 242 bytes: a run installs the node beside'):
+        _inspect(_package(module=longest + 'e'))
 
 
 def test_a_long_entry_is_named_cut_short():
@@ -313,18 +362,38 @@ def test_a_relative_import_above_the_nodes_folder_is_refused(large):
         'broken-fstring',
     ],
 )
-def test_a_python_file_python_cannot_tokenize_is_refused(text):
-    with pytest.raises(node_deploy.NodePackageInvalid, match=r'helper.py does not compile \('):
-        _inspect(_package(files={'helper.py': text}))
+def test_a_helper_python_cannot_tokenize_is_accepted_and_a_module_the_engine_imports_refused(text):
+    """A template saved as .py is not imported: only the modules the engine imports must compile."""
+    assert _inspect(_package(files={'helper.py': text}))['nodeId'] == 'acme.echo'
+    with pytest.raises(node_deploy.NodePackageInvalid, match='^IInstance.py does not compile: '):
+        _inspect(_package(files={'IInstance.py': text}))
 
 
-def test_a_line_over_the_limit_is_refused_and_one_at_it_accepted():
+def test_a_module_the_engine_imports_that_python_cannot_tokenize_is_refused_naming_its_line():
+    with pytest.raises(
+        node_deploy.NodePackageInvalid, match=r"^IInstance.py does not compile: '\(' was never closed \(line 2\)$"
+    ):
+        _inspect(_package(files={'IInstance.py': 'import os\nx = (\n'}))
+
+
+def test_a_generated_helper_with_a_long_line_is_accepted():
+    """A generated helper (a protobuf x_pb2.py) may hold a line of any length: it is not compiled at upload."""
+    assert _inspect(_package(files={'x_pb2.py': "x = '" + 'a' * 24 * 1024 + "'\n"}))['nodeId'] == 'acme.echo'
+
+
+def test_a_helper_at_the_line_limit_is_read_and_one_over_it_passed_over():
     limit = node_deploy.MAX_PYTHON_LINE_BYTES
     at = "x = '" + 'a' * (limit - len("x = ''")) + "'"
     assert len(at.encode()) == limit
-    assert _inspect(_package(files={'helper.py': at + '\n'}))['nodeId'] == 'acme.echo'
-    with pytest.raises(node_deploy.NodePackageInvalid, match='helper.py has a line over 16 KiB'):
-        _inspect(_package(files={'helper.py': at + 'a\n'}))
+    foreign = 'from nodes.llm_openai import y\n'
+    with pytest.raises(node_deploy.NodePackageInvalid, match=r'x_pb2.py imports another node \(nodes.llm_openai'):
+        _inspect(_package(files={'x_pb2.py': at + '\n' + foreign}))
+    assert _inspect(_package(files={'x_pb2.py': at + 'a\n' + foreign}))['nodeId'] == 'acme.echo'
+
+
+def test_a_module_the_engine_imports_with_a_line_over_the_limit_is_refused():
+    with pytest.raises(node_deploy.NodePackageInvalid, match='IInstance.py has a line over 16 KiB'):
+        _inspect(_package(files={'IInstance.py': "x = '" + 'a' * node_deploy.MAX_PYTHON_LINE_BYTES + "'\n"}))
 
 
 def _with_fields(count):
@@ -338,18 +407,23 @@ def _with_fields(count):
     return ''.join(lines) + 'd = {1: {2: 3}}\n'
 
 
-def test_a_file_at_the_fstring_field_limit_is_accepted_and_one_over_refused():
+def test_a_module_at_the_fstring_field_limit_is_accepted_and_one_over_refused():
     limit = node_deploy.MAX_PYTHON_FSTRING_FIELDS
-    assert _inspect(_package(files={'helper.py': _with_fields(limit)}))['nodeId'] == 'acme.echo'
-    with pytest.raises(node_deploy.NodePackageInvalid, match=f'helper.py holds {limit + 1} braces inside f-strings'):
-        _inspect(_package(files={'helper.py': _with_fields(limit + 1)}))
+    assert _inspect(_package(files={'IInstance.py': _with_fields(limit)}))['nodeId'] == 'acme.echo'
+    with pytest.raises(node_deploy.NodePackageInvalid, match=f'IInstance.py holds {limit + 1} braces inside f-strings'):
+        _inspect(_package(files={'IInstance.py': _with_fields(limit + 1)}))
+
+
+def test_a_helper_over_the_fstring_field_limit_is_accepted():
+    """The limit (2,000) bounds the compile check, which compiles only the modules the engine imports."""
+    assert _inspect(_package(files={'helper.py': _with_fields(2001)}))['nodeId'] == 'acme.echo'
 
 
 def test_the_fstring_limit_counts_the_braces_of_a_literal_inside_a_field():
     # One replacement field holding a list of 2,000 dicts: 2,001 braces inside the f-string
     source = 'x = f"{[' + '{},' * node_deploy.MAX_PYTHON_FSTRING_FIELDS + ']}"\n'
-    with pytest.raises(node_deploy.NodePackageInvalid, match='helper.py holds 2001 braces inside f-strings'):
-        _inspect(_package(files={'helper.py': source}))
+    with pytest.raises(node_deploy.NodePackageInvalid, match='IInstance.py holds 2001 braces inside f-strings'):
+        _inspect(_package(files={'IInstance.py': source}))
 
 
 def test_a_module_over_the_fstring_field_limit_is_refused_before_it_is_compiled(monkeypatch):
@@ -363,8 +437,11 @@ def test_a_module_over_the_fstring_field_limit_is_refused_before_it_is_compiled(
 
 
 def test_lines_ended_by_carriage_returns_are_each_held_to_the_limit():
+    # Read as lines: an import after them is still seen
     text = ('x = 1\r' * node_deploy.MAX_PYTHON_LINE_BYTES) + ('y = 2\r\n' * node_deploy.MAX_PYTHON_LINE_BYTES)
     assert _inspect(_package(files={'helper.py': text}))['nodeId'] == 'acme.echo'
+    with pytest.raises(node_deploy.NodePackageInvalid, match='helper.py imports another node'):
+        _inspect(_package(files={'helper.py': text + 'import nodes.llm_openai\n'}))
 
 
 def test_the_compile_check_holds_a_module_to_the_line_limit():
@@ -437,21 +514,47 @@ def _assert_names_a_large_file(refusal, files):
     assert len(inside[named]) > node_deploy.MAX_PYTHON_SOURCE_BYTES, refusal
 
 
-def test_a_package_over_the_python_source_budget_is_refused():
-    half = node_deploy.MAX_PACKAGE_PYTHON_BYTES // 2
-    files = {'a.py': "_ = '" + 'x' * half + "'\n", 'b.py': "_ = '" + 'x' * half + "'\n"}
-    with pytest.raises(node_deploy.NodePackageInvalid, match='over 4 MiB of Python source'):
+def _filling(room, tail=''):
+    """Comment lines, then ``tail``: ``room`` bytes in all."""
+    line = '# ' + 'x' * 60 + '\n'
+    room -= len(tail)
+    rest = room % len(line)
+    text = line * (room // len(line)) + ('#' * (rest - 1) + '\n' if rest else '') + tail
+    return text
+
+
+def test_a_package_over_the_python_source_budget_is_accepted_and_the_helper_past_it_unread():
+    """Vendored model code may pass 4 MiB of Python: the scan reads up to the budget and passes the rest over."""
+    half = 2 * 1024 * 1024
+    files = {'a.py': _filling(half), 'b.py': _filling(half, 'from nodes.llm_openai import x\n')}
+    assert _inspect(_package(files=files))['nodeId'] == 'acme.echo'
+
+
+def test_a_helper_within_the_python_source_budget_is_read():
+    # The modules the engine imports are read first (the test package's IInstance.py), then one file filling the rest
+    room = node_deploy.MAX_PACKAGE_PYTHON_BYTES - len('class IInstance:\n    pass\n')
+    files = {'a.py': _filling(room, 'from nodes.llm_openai import x\n')}
+    assert len(files['a.py']) == room
+    with pytest.raises(node_deploy.NodePackageInvalid, match=r'a.py imports another node \(nodes.llm_openai'):
         _inspect(_package(files=files))
 
 
-def test_a_package_at_the_python_source_budget_is_accepted():
-    # The test package's own IInstance.py, then one file filling the rest
-    room = node_deploy.MAX_PACKAGE_PYTHON_BYTES - len('class IInstance:\n    pass\n')
-    line = '# ' + 'x' * 60 + '\n'
-    rest = room % len(line)
-    files = {'a.py': line * (room // len(line)) + ('#' * (rest - 1) + '\n' if rest else '')}
-    assert len(files['a.py']) == room
-    assert _inspect(_package(files=files))['nodeId'] == 'acme.echo'
+def test_a_helper_s_coding_cookie_is_not_followed():
+    """A helper is read as UTF-8: the punycode codec's time grows faster than the line it decodes."""
+    source = 'from nodes.llm_openai import x\n'
+    with pytest.raises(node_deploy.NodePackageInvalid, match=r'helper.py imports another node \(nodes.llm_openai'):
+        _inspect(_package(files={'helper.py': '# -*- coding: punycode -*-\n' + source}))
+
+    body = ('a-' + '9' * 16000 + '\n') * 4
+    with_cookie = _steps(lambda: _inspect(_package(files={'helper.py': '# -*- coding: punycode -*-\n' + body})))
+    without = _steps(lambda: _inspect(_package(files={'helper.py': '# -*- the code: punycode -*-\n' + body})))
+    assert with_cookie <= without + 10, (with_cookie, without)
+
+
+def test_a_helper_in_latin_1_is_read():
+    source = '# -*- coding: latin-1 -*-\nname = "caf\xe9"\nfrom nodes.llm_openai import x\n'.encode('latin-1')
+    with pytest.raises(node_deploy.NodePackageInvalid, match=r'helper.py imports another node \(nodes.llm_openai'):
+        _inspect(_package(files={'helper.py': source}))
 
 
 # =============================================================================
@@ -459,28 +562,36 @@ def test_a_package_at_the_python_source_budget_is_accepted():
 # =============================================================================
 
 
-def _seconds(work):
-    """The time one run of ``work`` takes."""
-    started = time.perf_counter()
-    work()
-    return time.perf_counter() - started
+def _steps(work):
+    """
+    The lines of Python run while ``work`` runs, in every frame (the upload's code, the tokenizer's Python and
+    any codec written in Python): a count of work, the same on every run and machine, never a time.
+    """
+
+    def line_counter(frame, event, arg):
+        nonlocal steps
+        if event == 'line':
+            steps += 1
+        return line_counter
+
+    steps = 0
+    previous = sys.gettrace()
+    sys.settrace(line_counter)
+    try:
+        work()
+    finally:
+        sys.settrace(previous)
+    return steps
 
 
 def _assert_grows_linearly(work_on):
     """
-    ``work_on(n)`` for an input 8 times as large (doubled three times) takes at most 16 times as long: linear
-    time is 8 times, quadratic 64.
-
-    Each large run is compared with the small run made just before it, up to five pairs: a machine that turns
-    busy with other work during the test slows both runs of a pair, where a baseline timed once, before the
-    work arrived, would fail a linear reading.
+    ``work_on(n)`` for an input 8 times as large runs at most 8 times as many lines: linear work plus a fixed
+    cost keeps to that, and work that grows faster than the input passes it.
     """
-    for _ in range(5):
-        small = _seconds(lambda: work_on(1))
-        big = _seconds(lambda: work_on(8))
-        if big < 16 * small + 0.05:
-            return
-    pytest.fail(f'8 times the input took {big:.3f} s, against {small:.3f} s for the input just before it')
+    small = _steps(lambda: work_on(1))
+    big = _steps(lambda: work_on(8))
+    assert big <= 8 * small, f'8 times the input ran {big} lines, against {small} for the input itself'
 
 
 @pytest.mark.parametrize(
@@ -511,20 +622,19 @@ def _assert_grows_linearly(work_on):
         'one-f-string-field-a-line',
     ],
 )
-@pytest.mark.full
-def test_reading_a_source_for_its_imports_takes_time_in_its_size(head, unit, tail):
+@pytest.mark.parametrize('compiled', [False, True], ids=['helper', 'module-the-engine-imports'])
+def test_reading_a_source_for_its_imports_takes_work_in_its_size(head, unit, tail, compiled):
     def read(times):
         # The whole source is read before a count over the f-string field limit is refused
         try:
-            node_deploy._imports_of(head + unit * (times * size // len(unit)) + tail, 0)
-        except node_deploy._TooManyFields:
+            node_deploy._imports_of(head + unit * (times * units) + tail, 0, compiled)
+        except (node_deploy._TooManyFields, node_deploy._UnreadableSource):
             pass
 
-    size = 8 * 1024
+    units = 8 * 1024 // len(unit)
     _assert_grows_linearly(read)
 
 
-@pytest.mark.full
-def test_checking_entry_names_takes_time_in_their_number():
+def test_checking_entry_names_takes_work_in_their_number():
     names = [f'acme__echo/{"d" * 200}/{i}.txt' for i in range(250)]
     _assert_grows_linearly(lambda times: node_deploy._unwritable_entry(names * times))

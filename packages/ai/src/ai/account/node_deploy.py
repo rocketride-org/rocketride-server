@@ -60,18 +60,20 @@ PACKAGE_FILE = 'package.rrnode'
 # hand-written sources are far below it
 MAX_PYTHON_SOURCE_BYTES = 1024 * 1024
 
-# The most Python source a package may hold, all its .py files together: the upload reads each for its
-# imports, in time that grows with the size. The largest node the build ships holds under 0.4 MiB
+# The most Python source the upload reads for imports, all of a package's .py files together (the modules the
+# engine imports are read whatever their total): the time it takes grows with the size, and a helper past it is
+# not read. The largest node the build ships holds under 0.4 MiB
 MAX_PACKAGE_PYTHON_BYTES = 4 * 1024 * 1024
 
-# The longest line a package's Python source may hold, which bounds the time the scan takes per line; the
-# longest line of the repo's own Python is under 1 KiB
+# The longest line of a module the engine imports, and of a helper the upload reads for imports (a helper with a
+# longer line is not read): it bounds the time the scan takes per line. The longest line of the repo's own Python
+# is under 1 KiB
 MAX_PYTHON_LINE_BYTES = 16 * 1024
 
-# The most braces inside f-strings a .py file may hold: each replacement field (``{...}``) opens one, and so does a
-# dict or set written inside a field. A limit on what the compile check works through, which bounds the time it
-# takes (a module at the 1 MiB limit compiles in under a second at the cap). The most any .py file of the build's
-# nodes holds is 108
+# The most braces inside f-strings a module the engine imports may hold: each replacement field (``{...}``) opens
+# one, and so does a dict or set written inside a field. A limit on what the compile check works through, which
+# bounds the time it takes (a module at the 1 MiB limit compiles in under a second at the cap). The most any .py
+# file of the build's nodes holds is 108
 MAX_PYTHON_FSTRING_FIELDS = 2000
 
 # The node's IInstance, as a module or as a package: the engine imports nodes.<module>.IInstance for every instance
@@ -517,6 +519,11 @@ MAX_ENTRY_NAME_BYTES = 255
 # of at most 1,024 bytes: half of that is left to the run's folder
 MAX_ENTRY_PATH_BYTES = 512
 
+# A run installs a node beside a lock file named after its folder (``.rrnode-lock-<folder>``, ``ai/node.py``),
+# which is held to the same name limit: the node's folder name leaves room for the prefix
+_NODE_LOCK_PREFIX = '.rrnode-lock-'
+MAX_NODE_FOLDER_BYTES = MAX_ENTRY_NAME_BYTES - len(_NODE_LOCK_PREFIX)
+
 
 def _unwritable_entry(names: Iterable[str]) -> Optional[str]:
     """
@@ -532,6 +539,14 @@ def _unwritable_entry(names: Iterable[str]) -> Optional[str]:
         shown = name if len(name) <= 60 else f'{name[:60]}...'
         if any(len(part.encode('utf-8', 'surrogatepass')) > MAX_ENTRY_NAME_BYTES for part in name.split('/')):
             return f'The package holds a name over {MAX_ENTRY_NAME_BYTES} bytes ({shown!r}), which no file system takes'
+        folder = name.split('/', 1)[0]
+        if len(folder.encode('utf-8', 'surrogatepass')) > MAX_NODE_FOLDER_BYTES:
+            shown = folder if len(folder) <= 60 else f'{folder[:60]}...'
+            return (
+                f'The node folder {shown!r} is over {MAX_NODE_FOLDER_BYTES} bytes: a run installs the node beside a '
+                f'lock file named {_NODE_LOCK_PREFIX}<folder>, which no file system takes over '
+                f'{MAX_ENTRY_NAME_BYTES} bytes'
+            )
         if len(name.encode('utf-8', 'surrogatepass')) > MAX_ENTRY_PATH_BYTES:
             return (
                 f'The package holds a path over {MAX_ENTRY_PATH_BYTES} bytes ({shown!r}), the most a node may hold, '
@@ -549,8 +564,9 @@ def _platform_provides(node_id: str) -> bool:
     Whether a node id of the platform's namespace names a node the platform provides, seeded or not.
 
     The platform provides every service the engine defines itself (the shared core's filesys, null and zip, and
-    a node of the folder a server is started ``--nodes`` with), every node of the build's seed manifest (also
-    one not seeded yet), and the shared core's own name.
+    the test nodes), every node of the build's seed manifest (also one not seeded yet), and the shared core's
+    own name. A Python node of the folder a server is started ``--nodes`` with, in a folder of its own and not a
+    test node, is the developer's: they publish it this way to run it in a task container.
 
     Args:
         node_id: The node's id, ``rocketride.<name>``.
@@ -567,7 +583,10 @@ def _platform_provides(node_id: str) -> bool:
 
     from .seed_nodes import seed_root
 
-    if getServiceDefinition(node_id) is not None or node_id.partition('.')[2] in _SHARED_FOLDERS:
+    if node_id.partition('.')[2] in _SHARED_FOLDERS:
+        return True
+    service = getServiceDefinition(node_id)
+    if service is not None and not _developer_source_node(node_id, service):
         return True
     unreadable = NodePackageInvalid(
         f"The server's seed manifest cannot be read, so whether the platform provides {node_id} cannot be "
@@ -591,6 +610,33 @@ def _platform_provides(node_id: str) -> bool:
     if not isinstance(entries, list):
         raise unreadable
     return any(isinstance(entry, dict) and str(entry.get('id') or '').lower() == node_id for entry in entries)
+
+
+def _developer_source_node(node_id: str, service: Any) -> bool:
+    """
+    Whether a service the engine defines is a node of the server's ``--nodes`` folder that an upload may take.
+
+    True for a Python node the folder defines in a folder other than the shared core's, which is not a test
+    node (``CONST_TEST_NODE_CAPABILITIES``): the developer publishes it to run it in a task container
+    (``task-containers.md``). The shared core's filesys, null and zip, a test node and a C++ node stay the
+    platform's; a node the build ships is still refused by the seed manifest.
+
+    Args:
+        node_id: The node's id, ``rocketride.<name>``.
+        service: Its definition, as the engine holds it.
+    """
+    from rocketlib import nodesSourceDir
+
+    from ai.modules.task import node_store
+    from ai.modules.task.task_engine import CONST_TEST_NODE_CAPABILITIES, _service_capabilities
+
+    sources = nodesSourceDir()
+    if not sources:
+        return False
+    folder = node_store._source_module(sources, node_id)
+    if folder is None or folder in _SHARED_FOLDERS:
+        return False
+    return not CONST_TEST_NODE_CAPABILITIES <= set(_service_capabilities(service))
 
 
 def _absent(path: str) -> bool:
@@ -649,13 +695,21 @@ class _Tokens:
     other token (a string, a number, the end of a statement); comments and line breaks inside brackets are
     dropped. A source Python cannot tokenize ends where its tokens stop, and ``failure`` says why. ``fields``
     counts the braces inside f-strings of every token read (a field's and those of a literal in it).
+
+    A module the engine imports is read as its compile check reads it, in the encoding its coding cookie names.
+    Any other file is read as UTF-8 (a byte that is not is replaced), whatever its cookie: a cookie such as
+    ``punycode`` makes decoding take time that grows faster than the file.
     """
 
     _DROPPED = (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING)
 
-    def __init__(self, source: bytes) -> None:
+    def __init__(self, source: bytes, compiled: bool) -> None:
         self.fields = 0
-        self._tokens = self._counted(tokenize.tokenize(io.BytesIO(source).readline))
+        if compiled:
+            tokens = tokenize.tokenize(io.BytesIO(source).readline)
+        else:
+            tokens = tokenize.generate_tokens(io.StringIO(source.decode('utf-8-sig', 'replace')).readline)
+        self._tokens = self._counted(tokens)
         self._ahead: Optional[Tuple[str, str]] = None
         self.failure: Optional[str] = None
 
@@ -672,11 +726,9 @@ class _Tokens:
             yield token
 
     def _failed(self, error: Exception) -> None:
-        if isinstance(error, SystemError):
-            # Its text is the interpreter's own (a memory address, an internal call), nothing about the source
-            self.failure = 'Python cannot tokenize it'
-            return
-        self.failure = str(error.args[0] if error.args else type(error).__name__)[:80]
+        # Its text is never shown (SystemError's is the interpreter's own): such a file is passed over, and the
+        # compile check refuses a module the engine imports, naming its line
+        self.failure = type(error).__name__
 
     def _read(self) -> Tuple[str, str]:
         while True:
@@ -738,7 +790,7 @@ class _Tokens:
             self.take()
 
 
-def _imports_of(source: bytes, depth: int) -> Tuple[List[str], bool]:
+def _imports_of(source: bytes, depth: int, compiled: bool = False) -> Tuple[List[str], bool]:
     """
     The folders of nodes/ a Python source imports, and whether a relative import climbs above nodes/.
 
@@ -749,17 +801,20 @@ def _imports_of(source: bytes, depth: int) -> Tuple[List[str], bool]:
     Args:
         source: The file's bytes.
         depth: The number of folders between the node's folder and the file.
+        compiled: The engine imports the file, so the compile check compiles it: it is read in the encoding its
+            coding cookie names and held to ``MAX_PYTHON_FSTRING_FIELDS``.
 
     Returns:
         The folder names (``*`` for a star import from nodes/), and True when an import climbs above nodes/.
 
     Raises:
+        _TooManyFields: A compiled source holds more than ``MAX_PYTHON_FSTRING_FIELDS`` braces inside f-strings,
+            counted up to where its tokens stop.
         _UnreadableSource: Python cannot tokenize the source.
-        _TooManyFields: The source holds more than ``MAX_PYTHON_FSTRING_FIELDS`` braces inside f-strings.
     """
     found: List[str] = []
     above = False
-    tokens = _Tokens(_python_lines(source))
+    tokens = _Tokens(_python_lines(source), compiled)
     while True:
         keyword = tokens.next_keyword()
         if keyword is None:
@@ -804,10 +859,11 @@ def _imports_of(source: bytes, depth: int) -> Tuple[List[str], bool]:
             elif level == depth + 2 or (level == 0 and parts[:1] == ['nodes']):
                 rest = parts[1:] if level == 0 else parts
                 found.extend(rest[:1] or names)
+    # The count first: the compiler works through the fields before the point where the tokens stop
+    if compiled and tokens.fields > MAX_PYTHON_FSTRING_FIELDS:
+        raise _TooManyFields(tokens.fields)
     if tokens.failure:
         raise _UnreadableSource(tokens.failure)
-    if tokens.fields > MAX_PYTHON_FSTRING_FIELDS:
-        raise _TooManyFields(tokens.fields)
     return found, above
 
 
@@ -816,13 +872,17 @@ def _foreign_import(archive: zipfile.ZipFile, files: Dict[str, zipfile.ZipInfo],
     The refusal of a Python file of the package that imports another node, or None.
 
     A run unpacks only the nodes its pipeline names, so a node may import its own folder and the shared core
-    alone, as the build requires of the nodes it ships (``nodes/scripts/tasks.js``). Every ``.py`` file is read
-    for its import statements (``_imports_of``), ``nodes.<other>`` and a relative import that climbs out of the
-    node's folder; nothing is compiled or run. An import made at run time (``importlib``) is not seen. A
-    package whose ``.py`` files hold more than ``MAX_PACKAGE_PYTHON_BYTES`` together is refused before any is
-    read, and a ``.py`` file with a line over ``MAX_PYTHON_LINE_BYTES`` or that Python cannot tokenize is
-    refused: its imports could not be read. A ``.py`` file with more than ``MAX_PYTHON_FSTRING_FIELDS``
-    braces inside f-strings is refused; this runs before the compile check of any module.
+    alone, as the build requires of the nodes it ships (``nodes/scripts/tasks.js``). The ``.py`` files are read
+    for their import statements (``_imports_of``), ``nodes.<other>`` and a relative import that climbs out of the
+    node's folder; nothing is compiled or run. An early warning, not a guarantee: an import made at run time
+    (``importlib``) is not seen, and a file the scan cannot read in bounded time is passed over, not refused.
+
+    The modules the engine imports are read first, each within the compile check's limits; one over them, or
+    one Python cannot tokenize, is passed over here and refused by the compile check, which names its line. A
+    module the engine imports with more than ``MAX_PYTHON_FSTRING_FIELDS`` braces inside f-strings is refused
+    here, before any module is compiled. Then the other ``.py`` files, by name, while what is read stays within
+    ``MAX_PACKAGE_PYTHON_BYTES``; a helper past that, with a line over ``MAX_PYTHON_LINE_BYTES``, or that Python
+    cannot tokenize (Python could not import it either) is passed over.
 
     Args:
         archive: The package.
@@ -832,28 +892,31 @@ def _foreign_import(archive: zipfile.ZipFile, files: Dict[str, zipfile.ZipInfo],
     Returns:
         The sentence naming the first such file and what it imports, or None.
     """
-    sources = sorted(name for name in files if name.endswith('.py'))
-    # By the sizes the entries declare: reading an entry never returns more than its entry declares
-    if sum(files[name].file_size for name in sources) > MAX_PACKAGE_PYTHON_BYTES:
-        return (
-            f'The package holds over {MAX_PACKAGE_PYTHON_BYTES // (1024 * 1024)} MiB of Python source, the most a '
-            'node may hold'
-        )
     allowed = (module, *_SHARED_FOLDERS)
+    sources = sorted(
+        (name for name in files if name.endswith('.py')),
+        key=lambda name: (name not in _ENGINE_IMPORTED_MODULES, name),
+    )
+    budget = MAX_PACKAGE_PYTHON_BYTES
     for name in sources:
-        source = _python_lines(archive.read(files[name]))
-        problem = _long_line(source, name)
-        if problem:
-            return problem
+        entry = files[name]
+        compiled = name in _ENGINE_IMPORTED_MODULES
+        # By the sizes the entries declare: reading an entry never returns more than its entry declares
+        if entry.file_size > (MAX_PYTHON_SOURCE_BYTES if compiled else budget):
+            continue
+        budget = max(0, budget - entry.file_size)
+        source = _python_lines(archive.read(entry))
+        if _long_line(source, name):
+            continue
         try:
-            found, above = _imports_of(source, name.count('/'))
-        except _UnreadableSource as e:
-            return f'{name} does not compile ({e}): the upload reads every .py file of a node for its imports'
+            found, above = _imports_of(source, name.count('/'), compiled)
+        except _UnreadableSource:
+            continue
         except _TooManyFields as e:
             return (
                 f'{name} holds {e} braces inside f-strings (each replacement field opens one, as does a dict or set in '
-                f'a field), over the {MAX_PYTHON_FSTRING_FIELDS} a .py file of a node may hold: a limit that bounds '
-                'the time the upload check takes'
+                f'a field), over the {MAX_PYTHON_FSTRING_FIELDS} a module the engine imports may hold: a limit that '
+                'bounds the time the compile check takes'
             )
         if above:
             return f'{name} imports from above the nodes folder: a node may import only its own folder and nodes.core'
