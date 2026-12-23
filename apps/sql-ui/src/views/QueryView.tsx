@@ -62,8 +62,9 @@ import HistoryPanel from '../components/HistoryPanel';
 import ExplainPanel from '../components/ExplainPanel';
 import { announce } from '../a11y/announce';
 import { splitStatements, splitStatementsIn, statementAtOffset } from '../sql/split';
-import { classifyStatement, patternCheck } from '../sql/classify';
-import type { PatternFinding } from '../sql/classify';
+import { classifyStatement } from '../sql/classify';
+import { batchSafety, confirmMessage, useSafetyLevel } from '../sql/safety';
+import type { SafetyLevel } from '../sql/safety';
 import { applyRowLimit, formatBatchOutcome, formatElapsed, formatPriorStatements, formatRunLabel, hasStatementInFlight, leadingVerb } from '../sql/batch';
 import type { StatementRun, RunOutcome } from '../sql/batch';
 import {
@@ -120,12 +121,12 @@ interface RunTarget {
 	endLine?: number;
 }
 
-/** A pending pattern-check confirmation, and the resolver waiting on it. */
+/** A pending safety confirmation, and the resolver waiting on it. */
 interface PatternPrompt {
-	/** The statement the check fired on. */
+	/** The statement being confirmed. */
 	run: StatementRun;
-	/** What the check saw. */
-	finding: PatternFinding;
+	/** Why it is being asked about. */
+	message: string;
 }
 
 /** A failed statement, and where in the batch it was. */
@@ -143,8 +144,19 @@ interface FailureState {
 /** Row-limit options offered by the header toggle. */
 const LIMIT_OPTIONS = ['200', '1000', 'All'] as const;
 
-/** Prefs key holding the per-database pattern-check switch. */
-const PATTERN_CHECK_PREF = 'sql.patternChecks';
+/** Safety levels offered by the editor-line toggle. */
+const SAFETY_OPTIONS: { id: SafetyLevel; label: string }[] = [
+	{ id: 'strict', label: 'Strict' },
+	{ id: 'default', label: 'Default' },
+	{ id: 'off', label: 'Off' },
+];
+
+/** What each level confirms, read aloud when it changes. */
+const SAFETY_ANNOUNCEMENTS: Record<SafetyLevel, string> = {
+	strict: 'Safety level strict: every write, schema change and unrecognised statement is confirmed on this database',
+	default: 'Safety level default: pattern matches are confirmed on this database',
+	off: 'Safety level off: nothing is confirmed on this database',
+};
 
 /** How long a run must last before "Stop waiting" is offered. */
 const STOP_WAITING_AFTER_MS = 1000;
@@ -191,6 +203,13 @@ const styles = {
 		fontSize: 11,
 		color: 'var(--rr-text-secondary)',
 		paddingTop: 6,
+	} as CSSProperties,
+
+	// The safety-level toggle at the end of that line.
+	safety: {
+		display: 'flex',
+		alignItems: 'center',
+		gap: 6,
 	} as CSSProperties,
 
 	// Result meta line in the grid card's action slot.
@@ -362,10 +381,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const [pendingLoad, setPendingLoad] = useState<string | null>(null);
 	const [inspected, setInspected] = useState<{ row: Record<string, unknown>; number: number } | null>(null);
 	const [patternPrompt, setPatternPrompt] = useState<PatternPrompt | null>(null);
-	const [patternChecksOn, setPatternChecksOn] = useState<boolean>(() => {
-		const bag = prefs.getPref(PATTERN_CHECK_PREF) as Record<string, boolean> | undefined;
-		return bag?.[endpoint.key] !== false;
-	});
+	const { level: safetyLevel, levelRef: safetyLevelRef, changesRef: safetyChangesRef, setLevel } = useSafetyLevel(prefs, endpoint.key);
 
 	// ── Refs ─────────────────────────────────────────────────────────────────
 	const editorRef = useRef<SqlEditorHandle>(null);
@@ -378,7 +394,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const activeIndexRef = useRef(0);
 	const mountedRef = useRef(true);
 	const patternResolverRef = useRef<((answer: 'run' | 'always' | 'cancel') => void) | null>(null);
-	const patternChecksOnRef = useRef(patternChecksOn);
 	// The buffer text as of the last run or the last load: anything else in the
 	// editor is unsaved work that must not be replaced without asking.
 	const committedTextRef = useRef(initialSql ?? '');
@@ -397,7 +412,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 			patternResolverRef.current = null;
 		};
 	}, []);
-	useEffect(() => { patternChecksOnRef.current = patternChecksOn; }, [patternChecksOn]);
 
 	const dialect = snapshot.dialect;
 	const statements = useMemo(() => splitStatements(sql, dialect), [sql, dialect]);
@@ -411,23 +425,15 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	// ── Preferences ──────────────────────────────────────────────────────────
 
 	/**
-	 * Turn the pattern check on or off for THIS database, in the workspace
-	 * prefs (server-side, per user) and in local state.
+	 * Set the safety level for THIS database, in the workspace prefs
+	 * (server-side, per user), and say so.
 	 *
-	 * @param on - Whether the check should run.
+	 * @param level - The new level.
 	 */
-	const setPatternChecks = useCallback((on: boolean): void => {
-		const bag = (prefs.getPref(PATTERN_CHECK_PREF) as Record<string, boolean> | undefined) ?? {};
-		prefs.setPref(PATTERN_CHECK_PREF, { ...bag, [endpoint.key]: on });
-		// Written HERE, not only by the effect that mirrors the state below:
-		// the run loop resumes from `await askPatternConfirm(...)` in a
-		// microtask and reads this ref for the NEXT statement, which happens
-		// before React runs that passive effect. Leaving it to the effect made
-		// "Run and stop asking" ask again for every further match in the batch.
-		patternChecksOnRef.current = on;
-		setPatternChecksOn(on);
-		announce(on ? 'Pattern checks on for this database' : 'Pattern checks off for this database');
-	}, [prefs, endpoint.key]);
+	const setSafetyLevel = useCallback((level: SafetyLevel): void => {
+		setLevel(level);
+		announce(SAFETY_ANNOUNCEMENTS[level]);
+	}, [setLevel]);
 
 	// ── Editor wiring ────────────────────────────────────────────────────────
 
@@ -546,13 +552,13 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	 * Open the confirmation dialog and wait for the answer.
 	 *
 	 * @param run - The statement being confirmed.
-	 * @param finding - What the pattern check saw.
+	 * @param message - Why it is being asked about.
 	 * @returns The user's choice.
 	 */
-	const askPatternConfirm = useCallback((run: StatementRun, finding: PatternFinding): Promise<'run' | 'always' | 'cancel'> => {
+	const askPatternConfirm = useCallback((run: StatementRun, message: string): Promise<'run' | 'always' | 'cancel'> => {
 		return new Promise((resolve) => {
 			patternResolverRef.current = resolve;
-			setPatternPrompt({ run, finding });
+			setPatternPrompt({ run, message });
 		});
 	}, []);
 
@@ -643,22 +649,24 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		const results = [...list];
 		let failedAt = -1;
 
+		// The level of THIS batch: the stored one, or what "Run and stop asking" chose.
+		const safety = batchSafety({ levelRef: safetyLevelRef, changesRef: safetyChangesRef });
+
 		for (let i = 0; i < results.length; i++) {
 			if (runSeqRef.current !== seq) return;
 
-			// One confirmation per matching statement, asked before it is sent.
-			if (patternChecksOnRef.current) {
-				const finding = patternCheck(results[i].sql, dialect);
-				if (finding) {
-					const answer = await askPatternConfirm(results[i], finding);
-					if (runSeqRef.current !== seq) return;
-					if (answer === 'cancel') {
-						for (let j = i; j < results.length; j++) results[j] = { ...results[j], outcome: 'skipped' };
-						publishRuns([...results]);
-						break;
-					}
-					if (answer === 'always') setPatternChecks(false);
+			// One confirmation per statement the level asks about, before it is sent.
+			const message = confirmMessage(safety.level(), results[i].sql, dialect);
+			if (message) {
+				const answer = await askPatternConfirm(results[i], message);
+				if (runSeqRef.current !== seq) return;
+				if (answer === 'cancel') {
+					for (let j = i; j < results.length; j++) results[j] = { ...results[j], outcome: 'skipped' };
+					publishRuns([...results]);
+					break;
 				}
+				// Step down from the level in force NOW: another tab may have set it while the dialog was open.
+				if (answer === 'always') setSafetyLevel(safety.stopAsking());
 			}
 
 			const prepared = applyRowLimit(results[i].sql, limit, dialect);
@@ -734,7 +742,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 		if (results.length > 1) announce(`${results.length} statements: ${formatBatchOutcome(results)}`);
 		else if (failedAt < 0 && shown?.outcome === 'rows') announce(`Statement returned ${(shown.rows?.length ?? 0).toLocaleString()} rows`);
 		else if (failedAt < 0 && shown?.outcome === 'affected') announce(`Statement affected ${(shown.affected ?? 0).toLocaleString()} rows`);
-	}, [env, dialect, endpoint, limit, sql, askPatternConfirm, publishRuns, record, setPatternChecks]);
+	}, [env, dialect, endpoint, limit, sql, askPatternConfirm, publishRuns, record, setSafetyLevel]);
 
 	/** Run the selection, or the statement at the caret. */
 	const runOne = useCallback((): void => { void runTargets(currentTarget(), { fromEditor: true }); }, [runTargets, currentTarget]);
@@ -1029,16 +1037,13 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				{/* The pre-run truth line: what Run would send, in words. */}
 				<div style={styles.willRun}>
 					<span>{preview.text}</span>
-					{!patternChecksOn && (
-						<Button
-							variant="ghost"
-							small
-							title="Confirmations for unbounded UPDATE/DELETE, an UPDATE/DELETE inside a WITH clause, TRUNCATE, DROP and ALTER are off for this database. Click to turn them on."
-							onClick={() => setPatternChecks(true)}
-						>
-							Pattern checks off
-						</Button>
-					)}
+					<span
+						style={styles.safety}
+						title="What this database confirms before running: Strict, every write, schema change and unrecognised statement; Default, unbounded UPDATE/DELETE, an UPDATE/DELETE inside a WITH clause, TRUNCATE, DROP and ALTER; Off, nothing."
+					>
+						Safety
+						<ToggleGroup options={SAFETY_OPTIONS} value={safetyLevel} onChange={setSafetyLevel} />
+					</span>
 				</div>
 
 				{/* Transaction control was refused before anything was sent. */}
@@ -1161,20 +1166,20 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 				/>
 			)}
 
-			{/* Pattern check — a TEXT check, and it says so. */}
+			{/* Safety confirmation — a TEXT check, and it says so. */}
 			{patternPrompt && (
 				<ConfirmDialog
 					title="Run this statement?"
 					destructive
 					message={
 						<>
-							<div>{`Pattern check: ${patternPrompt.finding.kind} detected. This is a text check, not a database safeguard.`}</div>
+							<div>{patternPrompt.message}</div>
 							<pre style={styles.excerpt}>{patternPrompt.run.sql.split('\n').slice(0, 3).join('\n')}</pre>
 							<div>It runs immediately and commits on its own.</div>
 						</>
 					}
 					confirmLabel="Run statement"
-					secondaryLabel="Run and stop asking on this database"
+					secondaryLabel={safetyLevel === 'strict' ? 'Run and ask only about risky statements' : 'Run and stop asking on this database'}
 					onConfirm={() => answerPattern('run')}
 					onSecondary={() => answerPattern('always')}
 					onCancel={() => answerPattern('cancel')}

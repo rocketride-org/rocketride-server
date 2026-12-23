@@ -345,11 +345,34 @@ or add LIMIT.`
 
 ### Pattern checks
 
-Before running `UPDATE` or `DELETE` with no `WHERE`, an `UPDATE` or
-`DELETE` inside a `WITH` clause, or `TRUNCATE`, `DROP` or `ALTER`, the app
-asks: `Pattern check: <kind> detected. This is a text check, not a database
-safeguard.` Confirm with **Run statement**, or **Run and stop asking on this
-database**.
+Each database has a safety level, set with the **Safety** toggle on the
+editor line:
+
+- **Default** asks before running `UPDATE` or `DELETE` with no `WHERE`, an
+  `UPDATE` or `DELETE` inside a `WITH` clause, or `TRUNCATE`, `DROP` or
+  `ALTER`: `Pattern check: <kind> detected. This is a text check, not a
+  database safeguard.`
+- **Strict** asks about those too, and also before every other statement
+  that changes data or the schema (`INSERT`, an `UPDATE` with a `WHERE`,
+  `MERGE`, `CREATE`, `SELECT ... INTO`): `Safety level strict: this
+  statement changes data.` (or `changes the schema.`), with the same
+  disclaimer. Any other statement it cannot tell is a read (`DO`, `COPY`,
+  `LOAD DATA`, `CALL`, `GRANT`, even `VALUES`) is asked about too: `Safety
+  level strict: this statement is not a known read and may change data.`
+  Only transaction control and the session statements `SET`, `USE` and
+  `RESET` run without asking; their server-wide forms (`SET GLOBAL`,
+  `SET PERSIST`, `SET PASSWORD`, `RESET MASTER` and the like) are asked
+  about.
+- **Off** asks about nothing.
+
+Confirm with **Run statement**, or **Run and stop asking on this
+database**, which sets the level to **Off**. Under **Strict** that button
+reads **Run and ask only about risky statements** and steps down to
+**Default**. The level is kept per
+database in your workspace prefs. A database whose checks were switched
+off before levels existed stays **Off**; every other database starts at
+**Default**. The level only decides what is asked: **Off** does not re-enable
+Run on a node that refuses `execute`.
 
 A statement that begins with `WITH` is checked on the verb the chain
 carries: `WITH audit AS (SELECT id FROM orders) DELETE FROM orders` deletes
@@ -366,10 +389,10 @@ clauses: `SELECT ... FOR UPDATE` locks rows, and an upsert's `ON CONFLICT
 is never flagged, inside a clause or out.
 
 `EXPLAIN ANALYZE` runs the statement it describes rather than only planning
-it, so it is checked as that statement: `EXPLAIN ANALYZE DELETE FROM orders`
-is asked about like the `DELETE` it would run, and so are the `ANALYSE`
-spelling and MySQL's `DESCRIBE ANALYZE` or `DESC ANALYZE`. A plain `EXPLAIN`
-runs nothing and is never asked about.
+it, so it is checked as that statement at every level: `EXPLAIN ANALYZE
+DELETE FROM orders` is asked about like the `DELETE` it would run, and so are
+the `ANALYSE` spelling and MySQL's `DESCRIBE ANALYZE` or `DESC ANALYZE`. A
+plain `EXPLAIN` runs nothing and is never asked about.
 
 Each MySQL `/*! … */` or MariaDB `/*M! … */` executable comment is read both
 ways here, as code and as a comment, because which one runs depends on the
@@ -382,9 +405,9 @@ id = 1 */`.
 
 Read that sentence literally. The check reads the statement text; it never
 consults the database, does not know what a `WHERE` clause actually matches,
-and prevents nothing. It is not called a safe mode anywhere, and when it is
-off the editor line carries a `Pattern checks off` control, so the state is
-never invisible.
+and prevents nothing. It is not called a safe mode anywhere, and the
+**Safety** toggle is always on the editor line, so the level is never
+invisible.
 
 ### When a statement fails
 
