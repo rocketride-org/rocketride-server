@@ -28,7 +28,7 @@ import type { AgentInfo, AgentSource, AnswerBodyData, AnswerFile, RefusalBodyDat
 import { consentActionOf, resendAfterConsent, resendAfterPaneSave } from './refusal';
 import type { ConsentResend } from './refusal';
 import { plainTextOf } from './results';
-import { FILE_CONCURRENCY, runLimited, sendFile } from 'shared/explorer/pipe/sendFile';
+import { FILE_CONCURRENCY, runLimited, sendFile } from 'shared/explorer/pipe/send';
 import { failureOf, sendTyped } from './send';
 import type { HistoryTurn } from './send';
 import { mediaNoun, mediaWords, takesFile } from './sources';

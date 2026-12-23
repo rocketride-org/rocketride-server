@@ -7,7 +7,7 @@
  * Sending to an agent: every request is one pipe, opened on the
  * agent's source address. A question is written once, the way
  * `client.chat()` builds it; a file goes through the shared
- * `explorer/pipe/sendFile`. The pipe's SSE `message` events are the thinking
+ * `explorer/pipe/send`. The pipe's SSE `message` events are the thinking
  * rows.
  */
 
@@ -15,8 +15,8 @@ import { Question, QuestionType } from 'rocketride';
 import type { ConsentQuestion } from 'rocketride';
 import type { MissingEntry } from 'shared/tools/pipelines/authRequired';
 import type { RocketRideClient } from 'shell';
-import { closeQuietly, sseHandler } from 'shared/explorer/pipe/sendFile';
-import type { SendCallbacks } from 'shared/explorer/pipe/sendFile';
+import { closeQuietly, sseHandler } from 'shared/explorer/pipe/send';
+import type { SendCallbacks } from 'shared/explorer/pipe/send';
 import { consentQuestionOf, missingNodesOf, TASK_AUTH_REQUIRED } from 'shared/tools/pipelines/authRequired';
 import type { AgentInfo, AgentSource, ResultBody, TypedLane } from './model';
 import { TYPED_MIME } from './sources';

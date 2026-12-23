@@ -13,7 +13,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useShellConnection } from 'shell';
 import { announce } from 'shared/explorer';
-import { FILE_CONCURRENCY, runLimited, sendFile } from 'shared/explorer/pipe/sendFile';
+import { FILE_CONCURRENCY, runLimited, sendFile } from 'shared/explorer/pipe/send';
 import type { ExplorerClient } from 'shared/explorer';
 import { isRefusal, readChunkCount, readFeeds } from '../connect';
 import type { FeedingSource, SavedVectorConnection } from '../connect';

@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ExplorerClient } from '../types';
-import { runLimited, sendFile } from './sendFile';
+import { runLimited, sendFile } from './send';
 
 /** A client whose one pipe keeps a log; `on` answers a step of it, or fails it. */
 function clientOf(on: Partial<Record<'open' | 'write' | 'cancel' | 'close', () => unknown>> = {}) {
