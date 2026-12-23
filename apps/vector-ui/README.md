@@ -101,9 +101,8 @@ says when it stopped there. Escape closes the panel.
 
 ## Trash
 
-The **Trash** tab lists the documents that were moved to the trash, by this app
-or by anything else that uses the node's `soft_delete` tool: they keep their
-chunks, but no search finds them. Select rows with their boxes, a click, Enter
+The **Trash** tab lists the documents that were moved to the trash with the
+node's `soft_delete` tool, whoever called it: they keep their chunks, but no search finds them. Select rows with their boxes, a click, Enter
 or Space, and press **Restore** to put them back, all in one call. The list and
 the Documents tab are then read again; the count on the Overview is read again
 when you press **Refresh** there. Moving to another page starts a new selection.
