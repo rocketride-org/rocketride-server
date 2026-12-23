@@ -129,10 +129,11 @@ _PEEK_DESCRIPTOR: Dict[str, Any] = {
 # Native tool calling (node setting ``native_tools``)
 # ---------------------------------------------------------------------------
 
-# The native path sends the tools through a turn-mode Question, so its prompt shows no
-# call written as JSON: a model shown one may answer in that shape instead of calling.
-# The memory rules are the JSON path's, with the examples given in words.
-_NATIVE_MEMORY = """\
+# The memory and reply-format texts of both paths. The native path sends the tools
+# through a turn-mode Question, so its texts show no call written as JSON: a model shown
+# one may answer in that shape instead of calling. What the two memory texts say in the
+# same words is written once, in the _MEMORY_* pieces.
+_MEMORY_INTRO = """\
         Every tool result is automatically stored in memory. All prior results appear in
         "Previous tool results" below, keyed by memory key. Each entry shows the arguments
         of the call that produced it and a structural summary — field names, array lengths,
@@ -140,14 +141,9 @@ _NATIVE_MEMORY = """\
 
         There are three ways to use stored results. Use the right one:
 
-        - memory.peek (a tool you can call)
-        Use it to extract specific scalar values into scratch. Give it the memory key and a
-        JMESPath path, such as "results[0].name", "rows[0:5].city" or "postcodes[2]".
-        Arrays are capped at 50 items per call. Use indexed paths for specific elements.
-        To page through a large raw value as text, leave out path and give offset and
-        length (offset 0, length 8000 for the first chunk).
-        Use total_chars to calculate how many more chunks remain.
+"""
 
+_MEMORY_ANSWERS = """\
         Do NOT use memory.peek to inspect or validate bulk data before answering.
         If the structural summary tells you what you need, that is enough.
         When a summary says it is showing fewer rows than the item count, what you
@@ -162,9 +158,9 @@ _NATIVE_MEMORY = """\
           {{memory.ref:wave-1.r0:markdown_table:rows[0:20].cities[0].postal_code}}
           {{memory.ref:wave-1.r0:csv:rows}}
 
-        If the structural summary confirms the data exists and looks complete, write the
-        final answer and embed it with {{memory.ref:key:format}} directly — do not peek it first.
+"""
 
+_MEMORY_TOOL_ARGS = """\
         Available formats: markdown_table, html_table, csv, json, text
 
         - {{memory.ref:key}} (tool argument)
@@ -172,8 +168,56 @@ _NATIVE_MEMORY = """\
         yourself. The system substitutes the stored value before the tool runs, so large
         data goes from one tool to the next without passing through this prompt. Format and
         path work as in the answer template. If the key is not stored, the call fails without
-        running. For example, give a tool's data argument the value "{{memory.ref:wave-1.r0}}",
+        running."""
+
+_NATIVE_MEMORY = (
+    _MEMORY_INTRO
+    + """\
+        - memory.peek (a tool you can call)
+        Use it to extract specific scalar values into scratch. Give it the memory key and a
+        JMESPath path, such as "results[0].name", "rows[0:5].city" or "postcodes[2]".
+        Arrays are capped at 50 items per call. Use indexed paths for specific elements.
+        To page through a large raw value as text, leave out path and give offset and
+        length (offset 0, length 8000 for the first chunk).
+        Use total_chars to calculate how many more chunks remain.
+
+"""
+    + _MEMORY_ANSWERS
+    + """\
+        If the structural summary confirms the data exists and looks complete, write the
+        final answer and embed it with {{memory.ref:key:format}} directly — do not peek it first.
+
+"""
+    + _MEMORY_TOOL_ARGS
+    + """ For example, give a tool's data argument the value "{{memory.ref:wave-1.r0}}",
         or its content argument "{{memory.ref:wave-1.r0:text:content}}"."""
+)
+
+_JSON_MEMORY = (
+    _MEMORY_INTRO
+    + """\
+        - memory.peek (tool call)
+        Use during a wave to extract specific scalar values into scratch.
+          {"tool": "memory.peek", "args": {"key": "<key>", "path": "results[0].name"}}
+          {"tool": "memory.peek", "args": {"key": "<key>", "path": "rows[0:5].city"}}
+          {"tool": "memory.peek", "args": {"key": "<key>", "path": "postcodes[2]"}}
+        Arrays are capped at 50 items per call. Use indexed paths for specific elements.
+        To page through a large raw value as text (no path), use offset/length:
+          {"tool": "memory.peek", "args": {"key": "<key>", "offset": 0, "length": 8000}}
+        Use total_chars to calculate how many more chunks remain.
+
+"""
+    + _MEMORY_ANSWERS
+    + """\
+        If the structural summary confirms the data exists and looks complete, write
+        done=true and embed it with {{memory.ref:key:format}} directly — do not peek it first.
+
+"""
+    + _MEMORY_TOOL_ARGS
+    + """
+          {"tool": "<name>", "args": {"data": "{{memory.ref:wave-1.r0}}"}}
+          {"tool": "<name>", "args": {"content": "{{memory.ref:wave-1.r0:text:content}}"}}"""
+)
 
 _NATIVE_FORMAT = """\
         Call tools through the tool-calling interface. Never write a tool call as text.
@@ -208,6 +252,40 @@ _NATIVE_FORMAT = """\
         referenced with {{memory.ref:key:format}} or {{memory.ref:key:format:path}} —
         the system will fetch, extract, and format it before delivering the answer."""
 
+_JSON_FORMAT = """\
+        Respond with one of these shapes (valid fenced JSON only):
+
+        Invoke tools:
+        ```json
+        {"thought": "...", "scratch": "...", "remove": ["<key>"], "tool_calls": [{"tool": "<name>", "args": {...}}, ...]}
+        ```
+
+        Final answer:
+        ```json
+        {"thought": "...", "scratch": "...", "remove": ["<key>"], "done": true, "answer": "..."}
+        ```
+
+        Every response must either invoke at least one tool OR set done=true with an
+        answer. An empty tool_calls list with no done/answer is never valid.
+
+        Fields:
+        - thought: one sentence — what you are doing this turn and why
+        - scratch: working notes that persist across steps — store key names, intermediate
+          calculations, observations. Keep it concise; it is not a data store.
+          If a value is written in scratch, treat it as known — do not fetch it again.
+        - remove: array of Previous tool result keys whose data has been fully extracted and will
+          not be referenced again. The system clears them from memory and removes them from future
+          context. Remove peek results (tool=memory.peek) as soon as their data is captured in
+          scratch. Remove primary results once their data is no longer needed.
+        - tool_calls: list of tool calls to execute in parallel
+        - answer: the user-facing response to their question. Write this as if speaking
+          directly to the user — present the result clearly and naturally. Do not include
+          planning notes, memory key references, or descriptions of what you intend to do.
+          Scalar values (numbers, names, computed results) come from scratch — write them
+          directly. Bulk or tabular data that was never loaded into scratch must be
+          referenced with {{memory.ref:key:format}} or {{memory.ref:key:format:path}} —
+          the system will fetch, extract, and format it before delivering the answer."""
+
 _NATIVE_QUESTION = 'Plan the next set of tool calls, or reply with the final answer if the goal is already met.'
 
 # Reply problems, as normalize_plan and normalize_turn report them.
@@ -217,6 +295,13 @@ _NO_TURN = 'it made no tool call and wrote no final answer'
 # ---------------------------------------------------------------------------
 # Private helpers — formatting
 # ---------------------------------------------------------------------------
+
+
+def _field(td: Any, key: str) -> Any:
+    """Read one field of a tool descriptor, which may be a dict or an object."""
+    if isinstance(td, dict):
+        return td.get(key)
+    return getattr(td, key, None)
 
 
 def _build_all_tool_descriptions(context: AgentContext) -> str:
@@ -233,8 +318,7 @@ def _build_all_tool_descriptions(context: AgentContext) -> str:
     """
     lines: List[str] = []
     for td in context.tools.list:
-        # Defensively handle both dict descriptors and object-style descriptors
-        name = td.get('name', '') if isinstance(td, dict) else safe_str(getattr(td, 'name', ''))
+        name = safe_str(_field(td, 'name') or '')
         if not name:
             continue
         # One JSON line per tool — compact (no indent) to save prompt tokens
@@ -252,13 +336,12 @@ def _native_tools(context: AgentContext) -> List[Tool]:
     tools: List[Tool] = []
     seen = set()
     for td in [*context.tools.list, _PEEK_DESCRIPTOR]:
-        field = td.get if isinstance(td, dict) else (lambda key, td=td: getattr(td, key, None))
-        name = safe_str(field('name') or '')
+        name = safe_str(_field(td, 'name') or '')
         if not name or name in seen:
             continue
         seen.add(name)
-        schema = field('inputSchema')
-        tool = Tool(name=name, description=safe_str(field('description') or ''))
+        schema = _field(td, 'inputSchema')
+        tool = Tool(name=name, description=safe_str(_field(td, 'description') or ''))
         if isinstance(schema, dict) and schema:
             tool.inputSchema = schema
         tools.append(tool)
@@ -282,6 +365,10 @@ def _json_default(obj: Any) -> Any:
     return str(obj)
 
 
+#: The keys a planning reply's schema has (see the module docstring and the prompt's two reply forms)
+_REPLY_KEYS = frozenset({'thought', 'scratch', 'remove', 'tool_calls', 'done', 'answer'})
+
+
 def _reply_shape(reply: Any) -> str:
     """Describe a planning reply for the debug log by its shape alone.
 
@@ -301,10 +388,6 @@ def _reply_shape(reply: Any) -> str:
     answer = len(safe_str(reply.get('answer')))
     other = f' and {unknown} other' if unknown else ''
     return f'keys=[{", ".join(keys)}]{other}, {count} calls, answer {answer:,} chars'
-
-
-#: The keys a planning reply's schema has (see the module docstring and the prompt's two reply forms)
-_REPLY_KEYS = frozenset({'thought', 'scratch', 'remove', 'tool_calls', 'done', 'answer'})
 
 
 # ---------------------------------------------------------------------------
@@ -407,56 +490,10 @@ def _build_wave_question(
     # 4. {{memory.ref:...}} as a whole tool argument — hands stored data straight
     #    to the next tool. The executor always supported it; without this paragraph
     #    the model never used it and paged through large results instead.
-    q.addInstruction(
-        'Memory',
-        _NATIVE_MEMORY
-        if native
-        else """\
-        Every tool result is automatically stored in memory. All prior results appear in
-        "Previous tool results" below, keyed by memory key. Each entry shows the arguments
-        of the call that produced it and a structural summary — field names, array lengths,
-        and sample values — so you can understand the data shape without loading it.
-
-        There are three ways to use stored results. Use the right one:
-
-        - memory.peek (tool call)
-        Use during a wave to extract specific scalar values into scratch.
-          {"tool": "memory.peek", "args": {"key": "<key>", "path": "results[0].name"}}
-          {"tool": "memory.peek", "args": {"key": "<key>", "path": "rows[0:5].city"}}
-          {"tool": "memory.peek", "args": {"key": "<key>", "path": "postcodes[2]"}}
-        Arrays are capped at 50 items per call. Use indexed paths for specific elements.
-        To page through a large raw value as text (no path), use offset/length:
-          {"tool": "memory.peek", "args": {"key": "<key>", "offset": 0, "length": 8000}}
-        Use total_chars to calculate how many more chunks remain.
-
-        Do NOT use memory.peek to inspect or validate bulk data before answering.
-        If the structural summary tells you what you need, that is enough.
-        When a summary says it is showing fewer rows than the item count, what you
-        are looking for may be in the rows it did not show: peek that key rather
-        than repeating the call that produced it.
-
-        - {{memory.ref:key:format}} (answer template)
-        Use in the final answer to embed stored data. The system fetches, formats, and
-        substitutes it at render time — no tool call, no context limit, no truncation.
-          {{memory.ref:wave-1.r0:markdown_table}}
-          {{memory.ref:wave-1.r0:markdown_table:rows[0:20]}}
-          {{memory.ref:wave-1.r0:markdown_table:rows[0:20].cities[0].postal_code}}
-          {{memory.ref:wave-1.r0:csv:rows}}
-
-        If the structural summary confirms the data exists and looks complete, write
-        done=true and embed it with {{memory.ref:key:format}} directly — do not peek it first.
-
-        Available formats: markdown_table, html_table, csv, json, text
-
-        - {{memory.ref:key}} (tool argument)
-        Use as a whole argument value to hand a stored result to a tool without reading it
-        yourself. The system substitutes the stored value before the tool runs, so large
-        data goes from one tool to the next without passing through this prompt. Format and
-        path work as in the answer template. If the key is not stored, the call fails without
-        running.
-          {"tool": "<name>", "args": {"data": "{{memory.ref:wave-1.r0}}"}}
-          {"tool": "<name>", "args": {"content": "{{memory.ref:wave-1.r0:text:content}}"}}""",
-    )
+    memory_text = _JSON_MEMORY
+    if native:
+        memory_text = _NATIVE_MEMORY
+    q.addInstruction('Memory', memory_text)
 
     # ------------------------------------------------------------------
     # Response format
@@ -477,44 +514,10 @@ def _build_wave_question(
     # - tool_calls: parallel tool invocations for this wave.
     # - answer: the final user-facing response — strict rules on what goes here
     #   prevent the LLM from leaking planning notes or raw data into the output.
-    q.addInstruction(
-        'Response Format',
-        _NATIVE_FORMAT
-        if native
-        else """\
-        Respond with one of these shapes (valid fenced JSON only):
-
-        Invoke tools:
-        ```json
-        {"thought": "...", "scratch": "...", "remove": ["<key>"], "tool_calls": [{"tool": "<name>", "args": {...}}, ...]}
-        ```
-
-        Final answer:
-        ```json
-        {"thought": "...", "scratch": "...", "remove": ["<key>"], "done": true, "answer": "..."}
-        ```
-
-        Every response must either invoke at least one tool OR set done=true with an
-        answer. An empty tool_calls list with no done/answer is never valid.
-
-        Fields:
-        - thought: one sentence — what you are doing this turn and why
-        - scratch: working notes that persist across steps — store key names, intermediate
-          calculations, observations. Keep it concise; it is not a data store.
-          If a value is written in scratch, treat it as known — do not fetch it again.
-        - remove: array of Previous tool result keys whose data has been fully extracted and will
-          not be referenced again. The system clears them from memory and removes them from future
-          context. Remove peek results (tool=memory.peek) as soon as their data is captured in
-          scratch. Remove primary results once their data is no longer needed.
-        - tool_calls: list of tool calls to execute in parallel
-        - answer: the user-facing response to their question. Write this as if speaking
-          directly to the user — present the result clearly and naturally. Do not include
-          planning notes, memory key references, or descriptions of what you intend to do.
-          Scalar values (numbers, names, computed results) come from scratch — write them
-          directly. Bulk or tabular data that was never loaded into scratch must be
-          referenced with {{memory.ref:key:format}} or {{memory.ref:key:format:path}} —
-          the system will fetch, extract, and format it before delivering the answer.""",
-    )
+    format_text = _JSON_FORMAT
+    if native:
+        format_text = _NATIVE_FORMAT
+    q.addInstruction('Response Format', format_text)
 
     # ------------------------------------------------------------------
     # Behavioral rules
@@ -746,9 +749,40 @@ def _turn_notes(text: str) -> Optional[Dict[str, Any]]:
         value = json.loads(body)
     except ValueError:
         return None
-    if not isinstance(value, dict) or not value or not set(value) <= {'thought', 'scratch', 'remove', 'done', 'answer'}:
+    if not isinstance(value, dict) or not value or not set(value) <= _REPLY_KEYS - {'tool_calls'}:
         return None
     return value
+
+
+def _read_calls(blocks: List[ToolCallBlock]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Read a turn's tool call blocks: the calls that can run, and why each other was dropped."""
+    problems: List[str] = []
+    calls: List[Dict[str, Any]] = []
+    for block in blocks:
+        args = block.args
+        if isinstance(args, str):
+            if not args.strip():
+                problems.append(f'the call to {block.name} was dropped: it came without arguments')
+                continue
+            try:
+                args = json.loads(args)
+            except ValueError:
+                problems.append(f'the call to {block.name} was dropped: its arguments were not valid JSON')
+                continue
+        if not isinstance(args, dict):
+            problems.append(f'the call to {block.name} was dropped: its arguments were not an object')
+            continue
+        calls.append({'tool': block.name, 'args': args})
+    return calls, problems
+
+
+def _not_run(asked: List[ToolCallBlock]) -> str:
+    """Say how many of a turn's calls were not run, or '' when it made none."""
+    if not asked:
+        return ''
+    if len(asked) == 1:
+        return 'its 1 tool call was not run'
+    return f'its {len(asked)} tool calls were not run'
 
 
 def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
@@ -788,36 +822,24 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
 
     cut_off = answer.stopReason == 'max_tokens'
     refused = answer.stopReason == 'refusal'
-    problems: List[str] = []
-    calls: List[Dict[str, Any]] = []
-    for block in [] if cut_off or refused else asked:
-        args = block.args
-        if isinstance(args, str):
-            if not args.strip():
-                problems.append(f'the call to {block.name} was dropped: it came without arguments')
-                continue
-            try:
-                args = json.loads(args)
-            except ValueError:
-                problems.append(f'the call to {block.name} was dropped: its arguments were not valid JSON')
-                continue
-        if not isinstance(args, dict):
-            problems.append(f'the call to {block.name} was dropped: its arguments were not an object')
-            continue
-        calls.append({'tool': block.name, 'args': args})
+    runnable = asked
+    if cut_off or refused:
+        runnable = []
+    calls, problems = _read_calls(runnable)
 
     notes = _turn_notes(text) if text else None
     reply: Dict[str, Any] = {k: notes[k] for k in ('thought', 'scratch', 'remove') if notes and k in notes}
+    not_run = _not_run(asked)
     if cut_off:
-        problems.append(
-            'it was cut off at the output limit before it finished'
-            + (f', so its {len(asked)} tool call{"s were" if len(asked) != 1 else " was"} not run' if asked else '')
-        )
+        problem = 'it was cut off at the output limit before it finished'
+        if not_run:
+            problem += f', so {not_run}'
+        problems.append(problem)
     elif refused:
-        problems.append(
-            'the provider ended it with a refusal, so its text is not taken as the final answer'
-            + (f' and its {len(asked)} tool call{"s were" if len(asked) != 1 else " was"} not run' if asked else '')
-        )
+        problem = 'the provider ended it with a refusal, so its text is not taken as the final answer'
+        if not_run:
+            problem += f' and {not_run}'
+        problems.append(problem)
     elif asked:
         reply['tool_calls'] = calls
         if notes is None and text:

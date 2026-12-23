@@ -537,6 +537,34 @@ def test_a_native_run_calls_tools_feeds_results_back_and_answers(wave):
     assert 'Previous tool results' in shown and 'wave-0.r0' in shown and 'wave-0.r1' in shown
 
 
+def test_a_native_run_is_not_done_until_the_check_passes(wave):
+    """verify_tool holds on the native path: an answer after an unchecked change is sent back."""
+
+    def calls(name, call_id):
+        return AIMessage(
+            content='',
+            tool_calls=[{'id': call_id, 'name': name, 'args': {}}],
+            response_metadata={'stop_reason': 'tool_use'},
+        )
+
+    def says(text):
+        return AIMessage(content=text, response_metadata={'stop_reason': 'end_turn'})
+
+    chat = _native_chat([calls('db__query', 'c1'), says('Too soon.'), calls('web__get', 'c2'), says('Checked.')])
+    host = Host(chat)
+    driver = _driver(wave)
+    context = _context(wave, host, native_tools=True, verify_tool='web.get')
+
+    answer, trace = driver._run(context=context, question=_question(wave))
+
+    assert answer == 'Checked.'
+    assert trace['stop_reason'] == 'done' and (host.turns, host.texts) == (4, 0)
+    assert [tool for tool, _ in driver.tool_calls] == ['db.query', 'web.get']
+    # The third request tells the model why its first answer was not accepted.
+    third = [m for m in chat._llm.requests[2] if isinstance(m, HumanMessage)][-1]
+    assert 'Not finished: call web.get on its own' in ''.join(part['text'] for part in third.content)
+
+
 def test_a_node_without_native_tools_falls_back_to_json_for_the_whole_run(wave, monkeypatch):
     """The refusal costs no tokens, is logged, is kept in the trace, and is not asked for again."""
     warnings = []

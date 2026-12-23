@@ -377,7 +377,7 @@ class RocketRideDriver(AgentBase):
             if result.get('native_fallback'):
                 # The planner already logged it; the trace keeps why this run used JSON.
                 native = False
-                trace['native_fallback'] = result['native_fallback']
+                trace['native_fallback'] = sanitize_provider_message(result['native_fallback'], keep_end=True)
 
             # Update scratch from the LLM response.  Fall back to the previous
             # scratch if the LLM returned an empty string — we never want to
