@@ -3017,25 +3017,57 @@ async def test_a_listing_that_cannot_run_is_logged_once(monkeypatch, error):
     ]
 
 
-@pytest.mark.parametrize('ended', [True, False], ids=['attach-ended', 'attach-running'])
-async def test_a_later_step_that_fails_carries_what_an_ended_attach_said(ended):
-    """An attach refused after the start stream was taken names itself in the start's error (#4537)."""
-    cli = FakeKubectl()
+def _forward_fails_after_the_attach(cli, said, ended):
+    """The port-forward fails; before it does, the attach writes ``said``, then exits, or only closes its stderr."""
     cli.forward_says = ['error: unable to forward port\n', '']
     spawn_forward = cli.spawn
 
     async def spawn(args):
-        """The attach is refused, or not, before the port-forward fails."""
-        if args[0] == 'port-forward' and ended:
-            cli.attach_process.stderr.feed('Error from server (Forbidden): pods/attach\n')
-            cli.attach_process.exit(1)
+        """The attach's turn comes just before the port-forward's."""
+        if args[0] == 'port-forward':
+            if said:
+                cli.attach_process.stderr.feed(said)
+            if ended:
+                cli.attach_process.exit(1)
+            else:
+                # Still running, its stderr at an end: a read would find the words at once, with no clock to wait for
+                cli.attach_process.stderr.close()
         return await spawn_forward(args)
 
     cli.spawn = spawn
+
+
+@pytest.mark.parametrize(
+    'said, ended, carried',
+    [
+        ('Error from server (Forbidden): pods/attach\n', True, True),
+        ('', True, False),
+        ('Error from server (Forbidden): pods/attach\n', False, False),
+    ],
+    ids=['attach-ended', 'attach-ended-silently', 'attach-running'],
+)
+async def test_a_later_step_that_fails_carries_what_an_ended_attach_said(said, ended, carried):
+    """An attach refused after the start stream was taken names itself in the error; running or silent, adds nothing (#4537)."""
+    cli = FakeKubectl()
+    _forward_fails_after_the_attach(cli, said, ended)
     with pytest.raises(K8sError) as raised:
         await _launcher(cli).start(_spec())
     assert 'port-forward to pod' in str(raised.value)
-    assert ('kubectl attach had ended: Error from server (Forbidden): pods/attach' in str(raised.value)) is ended
+    assert ('kubectl attach had ended' in str(raised.value)) is carried
+    ended_said = str(raised.value).endswith('; kubectl attach had ended: Error from server (Forbidden): pods/attach')
+    assert ended_said is carried
+
+
+@pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
+async def test_what_an_ended_attach_said_in_a_later_steps_error_is_masked(cut):
+    """The attach's words in a later step's error are masked before they are cut, as #4555's are (#4537)."""
+    said = _cut_through_the_secret() if cut else f'{ATTACH_REFUSAL} {TASK_SECRET}'
+    cli = FakeKubectl()
+    _forward_fails_after_the_attach(cli, f'{said}\n', ended=True)
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    assert TASK_SECRET[-10:] not in str(raised.value)
+    assert str(raised.value).endswith(f'; kubectl attach had ended: {_masked(said)[-4000:]}')
 
 
 async def test_metrics_sampler_returns_none_when_kubectl_times_out():
