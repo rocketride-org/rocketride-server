@@ -464,7 +464,11 @@ standalone catalog nodes.
    Node code that learned another live call's id on the same engine (a log
    line, a module-level variable, shared memory) could act as that call on
    every door. Never log, store or hand on a request id, and never keep one
-   call's state where another call's code can read it.
+   call's state where another call's code can read it. The same boundary holds
+   for several runs of one user on the same private engine (keyed by shape
+   and that user), such as pipelines they sent: they share one Python process
+   and WebSocket channel, so do not run untrusted node code alongside a run of
+   theirs holding secrets.
 
    **The database, vector and graph doors.** Three doors reach the managed
    database RocketRide keeps for each organization, team and person: one
