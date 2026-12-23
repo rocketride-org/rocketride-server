@@ -34,7 +34,7 @@ export interface ChartCanvasProps {
 }
 
 const ChartCanvas: React.FC<ChartCanvasProps> = ({ chart: { type, data, options = {} } }) => {
-	const ChartComponent = CHART_COMPONENTS[type] ?? Bar;
+	const ChartComponent = Object.prototype.hasOwnProperty.call(CHART_COMPONENTS, type) ? CHART_COMPONENTS[type] : Bar;
 	return <ChartComponent data={data} options={{ ...options, responsive: true, maintainAspectRatio: true }} />;
 };
 

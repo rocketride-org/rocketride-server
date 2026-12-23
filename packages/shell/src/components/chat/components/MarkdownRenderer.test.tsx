@@ -370,6 +370,12 @@ test('inline code is styled as a span; a fenced or indented block with no langua
 	assert.doesNotMatch(highlighted, /<pre\b/);
 });
 
+test('a chart with no list of datasets, or an unknown type, shows as an error or a bar chart and never throws', () => {
+	const chart = (config: string) => renderToStaticMarkup(<MarkdownRenderer content={`\`\`\`chartjs\n${config}\n\`\`\``} />);
+	for (const data of ['{"labels":["a"]}', '{"datasets":null}', '{"datasets":[null]}', '"x"']) assert.match(chart(`{"type":"bar","data":${data}}`), /datasets/);
+	assert.match(chart('{"type":"constructor","data":{"labels":["a"],"datasets":[{"data":[1]}]}}'), /<canvas|<pre/);
+});
+
 test('a fence with nothing in it yet shows no text', () => {
 	assert.doesNotMatch(renderToStaticMarkup(<MarkdownRenderer content={'```js\n```'} />), /undefined/);
 });

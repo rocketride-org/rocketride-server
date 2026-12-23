@@ -75,6 +75,8 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({ config }) => {
 			const raw = JSON.parse(clean);
 			const parsed = stripFunctionStrings(raw) as Record<string, any>;
 			if (!parsed.type || !parsed.data) return { error: 'Chart config must include "type" and "data".', parsed: null };
+			const sets = parsed.data.datasets;
+			if (!Array.isArray(sets) || !sets.every((set) => set !== null && typeof set === 'object')) return { error: 'Chart data must include a "datasets" list.', parsed: null };
 			return { error: null, parsed };
 		} catch {
 			return { error: 'Invalid JSON in chart configuration.', parsed: null };
