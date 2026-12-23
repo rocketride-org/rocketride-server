@@ -207,3 +207,15 @@ def test_titles_with_markup_use_the_key(tmp_path):
     text = (node / 'README.md').read_text(encoding='utf-8')
     assert 'evil.example' not in text and '<b>' not in text
     assert '| Plain Title (deprecated)' in text and '| `m0` |' in text
+
+
+def test_markers_outside_the_profiles_section_are_refused(tmp_path, capsys):
+    no_heading = MARKED.replace('## Profiles', '## Overview')
+    other = MARKED.replace('## Profiles', '## Overview') + '\n## Profiles\n\nhand table\n'
+    for readme in (no_heading, other):
+        base = tmp_path / str(len(readme))
+        base.mkdir()
+        node = make_node(base, {'a': branch('A'), 'b': branch('B')}, 'a', readme=readme)
+        assert GEN.main([str(node)]) == 1
+        assert 'must sit under the first "## Profiles" heading' in capsys.readouterr().err
+        assert (node / 'README.md').read_text(encoding='utf-8') == readme

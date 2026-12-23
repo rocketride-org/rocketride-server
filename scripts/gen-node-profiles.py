@@ -176,6 +176,9 @@ def regenerate(readme: Path, validator, write: bool = True) -> tuple[bool, str |
     raw_end = raw.find(END)
     raw_region = region.replace('\n', '\r\n') if raw.startswith('\r\n', raw_start + len(START)) else region
     raw_updated = raw[:raw_start] + raw_region + raw[raw_end + len(END) :]
+    profiles_body = validator.section_body(updated, 'Profiles')
+    if START not in profiles_body or END not in profiles_body:
+        return False, f'{readme}: the PROFILES markers must sit under the first "## Profiles" heading'
     failed = [
         f'{check} ({detail})' for status, check, detail in validator.profile_results(svc, updated) if status == 'FAIL'
     ]
