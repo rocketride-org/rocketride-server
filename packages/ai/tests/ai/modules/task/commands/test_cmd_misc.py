@@ -3144,12 +3144,13 @@ async def test_on_rrext_validate_structure_only_skips_keyring_lookup(monkeypatch
         userId='user-1', devTeam='team-1', organization={'id': 'org-1', 'teams': [{'id': 'team-1'}]}
     )
 
-    # Structurally valid pipeline whose credentialed node names a connection the keyring does not hold
+    # Structurally valid pipeline whose credentialed node names a connection the keyring does not hold. It starts
+    # from a webhook: a store is no source, which validate refuses as one
     valid_pipe = {
         'schema': 2,
         'project_id': 'docBrain',
-        'source': 'unchosen_1',
-        'components': [_qdrant('unchosen_1', 'docs', 'missing')],
+        'source': 'hook_1',
+        'components': [_qdrant('unchosen_1', 'docs', 'missing'), _HOOK],
     }
 
     # Default behavior unchanged: the name finds no connection, which is an error
@@ -3171,8 +3172,8 @@ async def test_on_rrext_validate_structure_only_skips_keyring_lookup(monkeypatch
     bad_static = {
         'schema': 2,
         'project_id': 'docBrain',
-        'source': 'slash_1',
-        'components': [_qdrant('slash_1', 'a/b')],
+        'source': 'hook_1',
+        'components': [_qdrant('slash_1', 'a/b'), _HOOK],
     }
     bad_reply = await MiscCommands.on_rrext_validate(
         conn, {'arguments': {'pipeline': bad_static, 'structureOnly': True}}
