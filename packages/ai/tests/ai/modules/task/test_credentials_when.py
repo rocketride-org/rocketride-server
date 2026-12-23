@@ -590,6 +590,30 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
     assert len(validation) == 2 and len(set(validation)) == 1
 
 
+@pytest.mark.asyncio
+async def test_a_validation_and_a_start_read_a_repeated_providers_declaration_once(
+    catalog, engines, moded, ring, monkeypatch
+):
+    """R07-C07-03-b2: check_credentials and resolve_credentials each read one provider's block once per pass."""
+    calls = []
+    real = task_credentials.credential_decl
+
+    def counting(service, schema):
+        calls.append(service.get('protocol'))
+        return real(service, schema)
+
+    monkeypatch.setattr(task_credentials, 'credential_decl', counting)
+    nodes = [_node('store_1'), _node('store_2'), _node('store_3')]
+
+    # Removing the scope from either caller reads the block once per node (3)
+    await check_credentials(nodes, org_id='org-1', user_id='user-a', team_id='team-1', told=_caller('user-a'))
+    assert len(calls) == 1
+
+    calls.clear()
+    await _start(_server(), _stored(*nodes))
+    assert len(calls) == 1
+
+
 # =============================================================================
 # SAVED PIPES WITH A SEALED secureParameters BLOCK: THE BLOCK COUNTS FOR NOTHING
 # =============================================================================

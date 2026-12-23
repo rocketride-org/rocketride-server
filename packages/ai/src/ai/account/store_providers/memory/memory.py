@@ -48,6 +48,11 @@ class MemoryStore(IStore):
         self._files[filename] = data
         self._versions[filename] = self._versions.get(filename, 0) + 1
 
+    async def append_file(self, filename: str, data: str) -> None:
+        filename = _check_path(filename)
+        self._files[filename] = self._files.get(filename, '') + data
+        self._versions[filename] = self._versions.get(filename, 0) + 1
+
     async def read_file(self, filename: str) -> str:
         filename = _check_path(filename)
         if filename not in self._files:

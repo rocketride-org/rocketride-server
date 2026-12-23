@@ -2295,6 +2295,173 @@ describe('RocketRideClient sendFiles concurrency', () => {
 	});
 });
 
+describe('RocketRideClient sendFiles chunking (R15-C07-03-b1)', () => {
+	const ONE_MIB = 1024 * 1024;
+
+	const makePattern = (len: number): Uint8Array<ArrayBuffer> => {
+		const buf = new Uint8Array(new ArrayBuffer(len));
+		for (let i = 0; i < len; i += 1) {
+			buf[i] = (i * 31 + 17) & 0xff;
+		}
+		return buf;
+	};
+
+	const concat = (chunks: Uint8Array[]): Uint8Array => {
+		const total = chunks.reduce((sum, c) => sum + c.length, 0);
+		const out = new Uint8Array(total);
+		let offset = 0;
+		for (const c of chunks) {
+			out.set(c, offset);
+			offset += c.length;
+		}
+		return out;
+	};
+
+	const makeFakeStreamFile = (name: string, parts: Uint8Array[], onCancel?: () => void): File => {
+		const size = parts.reduce((sum, p) => sum + p.length, 0);
+		return {
+			name,
+			size,
+			type: 'application/octet-stream',
+			stream: () =>
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						for (const part of parts) {
+							controller.enqueue(part);
+						}
+						controller.close();
+					},
+					cancel() {
+						onCancel?.();
+					},
+				}),
+		} as unknown as File;
+	};
+
+	it('slices an oversized single File.stream() chunk into 1 MiB writes with per-chunk progress', async () => {
+		const writeEvents: number[] = [];
+		const writes: Uint8Array[] = [];
+		const client = new RocketRideClient({
+			auth: 'test-key',
+			uri: 'http://localhost:5565',
+			onEvent: async (ev) => {
+				if (ev.event === 'apaevt_status_upload' && ev.body?.action === 'write') {
+					writeEvents.push(Number(ev.body.bytes_sent));
+				}
+			},
+		});
+
+		(client as any).pipe = jest.fn(async () => ({
+			open: jest.fn(async () => undefined),
+			write: jest.fn(async (buf: Uint8Array) => {
+				writes.push(buf);
+			}),
+			close: jest.fn(async () => ({})),
+		}));
+
+		const payload = makePattern(3 * ONE_MIB + ONE_MIB / 2);
+		const file = new File([payload], 'big.bin', { type: 'application/octet-stream' });
+
+		const results = await client.sendFiles([{ file }], 'task-token');
+
+		expect(results[0].action).toBe('complete');
+		expect(results[0].bytes_sent).toBe(payload.length);
+		expect(writes.map((w) => w.length)).toEqual([ONE_MIB, ONE_MIB, ONE_MIB, ONE_MIB / 2]);
+		expect(writeEvents).toEqual([ONE_MIB, 2 * ONE_MIB, 3 * ONE_MIB, payload.length]);
+		expect(Buffer.compare(Buffer.from(concat(writes)), Buffer.from(payload))).toBe(0);
+	});
+
+	it('coalesces small stream chunks up to 1 MiB without mutating previously written buffers', async () => {
+		const writes: Uint8Array[] = [];
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+
+		(client as any).pipe = jest.fn(async () => ({
+			open: jest.fn(async () => undefined),
+			write: jest.fn(async (buf: Uint8Array) => {
+				writes.push(buf);
+			}),
+			close: jest.fn(async () => ({})),
+		}));
+
+		const payload = makePattern(2 * ONE_MIB + ONE_MIB / 2);
+		const smallParts: Uint8Array[] = [];
+		const step = 64 * 1024;
+		for (let offset = 0; offset < payload.length; offset += step) {
+			smallParts.push(payload.subarray(offset, Math.min(offset + step, payload.length)));
+		}
+		const file = makeFakeStreamFile('streamed.bin', smallParts);
+
+		const results = await client.sendFiles([{ file }], 'task-token');
+
+		expect(results[0].action).toBe('complete');
+		expect(writes.map((w) => w.length)).toEqual([ONE_MIB, ONE_MIB, ONE_MIB / 2]);
+		expect(Buffer.compare(Buffer.from(concat(writes)), Buffer.from(payload))).toBe(0);
+	});
+
+	it('re-chunks mixed small and oversized stream reads cleanly', async () => {
+		const writes: Uint8Array[] = [];
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+
+		(client as any).pipe = jest.fn(async () => ({
+			open: jest.fn(async () => undefined),
+			write: jest.fn(async (buf: Uint8Array) => {
+				writes.push(buf);
+			}),
+			close: jest.fn(async () => ({})),
+		}));
+
+		const p1 = 300 * 1024;
+		const p2 = 2 * ONE_MIB + 512 * 1024;
+		const p3 = 100 * 1024;
+		const payload = makePattern(p1 + p2 + p3);
+		const file = makeFakeStreamFile('mixed.bin', [payload.subarray(0, p1), payload.subarray(p1, p1 + p2), payload.subarray(p1 + p2)]);
+
+		const results = await client.sendFiles([{ file }], 'task-token');
+
+		expect(results[0].action).toBe('complete');
+		expect(writes.map((w) => w.length)).toEqual([ONE_MIB, ONE_MIB, payload.length - 2 * ONE_MIB]);
+		expect(Buffer.compare(Buffer.from(concat(writes)), Buffer.from(payload))).toBe(0);
+	});
+
+	it('handles empty files and cancels stream reader on mid-upload write failure', async () => {
+		const writes: Uint8Array[] = [];
+		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+
+		(client as any).pipe = jest.fn(async () => ({
+			open: jest.fn(async () => undefined),
+			write: jest.fn(async (buf: Uint8Array) => {
+				writes.push(buf);
+			}),
+			close: jest.fn(async () => ({})),
+		}));
+
+		const emptyRes = await client.sendFiles([{ file: new File([], 'empty.bin') }], 'task-token');
+		expect(emptyRes[0].action).toBe('complete');
+		expect(writes).toHaveLength(0);
+
+		let cancelled = false;
+		let writeCalls = 0;
+		(client as any).pipe = jest.fn(async () => ({
+			open: jest.fn(async () => undefined),
+			write: jest.fn(async () => {
+				writeCalls += 1;
+				if (writeCalls === 2) throw new Error('write failed');
+			}),
+			close: jest.fn(async () => ({})),
+		}));
+
+		const payload = makePattern(3 * ONE_MIB);
+		const file = makeFakeStreamFile('fail.bin', [payload.subarray(0, ONE_MIB), payload.subarray(ONE_MIB, 2 * ONE_MIB), payload.subarray(2 * ONE_MIB)], () => {
+			cancelled = true;
+		});
+
+		const failRes = await client.sendFiles([{ file }], 'task-token');
+		expect(failRes[0].action).toBe('error');
+		expect(failRes[0].error).toContain('write failed');
+		expect(cancelled).toBe(true);
+	});
+});
+
 describe('RocketRideClient SSE dispatch', () => {
 	/** An apaevt_sse event as the server delivers it. */
 	const sse = (pipeId: number, traceId: string, type: string): DAPMessage => ({
@@ -2351,6 +2518,29 @@ describe('RocketRideClient SSE dispatch', () => {
 		expect(setEvents.mock.calls).toEqual(subscriptions);
 	});
 
+	it('clears abandoned DataPipe SSE callbacks on disconnect, logout, and detach', async () => {
+		const client = loggedIn(true);
+		const onSSE = async () => undefined;
+
+		client._ssePipeCallbacks.set(1, onSSE);
+		client._sseTraceCallbacks.set('n.e.1', onSSE);
+		await client.onDisconnected('Connection lost', true);
+		expect(client._ssePipeCallbacks.size).toBe(0);
+		expect(client._sseTraceCallbacks.size).toBe(0);
+
+		client._ssePipeCallbacks.set(2, onSSE);
+		client._sseTraceCallbacks.set('n.e.2', onSSE);
+		await client.logout();
+		expect(client._ssePipeCallbacks.size).toBe(0);
+		expect(client._sseTraceCallbacks.size).toBe(0);
+
+		client._ssePipeCallbacks.set(3, onSSE);
+		client._sseTraceCallbacks.set('n.e.3', onSSE);
+		await client.detach();
+		expect(client._ssePipeCallbacks.size).toBe(0);
+		expect(client._sseTraceCallbacks.size).toBe(0);
+	});
+
 	it("routes a one-frame request's events by the number the frame went out under", async () => {
 		const client = loggedIn(true);
 		const seen: string[] = [];
@@ -2401,6 +2591,27 @@ describe('RocketRideClient SSE dispatch', () => {
 		await client.onEvent({ type: 'event', seq: 1, event: 'apaext_account', body: { userId: 'u' } });
 
 		expect(client._oneFrame).toBe(true);
+	});
+
+	it('keeps the signed-in userToken when the refreshed account blanks it', async () => {
+		const client = loggedIn(true);
+		(client as unknown as { _connectResult: Record<string, unknown> })._connectResult.userToken = 'rr_real_key';
+
+		await client.onEvent({ type: 'event', seq: 1, event: 'apaext_account', body: { userId: 'u', userToken: '' } });
+		expect(client.getAccountInfo()?.userToken).toBe('rr_real_key');
+
+		await client.onEvent({ type: 'event', seq: 2, event: 'apaext_account', body: { userId: 'u', userToken: 'rr_rotated' } });
+		expect(client.getAccountInfo()?.userToken).toBe('rr_rotated');
+	});
+
+	it('never takes the key from the account a caller was given when a refresh blanks the userToken', async () => {
+		const client = loggedIn(true);
+		(client as unknown as { _apikey: string })._apikey = 'rr_real_key';
+		(client.getAccountInfo() as unknown as Record<string, unknown>).userToken = 'rr_edited';
+
+		await client.onEvent({ type: 'event', seq: 1, event: 'apaext_account', body: { userId: 'u', userToken: '' } });
+
+		expect(client.getApiKey()).toBe('rr_real_key');
 	});
 
 	it('fails a one-frame request the server refuses', async () => {

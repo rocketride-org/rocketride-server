@@ -63,6 +63,7 @@ import importlib.util
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -350,6 +351,12 @@ class FileLock:
         os.makedirs(os.path.dirname(self.lock_path), exist_ok=True)
 
         open_failing_since = None
+        # Short exponential backoff for lock contention so concurrent startups
+        # do not serialize into a 1.0s staircase, while throttling status
+        # messages to poll_interval and preserving poll_interval for Windows
+        # open-retry timing.
+        wait_step = min(0.02, self.poll_interval)
+        last_status_at = float('-inf')
         while True:
             try:
                 self._file = open(self.lock_path, 'wb')
@@ -364,7 +371,8 @@ class FileLock:
                 _last_sidecar_message = None
                 return self
             except OSError as e:
-                if self._file is None:
+                open_failed = self._file is None
+                if open_failed:
                     # The open itself failed. Another process's lock never fails it, only the lock call: the
                     # file cannot be opened (a folder this process cannot write, no handle or space left), and
                     # waiting would never end. On Windows a scanner holding the file a moment fails it with the
@@ -384,13 +392,20 @@ class FileLock:
                     if not contended:
                         raise
                     open_failing_since = None
-                # Read what the lock holder is doing and include it in our status
-                detail = _read_progress(self._sidecar_path)
-                if detail:
-                    monitorStatus(f'Waiting — {detail}')
+                now_mono = time.monotonic()
+                if open_failed or now_mono - last_status_at >= self.poll_interval:
+                    # Read what the lock holder is doing and include it in our status
+                    detail = _read_progress(self._sidecar_path)
+                    if detail:
+                        monitorStatus(f'Waiting — {detail}')
+                    else:
+                        monitorStatus('Waiting for another installation to complete...')
+                    last_status_at = now_mono
+                if open_failed:
+                    time.sleep(self.poll_interval)
                 else:
-                    monitorStatus('Waiting for another installation to complete...')
-                time.sleep(self.poll_interval)
+                    time.sleep(wait_step)
+                    wait_step = min(wait_step * 2.0, min(self.poll_interval, 0.25))
 
     def __exit__(self, *args):
         """Release the file lock and clean up progress sidecar."""
@@ -935,6 +950,16 @@ def _ensure_site_packages():
         debug(f'Added site-packages to sys.path: {site_packages}')
 
 
+def _is_bootstrapped() -> bool:
+    """Whether site-packages, pip, wheel, setuptools, and uv are already present without modifying shared state."""
+    site_packages = _get_site_packages()
+    if not os.path.isdir(site_packages):
+        return False
+    if site_packages not in sys.path:
+        sys.path.append(site_packages)
+    return _pip_available() and _wheel_available() and _setuptools_available() and _uv_available()
+
+
 def bootstrap():
     """Bootstrap the environment: ensure pip, uv, wheel, setuptools."""
     _ensure_site_packages()  # Must be first!
@@ -1127,7 +1152,7 @@ def _redact_line(line: str) -> str:
     return _URL_SECRET_PARAM.sub(r'\1***', _URL_USERINFO.sub(r'\1***@', line))
 
 
-def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
+def _file_lines(path: str, seen: Optional[set] = None, constraint: bool = False) -> list[str]:
     """
     The normalized lines ``path`` asks for, every ``-r``/``-c`` include expanded in its place.
 
@@ -1137,16 +1162,23 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
     its directive is kept as a line of its own, so the line itself is part of
     what the file asks for.
 
+    A line reached through a ``-c``/``--constraint`` include is marked ``-c ``:
+    a constraint only limits versions and installs nothing, so ``-c pins.txt``
+    and ``-r pins.txt`` must not read as the same request. The mark names the
+    include's role, never its path, so a copy elsewhere still reads the same.
+
     Args:
         path: A requirements or overrides file.
         seen: Files already read (internal).
+        constraint: Whether ``path`` was reached through a constraint include (internal).
 
     Returns:
         Its lines, normalized, in order, includes expanded.
     """
     seen = set() if seen is None else seen
     path = os.path.abspath(path)
-    key = os.path.normcase(path)
+    # Keyed on the role too: a file included both ways asks for its lines once as each
+    key = (os.path.normcase(path), constraint)
     if key in seen:
         return []
     seen.add(key)
@@ -1162,22 +1194,23 @@ def _file_lines(path: str, seen: Optional[set] = None) -> list[str]:
             target = _expand_env(include.group(1) or include.group(2) or include.group(3))
             local = os.path.join(os.path.dirname(path), target)
             if '://' not in target and os.path.isfile(local):
-                lines.extend(_file_lines(local, seen))
+                as_constraint = constraint or line.lstrip().startswith(('-c', '--constraint'))
+                lines.extend(_file_lines(local, seen, as_constraint))
             elif '://' not in target:
                 # A local include that is not there: kept as its own line, so the resolve meets the missing
                 # include itself and says so
                 normalized = _normalize_line(line)
                 if normalized is not None:
-                    lines.append(normalized)
+                    lines.append(f'-c {normalized}' if constraint else normalized)
             else:
                 # A remote include cannot be read without fetching it: kept as its own line, read by the resolve
                 normalized = _normalize_line(line)
                 if normalized is not None:
-                    lines.append(normalized)
+                    lines.append(f'-c {normalized}' if constraint else normalized)
             continue
         normalized = _normalize_line(line)
         if normalized is not None:
-            lines.append(normalized)
+            lines.append(f'-c {normalized}' if constraint else normalized)
     return lines
 
 
@@ -1195,11 +1228,15 @@ def _compute_hash(requirement_files: list[str], override_files: list[str]) -> st
 
     A digest of the normalized requirement lines and override lines, so a copy
     of the same files, a fresh checkout, a touched file or a comment-only file
-    joining the set compiles nothing new.
+    joining the set compiles nothing new. Each line is hashed with its
+    ``${VAR}`` references expanded (``_expand_env``), as pip and uv read it, so
+    ``alpha>=${MIN}`` under another value is another key and is compiled again
+    (``_node_scope_current`` skips the compile on a matching key). Hashed only:
+    a value can be a URL carrying credentials, and none is stored.
     """
     hasher = hashlib.md5()
     for kind, files in (('requirement', requirement_files), ('override', override_files)):
-        for line in sorted(_set_lines(files)):
+        for line in sorted({_expand_env(line) for line in _set_lines(files)}):
             hasher.update(f'{kind}\0{line}\n'.encode('utf-8'))
     return hasher.hexdigest()
 
@@ -1244,18 +1281,30 @@ def _load_stored_hash(hash_file: str) -> Optional[str]:
     try:
         with open(hash_file, 'r') as f:
             return f.read().strip()
-    except FileNotFoundError:
+    except OSError:
         return None
 
 
 def _save_hash(hash_file: str, hash_value: str):
-    """Save the hash to file."""
-    with open(hash_file, 'w') as f:
-        f.write(hash_value)
+    """Save the hash to file atomically so concurrent lock-free readers never see a truncated value."""
+    tmp_path = f'{hash_file}.tmp.{os.getpid()}.{threading.get_ident()}'
+    try:
+        with open(tmp_path, 'w') as f:
+            f.write(hash_value)
+        os.replace(tmp_path, hash_file)
+    except BaseException:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
-#: A requirements line that includes another file: ``-r``/``-c`` or their long forms, then a path, quoted or bare
-_INCLUDE_LINE = re.compile(r'^(\s*)(-r|-c|--requirement|--constraint)(\s*=\s*|\s+)("[^"]*"|\'[^\']*\'|\S+)(.*)$')
+#: A requirements line that includes another file: ``-r``/``-c`` (with space, ``=``, or attached) or their long forms, then a path, quoted or bare
+_INCLUDE_LINE = re.compile(
+    r'^(\s*)(-r|-c|--requirement|--constraint)(\s*=\s*|\s+|(?<=-[rc])(?=\S))("[^"]*"|\'[^\']*\'|\S+)(.*)$'
+)
 
 
 def _absolute_include(line: str, base_dir: str) -> str:
@@ -1528,13 +1577,21 @@ def _compile_constraints(
     exe_dir = _get_executable_dir()
     updateProgress('Compiling constraints...')
 
+    staged_path = f'{constraints_path}.stage.{os.getpid()}.{threading.get_ident()}'
+    # Seed the staged output with existing constraints when present so uv pip compile
+    # preserves compatible pin preferences while still committing via atomic os.replace.
+    if os.path.isfile(constraints_path):
+        try:
+            shutil.copyfile(constraints_path, staged_path)
+        except OSError:
+            pass
     args = [
         _uv_abs_path(),
         'pip',
         'compile',
         combined_path,
         '--output-file',
-        constraints_path,
+        staged_path,
         '--python',
         sys.executable,  # Explicitly specify Python version to avoid mismatch
         '--index-strategy',
@@ -1577,7 +1634,22 @@ def _compile_constraints(
         return False
 
     try:
-        result = compile_once()
+        # Single-file and moved-base closures resolve against the run's already-compiled
+        # constraints, so try the local uv cache offline first to avoid redundant network
+        # round-trips per node; fall back to normal online compile if anything is uncached.
+        prefer_offline = (
+            bool(base_path)
+            and not _is_offline()
+            and os.path.basename(combined_path) in ('file-combined.txt', 'moved-combined.txt')
+        )
+        result = None
+        if prefer_offline:
+            result = compile_once(offline=True)
+            if result.returncode != 0:
+                debug('  Offline closure compile missed cache, retrying online')
+                result = None
+        if result is None:
+            result = compile_once()
         if result.returncode != 0:
             offline_tail = None
             if _is_offline():
@@ -1591,6 +1663,8 @@ def _compile_constraints(
                 # Index unreachable while online: fall back to uv's local cache, then installed packages
                 if compile_once(offline=True).returncode == 0:
                     debug(f'Constraints compiled from cache while index unreachable: {constraints_path}')
+                    if os.path.exists(staged_path):
+                        os.replace(staged_path, constraints_path)
                     return
                 if _fallback_to_installed('while index unreachable'):
                     return
@@ -1609,6 +1683,9 @@ def _compile_constraints(
                 network = offline_tail is None and _is_network_error(result.stderr)
                 exc_cls = _NetworkError if network else RuntimeError
                 raise exc_cls(f'{_COMPILE_FAILED}{tail}')
+
+        if os.path.exists(staged_path):
+            os.replace(staged_path, constraints_path)
     finally:
         # One that cannot be removed is only left behind (the next compile writes over it): raised here,
         # it would take the place of the compile's own result
@@ -1617,6 +1694,11 @@ def _compile_constraints(
                 os.remove(excludes_path)
         except OSError as e:
             debug(f'  Could not remove {excludes_path}: {e}')
+        try:
+            if os.path.exists(staged_path):
+                os.remove(staged_path)
+        except OSError:
+            pass
 
     debug(f'Constraints compiled: {constraints_path}')
 
@@ -1624,6 +1706,14 @@ def _compile_constraints(
 def _base_constraints_path() -> str:
     """Path to the base set's compiled constraints: the versions every node resolve must keep."""
     return os.path.join(engine_cache_dir(), 'base-constraints.txt')
+
+
+def _base_constraints_current(base_files: list[str], base_overrides: list[str]) -> bool:
+    """Whether base-constraints.txt already exists and matches the current base inputs."""
+    cache_dir = engine_cache_dir()
+    base_path = _base_constraints_path()
+    key_file = os.path.join(cache_dir, 'base.hash')
+    return os.path.exists(base_path) and _load_stored_hash(key_file) == _compute_hash(base_files, base_overrides)
 
 
 def _ensure_base_constraints(base_files: list[str], base_overrides: list[str]) -> str:
@@ -1813,9 +1903,23 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     _refuse_partial_set(req_files, found)
 
     # Compute current hash: what the files ask for, so a copy or a checkout of the
-    # same files compiles nothing new
+    # same files compiles nothing new. In an environment, also key nodes-constraints.txt
+    # on node_files alone: a requirement line that already appears in base_files (e.g. an
+    # optional ai/ dependency not installed in site-packages) leaves req_files's flat line
+    # hash unchanged, so nodes.hash ensures nodes-constraints.txt is rebuilt for it.
     current_hash = _compute_hash(req_files, override_files)
     stored_hash = _load_stored_hash(hash_file)
+    nodes_hash_file = os.path.join(_run_cache_dir(), 'nodes.hash')
+    current_nodes_hash = _compute_hash(node_files, override_files) if (_env_dir is not None and node_files) else None
+    nodes_current = (
+        _env_dir is None
+        or (not node_files and not os.path.exists(_get_scope_path()))
+        or (
+            bool(node_files)
+            and os.path.exists(_get_scope_path())
+            and _load_stored_hash(nodes_hash_file) == current_nodes_hash
+        )
+    )
 
     # Check if rebuild is needed. The derived overrides cache is part of the
     # predicate: install-time _override_args() reads that file, so a missing
@@ -1827,8 +1931,7 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
         current_hash == stored_hash
         and os.path.exists(constraints_path)
         and bool(override_files) == overrides_cache_nonempty
-        # An environment installs from the kept node pins: without them the nodes are resolved again
-        and (_env_dir is None or not node_files or os.path.exists(_get_scope_path()))
+        and nodes_current
     ):
         debug('Constraints are up to date')
         return constraints_path
@@ -1854,10 +1957,13 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     try:
         try:
             # The base set first, by itself: compiled only when its own files changed. Its files are the shared
-            # cache's, written under install.lock: a run with a folder of its own that holds none takes it here
+            # cache's, written under install.lock: a run with a folder of its own that holds none takes it here,
+            # and never calls _ensure_base_constraints() unlocked (avoiding a TOCTOU write race if base changes).
             lock_path = os.path.join(cache_dir, 'install.lock')
             if lock_path in _held_locks.paths:
                 base_path = _ensure_base_constraints(base_files, base_overrides)
+            elif _base_constraints_current(base_files, base_overrides):
+                base_path = _base_constraints_path()
             else:
                 with FileLock(lock_path):
                     base_path = _ensure_base_constraints(base_files, base_overrides)
@@ -1923,6 +2029,8 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
             # constraints of this one
             if os.path.exists(hash_file):
                 os.remove(hash_file)
+            if _env_dir is not None and os.path.exists(nodes_hash_file):
+                os.remove(nodes_hash_file)
             if joint:
                 # Resolved with the base files: the joint result holds the base's part already
                 os.replace(joint_next, constraints_path)
@@ -1959,8 +2067,12 @@ def _ensure_constraints(requirements: Optional[str] = None) -> str:
     # Another run replaces a node's folder under its own lock, so a file hashed above can have been another
     # version by the time it was compiled. The key is saved only while the files still ask for what was
     # hashed; otherwise none is, and the next call compiles again
-    if _compute_hash(req_files, override_files) == current_hash:
+    if _compute_hash(req_files, override_files) == current_hash and (
+        current_nodes_hash is None or _compute_hash(node_files, override_files) == current_nodes_hash
+    ):
         _save_hash(hash_file, current_hash)
+        if current_nodes_hash is not None:
+            _save_hash(nodes_hash_file, current_nodes_hash)
     else:
         debug('  A requirement file changed while the constraints were compiled; no key is saved')
 
@@ -2293,8 +2405,10 @@ def _file_digest(path: str) -> str:
 
 
 # A requirements line that pulls in another file: ``-r``/``--requirement`` and
-# ``-c``/``--constraint``, with the path after whitespace or ``=``.
-_INCLUDE_DIRECTIVE = re.compile(r'^\s*(?:-r|--requirement|-c|--constraint)(?:\s+|=)(?:"([^"]+)"|\'([^\']+)\'|(\S+))')
+# ``-c``/``--constraint``, with the path after whitespace, ``=``, or attached to ``-r``/``-c``.
+_INCLUDE_DIRECTIVE = re.compile(
+    r'^\s*(?:-r|-c|--requirement|--constraint)(?:\s*=\s*|\s+|(?<=-[rc])(?=\S))(?:"([^"]+)"|\'([^\']+)\'|(\S+))'
+)
 
 # ``${VAR}`` in a requirements file, which pip and uv expand from the
 # environment - an include's path included. THEIR RULE EXACTLY, which is
@@ -2819,6 +2933,21 @@ def _read_pins(path: str) -> tuple[list[str], list[tuple[str, Optional[str], str
     return options, pins
 
 
+def _missing_scope_pins(scope_path: str, target: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """Return index options and pins from a resolved closure that are neither excluded nor already installed."""
+    engine = _installed_versions(_get_site_packages())
+    present = _installed_versions(target)
+    excluded = {_distribution_name(name) for name in _excludes_content().split()}
+
+    options, scope = _read_pins(scope_path)
+    pins = [
+        (name, line)
+        for name, version, line in scope
+        if name not in excluded and (version is None or version not in (engine.get(name), present.get(name)))
+    ]
+    return options, pins
+
+
 def _node_install_lines(scope_path: str, target: str) -> tuple[list[str], list[str]]:
     """
     What of a resolved closure is still to install into the run's own folder.
@@ -2838,16 +2967,7 @@ def _node_install_lines(scope_path: str, target: str) -> tuple[list[str], list[s
     Raises:
         ExcludeHookRefused: An exclude hook refused the install.
     """
-    engine = _installed_versions(_get_site_packages())
-    present = _installed_versions(target)
-    excluded = {_distribution_name(name) for name in _excludes_content().split()}
-
-    options, scope = _read_pins(scope_path)
-    pins = [
-        (name, line)
-        for name, version, line in scope
-        if name not in excluded and (version is None or version not in (engine.get(name), present.get(name)))
-    ]
+    options, pins = _missing_scope_pins(scope_path, target)
 
     # A hook may refuse before anything is fetched, or name more to leave out
     try:
@@ -2931,12 +3051,85 @@ def _install_moved_base(target: str) -> None:
     if not moved:
         return
     debug(f'  Base packages at other versions for this run: {len(moved)}')
-    moved_path = os.path.join(_run_cache_dir(), 'moved.txt')
+    cache_dir = _run_cache_dir()
+    constraints_path = _get_constraints_path()
+    overrides_path = _get_overrides_path()
+    moved_path = os.path.join(cache_dir, 'moved.txt')
+    closure = os.path.join(cache_dir, 'moved-constraints.txt')
+    hash_file = os.path.join(cache_dir, 'moved-constraints.hash')
+
     # With the indexes the run was resolved from: a moved package may come from another than the default
-    options = _read_pins(_get_constraints_path())[0]
+    options = _read_pins(constraints_path)[0]
+    moved_text = '\n'.join(options + moved) + '\n'
+    key = hashlib.md5(
+        '\0'.join(
+            [
+                moved_text,
+                _file_digest(constraints_path),
+                _file_digest(overrides_path),
+                sys.version,
+            ]
+        ).encode('utf-8')
+    ).hexdigest()
+
+    # Reuse the compiled moved-base closure when inputs are unchanged so subsequent
+    # depends() calls after install_nodes() do not re-run uv pip compile.
+    if os.path.exists(closure) and _load_stored_hash(hash_file) == key:
+        debug('  Moved base closure already compiled for current constraints, reusing')
+        _install_node_pins(closure, target)
+        return
+
+    # Remove any previous hash before overwriting moved-constraints.txt so a failed
+    # compile or install never leaves an old hash paired with a newer closure file.
+    if os.path.exists(hash_file):
+        os.remove(hash_file)
     with open(moved_path, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(options + moved) + '\n')
-    _install_closure(moved_path, _get_constraints_path(), 'moved', target)
+        f.write(moved_text)
+    _install_closure(moved_path, constraints_path, 'moved', target)
+    _save_hash(hash_file, key)
+
+
+def _node_scope_current(requirements_path: str) -> bool:
+    """Whether ``nodes.hash`` exists and still matches the current node requirement and override inputs."""
+    if _env_dir is None:
+        return False
+    scope_path = _get_scope_path()
+    if not os.path.exists(scope_path):
+        return False
+    nodes_hash_file = os.path.join(_run_cache_dir(), 'nodes.hash')
+    stored = _load_stored_hash(nodes_hash_file)
+    if stored is None:
+        return False
+    base_files = _find_requirement_files()
+    node_files = _find_node_requirement_files()
+    found = {os.path.normcase(path) for path in base_files + node_files}
+    installed = os.path.abspath(requirements_path)
+    if os.path.normcase(installed) not in found:
+        node_files.append(installed)
+    if not node_files:
+        return False
+    override_files = _find_override_files() + _find_node_override_files()
+    # Refuse the shortcut when any included target is opaque (remote URL, missing or unreadable local file),
+    # matching _verdict_key(): _file_lines hashes only the directive text for those, or nothing for a file it
+    # cannot read, so a matching hash says nothing about their contents.
+    if any(
+        not _readable_file(path)
+        for root in (*node_files, *override_files, installed)
+        for path in _requirements_closure(root)
+    ):
+        return False
+    return stored == _compute_hash(node_files, override_files)
+
+
+def _readable_file(path: str) -> bool:
+    """Whether ``path`` is a regular file this process can open for reading."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, 'rb'):
+            return True
+    except OSError:
+        return False
 
 
 def _install_file_closure(requirements_path: str, constraints_path: str, target: str) -> None:
@@ -2958,6 +3151,17 @@ def _install_file_closure(requirements_path: str, constraints_path: str, target:
     with open(requirements_path, 'r', encoding='utf-8-sig') as f:
         if not any(line.strip() and not line.strip().startswith('#') for line in f):
             debug(f'  Empty requirements file, skipping: {requirements_path}')
+            return
+    if _node_scope_current(requirements_path):
+        scope_path = _get_scope_path()
+        _, missing = _missing_scope_pins(scope_path, target)
+        if not missing:
+            try:
+                _run_exclude_hooks([])
+            except RuntimeError as e:
+                error(f"Refusing the nodes' packages: {e}")
+                raise
+            debug("  All pins in the run's node closure are already installed; skipping file closure compile")
             return
     _install_closure(requirements_path, constraints_path, 'file', target)
 
@@ -3079,65 +3283,78 @@ def depends(requirements: Optional[str] = None, shared: bool = False):
 
     cache_dir = engine_cache_dir()
     lock_path = os.path.join(cache_dir, 'install.lock')
+    own = False
 
-    with FileLock(lock_path):
-        # Phase 1: Bootstrap
-        bootstrap()
+    # Fast path for a run with its own environment: if tools are already bootstrapped
+    # and base-constraints.txt is already current, skip the server-global install.lock.
+    if (
+        _env_dir is not None
+        and requirements
+        and not shared
+        and not _is_base_file(requirements)
+        and _is_bootstrapped()
+        and _base_constraints_current(_find_requirement_files(), _find_override_files())
+    ):
+        own = True
+        _apply_pywin32_hack()
+    else:
+        with FileLock(lock_path):
+            # Phase 1: Bootstrap
+            bootstrap()
 
-        # Phase 2: Ensure constraints, the file being installed among their inputs
-        own = False
-        constraints_path = None
-        if requirements and _is_base_file(requirements):
-            # A file of the engine's own set (its baseline, a model loader's) installs into the SHARED
-            # site-packages: against the base constraints, never a run's own, which may hold other
-            # versions of base packages (the joint resolve)
-            constraints_path = _ensure_base_constraints(_find_requirement_files(), _find_override_files())
-        elif _env_dir is not None and requirements:
-            if shared:
-                # Installed for other processes: this process's own folder is one they never read
-                raise RuntimeError(
-                    f"{requirements} cannot be installed into the engine's packages: "
-                    f'this process installs into a folder of its own ({_env_dir})'
-                )
-            # Any other file is this process's own: resolved with its nodes and installed into its folder,
-            # below, once the engine's lock is released. Only the base set is brought up to date under it
-            _ensure_base_constraints(_find_requirement_files(), _find_override_files())
-            own = True
-        else:
-            try:
-                constraints_path = _constraints_when_settled(requirements)
-            except InputsUnsettled:
-                # Not a file that does not resolve: the files it was compiled from never held still
-                raise
-            except RuntimeError as e:
-                if not requirements:
-                    raise
+            # Phase 2: Ensure constraints, the file being installed among their inputs
+            constraints_path = None
+            if requirements and _is_base_file(requirements):
+                # A file of the engine's own set (its baseline, a model loader's) installs into the SHARED
+                # site-packages: against the base constraints, never a run's own, which may hold other
+                # versions of base packages (the joint resolve)
+                constraints_path = _ensure_base_constraints(_find_requirement_files(), _find_override_files())
+            elif _env_dir is not None and requirements:
                 if shared:
-                    # Installed for other processes: a folder of this process's own is one they never read
+                    # Installed for other processes: this process's own folder is one they never read
                     raise RuntimeError(
                         f"{requirements} cannot be installed into the engine's packages: "
-                        f"it does not resolve under the engine's versions. {e}"
-                    ) from e
-                # The file does not resolve under the engine's versions, and this process has no folder
-                # of its own (a test process, a tool, an engine started by hand). The engine's packages
-                # are not changed for it: it gets a folder, and what the file needs goes there. Said on
-                # stderr whatever the trace level: the packages land where no other process finds them
-                sys.stderr.write(
-                    f'depends: {requirements} does not resolve with the engine; it is installed for this '
-                    f'process alone. {e}\n'
-                )
-                debug(f'  {os.path.basename(requirements)} does not resolve with the engine ({e}); own folder')
-                _adopt_private_environment()
+                        f'this process installs into a folder of its own ({_env_dir})'
+                    )
+                # Any other file is this process's own: resolved with its nodes and installed into its folder,
+                # below, once the engine's lock is released. Only the base set is brought up to date under it
+                _ensure_base_constraints(_find_requirement_files(), _find_override_files())
                 own = True
+            else:
+                try:
+                    constraints_path = _constraints_when_settled(requirements)
+                except InputsUnsettled:
+                    # Not a file that does not resolve: the files it was compiled from never held still
+                    raise
+                except RuntimeError as e:
+                    if not requirements:
+                        raise
+                    if shared:
+                        # Installed for other processes: a folder of this process's own is one they never read
+                        raise RuntimeError(
+                            f"{requirements} cannot be installed into the engine's packages: "
+                            f"it does not resolve under the engine's versions. {e}"
+                        ) from e
+                    # The file does not resolve under the engine's versions, and this process has no folder
+                    # of its own (a test process, a tool, an engine started by hand). The engine's packages
+                    # are not changed for it: it gets a folder, and what the file needs goes there. Said on
+                    # stderr whatever the trace level: the packages land where no other process finds them
+                    sys.stderr.write(
+                        f'depends: {requirements} does not resolve with the engine; it is installed for this '
+                        f'process alone. {e}\n'
+                    )
+                    debug(f'  {os.path.basename(requirements)} does not resolve with the engine ({e}); own folder')
+                    _adopt_private_environment()
+                    own = True
 
-        # Phase 3: Install into the engine's packages if a file was given and it is not this process's own
-        if requirements and not own:
-            _install_requirements(requirements, constraints_path)
-            _processed.add(requirements)
-            debug(f'  Completed: {os.path.basename(requirements)}')
+            # Phase 3: Install into the engine's packages if a file was given and it is not this process's own
+            if requirements and not own:
+                _install_requirements(requirements, constraints_path)
+                _processed.add(requirements)
+                debug(f'  Completed: {os.path.basename(requirements)}')
 
-        # Phase 4: Apply platform-specific hacks (after packages may have been installed)
-        _apply_pywin32_hack()
+            # Phase 4: Apply platform-specific hacks (after packages may have been installed)
+            _apply_pywin32_hack()
 
     if own:
         # Only this process's folder is written from here, and uv's cache, which uv locks itself: runs
@@ -3200,14 +3417,23 @@ def install_nodes() -> None:
     if own_heartbeat:
         _start_heartbeat()
     try:
-        # Under the engine's lock only what every process shares: the tools and the base set's constraints
-        lock_path = os.path.join(engine_cache_dir(), 'install.lock')
-        with FileLock(lock_path):
-            debug(f'install_nodes(): lock acquired: {lock_path}')
-            bootstrap()
+        # Fast path: when tools are bootstrapped and base-constraints.txt already
+        # matches the current base files, concurrent launches proceed in parallel
+        # without acquiring the server-global install.lock.
+        warm = False
+        if _is_bootstrapped():
             base_files = _find_requirement_files()
             _refuse_partial_set(base_files, {os.path.normcase(path) for path in base_files})
-            _ensure_base_constraints(base_files, _find_override_files())
+            warm = _base_constraints_current(base_files, _find_override_files())
+        if not warm:
+            # Under the engine's lock only what every process shares: the tools and the base set's constraints
+            lock_path = os.path.join(engine_cache_dir(), 'install.lock')
+            with FileLock(lock_path):
+                debug(f'install_nodes(): lock acquired: {lock_path}')
+                bootstrap()
+                base_files = _find_requirement_files()
+                _refuse_partial_set(base_files, {os.path.normcase(path) for path in base_files})
+                _ensure_base_constraints(base_files, _find_override_files())
 
         if not _find_node_requirement_files():
             debug('install_nodes(): the nodes of this run ask for no package')

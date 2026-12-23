@@ -31,7 +31,7 @@ argument as agtype and has no casts), and that no schema-qualified function
 runs on the RAW path either (pg_backend_pid(), txid_current(), random(),
 inet_server_port()).
 
-One large ``collect()`` value is past the 1 MiB reply cap. At 1M and 4M
+One large ``collect()`` value is past the 16 MiB reply cap. At 3M and 4M
 elements it is refused as an overflow, the process's peak growth stays under
 512 MiB, the operation ends within its timeout plus 10 s, and another caller's
 reads stay under 2.5 s.
@@ -107,7 +107,7 @@ def _peak() -> int:
     return getattr(info, 'peak_wset', None) or info.rss
 
 
-@pytest.mark.parametrize('count', [1_000_000, 4_000_000])
+@pytest.mark.parametrize('count', [3_000_000, 4_000_000])
 def test_one_large_collect_is_bounded_in_memory_and_time_and_never_stalls_another_tenant(count):
     """Peak under 512 MiB, the operation ends within its timeout + 10 s, another caller's worst read under 2.5 s."""
     a, b = _door('RR_AUDIT_GRAPH_DSN_A'), _door('RR_AUDIT_GRAPH_DSN_B')
@@ -146,7 +146,7 @@ def test_one_large_collect_is_bounded_in_memory_and_time_and_never_stalls_anothe
     print(
         f'\ncollect({count}): {took:.1f}s -> {outcome}; peak +{grew / 2**20:.0f} MiB; another caller, worst {worst:.2f}s'
     )
-    # A million ints are several MiB of JSON, past the 1 MiB reply cap (backend.MAX_REPLY_BYTES): refused as an
+    # Three million ints are over 20 MiB of JSON, past the 16 MiB reply cap (backend.MAX_REPLY_BYTES): refused as an
     # overflow in words naming the limit, never cut
     overflow = outcome.startswith('DoorQueryFailure') and str(MAX_REPLY_BYTES) in outcome
     assert overflow, f'collect({count}) was not refused as over the reply cap: {outcome}'

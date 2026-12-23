@@ -626,7 +626,7 @@ def test_filesystem_relative_root_does_not_resolve_in_init_and_probes_cleanly(tm
         return real_resolve(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, 'resolve', tracking_resolve)
-    monkeypatch.setattr(FilesystemStore, '_start_sweeper', lambda self: None)
+    monkeypatch.setattr(FilesystemStore, 'start_sweep', lambda self: None)
 
     store = FilesystemStore('filesystem://rel/store')
     assert resolve_calls == []
@@ -910,7 +910,7 @@ def test_filesystem_root_present_at_construction_and_gone_at_first_resolve_is_no
     import shutil
 
     # No start-up sweep: the first resolve of the root is the call below, after the root is gone
-    monkeypatch.setattr(FilesystemStore, '_start_sweeper', lambda self: None)
+    monkeypatch.setattr(FilesystemStore, 'start_sweep', lambda self: None)
     root = tmp_path / 'store'
     root.mkdir()
     store = FilesystemStore(f'filesystem://{root.as_posix()}')
@@ -931,7 +931,7 @@ def test_filesystem_construction_does_not_wait_for_a_hung_root_look(tmp_path, mo
     """The construction-time look at the root runs off the caller's thread: a hung one does not hold up __init__."""
     release = threading.Event()
     monkeypatch.setattr(FilesystemStore, '_witness_root', lambda self: release.wait(5))
-    monkeypatch.setattr(FilesystemStore, '_start_sweeper', lambda self: None)
+    monkeypatch.setattr(FilesystemStore, 'start_sweep', lambda self: None)
     try:
         started = time.monotonic()
         store = FilesystemStore(f'filesystem://{(tmp_path / "store").as_posix()}')

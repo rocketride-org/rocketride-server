@@ -60,6 +60,8 @@ of concerns through specialized command handler classes.
 """
 
 import asyncio
+import inspect
+import json
 import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
@@ -524,6 +526,55 @@ class TaskConn(
         self._messages_out += 1
         # Update last activity timestamp so idle-time tracking stays accurate
         self._last_activity = time.time()
+
+        # Offload large successful rrext_log segment chunk responses (freshly constructed
+        # immutable primitives) to a worker thread so multi-megabyte JSON serialization does
+        # not stall unrelated clients on the event loop (R14-C07-05-b2). Re-check R324
+        # session standing after the await so a deauth or principal change mid-encode
+        # never leaks the prior session's log chunk onto the wire.
+        body = message.get('body')
+        if (
+            message.get('type') == 'response'
+            and message.get('command') == 'rrext_log'
+            and message.get('success') is True
+            and isinstance(body, dict)
+            and isinstance(body.get('data'), str)
+            and len(body['data']) >= 65536
+        ):
+            transport = getattr(self, '_transport', None)
+            debug_on = getattr(transport, '_debug_protocol_on', None)
+            if (
+                transport is not None
+                and inspect.iscoroutinefunction(getattr(transport, 'send_text_raw', None))
+                and 'send' not in getattr(transport, '__dict__', {})
+                and not (callable(debug_on) and debug_on())
+            ):
+                epoch = getattr(self, '_session_epoch', 0)
+                standing = holding_standing(self)
+
+                def _encode_log_response(target_proto: int) -> str:
+                    out = run_log_seal.backstop(message)
+                    if target_proto == 1:
+                        out = legacy_wire.encode(out)
+                    return json.dumps(out)
+
+                for _ in range(2):
+                    proto = self._protocol
+                    text = await asyncio.to_thread(_encode_log_response, proto)
+                    if getattr(self, '_session_epoch', 0) != epoch and holding_standing(self) != standing:
+                        self.debug_message("The reply to 'rrext_log' was withheld: the session changed")
+                        refusal = self.build_exception(
+                            {'seq': message.get('request_seq'), 'command': message.get('command')},
+                            SessionChanged(REPLY_SESSION_CHANGED),
+                        )
+                        if self._protocol == 1:
+                            refusal = legacy_wire.encode(refusal)
+                        await super().send(refusal)
+                        return
+                    if self._protocol == proto:
+                        await transport.send_text_raw(text)
+                        return
+
         # No client ever receives a sealed span's token (run_log_seal): every reader serves one as ``***``, and this
         # is the last check, for a path that does not; the message is the same object when it holds none
         message = run_log_seal.backstop(message)
@@ -532,6 +583,38 @@ class TaskConn(
             message = legacy_wire.encode(message)
         # Delegate to the parent transport send implementation
         await super().send(message)
+
+    async def send_prepared_event(self, prepared: Any) -> None:
+        """
+        Send a pre-serialized broadcast DAP event without repeating backstop/json.dumps.
+
+        Falls back to ``send_event()`` whenever debug protocol logging is active,
+        the transport lacks ``send_text_raw``, or a test overrode ``send``/``send_event``.
+        """
+        transport = getattr(self, '_transport', None)
+        debug_on = getattr(transport, '_debug_protocol_on', None)
+        if (
+            transport is not None
+            and inspect.iscoroutinefunction(getattr(transport, 'send_text_raw', None))
+            and 'send' not in getattr(transport, '__dict__', {})
+            and not (callable(debug_on) and debug_on())
+            and type(self).build_event is DAPConn.build_event
+            and 'build_event' not in self.__dict__
+            and type(self).send_event is DAPConn.send_event
+            and 'send_event' not in self.__dict__
+            and type(self).send is TaskConn.send
+            and 'send' not in self.__dict__
+        ):
+            self._messages_out += 1
+            self._last_activity = time.time()
+            encode_wire = legacy_wire.encode if self._protocol == 1 else None
+            text = prepared.render(self._protocol, self._next_seq(), encode_wire=encode_wire)
+            await transport.send_text_raw(text)
+            return
+        if prepared.control is None and prepared.control_id == '':
+            await self.send_event(prepared.event_name, body=prepared.body)
+        else:
+            await self.send_event(prepared.event_name, id=prepared.control_id, body=prepared.body)
 
     async def on_receive(self, message: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -771,10 +854,21 @@ class TaskConn(
 
             # Apps are already populated in AccountInfo by the account service
             # (desktop apps with full manifest + subscription status).
+            # An account push during the broadcast above installed a newer
+            # identity before it was sent, and may reach the client before this
+            # answer: the answer carries the same account, so the client ends on
+            # it whatever it does with the push. What only this login knows
+            # stays this login's: its token, and whether it created the user
+            # (a rebuilt account cannot tell; the shell reads it off this answer)
+            current = self._account_info
+            installed = current if current is not None and current.userId == result.userId else result
+            body = installed.to_connect_result()
+            if installed is not result:
+                body['userToken'] = result.userToken
+                body['isNewUser'] = result.isNewUser
             # The answer names what this server does beyond the protocol's base:
             # an SDK sends a one-frame request, and drops its per-pipe SSE
             # subscription, only to a server that says it runs them
-            body = result.to_connect_result()
             body['serverFeatures'] = list(CONST_SERVER_FEATURES)
             return self.build_response(request, body=body)
 

@@ -440,6 +440,7 @@ class TestPublish:
 
         assert 'state' not in account_stub.deployments_publish.await_args.kwargs
         assert account_stub.set_artifact_state.await_args.args[:4] == ('org-1', 'acme.proj-1', 3, 'ready')
+        account_stub.deployments_versions.assert_not_awaited()
         assert resp['body']['artifact']['state'] == 'ready'
 
     @pytest.mark.asyncio
@@ -853,6 +854,26 @@ class TestWhatAVersionUses:
         assert (stored['uses'], stored['ci'], read) == ([USE], 'run-7', ['proj-1'])
         # The reply describes the version with its record
         assert resp['body']['artifact']['uses'] == [USE]
+
+    @pytest.mark.asyncio
+    async def test_the_pipe_door_records_no_uses_for_an_unmarked_pipe_whose_nodes_it_never_read(
+        self, account_stub, monkeypatch
+    ):
+        """Its rail nodes are never resolved (node_store.use), so uses_of would miss their connections: none stored."""
+        from ai.modules.task import connection_uses, node_store
+
+        read, resolved = [], []
+        monkeypatch.setattr(connection_uses, 'uses_of', lambda pipeline: read.append(pipeline) or [USE])
+        monkeypatch.setattr(node_store, 'use', lambda served: resolved.append(served))
+        account_stub.deployments_publish = AsyncMock(return_value={'version': 3, 'sha256': 'abc', 'metadata': {}})
+        conn = _make_conn(_account_info())
+        unmarked = {key: value for key, value in PIPE.items() if key != 'schema'}
+        forged = [{'node': 'evil', 'type': 'anthropic', 'name': 'Theirs'}]
+
+        await conn._deploy_add_pipe({}, {'pipeline': unmarked, 'metadata': {'uses': forged}})
+
+        stored = account_stub.deployments_publish.await_args.kwargs['metadata']
+        assert (stored['uses'], read, resolved) == ([], [], [])
 
     @pytest.mark.asyncio
     async def test_the_version_rail_carries_each_versions_record_and_none_where_none_was_recorded(self, account_stub):
@@ -2004,14 +2025,18 @@ class TestPublicDeploy:
 
         # A schedule, a source's configuration and a run are a pipeline's: no binding moved
         for action in ('schedule', 'schedule_pause', 'schedule_resume', 'source_config', 'run'):
-            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action)
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action, kind='node')
         changed.assert_not_awaited()
         # A team's binding is not the public one
-        await conn._notify_deploy_changed('org-1', '=team/team-1', 'acme.proj-1', 'deploy')
+        await conn._notify_deploy_changed('org-1', '=team/team-1', 'acme.proj-1', 'deploy', kind='node')
+        changed.assert_not_awaited()
+        # A pipe's public binding change never alters node credential declarations (R01-C07-02-b2)
+        for action in ('deploy', 'enabled', 'disabled', 'removed'):
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action, kind='pipe')
         changed.assert_not_awaited()
 
         for action in ('deploy', 'enabled', 'disabled', 'removed'):
-            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action)
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action, kind='node')
         assert [call.args for call in changed.await_args_list] == [('org-1',)] * 4
 
     @pytest.mark.asyncio
