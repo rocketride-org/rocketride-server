@@ -27,7 +27,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ReadQueryResult } from '../src/connect';
 import { EMPTY_MODEL, mergePath, modelFromResult } from '../src/graph/model';
-import { cellText, resolveResult, truncationOf, truncationText } from '../src/graph/results';
+import { cellText, countText, emptyText, resolveResult, truncationOf, truncationText } from '../src/graph/results';
 import { deepFreeze, node, rel } from './support/generate';
 
 /** A valid reply in the shape graph_result.collect_graph sends. */
@@ -120,6 +120,12 @@ describe('resolving a read_query reply', () => {
 	});
 });
 
+describe('countText', () => {
+	it('uses the singular for one only', () => {
+		assert.deepEqual([0, 1, 2].map((n) => countText(n, 'row')), ['0 rows', '1 row', '2 rows']);
+	});
+});
+
 describe('truncation', () => {
 	it('flags a cut result and names the cap that cut it', () => {
 		const rows = truncationOf(reply({ rows: [{ n: 1 }, { n: 2 }], truncated: true, truncated_by: 'rows', row_limit: 2 }));
@@ -134,6 +140,15 @@ describe('truncation', () => {
 		);
 		assert.equal(truncationOf(reply({ truncated_by: 'nodes' })).truncated, true, 'truncated_by alone counts');
 		assert.equal(truncationText(truncationOf(reply({ truncated: true }))), "The result was cut at the node's size cap, so the rows after it are not shown.", 'the flag alone counts');
+	});
+
+	it('says a first row past a cap was dropped, not that the query returned none', () => {
+		const dropped = ['nodes', 'relationships'].map((by) => emptyText(resolveResult(reply({ rows: [], truncated: true, truncated_by: by })).truncation));
+		assert.deepEqual(dropped, ['graph node', 'relationship'].map((noun) => `The first row alone passed the node's ${noun} cap, so it was dropped.`));
+		assert.equal(emptyText(resolveResult(reply({ rows: [] })).truncation), 'The query returned no rows.');
+		// The grid shows the same sentence when a search hides every row of a cut result.
+		const kept = resolveResult(reply({ rows: [{ n: 1 }], truncated: true, truncated_by: 'nodes' }));
+		assert.equal(emptyText(kept.truncation), 'The query returned no rows.');
 	});
 
 	it('does not flag a whole result', () => {
