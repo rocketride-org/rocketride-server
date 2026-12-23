@@ -42,6 +42,9 @@ import re
 # own test infra runs chromadb/chroma:0.6.3, which works.
 _MIN_CHROMA_VERSION = (0, 6)
 
+# Chunks read at a time to find which objects of a batch are in the trash
+TRASH_PAGE = 100
+
 
 def _check_server_version(version: str) -> None:
     """
@@ -77,6 +80,13 @@ class Store(DocumentStoreBase):
     # own cap of 100) while keeping a fat-fingered value from turning a query
     # into a full-collection scan.
     MAX_TOP_K: int = 1000
+
+    # $in and $eq compare the whole objectId string, so an ID matches only itself.
+    # supports_document_listing stays off: a get can neither group nor order by objectId, so a page
+    # of documents would mean reading every chunk's metadata.
+    # supports_purge stays off: the server runs a filtered delete as a read of the matching record
+    # IDs and then a delete by ID, and a chunk written live under its ID in between goes with them.
+    exact_object_match: bool = True
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
@@ -502,13 +512,33 @@ class Store(DocumentStoreBase):
 
         return paths
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
+    def _trashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Read one page of the chunks of these objects that are in the trash.
+
+        Args:
+            objectIds: The object IDs to look for.
+
+        Returns:
+            The object ID of each chunk read.
+        """
+        results = self.collectionObj.get(
+            where={'$and': [{'objectId': {'$in': objectIds}}, {'isDeleted': {'$eq': True}}]},
+            include=['metadatas'],
+            limit=TRASH_PAGE,
+        )
+        return [metadata['objectId'] for metadata in results['metadatas']]
+
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> List[str] | None:
         """
         Add document chunks to the ChromaDB collection.
 
         Args:
             chunks: A list of Doc objects containing the chunks to add.
             check_collection: Whether to check if the collection exists. (In ChromaDB, creation is handled in init)
+
+        Returns:
+            The batch's objects that were in the trash; None when that could not be read.
         """
         if not chunks:
             return
@@ -516,6 +546,9 @@ class Store(DocumentStoreBase):
         # Create the collection if needed
         if checkCollection and not self.createCollection(chunks):
             return
+
+        # The objects in the trash, read before anything is replaced, to report them
+        trashed = self.trashedObjects(chunks, self._trashed)
 
         # The objects this batch starts over
         object_ids_to_delete = self.objectIdsToReplace(chunks)
@@ -579,6 +612,7 @@ class Store(DocumentStoreBase):
                 sum_size = 0
 
         flush()
+        return trashed
 
     def remove(self, objectIds: List[str]) -> None:
         """
