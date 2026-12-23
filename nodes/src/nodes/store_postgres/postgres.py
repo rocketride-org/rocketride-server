@@ -457,7 +457,7 @@ class Store(PgVectorStoreBase):
         @param parent: The parent path.
         @param offset: The offset to start from.
         @param limit: The maximum number of paths to return.
-        @returns: A dictionary of parent paths and their object IDs.
+        @returns: A dictionary of parent paths and their object IDs; '' is the path of chunks without a parent.
         """
         if not self._doesCollectionExist():
             return {}
@@ -481,8 +481,8 @@ class Store(PgVectorStoreBase):
             )
             results = cur.fetchall()
 
-        paths = {row[0]: row[1] for row in results}
-        return paths
+        # JSON writes a None key as the text "null", so a NULL parent is the empty path.
+        return {('' if path is None else path): object_id for path, object_id in results}
 
     def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
         """

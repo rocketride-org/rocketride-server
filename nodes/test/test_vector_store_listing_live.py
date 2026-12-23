@@ -16,6 +16,7 @@ rocketride_vector's listing SQL runs in the server's vector backend now,
 which carries these cases; the node's side is its door tests.
 """
 
+import json
 import os
 import types
 
@@ -167,6 +168,18 @@ def test_path_pages_count_paths_not_documents(store_env):
     assert store.getPaths(parent='/aa') == {'/aa': 'x1'}
     assert store.getPaths(parent='/aa', offset=1) == {}
     assert store.getPaths(parent='/none') == {}
+
+
+def test_a_document_without_a_parent_is_under_the_empty_path(store_env):
+    """A NULL parent is not the text null, which a document can be stored under."""
+    store, _, _ = store_env
+    nowhere, null = _doc('nowhere'), _doc('null')
+    nowhere.metadata.parent, null.metadata.parent = None, 'null'
+    store.addChunks([nowhere, null])
+
+    paths = _tools(store).objdir({})['paths']
+    assert paths == {'': 'nowhere', 'null': 'null'}
+    assert json.loads(json.dumps(paths)) == paths
 
 
 def test_paths_list_a_document_whatever_its_chunk_ids(store_env):
