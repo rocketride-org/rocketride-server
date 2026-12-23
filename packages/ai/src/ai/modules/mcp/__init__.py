@@ -1012,6 +1012,20 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         # does not imply an authorized request (auth.authorize stashes it on
         # rejected requests too, but those never reach here).
         caller_auth = identity.credential_from_scope(scope)
+        is_local = local_engine and auth.is_local_request(scope)
+        account = identity.account_from_scope(scope)
+        if is_local and caller_auth is not None and account is None:
+            # Under MCP_DEV_NO_AUTH AuthMiddleware skips /mcp even when the caller
+            # sends a Bearer token; resolve it so an endpoints-scoped or invalid
+            # key cannot slip through to local-only tools.
+            authenticate = getattr(server, 'authenticate_credential', None)
+            if callable(authenticate):
+                resolved = await authenticate(caller_auth)
+                if not isinstance(resolved, tuple):
+                    account = resolved
+        if caller_auth is not None and account is None:
+            is_local = False
+        endpoints_scoped = getattr(account, 'endpoints', None) is not None
         auth_token = identity.CALLER_AUTH.set(caller_auth)
         # Bind the bucket to a local name and pass THAT object to .set() --
         # draining `bucket` below (rather than calling REQUEST_CLIENTS.get()
@@ -1024,6 +1038,8 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         # The origin links back to this server ride the same context: a tool
         # composing /mcp/upload/{nonce} reads it rather than the engine URI.
         origin_token = identity.MCP_ORIGIN.set(mcp_origin)
+        local_token = identity.LOCAL_REQUEST.set(is_local)
+        scoped_token = identity.ENDPOINTS_SCOPED.set(endpoints_scoped)
         try:
             await session_manager.handle_request(scope, receive, send)
         finally:
@@ -1046,6 +1062,8 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
                         logger.warning('per-request MCP engine client close interrupted by %r; continuing drain', exc)
                         pending = exc
             finally:
+                identity.ENDPOINTS_SCOPED.reset(scoped_token)
+                identity.LOCAL_REQUEST.reset(local_token)
                 identity.MCP_ORIGIN.reset(origin_token)
                 identity.REQUEST_CLIENTS.reset(clients_token)
                 identity.CALLER_AUTH.reset(auth_token)

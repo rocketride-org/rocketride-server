@@ -89,6 +89,8 @@ export interface ProfileTreeResponse {
 	total_time: number;
 	/** Total number of function calls recorded. */
 	total_calls: number;
+	/** Whether the tree was capped at the server's node limit; absent from older servers. */
+	truncated?: boolean;
 	/** Error message if no data is available. */
 	error?: string;
 }

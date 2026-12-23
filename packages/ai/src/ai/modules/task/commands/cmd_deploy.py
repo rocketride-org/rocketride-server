@@ -67,7 +67,13 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 from rocketlib import debug
 
 from ai.account import account
-from ai.account.app_deploy import _assert_owns_namespace, _developer_id_of, developer_id_required, publish_block_of
+from ai.account.app_deploy import (
+    _UPLOADING_VERSIONS,
+    _assert_owns_namespace,
+    _developer_id_of,
+    developer_id_required,
+    publish_block_of,
+)
 from ai.account.audience import (
     PUBLIC_AUDIENCE,
     Audience,
@@ -80,7 +86,7 @@ from ai.account.audience import (
     team_audience,
     user_audience,
 )
-from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
+from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle, upload_lease
 from ai.account.file_store import roots_problem, roots_text
 from ai.account.store import StorageError
 from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
@@ -1048,42 +1054,54 @@ class DeployCommands(_DeployBase):
         # version is promoted to 'ready' below, once its content is stored:
         # born 'private' first so a failed content write can always land on
         # 'failed' (there is no edge out of 'ready').
-        entry = await account.deployments_publish(
-            org_id,
-            project_id,
-            artifact,
-            actor,
-            comment=comment,
-            metadata=metadata,
-        )
-        # The version as stored, its record of what it uses included: a later state change answers its row alone
-        published = entry
         # From here on the version exists, whatever becomes of the rest: every
         # way out tells the org, after its state was marked, so a failed
         # version shows on every open rail as a good one does
+        published_version = False
         try:
-            # The content beside the artifact: the files the block declares and
-            # the readme references, in their layout. The registry row was
-            # allocated first because the version names the content paths; a
-            # declared file the zip lacks, or a failed write, flips the row
-            # 'failed' (the rail refuses to serve that state) and surfaces the
-            # cause by name, as the app door does.
-            try:
-                await write_content(org_id, user_id, entry)
-            except Exception as exc:
+            async with upload_lease(org_id, account=account):
+                entry = await account.deployments_publish(
+                    org_id,
+                    project_id,
+                    artifact,
+                    actor,
+                    comment=comment,
+                    metadata=metadata,
+                )
+                published_version = True
+                # The version as stored, its record of what it uses included: a later state change answers its row alone
+                published = entry
+                # The content beside the artifact: the files the block declares and
+                # the readme references, in their layout. The registry row was
+                # allocated first because the version names the content paths; a
+                # declared file the zip lacks, or a failed write, flips the row
+                # 'failed' (the rail refuses to serve that state) and surfaces the
+                # cause by name, as the app door does.
+                upload_key = (org_id, project_id, int(entry['version']))
+                _UPLOADING_VERSIONS.add(upload_key)
                 try:
-                    await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
-                    marked = 'marked failed'
-                except Exception as flip_exc:
-                    debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
-                    marked = f'could not be marked failed: {flip_exc}'
-                raise ValueError(
-                    f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
-                ) from exc
-            if not account.review_ladder:
-                # No reviewer exists: the deployer's version is approved as it is
-                # stored, the same posture the app door takes on OSS
-                entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
+                    try:
+                        await write_content(org_id, user_id, entry)
+                    except BaseException as exc:
+                        try:
+                            await asyncio.shield(
+                                account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
+                            )
+                            marked = 'marked failed'
+                        except Exception as flip_exc:
+                            debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
+                            marked = f'could not be marked failed: {flip_exc}'
+                        if not isinstance(exc, Exception):
+                            raise
+                        raise ValueError(
+                            f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
+                        ) from exc
+                    if not account.review_ladder:
+                        # No reviewer exists: the deployer's version is approved as it is
+                        # stored, the same posture the app door takes on OSS
+                        entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
+                finally:
+                    _UPLOADING_VERSIONS.discard(upload_key)
             await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
             await account.audit(
                 user_id,
@@ -1093,7 +1111,8 @@ class DeployCommands(_DeployBase):
                 org_id=org_id,
             )
         finally:
-            await self._notify_deploy_changed(org_id, '', project_id, 'add')
+            if published_version:
+                await self._notify_deploy_changed(org_id, '', project_id, 'add')
 
         # The resolved org rides every deploy response (B1 transparency):
         # the caller always sees which organization the registry write

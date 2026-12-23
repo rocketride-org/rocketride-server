@@ -7,9 +7,20 @@ on (a bound ``on_debug_protocol``) and check what was printed.
 
 import asyncio
 import json
+from pathlib import Path
 
-from rocketride.core.redaction import WITHHELD, loggable, traced
+from rocketride.core.redaction import (
+    _CREDENTIAL_FIELDS,
+    _CREDENTIAL_SUFFIXES,
+    WITHHELD,
+    loggable,
+    traced,
+)
 from rocketride.core.transport_websocket import TransportWebSocket
+
+_REDACTION_FIXTURE = json.loads(
+    (Path(__file__).resolve().parent / 'fixtures' / 'protocol_redaction_fields.json').read_text(encoding='utf-8')
+)
 
 SECRET = 'connection-SECRET-value-0123'
 
@@ -230,3 +241,25 @@ def test_a_late_response_is_logged_redacted():
 
     assert len(lines) == 2 and SECRET not in '\n'.join(lines) and 'text' in lines[1]
     assert traced('RECV', REPLY) == f'RECV: {loggable(REPLY)}'
+
+
+def test_redaction_rules_match_shared_cross_sdk_fixture():
+    """Python and TypeScript SDKs withhold the exact same key and suffix sets."""
+    assert sorted(_CREDENTIAL_FIELDS) == sorted(_REDACTION_FIXTURE['sensitive_keys'])
+    assert sorted(_CREDENTIAL_SUFFIXES) == sorted(_REDACTION_FIXTURE['sensitive_suffixes'])
+
+    payload = {field: f'secret-{index}' for index, field in enumerate(_REDACTION_FIXTURE['redact'])}
+    for index, field in enumerate(_REDACTION_FIXTURE['preserve']):
+        payload[field] = f'public-{index}'
+    frame = {'type': 'event', 'body': {'config': payload}}
+
+    redacted = loggable(frame)
+    redacted_config = redacted['body']['config']
+
+    for index, field in enumerate(_REDACTION_FIXTURE['redact']):
+        assert redacted_config[field] == WITHHELD, f'expected {field!r} to be withheld'
+        assert f'secret-{index}' not in str(redacted)
+        assert frame['body']['config'][field] == f'secret-{index}'
+
+    for index, field in enumerate(_REDACTION_FIXTURE['preserve']):
+        assert redacted_config[field] == f'public-{index}', f'expected {field!r} to stay readable'
