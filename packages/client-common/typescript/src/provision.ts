@@ -89,10 +89,13 @@ export type ProgressSink = (line: string) => void;
  * self-contained and cannot import this library — keep the two in sync.
  *
  * @param uri - The DAP connect URI (ws/wss/http/https).
- * @returns The http(s) origin with path noise stripped.
+ * @returns The http(s) origin with path noise and any `user:password@` stripped.
  */
 export function toHttpBase(uri: string): string {
+	// The /client/* routes are public, and fetch refuses a URL with a user:password@, quoting it in
+	// its error: the base carries none
 	return uri
+		.replace(/^((?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?)[^/?#\\]*@/, '$1')
 		.replace(/^ws:/i, 'http:')
 		.replace(/^wss:/i, 'https:')
 		.replace(/\/task\/service\/?$/i, '')

@@ -39,6 +39,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { registerAuthCommands } from '../src/cli/commands/auth';
 import { connectClient } from '../src/cli/common';
+import { fetchArtifact, installDocsBundle } from '../../client-common/typescript/src/provision';
 
 jest.mock('../src/cli/common', () => ({
 	...jest.requireActual<object>('../src/cli/common'),
@@ -110,14 +111,14 @@ describe('rocketride init and the workspace node catalog', () => {
 	});
 
 	/** Run `rocketride init` against the stand-in: its exit code and its JSON result. */
-	async function init(client: unknown): Promise<{ code: number; result: Record<string, unknown> }> {
+	async function init(client: unknown, uri = 'http://127.0.0.1:9'): Promise<{ code: number; result: Record<string, unknown> }> {
 		jest.mocked(connectClient).mockResolvedValue(client as never);
 		const program = new Command();
 		registerAuthCommands(program);
 		const resultPath = path.join(tmp, 'result.json');
 		process.exitCode = 0;
 		let settled = false;
-		const run = program.parseAsync(['node', 'rocketride', 'init', '--uri', 'http://127.0.0.1:9', '--apikey', 'k', '--no-install', `--json=${resultPath}`]).finally(() => {
+		const run = program.parseAsync(['node', 'rocketride', 'init', '--uri', uri, '--apikey', 'k', '--no-install', `--json=${resultPath}`]).finally(() => {
 			settled = true;
 		});
 		// The clock is the test's: a sync that waits for another one's lock waits on it
@@ -238,5 +239,16 @@ describe('rocketride init and the workspace node catalog', () => {
 		expect(result.initialized).toBe(false);
 		expect(result.catalog).toEqual({ fetched: 2, kept: 0, removed: 0, failed: [], skipped: [], notRemoved: ['stale.json'] });
 		expect(lines).toContain('warning: the service catalog is incomplete: 1 older entr(ies) could not be removed from .rocketride/schema (stale.json); run `rocketride init` again once nothing holds them.');
+	});
+
+	it('the downloads leave out the user and password in the address', async () => {
+		jest.mocked(fetchArtifact).mockClear();
+		jest.mocked(installDocsBundle).mockClear();
+
+		// fetch refuses a URL with a user:password@, quoting it (percent-encoded) in its error
+		await init(fakeClient().client, 'ws://ci:pa=ss@127.0.0.1:9/task/service');
+
+		const bases = [...jest.mocked(fetchArtifact).mock.calls.map((call) => call[0]), ...jest.mocked(installDocsBundle).mock.calls.map((call) => call[1])];
+		expect(bases).toEqual(['http://127.0.0.1:9', 'http://127.0.0.1:9', 'http://127.0.0.1:9']);
 	});
 });

@@ -41,7 +41,7 @@
 import { Command } from 'commander';
 import type { RocketRideClient } from '../../client/client';
 import { parseRegistryVersion, pickPublishVersion } from '../../client/deploy-helpers';
-import { addConnectionOptions, addDeployConnectionOptions, addJsonOption, connectClient, connectDeploy, formatWhen, onInterrupt, runCliCommand } from '../common';
+import { addConnectionOptions, addDeployConnectionOptions, addJsonOption, checkUri, connectClient, connectDeploy, formatWhen, onInterrupt, runCliCommand } from '../common';
 import { openBrowser } from './auth';
 import type { ConnectionOptions } from '../common';
 import type { Output } from '../output';
@@ -74,6 +74,8 @@ export interface AppCreateOptions extends ConnectionOptions {
  */
 export async function executeAppCreate(slug: string, options: AppCreateOptions, out: Output): Promise<number> {
 	const { createAppWorkspace } = await import('../../app-pack/index.js');
+	// app create never connects: refuse an address whose password the download address would keep
+	checkUri(options.uri);
 	const serverBaseUrl = options.uri ? toHttpBase(String(options.uri)) : undefined;
 	const created = await createAppWorkspace(options.workspace ?? process.cwd(), slug, {
 		template: options.template as 'Blank' | 'Dashboard' | undefined,

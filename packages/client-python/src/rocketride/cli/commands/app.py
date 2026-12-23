@@ -34,7 +34,7 @@ import os
 
 from rocketride_common.provision import to_http_base
 
-from ..utils.common import connect_client, run_cli_command
+from ..utils.common import check_uri, connect_client, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
 from ..utils.output import Output
 
@@ -88,6 +88,8 @@ async def run_app(args) -> int:
         if subcommand == 'create':
             from ..._app_scaffold import create_app_workspace
 
+            # app create never connects: refuse an address whose password the download address would keep
+            check_uri(args.uri)
             server_base_url = to_http_base(args.uri) if args.uri else None
             created = create_app_workspace(
                 args.workspace or os.getcwd(),

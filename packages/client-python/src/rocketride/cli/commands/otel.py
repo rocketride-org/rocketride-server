@@ -97,6 +97,7 @@ from ...otelbridge.config import (
 
 # Safe without the 'otel' extra: setup.py keeps all opentelemetry imports lazy.
 from ...otelbridge.setup import OtelNotInstalledError
+from ..utils.common import check_uri, safe_error_text
 
 # Exact install hint for the missing-extra error path (contract: exit code 2)
 OTEL_INSTALL_HINT = "pip install 'rocketride[otel]'"
@@ -252,10 +253,14 @@ async def run_otel(args, client=None) -> int:
     # Built only now: everything that can refuse has already refused, so the
     # guard and the transport check still run before anything connects.
     owns_client = client is None
-    if owns_client:
-        client = _make_client(args)
 
     try:
+        if owns_client:
+            # An address whose host cannot be read is refused here, inside the try, so its error is printed
+            # like the others below and never as a traceback quoting the address (see check_uri)
+            check_uri(args.uri)
+            client = _make_client(args)
+
         # Run the bridge until stopped (returns 0) or startup fails (2)
         return await run_bridge(client, config)
 
@@ -278,12 +283,15 @@ async def run_otel(args, client=None) -> int:
         return 0
 
     except Exception as e:
-        print(f'Error: OpenTelemetry bridge failed: {e}', file=sys.stderr)
+        print(f'Error: OpenTelemetry bridge failed: {safe_error_text(str(e), args.uri)}', file=sys.stderr)
+        hint = getattr(e, 'hint', None)
+        if hint:
+            print(f'hint: {hint}', file=sys.stderr)
         return 1
 
     finally:
         # Only a client this function created is this function's to close.
-        if owns_client:
+        if owns_client and client is not None:
             try:
                 await client.disconnect()
             except Exception:  # noqa: BLE001

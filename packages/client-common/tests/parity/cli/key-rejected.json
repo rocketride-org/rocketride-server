@@ -1,7 +1,7 @@
 [
 	{
 		"name": "key-rejected-validate",
-		"why": "A refused key says the API key was rejected and names ROCKETRIDE_APIKEY, then gives the server's own words; validate reports it as every other command does, and still exits 2 for a connection it could not make. Checked through --json: the human line joins message and hint with a dash the engine's ASCII stderr cannot print.",
+		"why": "A refused key names ROCKETRIDE_APIKEY and quotes the server; validate exits 2.",
 		"argv": ["validate", "--uri", "{URI}", "--apikey", "rr_bad", "p.pipe", "--json"],
 		"files": { "p.pipe": "{\"components\": []}" },
 		"server": { "auth": { "$error": "Invalid or expired access_token" } },

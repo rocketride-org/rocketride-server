@@ -89,6 +89,7 @@ async def connect_client(uri: str, apikey: str = '', on_event: Optional[Callable
     """
     from rocketride import RocketRideClient
 
+    check_uri(uri)
     client = RocketRideClient(uri, auth=apikey or '', on_event=on_event)
     _active_clients.append(client)
     await client.connect()
@@ -108,6 +109,116 @@ async def disconnect_all() -> None:
             pass
 
 
+def _scheme_end(uri: Optional[str]) -> int:
+    """
+    Where the address after its ``scheme://`` starts: 0 for an address without one.
+
+    Only a scheme's own characters may come before the ``://``, so a ``://``
+    in the password of an address without a scheme is not taken for one.
+    """
+    match = re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', uri or '')
+    return match.end() if match else 0
+
+
+def _uri_userinfo(uri: Optional[str]) -> str:
+    """
+    The ``user:password`` part of a server address, without its ``@``.
+
+    It runs from after the scheme to the last ``@``, so a raw ``@`` in the
+    password is all of it. :func:`check_uri` refuses an address where that
+    ``@`` follows a ``/ ? #`` or ``\\``, so the two never disagree on the host.
+
+    Args:
+        uri: The address as given, possibly empty.
+
+    Returns:
+        The userinfo ('' for none).
+    """
+    rest = (uri or '')[_scheme_end(uri) :]
+    return rest[: max(rest.rfind('@'), 0)]
+
+
+def display_uri(uri: Optional[str]) -> str:
+    """
+    A server address safe to print: its userinfo (``user:password@``) is dropped.
+
+    Args:
+        uri: The address as given, possibly empty.
+
+    Returns:
+        The address without its userinfo ('' for none).
+    """
+    if not uri:
+        return ''
+    prefix = uri[: _scheme_end(uri)]
+    rest = uri[len(prefix) :]
+    return prefix + rest[len(_uri_userinfo(uri)) + 1 :] if '@' in rest else uri
+
+
+#: Said instead of connecting to an address whose user name or password holds a raw / ? # or \
+BAD_ADDRESS = (
+    'The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password'
+)
+#: How to write such an address so it can be read
+BAD_ADDRESS_HINT = (
+    'percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)'
+)
+
+
+def check_uri(uri: Optional[str]) -> None:
+    """
+    Refuse, before anything connects, an address whose host the CLI and the URL parser read differently.
+
+    The URL parser ends the host at the first ``/ ? #`` (or ``\\``) and the
+    CLI's printed address at the last ``@``. When the ``@`` comes later, a
+    raw one of those in a password makes the parser dial (and look up) part
+    of the user name or password as the host, or quote it in its error.
+
+    Args:
+        uri: The address as given, possibly empty.
+
+    Raises:
+        ValueError: With a ``hint``, when the address has an ``@`` after a ``/ ? #`` or ``\\``.
+    """
+    rest = (uri or '')[_scheme_end(uri) :]
+    end = min((i for i in (rest.find(c) for c in '/?#\\') if i >= 0), default=len(rest))
+    if rest.rfind('@') > end:
+        err = ValueError(BAD_ADDRESS)
+        err.hint = BAD_ADDRESS_HINT
+        raise err
+
+
+#: Said instead of an error that quotes the address's user:password
+QUOTED_CREDENTIAL = 'the error quoted the user name or password in the address, so it is left out'
+
+
+def safe_error_text(text: str, uri: Optional[str]) -> str:
+    """
+    An error message safe to print for a command that talked to ``uri``.
+
+    A backstop: an error that quotes the whole ``user:password@``, or the
+    password in quotes, is replaced by a fixed sentence. The user name and
+    a bare piece of the password are not looked for, so a server's own
+    message that happens to hold them is printed as sent.
+
+    Args:
+        text: The error's message.
+        uri: The server address the command used, possibly empty.
+
+    Returns:
+        ``text``, or the fixed sentence.
+    """
+    raw = _uri_userinfo(uri)
+    # The URL parsers drop a tab, CR or LF anywhere in an address before they quote it, so look for that form too
+    for userinfo in {raw, re.sub('[\t\r\n]', '', raw)}:
+        password = userinfo.partition(':')[2]
+        if userinfo and (
+            f'{userinfo}@' in text or (bool(password) and (f"'{password}'" in text or f'"{password}"' in text))
+        ):
+            return QUOTED_CREDENTIAL
+    return text
+
+
 def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     """
     Derive the user-facing hint for a raised error.
@@ -123,6 +234,7 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     Returns:
         A hint sentence, possibly empty.
     """
+    uri = display_uri(uri)
     own_hint = getattr(err, 'hint', None)
     if isinstance(own_hint, str) and own_hint.strip() and '\n' not in own_hint.strip():
         return own_hint.strip()
@@ -203,7 +315,9 @@ async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: 
         else:
             code = await fn(out)
     except Exception as err:  # noqa: BLE001
-        code = out.fail(str(err), hint_for(err, getattr(args, 'uri', None)))
+        code = out.fail(
+            safe_error_text(str(err), getattr(args, 'uri', None)), hint_for(err, getattr(args, 'uri', None))
+        )
         # A refused run: which node needs which connection, beneath the error, on stderr with it
         for line in missing_lines(err):
             print(line, file=sys.stderr)

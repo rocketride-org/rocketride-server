@@ -101,4 +101,4 @@ class TestCliHintFor(unittest.TestCase):
             except OSError as e:
                 raise ConnectionError(f'{e}')
         except ConnectionError as err:
-            self.assertEqual(hint_for(err, 'http://x'), 'is the server at http://x running?')
+            self.assertEqual(hint_for(err, 'http://ci:s3cret@x'), 'is the server at http://x running?')

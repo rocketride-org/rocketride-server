@@ -31,6 +31,7 @@
  *
  *   init                       Initialize the workspace (login + provision)
  *   login                      (Re-)authenticate and save .env credentials
+ *   status                     Check the server, the API key and the account
  *   list                       List active tasks
  *   start / stop / upload      Task lifecycle
  *   store dir/type/write/...   File store operations
@@ -124,6 +125,7 @@ function createProgram(): Command {
 			`
 Getting started:
   rocketride init --uri https://api.rocketride.ai   sign in and set up this workspace
+  rocketride status                                server, API key and account check
   rocketride app create clock                      new app in ./apps/clock-ui
   rocketride app dev clock --open                  live preview; updates on save
   rocketride app deploy clock --publish @me        deploy and put it on your desktop

@@ -191,6 +191,7 @@ export function addDeployConnectionOptions(cmd: Command): Command {
  * @returns The connected client.
  */
 export async function connectClient(options: ConnectionOptions, onEvent?: (message: DAPMessage) => Promise<void>, config: Pick<RocketRideClientConfig, 'persist' | 'onConnected' | 'onDisconnected'> = {}): Promise<RocketRideClient> {
+	checkUri(options.uri);
 	const client = new RocketRideClient({
 		...config,
 		uri: options.uri,
@@ -259,6 +260,99 @@ export function takeInterrupt(): boolean {
 }
 
 /**
+ * Where the address after its `scheme://` starts: 0 for an address without one.
+ *
+ * Only a scheme's own characters may come before the `://`, so a `://` in
+ * the password of an address without a scheme is not taken for one.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The index just past the `://`, or 0.
+ */
+function schemeEnd(uri?: string): number {
+	return /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(uri ?? '')?.[0].length ?? 0;
+}
+
+/**
+ * The `user:password` part of a server address, without its `@`.
+ *
+ * It runs from after the scheme to the last `@`, so a raw `@` in the
+ * password is all of it. `checkUri` refuses an address where that `@`
+ * follows a `/ ? #` or `\`, so the two never disagree on the host.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The userinfo ('' for none).
+ */
+function uriUserinfo(uri?: string): string {
+	const rest = (uri ?? '').slice(schemeEnd(uri));
+	return rest.slice(0, Math.max(rest.lastIndexOf('@'), 0));
+}
+
+/**
+ * A server address safe to print: its userinfo (`user:password@`) is dropped.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @returns The address without its userinfo ('' for none).
+ */
+export function displayUri(uri?: string): string {
+	if (!uri) return '';
+	const prefix = uri.slice(0, schemeEnd(uri));
+	const rest = uri.slice(prefix.length);
+	return rest.includes('@') ? prefix + rest.slice(uriUserinfo(uri).length + 1) : uri;
+}
+
+/** Said instead of connecting to an address whose user name or password holds a raw / ? # or \ */
+const BAD_ADDRESS = 'The server address has an @ after a / ? # or \\, so its host cannot be told from its user name or password';
+/** How to write such an address so it can be read */
+const BAD_ADDRESS_HINT = 'percent-encode them in the user name and password (/ as %2F, ? as %3F, # as %23, \\ as %5C, @ as %40)';
+
+/**
+ * Refuse, before anything connects, an address whose host the CLI and the URL parser read differently.
+ *
+ * The URL parser ends the host at the first `/ ? #` (or `\`) and the CLI's
+ * printed address at the last `@`. When the `@` comes later, a raw one of
+ * those in a password makes the parser dial (and look up) part of the user
+ * name or password as the host, or quote it in its error.
+ *
+ * @param uri - The address as given, possibly empty.
+ * @throws Error with a `hint`, when the address has an `@` after a `/ ? #` or `\`.
+ */
+export function checkUri(uri?: string): void {
+	const rest = (uri ?? '').slice(schemeEnd(uri));
+	const ends = [...'/?#\\'].map((c) => rest.indexOf(c)).filter((i) => i >= 0);
+	if (rest.lastIndexOf('@') > Math.min(rest.length, ...ends)) {
+		throw Object.assign(new Error(BAD_ADDRESS), { hint: BAD_ADDRESS_HINT });
+	}
+}
+
+/** Said instead of an error that quotes the address's user:password */
+export const QUOTED_CREDENTIAL = 'the error quoted the user name or password in the address, so it is left out';
+
+/**
+ * An error message safe to print for a command that talked to `uri`.
+ *
+ * A backstop: an error that quotes the whole `user:password@`, or the
+ * password in quotes, is replaced by a fixed sentence. The user name and a
+ * bare piece of the password are not looked for, so a server's own message
+ * that happens to hold them is printed as sent.
+ *
+ * @param text - The error's message.
+ * @param uri - The server address the command used, possibly empty.
+ * @returns `text`, or the fixed sentence.
+ */
+export function safeErrorText(text: string, uri?: string): string {
+	const raw = uriUserinfo(uri);
+	// The URL parsers drop a tab, CR or LF anywhere in an address before they quote it, so look for that form too
+	for (const userinfo of new Set([raw, raw.replace(/[\t\r\n]/g, '')])) {
+		const colon = userinfo.indexOf(':');
+		const password = colon >= 0 ? userinfo.slice(colon + 1) : '';
+		if (userinfo !== '' && (text.includes(`${userinfo}@`) || (password !== '' && (text.includes(`'${password}'`) || text.includes(`"${password}"`))))) {
+			return QUOTED_CREDENTIAL;
+		}
+	}
+	return text;
+}
+
+/**
  * Derive the user-facing hint for a thrown error.
  *
  * An error that carries its own single-line `hint` (the SDK attaches one) wins.
@@ -270,6 +364,7 @@ export function takeInterrupt(): boolean {
  * @returns A hint sentence, possibly empty.
  */
 export function hintFor(err: unknown, uri?: string): string {
+	uri = displayUri(uri);
 	const ownHint = (err as { hint?: unknown } | null | undefined)?.hint;
 	if (typeof ownHint === 'string' && ownHint.trim() && !ownHint.trim().includes('\n')) {
 		return ownHint.trim();
@@ -350,7 +445,7 @@ export async function runCliCommand(options: ConnectionOptions, inputsOrFn: Loca
 			code = await fn(out);
 		}
 	} catch (err) {
-		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri));
+		code = out.fail(safeErrorText(err instanceof Error ? err.message : String(err), options.uri), hintFor(err, options.uri));
 		// A refused run: which node needs which connection, beneath the error, on stderr with it
 		for (const line of missingLines(err)) {
 			if (!Output.silenced) console.error(line);
