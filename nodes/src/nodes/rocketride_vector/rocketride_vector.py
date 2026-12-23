@@ -277,7 +277,7 @@ class Store(DocumentStoreBase):
     # listDocuments and countDocuments below implement the optional listing
     # of DocumentStoreBase, so the list_documents tool is offered on this store.
     supports_document_listing = True
-    # The server matches objectId exactly and keeps an object in the trash when it is written again.
+    # The server matches objectId exactly, so its upsert names the batch's objects that were in the trash.
     exact_object_match = True
     # The server's purge deletes only rows still in the trash, in one operation.
     supports_purge = True
@@ -758,9 +758,7 @@ class Store(DocumentStoreBase):
         """
         Write a batch through ``upsert``, in which the server replaces each object whose chunk 0 the batch holds.
 
-        Any other chunk replaces the stored row of its object and chunk ID, and
-        a chunk of an object in the trash is written trashed: the server
-        decides both, whatever isDeleted the chunk carries.
+        Any other chunk replaces the stored row of its object and chunk ID.
 
         A batch within the server's bounds (:data:`UPSERT_MAX_CHUNKS` chunks,
         :data:`UPSERT_TARGET_BYTES` on the wire) is one upsert, and the
@@ -794,7 +792,7 @@ class Store(DocumentStoreBase):
             checkCollection: Whether to create or check the collection first.
 
         Returns:
-            The batch's objects the server kept in the trash, as its upserts name them.
+            The batch's objects that were in the trash, as the server's upserts name them.
 
         Raises:
             ValueError: A document's objectId is the setup record's id.
@@ -815,19 +813,19 @@ class Store(DocumentStoreBase):
         rows = [self._chunk(chunk) for chunk in chunks]
         slices = _upsert_slices([[row] for row in rows])
         if len(slices) == 1:
-            return self.door.upsert(self.collection, slices[0], model=model).get('trashed', [])
+            return self.door.upsert(self.collection, slices[0], model=model).get('wasTrashed', [])
 
         # Each replaced object's chunk 0s as one unit at its first chunk; moving them can
         # change where the slices fall, so slice again
         slices = _upsert_slices(_replace_units(rows))
 
         # Every slice in one transaction: the whole batch or none of it
-        trashed: List[str] = []
+        was_trashed: List[str] = []
         self.door.begin()
         try:
             for part in slices:
                 answer = self.door.upsert(self.collection, part, model=model)
-                trashed += [object_id for object_id in answer.get('trashed', []) if object_id not in trashed]
+                was_trashed += [name for name in answer.get('wasTrashed', []) if name not in was_trashed]
             self.door.commit()
         except BaseException:
             # A failed commit leaves no transaction to roll back; anything else is rolled back here. A rollback
@@ -841,7 +839,7 @@ class Store(DocumentStoreBase):
                     if self.door.in_transaction:
                         self.door.close()
             raise
-        return trashed
+        return was_trashed
 
     def remove(self, objectIds: List[str]) -> None:
         """

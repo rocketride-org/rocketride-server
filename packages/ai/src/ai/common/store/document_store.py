@@ -106,7 +106,7 @@ class DocumentStoreBase(ABC):
             chunks: The batch to write.
 
         Returns:
-            On a store with exact_object_match, the batch's objects it kept in the trash; None elsewhere.
+            On a store with exact_object_match, the batch's objects that were in the trash; None elsewhere.
         """
 
     @staticmethod
@@ -192,9 +192,10 @@ class DocumentStoreBase(ABC):
     supports_document_listing: bool = False
 
     # Optional capability: the driver matches an object ID exactly, so a write
-    # can tell an object in the trash from another one and keeps it there (its
-    # new chunks are written trashed) and addChunks returns them. The upsert tool
-    # then names such objects; on any other driver it says the trash was not checked.
+    # can tell an object in the trash from another one, and addChunks returns
+    # those it found there. This only reports: the new chunks are written live on
+    # every driver. The upsert tool names such objects; on any other driver it
+    # says the trash was not checked.
     exact_object_match: bool = False
 
     # Optional capability: removeTrashed below. The purge tool is offered only
@@ -1261,7 +1262,7 @@ class VectorStoreToolMixin:
                 'success': {'type': 'boolean'},
                 'count': {'type': 'integer'},
                 'skipped': {'type': 'integer'},
-                'trashed': {'type': 'array', 'items': {'type': 'string'}},
+                'was_trashed': {'type': 'array', 'items': {'type': 'string'}},
                 'trash_checked': {'type': 'boolean'},
             },
         },
@@ -1272,9 +1273,9 @@ class VectorStoreToolMixin:
             '2 ... per object ID, so such a call replaces. A chunk number already stored is replaced where the '
             'store keys chunks by object and chunk number; elsewhere, and for chunks written before the store '
             'did, a call without chunk 0 stores a second copy: to change one chunk there, send the whole object '
-            'from chunk 0. A soft-deleted document written again stays soft-deleted with the new chunks, and '
-            '"trashed" lists it; a store that cannot check this writes the chunks live and answers '
-            '"trash_checked": false. '
+            'from chunk 0. The chunks of a soft-deleted document written again are active, and "was_trashed" lists '
+            'the document; a call without chunk 0 leaves its other chunks soft-deleted. A store that cannot tell '
+            'answers "trash_checked": false. '
             'Supply pre-computed "embedding" (float array) and "embedding_model" (string) per document: the stock '
             'store nodes bind no embedding provider for this path (IGlobal.embed_query), so a document without them '
             'is refused. A node that does bind one computes the missing embeddings itself. '
@@ -1382,14 +1383,14 @@ class VectorStoreToolMixin:
             return {'success': False, 'error': 'upsert: no valid documents provided'}
 
         try:
-            trashed = store.addChunks(docs)
+            was_trashed = store.addChunks(docs)
         except Exception as exc:
             return {'success': False, 'error': str(exc)}
         answer = {'success': True, 'count': len(docs), 'skipped': skipped}
         if getattr(store, 'exact_object_match', False) is not True:
             answer['trash_checked'] = False
-        elif trashed:
-            answer['trashed'] = trashed
+        elif was_trashed:
+            answer['was_trashed'] = was_trashed
         return answer
 
     @tool_function(

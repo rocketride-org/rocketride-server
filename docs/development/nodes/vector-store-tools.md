@@ -99,12 +99,14 @@ writes that key as its point ID, encoded as the store needs (Milvus takes a
 instead and replace inside the write's transaction.
 
 A driver that matches an object ID exactly sets `exact_object_match = True`
-(the two Postgres drivers do). Its `addChunks` keeps an object that is in the
-trash there, writes the new chunks trashed, and returns the IDs of those
-objects; the `upsert` tool lists them as `trashed`. On every other driver
-`addChunks` returns `None`, the new chunks are written live, and `upsert`
-answers `"trash_checked": false`. As with `supports_document_listing`, only
-the literal `True` counts.
+(the two Postgres drivers do). Its `addChunks` returns the IDs of the batch's
+objects that were in the trash, and the `upsert` tool lists them as
+`was_trashed`. This is a report only: every driver writes the new chunks live,
+so an object written again from chunk 0 is out of the trash, and one written
+without chunk 0 has the new chunks live and its other chunks still trashed. On
+every other driver `addChunks` returns `None` and `upsert` answers
+`"trash_checked": false`. As with `supports_document_listing`, only the literal
+`True` counts.
 
 ## Trash: `markDeleted` and `markActive`
 

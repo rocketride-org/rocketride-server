@@ -27,7 +27,8 @@ Tests for ai.doors.vector: the vector door's backend (R7).
 The SQLite backend runs for real on a file under ``tmp_path``. The Postgres
 one runs against a live PostgreSQL with pgvector (``RR_TEST_PG_DSN``) and is
 skipped without it; its statements are checked against ``pgvector_store.py``'s
-SEARCH_SQL, and its table layout against store_postgres's. The SQL cases of the nodes' live suites
+SEARCH_SQL, and its table layout against store_postgres's in
+``nodes/test/store_postgres/test_table_layout.py``. The SQL cases of the nodes' live suites
 (``test_vector_store_writes_live.py``, ``test_vector_store_listing_live.py``,
 ``test_pgvector_search_live.py``), which no longer run against
 rocketride_vector, are here: their behaviour on both backends.
@@ -1053,24 +1054,6 @@ def test_documents_move_between_the_active_list_and_the_trash(lite):
     # delete is final: a later restore matches nothing
     assert _call(lite, 'delete', collection='docs', objectIds=['b']) == {'deleted': 2}
     assert _call(lite, 'set_deleted', collection='docs', objectIds=['b'], deleted=False) == {'updated': 0}
-
-
-def _check_a_trashed_object_written_again_stays_trashed(backend, collection):
-    """Trash object a, then write it again from chunk 0 and past it: every new row is written trashed."""
-    _call(backend, 'ensure', collection=collection, dims=2)
-    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0]), _chunk('a', 1, [1, 0])])
-    _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=True)
-    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0], content='again')])
-    again = _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 1, [1, 0], content='again')])
-    assert again == {'written': 1, 'trashed': ['a']}
-    assert _call(backend, 'list', collection=collection)['items'] == []
-    assert _call(backend, 'list', collection=collection, deleted=True)['items'] == [
-        {'objectId': 'a', 'parent': None, 'chunks': 2}
-    ]
-
-
-def test_a_trashed_object_written_again_stays_trashed(lite):
-    _check_a_trashed_object_written_again_stays_trashed(lite, 'docs')
 
 
 def _check_purge_removes_only_the_trash(backend, collection):
@@ -2284,19 +2267,6 @@ def test_pg_search_statements_are_pgvector_stores():
         assert PG_SQL[key] == statement, key
 
 
-def test_pg_door_and_store_postgres_keep_one_table_layout():
-    # A collection the node built is read by the door unchanged, and the other way round: the create statement, the
-    # chunk columns and the order the DDL declares them in are the node's (the door's other statements stay free)
-    node = pytest.importorskip('nodes.store_postgres.postgres', reason='the nodes tree is not on the path')
-
-    assert PG_SQL['create_collection'] == node.SQL_QUERIES['create_collection']
-    assert vector.CHUNK_COLUMNS == node.CHUNK_COLUMNS
-    # 'CREATE TABLE IF NOT EXISTS {collection} (id bigserial PRIMARY KEY, content text, ..., embedding vector({n}));'
-    body = node.SQL_QUERIES['create_collection'].split('{collection} (', 1)[1].rsplit(');', 1)[0]
-    declared = tuple(column.split()[0] for column in body.split(', '))
-    assert declared == ('id',) + node.CHUNK_COLUMNS
-
-
 @pytest.mark.parametrize(
     'name, named',
     [
@@ -2539,9 +2509,19 @@ def test_live_pgvector_writes_marks_and_deletes(live_pgvector):
     assert _call(backend, 'info', collection=collection)['exists'] is False
 
 
-def test_live_pgvector_a_trashed_object_written_again_stays_trashed(live_pgvector):
+def test_live_pgvector_reingest_of_a_trashed_object_is_live_and_the_answer_names_it(live_pgvector):
+    # The SQLite backend's case is nodes/test/rocketride_vector/test_door_reingest.py
     backend, _, collection = live_pgvector
-    _check_a_trashed_object_written_again_stays_trashed(backend, collection)
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', i, [1, 0]) for i in range(3)])
+    _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=True)
+    # A chunk past 0 comes back alone; chunk 0 replaces the object, so nothing of it is left in the trash
+    for chunk_id, live, trashed in ((1, 1, 2), (0, 1, 0)):
+        again = _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', chunk_id, [1, 0])])
+        assert again == {'written': 1, 'wasTrashed': ['a']}
+        for deleted, chunks in ((False, live), (True, trashed)):
+            items = _call(backend, 'list', collection=collection, deleted=deleted)['items']
+            assert [item['chunks'] for item in items] == ([chunks] if chunks else [])
 
 
 def test_live_pgvector_purge_removes_only_the_trash(live_pgvector):
