@@ -293,6 +293,8 @@ def credential_decl(
     schema: Optional[Mapping[str, Any]] = None,
     types: Optional[CredentialTypes] = None,
     schemas: Optional[Mapping[str, Any]] = None,
+    *,
+    types_known: bool = True,
 ) -> Optional[CredentialDecl]:
     """
     Read a service definition's ``credentials`` block, enforcing the spec's loader rules for scopes (§2).
@@ -311,6 +313,11 @@ def credential_decl(
         types: The credential types the type must be one of; the engine's when None.
         schemas: The types as the engine resolved them, for the ``matches``
             fields; the engine's when None.
+        types_known: False in a process that has not read its nodes'
+            credential declarations (a seed): a type the table does not hold
+            may be one only those declarations hold, so it is not refused
+            there, and its ``matches``, which need the type, are not read.
+            Every other rule is checked.
 
     Returns:
         The declaration, or None when the service declares no credential.
@@ -322,7 +329,9 @@ def credential_decl(
             node store's, while its credential declarations could not be
             read), a type name that is not a short name, ``scopes`` that is
             not a list of ``{"field": "<setting>"}`` (a bare word, a member
-            other than ``field``), a setting named twice or that is no
+            other than ``field``, ``segment`` and ``title``, a ``segment``
+            that is not true or false, a ``title`` that is not non-blank
+            text), a setting named twice or that is no
             setting of the node. A ``when`` that is not a non-empty object
             of root setting to a non-empty list of distinct entries, each
             non-empty text or null, or that names a setting or a value the
@@ -338,16 +347,20 @@ def credential_decl(
     # Step 2: the type, which the server must know
     kind = _short_name(block.get('type'), f'"{CREDENTIALS_BLOCK}.type"')
     table = types if types is not None else credential_types()
-    if kind not in table:
+    held = kind in table
+    if not held:
         refusal = table.refusal(kind)
         if refusal is not None:
             raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which the server cannot read: {refusal}')
-        # A type only a node of the rail declares is unknown while its declarations could not be read: say why
-        from . import node_store
+        if types_known:
+            # A type only a node of the rail declares is unknown while its declarations could not be read: say why
+            from . import node_store
 
-        unserved = node_store.unavailable()
-        why = f"; the server's node credential types are not known: {unserved}" if unserved else ''
-        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows{why}')
+            unserved = node_store.unavailable()
+            why = f"; the server's node credential types are not known: {unserved}" if unserved else ''
+            raise ValueError(
+                f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows{why}'
+            )
 
     # Step 3: the scopes, each one of the node's own settings. Omitted is none; present, a list: a string would
     # iterate as its letters, and a number would fail outside the loader's own refusal
@@ -359,12 +372,14 @@ def credential_decl(
         if not isinstance(scope, Mapping) or not isinstance(scope.get('field'), str) or not scope['field']:
             raise ValueError(f'A "{CREDENTIALS_BLOCK}.scopes" entry is {{"field": "<setting>"}}, not {scope!r}')
         field_name = scope['field']
-        unknown = sorted(str(member) for member in scope if member not in ('field', 'segment'))
+        unknown = sorted(str(member) for member in scope if member not in ('field', 'segment', 'title'))
         if unknown:
             raise ValueError(f'The scope of "{field_name}" has the unknown member "{unknown[0]}"')
         segment = scope.get('segment', False)
         if not isinstance(segment, bool):
             raise ValueError(f'The scope of "{field_name}": "segment" is true or false')
+        if 'title' in scope and (not isinstance(scope['title'], str) or not scope['title'].strip()):
+            raise ValueError(f'The scope of "{field_name}": "title" is text')
         if any(held.field == field_name for held in scopes):
             raise ValueError(f'The scope of "{field_name}" is declared twice')
         if schema is not None:
@@ -372,7 +387,8 @@ def credential_decl(
         scopes.append(ScopeField(field_name, setting_of(field_name, schema).kind, segment))
     login = kind in LOGIN_TYPES
     resolved = (schemas if schemas is not None else load_credential_types()).get(kind)
-    matches = _read_matches(block.get('matches'), kind, table.get(kind), resolved)
+    # A type this process cannot know has no fields to read the matches against
+    matches = _read_matches(block.get('matches'), kind, table.get(kind), resolved) if held or types_known else ()
     needs = _read_needs(block.get('needs'), kind)
     # No member is no when; an explicit null is refused by read_when, as the engine's checkWhen refuses it
     when = read_when(block['when'], schema) if 'when' in block else ()
@@ -642,6 +658,10 @@ def declaration_problems(services: Mapping[str, Any], schema_of: Callable[[str],
     bad declaration is reported when it arrives, not only by the validation
     or the start of a pipeline that uses it.
 
+    A process that has not read its nodes' credential declarations (a seed,
+    whose engine has no node of its own) cannot know a type only they hold:
+    no type is reported unknown there, and every other rule still is.
+
     Args:
         services: Provider -> the service definition as authored.
         schema_of: Provider -> the node's engine-resolved schema, or None.
@@ -649,12 +669,15 @@ def declaration_problems(services: Mapping[str, Any], schema_of: Callable[[str],
     Returns:
         One sentence per service that breaks a rule (:func:`declared_wrongly`).
     """
+    from . import node_store
+
+    known, _ = node_store.declarations()
     problems: List[str] = []
     for provider, service in services.items():
         if not isinstance(service, Mapping) or CREDENTIALS_BLOCK not in service:
             continue
         try:
-            credential_decl(service, schema_of(provider))
+            credential_decl(service, schema_of(provider), types_known=known)
         except ValueError as exc:
             problems.append(declared_wrongly(provider, exc))
         except Exception:
