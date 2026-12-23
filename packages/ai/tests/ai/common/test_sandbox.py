@@ -471,6 +471,142 @@ result = total
     assert '1s' in out['stderr']
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX SIGTERM/process-group check')
+def test_timeout_kills_sigterm_ignoring_script_and_child_process(tmp_path, monkeypatch):
+    """A timed-out script ignoring SIGTERM and catching BaseException is killed along with its child process."""
+    import time
+
+    _off_shared_host(monkeypatch)
+    pids_file = tmp_path / 'pids.txt'
+    code = f"""
+import os, signal, subprocess, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, '-I', '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])
+fd = os.open({str(pids_file)!r}, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, f'{{os.getpid()}},{{child.pid}}\\n'.encode())
+os.close(fd)
+while True:
+    try:
+        pass
+    except BaseException:
+        pass
+"""
+    out = execute_sandboxed(code, allowed_modules={'os', 'signal', 'subprocess', 'sys'}, timeout=3)
+    assert out['timed_out'] is True
+    assert out['exit_code'] == -1
+    worker_pid, child_pid = (int(p) for p in pids_file.read_text().strip().split(','))
+    # Worker must already be dead and reaped before execute_sandboxed returns.
+    with pytest.raises(ProcessLookupError):
+        os.kill(worker_pid, 0)
+    # Grandchild is reparented to init after killpg; wait briefly for init to reap it.
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        assert time.monotonic() < deadline, f'grandchild {child_pid} still alive after timeout'
+        time.sleep(0.05)
+
+
+def test_worker_ipc_framing_and_depth(monkeypatch):
+    """Preamble stdout is ignored via sentinel; unparseable stdout fails; deep results fall back cleanly."""
+    import ai.common.sandbox as sandbox
+
+    deep = execute_sandboxed('x = 1\nfor _ in range(150):\n    x = [x]\nresult = x')
+    assert deep['exit_code'] == 0
+    assert isinstance(deep['result'], str)
+
+    real_comm = sandbox.subprocess.Popen.communicate
+    monkeypatch.setattr(
+        sandbox.subprocess.Popen,
+        'communicate',
+        lambda self, *a, **kw: (b'Waiting for another installation...\n' + real_comm(self, *a, **kw)[0], b''),
+    )
+    assert execute_sandboxed('result = 42')['result'] == 42
+
+    def _garbage(self, *a, **kw):
+        real_comm(self, *a, **kw)
+        return b'not json', b''
+
+    monkeypatch.setattr(sandbox.subprocess.Popen, 'communicate', _garbage)
+    bad = execute_sandboxed('result = 42')
+    assert bad['exit_code'] == 1
+
+
+def test_host_launch_and_io_errors_return_structured_response(monkeypatch):
+    """Host-side Popen and communicate OSErrors return a non-timeout error dict and clean up the worker."""
+    import errno
+    import ai.common.sandbox as sandbox
+
+    def _fail_popen(*args, **kwargs):
+        raise OSError(errno.EMFILE, 'Too many open files')
+
+    monkeypatch.setattr(sandbox, 'MeteredPopen', _fail_popen)
+    launch_err = execute_sandboxed('result = 1')
+    assert launch_err['timed_out'] is False
+    assert launch_err['exit_code'] == 1
+    assert 'failed to start' in launch_err['stderr'].lower()
+
+    events = []
+
+    class _FakeStream:
+        def close(self):
+            events.append('close')
+
+    class _FakeProc:
+        pid = 999999
+
+        def __init__(self, *args, **kwargs):
+            self.stdin = _FakeStream()
+            self.stdout = _FakeStream()
+            self.stderr = _FakeStream()
+            self.returncode = None
+
+        def communicate(self, **kwargs):
+            raise OSError('broken pipe')
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            events.append('wait')
+            self.returncode = -9
+            return -9
+
+    monkeypatch.setattr(sandbox, 'MeteredPopen', _FakeProc)
+    monkeypatch.setattr(sandbox, '_kill_process_group', lambda proc: events.append('kill'))
+    io_err = execute_sandboxed('result = 1')
+    assert io_err['timed_out'] is False
+    assert io_err['exit_code'] == 1
+    assert 'i/o error' in io_err['stderr'].lower()
+    assert events.count('close') == 3
+    assert 'kill' in events and 'wait' in events
+
+
+def test_timeout_preserves_partial_stdout_without_duplicating_on_success():
+    """Printed output before a timeout is returned without duplicating output on normal completion."""
+    timed = execute_sandboxed('import time\nprint("progress")\ntime.sleep(60)', timeout=5)
+    assert timed['timed_out'] is True
+    assert timed['exit_code'] == -1
+    assert 'progress\n' in timed['stdout']
+
+    completed = execute_sandboxed('print("done")\nresult = 7', timeout=5)
+    assert completed['timed_out'] is False
+    assert completed['exit_code'] == 0
+    assert completed['stdout'] == 'done\n'
+    assert completed['result'] == 7
+
+
+def test_print_forwarding_accepts_surrogates_without_aborting_script():
+    """Printing a lone surrogate does not abort script execution and preserves the string in stdout."""
+    out = execute_sandboxed('print("\\ud800")\nresult = 7', timeout=5)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['timed_out'] is False
+    assert out['stdout'] == '\ud800\n'
+    assert out['result'] == 7
+
+
 # ---------------------------------------------------------------------------
 # On the engine's host (--shared-host): default modules only, never an install
 # ---------------------------------------------------------------------------
@@ -1355,7 +1491,10 @@ _STAND_IN = 'h1_shared_stand_in'
 @pytest.fixture
 def stand_in(monkeypatch):
     """A module the call allows, holding mutable state like a module the whole process shares; on no list."""
+    import ai.common.sandbox as sandbox
+
     _off_shared_host(monkeypatch)
+    monkeypatch.setattr(sys.modules[__name__], 'execute_sandboxed', sandbox._execute_in_process)
     module = types.ModuleType(_STAND_IN)
     module.ITEMS = [0]
     module.TABLE = {'a': 1}
@@ -2415,3 +2554,340 @@ def test_sweep_default_module_hands_out_no_module_or_builtins(module_name):
         if name not in importable:
             reached.append(entry)
     assert reached == [], f'{module_name}: {reached}'
+
+
+# ---------------------------------------------------------------------------
+# Subprocess billing attribution & orphan self-deadline
+# ---------------------------------------------------------------------------
+
+
+def test_sandbox_worker_cpu_is_charged_to_calling_request():
+    """CPU burned inside a sandbox worker is booked to the calling request's ``cpu_child``."""
+    import contextvars
+    import threading
+
+    process = importlib.import_module('rocketlib.process')
+
+    class _RecordingMeter:
+        def __init__(self):
+            self.request = contextvars.ContextVar('sandbox_test_request', default=None)
+            self.booked = []
+            self.holds = {}
+            self._lock = threading.Lock()
+
+        def current_request(self):
+            return self.request.get()
+
+        def add_time_to(self, request, timers):
+            with self._lock:
+                self.booked.append((request, dict(timers)))
+
+        def hold(self, request):
+            with self._lock:
+                self.holds[request] = self.holds.get(request, 0) + 1
+
+        def release(self, request):
+            with self._lock:
+                self.holds[request] = self.holds.get(request, 0) - 1
+
+        def total(self, request, name):
+            with self._lock:
+                return sum(timers.get(name, 0.0) for booked, timers in self.booked if booked == request)
+
+    recording = _RecordingMeter()
+    previous = process._meter
+    process._set_meter(recording)
+    stop_sampling = threading.Event()
+    sampler: threading.Thread | None = None
+    try:
+        recording.request.set(42)
+        if not process.HAS_WAIT4:
+            # Without os.wait4 (Windows), periodic sampling reads live child CPU.
+            def _sample_loop():
+                while not stop_sampling.is_set():
+                    process._CHILDREN.sample()
+                    stop_sampling.wait(0.05)
+
+            sampler = threading.Thread(target=_sample_loop, daemon=True)
+            sampler.start()
+
+        burn_script = (
+            'import datetime, hashlib\n'
+            'end = datetime.datetime.now() + datetime.timedelta(seconds=0.5)\n'
+            'digest = b"x"\n'
+            'while datetime.datetime.now() < end:\n'
+            '    for _ in range(5000):\n'
+            '        digest = hashlib.sha256(digest).digest()\n'
+            'result = len(digest)\n'
+        )
+        out = execute_sandboxed(burn_script, timeout=30)
+        assert out['exit_code'] == 0, out['stderr']
+        assert out['result'] == 32
+        assert recording.total(42, 'cpu_child') >= 200.0
+        assert recording.holds == {42: 0}
+    finally:
+        stop_sampling.set()
+        if sampler is not None:
+            sampler.join(timeout=5)
+        process._set_meter(previous)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows Job Object CPU limit')
+def test_windows_job_cpu_limit_ends_a_gil_holding_c_call():
+    """The Job Object CPU cap ends a process stuck in one C call, where a timer thread cannot run."""
+    import subprocess
+    import time
+
+    code = (
+        'import sys\n'
+        'from ai.common.sandbox import _limit_cpu_time_windows\n'
+        'if not _limit_cpu_time_windows(1):\n'
+        '    sys.exit(3)\n'
+        'x = 7 ** (10 ** 9)\n'
+    )
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if isinstance(p, str)))
+    started = time.monotonic()
+    proc = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, timeout=60)
+    elapsed = time.monotonic() - started
+    assert proc.returncode not in (0, 3), proc.stderr
+    assert elapsed < 15.0, f'took {elapsed:.1f}s'
+
+
+_PARENT_DEATH_KILLS = sys.platform.startswith('linux') or os.name == 'nt'
+
+
+@pytest.mark.parametrize(
+    'script',
+    [
+        pytest.param('while True:\n    pass\n', id='bytecode-loop'),
+        pytest.param('x = 7 ** (10 ** 9)\n', id='c-call-holds-gil'),
+    ],
+)
+def test_sandbox_worker_exits_after_parent_is_killed(script):
+    """An orphaned sandbox worker ends soon after its parent dies, whatever the core count.
+
+    On Linux (parent-death signal) and Windows (kill-on-close Job Object) the worker
+    must end at once, long before its 30 s self-deadline or its CPU cap, with the
+    host's real core count. macOS has neither, so there the core count is pinned to 1
+    and the 1 s timeout's self-deadline and CPU cap end it.
+    """
+    import json
+    import subprocess
+    import time
+
+    import psutil
+
+    timeout = 30 if _PARENT_DEATH_KILLS else 1
+    parent_script = (
+        'import json, sys\n'
+        'sys.path[:] = json.loads(sys.stdin.readline())\n'
+        'import ai.common.sandbox as sandbox\n'
+        'orig_popen = sandbox.MeteredPopen\n'
+        'class _TrackingPopen(orig_popen):\n'
+        '    def communicate(self, *args, **kwargs):\n'
+        '        if kwargs.get("input") is not None:\n'
+        '            print(f"WORKER_PID={self.pid}", flush=True)\n'
+        '        return super().communicate(*args, **kwargs)\n'
+        'sandbox.MeteredPopen = _TrackingPopen\n'
+        + ('' if _PARENT_DEATH_KILLS else 'sandbox.os.cpu_count = lambda: 1\n')
+        + f'sandbox.execute_sandboxed({script!r}, timeout={timeout})\n'
+    )
+
+    parent = subprocess.Popen(
+        [sys.executable, '-I', '-c', parent_script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    worker: psutil.Process | None = None
+    try:
+        assert parent.stdin is not None and parent.stdout is not None
+        parent.stdin.write(json.dumps([p for p in sys.path if isinstance(p, str)]) + '\n')
+        parent.stdin.flush()
+        parent.stdin.close()
+
+        worker_pid: int | None = None
+        read_deadline = time.monotonic() + 20.0
+        line = parent.stdout.readline()
+        while line and time.monotonic() < read_deadline:
+            if line.startswith('WORKER_PID='):
+                worker_pid = int(line.strip().split('=', 1)[1])
+                break
+            line = parent.stdout.readline()
+
+        assert worker_pid is not None, (
+            f'parent did not report worker PID; stderr={parent.stderr.read() if parent.stderr else ""}'
+        )
+        worker = psutil.Process(worker_pid)
+        if _PARENT_DEATH_KILLS:
+            # The payload is in the worker's pipe: let it start the script before the parent dies.
+            time.sleep(2.0)
+        assert worker.is_running()
+
+        # Kill the parent directly (not the worker's session) to simulate a crashed/killed engine.
+        parent.kill()
+        parent.wait(timeout=5)
+
+        # Linux/Windows: the kernel ends it at once (5 s of headroom, far below the 32 s
+        # self-deadline). macOS: self-deadline timeout + 2 = 3 s, CPU cap 4 s; CI headroom.
+        exit_deadline = time.monotonic() + (5.0 if _PARENT_DEATH_KILLS else 12.0)
+        exited = False
+        while time.monotonic() < exit_deadline:
+            try:
+                if not worker.is_running() or worker.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+                    exited = True
+                    break
+            except psutil.NoSuchProcess:
+                exited = True
+                break
+            time.sleep(0.1)
+
+        assert exited, f'sandbox worker {worker_pid} survived its parent'
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=5)
+        if worker is not None:
+            try:
+                if worker.is_running():
+                    worker.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux parent-death signal')
+def test_linux_worker_whose_parent_already_died_exits():
+    """A worker whose parent died before it asked for the parent-death signal exits at once."""
+    import subprocess
+
+    # The markers tell this exit apart from an import failure (also code 1) and from a worker that lived on.
+    code = (
+        'import os\nfrom ai.common.sandbox import _die_with_parent_linux\n'
+        "print('imported', flush=True)\n"
+        '_die_with_parent_linux(os.getppid() + 1)\n'
+        "print('survived', flush=True)\n"
+    )
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if isinstance(p, str)))
+    proc = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 1, proc.stderr
+    assert proc.stdout == 'imported\n', (proc.stdout, proc.stderr)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows kill-on-close Job Object')
+def test_windows_worker_is_in_the_engine_job_before_it_gets_a_script():
+    """Each worker joins the engine's kill-on-close job before its payload is written."""
+    import ctypes
+    from ctypes import wintypes
+
+    from ai.common import sandbox
+
+    seen: list[bool] = []
+    orig_popen = sandbox.MeteredPopen
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    kernel32.IsProcessInJob.restype = wintypes.BOOL
+
+    class _CheckingPopen(orig_popen):
+        def communicate(self, *args, **kwargs):
+            if kwargs.get('input') is not None:
+                inside = wintypes.BOOL(False)
+                assert kernel32.IsProcessInJob(int(self._handle), sandbox._engine_job_windows(), ctypes.byref(inside))
+                seen.append(bool(inside.value))
+            return super().communicate(*args, **kwargs)
+
+    sandbox.MeteredPopen = _CheckingPopen
+    try:
+        res = execute_sandboxed('result = 1 + 1', timeout=10)
+    finally:
+        sandbox.MeteredPopen = orig_popen
+    assert res['result'] == 2, res
+    assert seen == [True]
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='RLIMIT_CPU is POSIX')
+def test_worker_cpu_cap_scales_with_core_count(monkeypatch):
+    """The worker's RLIMIT_CPU is (timeout + 3) * cores, so a multi-threaded script is not cut short."""
+    import resource
+
+    inherited_soft, _ = resource.getrlimit(resource.RLIMIT_CPU)
+    timeout, cores = 5, 3
+    cap = (timeout + 3) * cores
+    if inherited_soft != resource.RLIM_INFINITY and inherited_soft <= cap:
+        pytest.skip('an inherited RLIMIT_CPU is already tighter than the cap')
+    monkeypatch.setattr(os, 'cpu_count', lambda: cores)
+    res = execute_sandboxed(
+        'import resource\nresult = list(resource.getrlimit(resource.RLIMIT_CPU))\n',
+        allowed_modules={'resource'},
+        timeout=timeout,
+    )
+    assert res['exit_code'] == 0, res
+    assert res['result'][0] == cap, res
+
+
+def test_multithreaded_script_exceeding_wall_cpu_completes_inside_timeout():
+    """A multi-threaded script burning > timeout+3 CPU seconds across cores completes when within wall timeout.
+
+    The 30 s timeout leaves wide margin: the script needs about 1.2 cores for the run,
+    so a busy runner shared with other test modules still finishes it.
+    """
+    cores = os.cpu_count() or 1
+    if cores < 2:
+        pytest.skip('requires at least 2 CPU cores')
+
+    timeout = 30
+    target_cpu = float(timeout + 4.5)
+    workers = min(cores, 8)
+    script = (
+        'import hashlib, threading, time\n'
+        f'target_cpu = {target_cpu!r}\n'
+        'buf = b"x" * (1024 * 1024)\n'
+        't0 = time.process_time()\n'
+        'def burn():\n'
+        '    while time.process_time() - t0 < target_cpu:\n'
+        '        hashlib.sha256(buf).digest()\n'
+        f'threads = [threading.Thread(target=burn) for i in range({workers})]\n'
+        'for t in threads:\n'
+        '    t.start()\n'
+        'for t in threads:\n'
+        '    t.join()\n'
+        'result = {"cpu": time.process_time() - t0}\n'
+    )
+    res = execute_sandboxed(script, allowed_modules={'threading', 'hashlib', 'time'}, timeout=timeout)
+    assert res['timed_out'] is False, res
+    assert res['exit_code'] == 0, res
+    assert res['result']['cpu'] > timeout + 3
+
+
+def test_worker_does_not_wait_on_another_processs_install_lock():
+    """A worker skips the depends() installs its parent finished, so a held install.lock costs the script nothing."""
+    import depends
+
+    lock_path = os.path.join(depends.engine_cache_dir(), 'install.lock')
+    with depends.FileLock(lock_path, poll_interval=0.1):
+        res = execute_sandboxed('result = 1 + 1', timeout=5)
+    assert res['timed_out'] is False, res
+    assert 'Waiting' not in res['stdout'], res
+    assert res['result'] == 2, res
+
+
+def test_depends_done_survives_another_thread_adding_mid_walk(monkeypatch):
+    """``_depends_done`` copes with another thread's ``depends()`` adding to ``_processed`` during its walk."""
+    from ai.common import sandbox
+
+    processed = {f'/reqs/{i}.txt' for i in range(8)}
+    monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(_processed=processed))
+    added: list[str] = []
+
+    def isinstance_that_lets_another_thread_in(obj, cls):
+        # Stand-in for the GIL passing to a thread in depends() between two items of the walk.
+        if cls is str and not added:
+            added.append('/reqs/late.txt')
+            processed.add(added[0])
+        return builtins.isinstance(obj, cls)
+
+    monkeypatch.setattr(sandbox, 'isinstance', isinstance_that_lets_another_thread_in, raising=False)
+    done = sandbox._depends_done()
+    assert added == ['/reqs/late.txt']
+    assert set(done) <= processed
+    assert done == sorted(done)

@@ -18,6 +18,7 @@ import React from 'react';
 import type { CSSProperties } from 'react';
 import { showToast } from '../../../components/toast/Toast';
 import { commonStyles } from '../../../themes/styles';
+import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
 
 // =============================================================================
 // HELPERS
@@ -179,21 +180,23 @@ export const Avatar: React.FC<{ name: string; email?: string; size?: number; squ
 // =============================================================================
 
 /**
- * The permissions as checkboxes, one per known permission.
+ * The permissions as the shell's multi-select ToggleGroup, one per known
+ * permission, each with the permission's display name as its tooltip.
  *
  * @param value    - The currently selected permission keys.
  * @param onChange - Called with the updated array after each toggle.
- * @param autoFocus - Focus the first box when the grid opens.
+ * @param autoFocus - Focus the grid when it opens.
  */
 export const PermGrid: React.FC<{ value: string[]; onChange: (v: string[]) => void; autoFocus?: boolean }> = ({ value, onChange, autoFocus }) => (
-	<div className="rr-set-pick">
-		{PERMS.map(({ key, desc }, i) => (
-			<label key={key} title={PERM_DISPLAY[key] ?? key}>
-				<input type="checkbox" autoFocus={autoFocus && i === 0} checked={value.includes(key)} onChange={(e) => onChange(e.target.checked ? [...value, key] : value.filter((p) => p !== key))} />
-				<span>{desc}</span>
-			</label>
-		))}
-	</div>
+	<ToggleGroup
+		multi
+		wrap
+		autoFocus={autoFocus}
+		aria-label="Permissions"
+		options={PERMS.map(({ key, desc }) => ({ id: key, label: desc, title: PERM_DISPLAY[key] ?? key }))}
+		values={value}
+		onToggle={(key) => onChange(value.includes(key) ? value.filter((p) => p !== key) : [...value, key])}
+	/>
 );
 
 // =============================================================================

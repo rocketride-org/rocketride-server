@@ -112,9 +112,7 @@ async def _mcp_test_app(monkeypatch, fake_engine):
         for handler in srv.app.router.on_startup:
             await handler()
         transport = httpx.ASGITransport(app=srv.app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url='http://testserver', follow_redirects=True
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://localhost', follow_redirects=True) as client:
             yield client
     finally:
         for handler in srv.app.router.on_shutdown:

@@ -671,3 +671,44 @@ def test_the_exceptions_own_status_decides_when_it_carries_one():
         status_code = 503
 
     assert chat.is_retryable_error(_Transient('overloaded')) is True
+
+
+def test_the_sanitizer_redacts_discord_bot_tokens_and_keeps_ordinary_bot_text():
+    full_token = '.'.join(['MTEyMzQ1Njc4' + 'OTAxMjM0NTY3OA', 'GqA1bc', 'qa-r14-secret-0123456789xyz'])
+    short_token = 'MTEy' + '.' + 'Gq' + '.' + 'qav1-secret-xyz987'
+
+    assert sanitize_provider_message(f'Authorization: Bot {full_token}') == 'Authorization: Bot <redacted>'
+    assert sanitize_provider_message(f'Authorization: Bot {short_token}') == 'Authorization: Bot <redacted>'
+    assert sanitize_provider_message('Authorization: Bot') == 'Authorization: Bot'
+    assert sanitize_provider_message(f'Forbidden for Bot {full_token}') == 'Forbidden for Bot <redacted>'
+    assert sanitize_provider_message(f'Forbidden for Bot {short_token}.') == 'Forbidden for Bot <redacted>.'
+    assert sanitize_provider_message(f'Forbidden for {full_token}') == 'Forbidden for <redacted>'
+    assert sanitize_provider_message('Discord Bot: gateway error') == 'Discord Bot: gateway error'
+    assert sanitize_provider_message('Bot online and ready') == 'Bot online and ready'
+    assert sanitize_provider_message('Bot v1.2.3') == 'Bot v1.2.3'
+    assert sanitize_provider_message('Bot 12345 joined') == 'Bot 12345 joined'
+    assert sanitize_provider_message('password: Bot-hunter2') == 'password: <redacted>'
+    quoted = f'password: "prefix Bot {short_token} suffix123"'
+    assert sanitize_provider_message(quoted) == 'password: "<redacted>"'
+    assert (
+        sanitize_provider_message('Authorization: Bearer foo-token password: hunter2')
+        == 'Authorization: Bearer <redacted> password: <redacted>'
+    )
+    assert (
+        sanitize_provider_message(f'Authorization: Bearer foo-token "password": "prefix Bot {short_token} suffix123"')
+        == 'Authorization: Bearer <redacted> "password": "<redacted>"'
+    )
+    assert (
+        sanitize_provider_message('Authorization: Bearer foo-token "api_key": "hunter2"')
+        == 'Authorization: Bearer <redacted> "api_key": "<redacted>"'
+    )
+    assert (
+        sanitize_provider_message(
+            f'Authorization: Bearer foo-token "access_token": "prefix Bot {short_token} suffix123"'
+        )
+        == 'Authorization: Bearer <redacted> "access_token": "<redacted>"'
+    )
+    assert (
+        sanitize_provider_message("Authorization: Bearer foo-token 'unclosed password: hunter2")
+        == "Authorization: Bearer <redacted> 'unclosed password: <redacted>"
+    )

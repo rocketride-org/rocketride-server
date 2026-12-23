@@ -40,7 +40,9 @@ inline ErrorOr<T> parse(TextView jsonString, Args &&...args) noexcept {
         }
     }
 
-    LOG(Json, "Parsed\n{}", j);
+    // Never log parsed JSON contents here: callers parse task files, manifests,
+    // and keystores before engLib applies egress::redacted().
+    LOG(Json, "Parsed {} bytes", jsonString.size());
 
     if constexpr (traits::IsSameTypeV<T, json::Value>)
         return j;
@@ -57,8 +59,8 @@ inline ErrorOr<T> parse(TextView jsonString, Args &&...args) noexcept {
 // parse() keeps the vars subsystem for the configs that rely on it.
 // The parsed value is NEVER logged here: what this entry exists to parse is
 // decrypted secure-parameter content, so writing it to the Json channel would
-// put the secret in the log. parse() logs its tree; this one deliberately does
-// not, with or without the channel on.
+// put the secret in the log. Neither parse() nor parseData() logs parsed JSON
+// values, with or without the channel on.
 template <typename T, typename... Args>
 inline ErrorOr<T> parseData(TextView jsonString, Args &&...args) noexcept {
     json::Value j;
