@@ -1352,7 +1352,10 @@ class TestPreinstallHooks:
 
     def test_finds_hooks_anywhere_the_globs_reach(self, exe_dir):
         _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): pass\n')
-        _write(exe_dir / 'nodes' / 'demo' / '_depends_hooks.py', 'def excludes(packages): pass\n')
+        _write(exe_dir / 'nodes' / 'core' / '_depends_hooks.py', 'def excludes(packages): pass\n')
+        _write(
+            exe_dir / 'nodes' / 'demo' / '_depends_hooks.py', 'def excludes(packages): pass\n'
+        )  # outside core, ignored
         _write(exe_dir / 'ai' / 'common' / 'torch' / '_depends_hooks.py', 'def excludes(packages): pass\n')
         _write(exe_dir / 'ai' / 'common' / 'torch' / 'requirements.txt')  # not a hook: wrong name, ignored
 
@@ -1360,7 +1363,7 @@ class TestPreinstallHooks:
 
         assert found == {
             '_depends_hooks.py',
-            os.path.join('nodes', 'demo', '_depends_hooks.py'),
+            os.path.join('nodes', 'core', '_depends_hooks.py'),
             os.path.join('ai', 'common', 'torch', '_depends_hooks.py'),
         }
 
@@ -1385,7 +1388,7 @@ class TestPreinstallHooks:
         of the requirements file being installed, nor of each other.
         """
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
-        _write(plan.req.parents[1] / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
+        _write(plan.req.parents[1] / 'core' / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
         _write(
             plan.req.parents[2] / 'ai' / 'common' / 'torch' / '_depends_hooks.py',
             'def excludes(packages): return ["torchvision", "torchaudio"]\n',
@@ -1496,7 +1499,7 @@ class TestPreinstallHooks:
     def test_an_install_names_excludes_with_no_relative_form_by_their_full_path(self, plan, exe_dir, monkeypatch):
         """An excludes file on another drive than the engine (relpath raises ValueError) is named whole; the install runs."""
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
-        _write(plan.req.parents[1] / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
+        _write(plan.req.parents[1] / 'core' / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
         plan.pending[:] = ['numpy']
         calls = []
 
@@ -3611,3 +3614,17 @@ class TestRunEnvironment:
         monkeypatch.setattr(depends, '_stop_heartbeat', stop)
         monkeypatch.setattr(depends, 'bootstrap', lambda: events.append(('bootstrap', bool(run.held))))
         return events
+
+
+def test_combine_requirements_strips_leading_utf8_bom(tmp_path):
+    """A leading UTF-8 BOM in a requirements file is stripped so uv never sees mid-file U+FEFF."""
+    req = tmp_path / 'requirements.txt'
+    req.write_bytes(b'\xef\xbb\xbf# comment\nrequests==2.32.0\n')
+    out = tmp_path / 'combined.txt'
+
+    depends._combine_requirements([str(req)], str(out))
+
+    text = out.read_text(encoding='utf-8')
+    assert '\ufeff' not in text
+    assert '# comment\nrequests==2.32.0\n' in text
+    assert depends._file_lines(str(req)) == ['requests==2.32.0']
