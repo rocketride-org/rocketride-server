@@ -96,7 +96,7 @@ export const ANTHROPIC_SCOPES: CredentialTypeScope[] = [
 
 /** Google's accesses: one setting per service. */
 export const GOOGLE_SCOPES: CredentialTypeScope[] = [
-	{ field: 'driveAccess', kind: 'choice', title: 'Drive access', choices: choicesOf('tool_google_drive', 'Google Drive', [['readonly', 'Read only'], ['write', 'Read and write']]) },
+	{ field: 'driveAccess', kind: 'choice', title: 'Google Drive access', choices: choicesOf('tool_google_drive', 'Google Drive', [['readonly', 'Read only'], ['write', 'Read and write']]) },
 	{ field: 'gmailAccess', kind: 'choice', title: 'Gmail access', choices: choicesOf('tool_gmail', 'Gmail', [['readonly', 'Read only'], ['send', 'Send']]) },
 ];
 

@@ -629,4 +629,31 @@ async def seed_nodes_from_manifest(account: Any, org_id: str, actor: Dict[str, A
             print(f'seed FAILED: {entry.get("id", "?")}: {exc}', file=sys.stderr)
 
     debug(f'[seed_nodes] seeded {seeded} node(s), {skipped} already on the rail or not offered, {failed} failed')
+    # Once for the walk, when it wrote anything: the servers running meanwhile fetch their node lists again
+    if seeded:
+        await announce_nodes_changed(org_id)
     return {'total': len(entries), 'seeded': seeded, 'skipped': skipped, 'failed': failed}
+
+
+async def announce_nodes_changed(org_id: str) -> None:
+    """
+    Tell every server process that node rows were written: one message on the server bus (``TOPIC_NODES_CHANGED``).
+
+    Each process that hears it reads its nodes' credential types again and tells its open screens the node list
+    changed, so a tab that fetched the list while the seed was writing fetches it again
+    (``TaskServer.push_services_changed``). A seed runs in a process of its own: the message reaches the servers
+    on a bus they share (a networked one installed in this process too); on the in-process bus it reaches only
+    this process. Sent from a worker thread (``publish`` may wait on the network). Never raises: a message lost
+    leaves an open screen's list as it was until it loads again.
+
+    Args:
+        org_id: The org whose nodes were written.
+    """
+    import uuid
+
+    from .server_bus import TOPIC_NODES_CHANGED, server_bus
+
+    try:
+        await asyncio.to_thread(server_bus().publish, TOPIC_NODES_CHANGED, {'org_id': org_id}, sender=uuid.uuid4().hex)
+    except Exception as exc:  # noqa: BLE001 - the seed stands; only the open screens are not told
+        warning(f'[seed_nodes] the servers were not told the nodes changed: {type(exc).__name__}')

@@ -295,27 +295,10 @@ const S = {
 // HELPER: Badge style per lane (background tint derived from lane colour)
 // =============================================================================
 
-/** Map lane to explicit background tints (no color-mix — not supported in all webviews). */
-const LANE_BG: Record<string, string> = {
-	open: 'rgba(66,99,235,0.12)',
-	tags: 'rgba(64,192,87,0.12)',
-	data: 'rgba(64,192,87,0.12)',
-	text: 'rgba(230,119,0,0.12)',
-	documents: 'rgba(112,72,232,0.12)',
-	closing: 'rgba(230,119,0,0.12)',
-	close: 'rgba(201,42,42,0.12)',
-	video: 'rgba(112,72,232,0.12)',
-	audio: 'rgba(66,99,235,0.12)',
-	image: 'rgba(230,119,0,0.12)',
-	table: 'rgba(230,119,0,0.12)',
-	invoke: 'rgba(64,192,87,0.12)',
-	questions: 'rgba(112,72,232,0.12)',
-	answers: 'rgba(64,192,87,0.12)',
-};
-
 function badgeStyle(lane: string): CSSProperties {
 	const color = laneColor(lane);
-	const bg = LANE_BG[lane] || LANE_BG[lane.toLowerCase()] || 'rgba(134,142,150,0.12)';
+	// The tint is the lane's own theme colour at 12% (the shell's styles use color-mix in the same webviews)
+	const bg = `color-mix(in srgb, ${color} 12%, transparent)`;
 	return {
 		...S.badge,
 		color,
