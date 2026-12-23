@@ -2760,11 +2760,18 @@ def test_sandbox_worker_exits_after_parent_is_killed(script):
 @pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux parent-death signal')
 def test_linux_worker_whose_parent_already_died_exits():
     """A worker whose parent died before it asked for the parent-death signal exits at once."""
+    import json
     import subprocess
 
+    from ai.common.sandbox import _depends_done
+
     # The markers tell this exit apart from an import failure (also code 1) and from a worker that lived on.
+    # Importing ai.common.sandbox runs depends(), which waits on the engine's install.lock while another
+    # process installs (a parallel test step) and prints its wait on stdout. A worker is told which files
+    # its parent installed and skips them (_WORKER_BOOTSTRAP); this process is told the same.
     code = (
-        'import os\nfrom ai.common.sandbox import _die_with_parent_linux\n'
+        f'import os\n__import__("depends")._processed.update({json.dumps(_depends_done())})\n'
+        'from ai.common.sandbox import _die_with_parent_linux\n'
         "print('imported', flush=True)\n"
         '_die_with_parent_linux(os.getppid() + 1)\n'
         "print('survived', flush=True)\n"
@@ -2772,8 +2779,7 @@ def test_linux_worker_whose_parent_already_died_exits():
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if isinstance(p, str)))
     proc = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 1, proc.stderr
-    # Importing may first print that it waits for the install lock another test process holds
-    assert proc.stdout.splitlines()[-1:] == ['imported'], (proc.stdout, proc.stderr)
+    assert proc.stdout == 'imported\n', (proc.stdout, proc.stderr)
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows kill-on-close Job Object')
