@@ -54,6 +54,10 @@ export interface KeyframeOpenFrame {
 	doc?: string;
 	enterTime?: number;
 	enterSeq?: number;
+	/** The trace's begin event time; absent on keyframes written before it was kept. */
+	beginTime?: number;
+	/** The trace's begin event seq (its permanent identity); absent on keyframes written before it was kept. */
+	beginSeq?: number;
 	/** Segment ids that contain this trace's events (sparse expand list). */
 	touched?: number[];
 }

@@ -807,7 +807,7 @@ export class LogEventStream {
 					fold.closed.push({
 						...entry,
 						open: false,
-						elapsed: entry.beginTime !== undefined ? Math.max(0, ch.endTime - entry.beginTime) : undefined,
+						elapsed: entry.beginTime !== undefined && !fold.approxBegin.has(pid) ? Math.max(0, ch.endTime - entry.beginTime) : undefined,
 					});
 				}
 			}
@@ -1826,20 +1826,26 @@ export class LogEventStream {
 	private foldTraces(
 		seg: CachedSegment | null,
 		pos: number,
-	): { open: Map<number | string, LogTraceSummary>; closed: LogTraceSummary[] } {
+	): { open: Map<number | string, LogTraceSummary>; closed: LogTraceSummary[]; approxBegin: Set<number | string> } {
 		const open = new Map<number | string, LogTraceSummary>();
 		const closed: LogTraceSummary[] = [];
+		// Keys whose beginTime fell back to a frame's enterTime (an old keyframe without beginTime): no elapsed
+		const approxBegin = new Set<number | string>();
 
 		for (const frame of seg?.keyframe?.openFrames ?? []) {
 			if (!open.has(frame.id)) {
+				// The trace's begin, which the writer keeps on each open frame; an old keyframe has only the frame's enter
+				const beginSeq = frame.beginSeq ?? frame.enterSeq;
+				const hasBeginTime = typeof frame.beginTime === 'number';
 				open.set(frame.id, {
 					id: frame.id,
-					...(typeof frame.enterSeq === 'number' ? { beginSeq: frame.enterSeq } : {}),
+					...(typeof beginSeq === 'number' ? { beginSeq } : {}),
 					doc: frame.doc,
-					beginTime: frame.enterTime,
+					beginTime: hasBeginTime ? frame.beginTime : frame.enterTime,
 					open: true,
 					touched: frame.touched,
 				});
+				if (!hasBeginTime) approxBegin.add(frame.id);
 			}
 		}
 		for (const done of seg?.keyframe?.closedRecent ?? []) {
@@ -1863,16 +1869,18 @@ export class LogEventStream {
 				if (action === 'run-begin') {
 					open.clear();
 					closed.length = 0;
+					approxBegin.clear();
 				} else if (action === 'run-end') {
 					const endTime = ev.body.eventTime;
-					for (const entry of open.values()) {
+					for (const [openKey, entry] of open.entries()) {
 						closed.push({
 							...entry,
 							open: false,
-							elapsed: entry.beginTime !== undefined ? Math.max(0, endTime - entry.beginTime) : undefined,
+							elapsed: entry.beginTime !== undefined && !approxBegin.has(openKey) ? Math.max(0, endTime - entry.beginTime) : undefined,
 						});
 					}
 					open.clear();
+					approxBegin.clear();
 				}
 				continue;
 			}
@@ -1898,6 +1906,8 @@ export class LogEventStream {
 				if (tracked && key !== beginKey) {
 					open.delete(key);
 				}
+				approxBegin.delete(key);
+				approxBegin.delete(beginKey);
 				open.set(beginKey, {
 					id: pid,
 					// The trace's PERMANENT identity — what getTrace resolves.
@@ -1913,16 +1923,17 @@ export class LogEventStream {
 			} else if (op === 'end') {
 				const entry = open.get(key);
 				open.delete(key);
+				const wasApprox = approxBegin.delete(key);
 				if (entry) {
 					closed.push({
 						...entry,
 						open: false,
-						elapsed: entry.beginTime !== undefined ? Math.max(0, ev.body.eventTime - entry.beginTime) : undefined,
+						elapsed: entry.beginTime !== undefined && !wasApprox ? Math.max(0, ev.body.eventTime - entry.beginTime) : undefined,
 					});
 				}
 			}
 		}
-		return { open, closed };
+		return { open, closed, approxBegin };
 	}
 
 	/** Highest seq at-or-before `pos` in the segment (0 when none). */

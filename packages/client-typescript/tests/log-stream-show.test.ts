@@ -454,4 +454,51 @@ describe('LogEventStream disk first', () => {
 		expect(traces.closed[0]).toMatchObject({ beginSeq: 2, open: false, elapsed: 1 });
 		session.closeEventStream();
 	});
+
+	it('keyframe-seeded traces close with elapsed from the trace begin, and none when only the enter is known', async () => {
+		// Trace 1 begins at BASE and entered its component at BASE + 10; trace 2 is from an old keyframe (enter only)
+		const kf = JSON.stringify({
+			type: 'keyframe',
+			ver: 2,
+			status: {},
+			openFrames: [
+				{ id: 1, beginSeq: 1, beginTime: BASE, enterSeq: 2, enterTime: BASE + 10, doc: 'a' },
+				{ id: 2, enterSeq: 3, enterTime: BASE + 10, doc: 'b' },
+			],
+			closedRecent: [],
+			console: { lines: [] },
+		});
+		const runEnd = JSON.stringify({ type: 'event', event: 'apaevt_log_lifecycle', body: { action: 'run-end', logSeq: 4, eventTime: BASE + 20 } });
+		const harness = (data: string, chapterEnd: number | null): HarnessClient => {
+			const client = new HarnessClient();
+			client.timeline = {
+				chapters: [{ beginSeq: 1, beginTime: BASE, endTime: chapterEnd, outcome: 'ok' } as LogChaptersResult['chapters'][number]],
+				segments: [{ id: 0, startTime: BASE, endTime: BASE + 20, seq: 1, chapterStart: true }],
+				horizonSeq: 1,
+				completed: true,
+			};
+			client.segments.set(0, data);
+			return client;
+		};
+
+		// Closed by the chapter's end (getTraces)
+		const atChapterEnd = open(harness(kf + '\n', BASE + 20)).session;
+		await atChapterEnd.seek(BASE + 20);
+		const first = await atChapterEnd.getTraces(50);
+		expect(first.open).toEqual([]);
+		const firstById = new Map(first.closed.map((entry) => [entry.id, entry]));
+		expect(firstById.get(1)).toMatchObject({ beginSeq: 1, beginTime: BASE, elapsed: 20 });
+		expect(firstById.get(2)?.elapsed).toBeUndefined();
+		atChapterEnd.closeEventStream();
+
+		// Closed by the run-end lifecycle event (foldTraces)
+		const atRunEnd = open(harness(kf + '\n' + runEnd + '\n', null)).session;
+		await atRunEnd.seek(BASE + 20);
+		const second = await atRunEnd.getTraces(50);
+		expect(second.open).toEqual([]);
+		const secondById = new Map(second.closed.map((entry) => [entry.id, entry]));
+		expect(secondById.get(1)).toMatchObject({ beginSeq: 1, beginTime: BASE, elapsed: 20 });
+		expect(secondById.get(2)?.elapsed).toBeUndefined();
+		atRunEnd.closeEventStream();
+	});
 });
