@@ -597,9 +597,11 @@ def test_only_terminate_and_pipe_cancel_are_priority_control_frames():
     assert not is_ctrl(json.dumps({'type': 'request', 'seq': 1, 'command': 'rrext_terminate_all'}))
 
 
-async def _run_stream_flood(monkeypatch, frame_count, **limits):
+async def _run_stream_flood(monkeypatch, frame_count, text_payload=None, **limits):
     """
     Saturate the work lane, then send ``frame_count`` stream frames.
+
+    Binary frames by default; text frames carrying ``text_payload`` in their body when it is given.
 
     Returns:
         (handled_stream_seqs, close_calls, transport)
@@ -613,10 +615,21 @@ async def _run_stream_flood(monkeypatch, frame_count, **limits):
         header = json.dumps({'type': 'event', 'seq': seq, 'event': 'rrext_write_stream', 'body': {'streamSeq': seq}})
         return header.encode() + b'\n' + b'x' * 100
 
+    def text_stream(seq):
+        body = {'streamSeq': seq, 'data': text_payload}
+        return json.dumps(
+            {'type': 'event', 'seq': seq, 'event': 'rrext_write_stream', 'body': body}, ensure_ascii=False
+        )
+
     frames = [
         {'type': 'websocket.receive', 'text': json.dumps({'type': 'request', 'seq': 1, 'command': 'rrext_process'})},
         {'type': 'websocket.receive', 'text': json.dumps({'type': 'request', 'seq': 2, 'command': 'rrext_process'})},
-    ] + [{'type': 'websocket.receive', 'bytes': stream(10 + i)} for i in range(frame_count)]
+    ] + [
+        {'type': 'websocket.receive', 'text': text_stream(10 + i)}
+        if text_payload is not None
+        else {'type': 'websocket.receive', 'bytes': stream(10 + i)}
+        for i in range(frame_count)
+    ]
 
     class _FakeServerWS:
         async def receive(self):
@@ -684,6 +697,25 @@ async def test_stream_frames_past_their_byte_budget_close_the_connection(monkeyp
         monkeypatch, 3, max_pending_stream_bytes=frame_size * 2 + 1
     )
     assert close_calls == [(1008, 'Too many queued stream frames on connection')]
+    assert 12 not in handled
+
+
+@pytest.mark.asyncio
+async def test_text_stream_frames_count_their_utf8_bytes_against_the_byte_budget(monkeypatch):
+    """A text stream frame counts its encoded bytes, not its characters: a 3-byte character is 3 bytes of the budget."""
+    payload = '\u20ac' * 200
+    frame = json.dumps(
+        {'type': 'event', 'seq': 10, 'event': 'rrext_write_stream', 'body': {'streamSeq': 10, 'data': payload}},
+        ensure_ascii=False,
+    )
+    # All three frames fit the budget by characters; by bytes they do not
+    budget = len(frame) * 3 + 1
+    assert len(frame.encode('utf-8')) * 3 > budget
+    handled, close_calls, transport = await _run_stream_flood(
+        monkeypatch, 3, text_payload=payload, max_pending_stream_bytes=budget
+    )
+    assert close_calls == [(1008, 'Too many queued stream frames on connection')]
+    assert transport._aborted
     assert 12 not in handled
 
 

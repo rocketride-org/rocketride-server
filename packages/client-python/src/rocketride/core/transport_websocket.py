@@ -1067,7 +1067,10 @@ class TransportWebSocket(TransportBase):
                         continue
 
                     # Stream frames are not refused by the caps above; they have a bound of their own
-                    stream_bytes = max(1, len(data)) if is_stream else 0
+                    # The budget counts bytes, and a text frame's len() counts characters (up to 4 bytes each)
+                    stream_bytes = 0
+                    if is_stream:
+                        stream_bytes = max(1, len(data.encode('utf-8') if isinstance(data, str) else data))
                     if is_stream and (
                         (
                             self._max_pending_stream_frames is not None
