@@ -228,8 +228,7 @@ function subscribe(cb: () => void): () => void {
  * @returns The snapshot for that database.
  */
 export function useSchema(key: string | null): SchemaState {
-	return useSyncExternalStore(
-		subscribe,
-		() => (key ? snapshots[key] ?? IDLE_SCHEMA : IDLE_SCHEMA),
-	);
+	const read = (): SchemaState => (key ? snapshots[key] ?? IDLE_SCHEMA : IDLE_SCHEMA);
+	// The server snapshot lets a test render a view to markup
+	return useSyncExternalStore(subscribe, read, read);
 }

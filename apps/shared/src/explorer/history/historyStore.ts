@@ -778,8 +778,15 @@ export function createHistoryStore<E extends HistoryEntryBase>(options: HistoryS
 			persistNow();
 		},
 
-		useHistory: (key) => useSyncExternalStore(subscribe, () => bag[key] ?? NO_ENTRIES),
-		useRecording: (key) => useSyncExternalStore(subscribe, () => recording[key] ?? true),
+		// The server snapshots let a test render a history view to markup
+		useHistory: (key) => {
+			const read = (): E[] => bag[key] ?? NO_ENTRIES;
+			return useSyncExternalStore(subscribe, read, read);
+		},
+		useRecording: (key) => {
+			const read = (): boolean => recording[key] ?? true;
+			return useSyncExternalStore(subscribe, read, read);
+		},
 		HistoryPrefsBridge,
 	};
 }

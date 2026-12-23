@@ -34,7 +34,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SqlDialect } from '../src/connect';
-import { hasTopLevelKeyword, keywordSites, splitStatements, splitStatementsIn, statementAtOffset, stripSqlComments } from '../src/sql/split';
+import { firstSqlLine, hasTopLevelKeyword, keywordSites, splitStatements, splitStatementsIn, statementAtOffset, stripSqlComments } from '../src/sql/split';
 
 // =============================================================================
 // HELPERS
@@ -500,6 +500,16 @@ describe('stripSqlComments', () => {
 // =============================================================================
 // TOP-LEVEL KEYWORD SEARCH
 // =============================================================================
+
+describe('firstSqlLine', () => {
+	it('titles a statement by its SQL, not by the comments above it', () => {
+		assert.equal(firstSqlLine('-- first statement comment\nSELECT 1 AS aaa', 'postgres'), 'SELECT 1 AS aaa');
+		assert.equal(firstSqlLine('/* a\n   b */\n\n  UPDATE t\n  SET a = 1'), 'UPDATE t');
+		assert.equal(firstSqlLine('# note\nSELECT 2', 'mysql'), 'SELECT 2');
+		// Only a comment: the text itself
+		assert.equal(firstSqlLine('\n/* cut off before the SQL'), '/* cut off before the SQL');
+	});
+});
 
 describe('hasTopLevelKeyword', () => {
 	it('finds a top-level WHERE', () => {

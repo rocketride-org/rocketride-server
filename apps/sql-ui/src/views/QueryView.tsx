@@ -78,7 +78,7 @@ import {
 } from '../sql/failure';
 import type { FailureNotice } from '../sql/failure';
 import { clearExecuteOff, executeGate, gatedControl, learnExecuteOff, useExecuteGate } from '../sql/executeGate';
-import { inferColumnTypes } from '../sql/resultTypes';
+import { inferColumnTypes, resultColumns } from '../sql/resultTypes';
 import { buildCompletionModel } from '../sql/completion';
 import { buildExplain } from '../sql/explain';
 import { invalidateCounts } from '../sql/countCache';
@@ -894,7 +894,7 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 	const columns = useMemo<GridColumnDefinition[]>(() => {
 		const first = rows[0];
 		if (!first) return [];
-		return Object.keys(first).map((key) => {
+		return resultColumns(first).map((key) => {
 			const info = columnTypes[key];
 			return {
 				title: key,

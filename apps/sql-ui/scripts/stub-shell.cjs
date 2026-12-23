@@ -24,11 +24,18 @@
  * the op client and server are the shell's pure toolOps module loaded from
  * source, and `ConnectionManager` is a realm with no connected client.
  *
+ * A few controls are drawn as plain elements, for the components a test
+ * renders to markup.
+ *
  * Loaded via `--require` before tsx starts resolving test files.
  */
 
 const Module = require('module');
 const path = require('path');
+const React = require('react');
+
+// DiagramView imports React Flow's stylesheet, which node cannot execute
+require('../../shared/scripts/stub-css.cjs');
 
 /** The shell's op client and server source: pure, so the stub serves the real one. */
 const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/toolOps.ts');
@@ -36,6 +43,19 @@ const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/compon
 const stub = {
 	// Any style-fragment lookup yields an empty, spreadable object.
 	commonStyles: new Proxy({}, { get: () => ({}) }),
+	// What the rendered components in workbench.test.tsx draw, as in apps/shared's stub
+	Button: ({ title, children }) => React.createElement('button', { type: 'button', title }, children),
+	EmptyState: ({ title }) => React.createElement('strong', null, title),
+	DetailPanel: ({ title, children, footer }) =>
+		React.createElement('div', { role: 'dialog', 'aria-label': title }, children, footer),
+	Section: ({ label, children }) => React.createElement('section', { 'aria-label': label }, children),
+	LabelValue: ({ children }) => React.createElement('div', null, children),
+	StatusBadge: ({ children }) => React.createElement('span', null, children),
+	InputField: () => null,
+	ToggleGroup: () => null,
+	useDebouncedValue: (value) => value,
+	usePrefs: () => ({}),
+	useOptionalWorkspace: () => null,
 	// The shell's typed channel view is a cast: the same channel object.
 	typedToolChannel: (channel) => channel,
 	// A realm with no connected client.
