@@ -1561,6 +1561,107 @@ def test_operator_or_spread_on_an_object_the_script_did_not_create_keeps_the_ite
     assert 'copy.deepcopy(x)' in out['stderr']
 
 
+@pytest.mark.parametrize(
+    'body',
+    [
+        '[x, *_] = h.LISTS',
+        '[[x]] = h.DEEP_LISTS[:1]',
+        '([x], _) = h.DEEP_LISTS',
+        'for [x] in h.DEEP_LISTS:\n    break',
+        'x = [a for [a] in h.DEEP_LISTS][0]',
+        'def f():\n    yield from h.LISTS\nx = next(f())',
+    ],
+)
+def test_list_target_and_yield_from_keep_the_items_refused(stand_in, body):
+    """A list target and ``yield from`` iterate past the unpacking guard unless the transform covers them (#4430)."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nx[0] = 1\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'copy.deepcopy(x)' in out['stderr']
+
+
+def test_yield_from_a_generator_from_outside_keeps_send_throw_close_and_its_return_value():
+    """The item check sits between the two generators without cutting either direction of ``yield from``."""
+    from ai.common import sandbox
+
+    events = []
+
+    def outside():
+        try:
+            events.append((yield 'a'))
+            try:
+                yield 'b'
+            except KeyError:
+                events.append('caught')
+            yield 'c'
+            return 'done'
+        finally:
+            events.append('closed')
+
+    def delegating(value):
+        returned = yield from sandbox._guarded_delegate(value, foreign={id(value): value})
+        events.append(returned)
+
+    generator = delegating(outside())
+    assert next(generator) == 'a'
+    assert generator.send('sent') == 'b'
+    assert generator.throw(KeyError()) == 'c'
+    assert list(generator) == []
+    assert events == ['sent', 'caught', 'closed', 'done']
+
+    events.clear()
+    generator = delegating(outside())
+    next(generator)
+    generator.close()
+    assert events == ['closed']
+
+
+@pytest.mark.parametrize(
+    'thrown',
+    [(KeyError, 'payload'), (StopIteration('payload'),)],
+    ids=['class and value', 'StopIteration'],
+)
+def test_yield_from_an_outside_iterator_without_throw_raises_as_python_does(thrown):
+    """An iterator that takes no exceptions: what is thrown in behaves as it does without the sandbox."""
+    from ai.common import sandbox
+
+    def delegating(value):
+        try:
+            yield from value
+        except Exception as error:
+            yield type(error), error.args
+
+    def outcome(value):
+        generator = delegating(value)
+        next(generator)
+        try:
+            return generator.throw(*thrown)
+        except StopIteration as stop:
+            return 'ended', stop.value
+
+    items = [1]
+    native = outcome(items)
+    assert outcome(sandbox._guarded_delegate(items, foreign={id(items): items})) == native
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('[a, b] = [1, 2]\nresult = a + b', 3),
+        ('[a, *b] = [1, 2, 3]\nresult = b', [2, 3]),
+        ('result = [a + b for [a, b] in [[1, 2]]]', [3]),
+        (
+            'def g():\n    yield 1\n    return 2\ndef f():\n    r = yield from g()\n    yield r\nresult = list(f())',
+            [1, 2],
+        ),
+    ],
+)
+def test_list_target_and_yield_from_on_the_scripts_own_values_still_work(code, expected):
+    """Ordinary use of both forms is unaffected, a delegated generator's return value included."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
 def test_operator_does_not_refuse_an_item_the_operator_itself_drops(stand_in):
     """``h.MODS * 0`` never hands any of MODS's items back (CodeRabbit review of #4428): the module inside MODS
     must not be refused merely for sitting in the foreign operand when the operator itself discards it.
@@ -2415,3 +2516,89 @@ def test_sweep_default_module_hands_out_no_module_or_builtins(module_name):
         if name not in importable:
             reached.append(entry)
     assert reached == [], f'{module_name}: {reached}'
+
+
+@pytest.mark.parametrize(
+    'target',
+    ['[a, b] = count()', 'a, b = count()', '((a, b),) = [count()]', 'for [a, b] in [count()]:\n    pass'],
+)
+def test_fixed_length_unpacking_stops_at_the_first_extra_item(target):
+    """Python takes one item too many and raises; the guard must not try to list an endless iterator first."""
+    code = f'def count():\n    n = 0\n    while True:\n        assert n < 3\n        n += 1\n        yield n\n{target}'
+    out = execute_sandboxed(code)
+    assert 'too many values to unpack' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('whole = [part] = [[1]]\nresult = whole[0] is part', True),
+        ('whole = (part,) = [[1]]\nresult = whole[0] is part', True),
+        (
+            'calls = []\ndef f():\n    calls.append(1)\n    return [1]\nx = [a] = (b,) = f()\nresult = len(calls)',
+            1,
+        ),
+        ('class C:\n    whole = [part] = [1]\nresult = [C.whole, C.part]', [[1], 1]),
+    ],
+)
+def test_chained_unpacking_evaluates_the_right_side_once(code, expected):
+    """``a = [b] = x`` binds every target from the same object."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+@pytest.mark.parametrize('target', ['[first]', '(first,)'])
+def test_with_target_is_bound_before_the_next_context(target):
+    """A later context expression can use the names an earlier one unpacked."""
+    code = (
+        'from contextlib import nullcontext\n'
+        f'with nullcontext([1]) as {target}, nullcontext(first + 1) as second:\n'
+        '    result = second'
+    )
+    out = execute_sandboxed(code, allowed_modules={'contextlib'})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == 2
+
+
+_ENDLESS = 'def count():\n    n = 0\n    while True:\n        assert n < 3\n        n += 1\n        yield n\n'
+
+
+@pytest.mark.parametrize(
+    'statement',
+    ['[[*a]] = [count(), 0]', '[[a], [*b]] = [[1, 2], count()]', '((*a,),) = [count(), 0]'],
+)
+def test_a_length_that_does_not_fit_stops_before_anything_nested_is_iterated(statement):
+    """Python raises without looking inside what comes after: an endless iterator there is never listed."""
+    out = execute_sandboxed(_ENDLESS + statement)
+    assert 'ValueError' in out['stderr'] and 'unpack' in out['stderr']
+
+
+@pytest.mark.parametrize('target', ['[a, [b]]', '(a, (b,))'])
+def test_a_nested_target_is_iterated_after_the_names_before_it_are_bound(target):
+    """The nested value is read when Python reaches its target."""
+    out = execute_sandboxed(f'a = 0\ndef g():\n    yield a\n{target} = [1, g()]\nresult = [a, b]')
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [1, 1]
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'a, *[[x, y]] = [0, h.LISTS[0]]\nx[0] = 1',
+        '*((x,),), = h.LISTS\nx[0] = 1',
+        '*[[x]], z = [h.LISTS[0], 0]\nx[0] = 1',
+        '*(*[[x]],), = h.LISTS\nx[0] = 1',
+        'for a, *((x,),) in [(0, h.LISTS[0])]:\n    x[0] = 1',
+    ],
+)
+def test_a_target_nested_under_a_star_keeps_the_items_refused(stand_in, body):
+    """What a star captures is unpacked again: that unpacking is guarded too (#4430)."""
+    stand_in.LISTS = [[[0]]]
+    if body.startswith('a, *[[x, y]]'):
+        stand_in.LISTS = [[[0], [0]]]
+    before = repr(stand_in.LISTS)
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}', allowed_modules={_STAND_IN})
+    assert _refused(out), out['stderr']
+    assert repr(stand_in.LISTS) == before
+    stand_in.LISTS = [[0]]

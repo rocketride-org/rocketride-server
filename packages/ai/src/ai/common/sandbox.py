@@ -77,6 +77,7 @@ import enum
 import functools
 import importlib
 import inspect
+import itertools
 import re
 import string
 import subprocess
@@ -93,11 +94,11 @@ from RestrictedPython import RestrictingNodeTransformer, compile_restricted, saf
 from RestrictedPython.Eval import default_guarded_getiter
 from RestrictedPython.Guards import (
     full_write_guard,
-    guarded_iter_unpack_sequence,
-    guarded_unpack_sequence,
     safer_getattr,
     safer_getattr_raise,
 )
+
+from RestrictedPython.transformer import copy_locations
 
 from hosting import is_shared_host
 
@@ -1206,6 +1207,63 @@ def _guarded_getiter(
     return _remembering(iter(ob), granted, foreign, admitted)
 
 
+class _Delegate:
+    """
+    What ``yield from`` delegates to when the value is from outside the script.
+
+    Each item it yields, and what it returns, gets the item check and is remembered. ``send``, ``throw`` and
+    ``close`` reach the iterator as they do without the sandbox.
+    """
+
+    def __init__(self, iterator: Any, check: Callable[[Any], Any]) -> None:
+        self._iterator, self._check = iterator, check
+        # Only when the iterator has one: without the attribute, ``yield from`` raises the exception itself
+        throw = getattr(iterator, 'throw', None)
+        if throw is not None:
+            self.throw = functools.partial(self._advance, throw)
+
+    def __iter__(self) -> '_Delegate':
+        return self
+
+    def __next__(self) -> Any:
+        return self._advance(next, self._iterator)
+
+    def send(self, value: Any) -> Any:
+        return self._advance(self._iterator.send, value)
+
+    def close(self) -> None:
+        close = getattr(self._iterator, 'close', None)
+        if close is not None:
+            close()
+
+    def _advance(self, step: Callable, *args: Any) -> Any:
+        try:
+            item = step(*args)
+        except StopIteration as stop:
+            returned = stop.value
+        else:
+            return self._check(item)
+        # Outside the handler: a check that refuses is the script's error, never an end of the iteration
+        raise StopIteration(self._check(returned))
+
+
+def _guarded_delegate(
+    ob: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """``yield from``: a value from outside the script is delegated to through the item check."""
+    if ob is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
+    ob = default_guarded_getiter(ob)
+    if not _not_the_scripts(ob, foreign):
+        return ob
+    check = functools.partial(_outside_item, granted=granted, foreign=foreign, admitted=admitted)
+    return _Delegate(iter(ob), check)
+
+
 def _mark_result_items(
     result: Any, granted: FrozenSet[str], foreign: Dict[int, Any] | None, admitted: Dict[int, ModuleType] | None
 ) -> None:
@@ -1589,13 +1647,131 @@ def _wrapped_call(name: str, args: list, template: ast.AST) -> ast.Call:
     return new_node
 
 
+def _unpack_sequence(it: Any, spec: Dict[str, Any], _getiter_: Callable) -> list:
+    """The items of *it*, through the guard, for Python to unpack into a tuple target.
+
+    It takes no more than Python itself would (RestrictedPython's ``guarded_unpack_sequence`` lists the whole
+    iterable first, so ``a, b = itertools.count()`` never reached the ``ValueError``): only a starred target
+    takes everything. A target nested in this one gets the same guard when Python reaches it, not before, so an
+    earlier name is already bound and a length that does not fit stops the statement where Python stops it.
+    """
+    items = _getiter_(it)
+    ret = list(items if spec['starred'] else itertools.islice(items, spec['min_len'] + 1))
+    _guard_nested_targets(ret, spec, _getiter_)
+    return ret
+
+
+def _guard_nested_targets(values: list, spec: Dict[str, Any], _getiter_: Callable) -> None:
+    """Wrap each of *values* that Python will unpack again, so that unpacking goes through the guard too."""
+    fits = len(values) >= spec['min_len'] if spec['starred'] else len(values) == spec['min_len']
+    if not fits:
+        return  # Python raises before it looks inside any of them
+    for index, child_spec in spec['childs']:
+        values[index] = _Unpacking(values[index], child_spec, _getiter_)
+    if spec['rest'] is not None:
+        # ``*(a, (b, c)) = x``: what the star captures is unpacked again, and RestrictedPython has no spec for it
+        before, after, rest_spec = spec['rest']
+        end = len(values) - after
+        captured = values[before:end]
+        _guard_nested_targets(captured, rest_spec, _getiter_)
+        values[before:end] = captured
+
+
+class _Unpacking:
+    """A value in the place of a nested target: unpacked through the guard when Python unpacks it."""
+
+    __slots__ = ('_value', '_spec', '_getiter')
+
+    def __init__(self, value: Any, spec: Dict[str, Any], _getiter_: Callable) -> None:
+        """Keep *value* and its target's *spec* until then."""
+        self._value, self._spec, self._getiter = value, spec, _getiter_
+
+    def __iter__(self) -> Any:
+        """The guarded items."""
+        return iter(_unpack_sequence(self._value, self._spec, self._getiter))
+
+
+def _iter_unpack_sequence(it: Any, spec: Dict[str, Any], _getiter_: Callable) -> Any:
+    """:func:`_unpack_sequence` for each item of a ``for`` loop or comprehension with a tuple target."""
+    for item in _getiter_(it):
+        yield _unpack_sequence(item, spec, _getiter_)
+
+
 class _SandboxTransformer(RestrictingNodeTransformer):
     """RestrictingNodeTransformer, plus the AST shapes it leaves untouched that still reach a value from outside
     the script without going through any of its guards (#4304): a binary operator (CPython's BINARY_OP opcode
     calls the operand type's own ``__add__`` and friends directly, in C) and a ``*``/``**`` spread in a literal
     or a call (Python unpacks both before any guard runs; a plain ``a, b = x`` unpack is already covered, by
-    RestrictedPython's own ``protect_unpack_sequence``, through ``_getiter_``).
+    RestrictedPython's own ``protect_unpack_sequence``, through ``_getiter_``). That protection looks for a tuple
+    target only, and ``yield from`` delegates in C: both are covered here too (#4430).
     """
+
+    def visit_List(self, node: ast.List) -> Any:
+        node = super().visit_List(node)
+        if not isinstance(node.ctx, ast.Store):
+            return node
+        # ``[a, b] = x`` means exactly ``a, b = x``: as a tuple target it gets protect_unpack_sequence. The children
+        # are visited first, so the statement holding the target (assignment, for, with) sees the tuple.
+        target = ast.Tuple(elts=node.elts, ctx=node.ctx)
+        ast.copy_location(target, node)
+        return target
+
+    def gen_unpack_spec(self, tpl: ast.Tuple) -> ast.Dict:
+        """RestrictedPython's spec, plus whether the target is starred, and the spec of a tuple under the star
+        (see :func:`_unpack_sequence`).
+        """
+        spec = super().gen_unpack_spec(tpl)
+        starred = False
+        rest: ast.expr = ast.Constant(None)
+        for index, element in enumerate(tpl.elts):
+            if isinstance(element, ast.Starred):
+                starred = True
+                if isinstance(element.value, ast.Tuple):
+                    after = len(tpl.elts) - index - 1
+                    inner = self.gen_unpack_spec(element.value)
+                    rest = ast.Tuple(elts=[ast.Constant(index), ast.Constant(after), inner], ctx=ast.Load())
+        spec.keys += [ast.Constant('starred'), ast.Constant('rest')]
+        spec.values += [ast.Constant(starred), rest]
+        return spec
+
+    def visit_Assign(self, node: ast.Assign) -> Any:
+        """RestrictedPython copies the right side's expression into each target of ``a = b, c = x``, which runs it
+        once per target and unpacks the last target first. Python runs it once and assigns left to right.
+        """
+        if len(node.targets) == 1 or not any(isinstance(target, (ast.Tuple, ast.List)) for target in node.targets):
+            return super().visit_Assign(node)
+        node = self.node_contents_visit(node)
+        # A name the script cannot spell (leading underscore), deleted again so a class body does not keep it.
+        name = self.gen_tmp_name()
+        assigns: list = []
+        for target in node.targets:
+            value: ast.expr = ast.Name(name, ast.Load())
+            if isinstance(target, ast.Tuple):
+                value = self.protect_unpack_sequence(target, value)
+            assigns.append(ast.Assign(targets=[target], value=value))
+        store = ast.Assign(targets=[ast.Name(name, ast.Store())], value=node.value)
+        cleanup = ast.Try(body=assigns, handlers=[], orelse=[], finalbody=[self.gen_del_stmt(name)])
+        for new_node in (store, cleanup):
+            copy_locations(new_node, node)
+        return [store, cleanup]
+
+    def visit_With(self, node: ast.With) -> Any:
+        """RestrictedPython moves a tuple target's unpacking into the body, after *every* context expression. So
+        that ``with a() as [x], b(x):`` still binds ``x`` first, such a statement is nested, which means the same.
+        """
+        for index, item in enumerate(node.items[:-1]):
+            if isinstance(item.optional_vars, (ast.Tuple, ast.List)):
+                inner = ast.With(items=node.items[index + 1 :], body=node.body)
+                ast.copy_location(inner, node)
+                node.items = node.items[: index + 1]
+                node.body = [inner]
+                break
+        return super().visit_With(node)
+
+    def visit_YieldFrom(self, node: ast.YieldFrom) -> Any:
+        node = super().visit_YieldFrom(node)
+        node.value = _wrapped_call('_delegate_', [node.value], node.value)
+        return node
 
     def visit_BinOp(self, node: ast.BinOp) -> Any:
         node = super().visit_BinOp(node)
@@ -1805,15 +1981,16 @@ def execute_sandboxed(
         '_getattr_': functools.partial(_guarded_getattr, granted=granted, foreign=foreign, admitted=admitted),
         '_getitem_': functools.partial(_guarded_getitem, granted=granted, foreign=foreign, admitted=admitted),
         '_getiter_': functools.partial(_guarded_getiter, granted=granted, foreign=foreign, admitted=admitted),
+        '_delegate_': functools.partial(_guarded_delegate, granted=granted, foreign=foreign, admitted=admitted),
         # A for loop with a tuple target: each item goes through _getiter_ before it is unpacked
-        '_iter_unpack_sequence_': guarded_iter_unpack_sequence,
+        '_iter_unpack_sequence_': _iter_unpack_sequence,
         '_write_': functools.partial(_guarded_write, foreign=foreign),
         '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
         '_binop_': functools.partial(_guarded_binop, granted=granted, foreign=foreign, admitted=admitted),
         '_getmapping_': functools.partial(_guarded_mapping_spread, granted=granted, foreign=foreign, admitted=admitted),
         '_print_': PrintCollector,
         '_apply_': _apply,
-        '_unpack_sequence_': guarded_unpack_sequence,
+        '_unpack_sequence_': _unpack_sequence,
         '__metaclass__': type,
         '__name__': '<agent_script>',
     }
