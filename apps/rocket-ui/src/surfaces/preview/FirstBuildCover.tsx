@@ -83,8 +83,9 @@ export interface FirstBuild {
  * never covered, and one that was shown is not covered again.
  *
  * @param on - Builder's stage is on; elsewhere the starter page speaks to its reader.
+ * @param unbuilt - The files hold changes the preview does not run yet.
  */
-export function useFirstBuild(on: boolean, appId: string, folder: string | undefined, host: IAppBuilderHost | null): FirstBuild {
+export function useFirstBuild(on: boolean, appId: string, folder: string | undefined, host: IAppBuilderHost | null, unbuilt: boolean): FirstBuild {
 	const chat = useBuildingChat(on, appId);
 	const [starter, setStarter] = useState(false);
 	// true from the starter page until the app is shown
@@ -124,7 +125,7 @@ export function useFirstBuild(on: boolean, appId: string, folder: string | undef
 		shown.current = true;
 		setCovered(false);
 	};
-	const view = covered ? firstBuildView({ starter, ...chat, talked: chat.messages.some((m) => m.sender === 'user'), watch }) : null;
+	const view = covered ? firstBuildView({ starter, ...chat, talked: chat.messages.some((m) => m.sender === 'user'), unbuilt, watch }) : null;
 	const [done, setDone] = useState(false);
 	const finished = on && covered && view === null;
 	useEffect(() => {
@@ -132,7 +133,7 @@ export function useFirstBuild(on: boolean, appId: string, folder: string | undef
 		setDone(true);
 		show();
 	}, [finished]);
-	return { view: on ? view : null, finished: finished || (on && done), steps: buildSteps(chat.messages, chat.running), startedAt: chat.startedAt, canShow: !starter && watch === 'ok', show };
+	return { view: on ? view : null, finished: finished || (on && done), steps: buildSteps(chat.messages, chat.running), startedAt: chat.startedAt, canShow: !starter && !unbuilt && watch === 'ok', show };
 }
 
 // =============================================================================

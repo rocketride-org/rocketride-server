@@ -16,6 +16,7 @@ test('the app shows once its first version is written, built and the turn is ove
 	assert.equal(firstBuildView({ ...at, watch: 'building' }), 'working');
 	assert.equal(firstBuildView({ ...at, watch: 'idle' }), null, 'it never waits for a build that is not running');
 	assert.equal(firstBuildView({ ...at, watch: 'held' }), 'held');
+	assert.equal(firstBuildView({ ...at, unbuilt: true }), 'held', 'written, but the starter page is what runs');
 	assert.equal(firstBuildView({ ...at, starter: true }), 'stopped');
 	assert.equal(firstBuildView({ ...at, starter: true, talked: false, unread: true }), 'unread', 'a refresh does not call a conversation that is loading empty');
 	assert.equal(firstBuildView({ ...at, starter: true, talked: false, unread: true, unloaded: true }), 'unloaded');

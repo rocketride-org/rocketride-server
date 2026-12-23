@@ -466,7 +466,7 @@ const AppBuilderProvider: React.FC<{
 		});
 	}, [client, stored, appId, liveUrl, session, appdevPrefs, reloadPreview]);
 
-	const firstBuild = useFirstBuild(stageOn, appId, storedFolder, host);
+	const firstBuild = useFirstBuild(stageOn, appId, storedFolder, host, unbuilt);
 
 	// ── Live manifest facts for the header ──────────────────────────────
 	// `stored` stays FROZEN on purpose (the dev-session effect keys on its
