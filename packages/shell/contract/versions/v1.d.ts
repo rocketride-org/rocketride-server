@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV1 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-22T23:45:41.442Z
-// Source commit: 9ae32e523cf19583e933d601cb3849f76bbe30e3
+// Generated:     2026-12-23T07:28:11.161Z
+// Source commit: 7e22c1c564cfba9ada793250eba710d3d7928e23
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -729,8 +729,6 @@ export interface ServiceSummary {
      * own. Declared by sources only; a source that declares none is a scan.
      */
     sourceKind?: "request" | "listener" | "scan";
-    /** The most the node can do with any settings; a node that declares none counts as `destructive`. */
-    permission?: "read" | "write" | "destructive";
     /** Tile/card rendering hint for the pipeline editor. */
     tile?: Record<string, unknown>;
     /**
@@ -1380,8 +1378,6 @@ export interface DocFilter {
     nodeId?: string;
     /** Filter to documents from a specific parent file or folder path. */
     parent?: string;
-    /** Only return documents whose parent is one of these paths. An empty list returns none. */
-    parents?: string[];
     /** Filter to documents with names matching this pattern. */
     name?: string;
     /** Only return documents the user has these permission levels for. Respects access controls. */
@@ -3088,8 +3084,6 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
-    /** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
-    tool?: boolean;
     /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
     items?: {
         type: string;
@@ -3107,20 +3101,10 @@ export interface PipeInterfaces {
     name?: string;
     /** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
     teamId?: string;
-    /** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
-    app?: AppPipeRef;
-    /** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
-    runKind?: "dev" | "deploy";
     /** The map. */
     interfaces: PipeInterfaceMap;
     /** What each source is, by its address; absent on a server that predates it. */
     sources?: PipeSourceMap;
-    /**
-     * The most the pipeline can do with any settings: the most permissive of its
-     * nodes'. A node that declares none, one you are not served, and a node a
-     * user published count as `destructive`. Absent on a server that predates it.
-     */
-    permission?: "read" | "write" | "destructive";
     /** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
     parameters?: PipeParameter[];
 }
@@ -5205,6 +5189,28 @@ export interface TASK_STATUS {
     idleLongestSeconds?: number;
     /** Epoch when the longest unused stretch began (0 while none is recorded). */
     idleLongestAt?: number;
+    /**
+     * Run address (`developerId.pipelineId[.source]`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    address?: string;
+    /**
+     * Opaque control id (`=control/<32 hex>`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    controlId?: string;
+    /**
+     * Engine availability projection (`{ availability: 'starting' | 'running' | 'stopped' }`).
+     * Present on status projections; absent on servers that predate it.
+     */
+    engine?: {
+        availability: "starting" | "running" | "stopped";
+    };
+    /**
+     * Engine availability (`'starting' | 'running' | 'stopped'`), matching `engine.availability`.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    engineState?: "starting" | "running" | "stopped";
     /**
      * True when a restart moved this control off its engine and no request has
      * started or joined the engine of its new pipeline yet: the status reads
@@ -8480,7 +8486,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
      * @param options.source - Override pipeline source
      * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
-     * @param options.useExisting - Attach to your run that serves this pipe as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+     * @param options.useExisting - Validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
      * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
@@ -8766,9 +8772,7 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address. `permission` is the
-     * most the pipeline can do (`read`, `write` or `destructive`), the most
-     * permissive of its nodes'.
+     * from its service's declaration, by the same address.
      *
      * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
      *                  `submit()`, and the map covers the whole pipe whichever source is named.

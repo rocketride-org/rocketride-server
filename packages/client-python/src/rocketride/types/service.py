@@ -37,7 +37,8 @@ Usage:
 """
 
 from enum import Flag
-from typing import Any, Dict, List, Literal, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Optional
+from typing_extensions import TypedDict
 
 from .credentials import ScopeShortfall
 
