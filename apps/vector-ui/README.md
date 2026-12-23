@@ -58,8 +58,8 @@ The **Ask** tab sends a question to the pipeline's chat source and shows the
 answer. Press **Ask** or Enter (Shift+Enter starts a new line). The pipeline
 decides how it answers and what it looks up; the page shows what comes back.
 A question holds at most 8,192 characters.
-Each question is asked on its own, without the ones before it, and nothing is
-saved: closing the tab drops the answer.
+Each question is asked on its own, without the ones before it. The answer is
+not saved: closing the tab drops it.
 
 A pipeline without a chat source takes no questions, and the tab says so. For
 one that has both a chat source and a store whose tools are on, see
@@ -71,3 +71,31 @@ Answers are drawn as Markdown written by someone else: images show their
 description and are never loaded, and HTML shows as text. An answer that cannot
 be formatted shows as plain text. If the question is
 refused or fails, the page shows why, and **Try again** sends it again.
+
+### History
+
+Under the box is the list of questions asked on this connection, newest first,
+each with its time. A question joins it once it was answered or failed; one
+whose tab you closed first does not. Click a question to put it back in the
+box; nothing is sent until you press **Ask**. The button on a row deletes that
+question, and **Clear all** deletes the connection's list after asking.
+Deleting a connection deletes its history.
+
+Only the question's text and its time are saved, never the answer. They are
+kept per user on the server you are connected to, in
+`.workspace/rocketride.vector.history.json`: the last 100 questions of each
+connection, with the oldest dropped when the whole file would pass 262,144
+characters. The same question asked twice in a row is one entry.
+
+Two windows can be open at once: each change is made to the file as it is at
+that moment, so both windows' questions are kept and a deleted one stays
+deleted. A window shows the other's changes after its own next change or a
+reload.
+
+If the history cannot be saved or read, a line under its heading says why, and
+asking goes on; the change is tried again with the next one. A file the app
+does not recognise, such as one a newer version wrote, is left as it is.
+
+Only the app reads and writes that file. Where the Ask page is shown outside
+it, as in a dev tool, questions stay in memory until the page is reloaded, and
+the line under the heading says so.

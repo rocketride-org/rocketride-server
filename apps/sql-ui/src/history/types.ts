@@ -29,7 +29,7 @@
 // stored AS TYPED, literal values included.
 // =============================================================================
 
-import type { HistoryEntryBase } from 'shared/explorer';
+import type { HistoryEntryBase, HistoryOutcome } from 'shared/explorer';
 
 export type { HistoryOutcome } from 'shared/explorer';
 
@@ -41,6 +41,9 @@ export type HistoryKind = 'read' | 'write' | 'ddl' | 'tx' | 'other';
 
 /** One statement the user ran on one database. */
 export interface HistoryEntry extends HistoryEntryBase<HistoryKind> {
+	/** Every statement keeps its round trip and how it ended. */
+	ms: number;
+	outcome: HistoryOutcome;
 	/** The statement text as typed (possibly truncated — see `truncated`). */
 	sql: string;
 }

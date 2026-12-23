@@ -13,11 +13,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, Button, EmptyState, commonStyles, useShellConnection } from 'shell';
 import { DEFAULT_HISTORY_LIMITS, announce } from 'shared/explorer';
-import { askQuestion, findChatSource } from '../connect';
+import { askQuestion, findChatSource, recordQuestion } from '../connect';
 import type { SavedVectorConnection } from '../connect';
 import { VectorIcon } from '../icons';
 import Answer from './Answer';
 import Page from './Page';
+import QuestionHistory from './QuestionHistory';
 
 const styles = {
 	column: { maxWidth: 860 } as CSSProperties,
@@ -36,7 +37,7 @@ type Source = { kind: 'reading' } | { kind: 'failed'; message: string } | { kind
 /** The last question and what became of it. */
 type Turn = { question: string } & ({ kind: 'asking' } | { kind: 'failed'; message: string } | { kind: 'answered'; answers: string[] });
 
-/** The longest question sent: the most text the explorers' history keeps of one entry. */
+/** The longest question sent: the most text the history keeps of one entry, so none is stored cut. */
 const MAX_QUESTION_CHARS = DEFAULT_HISTORY_LIMITS.maxTextChars;
 
 /** What a failure says. */
@@ -89,6 +90,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 		const question = text.trim();
 		if (!client || !isConnected || source.kind !== 'found' || !question || question.length > MAX_QUESTION_CHARS || waiting.current) return;
 		const own = {};
+		const at = Date.now();
 		waiting.current = own;
 		setTurn({ question, kind: 'asking' });
 		// A sent question leaves the box, so a second Enter sends nothing; one typed since then stays.
@@ -103,6 +105,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 		if (waiting.current !== own) return;
 		waiting.current = null;
 		setTurn(next);
+		recordQuestion(conn.id, question, at);
 		if (next.kind === 'answered') announce(next.answers.length > 0 ? `${conn.name} answered.` : `${conn.name} returned no answer.`);
 	};
 
@@ -147,6 +150,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 						{turn.kind === 'answered' && turn.answers.map((answer, idx) => <div key={idx} style={styles.answer}><Answer content={answer} /></div>)}
 					</div>
 				)}
+				<QuestionHistory conn={conn} onChoose={(question) => { setDraft(question); box.current?.focus(); }} onEmpty={() => box.current?.focus()} />
 			</>
 		);
 	}

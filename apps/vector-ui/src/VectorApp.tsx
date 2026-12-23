@@ -13,7 +13,10 @@ import type { CSSProperties } from 'react';
 import { AppLayout, DocSplitLayout, DocTabs, EmptyState, commonStyles, useShellConnection } from 'shell';
 import type { Documents, ShellAppProps } from 'shell';
 import { LiveRegion, parseEditorDocKey } from 'shared/explorer';
-import { loadSavedConnections, resetSavedConnections, useSavedConnections, useSavedConnectionsStatus } from './connect';
+import {
+	closeHistory, loadHistory, loadSavedConnections, resetSavedConnections,
+	useSavedConnections, useSavedConnectionsStatus,
+} from './connect';
 import ConnectionEditor from './components/ConnectionEditor';
 import ConnectionView from './components/ConnectionView';
 import { activeConnectionId, closeDocument, connectionIdFromUri, createDocs, destroyDocs, openConnection, syncDocuments } from './docs';
@@ -48,13 +51,16 @@ const VectorApp: React.FC<ShellAppProps> = () => {
 		setDocs(createDocs());
 		return () => {
 			resetSavedConnections();
+			closeHistory();
 			destroyDocs();
 			setDocs(null);
 		};
 	}, []);
 
 	useEffect(() => {
-		if (isConnected && client) void loadSavedConnections(client);
+		if (!isConnected || !client) return;
+		void loadSavedConnections(client);
+		loadHistory(client);
 	}, [isConnected, client]);
 
 	const sidebar = useMemo(() => <VectorSidebar />, []);
