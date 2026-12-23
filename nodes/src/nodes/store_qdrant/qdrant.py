@@ -35,7 +35,6 @@ depends(requirements)
 # Load what we need
 from typing import List, Callable, Dict, Any, Mapping
 from uuid import uuid4
-import sys
 import numpy as np
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -560,7 +559,6 @@ class Store(DocumentStoreBase):
             points = []
 
         sum_size = 0
-        cur_size = 0
         # For each document
         for chunk in chunks:
             # Get the embedding
@@ -574,14 +572,14 @@ class Store(DocumentStoreBase):
             tmp_struct = PointStruct(
                 id=str(uuid4()), vector=embedding, payload={'content': chunk.page_content, 'meta': chunk.metadata}
             )
-            cur_size = sys.getsizeof(tmp_struct)
-            sum_size += cur_size
-            points.append(tmp_struct)
+            cur_size = self.estimatePayloadBytes(chunk.page_content, chunk.metadata, embedding)
 
-            if (len(points) >= 500) or (sum_size + cur_size > self.payload_limit):
+            if points and (len(points) >= 500 or sum_size + cur_size > self.payload_limit):
                 flush()
-                cur_size = 0
                 sum_size = 0
+
+            points.append(tmp_struct)
+            sum_size += cur_size
 
         # Flush any stragglers
         flush()

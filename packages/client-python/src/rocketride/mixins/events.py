@@ -400,8 +400,9 @@ class EventMixin(DAPClient):
             client = RocketRideClient(uri, auth, on_disconnected=my_disconnect_handler)
         """
         # The next connect restores every monitor, so no restore retry or
-        # reconcile outlives the connection
+        # reconcile outlives the connection; open DataPipes also end with it
         self._end_monitor_session()
+        self._clear_sse_pipe_callbacks()
         told, self._caller_connected = self._caller_connected, False
         if told and self._caller_on_disconnected is not None:
             try:
@@ -619,13 +620,22 @@ class EventMixin(DAPClient):
 
         return unsubscribe
 
-    def _register_sse_pipe(self, trace_id: str, callback: Callable) -> None:
+    def _register_sse_pipe(self, trace_id: str, callback: Callable, *, session: Optional[int] = None) -> None:
         """Register a pipe-scoped SSE callback under its request tree's traceId. Called by DataPipe after open()."""
+        if session is not None and session != getattr(self, '_sse_pipe_session', 0):
+            return
         self._sse_pipe_callbacks[trace_id] = callback
 
     def _unregister_sse_pipe(self, trace_id: str) -> None:
         """Remove a pipe-scoped SSE callback by its request tree's traceId. Called by DataPipe after close()."""
         self._sse_pipe_callbacks.pop(trace_id, None)
+
+    def _clear_sse_pipe_callbacks(self) -> None:
+        """Clear all open DataPipe SSE callbacks when the session or transport ends."""
+        self._sse_pipe_session = getattr(self, '_sse_pipe_session', 0) + 1
+        callbacks = getattr(self, '_sse_pipe_callbacks', None)
+        if callbacks is not None:
+            callbacks.clear()
 
     def _register_sse_request(self, request_seq: int, callback: Callable) -> None:
         """Register a request-scoped SSE callback under the request's own number, before the request is sent."""
@@ -898,6 +908,8 @@ class EventMixin(DAPClient):
             types: Event types to subscribe to (e.g. ``['summary', 'flow']``).
         """
         key_str = self._monitor_key_to_string(key)
+        if not types:
+            return
         ref_counts = self._monitor_keys.get(key_str)
         if ref_counts is None:
             ref_counts = {}
@@ -974,6 +986,8 @@ class EventMixin(DAPClient):
             types: Event types to unsubscribe from.
         """
         key_str = self._monitor_key_to_string(key)
+        if not types:
+            return
         ref_counts = self._monitor_keys.get(key_str)
         # A set_events replacement of the key in flight replays this remove if it is refused
         journal = self._set_events_journal(key_str)
