@@ -91,11 +91,9 @@ export function loadRefreshTools(): Promise<RefreshTools> {
 			import('../../../../node_modules/react-refresh/cjs/react-refresh-babel.development.js'),
 			import('../../../../node_modules/react-refresh/cjs/react-refresh-runtime.development.js'),
 		]).then(([babel, refreshBabel, runtime]) => {
-			// step: expose the runtime for the instrumented preludes (blob
-			// modules execute in THIS realm, so this window is theirs)
-			(window as unknown as Record<string, unknown>)[RUNTIME_GLOBAL] = runtime;
-
 			const attach = (previewWindow: Window): void => {
+				// step: expose the runtime for the instrumented preludes, in the window the app's modules run in
+				(previewWindow as unknown as Record<string, unknown>)[RUNTIME_GLOBAL] = runtime;
 				// Late attach by contract: the recorded hook hands the runtime
 				// the renderer react-dom injected at preview boot.
 				runtime.injectIntoGlobalHook(previewWindow);

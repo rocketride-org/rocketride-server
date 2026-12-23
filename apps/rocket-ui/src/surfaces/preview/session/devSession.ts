@@ -77,7 +77,7 @@ import { isTextFile } from './appFiles';
 import { readAppImageDataUri, readAppPackage, readAppText } from './appStore';
 import type { PackageJsonLike } from 'shared/tools/appdev';
 import { fetchPlatformTypeLibs } from './typesFeed';
-import { linkModules, revokeLink, ensureLexer } from './linker';
+import { importInPreview, linkModules, revokeLink, ensureLexer } from './linker';
 import type { LinkModule, LinkResult } from './linker';
 import { linkResolvedDependencies, lockFilePath, relinkDependencies, resolveDependencies } from './deps';
 import type { DependencyResolution, DependencySet } from './deps';
@@ -1642,7 +1642,7 @@ export class WebDevSession {
 				}
 			}
 
-			// step: instrument every .tsx module for Fast Refresh in this realm; the rest link as read
+			// step: instrument every .tsx module for Fast Refresh; the rest link as read
 			const linkInputs = new Map<string, LinkModule>();
 			for (const [path, source] of sources) {
 				linkInputs.set(path, this.refresh && path.endsWith('.tsx') ? this.refresh.instrument(source.js, path, source.map, this.sessionId) : source);
@@ -1658,7 +1658,7 @@ export class WebDevSession {
 				modules: linkInputs,
 				entryPath: ENTRY_PATH,
 				scope,
-				cssDocument: win.document,
+				previewWindow: win,
 				resolveDependency: deps.resolve,
 			});
 			// step: a relink's diagnostics belong to the approved files, not the models the editor shows
@@ -1683,7 +1683,14 @@ export class WebDevSession {
 				this.loadedLink = Math.max(this.loadedLink, link);
 				this.poke();
 			};
-			api.registerLocalApp(this.appId, () => import(/* webpackIgnore: true */ entryUrl).then((m: { default?: unknown }) => m.default ?? m).finally(loaded), this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId });
+			api.registerLocalApp(
+				this.appId,
+				() =>
+					importInPreview(win, entryUrl)
+						.then((m) => m.default ?? m)
+						.finally(loaded),
+				this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId }
+			);
 			api.invalidateApp(this.appId);
 			this.revisions++;
 			this.mounted = true;
@@ -1710,7 +1717,8 @@ export class WebDevSession {
 	private async hotSwap(path: string, emitted: { js: string; map?: string }): Promise<boolean> {
 		const last = this.lastLink;
 		const refresh = this.refresh;
-		if (!last || !refresh) return false;
+		const win = this.previewWindow;
+		if (!last || !refresh || !win) return false;
 		try {
 			const instrumented = refresh.instrument(emitted.js, path, emitted.map, this.sessionId);
 			// step: single-module relink against the existing graph
@@ -1726,15 +1734,16 @@ export class WebDevSession {
 				modules: new Map([...this.buildResolutionMap(), ...single]),
 				entryPath: path,
 				preLinked: new Map([...last.moduleUrls].filter(([p]) => p !== path)),
-				scope: (this.previewWindow as unknown as { __rrShellDev: { getShareScope: () => Record<string, unknown> } }).__rrShellDev.getShareScope(),
-				cssDocument: this.previewWindow?.document ?? null,
+				scope: (win as unknown as { __rrShellDev: { getShareScope: () => Record<string, unknown> } }).__rrShellDev.getShareScope(),
+				previewWindow: win,
 				resolveDependency: this.deps?.resolve ?? (() => null),
 			});
-			if (result.errors.length > 0 || !result.entryUrl) {
+			// a rebuild that landed meanwhile replaced the graph this link binds to
+			if (result.errors.length > 0 || !result.entryUrl || this.lastLink !== last) {
 				revokeLink(result.blobUrls);
 				return false;
 			}
-			await import(/* webpackIgnore: true */ result.entryUrl);
+			await importInPreview(win, result.entryUrl);
 			refresh.performRefresh();
 			this.revisions++;
 			this.setWatch({ state: 'ok', durationMs: 0, target: 'hot refresh' });
