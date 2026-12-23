@@ -146,7 +146,7 @@ const styles: Record<string, React.CSSProperties> = {
 		borderRadius: 8,
 		background: 'var(--rr-bg-paper)',
 		padding: '13px 15px',
-		boxShadow: '0 1px 3px rgba(30,40,55,0.06)',
+		boxShadow: '0 1px 3px var(--rr-shadow-widget)',
 		flexShrink: 0,
 		// Column layout so the action row can pin to the card's BOTTOM —
 		// cards vary in content (message, chip count) but the rail stretches

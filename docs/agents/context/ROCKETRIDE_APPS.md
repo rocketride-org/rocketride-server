@@ -1844,16 +1844,19 @@ tokens needs no theme-specific code.
 | Variable | Purpose |
 |---|---|
 | `--rr-bg-default` / `--rr-bg-paper` | Main / card-panel backgrounds |
-| `--rr-bg-surface` / `--rr-bg-surface-alt` | Raised / alternate surfaces |
+| `--rr-bg-panel` / `--rr-bg-card` | Floating panel (sheet, menu) / tile or card inside it |
+| `--rr-bg-surface-alt` | Alternate (recessed) surface |
 | `--rr-bg-widget` / `--rr-bg-input` | Widget-toolbar / input backgrounds |
 | `--rr-bg-list-hover` / `--rr-bg-list-active` | List row hover/active |
 | `--rr-text-primary` / `--rr-text-secondary` / `--rr-text-disabled` / `--rr-text-link` | Text colors |
 | `--rr-brand` / `--rr-accent` / `--rr-accent-faded` | Brand and accent colors |
 | `--rr-border` / `-hover` / `-focus` / `-input` | Border colors |
 | `--rr-color-success` / `-warning` / `-error` / `-info` | Semantic status colors |
+| `--rr-scm-added` / `-modified` / `-deleted` | Source-control change colors (file decorations, diff lines) |
 | `--rr-font-family`, `--rr-font-size` / `-sm` / `-xs` | Primary font and sizes |
 | `--rr-icon-color` | Default icon tint |
 | `--rr-chart-blue` … `--rr-chart-red` | Categorical chart palette (blue, green, yellow, purple, orange, red) |
+| `--rr-chart-1` … `--rr-chart-20` | Numbered series for charts with many categories; series index n takes `--rr-chart-(n mod 20 + 1)` |
 
 There is no monospace token — use a fallback stack:
 `fontFamily: 'var(--rr-font-mono, Consolas, monospace)'`.

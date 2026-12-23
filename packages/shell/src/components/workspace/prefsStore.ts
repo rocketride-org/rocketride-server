@@ -81,7 +81,7 @@ export interface ShellPrefsMap {
 	firstUse?: FirstUseRecord;
 	/** How the Desktop draws its tiles: 'cards' (Details, the default) or 'icons'. */
 	desktopTiles?: 'cards' | 'icons';
-	/** The Desktop's wallpaper, by id (modules/desktop/wallpapers.ts); absent or unknown means Plain. */
+	/** The Desktop's wallpaper, by id (shared's components/desktop/wallpapers.ts); absent or unknown means Plain. */
 	desktopWallpaper?: string;
 	/** When the bell was last opened, per workspace: org id -> epoch seconds. */
 	bellSeenAt?: Record<string, number>;
