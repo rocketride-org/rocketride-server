@@ -48,7 +48,7 @@ const ConnectionView: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => 
 					activeId={page}
 					panels={{
 						overview: { content: <Overview conn={conn} /> },
-						documents: { content: opened.has('documents') && <DocumentsPage key={store} conn={conn} turn={turn} /> },
+						documents: { content: opened.has('documents') && <DocumentsPage key={store} conn={conn} turn={turn} onChanged={changed} /> },
 						trash: { content: opened.has('trash') && <TrashPage key={store} conn={conn} turn={turn} onChanged={changed} /> },
 					}}
 				/>

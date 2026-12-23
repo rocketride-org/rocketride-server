@@ -68,8 +68,10 @@ const CLIENT = {
 export const elements = (): FakeElement[] => elementsUnder(world.page.document.body);
 export const text = (): string => world.page.document.body.textContent;
 export const role = (name: string): FakeElement[] => elements().filter((e) => e.getAttribute('role') === name);
-/** Each row's cells. */
-export const rows = (): string[][] => role('row').map((row) => elementsUnder(row).filter((e) => e.getAttribute('role') === 'gridcell').map((cell) => cell.textContent));
+/** The cells of a row that hold a value, not the one with its box. */
+export const cellsOf = (row: FakeElement): FakeElement[] => elementsUnder(row).filter((e) => e.getAttribute('role') === 'gridcell' && !elementsUnder(e).some((inner) => inner.tagName === 'INPUT'));
+/** The values of each row. */
+export const rows = (): string[][] => role('row').map((row) => cellsOf(row).map((cell) => cell.textContent));
 /** The calls of one tool. */
 export const callsOf = (tool: string): ToolCall[] => world.calls.filter((c) => c.tool === tool);
 /** The buttons with this name; one that says why it is disabled carries the reason as hidden text after it. */

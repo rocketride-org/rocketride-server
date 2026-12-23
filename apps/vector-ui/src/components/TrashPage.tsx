@@ -15,10 +15,10 @@ import type { CSSProperties } from 'react';
 import { Banner, Button, EmptyState, useShellConnection } from 'shell';
 import { announce } from 'shared/explorer';
 import type { ExplorerClient } from 'shared/explorer';
-import { DOCUMENTS_PER_PAGE, readDocuments, restoreDocuments } from '../connect';
+import { DOCUMENTS_PER_PAGE, moveDocuments, readDocuments } from '../connect';
 import type { DocumentPage, SavedVectorConnection, VectorDocument } from '../connect';
 import { VectorIcon } from '../icons';
-import DocumentGrid, { positionOf, saidOf } from './DocumentGrid';
+import DocumentGrid, { countOf, positionOf, saidOf } from './DocumentGrid';
 import Page from './Page';
 import { Pager, offsetAfter, usePagedRead, useSaid } from './paging';
 import { READ_ONLY, useWriteAccess } from './useWriteAccess';
@@ -71,8 +71,8 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; turn: number; onChanged
 		setFailure('');
 		setDone('');
 		try {
-			if (await restoreDocuments(client, conn, [...ids])) {
-				const sentence = `${ids.size} ${ids.size === 1 ? 'document' : 'documents'} restored.`;
+			if (await moveDocuments(client, conn, 'restore', [...ids])) {
+				const sentence = `${countOf(ids.size)} restored.`;
 				setPicked(null);
 				setDone(sentence);
 				announce(sentence);
