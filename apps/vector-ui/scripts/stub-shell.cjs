@@ -36,7 +36,12 @@ const DocTabs = ({ docs, groupId }) => {
 const DocSplitLayout = ({ docs, renderPane }) =>
 	h('div', null, Object.keys(docs.getState().groups).map((id) => h(React.Fragment, { key: id }, renderPane(id))));
 
+/** The shared stand-in button, handing out its element as the real one does. */
+const drawButton = shell.Button;
+const Button = React.forwardRef((props, ref) => React.cloneElement(drawButton(props), { ref }));
+
 Object.assign(shell, {
+	Button,
 	useShellConnection: () => {
 		const client = globalThis.__shellTestClient ?? null;
 		return { client, isConnected: client !== null };

@@ -31,6 +31,7 @@ const FAQ = { ...DOCS, id: 'v3', name: 'FAQ', storeNodeId: 'rrvector_2' };
 // What a live rocketride_vector node answers: `count` is rows, one of them the store's own.
 const STATS = { success: true, count: 1235, document_count: 1234, model: 'multi-qa-MiniLM', vector_size: 384 };
 const WRITES_ON = { success: false, error: 'soft_delete requires a non-empty "object_ids" array' };
+const WRITES_OFF = { success: false, error: 'writes through tools are off' };
 const VECTORS = [{ nodeId: 'rrvector_1', name: 'Documents' }, { nodeId: 'rrvector_2', name: 'Questions' }];
 
 interface ToolCall { address: string; nodeId: string; tool: string; input: unknown }
@@ -101,6 +102,19 @@ const press = (label: string, nth = 0): Promise<void> => {
 
 /** The nodes `stats` was asked of, in order. */
 const statsCalls = (): string[] => calls.filter((c) => c.tool === 'stats').map((c) => c.nodeId);
+
+/** The write probes, in order. */
+const probes = (): ToolCall[] => calls.filter((c) => c.tool === 'soft_delete');
+const badge = (): boolean => /Read-only/.test(text());
+/** A node with its figures whose write tools are off. */
+const readOnly = (call: ToolCall): unknown => (call.tool === 'stats' ? STATS : WRITES_OFF);
+/** Binds Docs to the pipeline's other store node. */
+async function rebind(): Promise<void> {
+	await press('Edit Docs');
+	await press('Select');
+	await press('Use', 1);
+	await press('Save');
+}
 
 /** The connection form's name field: the one text field that is not the picker's. */
 const nameField = (): FakeElement => elements().find((e) => e.tagName === 'INPUT' && e.getAttribute('placeholder') === 'Defaults to the node name')!;
@@ -210,17 +224,124 @@ describe('the overview', () => {
 		assert.doesNotMatch(text(), /1,?235|No documents/);
 	});
 
-	it('shows Read-only when the write tools are absent, asking once with an empty list', async () => {
+	it('says Not known, not Not set yet, when the store has rows but could not read its model and size', async () => {
+		answer = (call) => (call.tool === 'stats' ? { ...STATS, model: '', vector_size: 0 } : WRITES_ON);
+		await open([DOCS]);
+		await press('Docs');
+		assert.match(text(), /1,234Documents.*Not knownEmbedding model.*Not knownVector size/);
+	});
+
+	it('Read-only follows the node: each read asks again, with an empty list', async () => {
+		answer = readOnly;
+		await open([DOCS]);
+		await press('Docs');
+		assert.ok(badge());
+		answer = (call) => (call.tool === 'stats' ? STATS : WRITES_ON);
+		await press('Refresh');
+		assert.ok(!badge(), 'writes were turned on');
+		answer = readOnly;
+		await press('Refresh');
+		assert.ok(badge(), 'and off again');
+		assert.deepEqual(probes().map((c) => c.input), Array(3).fill({ object_ids: [] }));
+	});
+
+	it('a node that could not say is asked again on Refresh', async () => {
+		answer = (call) => { if (call.tool === 'stats') return STATS; throw new Error('timed out'); };
+		await open([DOCS]);
+		await press('Docs');
+		assert.ok(!badge());
+		answer = readOnly;
+		await press('Refresh');
+		assert.ok(badge());
+	});
+
+	it('a failed Refresh takes the badge and the figures with it, also while Try again reads', async () => {
+		answer = readOnly;
+		await open([DOCS]);
+		await press('Docs');
+		answer = () => { throw new Error('gone'); };
+		await press('Refresh');
+		assert.deepEqual(alerts(), ['gone']);
+		assert.ok(!badge());
+		answer = () => new Promise(() => undefined);
+		await press('Try again');
+		assert.ok(!badge());
+		assert.match(text(), /Loading…/);
+		assert.doesNotMatch(text(), /1,234/);
+	});
+
+	it('the badge is never shown beside figures it was not asked after, nor by a late answer', async () => {
+		const probe: Array<(value: unknown) => void> = [];
+		answer = (call) => (call.tool === 'stats' ? STATS : new Promise((resolve) => probe.push(resolve)));
+		await open([DOCS]);
+		await press('Docs');
+		await act(() => probe[0]!(WRITES_OFF));
+		assert.ok(badge());
+		await press('Refresh');
+		assert.ok(!badge(), 'new figures wait for their own answer');
+		await press('Refresh');
+		await act(() => probe[2]!(WRITES_OFF));
+		await act(() => probe[1]!(WRITES_ON));
+		assert.ok(badge(), 'the earlier question answers last and changes nothing');
+	});
+
+	it('a connection bound to another node shows nothing of the old one', async () => {
+		answer = (call) => (call.nodeId === 'rrvector_1' ? readOnly(call) : new Promise(() => undefined));
+		await open([DOCS]);
+		await press('Docs');
+		assert.ok(badge());
+		await rebind();
+		assert.deepEqual(statsCalls(), ['rrvector_1', 'rrvector_2']);
+		assert.ok(!badge());
+		assert.match(text(), /Loading…/);
+		assert.doesNotMatch(text(), /1,234/);
+	});
+
+	it('a late failure of the old node is not shown for the new one', async () => {
+		let fail!: (err: Error) => void;
 		answer = (call) => {
-			if (call.tool === 'stats') return STATS;
-			throw new Error('No handler found for tool "soft_delete" on node "rrvector_1"');
+			if (call.nodeId !== 'rrvector_1') return call.tool === 'stats' ? STATS : WRITES_ON;
+			return new Promise((_resolve, reject) => { fail = reject; });
 		};
 		await open([DOCS]);
 		await press('Docs');
-		assert.match(text(), /Read-only/);
+		await rebind();
+		await act(() => fail(new Error('old node gone')));
+		assert.deepEqual(alerts(), []);
+		assert.match(text(), /1,234Documents/);
+	});
+
+	it('Refresh is disabled while it reads, then has the focus back unless it moved on', async () => {
+		await open([DOCS]);
+		await press('Docs');
+		let land!: (stats: unknown) => void;
+		answer = (call) => (call.tool === 'stats' ? new Promise((resolve) => { land = resolve; }) : WRITES_ON);
 		await press('Refresh');
-		assert.deepEqual(calls.filter((c) => c.tool !== 'stats').map((c) => [c.tool, c.input]), [['soft_delete', { object_ids: [] }]]);
-		assert.match(text(), /Read-only/);
+		assert.ok(isDisabled(buttons('Refresh')[0]));
+		// A browser takes the focus from a button that is disabled; the stand-in document does not.
+		page.document.focused = null;
+		await act(() => land(STATS));
+		assert.ok(!isDisabled(buttons('Refresh')[0]));
+		assert.ok(page.document.activeElement === buttons('Refresh')[0]);
+
+		await press('Refresh');
+		buttons('Edit Docs')[0]!.focus();
+		await act(() => land(STATS));
+		assert.ok(page.document.activeElement === buttons('Edit Docs')[0]);
+
+		// A read nobody pressed for takes none.
+		page.document.focused = null;
+		await reconnect({});
+		await act(() => land(STATS));
+		assert.ok(page.document.activeElement === page.document.body);
+	});
+
+	it('the first read takes no focus, and one document is announced as one', async () => {
+		answer = (call) => (call.tool === 'stats' ? { ...STATS, document_count: 1 } : WRITES_ON);
+		await open([DOCS]);
+		await press('Docs');
+		assert.equal(getAnnouncement().text, 'Docs: 1 document.');
+		assert.ok(page.document.activeElement === page.document.body);
 	});
 
 	it('a failed read shows the reason, and Try again reads once more', async () => {
@@ -254,10 +375,7 @@ describe('the overview', () => {
 		answer = (call) => (call.tool === 'stats' ? new Promise((resolve) => land.set(call.nodeId, resolve)) : WRITES_ON);
 		await open([DOCS]);
 		await press('Docs');
-		await press('Edit Docs');
-		await press('Select');
-		await press('Use', 1);
-		await press('Save');
+		await rebind();
 		await act(() => land.get('rrvector_2')!({ ...STATS, document_count: 7 }));
 		await act(() => land.get('rrvector_1')!(STATS));
 		assert.match(text(), /7Documents/);

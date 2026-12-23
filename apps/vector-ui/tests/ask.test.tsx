@@ -8,7 +8,7 @@
  * question goes, what an answer may load, and every way it can not arrive.
  */
 
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import React from 'react';
@@ -69,6 +69,12 @@ const act = (step: () => unknown): Promise<void> => React.act(async () => {
 });
 const show = (conn: typeof DOCS): Promise<void> => act(() => root.render(<ConnectionView conn={conn} />));
 const type = (value: string): Promise<void> => act(() => propsOf(box()!).onChange!({ target: { value } }));
+const connect = (client: typeof CLIENT | null): void => { (globalThis as { __shellTestClient?: unknown }).__shellTestClient = client; };
+/** Runs a step whose error is caught on the page: React prints it as well. */
+async function quietly(step: () => Promise<void>): Promise<void> {
+	const print = mock.method(console, 'error', () => undefined);
+	try { await step(); } finally { print.mock.restore(); }
+}
 /** Types a question and presses Ask. */
 async function ask(question: string): Promise<void> {
 	await type(question);
@@ -84,7 +90,7 @@ beforeEach(() => {
 	reply = () => answers('Green.');
 	realFetch = globalThis.fetch;
 	globalThis.fetch = (async (url: unknown) => { fetched.push(url); throw new Error('no network'); }) as typeof fetch;
-	(globalThis as { __shellTestClient?: unknown }).__shellTestClient = CLIENT;
+	connect(CLIENT);
 	const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
 	root = createRoot(page.document.body.appendChild(page.document.createElement('div')) as unknown as HTMLElement);
 });
@@ -130,16 +136,21 @@ describe('asking', () => {
 	});
 
 	it('Enter asks; Shift+Enter, a blank question and a second press while waiting do not', async () => {
-		const enter = (shiftKey: boolean): Promise<void> => act(() => propsOf(box()!).onKeyDown!({ key: 'Enter', shiftKey, nativeEvent: { isComposing: false }, preventDefault() {} }));
+		const enter = (shiftKey: boolean, isComposing = false): Promise<void> => act(() => propsOf(box()!).onKeyDown!({ key: 'Enter', shiftKey, nativeEvent: { isComposing }, preventDefault() {} }));
 		reply = () => new Promise(() => undefined);
 		await show(DOCS);
 		await enter(false);
 		await type('One?');
 		await enter(true);
-		assert.equal(asked.length, 0);
+		await enter(false, true);
+		assert.equal(asked.length, 0, 'an Enter that picks a character of an input method is not a send');
 		await enter(false);
 		assert.match(text(), /Waiting for the answer/);
+		assert.equal(getAnnouncement().text, 'Waiting for the answer…');
 		await enter(false);
+		await type('Two?');
+		await enter(false);
+		assert.ok(send().getAttribute('disabled') !== null, 'nor does the button');
 		assert.equal(asked.length, 1);
 	});
 
@@ -151,6 +162,7 @@ describe('asking', () => {
 		reply = () => ({ name: 'q', path: '', objectId: 'o' });
 		await ask('And now?');
 		assert.match(text(), /returned no answer/);
+		assert.equal(getAnnouncement().text, 'Docs returned no answer.');
 		assert.doesNotMatch(text(), /First\./);
 	});
 
@@ -160,9 +172,100 @@ describe('asking', () => {
 		await ask('Text?');
 		assert.match(text(), /Plain\./);
 	});
+
+	it('prefers the answers lane to the text lane, and drops empty answers', async () => {
+		reply = () => ({ name: 'q', path: '', objectId: 'o', result_types: { text: 'text', reply: 'answers' }, text: ['Input.'], reply: ['Green.'] });
+		await show(DOCS);
+		await ask('Both lanes?');
+		assert.match(text(), /Green\./);
+		assert.doesNotMatch(text(), /Input\./);
+		reply = () => answers('', '  ');
+		await ask('Blank?');
+		assert.match(text(), /returned no answer/);
+	});
+
+	it('asks the first of several chat sources', async () => {
+		interfaces = (address) => ({ interfaces: { ...pipe(address, 'chat_1').interfaces, ...pipe(address, 'chat_2').interfaces } });
+		await show(DOCS);
+		await ask('Who?');
+		assert.deepEqual(asked.map((a) => a.token), ['acme.kb.chat_1']);
+	});
+
+	it('a sent question leaves the box; one typed meanwhile stays', async () => {
+		let land!: (result: unknown) => void;
+		reply = () => new Promise((resolve) => { land = resolve; });
+		await show(DOCS);
+		await ask('One?');
+		assert.equal(propsOf(box()!).value as unknown, '');
+		assert.ok(page.document.activeElement === box(), 'the box has the focus, not the disabled button');
+		await type('Two?');
+		await act(() => land(answers('Green.')));
+		assert.equal(propsOf(box()!).value as unknown, 'Two?');
+	});
+
+	it('a question over 8,192 characters is not sent, and the page says why', async () => {
+		await show(DOCS);
+		await type(` ${'x'.repeat(8193)} `);
+		assert.match(text(), /too long: 8,193 characters, and at most 8,192 are sent/);
+		assert.ok(send().getAttribute('disabled') !== null);
+		await act(() => propsOf(box()!).onKeyDown!({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: false }, preventDefault() {} }));
+		assert.equal(asked.length, 0);
+		await type(` ${'x'.repeat(8192)} `);
+		assert.doesNotMatch(text(), /too long/);
+		await act(() => send().click());
+		assert.equal(asked.length, 1);
+	});
+
+	it('an answer nested past 100 levels is shown as plain text without being drawn', async () => {
+		await show(DOCS);
+		for (const nested of ['>'.repeat(5000), '>'.repeat(101), `Text\n\n${'- '.repeat(101)}a`, `${'1. > '.repeat(51)}a`]) {
+			reply = () => answers(nested);
+			await ask('Nest?');
+			assert.match(text(), /could not be formatted/);
+			assert.ok(text().includes(nested));
+			assert.ok(!elements().some((e) => ['BLOCKQUOTE', 'LI'].includes(e.tagName)));
+		}
+		reply = () => answers(`${'>'.repeat(100)}a\n\n${'-'.repeat(300)}`);
+		await ask('Less?');
+		assert.doesNotMatch(text(), /could not be formatted/);
+	});
+
+	it('an answer the renderer fails on shows as plain text, and the page goes on', async () => {
+		const nested = `${'*'.repeat(5000)}a${'*'.repeat(5000)}`;
+		reply = () => answers(nested, 'Fine.');
+		await show(DOCS);
+		await quietly(() => ask('Nest?'));
+		assert.match(text(), /could not be formatted/);
+		assert.ok(text().includes(nested));
+		assert.match(text(), /Fine\./);
+		reply = () => answers('**Green.**');
+		await ask('Again?');
+		assert.doesNotMatch(text(), /could not be formatted/);
+		assert.ok(elements().some((e) => e.tagName === 'STRONG'));
+	});
 });
 
 describe('when nothing can be asked or answered', () => {
+	for (const outcome of ['answer', 'failure'] as const) {
+		it(`looks for the chat source again after a reconnect, and a late ${outcome} from before does not count`, async () => {
+			let late!: { answer: () => void; failure: () => void };
+			interfaces = () => new Promise((resolve, reject) => {
+				late = { answer: () => resolve(pipe('acme.kb', 'chat_1')), failure: () => reject(new Error('gone')) };
+			});
+			await show(DOCS);
+			connect(null);
+			await show(DOCS);
+			assert.match(text(), /Not connected/);
+			interfaces = (address) => pipe(address);
+			connect(CLIENT);
+			await show(DOCS);
+			assert.deepEqual(read, ['acme.kb', 'acme.kb']);
+			await act(late[outcome]);
+			assert.match(text(), /no chat source/);
+			assert.doesNotMatch(text(), /gone/);
+		});
+	}
+
 	it('a pipe with no chat source says so and sends nothing', async () => {
 		interfaces = (address) => pipe(address);
 		await show(DOCS);
@@ -192,6 +295,7 @@ describe('when nothing can be asked or answered', () => {
 		reply = () => answers('Green.');
 		await act(() => button('Try again')!.click());
 		assert.deepEqual(asked.map((a) => a.question[0]), ['First?', 'First?']);
+		assert.equal(propsOf(box()!).value as unknown, 'Something else');
 		assert.match(text(), /Green\./);
 		assert.doesNotMatch(text(), /no Anthropic connection/);
 	});

@@ -11,15 +11,17 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ContentHeader, EmptyState, MarkdownRenderer, commonStyles, useShellConnection } from 'shell';
-import { announce } from 'shared/explorer';
+import { Banner, Button, EmptyState, commonStyles, useShellConnection } from 'shell';
+import { DEFAULT_HISTORY_LIMITS, announce } from 'shared/explorer';
 import { askQuestion, findChatSource, recordQuestion } from '../connect';
 import type { SavedVectorConnection } from '../connect';
 import { VectorIcon } from '../icons';
+import Answer from './Answer';
+import Page from './Page';
 import QuestionHistory from './QuestionHistory';
 
 const styles = {
-	body: { padding: '20px 24px 24px', fontSize: 13, color: 'var(--rr-text-secondary)', maxWidth: 860 } as CSSProperties,
+	column: { maxWidth: 860 } as CSSProperties,
 	// The shared field drops the focus outline; a text area has no other focus mark.
 	box: { ...commonStyles.inputField, outline: undefined, resize: 'vertical' } as CSSProperties,
 	row: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 8 } as CSSProperties,
@@ -34,6 +36,9 @@ type Source = { kind: 'reading' } | { kind: 'failed'; message: string } | { kind
 
 /** The last question and what became of it. */
 type Turn = { question: string } & ({ kind: 'asking' } | { kind: 'failed'; message: string } | { kind: 'answered'; answers: string[] });
+
+/** The longest question sent: the most text the explorers' history keeps of one entry. */
+const MAX_QUESTION_CHARS = DEFAULT_HISTORY_LIMITS.maxTextChars;
 
 /** What a failure says. */
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -65,6 +70,8 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 	// The question being waited on. Set before the call, so a second press in the same render sends nothing.
 	const waiting = useRef<object | null>(null);
 	const box = useRef<HTMLTextAreaElement>(null);
+	const length = draft.trim().length;
+	const tooLong = length > MAX_QUESTION_CHARS;
 
 	useEffect(() => {
 		if (!client || !isConnected) return undefined;
@@ -81,11 +88,14 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 
 	const ask = async (text: string): Promise<void> => {
 		const question = text.trim();
-		if (!client || !isConnected || source.kind !== 'found' || !question || waiting.current) return;
+		if (!client || !isConnected || source.kind !== 'found' || !question || question.length > MAX_QUESTION_CHARS || waiting.current) return;
 		const own = {};
 		const at = Date.now();
 		waiting.current = own;
 		setTurn({ question, kind: 'asking' });
+		// A sent question leaves the box, so a second Enter sends nothing; one typed since then stays.
+		setDraft((current) => (current === text ? '' : current));
+		announce('Waiting for the answer…');
 		let next: Turn;
 		try {
 			next = { question, kind: 'answered', answers: await askQuestion(client, source.address, question) };
@@ -124,8 +134,12 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 					}}
 				/>
 				<div style={styles.row}>
-					<Button onClick={() => { void ask(draft); }} disabled={!isConnected || turn?.kind === 'asking' || !draft.trim()}>Ask</Button>
-					<span>Each question is asked on its own.</span>
+					<Button onClick={() => { void ask(draft); box.current?.focus(); }} disabled={!isConnected || turn?.kind === 'asking' || length === 0 || tooLong}>Ask</Button>
+					<span role="status">
+						{tooLong
+							? `This question is too long: ${length.toLocaleString()} characters, and at most ${MAX_QUESTION_CHARS.toLocaleString()} are sent.`
+							: 'Each question is asked on its own.'}
+					</span>
 				</div>
 				{turn && (
 					<div style={styles.turn}>
@@ -133,8 +147,7 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 						{turn.kind === 'asking' && 'Waiting for the answer…'}
 						{turn.kind === 'failed' && <Failure message={turn.message} onRetry={() => { void ask(turn.question); }} />}
 						{turn.kind === 'answered' && turn.answers.length === 0 && 'The pipeline returned no answer.'}
-						{/* Written by a model from stored documents: untrusted loads no image and runs no HTML. */}
-						{turn.kind === 'answered' && turn.answers.map((answer, idx) => <div key={idx} style={styles.answer}><MarkdownRenderer untrusted content={answer} /></div>)}
+						{turn.kind === 'answered' && turn.answers.map((answer, idx) => <div key={idx} style={styles.answer}><Answer content={answer} /></div>)}
 					</div>
 				)}
 				<QuestionHistory conn={conn} onChoose={(question) => { setDraft(question); box.current?.focus(); }} />
@@ -143,10 +156,9 @@ const AskPanel: React.FC<{ conn: SavedVectorConnection }> = ({ conn }) => {
 	}
 
 	return (
-		<div>
-			<ContentHeader title="Ask" subtitle={source.kind === 'found' ? `${source.name} (${source.address})` : conn.address} />
-			<div style={styles.body}>{body}</div>
-		</div>
+		<Page title="Ask" subtitle={source.kind === 'found' ? `${source.name} (${source.address})` : conn.address}>
+			<div style={styles.column}>{body}</div>
+		</Page>
 	);
 };
 
