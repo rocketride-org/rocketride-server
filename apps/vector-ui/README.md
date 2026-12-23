@@ -39,7 +39,8 @@ at the old one: edit them and choose the node again.
 
 Click a connection to open its Overview: the number of documents (not
 counting the trash), the embedding model and the vector size. The model and
-the size are not set until something is stored. A store that cannot list its
+the size are not set until something is stored; **Not known** means the store
+holds something but could not say. A store that cannot list its
 documents says so instead of showing a count. If the node refuses or cannot be
 reached, the page shows why, with **Try again**.
 
@@ -47,6 +48,6 @@ The figures are read when you open the connection and when you press
 **Refresh**; the page does not poll.
 
 **Read-only** means the node takes no writes through its tools ("Allow writes
-through tools", `allow_write`, is off). The app finds out by calling
-`soft_delete` with an empty list, which changes nothing. If that call fails for
-another reason, no badge is shown.
+through tools", `allow_write`, is off). The app finds out after each read, by
+calling `soft_delete` with an empty list, which changes nothing. If that call
+fails for another reason, no badge is shown until a **Refresh** finds out.

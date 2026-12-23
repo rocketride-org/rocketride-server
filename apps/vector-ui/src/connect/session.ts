@@ -16,11 +16,13 @@ import type { SavedVectorConnection } from './savedConnections';
 
 /** What a node's `stats` says of its collection, as the Overview shows it. */
 export interface VectorStats {
+	/** Rows in the collection, the store's own and the trash's included: above 0, something has been stored. */
+	count: number;
 	/** Documents that are not in the trash; null when the store does not list documents. */
 	document_count: number | null;
-	/** The embedding model; empty until something is stored. */
+	/** The embedding model; empty until something is stored, or when the store could not read its own record of it. */
 	model: string;
-	/** The size of each vector; 0 until something is stored. */
+	/** The size of each vector; 0 when `model` would be empty. */
 	vector_size: number;
 }
 
