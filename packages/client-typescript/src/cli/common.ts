@@ -260,26 +260,6 @@ export function takeInterrupt(signal: string = 'SIGINT'): boolean {
 }
 
 /**
- * Where the address after its `scheme://` starts: 0 for an address without one.
- *
- * Only a scheme's own characters may come before the `://`, so a `://` in
- * the password of an address without a scheme is not taken for one.
- *
- * @param uri - The address as given, possibly empty.
- * @returns The index just past the `://`, or 0.
- */
-function schemeEnd(uri?: string): number {
-	return /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.exec(uri ?? '')?.[0].length ?? 0;
-}
-
-/** A server address safe to print: everything up to its last `@` (its `user:password@`) is dropped. */
-export function displayUri(uri?: string): string {
-	const end = schemeEnd(uri);
-	const rest = (uri ?? '').slice(end);
-	return (uri ?? '').slice(0, end) + rest.slice(rest.lastIndexOf('@') + 1);
-}
-
-/**
  * Derive the user-facing hint for a thrown error.
  *
  * An error that carries its own single-line `hint` (the SDK attaches one) wins.

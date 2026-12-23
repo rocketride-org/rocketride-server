@@ -72,7 +72,7 @@ from rocketride_common.provision import (
     write_if_changed,
 )
 
-from ..utils.common import connect_client, disconnect_all, display_uri, prompt_hidden, prompt_line, run_cli_command
+from ..utils.common import connect_client, disconnect_all, prompt_hidden, prompt_line, run_cli_command
 from ..utils.output import Output
 
 # How long the loopback listener waits for the browser redirect (seconds)
@@ -223,35 +223,21 @@ def web_app_url_for(server_base: str) -> str:
     from ...core.constants import CONST_DEFAULT_WEB_CLOUD
 
     origin = _origin(server_base)
-    if origin is None:
-        # No host a URL parser reads (no scheme, a bad port): shown as typed, credentials dropped
-        origin = display_uri(server_base).rstrip('/')
-    return _CLOUD_WEB_APP_URL if origin.lower() == _origin(CONST_DEFAULT_WEB_CLOUD) else f'{origin}/'
+    return _CLOUD_WEB_APP_URL if origin == _origin(CONST_DEFAULT_WEB_CLOUD) else f'{origin}/'
 
 
-def _origin(url: str) -> Optional[str]:
+def _origin(url: str) -> str:
     """
-    ``scheme://host[:port]`` of a URL, as the WHATWG URL parser reads it (TypeScript's ``new URL``).
+    ``scheme://host[:port]`` of an http(s) URL, as the WHATWG URL parser reads it (TypeScript's ``new URL``).
 
     Only the authority's host and port are kept, so an ``@`` in a path, query or fragment names no host.
-    The scheme and host are lower-cased, the host IDNA-encoded and, when IPv6, bracketed; a port that is
-    the scheme's default (http/ws 80, https/wss 443) is dropped.
-
-    Args:
-        url: An absolute URL.
-
-    Returns:
-        The origin, or None when there is no scheme or host, or the port cannot be read.
+    The scheme and host are lower-cased, the host IDNA-encoded and, when IPv6, bracketed; the scheme's
+    default port is dropped.
     """
-    parsed = urllib.parse.urlsplit(url.strip())
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if not parsed.scheme or not parsed.hostname:
-        return None
-    scheme = parsed.scheme.lower()
-    host = parsed.hostname
+    parsed = urllib.parse.urlsplit(url)
+    port = parsed.port
+    scheme = parsed.scheme
+    host = parsed.hostname or ''
     try:
         host = host.encode('idna').decode('ascii')
     except UnicodeError:
@@ -259,7 +245,7 @@ def _origin(url: str) -> Optional[str]:
         pass
     if ':' in host:
         host = f'[{host}]'
-    default = {'http': 80, 'ws': 80, 'https': 443, 'wss': 443}.get(scheme)
+    default = {'http': 80, 'https': 443}.get(scheme)
     return f'{scheme}://{host}' + (f':{port}' if port is not None and port != default else '')
 
 

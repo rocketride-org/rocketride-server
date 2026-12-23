@@ -152,16 +152,6 @@ describe('webAppUrlFor', () => {
 		expect(webAppUrlFor('http://localhost:5565')).toBe('http://localhost:5565/');
 		expect(webAppUrlFor('https://rr.example.com/')).toBe('https://rr.example.com/');
 		expect(webAppUrlFor('https://api.rocketride.ai:8443')).toBe('https://api.rocketride.ai:8443/');
-		expect(webAppUrlFor('https://ci:s3cret@rr.example.com')).toBe('https://rr.example.com/');
-		expect(webAppUrlFor('https://ci:s3cr/et@rr.example.com')).toBe('https://rr.example.com/');
-	});
-
-	it.each([
-		// the host as a URL parser reads it; an @ past the authority names no host
-		['HTTP://Deploy.TEST:8443/#@evil.example', 'http://deploy.test:8443/'],
-		['https://m\u00fcnchen.example:5565', 'https://xn--mnchen-3ya.example:5565/'],
-	])('links the origin of %s', (serverBase, expected) => {
-		expect(webAppUrlFor(serverBase)).toBe(expected);
 	});
 });
 

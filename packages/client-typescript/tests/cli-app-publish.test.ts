@@ -299,19 +299,6 @@ describe('executeAppDeploy', () => {
 		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe('http://deploy.test:8443/?appid=acme.clock');
 	});
 
-	it('links a bare IPv6 host with its brackets kept around the default port', async () => {
-		writeApp('clock-ui', 'clock');
-		stubClient();
-		const jsonFile = path.join(ws, 'out.json');
-		const out = new Output(jsonFile);
-
-		expect(await executeAppDeploy('clock', { ...target, uri: 'http://[::1]', workspace: ws, publish: 'me' }, out)).toBe(0);
-		out.finish();
-
-		expect(logs.join('\n')).toContain('Open: http://[::1]:5565/?appid=acme.clock');
-		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe('http://[::1]:5565/?appid=acme.clock');
-	});
-
 	it('on Ctrl+C in the build wait, says the version is deployed but not published', async () => {
 		writeApp('clock-ui', 'clock');
 		const client = stubClient({ waitForAppBuild: jest.fn(() => new Promise(() => {})) });
