@@ -104,6 +104,46 @@ IPythonEndpointBase::~IPythonEndpointBase() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
+///		Applies endpoint configuration and updates _rr_node on the Python
+///		IEndpoint with the pipeline component id (from credential.node or
+///		pipeline.source), since the constructor runs before setConfig and
+///		only sees the provider name in pipeType.id.
+//-------------------------------------------------------------------------
+Error IPythonEndpointBase::setConfig(
+    const json::Value &jobConfig, const json::Value &taskConfig,
+    const json::Value &serviceConfig) noexcept {
+    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig))
+        return ccode;
+
+    if (m_boundError) return {};
+
+    auto lookupString = [](const json::Value &obj, const char *section,
+                           const char *key) noexcept -> Text {
+        if (!obj.isObject() || !obj.isMember(section) ||
+            !obj[section].isObject())
+            return {};
+        const auto &sub = obj[section];
+        if (!sub.isMember(key) || !sub[key].isString()) return {};
+        return sub[key].asString();
+    };
+
+    Text node = lookupString(config.serviceConfig, "credential", "node");
+    if (node.empty() && config.serviceMode == SERVICE_MODE::SOURCE) {
+        node = lookupString(config.serviceConfig, "pipeline", "source");
+        if (node.empty())
+            node = lookupString(config.taskConfig, "pipeline", "source");
+    }
+    if (node.empty()) return {};
+
+    const auto python = localfcn()->Error {
+        if (m_pyEndpoint) m_pyEndpoint.attr("_rr_node") = std::string(node);
+        return {};
+    };
+    return callPython(python);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Begins the endpoint operation
 //-------------------------------------------------------------------------
 Error IPythonEndpointBase::beginEndpoint(OPEN_MODE openMode_) noexcept {

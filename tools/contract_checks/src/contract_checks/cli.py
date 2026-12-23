@@ -30,6 +30,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+from contract_checks import matplotlib_guard
 from contract_checks.engine_env import (
     DoesNotResolve,
     depends,
@@ -630,6 +631,8 @@ def _install_all_requirements(
 
 def main(argv: Optional[list[str]] = None) -> int:
     """Entry point. Returns 0 on success, 1 on any failure, 2 on bad arg."""
+    # Every process that checks starts here, and nothing third-party is imported before this line
+    matplotlib_guard.install()
     args = _build_parser().parse_args(argv)
 
     # --tree: list[str] when supplied (action='append'); resolve every name

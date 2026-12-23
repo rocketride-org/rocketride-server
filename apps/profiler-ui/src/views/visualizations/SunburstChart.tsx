@@ -25,8 +25,9 @@
 // =============================================================================
 //
 // Arc width = cumulative time (matching snakeviz).
-// Color = D3 ordinal scale by function name (consistent per function).
-// Hover = magenta highlight + all same-name arcs highlighted.
+// Color = D3 ordinal scale by function name over the theme's chart series
+// (consistent per function).
+// Hover = every arc of the same function outlined, the others faded.
 // Click arc = re-root to that function.  Click center = zoom out one level.
 // =============================================================================
 
@@ -36,7 +37,7 @@ import * as d3 from 'd3';
 import type { HierarchyRectangularNode } from 'd3';
 import { commonStyles } from 'shell';
 import type { ProfileTreeNode, OnRootChange } from './types';
-import { pruneTree, limitDepth } from './treeUtils';
+import { pruneTree, limitDepth, SERIES_COLORS, HOVER_OUTLINE } from './treeUtils';
 
 // =============================================================================
 // CONSTANTS
@@ -44,21 +45,6 @@ import { pruneTree, limitDepth } from './treeUtils';
 
 /** Minimum arc angle (radians) for a node to be rendered. */
 const MIN_ARC_ANGLE = 0.005;
-
-/** Magenta highlight colour for hovered arcs. */
-const HOVER_COLOR = '#ff00ff';
-
-/**
- * D3 category20c palette — the same 20-colour ordinal scale that snakeviz uses.
- * Hardcoded to avoid dependency on d3-scale-chromatic type exports.
- */
-const CATEGORY20C = [
-	'#3182bd', '#6baed6', '#9ecae1', '#c6dbef',
-	'#e6550d', '#fd8d3c', '#fdae6b', '#fdd0a2',
-	'#31a354', '#74c476', '#a1d99b', '#c7e9c0',
-	'#756bb1', '#9e9ac8', '#bcbddc', '#dadaeb',
-	'#636363', '#969696', '#bdbdbd', '#d9d9d9',
-];
 
 // =============================================================================
 // STYLES
@@ -130,7 +116,7 @@ interface SunburstChartProps {
  *
  * - Arc width proportional to cumulative time (not self-time)
  * - D3 ordinal colour scale by function name (consistent per function)
- * - Hover highlights all same-name arcs in magenta
+ * - Hover outlines all same-name arcs and fades the rest
  * - Click arc = re-root, click center = zoom out one level
  */
 /** Fixed internal coordinate size for the SVG viewBox. */
@@ -161,12 +147,12 @@ const SunburstChart: React.FC<SunburstChartProps> = ({
 
 		// Resolve theme colours
 		const cs = getComputedStyle(svg);
-		const textPrimary = cs.getPropertyValue('--rr-text-primary').trim() || '#1a1a1a';
-		const textSecondary = cs.getPropertyValue('--rr-text-secondary').trim() || '#666';
-		const bgPaper = cs.getPropertyValue('--rr-bg-paper').trim() || '#ffffff';
+		const textPrimary = cs.getPropertyValue('--rr-text-primary').trim();
+		const textSecondary = cs.getPropertyValue('--rr-text-secondary').trim();
+		const bgPaper = cs.getPropertyValue('--rr-bg-paper').trim();
 
-		// D3 ordinal colour scale by function name (snakeviz: category20c)
-		const color = d3.scaleOrdinal(CATEGORY20C);
+		// D3 ordinal colour scale by function name over the theme's chart series
+		const color = d3.scaleOrdinal<string, string>(SERIES_COLORS);
 
 		// Build hierarchy — partition value = cumtime (snakeviz behaviour)
 		const root = d3.hierarchy(processedRoot, (d) => d.children)
@@ -212,7 +198,8 @@ const SunburstChart: React.FC<SunburstChartProps> = ({
 			.join('path')
 			.attr('class', 'arc')
 			.attr('d', arc)
-			.attr('fill', (d) => color(d.data.name))
+			// A style, not the fill attribute: the series are var() values
+			.style('fill', (d) => color(d.data.name))
 			.attr('opacity', 0.85)
 			.attr('stroke', bgPaper)
 			.attr('stroke-width', 0.5)
@@ -243,17 +230,17 @@ const SunburstChart: React.FC<SunburstChartProps> = ({
 		});
 
 		// =====================================================================
-		// HOVER — Magenta highlight + same-function highlighting (snakeviz)
+		// HOVER — Outline + same-function highlighting (snakeviz)
 		// =====================================================================
 
 		paths.on('mouseenter', (event, d) => {
 			const hoveredName = d.data.name;
 
-			// Highlight all arcs with the same function name
+			// Outline all arcs with the same function name; they keep their own fill
 			paths.each(function (dd) {
 				const el = d3.select(this);
 				if (dd.data.name === hoveredName) {
-					el.attr('fill', HOVER_COLOR).attr('opacity', 1);
+					el.attr('opacity', 1).style('stroke', HOVER_OUTLINE).style('stroke-width', 1.5);
 				} else {
 					el.attr('opacity', 0.4);
 				}
@@ -274,8 +261,8 @@ const SunburstChart: React.FC<SunburstChartProps> = ({
 		});
 
 		paths.on('mouseleave', () => {
-			// Restore original colours
-			paths.attr('fill', (d) => color(d.data.name)).attr('opacity', 0.85);
+			// Restore: the paper-coloured hairline and the resting opacity
+			paths.attr('opacity', 0.85).style('stroke', null).style('stroke-width', null);
 			setTooltip(null);
 		});
 

@@ -226,16 +226,9 @@ const styles = {
 
 	/** Modal backdrop. */
 	modalBackdrop: {
-		position: 'fixed',
-		top: 0,
-		left: 0,
-		right: 0,
-		bottom: 0,
-		background: 'rgba(0, 0, 0, 0.5)',
+		// The shell's modal backdrop (its scrim colour); this one keeps its own stacking level
+		...commonStyles.modalOverlay,
 		zIndex: 9000,
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'center',
 	} as CSSProperties,
 
 	/** Modal dialog. */
@@ -249,7 +242,7 @@ const styles = {
 		flexDirection: 'column',
 		overflow: 'hidden',
 		border: '1px solid var(--rr-border)',
-		boxShadow: '0 8px 32px rgba(0, 0, 0, 0.3)',
+		boxShadow: '0 8px 32px var(--rr-shadow-widget)',
 	} as CSSProperties,
 
 	/** Modal header. */
@@ -377,11 +370,55 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	const statusIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 	const tasksIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-	// Guard against stale async responses when target changes mid-flight
+	// Guard against stale async responses when target or engine changes mid-flight
 	const fetchIdRef = useRef<number>(0);
+	const statusIdRef = useRef<number>(0);
+	const statusAppliedIdRef = useRef<number>(0);
+	const tasksIdRef = useRef<number>(0);
+	const tasksAppliedIdRef = useRef<number>(0);
+	const tasksGenRef = useRef<number>(0);
+	const targetRef = useRef<string | null>(null);
+	const targetGenRef = useRef<number>(0);
+	const statusGenRef = useRef<number>(-1);
+	const prevEngineRef = useRef<ProfilerEngine>(engine);
 
 	// Guard so an existing server-side report is rehydrated at most once per target
 	const rehydratedTargetRef = useRef<string | null | undefined>(undefined);
+
+	/** Drop in-flight report fetches and clear cached report/tree/thread state. */
+	const clearReportData = useCallback(() => {
+		fetchIdRef.current++;
+		setReport('');
+		setTreeData(null);
+		setOriginalRoot(null);
+		setVizRoot(null);
+		setCallStack([]);
+		setThreads([]);
+		setSelectedThread(null);
+	}, []);
+
+	/** Invalidate per-target requests and clear all per-target state. */
+	const resetTargetState = useCallback(() => {
+		targetGenRef.current++;
+		statusAppliedIdRef.current = statusIdRef.current;
+		rehydratedTargetRef.current = undefined;
+		clearReportData();
+		setStatus(null);
+		setError('');
+		setShowReportModal(false);
+	}, [clearReportData]);
+
+	// Clear cached state on disconnect or when the engine instance is swapped
+	// so reconnecting cannot retain a previous server's report or tasks.
+	useEffect(() => {
+		if (!isConnected || prevEngineRef.current !== engine) {
+			prevEngineRef.current = engine;
+			tasksGenRef.current++;
+			tasksAppliedIdRef.current = tasksIdRef.current;
+			resetTargetState();
+			setTasks([]);
+		}
+	}, [isConnected, engine, resetTargetState]);
 
 	// =========================================================================
 	// STATUS POLLING
@@ -390,10 +427,15 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	/** Fetch profiling status for the selected target. */
 	const fetchStatus = useCallback(async () => {
 		if (!engine.ready) return;
+		const id = ++statusIdRef.current;
+		const gen = targetGenRef.current;
 		try {
 			const args: Record<string, unknown> = {};
 			if (target) args.target = target;
 			const result = await engine.call<CProfileStatus>('rrext_cprofile_status', args);
+			if (gen !== targetGenRef.current || id < statusAppliedIdRef.current) return;
+			statusAppliedIdRef.current = id;
+			statusGenRef.current = gen;
 			setStatus(result);
 		} catch (err) {
 			console.log('[ProfilerView] Status fetch failed:', err);
@@ -420,10 +462,16 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	/** Fetch the list of running tasks/pipelines for the target dropdown. */
 	const fetchTasks = useCallback(async () => {
 		if (!engine.ready) return;
+		const id = ++tasksIdRef.current;
+		const gen = tasksGenRef.current;
 		try {
 			const result = await engine.call<{ tasks: TaskEntry[] }>('rrext_get_tasks', {});
+			if (gen !== tasksGenRef.current || id < tasksAppliedIdRef.current) return;
+			tasksAppliedIdRef.current = id;
 			setTasks(result.tasks || []);
 		} catch {
+			if (gen !== tasksGenRef.current || id < tasksAppliedIdRef.current) return;
+			tasksAppliedIdRef.current = id;
 			setTasks([]);
 		}
 	}, [engine]);
@@ -535,6 +583,7 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	// stays true because it is server-backed). Fetch it once per target.
 	useEffect(() => {
 		if (!isConnected) { rehydratedTargetRef.current = undefined; return; }
+		if (statusGenRef.current !== targetGenRef.current) return; // wait for current target's status
 		if (status?.active === true) return;   // a live session owns the data
 		if (!status?.has_report) return;       // nothing on the server to rehydrate
 		if (treeData?.tree != null) return;    // already have data locally
@@ -576,31 +625,25 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	/** Start a new profiling session on the selected target. */
 	const handleStart = async (session: string) => {
 		if (!engine.ready) return;
+		const gen = targetGenRef.current;
 		try {
 			const args: Record<string, unknown> = {};
 			if (target) args.target = target;
 			if (session.trim()) args.session = session.trim();
 
 			const result = await engine.call<{ status: string; message?: string }>('rrext_cprofile_start', args);
+			if (targetGenRef.current !== gen) return;
 			if (result.status === 'error') {
 				setError(result.message || 'Failed to start profiling');
 			} else {
 				setError('');
 				// Drop any report fetch still in flight, or it would restore
 				// the previous session's data cleared below
-				fetchIdRef.current++;
-				// Clear stale data
-				setReport('');
-				setTreeData(null);
-				setOriginalRoot(null);
-				setVizRoot(null);
-				setCallStack([]);
-				// Thread ids are per session
-				setThreads([]);
-				setSelectedThread(null);
+				clearReportData();
 			}
 			await fetchStatus();
 		} catch (err: unknown) {
+			if (targetGenRef.current !== gen) return;
 			setError(err instanceof Error ? err.message : 'Failed to start profiling');
 		}
 	};
@@ -608,19 +651,23 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	/** Stop the active profiling session and fetch the report. */
 	const handleStop = async () => {
 		if (!engine.ready) return;
+		const gen = targetGenRef.current;
 		try {
 			const args: Record<string, unknown> = {};
 			if (target) args.target = target;
 
 			const result = await engine.call<{ status: string; message?: string }>('rrext_cprofile_stop', args);
+			if (targetGenRef.current !== gen) return;
 			if (result.status === 'error') {
 				setError(result.message || 'Failed to stop profiling');
 			} else {
 				setError('');
 				await fetchReport();
+				if (targetGenRef.current !== gen) return;
 			}
 			await fetchStatus();
 		} catch (err: unknown) {
+			if (targetGenRef.current !== gen) return;
 			setError(err instanceof Error ? err.message : 'Failed to stop profiling');
 		}
 	};
@@ -666,10 +713,25 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	useEffect(() => {
 		actionRef.current = (action) => {
 			switch (action.op) {
-				case 'setTarget': setTarget(action.target || null); break;
-				case 'start': void handleStart(action.session); break;
-				case 'stop': void handleStop(); break;
+				case 'setTarget': {
+					const nextTarget = action.target || null;
+					if (nextTarget !== targetRef.current) {
+						targetRef.current = nextTarget;
+						resetTargetState();
+						setTarget(nextTarget);
+					}
+					break;
+				}
+				case 'start':
+					if (target !== targetRef.current) return;
+					void handleStart(action.session);
+					break;
+				case 'stop':
+					if (target !== targetRef.current) return;
+					void handleStop();
+					break;
 				case 'viewReport':
+					if (target !== targetRef.current) return;
 					if (!report) void fetchReport();
 					setShowReportModal(true);
 					break;
