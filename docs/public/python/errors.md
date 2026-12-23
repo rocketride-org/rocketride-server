@@ -27,9 +27,9 @@ What the SDK raises, when, and how to catch it.
 
 With a `request_timeout` on the client or a timeout on the call, a request the server does not take and answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds. The timeout covers sending the request as well as waiting for its answer, so a server that has stopped reading cannot hold a send past it; a streamed write's frames are held to the client's `request_timeout` the same way. With neither (the default), it waits for an answer.
 
-`disconnect()` waits at most 5 seconds for the server to take and answer `deauth`, then closes the connection anyway; that timeout does not raise, though a failure while closing the connection still can.
+`disconnect()` closes the connection at once, with no `deauth` first: the server ends the session with the socket. A request made once it has begun is refused with `Connection is closing; reconnect before sending`, and a `login()` or `connect()` still in flight fails with `ConnectionError: Disconnected by request`. A failure while closing the connection can still raise.
 
-A refused login raises `AuthenticationException`, and the server ends that connection; the client closes it too, and the next `login()` or `connect()` opens a new one. The server takes at most five logins on one connection (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`): the sixth is refused, and that connection ends with it.
+A refused login raises `AuthenticationException`, and the server ends that connection; the client closes it too, and the next `login()` or `connect()` opens a new one. The server takes at most five logins on one connection since its last accepted one (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`): the sixth is refused, and that connection ends with it. An accepted login resets the count, so `logout()` and `login()` can alternate on one connection for good.
 
 ```python
 from rocketride import RocketRideClient, AuthenticationException

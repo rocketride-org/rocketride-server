@@ -62,6 +62,7 @@ of concerns through specialized command handler classes.
 import asyncio
 import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
+from rocketlib import warning
 from rocketride import EVENT_TYPE
 from rocketride.core.constants import STREAM_EVENT
 from ai.common.dap import DAPConn, TransportBase
@@ -375,8 +376,8 @@ class TaskConn(
         # the commands served before authentication are never translated.
         self._protocol: int = CONST_WIRE_PROTOCOL
 
-        # Brute-force guard: per-connection lifetime count of auth requests.
-        # Enforced in on_auth against CONST_AUTH_MAX_ATTEMPTS_PER_CONN so a
+        # Brute-force guard: auth requests since this connection's last accepted
+        # login. Enforced in on_auth against CONST_AUTH_MAX_ATTEMPTS_PER_CONN so a
         # single WebSocket cannot submit an unbounded stream of credentials.
         self._auth_attempts: int = 0
 
@@ -635,10 +636,14 @@ class TaskConn(
         Handle DAP auth command: validate credential and return ConnectResult on success.
         An empty credential deauthenticates the connection.
 
-        Also enforces ``CONST_AUTH_MAX_ATTEMPTS_PER_CONN`` — once the per-connection
-        auth attempt count exceeds the cap, further auth requests are rejected and
-        the connection is scheduled for disconnect. Successful auth does not reset
-        the counter: the cap is a per-connection lifetime limit.
+        Also enforces ``CONST_AUTH_MAX_ATTEMPTS_PER_CONN`` — once the count of auth
+        requests since the connection's last accepted login exceeds the cap, further
+        auth requests are rejected and the connection is scheduled for disconnect.
+        An accepted login resets the count, so signing out and in again on one
+        connection is never refused.
+
+        Every refused login leaves one warning line in the server's log
+        (``_log_refused_login``), without the credential.
 
         The login also negotiates the wire protocol (``_negotiate_protocol``):
         a ``protocol`` this server does not speak is refused with
@@ -650,6 +655,7 @@ class TaskConn(
         # Count every call (including empty/deauth and re-auth) toward the cap.
         self._auth_attempts += 1
         if self._auth_attempts > CONST_AUTH_MAX_ATTEMPTS_PER_CONN:
+            self._log_refused_login('Too many authentication attempts')
             err = self.build_error(request, 'Too many authentication attempts')
             await self.send(err)
             self._transport.disconnect()
@@ -660,6 +666,7 @@ class TaskConn(
         try:
             protocol = self._negotiate_protocol(args)
         except TaskError as e:
+            self._log_refused_login(str(e), e.code)
             err = self.build_exception(request, e)
             await self.send(err)
             self._transport.disconnect()
@@ -673,6 +680,7 @@ class TaskConn(
             result = await self._server._server.authenticate_credential(credential)
             if isinstance(result, tuple):
                 error_code, error_message = result
+                self._log_refused_login(error_message, error_code)
                 await self._server.broadcast_server_event(
                     EVENT_TYPE.DASHBOARD,
                     {
@@ -723,6 +731,7 @@ class TaskConn(
             else:
                 self._account_info = result
             self._authenticated = True
+            self._auth_attempts = 0
             if not replacing:
                 self._server.release_unauthed_slot(self._client_ip)
 
@@ -764,6 +773,17 @@ class TaskConn(
             body = result.to_connect_result()
             body['serverFeatures'] = list(CONST_SERVER_FEATURES)
             return self.build_response(request, body=body)
+
+    def _log_refused_login(self, reason: Any, code: Any = None) -> None:
+        """
+        Write the server log line for a refused login: the connection, its address and why. Never the credential.
+
+        Args:
+            reason: The refusal's text, as the client is told it.
+            code: The refusal's code, when it has one.
+        """
+        coded = f' ({code})' if code else ''
+        warning(f'Login refused on connection {self._connection_id} from {self._client_ip}{coded}: {reason}')
 
     @staticmethod
     def _negotiate_protocol(args: Dict[str, Any]) -> int:

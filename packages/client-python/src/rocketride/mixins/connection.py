@@ -330,6 +330,10 @@ class ConnectionMixin(DAPClient):
             finally:
                 ATTACH_IN_FLIGHT.reset(token)
                 self._attach_scope = None
+        # A detach during the handshake found no socket to close (one still connecting is not connected), so the
+        # socket it opened is closed here. After the gate, which nothing may hold while a drain runs
+        if self._detach_requested_since(detaches) and self.is_attached():
+            await self._internal_disconnect()
 
     def _detach_requested_since(self, detaches: int) -> bool:
         """
@@ -388,6 +392,7 @@ class ConnectionMixin(DAPClient):
         }
         # The socket this login goes out on, for the refusal below
         sent_on = self._transport
+        detaches = self._detach_requests
         try:
             response = await self.request(request, timeout=timeout)
         except Exception:
@@ -402,6 +407,9 @@ class ConnectionMixin(DAPClient):
                 sent_on.disconnect()
             message = response.get('message', 'Authentication failed')
             result: Dict[str, Any] = {'message': message}
+            # The server's code (TASK_VERSION_MISMATCH for a protocol it does not speak) reaches e.code, as in TypeScript
+            if response.get('code'):
+                result['code'] = response['code']
             if message == _NO_AUTH_MESSAGE and not str(auth_args['auth'] or '').strip():
                 result['hint'] = _NO_AUTH_HINT
             error = AuthenticationException(result)
@@ -409,6 +417,10 @@ class ConnectionMixin(DAPClient):
                 # Python 3.11+: an uncaught traceback prints the hint under the message.
                 error.add_note(result['hint'])
             raise error
+
+        # A detach while the answer was on its way wins: the client stays detached and signed out
+        if self._detach_requested_since(detaches):
+            raise ConnectionError('Disconnected by request')
 
         auth_body = response.get('body') or {}
         self._connect_result = auth_body  # type: ignore[assignment]
@@ -621,6 +633,10 @@ class ConnectionMixin(DAPClient):
         from the same desired state reached by a drop on a ``persist=False`` client.
         """
         self._detach_requests += 1
+        await self._internal_detach()
+
+    async def _internal_detach(self) -> None:
+        """Detach without counting it: a login's own move to another address is no caller's detach."""
         self._desired_state = 'detached'
         self._clear_reconnect_timer()
         self._monitor_session_ends()
@@ -664,8 +680,10 @@ class ConnectionMixin(DAPClient):
         that connection: the client closes it too, and the next ``login()``
         opens a new one. Until then the client is attached only, so a
         persistent client reconnects without sending the refused credential
-        again. The server allows a connection five logins
-        (``CONST_AUTH_MAX_ATTEMPTS_PER_CONN``); the sixth is refused.
+        again. The server allows a connection five logins since its last
+        accepted one (``CONST_AUTH_MAX_ATTEMPTS_PER_CONN``); the sixth is
+        refused. A ``detach()`` or ``disconnect()`` meanwhile cancels the login
+        with ``ConnectionError('Disconnected by request')``.
         """
         # The credential: this call's, else the key the last set_env() gave, else the one the client holds (its auth
         # until a login replaces it with that login's credential or userToken), else the process environment's
@@ -677,17 +695,23 @@ class ConnectionMixin(DAPClient):
         if isinstance(resolved, str):
             resolved = resolved.strip()
 
-        # URI change → detach + re-attach
+        # A detach the caller asks for while this login waits cancels it, as in TypeScript
+        detaches = self._detach_requests
+
+        # URI change → detach; the ensure-attached step below opens the new address
         if uri:
             normalised = self._get_websocket_uri(uri) if hasattr(self, '_get_websocket_uri') else uri
             if normalised != self._uri:
-                await self.detach()
+                await self._internal_detach()
                 self._set_uri(normalised)
-                await self._internal_attach(timeout)
+                if self._detach_requested_since(detaches):
+                    raise ConnectionError('Disconnected by request')
 
         # Ensure attached
         if not self.is_attached():
             await self._internal_attach(timeout)
+        if self._detach_requested_since(detaches):
+            raise ConnectionError('Disconnected by request')
 
         # An explicit login supersedes a retry still sleeping, as an explicit attach does: the close of a
         # refused login schedules one on a persistent client, and it would wake to log in again on the
@@ -710,6 +734,8 @@ class ConnectionMixin(DAPClient):
                 await self._internal_logout()
             except Exception:
                 pass
+            if self._detach_requested_since(detaches):
+                raise ConnectionError('Disconnected by request')
         if not (unchanged and self._authenticated):
             self._set_auth(resolved)
             self._login_credential = resolved
@@ -761,7 +787,10 @@ class ConnectionMixin(DAPClient):
         ``get_server_info`` connects with, which is why it needs none.
         """
         self._current_reconnect_delay = 0.25
+        detaches = self._detach_requests
         await self.attach(timeout=timeout)
+        if self._detach_requested_since(detaches):
+            raise ConnectionError('Disconnected by request')
         if getattr(self, '_public', False):
             # Attached only. `_desired_state` stays 'attached', so a reconnect does not try to log
             # in either -- a public connection that reconnected into a login would fail there
@@ -774,8 +803,13 @@ class ConnectionMixin(DAPClient):
         return self._connect_result
 
     async def disconnect(self) -> None:
-        """Disconnect (backward compatible). Wraps ``logout()`` + ``detach()``."""
-        await self.logout()
+        """
+        Disconnect (backward compatible): sign out and close the connection, and stop reconnecting.
+
+        The same as ``detach()``: the server ends the session with the socket, so no ``deauth`` is sent first. A
+        request made once this has begun is refused with ``Connection is closing; reconnect before sending``,
+        not sent behind a ``deauth``.
+        """
         await self.detach()
 
     # =========================================================================

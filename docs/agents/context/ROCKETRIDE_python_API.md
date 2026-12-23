@@ -175,7 +175,7 @@ Establish a connection to the RocketRide server. Optionally pass a `credential` 
 
 ### `async disconnect() -> None`
 
-Close the connection to the RocketRide server and stop automatic reconnection. Internally wraps `logout()` + `detach()`.
+Close the connection to the RocketRide server and stop automatic reconnection. The same as `detach()`: no `deauth` is sent first, since the server ends the session with the socket.
 
 ### Auth / Connection Lifecycle
 

@@ -240,8 +240,10 @@ async def test_on_auth_caps_attempts_and_disconnects():
 
 
 @pytest.mark.asyncio
-async def test_on_auth_failed_credential_sends_error_and_disconnects():
-    """authenticate_credential returning a (code, message) tuple is treated as failure."""
+async def test_on_auth_failed_credential_sends_error_and_disconnects(monkeypatch):
+    """authenticate_credential returning a (code, message) tuple is treated as failure, and the server logs it."""
+    logged = []
+    monkeypatch.setattr('ai.modules.task.task_conn.warning', logged.append)
     server = MagicMock()
     server._server = MagicMock()
     server._server.authenticate_credential = AsyncMock(return_value=(401, 'bad credential'))
@@ -255,6 +257,8 @@ async def test_on_auth_failed_credential_sends_error_and_disconnects():
     assert conn.build_error.call_args[0][1] == 'bad credential'
     conn._transport.disconnect.assert_called_once()
     assert conn._authenticated is False
+    # One line for the operator, naming the refusal and never the credential
+    assert len(logged) == 1 and 'bad credential' in logged[0] and 'wrong' not in logged[0]
 
 
 @pytest.mark.asyncio
@@ -318,6 +322,23 @@ def _connection_added(server):
     body = server.broadcast_server_event.await_args.args[1]['body']
     assert body['action'] == 'connection_added'
     return body
+
+
+@pytest.mark.asyncio
+async def test_on_auth_an_accepted_login_resets_the_attempt_cap():
+    """Signing out and in again on one connection is never refused: only logins since the last accepted one count."""
+    from ai.constants import CONST_AUTH_MAX_ATTEMPTS_PER_CONN
+
+    server = _auth_server()
+    conn = _make_conn(authenticated=False, server=server)
+
+    for _ in range(CONST_AUTH_MAX_ATTEMPTS_PER_CONN + 2):
+        await TaskConn.on_auth(conn, _login(protocol=2))
+        assert conn._authenticated is True
+        conn._authenticated = False  # a deauth
+
+    conn.build_error.assert_not_called()
+    conn._transport.disconnect.assert_not_called()
 
 
 @pytest.mark.asyncio

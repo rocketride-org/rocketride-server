@@ -1793,7 +1793,8 @@ export class RocketRideClient extends DAPClient {
 	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
 	 * updated after authentication), then the configured environment. The server ends a connection
 	 * whose login it refused, so the client closes it too and the next login opens a new one. The
-	 * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
+	 * server allows a connection five logins since its last accepted one (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`);
+	 * the sixth is refused.
 	 */
 	async login(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
