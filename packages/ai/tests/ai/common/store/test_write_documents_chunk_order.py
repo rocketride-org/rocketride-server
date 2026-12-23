@@ -26,7 +26,7 @@ class _Instance(StoreInstanceBase):
 
 
 class _Store:
-    """Records each batch handed to ``addChunks``."""
+    """Records each batch handed to ``addChunks``, which takes no ``reportTrash``: the lane must not ask for it."""
 
     def __init__(self):
         """No batches yet."""

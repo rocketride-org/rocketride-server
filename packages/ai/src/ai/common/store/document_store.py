@@ -2,7 +2,7 @@ import json
 import threading
 import uuid
 from abc import abstractmethod, ABC
-from typing import List, Callable, Dict, Any, Optional, Set, Tuple
+from typing import List, Callable, Dict, Any, Iterable, Optional, Set, Tuple
 from rocketlib import IInstanceBase, tool_function, warning
 from ..schema import Doc, DocFilter, DocMetadata, Question, QuestionText, QuestionType, Answer
 
@@ -92,7 +92,7 @@ class DocumentStoreBase(ABC):
         """
 
     @abstractmethod
-    def addChunks(self, chunks: List[Doc]) -> Optional[List[str]]:
+    def addChunks(self, chunks: List[Doc], *, reportTrash: bool = False) -> Optional[List[str]]:
         """
         Write documents into the store.
 
@@ -104,10 +104,12 @@ class DocumentStoreBase(ABC):
 
         Args:
             chunks: The batch to write.
+            reportTrash: Asks a store with exact_object_match, the only kind it is passed to, for the return
+                value below. Off on the data lanes, which have no use for it, so that they do not pay the read.
 
         Returns:
-            On a store with exact_object_match, the batch's objects that were in the trash; None elsewhere,
-            and when the store could not check.
+            With reportTrash, the batch's objects that were in the trash; None elsewhere, and when the store
+            could not check.
         """
 
     @staticmethod
@@ -159,6 +161,56 @@ class DocumentStoreBase(ABC):
             keys.append(uuid.uuid5(uuid.NAMESPACE_OID, json.dumps([*docKey, repeat])))
         return keys
 
+    @staticmethod
+    def objectsFound(objectIds: List[str], read: Callable[[List[str]], Iterable[str]], batch: int = 1000) -> List[str]:
+        """
+        Return those of the given object IDs that have a row ``read`` looks for.
+
+        For a driver whose store cannot answer with distinct values. ``read`` is asked again without
+        the IDs it already found until it finds none, so one bounded page per call is enough, however
+        many chunks an object has, and nothing to find costs one call.
+
+        Args:
+            objectIds: The object IDs to look for.
+            read: Takes some of the IDs and returns the object IDs of matching rows, one page of them;
+                it returns none only when no row matches.
+            batch: The most IDs handed to one ``read``.
+
+        Returns:
+            The IDs found, each once, in the order given.
+        """
+        distinct = list(dict.fromkeys(objectIds))
+        found: Set[str] = set()
+        for start in range(0, len(distinct), batch):
+            wanted = distinct[start : start + batch]
+            while wanted:
+                hits = set(read(wanted)).intersection(wanted)
+                if not hits:
+                    break
+                found |= hits
+                wanted = [objectId for objectId in wanted if objectId not in hits]
+        return [objectId for objectId in distinct if objectId in found]
+
+    def trashedObjects(
+        self, chunks: List[Doc], read: Callable[[List[str]], Iterable[str]], batch: int = 1000
+    ) -> Optional[List[str]]:
+        """
+        Return the batch's objects that are in the trash, for addChunks to report; call it before anything is replaced.
+
+        Args:
+            chunks: The batch about to be written.
+            read: See objectsFound; it looks for rows whose isDeleted is true.
+            batch: The most IDs handed to one ``read``.
+
+        Returns:
+            The object IDs, in batch order; None when the read failed, which must not fail the write it reports on.
+        """
+        try:
+            return self.objectsFound([chunk.metadata.objectId for chunk in chunks], read, batch)
+        except Exception as exc:  # noqa: BLE001 - a client library's own errors, all of them only cost the report
+            warning(f'{type(self).__name__}: the trash was not checked before a write ({type(exc).__name__})')
+            return None
+
     @abstractmethod
     def remove(self, objectIds: List[str]) -> None:
         """
@@ -193,9 +245,9 @@ class DocumentStoreBase(ABC):
     supports_document_listing: bool = False
 
     # Optional capability: the driver matches an object ID exactly, so a write
-    # can tell an object in the trash from another one, and addChunks returns
-    # those it found there. This only reports: the new chunks are written live on
-    # every driver. The upsert tool names such objects; on any other driver, or
+    # can tell an object in the trash from another one, and addChunks takes
+    # reportTrash and then returns those it found there. This only reports: the
+    # new chunks are written live on every driver. The upsert tool names such objects; on any other driver, or
     # when addChunks returns None, it says the trash was not checked.
     exact_object_match: bool = False
 
@@ -1399,11 +1451,12 @@ class VectorStoreToolMixin:
             return {'success': False, 'error': 'upsert: no valid documents provided'}
 
         try:
-            was_trashed = store.addChunks(docs)
+            exact = getattr(store, 'exact_object_match', False) is True
+            was_trashed = store.addChunks(docs, **({'reportTrash': True} if exact else {}))
         except Exception as exc:
             return {'success': False, 'error': str(exc)}
         answer = {'success': True, 'count': len(docs), 'skipped': skipped}
-        if getattr(store, 'exact_object_match', False) is not True or was_trashed is None:
+        if not exact or was_trashed is None:
             answer['trash_checked'] = False
         elif was_trashed:
             answer['was_trashed'] = was_trashed

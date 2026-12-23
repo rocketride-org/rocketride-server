@@ -99,16 +99,22 @@ writes that key as its point ID, encoded as the store needs (Milvus takes a
 instead and replace inside the write's transaction.
 
 A driver that matches an object ID exactly sets `exact_object_match = True`
-(the two Postgres drivers do). Its `addChunks` returns the IDs of the batch's
-objects that were in the trash, and the `upsert` tool lists them as
-`was_trashed`. This is a report only: every driver writes the new chunks live,
+(see [What each driver declares](#what-each-driver-declares)). Its `addChunks`
+takes `reportTrash` and, when it is true, returns the IDs of the batch's objects
+that were in the trash. Only the `upsert` tool passes it, and lists them as
+`was_trashed`; the data lanes have no use for the answer, so a write there does
+not read the trash on a driver that needs a request for it. This is a report only: every driver writes the new chunks live,
 so an object written again from chunk 0 is out of the trash, and one written
 without chunk 0 has the new chunks live and its other chunks still trashed. A
 trashed chunk whose number is written again is replaced like a live one, so
 `restore` cannot bring the old copy back. On every other driver `addChunks`
 returns `None` and `upsert` answers `"trash_checked": false`; it answers the same
 when an exact-match driver returns `None` because it could not check
-(`rocketride_vector` on a server older than the door's `wasTrashed` field). As
+(`rocketride_vector` on a server older than the door's `wasTrashed` field, or a
+trash read that failed). A driver whose store has no distinct query passes one
+bounded read to `trashedObjects(chunks, read)` when `reportTrash` is true, which repeats it without the
+objects already found and turns a failed read into `None`; `objectsFound` is
+the same loop for any other filter. As
 with `supports_document_listing`, only the literal `True` counts.
 
 ## Trash: `markDeleted` and `markActive`
@@ -161,6 +167,20 @@ object's rows. `store_postgres` runs `DELETE ... WHERE objectId = ANY(%s) AND
 isDeleted` and reads the survivors in the same transaction;
 `rocketride_vector` calls the vector door's `purge` operation, which does the
 same on the server.
+
+A filtered delete is not enough by itself: the store must also test the filter
+and remove the row in one step. One that first reads the matching IDs and then
+deletes by ID also removes a chunk that was written live under the same ID in
+between, so such a driver leaves `supports_purge` off.
+
+## What each driver declares
+
+| Driver | `supports_document_listing` | `exact_object_match` | `supports_purge` |
+| --- | --- | --- | --- |
+| `store_postgres`, `rocketride_vector` | yes | yes | yes |
+| `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID |
+
+A driver not in the table declares none of them.
 
 ## Verification
 
