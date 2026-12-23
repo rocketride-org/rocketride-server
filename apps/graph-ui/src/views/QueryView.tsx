@@ -54,7 +54,7 @@ import { probeGraphEndpoint } from '../connect';
 import type { GraphEndpoint, GraphProbe } from '../connect';
 import type { ICompletionModel } from '../cypher/completion';
 import { failureMark, locateFailure } from '../graph/errorPosition';
-import { resolveResult, truncationText } from '../graph/results';
+import { countText, resolveResult, truncationText } from '../graph/results';
 import { inspectRow } from '../graph/rowInspect';
 import { graphRunHooks } from '../graph/runConfig';
 import { parseSchema } from '../graph/schemaView';
@@ -167,7 +167,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			announce(at ? `The query failed at line ${at.line}, column ${at.column}` : 'The query was refused');
 		},
 		onFinished: (end) => {
-			if (end.shown) announce(`${end.shown.rowCount ?? 0} rows`);
+			if (end.shown) announce(countText(end.shown.rowCount ?? 0, 'row'));
 		},
 	});
 	// A new session (a reconnect, an edited connection) drops the old one's call, so its answer is never shown.
