@@ -161,7 +161,13 @@ class DocumentStoreBase(ABC):
     supports_document_listing: bool = False
 
     def listDocuments(
-        self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
+        self,
+        parent: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+        deleted: bool = False,
+        after: str | None = None,
+        path_prefix: str | None = None,
     ) -> List[Dict[str, Any]]:
         """
         Return one row per document, ordered by objectId, as the requested page.
@@ -170,12 +176,19 @@ class DocumentStoreBase(ABC):
         ``deleted`` selects active documents (False) or soft-deleted ones (True),
         ``parent`` is an exact filter, and the store's own control row is never
         listed. ``chunk_count`` counts the chunks in the selected state.
+
+        ``after`` keeps only the documents whose objectId follows it in that
+        order; the tool never sends it with an ``offset``. ``path_prefix`` keeps
+        the parents that start with exactly that text: case counts, no character
+        is a wildcard, and an empty one filters nothing. The tool sends either
+        only when its caller gave it. A driver that cannot apply one raises; it
+        never lists as if it had not been given.
         """
         raise NotImplementedError(f'{type(self).__name__} does not list documents')
 
-    def countDocuments(self, parent: str | None = None, deleted: bool = False) -> int:
+    def countDocuments(self, parent: str | None = None, deleted: bool = False, path_prefix: str | None = None) -> int:
         """
-        Return how many documents listDocuments would page through for the same filter.
+        Return how many documents listDocuments would page through for the same filter, from its first page.
         """
         raise NotImplementedError(f'{type(self).__name__} does not count documents')
 
@@ -1469,6 +1482,13 @@ class VectorStoreToolMixin:
                     'type': 'string',
                     'description': 'Optional exact parent path; only documents stored under it are listed.',
                 },
+                'path_prefix': {
+                    'type': 'string',
+                    'description': (
+                        'Optional start of the parent path; only documents whose parent begins with exactly this '
+                        'text are listed (case-sensitive, no wildcards).'
+                    ),
+                },
                 'deleted': {
                     'type': 'boolean',
                     'description': 'false (default) lists active documents, true lists the trash.',
@@ -1477,6 +1497,14 @@ class VectorStoreToolMixin:
                     'type': 'integer',
                     'minimum': 0,
                     'description': 'Number of documents to skip (default 0); pages are ordered by object ID.',
+                },
+                'after': {
+                    'type': 'string',
+                    'description': (
+                        'Optional object ID; the page starts with the document that follows it. Pass the last '
+                        'object_id of a page to get the next one: unlike offset, documents added or removed in '
+                        'between make it neither repeat nor skip any. Not together with offset.'
+                    ),
                 },
                 'limit': {
                     'type': 'integer',
@@ -1499,7 +1527,10 @@ class VectorStoreToolMixin:
                         },
                     },
                 },
-                'total': {'type': 'integer', 'description': 'Documents matching the filter, over all pages.'},
+                'total': {
+                    'type': 'integer',
+                    'description': 'Documents matching the filter, over all pages, whatever after says.',
+                },
                 'offset': {'type': 'integer'},
                 'has_more': {'type': 'boolean', 'description': 'Whether a page follows this one.'},
                 'success': {'type': 'boolean'},
@@ -1523,6 +1554,11 @@ class VectorStoreToolMixin:
         parent = args.get('parent', None)
         if parent is not None and not isinstance(parent, str):
             return {'success': False, 'error': 'list_documents: parent must be a string'}
+        # The two optional driver keywords, sent only when given: a driver written before them still pages by offset
+        paging = {key: args[key] for key in ('after', 'path_prefix') if args.get(key) is not None}
+        for key, value in paging.items():
+            if not isinstance(value, str):
+                return {'success': False, 'error': f'list_documents: {key} must be a string'}
         deleted = args.get('deleted', None)
         if deleted is None:
             deleted = False
@@ -1538,12 +1574,17 @@ class VectorStoreToolMixin:
         except ValueError as exc:
             return {'success': False, 'error': str(exc)}
 
+        if offset and 'after' in paging:
+            return {'success': False, 'error': 'list_documents: give after or offset, not both'}
+
         limit = min(limit, _VECTORDB_TOOL_MAX_LIST_LIMIT)
         # One row past the page says whether a page follows; it comes from the
         # same read as the page, so it stays right when the count below and the
         # page disagree under concurrent writes.
-        rows = store.listDocuments(parent=parent, offset=offset, limit=limit + 1, deleted=deleted)
-        total = store.countDocuments(parent=parent, deleted=deleted)
+        rows = store.listDocuments(parent=parent, offset=offset, limit=limit + 1, deleted=deleted, **paging)
+        # The total is of the whole filter, so it does not shrink as the cursor moves on
+        paging.pop('after', None)
+        total = store.countDocuments(parent=parent, deleted=deleted, **paging)
         return {
             'success': True,
             'documents': rows[:limit],

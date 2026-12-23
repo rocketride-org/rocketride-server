@@ -2160,16 +2160,20 @@ class NodeVector(_TransactionDoor):
         deleted: bool = False,
         offset: Optional[int] = 0,
         limit: int = 100,
+        after: Optional[str] = None,
+        path_prefix: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        The collection's objects, a page at a time.
+        The collection's objects, by objectId, a page at a time.
 
         Args:
             collection: The collection.
             parent: Only the objects under this parent; None for all.
             deleted: List the objects marked deleted instead.
-            offset: The objects skipped first; None is 0.
+            offset: The objects skipped first; None is 0. Refused with ``after``.
             limit: The most objects returned.
+            after: Only the objects whose objectId follows this one; ``total`` still counts them all.
+            path_prefix: Only the objects whose parent starts with exactly this text.
 
         Returns:
             ``{items: [{objectId, parent, chunks}], total}``.
@@ -2181,6 +2185,8 @@ class NodeVector(_TransactionDoor):
             deleted=bool(deleted),
             offset=_offset(offset),
             limit=int(limit),
+            after=after,
+            pathPrefix=path_prefix,
         )
 
     def paths(

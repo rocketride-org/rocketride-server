@@ -1112,24 +1112,41 @@ class VectorBackend:
             return {'updated': max(cur.rowcount, 0)}
 
     def _list(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        """One item per object, by objectId, in one state, never the setup record; and how many there are."""
+        """
+        One item per object, by objectId, in one state, never the setup record; and how many there are.
+
+        ``after`` starts the page behind that objectId and leaves ``total`` alone; ``pathPrefix`` keeps the parents
+        that start with exactly that text (an empty one keeps all).
+        """
         collection = _collection(args)
         parent = _optional_str(args, 'parent')
+        path_prefix = _optional_str(args, 'pathPrefix')
+        after = _optional_str(args, 'after')
         deleted = _bool(args, 'deleted', False)
         offset = _int(args, 'offset', 0, 0)
+        if after is not None and offset:
+            raise ValueError('give after or offset, not both')
         limit = _limit(args, DEFAULT_LIST_LIMIT, unbounded=False)
         with self._unit(write=False) as cur:
             if not self._exists(cur, collection):
                 return {'items': [], 'total': 0}
-            # Step 1: _listingFilter: one state of chunks, never the setup record, optionally one parent
+            # Step 1: _listingFilter: one state of chunks, never the setup record, optionally one parent or prefix
             where_sql = f'isDeleted = {self._ph} AND objectId <> {self._ph}'
             params: List[Any] = [deleted, CONTROL_OBJECT_ID]
             if parent is not None:
                 where_sql += f' AND parent = {self._ph}'
                 params.append(parent)
-            # Step 2: the page, then the count
+            if path_prefix:
+                # Not LIKE: % and _ are plain characters here, and SQLite's LIKE ignores ASCII case
+                where_sql += f' AND substr(parent, 1, {self._ph}) = {self._ph}'
+                params += [len(path_prefix), path_prefix]
+            # Step 2: the page, behind the cursor when there is one, then the count of the whole filter
+            page_sql, page_params = where_sql, params
+            if after is not None:
+                page_sql, page_params = f'{where_sql} AND objectId > {self._ph}', [*params, after]
             cur.execute(
-                self._format('list_documents', collection, where_clause=where_sql), self._page(params, offset, limit)
+                self._format('list_documents', collection, where_clause=page_sql),
+                self._page(page_params, offset, limit),
             )
             items = [{'objectId': o, 'parent': p, 'chunks': int(n)} for o, p, n in cur.fetchall()]
             cur.execute(self._format('count_listed_documents', collection, where_clause=where_sql), params)

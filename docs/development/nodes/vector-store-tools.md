@@ -57,8 +57,10 @@ A driver that can do better opts in:
 class Store(DocumentStoreBase):
     supports_document_listing = True
 
-    def listDocuments(self, parent=None, offset=0, limit=100, deleted=False) -> List[Dict[str, Any]]: ...
-    def countDocuments(self, parent=None, deleted=False) -> int: ...
+    def listDocuments(
+        self, parent=None, offset=0, limit=100, deleted=False, after=None, path_prefix=None
+    ) -> List[Dict[str, Any]]: ...
+    def countDocuments(self, parent=None, deleted=False, path_prefix=None) -> int: ...
 ```
 
 The contract:
@@ -70,8 +72,18 @@ The contract:
   listed.
 - `parent` is an exact filter. When a document's chunks carry different parents,
   pick one deterministically (the Postgres drivers take the lowest).
+- `after` keeps only the documents whose `object_id` follows it in the listing's
+  own order, before `limit` applies. The tool refuses it together with a
+  non-zero `offset`, so a driver is never asked for both.
+- `path_prefix` keeps only the documents whose parent starts with exactly that
+  text: case counts and no character is a wildcard, so a driver that matches
+  with `LIKE` or a pattern must escape it (the Postgres drivers compare
+  `substr`). An empty prefix filters nothing.
+- The tool passes `after` and `path_prefix` only when its caller gave them, so a
+  driver written before them still serves callers that page by `offset`. A
+  driver that cannot apply one raises an error; it never ignores it.
 - `countDocuments` returns the number of documents `listDocuments` would page
-  through for the same filter.
+  through for the same filter, from its first page: it takes no `after`.
 - Without a collection both return empty (`[]`, `0`), not an error.
 
 The `list_documents` tool asks the driver for `limit + 1` rows to derive

@@ -630,7 +630,13 @@ class Store(DocumentStoreBase):
         return self._to_docs(chunks, scored=False)
 
     def listDocuments(
-        self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
+        self,
+        parent: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+        deleted: bool = False,
+        after: str | None = None,
+        path_prefix: str | None = None,
     ) -> List[Dict[str, Any]]:
         """
         List documents one by one, ordered by object ID.
@@ -640,31 +646,44 @@ class Store(DocumentStoreBase):
             offset: The number of documents to skip.
             limit: The maximum number of documents to return.
             deleted: False lists active documents, True the soft-deleted ones.
+            after: List only the documents whose object ID follows this one, or None for all.
+            path_prefix: The exact text a parent path must start with, or None for every path.
 
         Returns:
             One dict per document: object_id, parent (the lowest of its chunks' parents) and chunk_count.
         """
         # No info first: the server lists an absent collection as no items
-        listing = self.door.list(self.collection, parent=parent, deleted=deleted, offset=offset, limit=limit)
+        listing = self.door.list(
+            self.collection,
+            parent=parent,
+            deleted=deleted,
+            offset=offset,
+            limit=limit,
+            after=after,
+            path_prefix=path_prefix,
+        )
         return [
             {'object_id': item['objectId'], 'parent': item.get('parent'), 'chunk_count': item.get('chunks', 0)}
             for item in listing.get('items', [])
         ]
 
-    def countDocuments(self, parent: str | None = None, deleted: bool = False) -> int:
+    def countDocuments(self, parent: str | None = None, deleted: bool = False, path_prefix: str | None = None) -> int:
         """
         Count the documents listDocuments pages through for the same filter.
 
         Args:
             parent: An exact parent path to filter on, or None for every path.
             deleted: False counts active documents, True the soft-deleted ones.
+            path_prefix: The exact text a parent path must start with, or None for every path.
 
         Returns:
             The number of distinct object IDs: the listing's ``total``.
         """
         # No info first: the server lists an absent collection with a total of 0.
         # The listing carries the total of its filter; one row is the least a page asks for
-        listing = self.door.list(self.collection, parent=parent, deleted=deleted, offset=0, limit=1)
+        listing = self.door.list(
+            self.collection, parent=parent, deleted=deleted, offset=0, limit=1, path_prefix=path_prefix
+        )
         return int(listing.get('total') or 0)
 
     def getPaths(self, parent: str | None = None, offset: int = 0, limit: int = 1000) -> Dict[str, str]:

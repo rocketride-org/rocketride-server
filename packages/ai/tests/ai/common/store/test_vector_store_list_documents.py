@@ -128,6 +128,8 @@ def test_a_null_deleted_means_active():
     'args, message',
     [
         ({'parent': 5}, 'parent must be a string'),
+        ({'after': 5}, 'after must be a string'),
+        ({'path_prefix': ['/a']}, 'path_prefix must be a string'),
         ({'deleted': 'true'}, 'deleted must be a boolean'),
         ({'deleted': 1}, 'deleted must be a boolean'),
         ({'offset': -1}, 'offset'),
@@ -138,6 +140,8 @@ def test_a_null_deleted_means_active():
     ],
     ids=[
         'parent-type',
+        'after-type',
+        'path-prefix-type',
         'deleted-string',
         'deleted-int',
         'offset-negative',
@@ -156,6 +160,72 @@ def test_bad_arguments_fail_without_reading_the_store(args, message):
     assert result['error'].startswith('list_documents') and message in result['error']
     store.listDocuments.assert_not_called()
     store.countDocuments.assert_not_called()
+
+
+class _MemoryListing:
+    """A driver that lists what ``parents`` holds, as DocumentStoreBase.listDocuments words it."""
+
+    supports_document_listing = True
+
+    def __init__(self, parents):
+        self.parents = parents
+
+    def _match(self, path_prefix):
+        return [key for key in sorted(self.parents) if self.parents[key].startswith(path_prefix or '')]
+
+    def listDocuments(self, parent=None, offset=0, limit=100, deleted=False, after=None, path_prefix=None):
+        keys = [key for key in self._match(path_prefix) if after is None or key > after]
+        return [
+            {'object_id': key, 'parent': self.parents[key], 'chunk_count': 1} for key in keys[offset : offset + limit]
+        ]
+
+    def countDocuments(self, parent=None, deleted=False, path_prefix=None):
+        return len(self._match(path_prefix))
+
+
+def _ids(page):
+    return [row['object_id'] for row in page['documents']]
+
+
+def test_list_documents_after_skips_nothing_when_a_document_is_added_before_the_cursor():
+    store = _MemoryListing({f'doc-{i}': '/p' for i in range(1, 6)})
+    tools = Tools(store)
+    first = tools.list_documents({'limit': 2})
+    assert _ids(first) == ['doc-1', 'doc-2']
+
+    store.parents['doc-0'] = '/p'
+
+    # The offset walk hands doc-2 out a second time; the cursor goes on where the page ended.
+    assert _ids(tools.list_documents({'limit': 2, 'offset': 2})) == ['doc-2', 'doc-3']
+    second = tools.list_documents({'limit': 2, 'after': _ids(first)[-1]})
+    assert (_ids(second), second['has_more']) == (['doc-3', 'doc-4'], True)
+    last = tools.list_documents({'limit': 2, 'after': _ids(second)[-1]})
+    assert (_ids(last), last['has_more']) == (['doc-5'], False)
+
+
+def test_list_documents_total_ignores_after():
+    tools = Tools(_MemoryListing({'a': '/x/1', 'b': '/x/2', 'c': '/x/3', 'd': '/y'}))
+
+    assert tools.list_documents({'after': 'b', 'path_prefix': '/x', 'limit': 1}) == {
+        'success': True,
+        'documents': [{'object_id': 'c', 'parent': '/x/3', 'chunk_count': 1}],
+        'total': 3,
+        'offset': 0,
+        'has_more': False,
+    }
+
+
+def test_list_documents_after_with_offset_is_refused():
+    store = make_store(lists_documents=True)
+    tools = Tools(store)
+
+    assert tools.list_documents({'after': 'a', 'offset': 1}) == {
+        'success': False,
+        'error': 'list_documents: give after or offset, not both',
+    }
+    store.listDocuments.assert_not_called()
+    store.countDocuments.assert_not_called()
+    assert tools.list_documents({'after': 'a', 'offset': 0})['success'] is True
 
 
 def test_payloads_are_normalized_like_the_other_tools():
