@@ -265,6 +265,9 @@ importers:
 
   apps/graph-ui:
     dependencies:
+      monaco-editor:
+        specifier: ^0.55.1
+        version: 0.55.1
       react:
         specifier: ^18.2.0
         version: 18.3.1
