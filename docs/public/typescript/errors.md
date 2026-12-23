@@ -93,7 +93,8 @@ context (mirroring Python's `dap_result`), plus two fields:
   carries `mayHaveRun: true`: the request may have run in part, and the
   server does not send it again), `TASK_ENGINE_UNAVAILABLE` (no engine took
   the request: send it again; with `mayHaveRun: true` the run was withdrawn
-  while your pipe was open on it),
+  while your pipe was open on it, the request may have run in part, and
+  whether to send it again is your call),
   `TASK_PERMISSION_DENIED` (the address or control id names something you may
   not reach: a control id not yours or gone, a team or org root that is not
   yours, an address outside a scoped key's endpoints, a version you may not
