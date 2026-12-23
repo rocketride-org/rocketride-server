@@ -634,7 +634,7 @@ const SidebarProvider: React.FC = () => {
 
 	/** Opens an embedded page by key — the tools' generic page surface.
 	 *  Intro keys derive their title from the page table; everything else
-	 *  ('desktop', 'newapp', 'app:<id>', 'agent:<id>') opens at the key. */
+	 *  ('newapp', 'app:<id>', 'agent:<id>') opens at the key. */
 	const openPage = useCallback((key: string, title?: string) => {
 		const docs = getDocs();
 		if (!docs) return;
