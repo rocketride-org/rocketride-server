@@ -35,7 +35,7 @@ const write = ({ tool, input }: ToolCall) => {
 	return { success: true, object_ids: ids, matched_chunks: found.length };
 };
 const listed = (): unknown[] => callsOf('list_documents').map((c) => c.input);
-const page = (): string => role('tabpanel')[2]!.textContent;
+const page = (): string => role('tabpanel').at(-1)!.textContent;
 const alerts = (): string[] => role('alert').map((e) => e.textContent);
 const restoreButton = (): FakeElement => buttons('Restore')[0]!;
 const TRASHED = { deleted: true, offset: 0, limit: 100 };

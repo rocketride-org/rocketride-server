@@ -92,6 +92,44 @@ export interface ChunkPage {
 /** The chunks asked for per page: a chunk can be a page of text. */
 export const CHUNKS_PER_PAGE = 20;
 
+/** One chunk on a map, as `project` answers it. A type, not an interface, so the grid takes it as a row. */
+export type MapPoint = {
+	object_id: string;
+	chunk_id: number;
+	/** The path its document was stored under, or null. */
+	parent: string | null;
+	/** Its place: most lie between -1 and 1, and a few can lie beyond. */
+	x: number;
+	y: number;
+};
+
+/** A sample of a store's chunks, placed on two axes by the server. It holds no vector and no text. */
+export interface VectorMap {
+	points: MapPoint[];
+	/** The chunks the sample was drawn from. */
+	total: number;
+	/** The chunks in the sample: fewer than asked for when the vectors are very wide. */
+	sampled: number;
+	/** Those of the sample that are not in `points`, because they have no usable vector. */
+	skipped: number;
+	/** The share of the variation between the vectors that the two axes show, from 0 to 1. */
+	explained: number;
+	/** Which sample it is. */
+	seed: number;
+}
+
+/** Which sample to draw. The same one is drawn again for the same choice while the chunks stay the same. */
+export interface MapChoice {
+	/** Only chunks of documents stored under exactly this path. */
+	path?: string;
+	/** The most chunks to sample. */
+	limit: number;
+	seed: number;
+}
+
+/** The sample sizes to choose from: the tools' default first, the most they take last. */
+export const SAMPLE_SIZES = [500, 1000, 2000, 5000];
+
 /** A tool's refusal. */
 interface Refusal {
 	success: boolean;
@@ -100,6 +138,9 @@ interface Refusal {
 
 /** What a node says about a call it does not carry out, as opposed to a call that did not get through. */
 class NodeRefusal extends Error {}
+
+/** What to turn on, when the node offers no tool of the called name. */
+class MissingTool extends NodeRefusal {}
 
 /**
  * Whether a call failed because the node refused it, so what was read before no
@@ -112,6 +153,9 @@ export const isRefusal = (err: unknown): boolean => err instanceof NodeRefusal;
 
 /** How the server says a node offers no tool of the called name. */
 const NO_SUCH_TOOL = /^No handler found for tool/;
+
+/** How a node says its store cannot do what a tool is for. */
+const NOT_THIS_STORE = /is not available: this store does not/;
 
 /**
  * Whether a call failed because the node offers no tool of that name.
@@ -156,7 +200,7 @@ async function ask<T>(client: ExplorerClient, conn: SavedVectorConnection, tool:
 		answer = await sessionFor(client, conn).invoke(tool, input);
 	} catch (err) {
 		if (!isNoSuchTool(err)) throw err;
-		throw new NodeRefusal(`This node offers no ${tool} tool. Turn on "${setting}" in its settings, publish the pipeline again, then try again.`);
+		throw new MissingTool(`This node offers no ${tool} tool. Turn on "${setting}" in its settings, publish the pipeline again, then try again.`);
 	}
 	// A tool's own refusal comes back as a value, not as a thrown call.
 	if (!answer.success) throw new NodeRefusal(answer.error || 'The store refused the call.');
@@ -240,6 +284,31 @@ export async function readPaths(client: ExplorerClient, conn: SavedVectorConnect
 }
 
 /**
+ * Draws a sample of a connection's chunks and has the server place it on a map.
+ * The sample comes first because it is cheap: it tells whether the node offers
+ * a map and whether there is a chunk at all, before any vector is read.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @param choice - Which sample.
+ * @returns The map, without points when nothing is stored, or null when the node offers none.
+ * @throws As {@link ask}.
+ */
+export async function readMap(client: ExplorerClient, conn: SavedVectorConnection, { path, limit, seed }: MapChoice): Promise<VectorMap | null> {
+	const input = { ...(path !== undefined && { parent: path }), limit, seed };
+	try {
+		const { total } = await ask<{ total: number }>(client, conn, 'sample', input);
+		if (total === 0) return { points: [], total, sampled: 0, skipped: 0, explained: 0, seed };
+		return await ask<VectorMap>(client, conn, 'project', input);
+	} catch (err) {
+		if (!(err instanceof MissingTool) && !(isRefusal(err) && NOT_THIS_STORE.test((err as Error).message))) throw err;
+		// A node whose tools are all off offers no map either: `stats` then says what to turn on.
+		await readStats(client, conn);
+		return null;
+	}
+}
+
+/**
  * Asks whether a connection's node offers a tool that takes object ids, without
  * changing anything: it calls the tool with none. A node that offers it refuses
  * the empty list; another has no such tool.
@@ -258,7 +327,7 @@ async function offers(client: ExplorerClient, conn: SavedVectorConnection, tool:
 	}
 	// No code tells these apart, only the server's and the node's own sentences.
 	if (sentence.includes('requires a non-empty "object_ids"')) return true;
-	if (NO_SUCH_TOOL.test(sentence) || /writes through tools are off|is not available: this store does not/.test(sentence)) return false;
+	if (NO_SUCH_TOOL.test(sentence) || NOT_THIS_STORE.test(sentence) || sentence.includes('writes through tools are off')) return false;
 	return null;
 }
 
