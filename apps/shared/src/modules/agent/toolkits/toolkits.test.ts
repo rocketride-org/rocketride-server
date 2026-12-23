@@ -58,7 +58,7 @@ import { Approvals } from './approval';
 import { AppToolkit } from './appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './appUse';
 import { AskUserToolkit } from './askUser';
-import { isJsonObject, redactText, type ChoiceFn, type JsonObject } from './common';
+import { isJsonObject, redactSecrets, redactText, type ChoiceFn, type JsonObject } from './common';
 import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
 import { InventoryToolkit } from './inventory';
 import { validateNote, validateSaved } from './pipelineValidate';
@@ -678,6 +678,22 @@ test('redactText hides a secret field in JSON written inside a JSON string, at a
 		expected = JSON.stringify({ q: `typed: ${expected}` });
 	}
 	assert.equal(redactText('{\\"password\\": \\"${NAME}\\"}'), '{\\"password\\": \\"${NAME}\\"}', 'a placeholder stays');
+});
+
+test('redactText hides a nested secret field whose colon has a line break or a tab around it, at any depth', () => {
+	const body = '{\n\t"password"\t:\n  "PW-1",\r\n "note": "kept"}';
+	let text = body;
+	let expected = body.replace('PW-1', '[redacted]');
+	for (let depth = 0; depth <= 3; depth++) {
+		assert.equal(redactText(text), expected, `depth ${depth}`);
+		text = JSON.stringify({ q: text });
+		expected = JSON.stringify({ q: expected });
+	}
+});
+
+test('redactSecrets keeps a number under a token name, a count, and hides one under any other secret name', () => {
+	const params = { max_token: 4096, password: 1234, auth_token: 'tk-1', client_secret: { max_token: 7 }, token: [1, { password: 2 }] };
+	assert.deepEqual(redactSecrets(params), { max_token: 4096, password: '[redacted]', auth_token: '[redacted]', client_secret: { max_token: '[redacted]' }, token: [1, { password: '[redacted]' }] });
 });
 
 test('rocketride_client returns a large result whole, as JSON, and cuts only a runaway one past 1,000,000 characters', async () => {
