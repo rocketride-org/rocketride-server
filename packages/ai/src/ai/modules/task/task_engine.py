@@ -2519,6 +2519,9 @@ class TaskEngine(DAPBase):
         # BEFORE the first frame goes out, so a node's self.state and
         # self.files resolve their scope from the open on (plan 5.7)
         self._bindings: Dict[str, AdmittedBinding] = {}
+        self._in_flight: int = 0
+        self._in_flight_zero: Optional[asyncio.Event] = None
+        self._drain_aborted: bool = False
 
         # Why the engine is unavailable to its holders (an ops stop), or None
         self.unavailable_reason: Optional[str] = None
@@ -3391,6 +3394,13 @@ class TaskEngine(DAPBase):
                 # A reply that cannot be read (a stream, a file): answer now, not at the task's timeout
                 self.debug_message(f'Channel request {message.get("command")} failed: {e}')
                 response = client.build_error(message, 'internal error')
+        # Release the slot before awaiting _send so a peer gating on
+        # CONST_CHANNEL_MAX_INFLIGHT cannot receive the reply while _send yields
+        # (e.g. drain under backpressure) and race its own reply; the task's
+        # done_callback remains as fallback if cancelled before reaching here.
+        current = asyncio.current_task()
+        if current is not None:
+            client._handlers.discard(current)
         try:
             await client._send(response)
         except Exception as e:
@@ -3417,10 +3427,29 @@ class TaskEngine(DAPBase):
         Raises:
             RuntimeError: If task is terminating or connection fails
         """
-        # Prevent operations during termination (activity is recorded on the
-        # control the request came through, by the caller)
+        # Prevent new operations during termination; while gracefully draining (STOPPING
+        # before _is_terminating), allow validated continuation frames for admitted bindings
+        # so open streams can send their final write/close and settle their in-flight bracket.
         if self._is_terminating:
             raise RuntimeError('Task is terminating, cannot process data requests')
+        if getattr(self, 'state', None) is EngineState.STOPPING:
+            args_check = data.get('arguments') if isinstance(data, dict) else None
+            subcommand = args_check.get('subcommand') if isinstance(args_check, dict) else None
+            pipe_id = args_check.get('pipeId') if isinstance(args_check, dict) else None
+            stamp_check = args_check.get('_caller') if isinstance(args_check, dict) else None
+            cid = stamp_check.get('correlationId') if isinstance(stamp_check, dict) else None
+            bindings = getattr(self, '_bindings', None)
+            is_continuation = (
+                not getattr(self, '_drain_aborted', False)
+                and subcommand in ('write', 'write_stream', 'close', 'cancel')
+                and pipe_id is not None
+                and isinstance(cid, str)
+                and bool(cid)
+                and isinstance(bindings, dict)
+                and cid in bindings
+            )
+            if not is_continuation:
+                raise RuntimeError('Task is terminating, cannot process data requests')
 
         if self._channel_signalled:
             # Outside the lock: the dial the signal started runs under the lock
@@ -3769,11 +3798,19 @@ class TaskEngine(DAPBase):
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
+        self._in_flight = getattr(self, '_in_flight', 0) + 1
+        zero = getattr(self, '_in_flight_zero', None)
+        if zero is not None:
+            zero.clear()
         # The status carries the requests in flight: its next broadcast shows this one
         self._status_updated = True
         try:
             yield
         finally:
+            self._in_flight = max(0, getattr(self, '_in_flight', 1) - 1)
+            zero = getattr(self, '_in_flight_zero', None)
+            if self._in_flight == 0 and zero is not None:
+                zero.set()
             if metrics is not None:
                 metrics.request_ended(control_key)
             self._status_updated = True
@@ -4135,6 +4172,10 @@ class TaskEngine(DAPBase):
         """
         # Block new operations (e.g. data requests) during teardown
         self._is_terminating = True
+        self._drain_aborted = True
+        zero = getattr(self, '_in_flight_zero', None)
+        if zero is not None:
+            zero.set()
 
         # This run's end is on its way: a server stop that finds its writers
         # now lets this teardown write its own outcome (end_live_runs)
@@ -6954,6 +6995,7 @@ class TaskEngine(DAPBase):
             # of a dormant restart never alias the previous launch's (plan 7.4)
             self.engine_id = self._server.next_engine_id()
             self._is_terminating = False
+            self._drain_aborted = False
             self._reset_channel_state()
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
@@ -7270,7 +7312,7 @@ class TaskEngine(DAPBase):
         if self._launching is not None and not self._launching.cancelling():
             self._launching.cancel()
 
-    async def stop_task(self, reason: str = 'user') -> None:
+    async def stop_task(self, reason: str = 'user', *, graceful: bool = False) -> None:
         """
         Initiate graceful task termination with resource cleanup.
 
@@ -7284,7 +7326,15 @@ class TaskEngine(DAPBase):
             reason: WHY the stop happens — 'user' (explicit request) or
                 'ttl' (the run window elapsed). Drives the recorded run
                 outcome: a ttl expiry is a successful run, not a cancel.
+            graceful: When True, wait up to ``CONST_CANCEL_WAIT_TIMEOUT_SECONDS``
+                for in-flight requests to finish before signalling the subprocess.
         """
+        if not graceful:
+            self._drain_aborted = True
+            zero = getattr(self, '_in_flight_zero', None)
+            if zero is not None:
+                zero.set()
+
         try:
             # Prevent race conditions
             async with self._termination_lock:
@@ -7296,6 +7346,45 @@ class TaskEngine(DAPBase):
                     self.state = EngineState.STOPPING
                 self._stop_count += 1
                 self._stop_reason = reason
+
+                # Let requests already in flight finish and return their answers
+                # before SIGTERM tears their pipe down mid-node. Non-graceful
+                # stops (operator, revoked credential) skip or wake the drain.
+                # Every stop still sends SIGTERM with the full cancel-wait grace
+                # window so the engine runs its end hooks, writes its final
+                # metrics snapshot, and (on k8s) receives the pod delete SIGTERM
+                # before kill() closes attach stdin.
+                if (
+                    graceful
+                    and not self._is_terminating
+                    and not getattr(self, '_drain_aborted', False)
+                    and engine is not None
+                    and engine.returncode is None
+                    and getattr(self, '_in_flight', 0) > 0
+                ):
+                    zero = getattr(self, '_in_flight_zero', None)
+                    if zero is None:
+                        zero = asyncio.Event()
+                        self._in_flight_zero = zero
+                    self.debug_message(f'Waiting for {self._in_flight} in-flight request(s) before termination')
+                    loop = asyncio.get_running_loop()
+                    drain_deadline = loop.time() + CONST_CANCEL_WAIT_TIMEOUT_SECONDS
+                    try:
+                        while getattr(self, '_in_flight', 0) > 0 and not getattr(self, '_drain_aborted', False):
+                            remaining = drain_deadline - loop.time()
+                            if remaining <= 0:
+                                break
+                            zero.clear()
+                            await asyncio.wait_for(zero.wait(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        pass
+                    except asyncio.CancelledError:
+                        self._is_terminating = True
+                        if engine is not None and engine.returncode is None:
+                            with contextlib.suppress(ProcessLookupError):
+                                engine.terminate()
+                        raise
+
                 self._is_terminating = True
 
                 self._cancel_launching()
@@ -7313,7 +7402,6 @@ class TaskEngine(DAPBase):
                         try:
                             await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
                             self.debug_message('Subprocess terminated gracefully')
-
                         except asyncio.TimeoutError:
                             # Phase 2: Force termination
                             self.debug_message('Graceful termination timed out, force-killing subprocess')

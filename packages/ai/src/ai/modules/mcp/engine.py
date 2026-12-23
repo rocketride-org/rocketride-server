@@ -8,30 +8,13 @@ run's status through ``send`` and ``get_task_status``.
 
 import asyncio
 import os
-import weakref
 from typing import Any, Awaitable, Callable, Dict, Optional, Protocol, Tuple, runtime_checkable
 from urllib.parse import urlsplit
 
+from ai.common.handshake_gate import handshake_gate
 from ai.common.server_env import server_api_key
-from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
 
 _ENCRYPTED_SCHEMES = ('https', 'wss')
-
-# Queue per-caller connect+login handshakes below the engine's per-IP unauthenticated socket limit (1008).
-MAX_CONCURRENT_HANDSHAKES = CONST_MAX_UNAUTHED_CONNS_PER_IP // 2
-
-_HANDSHAKE_GATES: 'weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]' = (
-    weakref.WeakKeyDictionary()
-)
-
-
-def _handshake_gate() -> asyncio.Semaphore:
-    """Return the running loop's gate on concurrent connect-and-login handshakes."""
-    loop = asyncio.get_running_loop()
-    gate = _HANDSHAKE_GATES.get(loop)
-    if gate is None:
-        gate = _HANDSHAKE_GATES[loop] = asyncio.Semaphore(MAX_CONCURRENT_HANDSHAKES)
-    return gate
 
 
 def client_transport(uri: str) -> Tuple[bool, str]:
@@ -97,7 +80,7 @@ class WsEngineClient:
             return
         async with self._connect_lock:
             if not self._connected:
-                async with _handshake_gate():
+                async with handshake_gate():
                     await self._client.connect()
                 self._connected = True
 

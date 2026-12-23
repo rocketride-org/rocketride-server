@@ -717,9 +717,15 @@ class DataCommands(DAPConn):
                 # A stream frame goes to the task as the event it came as: nothing answers it,
                 # so the pipe stays in flight on it after the send (_stream_began)
                 if streamed:
+                    opened = frame.record is not None and frame.record.stream_bracket is None
                     if frame.record is not None:
                         _stream_began(control.key, frame.record, seq)
-                    response = await frame.engine._send_data(forwarded, stream=True)
+                    try:
+                        response = await frame.engine._send_data(forwarded, stream=True)
+                    except BaseException:
+                        if opened and frame.record is not None:
+                            _stream_settled(frame.record)
+                        raise
                 else:
                     response = await frame.engine._send_data(forwarded)
         finally:

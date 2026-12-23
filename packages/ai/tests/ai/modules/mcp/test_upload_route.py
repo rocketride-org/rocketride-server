@@ -6,6 +6,7 @@ in-memory store (``conftest.FakeRuns.files``), so each test drives a route the w
 reads what landed in the store, and as whom.
 """
 
+import asyncio
 import contextlib
 import json
 from urllib.parse import urlsplit
@@ -13,6 +14,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from ai.modules.mcp import apps as apps_mod
 from ai.modules.mcp import registry as registry_mod
 from ai.modules.mcp.tools import upload as upload_mod
 
@@ -106,6 +108,29 @@ async def test_a_link_stores_one_file_at_its_one_path_as_its_caller_and_works_on
     assert again.status_code == 404
     assert link['max_bytes'] == registry_mod.MAX_UPLOAD_BYTES == 500_000_000
     assert link['curl'] == f'curl -T <file> "{link["upload_url"]}"'
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_close_does_not_hold_the_upload_answer(monkeypatch):
+    from .conftest import FakeEngineClient
+
+    release, finished = asyncio.Event(), asyncio.Event()
+
+    async def _slow_close(self):
+        await release.wait()
+        finished.set()
+
+    async with _mcp_app(monkeypatch) as (app, files):
+        link = await _link(app)
+        monkeypatch.setattr(apps_mod, 'CLOSE_TIMEOUT_SECONDS', 0.01)
+        monkeypatch.setattr(FakeEngineClient, 'close', _slow_close)
+        stored = await asyncio.wait_for(_put(app, link['upload_url']), 5)
+        held = finished.is_set()
+        release.set()
+        await asyncio.wait_for(finished.wait(), 5)
+
+    assert stored.status_code == 200 and files['up/a.bin']['data'] == b'hello'
+    assert held is False
 
 
 @pytest.mark.asyncio

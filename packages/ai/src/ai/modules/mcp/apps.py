@@ -20,11 +20,12 @@ door the DAP-only rule admits (plan 3.5), scoped to the MCP app surface;
 identical on OSS.
 """
 
+import asyncio
 import contextlib
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, List, Optional
+from typing import Any, AsyncIterator, Callable, List, Optional, Set
 from urllib.parse import urlsplit
 
 import mcp.types as types
@@ -200,6 +201,9 @@ UPLOAD_PATH = '/mcp/upload/{nonce}'
 # The store takes the body in writes of at most this much, so an upload is never held whole in memory.
 WRITE_BYTES = 1024 * 1024
 
+# How long an upload's answer waits for its engine client to close; a slower close finishes in the background.
+CLOSE_TIMEOUT_SECONDS = 5
+
 _GONE = 'This upload link is unknown, already used or expired. Call upload_file again for a new one.'
 
 
@@ -262,6 +266,30 @@ def _declared_length(request: Request) -> Optional[int]:
         return None
 
 
+_PENDING_CLOSES: Set[asyncio.Task] = set()
+
+
+def _finish_background_close(task: asyncio.Task) -> None:
+    _PENDING_CLOSES.discard(task)
+    if not task.cancelled():
+        exc = task.exception()
+        if exc is not None:
+            logger.error('failed to close the upload route engine client', exc_info=exc)
+
+
+async def _close_bounded(per_request: Any) -> None:
+    """Await ``per_request.close()`` up to ``CLOSE_TIMEOUT_SECONDS``, shielding teardown."""
+    close_task = asyncio.create_task(per_request.close())
+    _PENDING_CLOSES.add(close_task)
+    close_task.add_done_callback(_finish_background_close)
+    try:
+        await asyncio.wait_for(asyncio.shield(close_task), timeout=CLOSE_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning('timed out closing the upload route engine client; finishing teardown in background')
+    except Exception:  # noqa: BLE001 - logged by _finish_background_close; one failed close must not skip the rest
+        pass
+
+
 async def handle_upload(request: Request, engine_factory: Callable[[], Any], tasks: TaskRegistry) -> Response:
     """Serve ``PUT`` or ``POST /mcp/upload/{nonce}``: store the request body at the link's one path.
 
@@ -311,10 +339,7 @@ async def handle_upload(request: Request, engine_factory: Callable[[], Any], tas
     finally:
         try:
             for per_request in bucket:
-                try:
-                    await per_request.close()
-                except Exception:  # noqa: BLE001 - one failed close must not skip the rest
-                    logger.exception('failed to close the upload route engine client')
+                await _close_bounded(per_request)
         finally:
             identity.REQUEST_CLIENTS.reset(clients_token)
             identity.CALLER_AUTH.reset(auth_token)
