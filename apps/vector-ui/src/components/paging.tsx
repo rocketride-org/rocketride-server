@@ -116,6 +116,19 @@ export function useSaid<T>(page: T | undefined, turn: number, sentence: (page: T
 }
 
 /**
+ * The offset to show once items of a list are gone: the same one while rows
+ * move up into it, else that of the last page left.
+ *
+ * @param at - Where the page sat.
+ * @param gone - The items that left the list.
+ * @param size - The items asked for per page.
+ * @returns The offset.
+ */
+export function offsetAfter({ offset, total }: PagePosition, gone: number, size: number): number {
+	return Math.min(offset, Math.max(0, Math.ceil((total - gone) / size) - 1) * size);
+}
+
+/**
  * The part of a list a page shows, such as "51–100 of 1,234".
  *
  * @param at - Where the page sits.

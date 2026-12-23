@@ -189,6 +189,29 @@ describe('Restore', () => {
 		assert.equal(getAnnouncement().text, 'Documents 1–100 of 200.', 'a page moved to is said again');
 	});
 
+	it('stays where it is when the page was restored whole and the next rows move up', async () => {
+		docs = Array.from({ length: 350 }, (_, i) => ({ object_id: `id-${i}`, parent: null, chunk_count: 1 }));
+		trash = new Set(docs.map((d) => d.object_id));
+		await openTrash();
+		await press('Next');
+		for (let nth = 0; nth < 100; nth++) await tick(nth);
+		await press('Restore');
+		assert.match(page(), /101–200 of 250/);
+	});
+
+	it('does not page while it restores, so its page is still the one shown when it is done', async () => {
+		docs = Array.from({ length: 350 }, (_, i) => ({ object_id: `id-${i}`, parent: null, chunk_count: 1 }));
+		trash = new Set(docs.map((d) => d.object_id));
+		await openTrash();
+		await tick(0);
+		let land = (): void => undefined;
+		world.write = (call) => new Promise((resolve) => { land = () => resolve(write(call)); });
+		await press('Restore');
+		assert.equal(reason(buttons('Next').at(-1)!), 'Loading…');
+		await act(() => land());
+		assert.equal(reason(buttons('Next').at(-1)!), '');
+	});
+
 	it('a failure keeps the ticks and says why', async () => {
 		await openTrash();
 		await tick(0);

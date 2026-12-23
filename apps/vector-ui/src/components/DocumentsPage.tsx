@@ -11,7 +11,7 @@
  * document's chunks; its box stages the document for the trash.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, Button, EmptyState, InputField } from 'shell';
 import { announce } from 'shared/explorer';
@@ -70,6 +70,14 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 		setPath(next);
 		restart();
 	};
+
+	// With no path left there is no rail to go back with, and what the store still holds has no path.
+	const lost = path !== undefined && folders.page?.paths.length === 0;
+	useEffect(() => {
+		if (!lost) return;
+		setPath(undefined);
+		restart();
+	}, [lost, restart]);
 
 	const unstage = (ids: ReadonlySet<string>): void => setStaged((all) => all.filter((doc) => !ids.has(doc.object_id)));
 
