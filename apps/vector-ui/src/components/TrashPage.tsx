@@ -20,7 +20,7 @@ import type { DocumentPage, SavedVectorConnection, VectorDocument } from '../con
 import { VectorIcon } from '../icons';
 import DocumentGrid, { positionOf, saidOf } from './DocumentGrid';
 import Page from './Page';
-import { Pager, usePagedRead, useSaid } from './paging';
+import { Pager, offsetAfter, usePagedRead, useSaid } from './paging';
 import { READ_ONLY, useWriteAccess } from './useWriteAccess';
 
 const styles = {
@@ -76,8 +76,8 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; turn: number; onChanged
 				setPicked(null);
 				setDone(sentence);
 				announce(sentence);
-				// Nothing is left of a page that was restored whole.
-				if (ids.size === page.documents.length) go(Math.max(0, page.offset - DOCUMENTS_PER_PAGE));
+				const next = offsetAfter(positionOf(page), ids.size, DOCUMENTS_PER_PAGE);
+				if (next !== page.offset) go(next);
 			} else setFailure('Nothing was restored: the store found none of these documents.');
 			onChanged();
 		} catch (err) {
@@ -114,7 +114,7 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; turn: number; onChanged
 				<>
 					{page && (
 						<>
-							{page.total > 0 && <Pager label="Trash pages" at={positionOf(page)} size={DOCUMENTS_PER_PAGE} reading={reading} onGo={go} />}
+							{page.total > 0 && <Pager label="Trash pages" at={positionOf(page)} size={DOCUMENTS_PER_PAGE} reading={reading || restoring} onGo={go} />}
 							<span style={styles.count}>{ids.size} selected</span>
 							<Button disabled={why !== undefined} disabledReason={why} onClick={() => void restore()}>Restore</Button>
 						</>

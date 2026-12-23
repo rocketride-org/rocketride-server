@@ -11,7 +11,7 @@
  * document's chunks.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, Button, EmptyState, InputField } from 'shell';
 import type { ExplorerClient } from 'shared/explorer';
