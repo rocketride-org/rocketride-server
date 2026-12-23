@@ -117,6 +117,42 @@ On a read-only node **Move to trash** is disabled and says which setting to turn
 on. The node trims the IDs it is given, so a document whose ID begins or ends
 with a space cannot be moved from here.
 
+## Map
+
+The **Map** tab draws a random sample of the store's chunks as marks on a
+plane, from the node's `sample` and `project` tools. A sample is
+not the whole collection, so the tab says how many chunks were sampled of how
+many; those in the trash are not counted. The server computes the places: the app gets
+each chunk's document, path, number and place, and no vector or text.
+
+The places are a projection of the vectors onto the two directions in which
+the sample varies most (principal component analysis). Much is lost on the way,
+and the page says how much of the variation is left. Marks that are close can
+stand for chunks that are not alike, and the gaps are not the distances a
+search uses.
+
+- **How many**: 500 chunks, or up to 5,000. The server takes fewer when the
+  vectors are very wide, and the page then says so.
+- **Which ones**: the same sample comes back every time you open the tab, as
+  long as the chunks stay the same. **New sample** draws the next one, and
+  **Refresh** reads the one shown again. The tab does not poll, and a document
+  you move to the trash stays on the map until then.
+- **Folders**: a path in the rail draws only the chunks stored under exactly
+  that path.
+- **Marks**: the eight paths with the most chunks in the sample each have a
+  shape and a colour, named under the map; the other paths share a grey dot.
+
+Point at a mark to read its document's path and ID and the number of the chunk;
+click it to open the document's chunks, from the first one. The table under the
+map lists the same chunks with their places. It can be searched and sorted,
+works with the arrow keys, and a click or Enter on a row opens the document too.
+There is no zoom, so where many marks overlap the table is the way to a chunk.
+
+A node whose store does not support a map, or whose server is older, offers no
+such tools: the tab then says so. A sample with fewer than 3 usable vectors, or
+with vectors that are all the same, makes no map, and the tab shows what the
+node says.
+
 ## Trash
 
 The **Trash** tab lists the documents that were moved to the trash with the

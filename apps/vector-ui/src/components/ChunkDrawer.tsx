@@ -51,10 +51,10 @@ const positionOf = (page: ChunkPage): PagePosition => ({ offset: page.offset, co
  * document is another drawer, so nothing of the one before shows in it.
  *
  * @param props.conn - The saved connection.
- * @param props.document - The document's row.
+ * @param props.document - The document's id and path.
  * @param props.onClose - Closes the drawer.
  */
-const ChunkDrawer: React.FC<{ conn: SavedVectorConnection; document: VectorDocument; onClose: () => void }> = ({ conn, document, onClose }) => {
+const ChunkDrawer: React.FC<{ conn: SavedVectorConnection; document: Pick<VectorDocument, 'object_id' | 'parent'>; onClose: () => void }> = ({ conn, document, onClose }) => {
 	const { object_id: id, parent } = document;
 	const read = useCallback((client: ExplorerClient, offset: number) => readChunks(client, conn, id, offset), [conn, id]);
 	const { isConnected, page, error, reading, go, again } = usePagedRead(read, isRefusal);
