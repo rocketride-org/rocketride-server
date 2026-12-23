@@ -534,17 +534,26 @@ class _DeployBase(DAPConn):
 
     @staticmethod
     def _require_public_artifact_rules(subject: str, *, kind: Any = None, artifact: Any = None) -> None:
-        """Store-gate rules that need no stored version: artifact kind and declared roots."""
+        """Store-gate rules that need no stored version: artifact kind and declared roots.
+
+        The one copy of these rules: the one-step ``add(..., deployTo='@public')``
+        check and ``_require_store_publishable`` both call it, so both answer alike.
+        """
         if kind is not None and str(kind or 'pipe') not in ('pipe', 'node'):
             raise ValueError(
                 f'{subject} is an app: point the store at an app with the app door '
                 '(rrext_deploy_app publish), which keeps its manifest'
             )
-        if isinstance(artifact, dict) and artifact.get('roots'):
-            raise ValueError(
-                f'{subject} declares roots ({", ".join(map(str, artifact["roots"]))}): '
-                'a pipeline that reaches team or org files cannot be published to @public'
-            )
+        if isinstance(artifact, dict):
+            roots = artifact.get('roots')
+            problem = roots_problem(roots)
+            if problem:
+                raise ValueError(f'{subject} can never start: {problem}')
+            if roots:
+                raise ValueError(
+                    f'{subject} declares roots ({roots_text(roots)}): '
+                    'a pipeline that reaches team or org files cannot be published to @public'
+                )
 
     @classmethod
     def _require_public_add_allowed(cls, project_id: str, artifact: Dict[str, Any]) -> None:
@@ -618,15 +627,7 @@ class _DeployBase(DAPConn):
         # publisher's org: the store serves callers of every org, so it is
         # refused there (plan 2.5)
         artifact = await require_whole_artifact(account, org_id, project_id, version, added=added)
-        roots = artifact.get('roots') if isinstance(artifact, dict) else None
-        problem = roots_problem(roots)
-        if problem:
-            raise ValueError(f'Version {version} of {project_id} can never start: {problem}')
-        if roots:
-            raise ValueError(
-                f'Version {version} of {project_id} declares roots ({roots_text(roots)}): '
-                'a pipeline that reaches team or org files cannot be published to @public'
-            )
+        self._require_public_artifact_rules(subject, artifact=artifact)
 
     def _billing_team_of(self, team_id: str) -> str:
         """The ABSOLUTE billing team stamped onto a publish at pointer time (plan 8.3).

@@ -1870,6 +1870,41 @@ class TestPublicDeploy:
         account_stub.deployments_deploy.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('roots', ['@org', 5, True, {'@org': 1}])
+    async def test_add_with_deploy_to_public_refuses_malformed_roots_before_storing(self, account_stub, roots):
+        # A roots value no start could take gets the start's own sentence on
+        # the one-step path, not a join over a string or a TypeError
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='"roots" must be a list'):
+            await conn._deploy_add_pipe({}, {'pipeline': {**PIPE, 'roots': roots}, 'deployTo': '@public'})
+        account_stub.deployments_publish.assert_not_awaited()
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('roots', ['@org', 5, True, {'@org': 1}, ['@org'], ['@Development/kb', '@org']])
+    async def test_both_store_doors_answer_a_roots_value_alike(self, account_stub, roots):
+        # One roots rule: the one-step add and the deploy of a stored version
+        # refuse the same roots with the same sentence, after their own subject
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError) as added:
+            await conn._deploy_add_pipe({}, {'pipeline': {**PIPE, 'roots': roots}, 'deployTo': '@public'})
+
+        self._rail(account_stub, 'ready')
+        account_stub.deployments_artifact.return_value = {'schema': 2, 'components': [], 'roots': roots}
+        with pytest.raises(ValueError) as stored:
+            await conn._deploy_deploy({}, dict(self._DEPLOY))
+
+        assert str(added.value).startswith('acme.proj-1 ')
+        assert str(stored.value).startswith('Version 1 of acme.proj-1 ')
+        assert str(added.value).removeprefix('acme.proj-1 ') == str(stored.value).removeprefix(
+            'Version 1 of acme.proj-1 '
+        )
+        account_stub.deployments_publish.assert_not_awaited()
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_the_store_needs_a_developer_organization_and_a_dev_team(self, account_stub):
         self._rail(account_stub, 'ready')
         info = _account_info()
