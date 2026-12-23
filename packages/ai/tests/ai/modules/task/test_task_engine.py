@@ -5028,6 +5028,265 @@ async def test_a_spawn_stop_that_lets_go_after_its_child_ended_holds_no_key(monk
             await process.wait()
 
 
+def _stoppable_task():
+    """Minimal running TaskEngine stub with a mock launch that exits on terminate()."""
+    t = _ending_task(None)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+    t._in_flight = 0
+    t._in_flight_zero = None
+    t._drain_aborted = False
+    exited = asyncio.Event()
+
+    def _terminate():
+        t._launch.returncode = 0
+        t._status.state = TASK_STATE.COMPLETED.value
+        exited.set()
+
+    t._launch = SimpleNamespace(
+        returncode=None,
+        terminate=MagicMock(side_effect=_terminate),
+        kill=MagicMock(side_effect=_terminate),
+        wait=exited.wait,
+    )
+    return t
+
+
+@pytest.mark.asyncio
+async def test_stop_task_drains_in_flight_request_before_terminate(monkeypatch):
+    """Graceful stop waits for in-flight requests to finish before sending SIGTERM and rejects new sends."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 2.0)
+    t = _stoppable_task()
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def in_flight():
+        with TaskEngine.request_in_flight(t, 'ctrl-1'):
+            entered.set()
+            await release.wait()
+
+    req = asyncio.create_task(in_flight())
+    await entered.wait()
+
+    stop = asyncio.create_task(TaskEngine.stop_task(t, reason='user', graceful=True))
+    await asyncio.sleep(0.02)
+    assert t.state is EngineState.STOPPING
+    assert not t._is_terminating
+    t._launch.terminate.assert_not_called()
+
+    with pytest.raises(RuntimeError, match='terminating'):
+        await TaskEngine._send_data(t, {'command': 'rrext_data', 'arguments': {}})
+
+    release.set()
+    await req
+    await asyncio.wait_for(stop, timeout=2.0)
+    t._launch.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_stop_task_drain_respects_timeout_and_non_graceful_interrupts(monkeypatch):
+    """After drain expiry stop_task still sends SIGTERM with a full grace window before kill, and defaults off."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
+    t = _stoppable_task()
+    with TaskEngine.request_in_flight(t, 'ctrl-1'):
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user', graceful=True), timeout=2.0)
+    t._launch.terminate.assert_called_once()
+    t._launch.kill.assert_not_called()
+
+    # If the engine ignores SIGTERM after drain expiry, stop_task waits the full grace window before kill().
+    grace = 0.08
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', grace)
+    t_stuck = _stoppable_task()
+    exited = asyncio.Event()
+    events: list[tuple[str, float]] = []
+    loop = asyncio.get_running_loop()
+
+    def _ignore_term():
+        events.append(('terminate', loop.time()))
+
+    def _force_kill():
+        events.append(('kill', loop.time()))
+        t_stuck._launch.returncode = -9
+        t_stuck._status.state = TASK_STATE.COMPLETED.value
+        exited.set()
+
+    t_stuck._launch = SimpleNamespace(
+        returncode=None,
+        terminate=MagicMock(side_effect=_ignore_term),
+        kill=MagicMock(side_effect=_force_kill),
+        wait=exited.wait,
+    )
+    with TaskEngine.request_in_flight(t_stuck, 'ctrl-1'):
+        await asyncio.wait_for(TaskEngine.stop_task(t_stuck, reason='user', graceful=True), timeout=2.0)
+    assert [name for name, _ in events] == ['terminate', 'kill']
+    assert events[1][1] - events[0][1] >= grace * 0.8
+
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 10.0)
+    t2 = _stoppable_task()
+    with TaskEngine.request_in_flight(t2, 'ctrl-1'):
+        # Default graceful=False skips drain even when reason='user' (e.g. caller-supplied stop_engine reason)
+        await asyncio.wait_for(TaskEngine.stop_task(t2, reason='user'), timeout=2.0)
+    t2._launch.terminate.assert_called_once()
+
+    t3 = _stoppable_task()
+    with TaskEngine.request_in_flight(t3, 'ctrl-1'):
+        graceful = asyncio.create_task(TaskEngine.stop_task(t3, reason='user', graceful=True))
+        await asyncio.sleep(0.02)
+        t3._launch.terminate.assert_not_called()
+        revoked = asyncio.create_task(TaskEngine.stop_task(t3, reason='connection revoked'))
+        await asyncio.wait_for(asyncio.gather(graceful, revoked), timeout=2.0)
+    t3._launch.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_stop_task_cancel_and_teardown_abort_drain(monkeypatch):
+    """Cancelling during drain terminates the subprocess; _teardown wakes a waiting drain immediately."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 10.0)
+    t = _stoppable_task()
+    with TaskEngine.request_in_flight(t, 'ctrl-1'):
+        stop = asyncio.create_task(TaskEngine.stop_task(t, reason='user', graceful=True))
+        await asyncio.sleep(0.02)
+        stop.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stop
+    assert t._is_terminating is True
+    t._launch.terminate.assert_called_once()
+
+    t2 = _stoppable_task()
+    with TaskEngine.request_in_flight(t2, 'ctrl-1'):
+        stop2 = asyncio.create_task(TaskEngine.stop_task(t2, reason='user', graceful=True))
+        await asyncio.sleep(0.02)
+        t2._launch.returncode = 0
+        await TaskEngine._teardown(t2)
+        await asyncio.wait_for(stop2, timeout=2.0)
+    assert t2._drain_aborted is True
+
+    # S5: stop_engine with caller-supplied reason='user' still stops non-gracefully
+    from ai.modules.task.task_server import TaskServer
+
+    t3 = SimpleNamespace(holds=frozenset())
+    ts = SimpleNamespace(
+        _engines=SimpleNamespace(get=lambda _k: t3, unregister=lambda _e: None),
+        _task_control={},
+        _engine_unavailable={},
+        _engines_stopping=set(),
+        _drop_engine=lambda _e: None,
+        debug_message=lambda _m: None,
+        _stop_engine_now=AsyncMock(),
+    )
+    await TaskServer.stop_engine(ts, 'k', 'user')
+    ts._stop_engine_now.assert_awaited_once_with(t3, 'user')
+
+
+@pytest.mark.asyncio
+async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
+    """During STOPPING before _is_terminating, admitted pipe continuations pass while new bindings fail."""
+    t = _stoppable_task()
+    t.state = EngineState.STOPPING
+    t._is_terminating = False
+    t._drain_aborted = False
+    t._channel_signalled = False
+    t._data_lock = asyncio.Lock()
+    t._data_token = 'tok'
+    t._bindings = {'cid-1': SimpleNamespace(control_key='ctrl-1')}
+    t.trace_ref = lambda _n: 'prefix/0'
+    t._data_client = SimpleNamespace(
+        dap_request=AsyncMock(return_value={'success': True, 'body': {'ok': True}}),
+        did_fail=lambda _r: False,
+        build_event=lambda name, body: {'event': name, 'body': body},
+        _send=AsyncMock(),
+    )
+
+    for rejected in (
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'open', '_caller': {'correlationId': 'cid-1'}}},
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'process', '_caller': {'correlationId': 'cid-1'}}},
+        {
+            'command': 'rrext_process',
+            'arguments': {'subcommand': 'write', 'pipeId': 1, '_caller': {'correlationId': 'unknown'}},
+        },
+    ):
+        with pytest.raises(RuntimeError, match='terminating'):
+            await TaskEngine._send_data(t, rejected)
+
+    cont = {
+        'command': 'rrext_process',
+        'arguments': {'subcommand': 'write', 'pipeId': 1, '_caller': {'correlationId': 'cid-1'}},
+    }
+    resp = await TaskEngine._send_data(t, cont)
+    assert resp == {'success': True, 'body': {'ok': True}}
+
+    t._is_terminating = True
+    with pytest.raises(RuntimeError, match='terminating'):
+        await TaskEngine._send_data(t, cont)
+
+
+@pytest.mark.asyncio
+async def test_stop_task_rechecks_in_flight_after_drain_wake(monkeypatch):
+    """If a continuation enters request_in_flight after zero.set() before stop_task resumes, stop_task keeps waiting."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 5.0)
+    t = _stoppable_task()
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+    second_started = asyncio.Event()
+
+    async def first_and_continuation():
+        with TaskEngine.request_in_flight(t, 'ctrl-1'):
+            await release_first.wait()
+        # Same event-loop turn as zero.set(): continuation enters before stop_task resumes.
+        with TaskEngine.request_in_flight(t, 'ctrl-1'):
+            second_started.set()
+            await release_second.wait()
+
+    work = asyncio.create_task(first_and_continuation())
+    await asyncio.sleep(0)
+
+    stop = asyncio.create_task(TaskEngine.stop_task(t, reason='user', graceful=True))
+    await asyncio.sleep(0.02)
+    t._launch.terminate.assert_not_called()
+
+    release_first.set()
+    await second_started.wait()
+    await asyncio.sleep(0.02)
+    assert t._in_flight == 1
+    t._launch.terminate.assert_not_called()
+
+    release_second.set()
+    await asyncio.gather(work, asyncio.wait_for(stop, timeout=2.0))
+    t._launch.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_release_hold_drains_before_releasing_last_hold_when_graceful():
+    """Graceful release of the last hold stops and drains the engine before engine.release() closes bindings."""
+    from ai.modules.task.task_server import TaskServer
+
+    order = []
+    engine = SimpleNamespace(holds={'ctrl-1'}, is_live=True)
+
+    def _release(key):
+        order.append(('release', key))
+        engine.holds.discard(key)
+        return len(engine.holds)
+
+    engine.release = _release
+
+    async def _stop(eng, reason, *, graceful=False):
+        order.append(('stop', graceful))
+        assert ('ctrl-1' in eng.holds) is graceful
+
+    ts = SimpleNamespace(_stop_engine_now=_stop)
+    control = SimpleNamespace(key='ctrl-1', draining=[])
+    await TaskServer.release_hold(ts, engine, control, 'user', graceful=True)
+    assert order == [('stop', True), ('release', 'ctrl-1')]
+
+    order.clear()
+    engine.holds = {'ctrl-1'}
+    await TaskServer.release_hold(ts, engine, control, 'ops', graceful=False)
+    assert order[0] == ('release', 'ctrl-1')
+    assert order[1][0] == 'stop'
+
+
 @pytest.mark.asyncio
 async def test_a_crash_before_running_is_a_failed_start():
     """An engine that crashed before it confirmed running failed its start and is not retried."""

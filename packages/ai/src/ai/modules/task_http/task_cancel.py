@@ -1,5 +1,6 @@
 from ai.web import WebServer, exception, response, Request, Query, Header, ResultBase
 from rocketride import RocketRideClient
+from .task_data import _connected_client
 
 
 async def task_Cancel(
@@ -14,8 +15,6 @@ async def task_Cancel(
         token (str): The task token received from task_Execute.
         authorization (str): API key for authentication.
     """
-    client = None
-
     try:
         # Get our server
         server: WebServer = request.app.state.server
@@ -30,24 +29,12 @@ async def task_Cancel(
         )
 
         # Connect to the socket interface
-        await client.connect()
-
-        # Lookup the task
-        await client.terminate(token)
-
-        # Disconnect the socket
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        async with _connected_client(client):
+            # Lookup the task
+            await client.terminate(token)
 
         # Return current status
         return response()
 
     except Exception as e:
         return exception(e)
-
-    finally:
-        # Always disconnect the client to clean up resources
-        if client:
-            await client.disconnect()
