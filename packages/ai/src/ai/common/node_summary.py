@@ -34,7 +34,9 @@ the engine expands it.
 """
 
 import copy
-from typing import Any, Dict, List, Optional
+import random
+from collections import OrderedDict
+from typing import Any, Dict, Generic, List, Optional, Tuple, TypeVar
 
 # The display fields that form a node's summary in the catalogue; everything
 # else in a definition is configuration schema, served only for one node.
@@ -315,3 +317,143 @@ def summary_from_definition(definition: Dict[str, Any], icon_svg: Optional[str])
     """
     bare = {key: value for key, value in definition.items() if key != 'icon'}
     return summary_of(engine_entry(bare), icon_svg)
+
+
+_K = TypeVar('_K')
+_V = TypeVar('_V')
+
+
+class ScanResistantCacheIndex(Generic[_K, _V]):
+    """
+    Scan-resistant 2-sample LRU eviction helper over an external ``OrderedDict``.
+
+    On eviction, samples two random keys (or all keys when ``len <= 2``) and drops the
+    one with lower reuse ``(reused, last_access_tick)``. Sequential sweeps past capacity
+    degrade gracefully instead of thrashing to a 0% hit rate while working-set shifts
+    still converge smoothly. Automatically resyncs if the backing ``OrderedDict`` is
+    replaced or cleared.
+    """
+
+    _SAMPLES = 2
+
+    def __init__(self) -> None:
+        self._cache_ref: Optional['OrderedDict[_K, _V]'] = None
+        self._keys: List[_K] = []
+        self._pos: Dict[_K, int] = {}
+        self._tick: Dict[_K, int] = {}
+        self._reused: Dict[_K, int] = {}
+        self._clock = 0
+        self._rng = random.Random(0)
+
+    def _clear_index(self) -> None:
+        self._keys.clear()
+        self._pos.clear()
+        self._tick.clear()
+        self._reused.clear()
+
+    def _sync(self, cache: 'OrderedDict[_K, _V]') -> None:
+        if cache is not self._cache_ref:
+            self._cache_ref = cache
+            self._clear_index()
+            self._rng = random.Random(0)
+            for key in cache:
+                self._clock += 1
+                self._track_key(key)
+                self._tick[key] = self._clock
+                self._reused[key] = 0
+        elif not cache and self._keys:
+            self._clear_index()
+
+    def _track_key(self, key: _K) -> None:
+        if key not in self._pos:
+            self._pos[key] = len(self._keys)
+            self._keys.append(key)
+
+    def _remove_key(self, key: _K) -> None:
+        idx = self._pos.pop(key, None)
+        self._tick.pop(key, None)
+        self._reused.pop(key, None)
+        if idx is None:
+            return
+        last = self._keys.pop()
+        if idx < len(self._keys):
+            self._keys[idx] = last
+            self._pos[last] = idx
+
+    def _evict_one(self, cache: 'OrderedDict[_K, _V]', exclude: Optional[_K] = None) -> None:
+        best: Optional[_K] = None
+        best_rank: Optional[Tuple[int, int]] = None
+        stale: List[_K] = []
+        n = len(self._keys)
+        if n > 0:
+            if n <= self._SAMPLES:
+                indices: Tuple[int, ...] = tuple(range(n))
+            else:
+                i = self._rng.randrange(n)
+                j = self._rng.randrange(n - 1)
+                if j >= i:
+                    j += 1
+                indices = (i, j)
+            for idx in indices:
+                key = self._keys[idx]
+                if key not in cache:
+                    stale.append(key)
+                    continue
+                if exclude is not None and key == exclude:
+                    continue
+                rank = (self._reused.get(key, 0), self._tick.get(key, 0))
+                if best is None or (best_rank is not None and rank < best_rank):
+                    best = key
+                    best_rank = rank
+            for key in stale:
+                self._remove_key(key)
+        if best is not None:
+            cache.pop(best, None)
+            self._remove_key(best)
+            return
+        for key in cache:
+            if exclude is not None and key == exclude:
+                continue
+            cache.pop(key, None)
+            self._remove_key(key)
+            return
+
+    def get(self, cache: 'OrderedDict[_K, _V]', key: _K, capacity: int) -> Optional[_V]:
+        self._sync(cache)
+        if capacity <= 0:
+            cache.clear()
+            self._clear_index()
+            return None
+        if key not in cache:
+            if key in self._pos:
+                self._remove_key(key)
+            return None
+        value = cache[key]
+        cache.move_to_end(key)
+        self._clock += 1
+        self._tick[key] = self._clock
+        self._reused[key] = 1
+        self._track_key(key)
+        return value
+
+    def put(self, cache: 'OrderedDict[_K, _V]', key: _K, value: _V, capacity: int) -> None:
+        self._sync(cache)
+        if capacity <= 0:
+            cache.clear()
+            self._clear_index()
+            return
+        self._clock += 1
+        if key in cache:
+            cache[key] = value
+            cache.move_to_end(key)
+            self._track_key(key)
+            self._tick[key] = self._clock
+            while len(cache) > capacity:
+                self._evict_one(cache, exclude=key)
+            return
+        while len(cache) >= capacity:
+            self._evict_one(cache)
+        cache[key] = value
+        self._track_key(key)
+        self._tick[key] = self._clock
+        self._reused[key] = 0

@@ -477,6 +477,51 @@ def test_a_definition_the_engine_refuses_raises_the_engines_sentence():
         node_summary.summary_from_definition({'protocol': 'summary_probe_old://', 'shape': []}, None)
 
 
+def test_scan_resistant_cache_index_edge_cases():
+    """R09-C07-02-b3: capacity<=0/1, shrink on update, manual delete+re-put, clear, and dict replacement."""
+    from collections import OrderedDict
+
+    idx = node_summary.ScanResistantCacheIndex()
+    cache = OrderedDict()
+
+    # capacity == 1
+    idx.put(cache, 'a', 1, 1)
+    idx.put(cache, 'b', 2, 1)
+    assert list(cache) == ['b'] and len(idx._keys) == 1
+
+    # capacity <= 0 clears on both put and get
+    idx.put(cache, 'c', 3, 0)
+    assert cache == OrderedDict() and idx._keys == []
+    cache['d'] = 4
+    assert idx.get(cache, 'd', 0) is None and cache == OrderedDict()
+
+    # Manual del + re-put keeps _keys/_pos duplicate-free and consistent
+    for k in ('k1', 'k2', 'k3', 'k4'):
+        idx.put(cache, k, k, 4)
+    for _ in range(5):
+        del cache['k2']
+        idx.put(cache, 'k2', 'k2-new', 4)
+        assert len(idx._keys) == len(set(idx._keys)) == len(idx._pos) == len(cache)
+        assert all(idx._keys[pos] == k for k, pos in idx._pos.items())
+
+    # Stale key miss cleans up index entry
+    del cache['k3']
+    assert idx.get(cache, 'k3', 4) is None
+    assert 'k3' not in idx._pos
+
+    # Capacity shrink on existing-key update preserves the updated key
+    cache['ext'] = 'ext'
+    idx.put(cache, 'ext', 'ext2', 2)
+    assert len(cache) == 2 and cache['ext'] == 'ext2'
+    assert 'ext' in idx._pos
+
+    # cache.clear() and external OrderedDict replacement both resync cleanly
+    cache.clear()
+    assert idx.get(cache, 'ext', 2) is None and idx._keys == []
+    cache2 = OrderedDict([('x', 10)])
+    assert idx.get(cache2, 'x', 2) == 10 and idx._keys == ['x']
+
+
 def test_a_definitions_permission_rides_the_engines_expansion_into_its_summary():
     definition = {**_declaring('summary_probe_permission'), 'permission': 'write'}
 

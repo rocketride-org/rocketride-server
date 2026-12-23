@@ -34,7 +34,6 @@ depends(requirements)
 
 # Load what we need
 from typing import List, Callable, Dict, Any, Mapping
-import sys
 import threading
 from uuid import uuid4
 
@@ -884,7 +883,6 @@ class Store(DocumentStoreBase):
             points_to_upsert = []
 
         sum_size = 0
-        cur_size = 0
         # For each document
         for chunk in chunks:
             # Get the embedding
@@ -913,15 +911,15 @@ class Store(DocumentStoreBase):
                 'metadata': metadata,
             }
 
-            cur_size = sys.getsizeof(vector_struct)
-            sum_size += cur_size
-            points_to_upsert.append(vector_struct)
+            cur_size = self.estimatePayloadBytes(metadata=metadata, embedding=embedding)
 
             # Pinecone maxes out at 100 for bulk upsert but chose 50 to ensure it doesn't hit the limit
-            if (len(points_to_upsert) >= 50) or (sum_size + cur_size > self.payload_limit):
+            if points_to_upsert and (len(points_to_upsert) >= 50 or sum_size + cur_size > self.payload_limit):
                 flush()
-                cur_size = 0
                 sum_size = 0
+
+            points_to_upsert.append(vector_struct)
+            sum_size += cur_size
 
         flush()
 

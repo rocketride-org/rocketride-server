@@ -74,11 +74,66 @@ class _Account(AccountBase):
     async def catalog_pipes(self, account_info):
         return [dict(a) for a in self._agents]
 
+    async def publish_list(self, org_id, kind, audiences):
+        """The store's ``@public`` row of each agent, published by ``PUBLISHER_ORG`` (the desktop's one read)."""
+        return [_public_row(a['id']) for a in self._agents]
+
+    async def deployments_version_entries(self, wanted):
+        """Each agent's one listed version, as the registry holds it."""
+        by_id = {a['id']: a for a in self._agents}
+        return {(o, n, v): _listed_entry(by_id[n], v) for o, n, v in wanted if n in by_id}
+
+    async def org_names(self, org_ids):
+        """The publisher's organization is named on record."""
+        return {o: PUBLISHER_NAME for o in org_ids if o == PUBLISHER_ORG}
+
     async def get_apps_for_user(self, user_id, organizations):
         return [dict(a) for a in self._inventory]
 
     async def get_public_apps(self):
         return [dict(a) for a in self._inventory]
+
+
+#: The organization that publishes the agents of these tests, and its name on record.
+PUBLISHER_ORG = 'org-pub'
+PUBLISHER_NAME = 'Rocket Publishers'
+
+
+def _public_row(name: str, version: int = 1) -> Dict[str, Any]:
+    """One agent's serving ``@public`` publish row, as ``publish_list`` answers it."""
+    return {
+        'orgId': PUBLISHER_ORG,
+        'projectId': name,
+        'appId': name,
+        'kind': 'pipe',
+        'audience': {'type': 'public', 'id': ''},
+        'version': version,
+        'state': 'enabled',
+        'artifactState': 'ready',
+    }
+
+
+def _listed_entry(agent: Dict[str, Any], version: int) -> Dict[str, Any]:
+    """The registry entry of one agent's listed version (a store block's manifest carries ``mode``)."""
+    return {'version': version, 'metadata': {'manifest': {'name': agent['name'], 'mode': 'free'}}}
+
+
+def _serve_agents(monkeypatch, acct: Any, agents: List[Dict[str, Any]]) -> None:
+    """Have a real account's publish table, registry and organization names serve ``agents`` as ``_Account`` does."""
+    by_id = {a['id']: a for a in agents}
+
+    async def publish_list(org_id, kind, audiences):
+        return [_public_row(a['id']) for a in agents]
+
+    async def deployments_version_entries(wanted):
+        return {(o, n, v): _listed_entry(by_id[n], v) for o, n, v in wanted if n in by_id}
+
+    async def org_names(org_ids):
+        return {o: PUBLISHER_NAME for o in org_ids if o == PUBLISHER_ORG}
+
+    monkeypatch.setattr(acct, 'publish_list', publish_list, raising=False)
+    monkeypatch.setattr(acct, 'deployments_version_entries', deployments_version_entries, raising=False)
+    monkeypatch.setattr(acct, 'org_names', org_names, raising=False)
 
 
 def _conn(authenticated: bool = True):
@@ -951,8 +1006,6 @@ async def test_the_base_tiles_read_the_stored_list_and_never_fail_the_sign_in(mo
 @pytest.mark.asyncio
 async def test_oss_sign_in_delivers_the_desktops_agents_through_the_payload(monkeypatch):
     """authenticate() appends the agent tiles; kind, pipe and hostAppId survive the identity's serialization."""
-    from ai.account import pipe_deploy
-
     acct = _oss_account(
         monkeypatch,
         {'pins': [{'id': 'rocketride.playground', 'moduleId': 'rocketride_playground', 'name': 'Playground'}]},
@@ -960,7 +1013,8 @@ async def test_oss_sign_in_delivers_the_desktops_agents_through_the_payload(monk
     await acct._desktop_backend().write('local', 'local', ['rocketride.playground', BOT])
     acct._deployments_backend = MagicMock()
     acct._deployments_backend.kinds_of = AsyncMock(return_value={BOT: 'pipe'})
-    monkeypatch.setattr(pipe_deploy, 'reachable_pipe_entry', AsyncMock(return_value=dict(AGENT)))
+    # The desktop's batched reads serve the agent; the pipe resolver is not stood in for
+    _serve_agents(monkeypatch, acct, [AGENT])
     # An open server: authenticate() checks RR_APIKEY, and refuses a server
     # holding only the client's ROCKETRIDE_APIKEY
     monkeypatch.delenv('RR_APIKEY', raising=False)
@@ -977,6 +1031,8 @@ async def test_oss_sign_in_delivers_the_desktops_agents_through_the_payload(monk
         'rocketride_playground',
     )
     assert 'kind' not in pushed['rocketride.playground']
+    # The tile names its publisher, as every listing of an agent does
+    assert pushed[BOT]['publisherName'] == PUBLISHER_NAME
 
 
 # ---------------------------------------------------------------------------
@@ -1007,7 +1063,7 @@ async def test_desktop_remove_names_what_it_took_off_for_the_push(monkeypatch):
     assert calls == [('local', (BOT,)), ('local', ())]
 
 
-async def _push_once(monkeypatch, acct: _Account, removed) -> List[Dict[str, Any]]:
+async def _push_once(monkeypatch, acct: _Account, removed, server: Any = None) -> List[Dict[str, Any]]:
     """
     The apps one OSS push sends to one connection of ``local``, ``acct`` being the live account.
 
@@ -1015,16 +1071,14 @@ async def _push_once(monkeypatch, acct: _Account, removed) -> List[Dict[str, Any
         monkeypatch: The test's monkeypatch.
         acct: The account the push reads (its desktop, kinds and inventory).
         removed: The names the push carries off the desktop.
+        server: The server to push through (it keeps the held removals between pushes); a fresh one when None.
 
     Returns:
         The pushed ``apps``.
     """
-    # The push reads the live account off the package; the pipe resolver
-    # answers every name with a fresh copy of the one agent
-    from ai.account import pipe_deploy
-
+    # The push reads the live account off the package; its publish table and
+    # registry serve the agent (``_Account``), read the way production reads them
     monkeypatch.setattr('ai.account.account', acct)
-    monkeypatch.setattr(pipe_deploy, 'reachable_pipe_entry', AsyncMock(side_effect=lambda *_a: dict(AGENT)))
 
     # One connection of the user, recording what it is sent
     sent: List[Dict[str, Any]] = []
@@ -1049,7 +1103,8 @@ async def _push_once(monkeypatch, acct: _Account, removed) -> List[Dict[str, Any
             """Record one event."""
             sent.append({'name': name, 'body': body})
 
-    server = MagicMock()
+    if server is None:
+        server = MagicMock()
     server._connections = {1: _Conn()}
 
     # The push, then the one event it sent
@@ -1070,6 +1125,8 @@ async def test_the_oss_push_carries_a_removed_agent_off_the_desktop(monkeypatch)
 
     assert [a['id'] for a in apps] == ['rocketride.playground', 'rocketride.sql', BOT]
     assert (apps[2]['kind'], apps[2]['pipe'], apps[2]['onDesktop']) == ('pipe', BOT, False)
+    # The removal entry is the tile's shape: it names its publisher too
+    assert apps[2]['publisherName'] == PUBLISHER_NAME
 
 
 @pytest.mark.asyncio
@@ -1102,3 +1159,374 @@ async def test_a_removed_agent_that_cannot_be_resolved_costs_its_entry_never_the
     apps = await _push_once(monkeypatch, acct, (BOT,))
 
     assert [a['id'] for a in apps] == ['rocketride.playground', 'rocketride.sql']
+
+
+@pytest.mark.asyncio
+async def test_a_removal_whose_reads_failed_inside_the_real_lookup_rides_the_next_push(monkeypatch):
+    """The real removed_pipe_entries skips a pipe whose publish or registry read failed: that name stays held."""
+
+    class _FlakyReads(_Account):
+        """An account whose publish table and registry fail while ``down`` is set."""
+
+        down = True
+
+        async def publish_list(self, org_id, kind, audiences):
+            """Fail the batched publish read while down."""
+            if self.down:
+                raise RuntimeError('publish table unavailable')
+            return await super().publish_list(org_id, kind, audiences)
+
+        async def deployments_version_entries(self, wanted):
+            """Fail every registry read (batch and per item) while down."""
+            if self.down:
+                raise RuntimeError('registry unavailable')
+            return await super().deployments_version_entries(wanted)
+
+    # The agent is off the stored desktop; the first push can read neither its publication nor its version
+    acct = _FlakyReads(kinds={BOT: 'pipe', 'rocketride.playground': 'app'}, agents=[AGENT])
+    await acct._desktop_backend().write('local', 'local', ['rocketride.playground'])
+    server = MagicMock()
+
+    apps = await _push_once(monkeypatch, acct, (BOT,), server=server)
+
+    # The push went out without the entry, so the removal is still held
+    assert BOT not in [a['id'] for a in apps]
+    assert server._account_push_removed == {'local': {BOT: None}}
+
+    # The next push (a refresh naming no removal) reads them, carries the entry, and settles the removal
+    acct.down = False
+    apps = await _push_once(monkeypatch, acct, (), server=server)
+
+    assert [(a['id'], a['onDesktop']) for a in apps if a['id'] == BOT] == [(BOT, False)]
+    assert server._account_push_removed == {}
+
+
+@pytest.mark.asyncio
+async def test_oss_handle_public_scans_each_meta_at_most_once(monkeypatch):
+    """R01-C07-02-b1: authenticated rrext_public_catalog reads each project's meta.json once."""
+    from ai.account.oss import Account
+
+    store = MemoryStore()
+    backend = FileDeploymentBackend(store)
+    actor = {'userId': 'local', 'display': 'Local', 'email': ''}
+    for i in range(4):
+        pid = f'rocketride.pipe{i}'
+        entry = await backend.publish(
+            'local',
+            pid,
+            {
+                'schema': 2,
+                'project_id': f'pipe{i}',
+                'name': f'Pipe {i}',
+                'source': 'w1',
+                'components': [
+                    {
+                        'id': 'w1',
+                        'provider': 'rocketride.webhook',
+                        'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+                    }
+                ],
+            },
+            actor,
+            metadata={
+                'kind': 'pipe',
+                'manifest': {'listed': True, 'name': f'Pipe {i}', 'mode': 'free', 'tagline': 't'},
+            },
+            state='ready',
+        )
+        await backend.publish_set(
+            'local', 'pipe', pid, {'type': 'public', 'id': ''}, entry['version'], {'name': f'Pipe {i}'}, actor
+        )
+
+    acct = Account.__new__(Account)
+    acct._desktop_backend_instance = FileDesktopBackend(MemoryStore())
+    acct._deployments_backend = backend
+    await acct._desktop_backend().write('local', 'local', ['rocketride.playground'])
+
+    # Patch the global account singleton used by resolve_app_pins
+    import ai.account as account_pkg
+
+    monkeypatch.setattr(account_pkg, 'account', acct)
+
+    read_counts: Dict[str, int] = {}
+    orig_read = store.read_file
+
+    async def counting_read(path: str):
+        if path.endswith('/meta.json'):
+            read_counts[path] = read_counts.get(path, 0) + 1
+        return await orig_read(path)
+
+    monkeypatch.setattr(store, 'read_file', counting_read)
+
+    # Confirm get_apps_for_user is skipped when desktop is already seeded
+    get_apps_calls = 0
+    orig_get_apps = acct.get_apps_for_user
+
+    async def spy_get_apps(*a, **kw):
+        nonlocal get_apps_calls
+        get_apps_calls += 1
+        return await orig_get_apps(*a, **kw)
+
+    monkeypatch.setattr(acct, 'get_apps_for_user', spy_get_apps)
+
+    from types import SimpleNamespace
+
+    conn = _conn()
+    conn._account_info = SimpleNamespace(
+        userId='local', organization={'id': 'local', 'teams': []}, teamOrder=[], endpoints=None
+    )
+    result = await acct.handle_public(conn, {'command': 'rrext_public_catalog', 'arguments': {'limit': 20}})
+    assert result['body']['total'] == 4
+    assert get_apps_calls == 0
+    assert read_counts and max(read_counts.values()) == 1
+
+
+@pytest.mark.asyncio
+async def test_push_account_computes_desktop_pipe_tiles_once_across_many_connections(monkeypatch):
+    """R01-C07-03-b2: K open connections of the same user compute desktop_pipe_tiles and removed_pipe_entries once."""
+    from types import SimpleNamespace
+
+    from ai.account import pipe_deploy
+
+    tile_calls = 0
+    removed_calls = 0
+
+    class _Acct:
+        _service = None
+
+        async def get_apps_for_user(self, user_id, orgs):
+            return [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}]
+
+        async def desktop_pipe_tiles(self, info):
+            nonlocal tile_calls
+            tile_calls += 1
+            return [{'id': 'rocketride.bot1', 'kind': 'pipe', 'appStatus': 'free', 'onDesktop': True}]
+
+    async def fake_removed(acct, info, names):
+        nonlocal removed_calls
+        removed_calls += 1
+        return [{'id': n, 'kind': 'pipe', 'appStatus': 'free', 'onDesktop': False} for n in names]
+
+    monkeypatch.setattr('ai.account.account', _Acct())
+    monkeypatch.setattr(pipe_deploy, 'removed_pipe_entries', fake_removed)
+
+    sent: List[Any] = []
+    conns = {}
+    for i in range(6):
+        info = SimpleNamespace(
+            userId='local',
+            organization={'id': 'local', 'developerId': 'rocketride', 'teams': [{'id': 'local'}]},
+            teamOrder=['local'],
+            endpoints=None,
+            apps=[],
+        )
+        info.to_push_result = lambda _i=info: {'apps': list(_i.apps)}
+
+        async def _send_event(name, body=None, _idx=i):
+            sent.append((_idx, name, body))
+
+        conns[i] = SimpleNamespace(_account_info=info, send_event=_send_event)
+
+    server = SimpleNamespace(_connections=conns)
+    await manifest_push.push_account(server, 'local', removed=('rocketride.removed1',))
+
+    assert tile_calls == 1
+    assert removed_calls == 1
+    assert len(sent) == 6
+    assert all(
+        [a['id'] for a in body['apps']] == ['rocketride.playground', 'rocketride.bot1', 'rocketride.removed1']
+        for _, _, body in sent
+    )
+    assert conns[0]._account_info.apps is not conns[1]._account_info.apps
+
+
+@pytest.mark.asyncio
+async def test_push_account_skips_deauthed_connection_and_superseded_push(monkeypatch):
+    """Deauthed sessions and superseded overlapping pushes never send stale account payloads."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from ai.account import manifest_push
+
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    call_num = 0
+
+    class _Acct:
+        _service = None
+
+        async def get_apps_for_user(self, user_id, orgs):
+            nonlocal call_num
+            call_num += 1
+            if call_num == 1:
+                first_started.set()
+                await release_first.wait()
+                return [{'id': 'rocketride.stale', 'appStatus': 'free', 'onDesktop': True}]
+            return [{'id': 'rocketride.fresh', 'appStatus': 'free', 'onDesktop': True}]
+
+        async def desktop_pipe_tiles(self, info):
+            return []
+
+    monkeypatch.setattr('ai.account.account', _Acct())
+
+    sent: List[Any] = []
+    info_stay = SimpleNamespace(
+        userId='u1',
+        organization={'id': 'o1', 'developerId': 'acme', 'teams': []},
+        teamOrder=[],
+        endpoints=None,
+        apps=[],
+    )
+    info_stay.to_push_result = lambda: {'apps': list(info_stay.apps)}
+    info_gone = SimpleNamespace(
+        userId='u1',
+        organization={'id': 'o1', 'developerId': 'acme', 'teams': []},
+        teamOrder=[],
+        endpoints=None,
+        apps=[],
+    )
+    info_gone.to_push_result = lambda: {'apps': list(info_gone.apps)}
+
+    async def _send_stay(name, body=None):
+        sent.append(('stay', [a['id'] for a in body['apps']]))
+
+    async def _send_gone(name, body=None):
+        sent.append(('gone', [a['id'] for a in body['apps']]))
+
+    conn_stay = SimpleNamespace(_account_info=info_stay, send_event=_send_stay)
+    conn_gone = SimpleNamespace(_account_info=info_gone, send_event=_send_gone)
+    server = SimpleNamespace(_connections={1: conn_stay, 2: conn_gone})
+
+    t1 = asyncio.create_task(manifest_push.push_account(server, 'u1'))
+    await first_started.wait()
+    # Deauth conn_gone and run a newer push before t1 resumes
+    conn_gone._account_info = None
+    await manifest_push.push_account(server, 'u1')
+    release_first.set()
+    await t1
+
+    assert sent == [('stay', ['rocketride.fresh'])]
+
+
+@pytest.mark.asyncio
+async def test_a_newer_push_carries_a_removal_its_superseded_push_never_sent(monkeypatch):
+    """A removal push paused in its rebuild and superseded by a refresh: the refresh tells every session it is off."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from ai.account import manifest_push, pipe_deploy
+
+    removal_paused = asyncio.Event()
+    release_removal = asyncio.Event()
+    calls = 0
+
+    class _Acct:
+        _service = None
+
+        async def get_apps_for_user(self, user_id, orgs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                removal_paused.set()
+                await release_removal.wait()
+            return [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}]
+
+        async def desktop_pipe_tiles(self, info):
+            return []
+
+    async def removed_entries(acct, info, names):
+        return [{'id': n, 'kind': 'pipe', 'appStatus': 'free', 'onDesktop': False} for n in names]
+
+    monkeypatch.setattr('ai.account.account', _Acct())
+    monkeypatch.setattr(pipe_deploy, 'removed_pipe_entries', removed_entries)
+
+    sent: List[Any] = []
+    conns = {}
+    for i in range(2):
+        info = SimpleNamespace(
+            userId='u1', organization={'id': 'o1', 'developerId': 'acme', 'teams': []}, teamOrder=[], endpoints=None
+        )
+        info.apps = []
+        info.to_push_result = lambda _i=info: {'apps': list(_i.apps)}
+
+        async def _send_event(name, body=None, _idx=i):
+            sent.append((_idx, {a['id']: a['onDesktop'] for a in body['apps']}))
+
+        conns[i] = SimpleNamespace(_account_info=info, send_event=_send_event)
+    server = SimpleNamespace(_connections=conns)
+
+    removal = asyncio.create_task(manifest_push.push_account(server, 'u1', removed=('acme.bot',)))
+    await removal_paused.wait()
+    # A refresh (push_refresh names no removal) supersedes the paused removal push
+    await manifest_push.push_account(server, 'u1')
+    release_removal.set()
+    await removal
+
+    # The superseded push sent nothing; the refresh told every connection the pipe is off the desktop
+    assert sorted(sent) == [(0, {'rocketride.playground': True, 'acme.bot': False})] + [
+        (1, {'rocketride.playground': True, 'acme.bot': False})
+    ]
+    # Told everywhere, the removal is no longer held: the next push carries none
+    assert server._account_push_removed == {}
+    sent.clear()
+    await manifest_push.push_account(server, 'u1')
+    assert [apps for _idx, apps in sent] == [{'rocketride.playground': True}] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['lookup', 'send'])
+async def test_a_removal_the_push_could_not_tell_rides_the_next_push(monkeypatch, failure):
+    """A removal whose entry lookup raised, or whose send failed, stays held: the next push still carries it."""
+    from types import SimpleNamespace
+
+    from ai.account import manifest_push, pipe_deploy
+
+    failures = {'lookup': 1 if failure == 'lookup' else 0, 'send': 1 if failure == 'send' else 0}
+
+    class _Acct:
+        _service = None
+
+        async def get_apps_for_user(self, user_id, orgs):
+            return [{'id': 'rocketride.playground', 'appStatus': 'free', 'onDesktop': True}]
+
+        async def desktop_pipe_tiles(self, info):
+            return []
+
+    async def removed_entries(acct, info, names):
+        if failures['lookup']:
+            failures['lookup'] -= 1
+            raise RuntimeError('name rows unavailable')
+        return [{'id': n, 'kind': 'pipe', 'appStatus': 'free', 'onDesktop': False} for n in names]
+
+    monkeypatch.setattr('ai.account.account', _Acct())
+    monkeypatch.setattr(pipe_deploy, 'removed_pipe_entries', removed_entries)
+
+    sent: List[Any] = []
+    conns = {}
+    for i in range(2):
+        info = SimpleNamespace(
+            userId='u1', organization={'id': 'o1', 'developerId': 'acme', 'teams': []}, teamOrder=[], endpoints=None
+        )
+        info.apps = []
+        info.to_push_result = lambda _i=info: {'apps': list(_i.apps)}
+
+        async def _send_event(name, body=None, _idx=i):
+            if _idx == 1 and failures['send']:
+                failures['send'] -= 1
+                raise ConnectionError('socket closed')
+            sent.append((_idx, {a['id']: a['onDesktop'] for a in body['apps']}))
+
+        conns[i] = SimpleNamespace(_account_info=info, send_event=_send_event)
+    server = SimpleNamespace(_connections=conns)
+
+    await manifest_push.push_account(server, 'u1', removed=('acme.bot',))
+    # The removal did not reach every session, so it is still held
+    assert server._account_push_removed == {'u1': {'acme.bot': None}}
+
+    # The next push (a refresh naming no removal) carries it to every connection, then settles it
+    sent.clear()
+    await manifest_push.push_account(server, 'u1')
+    assert sorted(sent) == [(0, {'rocketride.playground': True, 'acme.bot': False})] + [
+        (1, {'rocketride.playground': True, 'acme.bot': False})
+    ]
+    assert server._account_push_removed == {}

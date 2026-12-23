@@ -135,15 +135,18 @@ async def test_a_registry_file_in_the_retired_spellings_reads_in_the_grammar_and
     await backend.deploy('org-1', '=user/u1', 'acme.proj-1', 1, ACTOR, 'team-a')
     await backend.deploy('org-1', '@public', 'acme.proj-1', 1, ACTOR, 'team-a')
 
-    # Step 1: write the file back as the older release left it
+    # Step 1: write the file back as the older release left it (inline meta['history'], no history.jsonl)
     old = {'=team/team-a': 'team~team-a', '=user/u1': 'user~u1', '@public': '~public'}
     old_history = {'=team/team-a': 'team-a', '=user/u1': 'user~u1', '@public': '~public'}
     path = backend._meta_path('org-1', 'acme.proj-1')
+    hist_path = backend._history_path('org-1', 'acme.proj-1')
     meta = json.loads(await store.read_file(path))
     meta['publishes'] = {old[key]: row for key, row in meta['publishes'].items()}
+    meta['history'] = [json.loads(line) for line in (await store.read_file(hist_path)).splitlines() if line.strip()]
     for event in meta['history']:
         if event.get('teamId'):
             event['teamId'] = old_history[event['teamId']]
+    await store.delete_file(hist_path)
     await store.write_file(path, json.dumps(meta))
 
     # Step 2: every read answers in the one grammar
@@ -164,12 +167,17 @@ async def test_a_registry_file_in_the_retired_spellings_reads_in_the_grammar_and
     feed = [d['teamId'] async for d in backend.iter_enabled()]
     assert sorted(feed) == new
 
-    # Step 3: the next write stores the new form
+    # Step 3: the next write stores the new form. The legacy inline history stays in meta.json (so a rollback
+    # binary still reads it) restamped in the grammar; only the new row appends to history.jsonl
     await backend.set_state('org-1', '=team/team-a', 'acme.proj-1', 'disabled', ACTOR)
     rewritten = json.loads(await store.read_file(path))
     assert sorted(rewritten['publishes']) == new
     assert {e['teamId'] for e in rewritten['history'] if e.get('teamId')} == set(new)
-    assert not any(old_key in json.dumps(rewritten) for old_key in ('user~', 'team~', '~public'))
+    assert 'pendingHistory' not in rewritten
+    logged_raw = await store.read_file(hist_path)
+    logged = [json.loads(line) for line in logged_raw.splitlines() if line.strip()]
+    assert [e['teamId'] for e in logged] == ['=team/team-a']
+    assert not any(old_key in json.dumps(rewritten) + logged_raw for old_key in ('user~', 'team~', '~public'))
 
 
 @pytest.mark.asyncio
