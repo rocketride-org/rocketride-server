@@ -647,3 +647,60 @@ def test_no_stop_reason_when_the_trace_has_none(raw):
     payload = driver.run_agent(_FakeIInstance(), _FakeQuestion())
 
     assert 'stop_reason' not in payload['meta']
+
+
+# ---------------------------------------------------------------------------
+# Backup llm nodes (issue #4434)
+# ---------------------------------------------------------------------------
+
+
+class _FakeFailoverLLM:
+    """Host LLM channel with two nodes: reports which one answered."""
+
+    node_ids = ['llm_a', 'llm_b']
+
+    def __init__(self, answered_by: str) -> None:
+        self._answered_by = answered_by
+        self.params: List[Any] = []
+
+    def invoke_with_node(self, param: Any) -> Tuple[Any, str]:
+        self.params.append(param)
+        return 'the answer', self._answered_by
+
+
+def _context_with_llm(llm: Any) -> AgentContext:
+    return AgentContext(
+        invoker=None,
+        llm=llm,
+        tools=_FakeTools(),
+        memory=None,
+        run_id='run-1',
+        pipe_id=1,
+        framework='stub',
+        started_at='t0',
+    )
+
+
+def test_a_backup_llm_node_answering_is_noted_in_the_log(monkeypatch):
+    """The run's log names the backup that answered, so cost and quality can be traced."""
+    logged: List[str] = []
+    monkeypatch.setattr(agent_module, 'debug', logged.append)
+    driver = _make_driver(lambda self, ctx, q: ('ok', None))
+    llm = _FakeFailoverLLM(answered_by='llm_b')
+
+    result = driver._invoke_llm(_context_with_llm(llm), 'param')
+
+    assert result == 'the answer'
+    assert llm.params == ['param']
+    assert any('llm_b' in line and 'backup' in line for line in logged)
+
+
+def test_the_primary_llm_node_answering_logs_nothing(monkeypatch):
+    logged: List[str] = []
+    monkeypatch.setattr(agent_module, 'debug', logged.append)
+    driver = _make_driver(lambda self, ctx, q: ('ok', None))
+
+    result = driver._invoke_llm(_context_with_llm(_FakeFailoverLLM(answered_by='llm_a')), 'param')
+
+    assert result == 'the answer'
+    assert logged == []

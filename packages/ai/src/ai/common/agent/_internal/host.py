@@ -13,11 +13,77 @@ plan in plans/elegant-cooking-finch.md for the architectural rationale.
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from rocketlib import Ec, ToolDescriptor
 from rocketlib.types import IInvokeOp, IInvokeTool, IInvokeMemory
+
+
+_logger = logging.getLogger(__name__)
+
+# Text a provider error carries when the provider itself is the problem (it is down, busy or
+# unreachable) and a different provider could still answer. An HTTP status counts only next to
+# a word that says it is a status, so "500 tokens" in a message is not read as a 500.
+_FAILOVER_STATUS_TEXT = re.compile(r'(?:status(?:[_ ]code)?|http|error code|code)\W{0,3}(429|5\d\d)(?!\d)')
+_FAILOVER_PHRASES = (
+    'rate limit',
+    'rate_limit',
+    'too many requests',
+    'overloaded',
+    'service unavailable',
+    'bad gateway',
+    'gateway timeout',
+    'temporarily unavailable',
+    'timed out',
+    'timeout',
+    'connection error',
+    'connection reset',
+    'connection refused',
+    'connection aborted',
+    'remote end closed',
+)
+_FAILOVER_TYPE_NAMES = ('timeout', 'connecterror', 'connectionerror', 'apiconnectionerror', 'remotedisconnected')
+
+
+def is_failover_error(error: BaseException) -> bool:
+    """Say whether a model call failed in a way another model could get around.
+
+    True for an HTTP 429, a 5xx, a timeout or a connection failure. False for
+    anything else, a bad key (401, 403) or a bad request (400, 404, 422) among them:
+    a backup model would be refused the same way, so the error must reach the caller.
+    An error that cannot be classified is not a failover error, which is stricter
+    than the same-model retry (``ChatBase.is_retryable_error`` retries unknowns).
+
+    The error and the errors it was raised from are checked, so a provider error that
+    a node wrapped in a ``ValueError`` still counts.
+    """
+    seen = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen and len(seen) < 6:
+        seen.add(id(current))
+
+        # A status the exception carries is decisive, whichever client library raised it
+        status = getattr(current, 'status_code', None)
+        if not isinstance(status, int):
+            status = getattr(getattr(current, 'response', None), 'status_code', None)
+        if isinstance(status, int) and not isinstance(status, bool):
+            return status == 429 or status >= 500
+
+        if isinstance(current, (TimeoutError, ConnectionError)):
+            return True
+        type_name = type(current).__name__.lower()
+        if any(name in type_name for name in _FAILOVER_TYPE_NAMES):
+            return True
+
+        text = str(current).lower()
+        if _FAILOVER_STATUS_TEXT.search(text) or any(phrase in text for phrase in _FAILOVER_PHRASES):
+            return True
+
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _continues_chain(error: BaseException) -> bool:
@@ -50,19 +116,32 @@ class ToolNotFoundError(ValueError):
 
 class AgentHostServices:
     class LLM:
-        """LLM host interface backed by IInvokeLLM operations."""
+        """LLM host interface backed by IInvokeLLM operations.
+
+        One or more ``llm`` nodes can be connected. The first is the primary and the
+        rest are backups, in the order the engine lists them. A call goes to the primary;
+        if that fails in a way another model could get around (see ``is_failover_error``)
+        the next one is tried, and so on. Any other error is raised at once, and when every
+        model has failed the last error is raised. With one node nothing changes.
+        """
 
         def __init__(self, invoker):
             """Create an LLM host service wrapper bound to an engine invoker."""
-            node = invoker.instance.getControllerNodeIds('llm')
+            nodes = invoker.instance.getControllerNodeIds('llm')
 
-            # There needs to be exactly 1 llm node
-            if len(node) != 1:
-                raise ValueError('You must have 1, and only 1 llm node connected to your agent')
+            # There needs to be at least 1 llm node
+            if not nodes:
+                raise ValueError('You must have at least 1 llm node connected to your agent')
 
-            # Save it
+            # Save them, primary first
             self._invoker = invoker
-            self._llm = node[0]
+            self._nodes: List[str] = list(nodes)
+            self._llm = self._nodes[0]
+
+        @property
+        def node_ids(self) -> List[str]:
+            """The connected llm nodes, primary first."""
+            return list(self._nodes)
 
         def invoke(self, param: IInvokeOp) -> Any:
             """
@@ -74,7 +153,33 @@ class AgentHostServices:
             Returns:
                 The engine-native response object.
             """
-            return self._invoker.instance.invoke(param, component_id=self._llm)
+            return self.invoke_with_node(param)[0]
+
+        def invoke_with_node(self, param: IInvokeOp) -> Tuple[Any, str]:
+            """
+            Like ``invoke``, and also say which node produced the answer.
+
+            The node id is returned rather than kept on the object because the host is
+            shared by every concurrent run on the instance.
+
+            Returns:
+                ``(response, node_id)`` of the model that answered.
+            """
+            last = len(self._nodes) - 1
+            for position, node in enumerate(self._nodes):
+                try:
+                    return self._invoker.instance.invoke(param, component_id=node), node
+                except Exception as error:
+                    if position == last or not is_failover_error(error):
+                        raise
+                    # The type only: a provider's text can hold a URL, an org name or part of a key
+                    _logger.warning(
+                        'llm node %s failed (%s); trying backup node %s',
+                        node,
+                        type(error).__name__,
+                        self._nodes[position + 1],
+                    )
+            raise AssertionError('unreachable')  # the loop returns or raises on every path
 
     class Tools:
         """Tool host interface backed by IInvokeTool operations."""
