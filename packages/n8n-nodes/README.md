@@ -38,6 +38,8 @@ Calls a deployed RocketRide pipeline and returns its result. Set **Pipeline Addr
 - **`usableAsTool`** — an n8n AI Agent can call this node directly.
 - **Normalized output** — a single pipeline result is lifted to the top level. RocketRide names output lanes dynamically (e.g. `chat_response`, not `answers`), so the node never hard-codes lane names; counts, result types and a result's token counts (`tokens`) are kept under `_rocketride`.
 
+- **Refused calls fail the item** — when RocketRide refuses a call (no such pipeline, no access, no credits), the node fails with the server's message. With **Continue On Fail**, the item's `error` holds it.
+
 ### RocketRide Trigger — RocketRide → n8n
 
 Starts a workflow when a RocketRide pipeline calls in — a branded replacement for a generic Webhook node. Paste this trigger's URL into RocketRide's **n8n** node. Features: lifts the incoming payload to the top level, an optional shared **Secret** (checked on the `Authorization` header, rejected with `401`), and a configurable **Respond** mode (immediately / when the workflow finishes / via a *Respond to Webhook* node).

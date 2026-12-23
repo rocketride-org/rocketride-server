@@ -483,13 +483,17 @@ class FileDeploymentBackend:
 
         Returns:
             The new registry entry (version, sha256, publishedBy, ...). A pipe
-            is refused for what can never start (``component_checks.publish_problem``):
-            no format marker (the root ``schema: 2``), a ``$ENV[...]``, a NaN or
-            an infinity, a shape the engine refuses at every start (a duplicate
-            component id, a connection naming no component), no source any
-            address can start, lanes deeper than the engine calls. A wiring
-            fault only validate names (a lane a node does not take) is not
-            refused. A ``${...}`` is text, published as written.
+            is refused for any of these faults
+            (``component_checks.publish_problem``): no format marker (the root
+            ``schema: 2``), a ``$ENV[...]``, a NaN or an infinity, a shape the
+            engine refuses at every start (a duplicate component id, a
+            connection naming no component), a ``source`` that is a number,
+            ``true``, a non-empty list or object, or whose node is no source
+            (even when an address naming another source starts the pipe),
+            ``roots`` no run could declare, no source any address can start,
+            lanes deeper than the engine calls. A wiring fault only validate
+            names (a lane a node does not take) is not refused. A ``${...}``
+            is text, published as written.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
