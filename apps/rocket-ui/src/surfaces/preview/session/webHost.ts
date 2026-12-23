@@ -169,10 +169,10 @@ export function createWebAppBuilderHost(o: WebHostOptions): IAppBuilderHost {
 		// the one true bundle (auto-enqueued on receipt). Progress streams
 		// back through apaevt_build into the Console pane. ────────────────
 		deploy: async (message) => {
-			// Builder's Publish sends what the person saw running; an edit can still land with its screen open
-			if (isStageOn() && session?.hasUnbuiltChanges) throw new Error('The app changed since you last ran it. Go back to the app, press Run changes, then publish.');
 			session?.pushConsole('log', '[deploy] packing source...');
 			const data = await packAppSource(client, folder);
+			// Builder's Publish sends what the person saw running; an edit can still land with its screen open, or while the files are packed
+			if (isStageOn() && session?.hasUnbuiltChanges) throw new Error('The app changed since you last ran it. Go back to the app, press Run changes, then publish.');
 			session?.pushConsole('log', `[deploy] uploading ${(data.byteLength / 1024).toFixed(0)} KB...`);
 			await client.deploy.add({ kind: 'app', data, comment: message });
 			session?.pushConsole('log', '[deploy] accepted — server build queued.');
