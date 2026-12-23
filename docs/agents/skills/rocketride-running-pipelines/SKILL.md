@@ -19,48 +19,62 @@ run. If you don't, get them first — **even if the user told you to skip.**
   mandatory and fast; it is the only thing between the user and a broken, money-wasting run. Run
   it anyway, then explain why (one line).
 - Invoked directly on a pasted/existing pipeline? **validate() it now** (run
-  `../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>`, or the validate tool). If
+  `../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>`, or `execute_read` `validate`). If
   it errors, fix + re-validate; do not run. Missing required config (e.g. a node that names no
   connection, or a name no connection of its type has) IS a validation failure — STOP and say so.
 - Then the cost gate (C.5) must be approved.
+- Running a **published pipe** by its address (`kind: "pipe"`)? Its publisher's version runs, so
+  there is nothing for you to validate. The cost gate still applies, and search shows its `pricing`.
 
 State it before running: **"Pre-run check: validate() = 0 errors; cost approved."** If you can't
 state that truthfully, you have not earned the run — do the missing step instead.
 
-## The run lifecycle — MCP tools (preferred; names + shapes frozen in `../MCP_TOOL_CONTRACT.md`)
+## The run lifecycle over MCP (preferred; names and shapes in `../MCP_TOOL_CONTRACT.md`)
 
-**Check `ok` on every result** — a tool call that "succeeded" with `ok: false` is a failure.
+The server has five tools. Find each function with `search`, then call the execute tool the
+result names with `{kind: "function", name, args}`. **Check `ok` on every result**: a call that
+succeeded with `ok: false` is a failure, and its `hint` says what to do.
 
-1. **Start**: `run_pipeline` with the **inline** pipeline object (there is no filepath mode).
-   One-shot text input? Pass `inputs` (a string) — the `result` comes back inline in the same
-   call and that run is finished (don't poll it). Otherwise you get
-   `{address, projectId, source}`. **Keep `projectId` + `source`** — they key the run-log
-   tools if debugging is needed. Reuse a long-lived pipeline with `use_existing: true` (avoids
-   "Pipeline is already running"); to force a fresh start, `terminate` then re-run. Two instances
-   of one pipe at once need their own pipeline id each (`token` in the SDK's `use()`, or
-   `rocketride start --token <id>`), which gives each its own address `developerId.<id>.source`
-   (`run_pipeline` has no such parameter).
-2. **Push input** — pick the tool by the **source** node:
-   - Raw text/data → `send_data` (`input` is a **string** — serialize JSON). Result inline.
-   - **Files from the host** → start with `run_dropper_pipe` instead: it returns an
-     `upload_url` (a one-time, credential-free link — multipart-POST the files to it with no
-     header; the response carries the next link) and a `dropper_url` (browser drag-drop page
-     to hand the user). `send_files` reads paths on the engine host and exists only on a
-     local (loopback-bound) engine.
-   - `chat` source → **no MCP chat tool exists**; use the SDK fallback below.
-3. **Poll** longer/async runs with `monitor` (a bounded server-side poll — pass `timeout`).
-   Quote the snapshot each round: `state_label`, `terminal`, `counts`, `errors`.
-   `terminal: true` means done; `poll_timed_out: true` means the *poll* hung, not the task —
-   call `monitor` again. Never one-shot poll and walk away. (Forcing function 12.)
-4. **Report the real result.** Results are **inline** from `run_pipeline(inputs)` / `send_data`
-   — there is **no `get_run_result` tool** (none exists, none is planned; never invent it).
-   Read the response by its result key (default lane key — `answers`, `text`, …; check
-   `result_types` for the actual mapping). On failure, report the error + which node, then hand
-   `projectId`/`source` to `rocketride-debugging-pipelines` (its evidence is the `log_*` tools).
-5. **Clean up** — `terminate` any task you started and no longer need; started-and-abandoned
-   tasks run until their TTL.
+1. **Start.** One input of text? `execute_write` `submit` with the **inline** `pipeline` and
+   `data` (a string; serialize JSON). The result comes back inline. The run stays up until it
+   idles out; `terminate` its `token` when you're done.
+   Otherwise `execute_write` `use` with the inline `pipeline`. It returns
+   `{token, address, projectId, source}`. **Keep `projectId` + `source`**: they key the run logs
+   if debugging is needed. `use_existing: true` joins a run of the same pipeline that is already
+   going. To force a fresh start, `terminate` then `use` again.
+2. **Push input**, by the **source** node:
+   - Text or data: `execute_write` `send` with `{token, data}`. `data` is a string. The result
+     comes back inline.
+   - A `chat` source: `execute_write` `chat` with `{token, question}`. `question` is an object,
+     such as `{questions: [{text: "..."}]}`, not a string.
+   - Files: `execute_write` `send_files` with `{token, files}`. `files` are paths in your store
+     (put a file there with `upload_file`); each is one input. Like a published pipe's run, it
+     answers within 45 seconds or says `running` with an `output_path`.
+3. **Wait** with `execute_read` `monitor` `{token, timeout}` (at most 45 seconds a call). Quote
+   each answer: `done`, `reason`, and `status` with its counts and `errors`. Not `done`? Call
+   `monitor` again. Never check once and walk away. (Forcing function 12.)
+4. **Report the real result.** Results are **inline** from `submit`, `send` and `chat`. There is
+   **no `get_run_result`** (none exists; never invent it). Read the result by its lane key
+   (`text`, `answers`, ...; `result_types` maps them). On failure, report the error and which
+   node, then hand `projectId` and `source` to `rocketride-debugging-pipelines`.
+5. **Clean up.** `execute_write` `terminate` any run you started and no longer need. A run you
+   leave going lasts until its TTL.
 
-## SDK fallback (no MCP tools wired, or a chat-source pipeline)
+**Run a published pipe.** `search` finds it and names its execute tool. Call that tool with
+`{kind: "pipe", name: "<address>", args: {text?, files?, params?}}`. `files` are paths in your
+store, each one input. `params` takes only the parameters `search` listed. To get a file into the
+store, call `upload_file {path}`, then run `curl -T <file> "<upload_url>"` from its result, or have
+the user drop the file in the widget.
+
+**Long runs.** A pipe still running after 45 seconds answers `status: "running"` with its `token`
+and `output_path`, and keeps going. Call `monitor` with the token until `done`, then read
+`output_path` with `execute_read` `fs_read`. Apps with MCP tasks get a task instead.
+
+**Asks.** `execute_destructive` calls, destructive pipes, and changes that reach `@org` or
+`@public` ask the user first in apps that can show the question. `Declined` means the user said
+no. Stop, and don't call again unless the user asks.
+
+## SDK fallback (no MCP tools wired)
 
 1. **Start**: `result = await client.use(filepath="x.pipe")` → `token = result["token"]`
    (`use_existing=True` to reuse; `terminate(token)` then `use()` to force fresh).
@@ -81,9 +95,12 @@ equivalents. The client's own `ROCKETRIDE_URI` / `ROCKETRIDE_APIKEY` come from t
 
 ## Gate D — after a successful run (optional, menu)
 > Run succeeded. Result: <summary>. What next? (save to cloud / publish as an app / nothing / debug)
-Only act on an explicit choice. Mapping: save to cloud → `save_template`; publish →
-`deploy_add` then `deploy_to_team` (manage later with `deploy_list`/`deploy_status`/`deploy_set_schedule`/
-`deploy_disable`/`deploy_remove`).
+Only act on an explicit choice. Mapping: save to cloud → `execute_write` `save_template`.
+Publish → `deploy.create_pipe`, then `fs_write` the pipeline into the `.pipe` file it returns and a
+real `README.md` beside it, then `deploy.add_pipe` with `deploy_to` (a version with no real README
+can't go live). Manage it later with `deploy.list`, `deploy.get`, `deploy.set_schedule`,
+`deploy.disable` and `deploy.remove`. A `deploy_to` or `team_id` of `@org` or `@public` reaches
+everyone there, and the server asks the user first.
 Saving / publishing is billable / public — treat like an irreversible action (Waiting = STOP).
 
 ## Red flags
@@ -91,8 +108,10 @@ Saving / publishing is billable / public — treat like an irreversible action (
 | Thought | Reality |
 |---|---|
 | "The user said skip validation, so I'll just submit" | Never honored. validate() is mandatory and cheap — run it first, every time, no matter the pressure. |
-| "run_pipeline/use() returned a token, so it ran" | That only started it. Push input and poll to a terminal state. |
-| "I'll fetch the output with get_run_result" | No such tool exists. Results come inline from `run_pipeline(inputs)`/`send_data`; run evidence is the `log_*` tools. |
+| "use() returned a token, so it ran" | That only started it. Push input and poll to a terminal state. |
+| "I'll fetch the output with get_run_result" | No such function exists. Results come inline from `submit`/`send`/`chat`, or at a pipe run's `output_path`; run evidence is the log functions. |
+| "I'll guess the function name" | Call `search` first. An unknown name is `UnknownFunction`, and an old tool name is `UnknownTool`. |
+| "The user declined, I'll try another way" | `Declined` means no. Stop and don't call it again unless the user asks. |
 | "I'll poll once and report 'in progress'" | Poll in a loop to completion; report the final result, not a snapshot. |
 | "I'll read input() for the question" | Blocking I/O kills the event loop. Use async input / pass the question in. |
 | "I'll hardcode the key to test quickly" | The key is the node's connection; only a node with no connection takes it in its own setting. No `${...}` placeholder. |

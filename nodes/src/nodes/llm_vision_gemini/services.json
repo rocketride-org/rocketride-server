@@ -10,6 +10,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "rocketride.image_vision_gemini://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does
