@@ -369,8 +369,8 @@ async def test_large_frame_wait_and_pending_overflow_still_allow_cancel_and_reje
             await asyncio.sleep(0)
             return frames.pop(0)
 
-        async def send_json(self, payload):
-            sent_responses.append(payload)
+        async def send_text(self, text):
+            sent_responses.append(json.loads(text))
 
     async def on_receive(msg):
         seq = msg.get('seq')
@@ -484,8 +484,8 @@ async def test_stream_write_frames_queue_instead_of_dropping_under_work_overload
             await release_first.wait()
             return {'type': 'websocket.disconnect'}
 
-        async def send_json(self, msg):
-            sent_responses.append(msg)
+        async def send_text(self, text):
+            sent_responses.append(json.loads(text))
 
     async def on_receive(msg):
         seq = msg.get('seq')
@@ -547,8 +547,8 @@ async def test_terminate_frame_dispatches_while_work_permits_and_pending_queue_a
             await work_gate.wait()
             return {'type': 'websocket.disconnect'}
 
-        async def send_json(self, msg):
-            sent_responses.append(msg)
+        async def send_text(self, text):
+            sent_responses.append(json.loads(text))
 
     async def on_receive(msg):
         if msg.get('command') == 'terminate':
@@ -640,7 +640,7 @@ async def _run_stream_flood(monkeypatch, frame_count, text_payload=None, **limit
             await work_gate.wait()
             return {'type': 'websocket.disconnect'}
 
-        async def send_json(self, msg):
+        async def send_text(self, text):
             pass
 
         async def close(self, code=1000, reason=None):
