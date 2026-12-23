@@ -141,6 +141,42 @@ def test_span_exporter_uses_config_endpoint_and_headers():
     assert _exporter_headers(exporter)['x-api-key'] == 'k1'
 
 
+def test_grpc_exporters_receive_lowercase_header_keys(monkeypatch):
+    """HTTP/2 gRPC metadata rejects uppercase keys; exporter headers must be lowercased."""
+    from types import SimpleNamespace
+
+    received = []
+
+    class _FakeGrpcExporter:
+        def __init__(self, endpoint=None, headers=None):
+            received.append((endpoint, headers))
+
+    monkeypatch.setitem(
+        sys.modules,
+        'opentelemetry.exporter.otlp.proto.grpc.trace_exporter',
+        SimpleNamespace(OTLPSpanExporter=_FakeGrpcExporter),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        'opentelemetry.exporter.otlp.proto.grpc.metric_exporter',
+        SimpleNamespace(OTLPMetricExporter=_FakeGrpcExporter),
+    )
+
+    config = BridgeConfigStub(
+        endpoint='http://127.0.0.1:4317',
+        protocol='grpc',
+        headers={'authorization': 'Basic first', 'Authorization': 'Basic second', 'Langsmith-Project': 'my-proj'},
+    )
+    _build_span_exporter(config)
+    _build_metric_exporter(config)
+
+    expected = {'authorization': 'Basic second', 'langsmith-project': 'my-proj'}
+    assert received == [
+        ('http://127.0.0.1:4317', expected),
+        ('http://127.0.0.1:4317', expected),
+    ]
+
+
 def test_metric_exporter_uses_config_endpoint():
     config = BridgeConfigStub(endpoint='http://collector:4318')
     exporter = _build_metric_exporter(config)
@@ -223,6 +259,91 @@ def test_cli_headers_flag_beats_all_header_env_vars(monkeypatch):
     monkeypatch.setenv('OTEL_EXPORTER_OTLP_TRACES_HEADERS', 'x-api-key=traces-specific')
     exporter = _build_span_exporter(_config_from_cli('x-api-key=explicit'))
     assert _exporter_headers(exporter).get('x-api-key') == 'explicit'
+
+
+def test_cli_headers_replace_ambient_env_headers_on_http(monkeypatch):
+    """Explicit --headers replaces both generic and signal-specific OTEL_EXPORTER_OTLP_*HEADERS on HTTP."""
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_COMPRESSION', raising=False)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_METRICS_COMPRESSION', raising=False)
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_COMPRESSION', 'gzip')
+
+    # Case 1: generic OTEL_EXPORTER_OTLP_HEADERS only (signal-specific vars unset)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_TRACES_HEADERS', raising=False)
+    monkeypatch.delenv('OTEL_EXPORTER_OTLP_METRICS_HEADERS', raising=False)
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_HEADERS', 'x-gen=1,Authorization=Basic dXNlcjpwYXNz')
+
+    config = _config_from_cli('x-which=cli')
+    for hdrs in (
+        _exporter_headers(_build_span_exporter(config)),
+        _exporter_headers(_build_metric_exporter(config)),
+    ):
+        assert hdrs.get('x-which') == 'cli'
+        assert 'authorization' not in hdrs
+        assert 'x-gen' not in hdrs
+        assert hdrs.get('content-type') == 'application/x-protobuf'
+        assert hdrs.get('content-encoding') == 'gzip'
+        assert 'user-agent' in hdrs
+
+    # Case 2: signal-specific header vars set alongside generic
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_TRACES_HEADERS', 'x-which=traces,x-trace-secret=s1')
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_METRICS_HEADERS', 'x-which=metrics,x-metric-secret=s2')
+
+    for hdrs in (
+        _exporter_headers(_build_span_exporter(config)),
+        _exporter_headers(_build_metric_exporter(config)),
+    ):
+        assert hdrs.get('x-which') == 'cli'
+        assert 'x-trace-secret' not in hdrs
+        assert 'x-metric-secret' not in hdrs
+        assert 'authorization' not in hdrs
+        assert hdrs.get('content-type') == 'application/x-protobuf'
+        assert hdrs.get('content-encoding') == 'gzip'
+
+
+class _UnknownLayoutExporter:
+    """No ``_client`` and no ``_headers``: a header layout ``_replace_http_headers`` does not know."""
+
+
+class _ClientWithoutHeaders:
+    """Has a ``_client`` whose header dict is missing: also an unknown layout."""
+
+    def __init__(self):
+        self._client = object()
+
+
+_AMBIENT_HEADER_VARS = (
+    'OTEL_EXPORTER_OTLP_HEADERS',
+    'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
+    'OTEL_EXPORTER_OTLP_METRICS_HEADERS',
+)
+
+
+@pytest.mark.parametrize('exporter_cls', [_UnknownLayoutExporter, _ClientWithoutHeaders])
+@pytest.mark.parametrize('env_var', _AMBIENT_HEADER_VARS)
+def test_replace_http_headers_refuses_unrecognized_layout_when_ambient_env_set(monkeypatch, env_var, exporter_cls):
+    """An unknown header layout with ambient OTLP header env set raises instead of exporting them."""
+    from rocketride.otelbridge.setup import _replace_http_headers
+
+    for var in _AMBIENT_HEADER_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(env_var, 'Authorization=Basic eA==')
+
+    with pytest.raises(RuntimeError, match='unrecognized header storage layout') as excinfo:
+        _replace_http_headers(exporter_cls(), {'x-explicit': '1'})
+    assert env_var in str(excinfo.value)
+
+
+@pytest.mark.parametrize('exporter_cls', [_UnknownLayoutExporter, _ClientWithoutHeaders])
+def test_replace_http_headers_unrecognized_layout_without_ambient_env_returns(monkeypatch, caplog, exporter_cls):
+    """An unknown header layout with no ambient OTLP header env only warns: nothing could leak."""
+    from rocketride.otelbridge.setup import _replace_http_headers
+
+    for var in _AMBIENT_HEADER_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+    with caplog.at_level('WARNING'):
+        assert _replace_http_headers(exporter_cls(), {'x-explicit': '1'}) is None
+    assert 'unrecognized header storage layout' in caplog.text
 
 
 # =========================================================================
@@ -506,3 +627,19 @@ def test_build_providers_shuts_down_tracer_when_metric_setup_fails(monkeypatch):
         build_providers(BridgeConfigStub(endpoint='https://collector:4318'))
 
     assert len(shut_down) == 1, 'tracer provider was left running after metric setup failed'
+
+
+def test_http_exporters_preserve_compression_encoding_over_conflicting_explicit_header(monkeypatch):
+    """Explicit Content-Encoding headers must not mislabel compressed OTLP/HTTP payloads."""
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_COMPRESSION', 'gzip')
+    config = BridgeConfigStub(
+        endpoint='https://collector:4318',
+        headers={'Content-Encoding': 'identity', 'x-api-key': 'k1'},
+    )
+    for builder in (_build_span_exporter, _build_metric_exporter):
+        exporter = builder(config)
+        hdrs = _exporter_headers(exporter)
+        encoding_keys = [k for k in hdrs if k.lower() == 'content-encoding']
+        assert encoding_keys == ['content-encoding']
+        assert hdrs['content-encoding'] == 'gzip'
+        assert hdrs['x-api-key'] == 'k1'

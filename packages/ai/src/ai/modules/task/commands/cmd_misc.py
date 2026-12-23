@@ -36,6 +36,8 @@ Primary Responsibilities:
 4. Handles DAP 'rrext_dashboard' for the full monitoring snapshot, plus
    'rrext_list_connections' / 'rrext_list_tasks' — paginated views of the
    same caller-scoped rows following the platform list-API convention
+5. Handles DAP 'rrext_search_reindex', the operator's rebuild of the MCP
+   search index (``search_index``)
 
 Architecture:
 -------------
@@ -596,9 +598,12 @@ class MiscCommands(DAPConn):
             if credentials.errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + credentials.errors
-            if credentials.warnings:
+            from ..task_engine import engine_env_warnings
+
+            env_warnings = engine_env_warnings(as_pipeline)
+            if credentials.warnings or env_warnings:
                 data = dict(data)
-                data['warnings'] = list(data.get('warnings') or []) + credentials.warnings
+                data['warnings'] = list(data.get('warnings') or []) + list(credentials.warnings or []) + env_warnings
             # Each node that needs a connection, for this caller: bound (with
             # the connection and its level), unbound (and why), insufficient,
             # or not looked up (and why). A keyring lookup only, the one
@@ -779,6 +784,26 @@ class MiscCommands(DAPConn):
         except Exception as e:
             self.debug_message(f'Config resolution failed for {request.get("arguments", {}).get("provider")}: {str(e)}')
             raise
+
+    async def on_rrext_search_reindex(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Rebuild the MCP search index: the function rows, and every pipe's rows from what it serves now.
+
+        The first backfill, and the repair after index updates that kept
+        failing (``search_index.reindex``). Platform operators only.
+
+        Returns:
+            DAP response with ``{functions, pipes, rows, removed, failed}``, or
+            the refusal (not an operator, no index on this engine).
+        """
+        from ..search_index import index_pipe, reindex
+
+        perms = getattr(getattr(self, '_account_info', None), 'sysPermissions', None) or []
+        if 'sys.admin' not in perms and 'internal' not in perms:
+            return self.build_error(request, 'Re-indexing search needs sys.admin')
+        if not index_pipe():
+            return self.build_error(request, 'This engine has no search index')
+        return self.build_response(request, body=await reindex())
 
     async def on_rrext_dashboard(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

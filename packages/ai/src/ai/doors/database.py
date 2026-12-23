@@ -572,10 +572,12 @@ class DatabaseBackend:
         # times become tagged values the node's side turns back)
         as_row = list if row_mode == 'array' else (lambda row: dict(zip(columns, row)))
         rows = encode_rows([as_row(row) for row in fetched])
-        # Step 4: measured as it will travel; past the limit nothing is returned and the node is told why
-        if len(json.dumps(rows, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) > MAX_REPLY_BYTES:
+        # Step 4: the whole body, measured as the service measures a reply, here where the statement's unit has not
+        # committed yet; past the limit nothing is returned, nothing is committed and the node is told why
+        body = {'columns': columns, 'rows': rows, 'affectedRows': 0}
+        if door.reply_bytes(body) > MAX_REPLY_BYTES:
             raise DoorQueryFailure(door.KIND_OVERFLOW, _TOO_LARGE)
-        return {'columns': columns, 'rows': rows, 'affectedRows': 0}
+        return body
 
     # ---- Connecting -----------------------------------------------------------
 
