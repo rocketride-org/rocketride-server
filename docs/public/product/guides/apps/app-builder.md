@@ -41,8 +41,9 @@ the same loop runs from a terminal or CI.
   registers nothing: it publishes under the fixed id `rocketride`. The
   app's files carry only its slug: the developer id of the organization
   that deploys it is attached at deploy, so every tab works on any app.
-- Catalog nodes only, if the app is headed for the store. Pipelines in a
-  store app use the nodes that ship with the engine and nothing else; see
+- Public nodes only, if the app is headed for the store. Pipelines in a
+  store app use the nodes that ship with the engine and custom nodes that
+  are public; see
   [Adding a pipeline to your app](#adding-a-pipeline-to-your-app).
 
 ## The loop
@@ -199,14 +200,12 @@ There are two ways, and they are different features. See
 is the how-to.
 
 Either way, a pipeline in an app you intend to publish to the store may use
-catalog nodes only: the nodes that ship with the engine, listed in the
-[node catalog](/nodes). A custom node exists only on the engine that loads
-it; RocketRide Cloud loads none, and a few catalog nodes are marked
-unavailable there. Store reviewers reject a pipeline that references
-anything else, and no preflight warns you first. If a step has no catalog
-node, keep that logic in the app, or give an agent step bounded Python
-through the `tool_python` node; ask for a catalog node only for a step
-that must run inside the engine, rather than building one for the app.
+the nodes that ship with the engine, listed in the [node catalog](/nodes), and
+custom nodes that are public. A custom node starts private to its author;
+making it public needs a RocketRide review first, as an app does, so submit
+the node before, or together with, the app. A few catalog nodes are marked
+unavailable on RocketRide Cloud. No preflight checks which nodes a pipeline
+names, so read your `.pipe` files before you submit.
 
 ### Inside the app: runs per user, on demand
 
