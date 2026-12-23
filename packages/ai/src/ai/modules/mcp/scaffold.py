@@ -1,5 +1,5 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
-"""Node scaffolding: emit a local node that loads on the first try.
+"""``scaffold_node``: the files of a local node that loads on the first try.
 
 The literals here follow the tree rather than the docs, because the documented
 contract is wrong in three places:
@@ -24,13 +24,11 @@ The package contract: the engine imports ``<path>.IGlobal`` and
 import json
 import keyword
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from ai.account.node_deploy import PLATFORM_NAMESPACE
 
-from ..errors import _bad
-from ..tooling import ToolHints, ToolRegistry
-from ._common import engine_call
+from .errors import ToolError
 
 # Handler and argument per input lane, so the skeleton compiles for the lane it
 # was asked for instead of always assuming text.
@@ -142,69 +140,60 @@ def _lane_names(services: Dict[str, Any]) -> set:
     return found
 
 
-def _defaulted(args: Dict[str, Any], key: str, fallback: Any) -> Any:
-    """Return the supplied argument, falling back only when it is absent or null.
+def _bad(message: str, hint: str) -> ToolError:
+    return ToolError('BadRequest', message, hint)
 
-    `or` would coerce a supplied falsy value such as 0 or '' into the fallback and
-    hide it from the type check, which is the mistake worth reporting.
+
+async def scaffold_node(
+    client: Any,
+    name: str,
+    lane_in: str = 'text',
+    lane_out: Optional[str] = None,
+    class_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Render the files of a local node skeleton that loads on the first try; nothing is written.
+
+    The node runs only on an engine started with --nodes=<the nodes folder it is in>, or that it is
+    published to (RocketRide Cloud loads none), so never scaffold one for an app headed for the store:
+    store apps use catalog nodes only.
+
+    Args:
+        name: Lowercase identifier, e.g. my_node.
+        lane_in: Input lane the node handles (default text).
+        lane_out: Output lane it emits (default: lane_in).
+        class_type: Component class (default: lane_in).
+
+    Returns:
+        ``name``, ``provider``, ``files`` (path to content) and ``next_steps``.
     """
-    value = args.get(key)
-    return fallback if value is None else value
-
-
-async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
-    name = args.get('name')
-    if not name:
-        return _bad('name is required', 'pick a lowercase identifier, e.g. my_node')
-    # Dispatch does not apply the tool's inputSchema, so a non-string arrives intact
-    # and would reach the regex as a TypeError instead of an actionable answer.
-    if not isinstance(name, str) or not _NAME_RE.match(name) or keyword.iskeyword(name):
-        return _bad(
+    if not _NAME_RE.match(name) or keyword.iskeyword(name):
+        raise _bad(
             f'name must be a lowercase Python identifier, got {name!r}',
             'the engine imports nodes.<name>, so it has to be importable',
         )
-
-    lane_in = _defaulted(args, 'lane_in', 'text')
-    lane_out = _defaulted(args, 'lane_out', lane_in)
-    class_type = _defaulted(args, 'class_type', lane_in)
-    for label, value in (('lane_in', lane_in), ('lane_out', lane_out), ('class_type', class_type)):
-        if not isinstance(value, str):
-            return _bad(f'{label} must be a string, got {value!r}', 'call list_components for the names in use')
-
+    lane_out = lane_in if lane_out is None else lane_out
+    class_type = lane_in if class_type is None else class_type
     if lane_in not in _LANE_HANDLERS:
-        return _bad(
-            f'no handler template for lane {lane_in!r}',
-            f'supported lanes: {", ".join(sorted(_LANE_HANDLERS))}',
-        )
+        raise _bad(f'no handler template for lane {lane_in!r}', f'supported lanes: {", ".join(sorted(_LANE_HANDLERS))}')
 
-    services, err = await engine_call(client.get_services(), 'scaffold_node')
-    if err:
-        return err
-
-    # Validate against the live catalog so the allowed sets follow the engine
-    # rather than a list here that drifts as nodes are added. An empty catalog
-    # (an engine that has loaded no node yet) checks nothing, so the node is
-    # refused rather than written with values nothing has checked.
-    catalog = (services or {}).get('services') or {}
+    # Validate against the live catalog so the allowed sets follow the engine rather than a list
+    # here that drifts as nodes are added. An empty catalog checks nothing, so it refuses.
+    catalog = ((await client.get_services()) or {}).get('services') or {}
     known_types = _class_types(catalog)
     known_lanes = _lane_names(catalog)
     if not known_types or not known_lanes:
-        return _bad(
+        raise _bad(
             'the engine reported no components, so class_type and the lanes cannot be checked',
             'try again once the engine has loaded its nodes (list_components shows them)',
         )
     if class_type not in known_types:
-        return _bad(
+        raise _bad(
             f'unknown class_type {class_type!r}',
             f'call list_components, or use one in service today: {", ".join(sorted(known_types))}',
         )
-
     for label, lane in (('lane_in', lane_in), ('lane_out', lane_out)):
         if lane not in known_lanes:
-            return _bad(
-                f'unknown {label} {lane!r}',
-                f'lanes in service today: {", ".join(sorted(known_lanes))}',
-            )
+            raise _bad(f'unknown {label} {lane!r}', f'lanes in service today: {", ".join(sorted(known_lanes))}')
 
     handler, arg = _LANE_HANDLERS[lane_in]
     title = name.replace('_', ' ').title()
@@ -229,7 +218,6 @@ async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
     }
 
     return {
-        'ok': True,
         'name': name,
         'provider': provider,
         'files': files,
@@ -245,26 +233,3 @@ async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
             f'Reference the node in a .pipe as "provider": "{provider}", since the provider is the protocol.',
         ],
     }
-
-
-def register(registry: ToolRegistry) -> None:
-    """Register the scaffolding tool against ``registry``."""
-    registry.register(
-        'scaffold_node',
-        'Emit a local node skeleton that loads on the first try, with the manifest keys and file '
-        'layout the engine actually requires. Returns files to write; it writes nothing itself. '
-        'The node runs only on an engine started with --nodes=<the nodes folder it is in>, or that it is published to '
-        '(RocketRide Cloud loads none), '
-        'so never scaffold one for an app headed for the store: store apps use catalog nodes only.',
-        {
-            'type': 'object',
-            'properties': {
-                'name': {'type': 'string', 'description': 'Lowercase identifier, e.g. my_node'},
-                'lane_in': {'type': 'string', 'description': 'Input lane the node handles; defaults to text'},
-                'lane_out': {'type': 'string', 'description': 'Output lane it emits; defaults to lane_in'},
-                'class_type': {'type': 'string', 'description': 'Component class; defaults to lane_in'},
-            },
-            'required': ['name'],
-        },
-        hints=ToolHints.reads('Renders node file contents for the caller to write; the server writes nothing.'),
-    )(_scaffold_node)

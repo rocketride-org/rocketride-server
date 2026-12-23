@@ -2,6 +2,7 @@
 	"title": "LangChain",
 	"version": "1.0.0",
 	"protocol": "rocketride.agent_langchain://",
+	"permission": "read",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

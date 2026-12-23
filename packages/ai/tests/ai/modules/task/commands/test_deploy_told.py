@@ -31,7 +31,10 @@ from ai.modules.task.commands import cmd_deploy
 from ai.modules.task.commands.cmd_deploy import _DEPLOY_DONE_SESSION_CHANGED
 from ai.modules.task.types import SessionChanged
 
-from .test_cmd_deploy import PIPE, _account_info, _make_conn, account_stub  # noqa: F401 - a fixture
+from .test_cmd_deploy import PIPE, _account_info, _make_conn, account_stub, any_readme  # noqa: F401 - fixtures
+
+# Its pipes carry no README, which is not what this file is about
+pytestmark = pytest.mark.usefixtures('any_readme')
 
 
 def _told(conn):
