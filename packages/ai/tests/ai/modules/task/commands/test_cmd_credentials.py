@@ -5221,15 +5221,18 @@ async def test_the_file_keyring_keeps_the_fields_an_update_leaves_out(file_keyri
 
 @pytest.mark.asyncio
 async def test_an_edit_of_a_secret_that_does_not_open_is_refused_and_writes_nothing(file_keyring, monkeypatch):
-    # The fields left out cannot be read, so they cannot be kept: refused naming the file, never a key. Every
-    # secret field the type declares, given, still replaces the seal whole (the repair stays)
+    # The fields left out cannot be read, so they cannot be kept: refused. The server log names the file, the
+    # caller is told only that the keyring cannot be read, and neither carries a key. Every secret field the type
+    # declares, given, still replaces the seal whole (the repair stays)
     _serve(monkeypatch, TWO_KEYS)
+    logged = []
+    monkeypatch.setattr(cmd_credentials, 'warning', logged.append)
     created = await _call(
         _conn(), 'create', **_create_args(type='twokey', secretFields={'apikey': APIKEY, 'signing': 'sign-0001'})
     )
     _tamper(file_keyring, created['id'])
 
-    with pytest.raises(CredentialsFileError) as refused:
+    with pytest.raises(RuntimeError) as refused:
         await _call(
             _conn(),
             'update',
@@ -5237,7 +5240,8 @@ async def test_an_edit_of_a_secret_that_does_not_open_is_refused_and_writes_noth
             secretFields={'signing': 'sign-0002'},
             destination={'url': 'https://q.example.com'},
         )
-    assert file_keyring.path in str(refused.value) and APIKEY not in str(refused.value)
+    assert str(refused.value) == cmd_credentials.KEYRING_FAULT_TEXT
+    assert any(file_keyring.path in msg and APIKEY not in msg for msg in logged)
     with pytest.raises(CredentialsFileError):
         file_keyring.secret(created['id'])
 
