@@ -39,6 +39,7 @@ import pytest
 from ai.modules.task.interfaces import (
     SOURCE_KINDS,
     pipe_interfaces,
+    pipe_permission,
     pipe_sources,
     schedule_refusal,
     source_kind,
@@ -296,6 +297,60 @@ async def test_components_that_are_not_sources_are_not_described():
 
     assert await pipe_sources(pipeline, 'acme', 'p', lookup) == {}
     assert await pipe_sources({}, 'acme', 'p', lookup) == {}
+
+
+# ==== pipe_permission ==========================================================
+
+#: Nodes as the catalog serves them, each declaring what it can do (or not)
+PERMISSION_CATALOG: Dict[str, Dict[str, Any]] = {
+    'rocketride.chat': {'permission': 'read'},
+    'rocketride.llm_openai': {'permission': 'read'},
+    'rocketride.store_qdrant': {'permission': 'write'},
+    'rocketride.tool_python': {'permission': 'destructive'},
+    'rocketride.undeclared': {'title': 'No permission'},
+    'rocketride.refused_value': {'permission': 'admin'},
+    'acme.reader': {'permission': 'read'},
+}
+
+
+async def permission_lookup(provider: str) -> Optional[Dict[str, Any]]:
+    """The fake catalog as ``services_catalog.lookup_in`` reads it: keyed by full node name."""
+    return PERMISSION_CATALOG.get(provider)
+
+
+def _spec(*providers: str) -> Dict[str, Any]:
+    return {'schema': 2, 'components': [{'id': f'n{i}', 'provider': p} for i, p in enumerate(providers)]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'providers, expected',
+    [
+        (('rocketride.chat', 'rocketride.llm_openai'), 'read'),
+        (('rocketride.chat', 'rocketride.store_qdrant', 'rocketride.llm_openai'), 'write'),
+        (('rocketride.chat', 'rocketride.store_qdrant', 'rocketride.tool_python'), 'destructive'),
+        # A canvas note is saved as a component and runs nothing
+        (('rocketride.chat', 'annotation'), 'read'),
+    ],
+)
+async def test_a_pipe_takes_the_most_permissive_of_its_nodes(providers, expected):
+    assert await pipe_permission(_spec(*providers), permission_lookup) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'odd_one',
+    ['rocketride.undeclared', 'rocketride.refused_value', 'rocketride.no_such_node', 'acme.reader', 'chat', ''],
+    ids=['declares-none', 'refused-value', 'unknown-or-not-served', 'user-published', 'bare-name', 'no-provider'],
+)
+async def test_a_node_that_cannot_vouch_for_itself_makes_the_pipe_destructive(odd_one):
+    # A published node's own "read" is its author's word, so it counts as destructive too
+    assert await pipe_permission(_spec('rocketride.chat', odd_one), permission_lookup) == 'destructive'
+
+
+@pytest.mark.asyncio
+async def test_a_spec_with_no_components_is_destructive():
+    assert await pipe_permission({}, permission_lookup) == 'destructive'
 
 
 @pytest.mark.parametrize(

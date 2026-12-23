@@ -67,6 +67,7 @@ OPERATIONS = {
         'drop',
         'ensure',
         'get',
+        'hybrid',
         'info',
         'keyword',
         'list',

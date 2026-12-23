@@ -3802,6 +3802,9 @@ class TaskEngine(DAPBase):
         binding = self._bindings.pop(correlation_id, None)
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
+        # A holder's in-flight count just fell (TaskControl.project_status): the next status broadcast carries it
+        if binding is not None:
+            self._status_updated = True
         # Its door handles close with it, rolling back (R7 §7.2), on the core's loop: whether or not this one runs
         from ai.doors.service import end_binding as end_door_binding
 
