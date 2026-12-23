@@ -809,28 +809,30 @@ class FlowSpanMapper:
         """
         base = _INSTANCE_SUFFIX.sub('', component)
         genai: Dict[str, Any] = {}
-        if base.startswith('llm_'):
+        if base == 'llm' or base.startswith('llm_'):
             genai[GEN_AI_OPERATION_NAME] = 'chat'
             provider = _GENAI_PROVIDERS.get(base)
             if provider:
                 genai[GEN_AI_PROVIDER_NAME] = provider
             return 'chat', self._span_kind.CLIENT, genai
-        if base.startswith('embedding_'):
+        if base == 'embedding' or base.startswith('embedding_'):
             genai[GEN_AI_OPERATION_NAME] = 'embeddings'
             provider = _GENAI_PROVIDERS.get(base)
             if provider:
                 genai[GEN_AI_PROVIDER_NAME] = provider
             return 'embeddings', self._span_kind.CLIENT, genai
-        if base.startswith('agent_'):
+        if base == 'agent' or base.startswith('agent_'):
             # In-process agent frameworks are INTERNAL per gen-ai-agent-spans;
             # bare 'invoke_agent' because no agent name is available.
             genai[GEN_AI_OPERATION_NAME] = 'invoke_agent'
             return 'invoke_agent', self._span_kind.INTERNAL, genai
-        if base.startswith('tool_'):
-            tool_name = base[len('tool_') :]
+        if base == 'tool' or base.startswith('tool_'):
+            tool_name = base[len('tool_') :] if base.startswith('tool_') else ''
             genai[GEN_AI_OPERATION_NAME] = 'execute_tool'
-            genai[GEN_AI_TOOL_NAME] = tool_name
-            return f'execute_tool {tool_name}', self._span_kind.INTERNAL, genai
+            if tool_name:
+                genai[GEN_AI_TOOL_NAME] = tool_name
+                return f'execute_tool {tool_name}', self._span_kind.INTERNAL, genai
+            return 'execute_tool', self._span_kind.INTERNAL, genai
         return component or 'component', self._span_kind.INTERNAL, genai
 
 
