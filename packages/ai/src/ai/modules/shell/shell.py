@@ -76,7 +76,7 @@ from ai.web.middleware import route_path
 
 from rocketlib import warning
 
-from . import public_pages
+from . import data_sources, public_pages
 from .contract import Page, own_title, page_instant
 from .settings import app_url
 
@@ -736,13 +736,13 @@ async def read_store_object(path: str) -> bytes:
 _BYTE_RANGE = re.compile(r'bytes=([0-9]{0,18})-([0-9]{0,18})', re.IGNORECASE)
 
 
-def _byte_range(request: Request) -> Optional[Tuple[Optional[int], Optional[int]]]:
+def _byte_range(request: Request, etag: str = '') -> Optional[Tuple[Optional[int], Optional[int]]]:
     """The one range a GET asks for as ``(first, last)``, either None when left out.
 
     None means the whole file: no range, several, a malformed one, or an
-    ``If-Range`` (these responses carry no validator it could match).
+    ``If-Range`` that names anything but this file's ``etag``.
     """
-    if request.method != 'GET' or 'if-range' in request.headers:
+    if request.method != 'GET' or request.headers.get('if-range', etag) != etag:
         return None
     match = _BYTE_RANGE.fullmatch(request.headers.get('range', '').strip())
     if match is None:
@@ -813,6 +813,8 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     if not serving_dir:
         # Never stored: what refuses a caller now (no binding yet, no
         # subscription yet) may serve them a moment later
+        if kind == 'app':
+            data_sources.drop_public_apps_naming(artifact_id, version)
         raise HTTPException(status_code=404, detail='Not found', headers={'Cache-Control': 'no-store'})
 
     from ai.account.store import Store
@@ -820,7 +822,11 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     # Each serving tree is read the way its one writer wrote it: a pipe's store/ files raw
     # (the file store's write), an app's dist/ through write_bytes, so through read_bytes
     where = f'{serving_dir}/{"/".join(rest)}'
-    wanted = _byte_range(request)
+    media_type = mimetypes.guess_type(rest[-1])[0] or 'application/octet-stream'
+    # A browser keeps a partial answer only with a strong validator. A version's files never change, so the
+    # version names them. Media only: other types are compressed on the way out, which is another representation.
+    etag = f'"{kind}-v{version}"' if media_type.startswith(('video/', 'audio/')) else ''
+    wanted = _byte_range(request, etag)
     status, content_range = 200, ''
     try:
         if wanted is not None:
@@ -834,8 +840,9 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
         raise HTTPException(status_code=404, detail='Not found')
     if status == 206 and not data:
         return Response(status_code=416, headers={'Content-Range': f'bytes */{size}', 'Cache-Control': 'no-store'})
-    media_type = mimetypes.guess_type(rest[-1])[0] or 'application/octet-stream'
     headers = {'Cache-Control': _BUNDLE_CACHE, 'Accept-Ranges': 'bytes'}
+    if etag:
+        headers['ETag'] = etag
     if content_range:
         headers['Content-Range'] = content_range
     if media_type == 'text/html':

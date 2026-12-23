@@ -62,7 +62,7 @@ Those events are in-process, so bound responses also expire after
 ``public_apps`` keeps the anonymous app list the public probe answers with, for
 ``PUBLIC_APPS_SECONDS``. Every ``invalidate`` and every app deployment change
 (``public_pages.app_changed``) drops it; a pod that misses the event answers
-with the old list until the time is up.
+with the old list until the time is up, or until a version it names is refused.
 """
 
 import asyncio
@@ -146,6 +146,15 @@ def drop_public_apps() -> None:
     """
     global _public_apps
     _public_apps = None
+
+
+def drop_public_apps_naming(app_id: str, version: int) -> None:
+    """Forget the held list if it names a version that is no longer served (another process moved the app on)."""
+    held = _public_apps[2] if _public_apps else None
+    if held is None or not held.done() or held.cancelled() or held.exception():
+        return
+    if any(entry.get('id') == app_id and entry.get('registryVersion') == version for entry in held.result()):
+        drop_public_apps()
 
 
 def _forget_unusable(task: asyncio.Task) -> None:

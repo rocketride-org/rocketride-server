@@ -114,6 +114,18 @@ async def test_probe_reads_the_public_apps_once_and_gives_each_caller_its_own_co
 
 
 @pytest.mark.asyncio
+async def test_probe_reads_again_once_a_version_it_named_is_refused(monkeypatch):
+    """Another process moved the app on: the old version is a 404, so the held list must not outlive the first one."""
+    old, new = [{'id': 'a', 'registryVersion': 7}], [{'id': 'a', 'registryVersion': 8}]
+    probe, _ = _probe_over([old, new], monkeypatch)
+    assert await probe() == old
+    data_sources.drop_public_apps_naming('a', 99)
+    assert await probe() == old
+    data_sources.drop_public_apps_naming('a', 7)
+    assert await probe() == new
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'change',
     [lambda: public_pages.app_changed('acme.app'), lambda: data_sources.invalidate('plans')],

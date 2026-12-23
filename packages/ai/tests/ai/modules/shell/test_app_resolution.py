@@ -339,6 +339,18 @@ def test_a_versioned_file_answers_one_byte_range(monkeypatch, headers, status, b
         assert resp.headers['accept-ranges'] == 'bytes'
 
 
+def test_a_video_carries_a_validator_and_resumes_under_it(monkeypatch):
+    """Without one a browser keeps no partial answer, and downloads the video again on every visit."""
+    client = _client(monkeypatch, files={'app/rocketride.home/v7/dir/a.mp4': b'0123456789'})
+    url = '/apps/rocketride.home/v7/a.mp4'
+
+    etag = client.get(url).headers['etag']
+
+    resumed = client.get(url, headers={'Range': 'bytes=8-', 'If-Range': etag})
+    assert (resumed.status_code, resumed.content, resumed.headers['etag']) == (206, b'89', etag)
+    assert client.get(url, headers={'Range': 'bytes=8-', 'If-Range': '"app-v6"'}).status_code == 200
+
+
 def test_a_range_on_a_version_the_caller_may_not_load_is_the_same_404(monkeypatch):
     """The access check runs first: neither the bytes nor the file's size leak through a range."""
     client = _client(monkeypatch, files={'app/rocketride.home/v9/dir/a.js': b'secret'})
