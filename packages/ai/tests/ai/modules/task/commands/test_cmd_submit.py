@@ -179,6 +179,28 @@ async def test_an_isolated_name_call_keeps_its_threads_and_args_and_ignores_the_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('threads', [True, 1.0, '1', 0])
+async def test_an_isolated_name_call_refuses_a_thread_count_a_start_refuses(
+    catalog, engines, deployments, data_path, threads
+):
+    """``true`` or ``1.0`` is no thread count: refused as a start refuses it, not matched to a 1-thread control."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+    first = await _submit(conn, name=ADDRESS, threads=1, args=['--isolated'])
+    control = ts._task_control[first['token']]
+    assert control.isolated and control.task._threads == 1
+
+    with pytest.raises(TaskError) as err:
+        await _submit(conn, name=ADDRESS, threads=threads, args=['--isolated'])
+    assert err.value.code == TaskError.INVALID_ARGUMENT and err.value.field == 'threads'
+
+    # The same call naming 1 answers with the control as it runs
+    again = await _submit(conn, name=ADDRESS, threads=1, args=['--isolated'])
+    assert again['token'] == first['token'] and again['converged'] == 'none'
+
+
+@pytest.mark.asyncio
 async def test_a_name_call_lists_the_app_it_says_it_was_sent_from_as_ignored(catalog, engines, deployments, data_path):
     """``sentFrom`` marks a pipeline the caller sends; a name call sends none, so the mark is applied to nothing."""
     ts = _server()
