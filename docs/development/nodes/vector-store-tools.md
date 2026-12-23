@@ -16,6 +16,7 @@ node READMEs describe the functions for the people who call them.
 | --- | --- | --- |
 | `search`, `objdir`, `get`, `stats` | read | `expose_tools` is on |
 | `list_documents` | read | `expose_tools` is on and the driver sets `supports_document_listing` |
+| `sample`, `project` | read | `expose_tools` is on and the driver sets `supports_vector_map` |
 | `upsert`, `delete`, `soft_delete`, `restore` | write | `expose_tools` and `allow_write` are on |
 | `purge` | write | `expose_tools` and `allow_write` are on and the driver sets `supports_purge` and `exact_object_match` |
 
@@ -209,18 +210,58 @@ and remove the row in one step. One that first reads the matching IDs and then
 deletes by ID also removes a chunk that was written live under the same ID in
 between, so such a driver leaves `supports_purge` off.
 
+## Map: `sampleChunks` and `projectChunks`
+
+`sample` names a random sample of the active chunks; `project` places that sample,
+or chunks the caller names, on a 2-D map. Both are reads, offered on a driver
+that sets `supports_vector_map = True` and implements both methods. Neither answer
+carries a vector or a chunk's text: `sample` gives `object_id`, `chunk_id` and
+`parent`, `project` adds `x` and `y`. Like every tool, they are visible to agents
+as well as apps wherever `expose_tools` is on.
+
+The sample is ordered by a hash of the object ID and chunk ID under the caller's
+`seed`, so the same call returns the same chunks in the same order while the
+collection stays the same, a smaller sample is the start of a larger one, and
+new chunks replace a few of its members, not all. The order differs between a
+Postgres and a SQLite database.
+
+The projection is a principal component analysis of the stored vectors, not
+normalized first, in `ai.common.store.vector_map`; `rocketride_vector` runs it
+on the server, `store_postgres` in the node. Its limits:
+
+| Limit | Value |
+| --- | --- |
+| Chunks in one sample | 5,000 (default 500); a larger `limit` is cut to it |
+| Vector values one map reads | 16 million, so 1,000 chunks at 16,000 dimensions |
+| Chunks the axes are fitted to | the first 2,000 of the sample and at most 8 million values; the rest is placed on those axes |
+| Chunks named in `chunks` | 1,000 |
+| Database time | 30 seconds a statement |
+| Reply of `rocketride_vector` | 1 MiB; 5,000 chunks fit while an object ID and its path come to about 130 characters, and past that the call is refused with a request for a smaller limit |
+| Chunks a SQLite database samples from | 200,000 |
+
+Positions are divided by the largest one among the fitted chunks, so most lie
+between -1 and 1, and a chunk outside the sample may lie beyond. `explained` is
+the share of the variation the two axes show. A driver answers what cannot be a
+map with a `ValueError`, whose text the tool returns: no collection, fewer than 3
+chunks with a vector, or vectors that are all the same. A row without a finite
+vector of the collection's width is left out and counted in `skipped`.
+
+A driver qualifies when it draws a repeatable sample without passing the
+collection through the node, and reads vectors back. The random samples of Qdrant
+and of MongoDB (`$sample`) take no seed; the others in the table below have none.
+
 ## What each driver declares
 
-| Driver | `supports_document_listing` | `exact_object_match` | `supports_purge` | `records_ingestion_time` |
-| --- | --- | --- | --- | --- |
-| `store_postgres`, `rocketride_vector` | yes | yes | yes | no: the table has no column for it |
-| `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID | yes |
-| `store_chroma` | no: a `get` cannot group or order by metadata | yes | no: a filtered delete reads the IDs, then deletes by ID | yes |
-| `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no, and more than 100,000 matching documents are refused | yes | yes | yes |
-| `store_atlas` | yes | yes, for these capabilities; `delete`, `soft_delete`, `restore` and `get` follow the collection's own collation | yes | yes |
-| `store_astra` | no: the Data API has no grouping | yes | yes | yes |
-| `store_pinecone` | no: no grouping by metadata | no: a read can miss a write made just before it | no: the same, so it could not report what it kept | yes |
-| `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match | no: the collection has no property for it |
+| Driver | `supports_document_listing` | `exact_object_match` | `supports_purge` | `records_ingestion_time` | `supports_vector_map` |
+| --- | --- | --- | --- | --- | --- |
+| `store_postgres`, `rocketride_vector` | yes | yes | yes | no: the table has no column for it | yes |
+| `store_milvus` | no: a query cannot group or order by a JSON field | yes | no: a filtered delete reads the IDs, then deletes by ID | yes | no: it has no random sample |
+| `store_chroma` | no: a `get` cannot group or order by metadata | yes | no: a filtered delete reads the IDs, then deletes by ID | yes | no: it has no random sample |
+| `store_qdrant` | yes, by a facet on `meta.objectId`; a collection that cannot facet in full says no, and more than 100,000 matching documents are refused | yes | yes | yes | no: its random sample takes no seed |
+| `store_atlas` | yes | yes, for these capabilities; `delete`, `soft_delete`, `restore` and `get` follow the collection's own collation | yes | yes | no: its random sample takes no seed |
+| `store_astra` | no: the Data API has no grouping | yes | yes | yes | no: it has no random sample |
+| `store_pinecone` | no: no grouping by metadata | no: a read can miss a write made just before it | no: the same, so it could not report what it kept | yes | no: it has no random sample |
+| `store_weaviate` | no: groups come by size, with no offset and no parent | no: `objectId` is word-tokenized, so `x` matches `x y` | no: it needs an exact match | no: the collection has no property for it | no: it has no random sample |
 
 A driver not in the table declares none of them.
 
@@ -249,6 +290,9 @@ and hashes are in practice safe. A fix needs a new property or a new collection.
   `nodes/test/test_vector_store_listing_live.py`: both Postgres drivers on a
   real pgvector database (`RR_TEST_PG_DSN`, `RR_REQUIRE_DB_TESTS=1` to fail
   instead of skip), driver methods and tools alike.
+- `nodes/test/test_vector_store_map.py`: `sample` and `project` on the vector
+  door's SQLite and Postgres backends and on `store_postgres` (the last two with
+  `RR_TEST_PG_DSN`).
 - `nodes/test/store_milvus/test_store_milvus_live.py` (`RR_TEST_MILVUS_URI`)
   and `nodes/test/store_chroma/test_store_chroma_live.py`
   (`RR_TEST_CHROMA_URL`): the driver on a real server; CI starts neither, so

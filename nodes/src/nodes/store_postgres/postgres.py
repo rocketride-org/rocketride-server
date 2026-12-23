@@ -26,15 +26,18 @@
 # ------------------------------------------------------------------------------
 import json
 import os
+from contextlib import contextmanager
 from depends import depends
 
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import List, Callable, Dict, Any, Mapping, cast
+from typing import List, Callable, Dict, Any, Iterator, Mapping, cast
+
+import psycopg2
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
-from ai.common.store import CONTROL_OBJECT_ID
+from ai.common.store import CONTROL_OBJECT_ID, vector_map
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE, PgVectorStoreBase
 from .IValidator import VALID_TABLE
 
@@ -95,6 +98,8 @@ class Store(PgVectorStoreBase):
     exact_object_match = True
     # removeTrashed below deletes only rows still in the trash, in one statement.
     supports_purge = True
+    # sampleChunks and projectChunks below; the vectors are read into this process and go no further.
+    supports_vector_map = True
 
     apikey: str | None = None
     node: str = 'postgres'
@@ -574,6 +579,71 @@ class Store(PgVectorStoreBase):
             )
             cur.execute(statement, (objectIds, 0, len(objectIds)))
             return [row[0] for row in cur.fetchall()]
+
+    @contextmanager
+    def _mapReader(self) -> Iterator[Any]:
+        """
+        Yield a cursor for one sample or map, each statement of which has a time limit.
+
+        @raises ValueError: A statement ran out of time.
+        """
+        try:
+            with self._transaction() as cur:
+                cur.execute(f'SET LOCAL statement_timeout = {vector_map.STATEMENT_SECONDS * 1000}')
+                yield cur
+        except psycopg2.errors.QueryCanceled:
+            raise ValueError(
+                f'the database took longer than {vector_map.STATEMENT_SECONDS} seconds; narrow it with a parent path'
+            ) from None
+
+    def _sampled(self, cur: Any, parent: str | None, limit: int, seed: int) -> tuple[list, int]:
+        """
+        Read the first chunks by a hash of their key under the seed, and how many live chunks there are.
+        """
+        where_sql, params = self._listingFilter(parent, False)
+        parts = {'collection': self.collection, 'where_clause': where_sql}
+        cur.execute(vector_map.PG_SQL['sample_chunks'].format(**parts), [*params, seed, limit])
+        rows = cur.fetchall()
+        cur.execute(vector_map.PG_SQL['count_chunks'].format(**parts), params)
+        return rows, cur.fetchone()[0]
+
+    def sampleChunks(self, parent: str | None, limit: int, seed: int) -> Dict[str, Any]:
+        """Return a seeded sample of the live chunks; see DocumentStoreBase."""
+        if not self._doesCollectionExist():
+            return {'chunks': [], 'total': 0}
+        with self._mapReader() as cur:
+            rows, total = self._sampled(cur, parent, limit, seed)
+        names = ('object_id', 'chunk_id', 'parent')
+        return {'chunks': [dict(zip(names, row[1:])) for row in rows], 'total': total}
+
+    def projectChunks(
+        self, parent: str | None, limit: int, seed: int, chunks: List[tuple] | None = None
+    ) -> Dict[str, Any]:
+        """Return positions on a map of that sample; see DocumentStoreBase."""
+        if not self._doesCollectionExist():
+            raise ValueError(f'the collection {self.collection} does not exist yet')
+        with self._mapReader() as cur:
+            cur.execute(f'SELECT vectorSize FROM {self.collection} WHERE objectId = %s LIMIT 1', (CONTROL_OBJECT_ID,))
+            setup = cur.fetchone()
+            if not setup or not setup[0]:
+                raise ValueError(f'the collection {self.collection} has no setup record with the width of its vectors')
+            rows, total = self._sampled(cur, parent, vector_map.sample_size(limit, setup[0]), seed)
+            named = None
+            if chunks is not None:
+                where_sql, params = self._listingFilter(parent, False)
+                statement = vector_map.PG_SQL['named_chunks'].format(collection=self.collection, where_clause=where_sql)
+                cur.execute(statement, [*params, json.dumps(chunks)])
+                named = cur.fetchall()
+
+            def read(ids: list) -> dict:
+                """Read the vectors of some rows, by id."""
+                cur.execute(vector_map.PG_SQL['chunk_vectors'].format(collection=self.collection), (ids,))
+                return {row_id: vector_map.pg_vector_values(raw) for row_id, raw in cur.fetchall()}
+
+            answer = vector_map.project(rows, named, read, setup[0])
+        names = ('object_id', 'chunk_id', 'parent', 'x', 'y')
+        points = [dict(zip(names, point)) for point in answer.pop('points')]
+        return {'points': points, 'total': total, 'sampled': len(rows), **answer}
 
     def markDeleted(self, objectIds: List[str]) -> int | None:
         """

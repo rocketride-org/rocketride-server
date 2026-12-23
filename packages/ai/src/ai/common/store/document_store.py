@@ -257,6 +257,11 @@ class DocumentStoreBase(ABC):
     # reaches the rows of an object it was not given.
     supports_purge: bool = False
 
+    # Optional capability: sampleChunks and projectChunks below. The sample and project tools are offered
+    # only on a driver that sets this: one that draws a repeatable sample without reading the collection
+    # through the node, and can read the vectors back. No vector and no chunk text leaves either method.
+    supports_vector_map: bool = False
+
     # Optional capability: addChunks stores the time of its batch with every new chunk, as ingestedAt in the
     # chunk's metadata (see storedMetadata). Only for a store that takes the field without a change to an
     # existing table or schema. Chunks written before keep none, and nothing sorts or filters on it. A driver
@@ -319,6 +324,38 @@ class DocumentStoreBase(ABC):
         """
         rows = self.listDocuments(parent=parent, offset=offset, limit=limit, deleted=deleted)
         return rows, self.countDocuments(parent=parent, deleted=deleted)
+
+    def sampleChunks(self, parent: str | None, limit: int, seed: int) -> Dict[str, Any]:
+        """
+        Return a sample of the active chunks that is the same for the same seed and chunks.
+
+        Returns:
+            ``chunks``: at most ``limit`` of ``{'object_id': str, 'chunk_id': int, 'parent': str | None}``, never
+            the control row; ``total``: how many chunks they were drawn from (``parent`` is an exact filter).
+
+        Raises:
+            ValueError: The store refuses it; the tool returns the text. So does projectChunks.
+        """
+        raise NotImplementedError(f'{type(self).__name__} does not sample chunks')
+
+    def projectChunks(
+        self, parent: str | None, limit: int, seed: int, chunks: Optional[List[Tuple[str, int]]] = None
+    ) -> Dict[str, Any]:
+        """
+        Return where chunks lie on a 2-D map (PCA) of the sample that sampleChunks draws for these arguments.
+
+        Args:
+            parent: As for sampleChunks.
+            limit: As for sampleChunks; a driver may sample fewer chunks with very wide vectors.
+            seed: As for sampleChunks.
+            chunks: The (object ID, chunk ID) to place on that map; None for the sample's own.
+
+        Returns:
+            ``points``: a sampleChunks row with ``x`` and ``y`` for each chunk placed; ``total``; ``sampled``: the
+            chunks in the sample; ``skipped``: the chunks found without a vector of the collection's width;
+            ``explained``: the share of the vectors' variance the two axes show.
+        """
+        raise NotImplementedError(f'{type(self).__name__} does not project chunks')
 
     def removeTrashed(self, objectIds: List[str]) -> List[str]:
         """
@@ -826,7 +863,34 @@ _VECTORDB_TOOL_MAX_GET_LIMIT = 100
 _VECTORDB_TOOL_GET_FETCH_LIMIT = 10_000
 _VECTORDB_TOOL_MAX_LIST_LIMIT = 1000
 _VECTORDB_TOOL_DEFAULT_LIST_LIMIT = 100
+_VECTORDB_TOOL_MAX_SAMPLE_LIMIT = 5000
+_VECTORDB_TOOL_DEFAULT_SAMPLE_LIMIT = 500
+_VECTORDB_TOOL_MAX_PLACED = 1000
 _VECTORDB_DEFAULT_SERVER_NAME = 'vectordb'
+
+# What the schemas of `sample` and `project` share
+_VECTORDB_SAMPLE_INPUTS = {
+    'parent': {
+        'type': 'string',
+        'description': 'Optional exact parent path; only chunks stored under it are sampled.',
+    },
+    'limit': {'type': 'integer', 'minimum': 1, 'description': 'The most chunks to sample (default 500, cap 5000).'},
+    'seed': {
+        'type': 'integer',
+        'minimum': 0,
+        'description': 'Which sample to draw (default 0); the same seed on the same chunks draws the same.',
+    },
+}
+_VECTORDB_CHUNK_REFERENCE = {
+    'object_id': {'type': 'string'},
+    'chunk_id': {'type': 'integer'},
+    'parent': {'type': ['string', 'null']},
+}
+_VECTORDB_SAMPLE_OUTPUTS = {
+    'total': {'type': 'integer', 'description': 'Active chunks the sample was drawn from.'},
+    'seed': {'type': 'integer'},
+    'success': {'type': 'boolean'},
+}
 
 
 def _normalize_vectordb_tool_input(input_obj: Any) -> Dict[str, Any]:
@@ -1041,6 +1105,7 @@ class VectorStoreToolMixin:
 
     _VECTORDB_WRITE_TOOLS = frozenset({'upsert', 'delete', 'soft_delete', 'restore', 'purge'})
     _VECTORDB_LISTING_TOOLS = frozenset({'list_documents'})
+    _VECTORDB_MAP_TOOLS = frozenset({'sample', 'project'})
 
     def _vectordb_store_declares(self, *flags: str) -> bool:
         """Whether the bound driver sets every one of these optional capability flags.
@@ -1063,6 +1128,10 @@ class VectorStoreToolMixin:
         """Whether the bound driver purges the trash and matches an object ID exactly."""
         return self._vectordb_store_declares('supports_purge', 'exact_object_match')
 
+    def _vectordb_supports_map(self) -> bool:
+        """Whether the bound driver samples chunks and projects their vectors."""
+        return self._vectordb_store_declares('supports_vector_map')
+
     def _vectordb_unavailable(self, tool: str, cannot: str) -> Dict[str, Any]:
         """The failure object a tool returns on a driver without its capability."""
         return {
@@ -1077,8 +1146,9 @@ class VectorStoreToolMixin:
         means an agent never sees a tool it cannot call (the pattern
         ``tool_filesystem`` uses for its allow flags). A direct invocation is
         still refused by the tools themselves. ``list_documents`` is left out
-        on a driver without ``supports_document_listing``, and ``purge`` on one
-        without ``supports_purge`` and ``exact_object_match``, for the same reason.
+        on a driver without ``supports_document_listing``, ``purge`` on one
+        without ``supports_purge`` and ``exact_object_match``, and ``sample`` and
+        ``project`` on one without ``supports_vector_map``, for the same reason.
         """
         if not self._vectordb_expose_tools():
             return {}
@@ -1090,6 +1160,8 @@ class VectorStoreToolMixin:
             hidden |= self._VECTORDB_LISTING_TOOLS
         if not self._vectordb_supports_purge():
             hidden.add('purge')
+        if not self._vectordb_supports_map():
+            hidden |= self._VECTORDB_MAP_TOOLS
         return {name: method for name, method in methods.items() if name not in hidden}
 
     @staticmethod
@@ -1804,6 +1876,133 @@ class VectorStoreToolMixin:
             'offset': offset,
             'has_more': len(rows) > limit,
         }
+
+    @tool_function(
+        input_schema={
+            'type': 'object',
+            'properties': _VECTORDB_SAMPLE_INPUTS,
+        },
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'chunks': {
+                    'type': 'array',
+                    'items': {'type': 'object', 'properties': _VECTORDB_CHUNK_REFERENCE},
+                },
+                **_VECTORDB_SAMPLE_OUTPUTS,
+            },
+        },
+        description=(
+            'Draw a random sample of the active chunks in this vector database: object ID, chunk ID and parent '
+            'path of each, without text or vector. The same seed draws the same sample while the chunks stay the '
+            'same. Offered only by stores that support it.'
+        ),
+    )
+    def sample(self, args):
+        """Draw a repeatable sample of chunk references on a driver that supports it."""
+        return self._vectordb_map('sample', args)
+
+    @tool_function(
+        input_schema={
+            'type': 'object',
+            'properties': {
+                **_VECTORDB_SAMPLE_INPUTS,
+                'chunks': {
+                    'type': 'array',
+                    'items': {
+                        'type': 'object',
+                        'required': ['object_id', 'chunk_id'],
+                        'properties': {'object_id': {'type': 'string'}, 'chunk_id': {'type': 'integer'}},
+                    },
+                    'description': (
+                        'Optional: place these stored chunks (at most 1000) on the map of the sample, instead of '
+                        'returning the sample itself. One that is not stored, or not under parent, is left out.'
+                    ),
+                },
+            },
+        },
+        output_schema={
+            'type': 'object',
+            'properties': {
+                'points': {
+                    'type': 'array',
+                    'items': {
+                        'type': 'object',
+                        'properties': {
+                            **_VECTORDB_CHUNK_REFERENCE,
+                            'x': {'type': 'number'},
+                            'y': {'type': 'number'},
+                        },
+                    },
+                },
+                **_VECTORDB_SAMPLE_OUTPUTS,
+                'sampled': {
+                    'type': 'integer',
+                    'description': 'Chunks in the sample; fewer than limit when the vectors are very wide.',
+                },
+                'skipped': {'type': 'integer', 'description': 'Chunks without a usable vector, left out.'},
+                'explained': {
+                    'type': 'number',
+                    'description': 'Share (0 to 1) of the variation between the vectors that the two axes show.',
+                },
+            },
+        },
+        description=(
+            'Place a sample of the active chunks on a 2-D map, where chunks with similar vectors lie close '
+            'together: x and y between about -1 and 1 for each, by principal component analysis, without text or '
+            'vector. The same seed gives the same map while the chunks stay the same. With chunks, places those '
+            'on the map instead. Needs at least 3 chunks. Offered only by stores that support it.'
+        ),
+    )
+    def project(self, args):
+        """Place chunks on a 2-D map of a repeatable sample on a driver that supports it."""
+        return self._vectordb_map('project', args)
+
+    def _vectordb_map(self, tool: str, args) -> Dict[str, Any]:
+        """Check the arguments ``sample`` and ``project`` share, and run the one named."""
+        args = _normalize_vectordb_tool_input(args)
+        if not self._vectordb_expose_tools():
+            return self._vectordb_tools_refused(tool)
+        if not self._vectordb_supports_map():
+            return self._vectordb_unavailable(tool, 'sample chunks or read their vectors back')
+        store = self._vectordb_store()
+
+        parent = args.get('parent', None)
+        if parent is not None and not isinstance(parent, str):
+            return {'success': False, 'error': f'{tool}: parent must be a string'}
+        from ai.common.utils import optional_int
+
+        try:
+            limit = optional_int(args, 'limit', default=_VECTORDB_TOOL_DEFAULT_SAMPLE_LIMIT, lo=1, tool_name=tool)
+            limit = min(limit, _VECTORDB_TOOL_MAX_SAMPLE_LIMIT)
+            seed = optional_int(args, 'seed', default=0, lo=0, hi=2**63 - 1, tool_name=tool)
+            if tool == 'project':
+                answer = store.projectChunks(parent, limit, seed, self._vectordb_chunk_keys(args.get('chunks', None)))
+            else:
+                answer = store.sampleChunks(parent, limit, seed)
+        except ValueError as exc:
+            text = str(exc)
+            return {'success': False, 'error': text if text.startswith(f'{tool}: ') else f'{tool}: {text}'}
+        return {'success': True, **answer, 'seed': seed}
+
+    @staticmethod
+    def _vectordb_chunk_keys(chunks: Any) -> Optional[List[Tuple[str, int]]]:
+        """
+        Return the distinct (object ID, chunk ID) pairs of ``project``'s ``chunks``, exactly as given.
+
+        Raises:
+            ValueError: It is no list of such chunks, or too long a one.
+        """
+        if chunks is None:
+            return None
+        if not isinstance(chunks, list) or not chunks or len(chunks) > _VECTORDB_TOOL_MAX_PLACED:
+            raise ValueError(f'chunks must be a list of 1 to {_VECTORDB_TOOL_MAX_PLACED} chunks')
+        keys = [(c.get('object_id'), c.get('chunk_id')) if isinstance(c, dict) else (None, None) for c in chunks]
+        for object_id, chunk_id in keys:
+            # A NUL, or a number past 64 bits, is in no store and would fail the whole statement
+            if not isinstance(object_id, str) or chr(0) in object_id or type(chunk_id) is not int or chunk_id >> 63:
+                raise ValueError('each of chunks needs an object_id (a string) and a chunk_id (an integer from 0)')
+        return list(dict.fromkeys(keys))
 
     @tool_function(
         input_schema={

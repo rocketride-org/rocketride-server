@@ -20,6 +20,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Tuple,
     Protocol,
     TypedDict,
     overload,
@@ -1018,6 +1019,22 @@ class NodeVector:
         limit: int = 100,
     ) -> Dict[str, Any]:
         """{items: [{objectId, parent, chunks}], total}."""
+        ...
+    def sample(
+        self, collection: str, *, parent: Optional[str] = None, limit: int = 500, seed: int = 0
+    ) -> Dict[str, Any]:
+        """{chunks: [{objectId, chunkId, parent}], total}."""
+        ...
+    def project(
+        self,
+        collection: str,
+        *,
+        parent: Optional[str] = None,
+        limit: int = 500,
+        seed: int = 0,
+        chunks: Optional[List[Tuple[str, int]]] = None,
+    ) -> Dict[str, Any]:
+        """{points: [{objectId, chunkId, parent, x, y}], total, sampled, skipped, explained}."""
         ...
     def paths(
         self, collection: str, *, parent: Optional[str] = None, offset: Optional[int] = 0, limit: int = 1000

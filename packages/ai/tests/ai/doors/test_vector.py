@@ -227,6 +227,8 @@ OPS = [
     'set_deleted',
     'purge',
     'list',
+    'sample',
+    'project',
     'paths',
     'render',
     'drop',
@@ -2952,3 +2954,56 @@ def test_live_pgvector_render_without_a_version_answers_as_before_with_the_versi
     backend, admin, collection = live_pgvector
     _version_seed(backend, collection)
     _check_no_version_is_todays_reply(backend, collection, _pg_stored(admin))
+
+
+# ==== sample and project =====================================================
+
+
+@pytest.mark.parametrize('op', ['sample', 'project'])
+@pytest.mark.parametrize(
+    'args', [{'limit': 0}, {'limit': 5001}, {'limit': '5'}, {'seed': -1}, {'seed': 2**63}, {'parent': 1}]
+)
+def test_a_map_operation_refuses_a_malformed_argument(lite, op, args):
+    with pytest.raises(ValueError):
+        lite.call(op, {'collection': 'docs', **args}, None)
+
+
+@pytest.mark.parametrize('chunks', ['a', [['a']], [['a', '0']], [['a', True]], [[0, 0]], [('a', 0)], [['a', 0]] * 1001])
+def test_project_refuses_malformed_chunks(lite, chunks):
+    with pytest.raises(ValueError, match='chunks must be'):
+        lite.call('project', {'collection': 'docs', 'chunks': chunks}, None)
+
+
+def test_sqlite_refuses_to_sample_more_chunks_than_it_reads(lite, monkeypatch):
+    """The cap counts what the filter leaves: under one parent there may be few enough."""
+    monkeypatch.setattr(vector, 'SQLITE_MAX_CHUNKS', 5)
+    _call(lite, 'ensure', collection='docs', dims=2)
+    chunks = [_chunk(f'o{i}', 0, [1.0, i], parent='/p' if i < 4 else '/q') for i in range(6)]
+    _call(lite, 'upsert', collection='docs', chunks=chunks)
+    for op in ('sample', 'project'):
+        with pytest.raises(DoorRefusal, match='6 chunks match; a SQLite vector store samples at most 5'):
+            lite.call(op, {'collection': 'docs'}, None)
+        assert _call(lite, op, collection='docs', parent='/p')['total'] == 4
+
+
+def test_project_needs_the_width_the_setup_record_gives(lite, db_path):
+    """Without it nothing says how many vectors one map may read."""
+    _call(lite, 'ensure', collection='docs', dims=2)
+    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', i, [1.0, i]) for i in range(4)])
+    with _raw(db_path) as raw:
+        raw.execute("DELETE FROM docs WHERE objectId = 'schema'")
+    with pytest.raises(DoorRefusal, match='no setup record'):
+        lite.call('project', {'collection': 'docs'}, None)
+
+
+def test_a_map_keeps_the_open_transaction(lite):
+    """Between begin and commit it reads what the transaction wrote, and a refusal leaves it open."""
+    _call(lite, 'ensure', collection='docs', dims=2)
+    _call(lite, 'begin')
+    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', i, [1.0, i]) for i in range(2)])
+    with pytest.raises(DoorRefusal, match='at least 3'):
+        lite.call('project', {'collection': 'docs'}, None)
+    _call(lite, 'upsert', collection='docs', chunks=[_chunk('b', 0, [4.0, 1])])
+    assert len(_call(lite, 'project', collection='docs')['points']) == 3
+    _call(lite, 'commit')
+    assert _call(lite, 'sample', collection='docs')['total'] == 3

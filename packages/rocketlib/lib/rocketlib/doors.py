@@ -2200,6 +2200,50 @@ class NodeVector(_TransactionDoor):
             limit=int(limit),
         )
 
+    def sample(
+        self, collection: str, *, parent: Optional[str] = None, limit: int = 500, seed: int = 0
+    ) -> Dict[str, Any]:
+        """
+        A sample of the collection's live chunks: the same one for the same seed while the chunks stay.
+
+        Args:
+            collection: The collection.
+            parent: Only chunks under exactly this parent; None for all.
+            limit: The most chunks returned.
+            seed: A whole number from 0; another one draws another sample.
+
+        Returns:
+            ``{chunks: [{objectId, chunkId, parent}], total}``.
+        """
+        return self._call('sample', collection=collection, parent=parent, limit=int(limit), seed=int(seed))
+
+    def project(
+        self,
+        collection: str,
+        *,
+        parent: Optional[str] = None,
+        limit: int = 500,
+        seed: int = 0,
+        chunks: Optional[List[Tuple[str, int]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Positions on a 2-D map, computed on the server from a ``sample`` of the same arguments.
+
+        Args:
+            collection: The collection.
+            parent: Only chunks under exactly this parent; None for all.
+            limit: The most chunks sampled; the server reads fewer of very wide vectors.
+            seed: As for ``sample``.
+            chunks: The ``(objectId, chunkId)`` to place on that map; None for the sample's own.
+
+        Returns:
+            ``{points: [{objectId, chunkId, parent, x, y}], total, sampled, skipped, explained}``.
+        """
+        keys = None if chunks is None else [list(key) for key in chunks]
+        return self._call(
+            'project', collection=collection, parent=parent, limit=int(limit), seed=int(seed), chunks=keys
+        )
+
     def paths(
         self, collection: str, *, parent: Optional[str] = None, offset: Optional[int] = 0, limit: int = 1000
     ) -> Dict[str, Any]:

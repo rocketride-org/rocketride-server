@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -71,7 +72,7 @@ from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 
 from ai.common.schema import DocFilter
-from ai.common.store import CONTROL_OBJECT_ID
+from ai.common.store import CONTROL_OBJECT_ID, vector_map
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE
 
 from . import sqlite_guard
@@ -155,6 +156,7 @@ DEFAULT_SEARCH_LIMIT = 10
 DEFAULT_GET_LIMIT = 100
 DEFAULT_LIST_LIMIT = 100
 DEFAULT_PATHS_LIMIT = 1000
+DEFAULT_SAMPLE_LIMIT = 500
 
 #: The writable columns of a collection, in ``create_collection``'s order.
 CHUNK_COLUMNS = (
@@ -305,6 +307,7 @@ PG_SQL = {
         'WHERE (attrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass(%s)) '
         'AND (attnum OPERATOR(pg_catalog.>) 0) AND NOT attisdropped'
     ),
+    **vector_map.PG_SQL,
 }
 
 #: The SQLite statements: the Postgres ones in SQLite's words. ``= ANY(%s)`` becomes a ``json_each`` of one bound
@@ -356,6 +359,13 @@ SQLITE_SQL = {
     'forget_metric': f'DELETE FROM {SQLITE_META_TABLE} WHERE collection = ?',
     'drop_collection': 'DROP TABLE IF EXISTS {collection}',
     'collection_columns': 'SELECT name FROM pragma_table_info(?)',
+    'count_chunks': vector_map.PG_SQL['count_chunks'],
+    'chunk_keys': 'SELECT id, objectId, chunkId, parent FROM {collection} WHERE {where_clause}',
+    'named_chunks': (
+        'SELECT id, objectId, chunkId, parent FROM {collection} WHERE {where_clause} AND (objectId, chunkId) IN '
+        "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)) ORDER BY objectId, chunkId, id"
+    ),
+    'chunk_vectors': 'SELECT id, embedding FROM {collection} WHERE id IN (SELECT value FROM json_each(?))',
 }
 
 #: SQLite connection pragmas: the OSS database plan's three, plus a case-sensitive LIKE so ``keyword`` matches as
@@ -406,6 +416,13 @@ def _embedding_out(value: Any) -> Optional[str]:
         body = value.strip().strip('[]').strip()
         return encode_embedding(np.array(body.split(','), dtype=np.float32) if body else [])
     return encode_embedding(value)
+
+
+def _sqlite_vector_values(blob: Any) -> Optional[np.ndarray]:
+    """A stored SQLite embedding as float32 values; None for a value that is no whole number of them."""
+    if not isinstance(blob, (bytes, memoryview)) or len(blob) % 4:
+        return None
+    return np.frombuffer(blob, dtype='<f4')
 
 
 def _pg_vector(vector: np.ndarray) -> str:
@@ -862,6 +879,9 @@ class VectorBackend:
                  limit=100
     paths        collection, parent, offset=0, limit=1000              {paths: {parent: objectId}}
     render       collection, objectId, offset=0, length?, version?     {text, offset, total, next, version}
+    sample       collection, parent, limit=500, seed=0                 {chunks: [{objectId, chunkId, parent}], total}
+    project      collection, parent, limit=500, seed=0,                {points: [{objectId, chunkId, parent, x, y}],
+                 chunks: [[objectId, chunkId]]?                        total, sampled, skipped, explained}
     drop         collection                                            {}
     begin        -                                                     {inTransaction: true}
     commit       -                                                     {inTransaction: false}
@@ -1189,6 +1209,98 @@ class VectorBackend:
             cur.execute(self._format('count_listed_documents', collection, where_clause=where_sql), params)
             return {'items': items, 'total': int(cur.fetchone()[0])}
 
+    def _sample(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """A seeded sample of the live chunks, named and nothing more, and how many there are."""
+        collection, where_sql, params, limit, seed = self._sample_args(args)
+        with self._unit(write=False) as cur:
+            if not self._exists(cur, collection):
+                return {'chunks': [], 'total': 0}
+            rows, total = self._sampled(cur, collection, where_sql, params, limit, seed)
+        return {'chunks': [dict(zip(('objectId', 'chunkId', 'parent'), row[1:])) for row in rows], 'total': total}
+
+    def _project(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """The sample's chunks, or the live ones named, on a 2-D map of the sample; never a vector."""
+        collection, where_sql, params, limit, seed = self._sample_args(args)
+        chunks = args.get('chunks')
+        if chunks is not None and not (
+            isinstance(chunks, list)
+            and len(chunks) <= vector_map.MAX_NAMED
+            and all(isinstance(key, list) and [type(part) for part in key] == [str, int] for key in chunks)
+        ):
+            raise ValueError(f'chunks must be a list of at most {vector_map.MAX_NAMED} [objectId, chunkId] pairs')
+        with self._unit(write=False) as cur:
+            if not self._exists(cur, collection):
+                raise DoorRefusal(f'the collection {collection} does not exist yet')
+            # Step 1: the width of the collection's vectors, which decides how many of them one map reads
+            cur.execute(self._format('setup_record', collection), (CONTROL_OBJECT_ID,))
+            setup = cur.fetchone()
+            dims = int(setup[0] or 0) if setup else 0
+            if dims < 1:
+                raise DoorRefusal(
+                    f'the collection {collection} has no setup record that gives the width of its vectors'
+                )
+            limit = vector_map.sample_size(limit, dims)
+            # Step 2: the sample, and the chunks named
+            rows, total = self._sampled(cur, collection, where_sql, params, limit, seed)
+            named = None
+            if chunks is not None:
+                cur.execute(
+                    self._format('named_chunks', collection, where_clause=where_sql), [*params, json.dumps(chunks)]
+                )
+                named = cur.fetchall()
+
+            def read(ids: List[Any]) -> Dict[Any, Optional[np.ndarray]]:
+                """The vectors of some rows, by id."""
+                cur.execute(self._format('chunk_vectors', collection), (self._array(ids),))
+                values = vector_map.pg_vector_values if self._postgres else _sqlite_vector_values
+                return {row_id: values(raw) for row_id, raw in cur.fetchall()}
+
+            # Step 3: the map
+            try:
+                placed = vector_map.project(rows, named, read, dims)
+            except vector_map.NoMap as exc:
+                raise DoorRefusal(str(exc)) from None
+        points = [dict(zip(('objectId', 'chunkId', 'parent', 'x', 'y'), point)) for point in placed.pop('points')]
+        return {'points': points, 'total': total, 'sampled': len(rows), **placed}
+
+    def _sample_args(self, args: Dict[str, Any]) -> Tuple[str, str, List[Any], int, int]:
+        """The arguments ``sample`` and ``project`` share: the collection, its live chunks' filter, limit and seed."""
+        collection = _collection(args)
+        parent = _optional_str(args, 'parent')
+        limit = _int(args, 'limit', DEFAULT_SAMPLE_LIMIT, 1, vector_map.MAX_SAMPLE)
+        seed = _int(args, 'seed', 0, 0)
+        where_sql = f'isDeleted = {self._ph} AND objectId <> {self._ph}'
+        params: List[Any] = [False, CONTROL_OBJECT_ID]
+        if parent is not None:
+            where_sql += f' AND parent = {self._ph}'
+            params.append(parent)
+        return collection, where_sql, params, limit, seed
+
+    def _sampled(
+        self, cur: Any, collection: str, where_sql: str, params: List[Any], limit: int, seed: int
+    ) -> Tuple[List[vector_map.Row], int]:
+        """The first ``limit`` filtered chunks by a hash of their key under the seed, and how many there are."""
+        if self._postgres:
+            cur.execute(self._format('sample_chunks', collection, where_clause=where_sql), [*params, seed, limit])
+            rows = cur.fetchall()
+            cur.execute(self._format('count_chunks', collection, where_clause=where_sql), params)
+            return rows, int(cur.fetchone()[0])
+        # SQLite has no seeded hash: every key is read, as its search reads every embedding, and no vector is
+        cur.execute(self._format('count_chunks', collection, where_clause=where_sql), params)
+        total = int(cur.fetchone()[0])
+        if total > SQLITE_MAX_CHUNKS:
+            raise DoorRefusal(
+                f'{total} chunks match; a SQLite vector store samples at most {SQLITE_MAX_CHUNKS}, or fewer under one parent'
+            )
+        key = seed.to_bytes(8, 'big')
+        cur.execute(self._format('chunk_keys', collection, where_clause=where_sql), params)
+
+        def order(row: vector_map.Row) -> Tuple[bytes, int]:
+            """The place of a chunk under the seed."""
+            return hashlib.blake2b(f'{row[1]}:{row[2]}'.encode(), digest_size=8, key=key).digest(), row[0]
+
+        return heapq.nsmallest(limit, cur, key=order), total
+
     def _paths(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """One objectId per distinct parent path, keyed by the path (a NULL parent as ``''``); never a deleted row."""
         collection = _collection(args)
@@ -1333,6 +1445,8 @@ class VectorBackend:
         'list': _list,
         'paths': _paths,
         'render': _render,
+        'sample': _sample,
+        'project': _project,
         'drop': _drop,
         'begin': _begin,
         'commit': _commit,

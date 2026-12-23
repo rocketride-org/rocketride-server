@@ -310,7 +310,8 @@ def test_write_tools_stay_behind_the_write_switch_on_the_real_store(store_env):
     store.markDeleted(['b'])
     tool = _tools(store, allow_write=False)
 
-    assert set(tool._collect_tool_methods()) == {'search', 'objdir', 'get', 'stats', 'list_documents'}
+    reads = {'search', 'objdir', 'get', 'stats', 'list_documents', 'sample', 'project'}
+    assert set(tool._collect_tool_methods()) == reads
     for name in ('soft_delete', 'restore', 'purge'):
         assert getattr(tool, name)({'object_ids': ['a', 'b']})['success'] is False
     assert (store.countDocuments(), store.countDocuments(deleted=True)) == (2, 1)
