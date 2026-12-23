@@ -47,7 +47,9 @@ handler found for tool" error, and a direct call returns a failure object
 naming the switch. Both switches are node-wide: every caller who may invoke
 tools on the pipeline gets the same functions, and the node applies no
 per-user access control of its own. `examples/rocketride-vector-agent.pipe` in
-the repository is a chat agent wired to this node's tools.
+the repository is a chat agent wired to this node's tools. While Expose as
+tools is on and the pipeline runs, the node shows an **Explore** button on the
+canvas that opens it in Vector Explorer.
 
 | Function | Description |
 | --- | --- |

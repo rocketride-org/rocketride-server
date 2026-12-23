@@ -45,7 +45,9 @@ app.
 A host can also open the tool on one node of a pipeline, with no saved
 connection: the document key is `<address>/<nodeId>`. The tool shows the node's
 Overview if the pipeline lists it as a store that answers tool calls, and says
-so in one sentence if not. No vector store node offers a button for this yet.
+so in one sentence if not. While a pipeline runs, a vector store node whose
+tools are on shows an **Explore** button on the canvas that opens the tool on
+that node.
 
 ## Overview
 

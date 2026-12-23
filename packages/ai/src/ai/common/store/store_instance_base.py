@@ -41,7 +41,7 @@ A concrete node inherits this class with no per-driver overrides. See
 from abc import ABC
 from typing import List, Set
 
-from rocketlib import Entry, IInstanceBase, warning
+from rocketlib import Entry, IInstanceBase, debug, monitorUser, warning
 
 from ai.common.schema import Doc, Question
 
@@ -62,6 +62,36 @@ class StoreInstanceBase(VectorStoreToolMixin, IInstanceBase, ABC):
     # Object IDs the documents lane has written since the current object opened; set by open(), which the
     # engine calls on every node of the pipe before any lane writes to it
     _objectIdsWritten: Set[str]
+
+    def beginInstance(self) -> None:
+        """Publish the node's Explore button once per control: the ``open-tool`` note that names Vector Explorer.
+
+        The app reads and writes a store through the node's tools alone, so a node whose tools are off
+        publishes nothing. As on a database node (``DatabaseInstanceBase._announceOpenTool``), the server fills
+        in ``{address}``, a failure costs the button and never the call, and the control counts as announced
+        only once the note went out.
+        """
+        glb = self.IGlobal
+        if glb is None or getattr(glb, 'open_tool_announced', False):
+            return
+        try:
+            node_id = glb.config.node.id
+            if not node_id or not self._vectordb_expose_tools():
+                return
+            monitorUser(
+                [
+                    {
+                        'button-text': 'Explore',
+                        'open-tool': 'rocketride.vector',
+                        'nodeId': node_id,
+                        'address': '{address}',
+                    }
+                ]
+            )
+        except Exception as e:
+            debug(f'Could not publish the open-tool note: {e}')
+            return
+        glb.open_tool_announced = True
 
     def _require_store_open(self) -> None:
         """Raise when the control's store cache is not open: data arrived after the control ended, or before it began.
