@@ -54,6 +54,9 @@ export interface DocFilter {
 	/** Filter to documents from a specific parent file or folder path. */
 	parent?: string;
 
+	/** Only return documents whose parent is one of these paths. An empty list returns none. */
+	parents?: string[];
+
 	/** Filter to documents with names matching this pattern. */
 	name?: string;
 
@@ -191,6 +194,7 @@ export class DocFilterHelper {
 			maxChunkId: data.maxChunkId as number | undefined,
 			nodeId: data.nodeId as string | undefined,
 			parent: data.parent as string | undefined,
+			parents: data.parents as string[] | undefined,
 			name: data.name as string | undefined,
 			permissions: data.permissions as number[] | undefined,
 			isDeleted: data.isDeleted as boolean | undefined,

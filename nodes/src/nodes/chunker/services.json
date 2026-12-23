@@ -2,6 +2,7 @@
 	"title": "Text Chunker",
 	"version": "1.0.0",
 	"protocol": "rocketride.chunker://",
+	"permission": "read",
 	"classType": ["preprocessor"],
 	"capabilities": ["experimental"],
 	"register": "filter",
