@@ -5727,6 +5727,7 @@ def test_a_released_controls_bindings_end_with_its_hold():
     engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     engine._bindings = {}
     engine._holds = {'c-a': True, 'c-b': True}
+    engine._control_notes = {}
     engine._server = MagicMock()
     engine._task_metrics = None
     for cid, key in (('cid-1', 'c-a'), ('cid-2', 'c-a'), ('cid-3', 'c-b')):
@@ -5753,6 +5754,7 @@ def test_a_bindings_tree_is_final_when_the_server_ends_the_binding():
     engine.engine_id = 3
     engine._bindings = {}
     engine._holds = {'c-a': True}
+    engine._control_notes = {}
     engine._task_metrics = MagicMock()
     engine._attribute_control = lambda key: None
     engine.admit_binding('cid-1', 'c-a', None)
