@@ -1497,6 +1497,19 @@ CONST_ENGINE_ENV_REFUSALS = (
     ),
 )
 
+# Variables set in the engine's own environment that a node no longer reads and
+# must warn about at start/validate (R483). Checked on the server process's
+# environment because the subprocess allowlist (R427) strips them before task
+# launch. Each row: node module, variable, why.
+CONST_ENGINE_ENV_WARNINGS = (
+    (
+        'nodes.db_firestore',
+        'FIRESTORE_EMULATOR_HOST',
+        "FIRESTORE_EMULATOR_HOST is set in this engine's environment: it does not reroute Firestore, "
+        'which reaches Firestore with the connection chosen for it (Settings > Agent Connections)',
+    ),
+)
+
 #: The HydraDB node's public API: DEFAULT_BASE_URL in nodes/src/nodes/graph_hydradb/hydradb_client.py. The engine
 #: does not import the node; a test pins this equal to the node's own. HYDRA_DB_BASE_URL is refused only when it
 #: names another endpoint: the node cannot see which endpoint its connection names, so while the variable names a
@@ -1632,6 +1645,25 @@ def _hydradb_env_refused(variable: str, environ: Mapping[str, str]) -> bool:
     return bool(legacy) and legacy != CONST_HYDRADB_DEFAULT_BASE_URL
 
 
+def _component_node(component: Dict[str, Any], get_service: Callable[[str], Any]) -> Tuple[str, str, str]:
+    """
+    The provider, display label and lowercased node path of one pipeline component.
+
+    The lookup ``engine_env_violation`` and ``engine_env_warnings`` both key their rows by.
+
+    Args:
+        component: One entry of the spec's ``components``.
+        get_service: The service definition lookup.
+
+    Returns:
+        ``(provider, label, path)``: ``path`` is empty when the provider is unknown or has none.
+    """
+    provider = str(component.get('provider') or '')
+    label = component.get('name') or component.get('id') or provider
+    service = get_service(provider) if provider else None
+    return provider, label, str((service or {}).get('path') or '').lower()
+
+
 def engine_env_violation(
     pipeline: Dict[str, Any],
     get_service: Callable[[str], Any],
@@ -1654,10 +1686,7 @@ def engine_env_violation(
         The first refusal, naming the component, or None.
     """
     for component in pipeline.get('components', []) or []:
-        provider = str(component.get('provider') or '')
-        label = component.get('name') or component.get('id') or provider
-        service = get_service(provider) if provider else None
-        path = str((service or {}).get('path') or '').lower()
+        provider, label, path = _component_node(component, get_service)
 
         for node_path, variable, sentence in CONST_ENGINE_ENV_REFUSALS:
             if path != node_path or not str(environ.get(variable) or '').strip():
@@ -1666,6 +1695,45 @@ def engine_env_violation(
                 continue
             return f'Node "{label}" ({provider}): {sentence}'
     return None
+
+
+def engine_env_warnings(
+    pipeline: Dict[str, Any],
+    get_service: Optional[Callable[[str], Any]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> List[Dict[str, str]]:
+    """
+    Warnings for retired environment variables set on the engine process that nodes in ``pipeline`` ignore (R483).
+
+    Args:
+        pipeline: The pipeline spec.
+        get_service: Service definition lookup (default: ``_service_of``).
+        environ: The engine process's environment (default: ``os.environ``).
+
+    Returns:
+        List of ``{'id': component_id, 'message': ...}`` entries, never containing variable values.
+    """
+    env = os.environ if environ is None else environ
+    active = [row for row in CONST_ENGINE_ENV_WARNINGS if str(env.get(row[1]) or '').strip()]
+    if not active:
+        return []
+    components = pipeline.get('components')
+    if not isinstance(components, list):
+        return []
+    service_fn = _service_of if get_service is None else get_service
+    warnings_out: List[Dict[str, str]] = []
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        provider, label, path = _component_node(component, service_fn)
+
+        for node_path, _variable, sentence in active:
+            if path != node_path:
+                continue
+            warnings_out.append(
+                {'id': str(component.get('id') or provider), 'message': f'Node "{label}" ({provider}): {sentence}'}
+            )
+    return warnings_out
 
 
 def _development_layout() -> bool:
@@ -5463,6 +5531,8 @@ class TaskEngine(DAPBase):
         The notice names only the engine's restart delay or count, no holder's data, so on a shared engine each
         holder gets it too: the output line on its own control, and the text in its status (``status``, and at the
         cap ``exitMessage``), which a shared engine's projection otherwise blanks (``TaskControl.project_status``).
+        A private engine's owner gets the output line; its status keeps the engine's own text while the restart is
+        only scheduled and carries the notice once the cap is reached.
 
         Args:
             notice: Notice dict returned by ``TaskServer._schedule_listener_restart``.
@@ -7132,6 +7202,11 @@ class TaskEngine(DAPBase):
 
             # Mark the start time
             self._status.startTime = time.time()
+
+            for env_warn in engine_env_warnings(checked):
+                self._status.warnings.append(cap_status_message(env_warn['message']))
+                if len(self._status.warnings) > CONST_STATUS_HISTORY_LIMIT:
+                    self._status.warnings = self._status.warnings[-CONST_STATUS_HISTORY_LIMIT:]
 
             # The engine fills no config itself: each control's config reaches
             # it on a binding's open (_caller.config, from caller_config), and,

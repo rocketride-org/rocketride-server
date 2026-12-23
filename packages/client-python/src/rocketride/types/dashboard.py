@@ -36,7 +36,8 @@ Usage:
         print(f"Connection {conn['id']}: {conn['messagesIn']} msgs in")
 """
 
-from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
+from typing import Any, Dict, List, Literal, Optional, Union
+from typing_extensions import TypedDict
 
 
 class DASHBOARD_OVERVIEW(TypedDict):

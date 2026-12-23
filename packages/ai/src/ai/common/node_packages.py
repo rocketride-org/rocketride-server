@@ -85,7 +85,7 @@ def digest_of(node_dir: str) -> Optional[str]:
     try:
         with open(os.path.join(node_dir, DIGEST_FILE), encoding='utf-8') as file:
             return file.read().strip()
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -151,9 +151,10 @@ def unpack(name: str, data: bytes, sha256: str, nodes_dir: str) -> str:
     a later unpack sweeps once it is an hour old, like any staging folder left behind).
     """
     node_dir = os.path.join(nodes_dir, name)
-    if digest_of(node_dir) == sha256:
+    current_digest = digest_of(node_dir)
+    if current_digest == sha256:
         return node_dir
-    if os.path.isdir(node_dir) and digest_of(node_dir) is None:
+    if os.path.isdir(node_dir) and current_digest is None:
         # A node the server carries is never replaced by a package
         return node_dir
     try:

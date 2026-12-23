@@ -3276,3 +3276,18 @@ async def test_list_tasks_filters_awaiting_request_after_restart_regardless_of_r
         )
     )['body']
     assert [r['controlId'] for r in filtered['rows']] == [moved.control_id]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_surfaces_firestore_emulator_env_warning(monkeypatch):
+    """Validate surfaces FIRESTORE_EMULATOR_HOST warnings on db_firestore and tolerates non-list components."""
+    monkeypatch.setenv('FIRESTORE_EMULATOR_HOST', '127.0.0.1:59996')
+    fs = {'id': 'fs_1', 'provider': 'rocketride.db_firestore', 'config': {'projectId': 'p'}}
+    body = await _validate_body(
+        monkeypatch, {'pipeline': {'schema': 2, 'source': 'webhook_1', 'components': [_WEBHOOK, fs]}}
+    )
+    msgs = [w['message'] for w in body.get('warnings') or []]
+    assert any('FIRESTORE_EMULATOR_HOST' in m and '59996' not in m for m in msgs), msgs
+
+    malformed = await _validate_body(monkeypatch, {'pipeline': {'schema': 2, 'source': 's', 'components': 123}})
+    assert isinstance(malformed, dict)
