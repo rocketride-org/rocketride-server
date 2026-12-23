@@ -307,3 +307,28 @@ class TestNodeRecord:
         inst = _Instance(glb, node_id='depth_estimate_1')
         inst._caller = {'params': {'renamed_node': {'maxEdge': 1024}, 'depth_estimate_1': {'maxEdge': 256}}}
         assert inst.settings.maxEdge == 1024
+
+
+def test_subclass_warns_when_shadowing_readonly_config_or_settings_with_none(monkeypatch):
+    """1.x-style `config = None` / `settings = None` class attributes emit a loud warning instead of silently shadowing."""
+    from rocketlib import engine
+
+    seen: list[str] = []
+    monkeypatch.setattr(engine, 'warning', lambda msg: seen.append(msg))
+
+    class _BadGlobal(IGlobalBase):
+        config = None
+
+    class _BadInstance(IInstanceBase):
+        settings = None
+
+    assert any('IGlobalBase.config' in msg for msg in seen), seen
+    assert any('IInstanceBase.settings' in msg for msg in seen), seen
+
+    # Non-None stand-in overrides used by tests do not trigger the 1.x `= None` shadow warning.
+    seen.clear()
+
+    class _MockGlobal(IGlobalBase):
+        config = {'ok': True}
+
+    assert seen == []

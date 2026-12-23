@@ -1603,6 +1603,26 @@ async def test_start_task_token_override_lands_on_the_address_it_names():
     assert ts._task_control == {LAUNCH_ID: running}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cred', ['tk_5f299eb90d854905', 'pk_5f299eb90d854905', 'rr_5f299eb90d854905'])
+async def test_start_task_refuses_credential_shaped_token_override(cred):
+    """Credential-prefixed strings (tk_/pk_/rr_) are refused as token overrides without echoing them."""
+    ts = _make_server()
+    running = _seed_running_task(ts)
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'token': cred, 'pipeline': _launch_pipeline()}},
+            conn=MagicMock(),
+            **LAUNCH_IDENTITY,
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'token'
+    assert cred not in str(excinfo.value)
+    assert ts._task_control == {LAUNCH_ID: running}
+
+
 @pytest.mark.parametrize(
     'arguments',
     [
@@ -1717,4 +1737,34 @@ async def test_start_task_refuses_a_deployment_run_without_its_format_marker_say
     assert excinfo.value.code == TaskError.INVALID_ARGUMENT
     assert excinfo.value.field == 'pipeline'
     assert str(excinfo.value) == FORMAT_MARKER_MISSING_VERSION
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_build_spec_refuses_retired_engine_env_before_missing_credentials(monkeypatch):
+    """Retired engine env refusals (REDUCTO_BASE_URL, etc.) fire before TASK_AUTH_REQUIRED."""
+    monkeypatch.setenv('REDUCTO_BASE_URL', 'https://reducto.internal')
+    ts = _make_server()
+    pipeline = {
+        'schema': 2,
+        'project_id': 'p-reducto',
+        'source': 'drop_1',
+        'components': [
+            {
+                'id': 'drop_1',
+                'provider': 'rocketride.dropper',
+                'config': {'mode': 'Source', 'type': 'rocketride.dropper'},
+            },
+            {
+                'id': 'reducto_1',
+                'provider': 'rocketride.reducto',
+                'config': {},
+                'input': [{'lane': 'tags', 'from': 'drop_1'}],
+            },
+        ],
+    }
+    with pytest.raises(ValueError, match='REDUCTO_BASE_URL'):
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
+        )
     assert ts._task_control == {}

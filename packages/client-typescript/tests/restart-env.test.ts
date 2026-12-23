@@ -35,6 +35,8 @@
  */
 
 import { RocketRideClient } from '../src/client/client';
+import { TASK_STATE } from '../src/client/types/task';
+import type { TASK_STATUS } from '../src/client/types/task';
 import { describe, it, expect } from '@jest/globals';
 
 const CONTROL_ID = '=control/00000000000000000000000000000000';
@@ -89,5 +91,29 @@ describe('no start or restart sends environment values', () => {
 		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE, ...env } as Parameters<RocketRideClient['restart']>[0]);
 
 		for (const request of sent) expect(request.arguments).not.toHaveProperty('env');
+	});
+
+	it('types address, controlId, engine, and engineState on TASK_STATUS', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const body = {
+			name: 'webhook_1',
+			project_id: 'docBrain',
+			source: 'webhook_1',
+			state: TASK_STATE.CANCELLED,
+			completed: true,
+			status: 'Stopped',
+			address: 'acme.docBrain.webhook_1',
+			controlId: CONTROL_ID,
+			engine: { availability: 'stopped' as const },
+			engineState: 'stopped' as const,
+		};
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: true, body });
+
+		const status: TASK_STATUS = await client.getTaskStatus(CONTROL_ID);
+
+		expect(status.address).toBe('acme.docBrain.webhook_1');
+		expect(status.controlId).toBe(CONTROL_ID);
+		expect(status.engine?.availability).toBe('stopped');
+		expect(status.engineState).toBe('stopped');
 	});
 });

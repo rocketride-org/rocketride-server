@@ -2,11 +2,15 @@ import threading
 import errno
 import tempfile
 import os
-import imageio_ffmpeg as ffmpeg
 import subprocess
 from abc import ABC, abstractmethod
 from typing import List
+from depends import depends
 from rocketlib import AVI_ACTION, debug, error as rocketlib_error
+
+depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
+
+import imageio_ffmpeg as ffmpeg
 
 
 class AVIReader(ABC):

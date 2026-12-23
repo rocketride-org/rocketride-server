@@ -1190,6 +1190,94 @@ async def test_ops_on_a_control_is_refused_with_the_permission_code():
 
 
 @pytest.mark.asyncio
+async def test_non_admin_wildcard_all_refusal_mentions_dashboard_and_alternative():
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info())
+    conn.get_token_slot = MagicMock(return_value='*')
+
+    for args in ({'types': ['ALL']}, {'types': 1023}, {'types': 255}, {'listenType': 1023}):
+        with pytest.raises(TaskPermissionDenied) as raised:
+            await MonitorCommands.on_rrext_monitor(conn, {'arguments': args})
+        assert raised.value.code == 'TASK_PERMISSION_DENIED'
+        msg = str(raised.value)
+        assert 'ALL includes DASHBOARD' in msg
+        assert 'name individual event types' in msg
+
+    with pytest.raises(TaskPermissionDenied) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['OPS']}})
+    assert str(raised.value) == 'OPS and DASHBOARD subscriptions require sys.admin'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'bad_key,expected_hint',
+    [
+        ('pipe_id', 'pipeId'),
+        ('project_id', 'projectId'),
+        ('team_id', 'teamId'),
+        ('run_kind', 'runKind'),
+        ('bogusKey', None),
+    ],
+)
+async def test_on_rrext_monitor_rejects_unknown_argument_keys(bad_key, expected_hint):
+    from ai.modules.task.types import TaskError
+
+    conn = _make_conn(account_info=_account_info())
+    request = {
+        'arguments': {
+            'projectId': 'proj-1',
+            'source': 'src-1',
+            bad_key: 99,
+            'types': ['FLOW'],
+        }
+    }
+
+    with pytest.raises(TaskError) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, request)
+    assert raised.value.code == TaskError.INVALID_ARGUMENT
+    assert raised.value.field == bad_key
+    if expected_hint:
+        assert expected_hint in str(raised.value)
+    assert conn._monitors == {}
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_monitor_answers_the_retired_team_key_with_the_rooted_address_hint():
+    """An older client's non-empty team= gets the rooted-address hint, not 'Unknown monitor argument'."""
+    from ai.modules.task.address import TEAM_OPTION_RETIRED
+    from ai.modules.task.types import TaskError
+
+    conn = _make_conn(account_info=_account_info())
+    conn.set_monitor = AsyncMock()
+    request = {'arguments': {'projectId': 'proj-1', 'source': 'src-1', 'team': 'team-1', 'types': ['FLOW']}}
+
+    with pytest.raises(TaskError) as raised:
+        await MonitorCommands.on_rrext_monitor(conn, request)
+    assert raised.value.code == TaskError.INVALID_ARGUMENT
+    assert raised.value.field == 'team'
+    assert str(raised.value) == TEAM_OPTION_RETIRED
+    conn.set_monitor.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_monitor_ignores_an_empty_team_key():
+    """An empty team= subscribes exactly as the call without it."""
+    base = {'projectId': 'proj-1', 'source': 'src-1', 'types': ['FLOW']}
+
+    plain = _make_conn(account_info=_account_info())
+    plain.set_monitor = AsyncMock()
+    await MonitorCommands.on_rrext_monitor(plain, {'arguments': dict(base)})
+
+    with_team = _make_conn(account_info=_account_info())
+    with_team.set_monitor = AsyncMock()
+    await MonitorCommands.on_rrext_monitor(with_team, {'arguments': {**base, 'team': ''}})
+
+    with_team.set_monitor.assert_awaited_once()
+    assert with_team.set_monitor.await_args == plain.set_monitor.await_args
+
+
+@pytest.mark.asyncio
 async def test_a_changed_session_keeps_its_own_refusal_without_the_permission_code():
     from ai.modules.task.types import SessionChanged, TaskPermissionDenied
 
