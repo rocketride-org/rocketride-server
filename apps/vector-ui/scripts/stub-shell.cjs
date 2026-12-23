@@ -9,7 +9,7 @@
  * At runtime the shell arrives through the Module Federation share scope. The
  * tests take the shared library's stand-ins (apps/shared/scripts/stub-shell.cjs)
  * and add what this app draws: its frame and controls as plain elements, and
- * the shell's real Documents, tab panels, record panel and Button, read from
+ * the shell's real Documents, tab panels, record panel, text field and Button, read from
  * source: the app's tabs are the first's state, and a button that says why it
  * is disabled is the last's doing. The grid is a stand-in: the real one draws nothing
  * without a browser. The connected client is the one a test installs on
@@ -60,6 +60,8 @@ Object.assign(shell, {
 		const client = globalThis.__shellTestClient ?? null;
 		return { client, isConnected: client !== null };
 	},
+	BxChevronDown: () => null,
+	BxChevronRight: () => null,
 	BxEditAlt: () => h('span', { 'data-icon': 'edit' }),
 	AppLayout: ({ sidebar, children }) => h('div', null, h('nav', null, sidebar), h('main', null, children)),
 	DataGrid,
@@ -81,6 +83,7 @@ const REAL = {
 	Button: 'button/Button.tsx',
 	DetailPanel: 'detail-panel/DetailPanel.tsx',
 	Documents: 'docs/Documents.tsx',
+	InputField: 'input-field/InputField.tsx',
 	TabPanel: 'tab-panel/TabPanel.tsx',
 };
 for (const [name, file] of Object.entries(REAL)) {

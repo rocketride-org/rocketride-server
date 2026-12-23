@@ -70,6 +70,26 @@ it had.
 
 A store that cannot list its documents says so instead.
 
+### Folders
+
+Beside the list are the folders the documents were stored under, taken from the
+parts of their paths. A path that documents are stored under lists them, and
+**All documents** lists everything again. A folder that only leads to such paths
+opens and closes: the store is asked for one exact path, so the app cannot list
+a folder together with everything below it. A file that was dropped on a
+pipeline is stored under its own full name, so it appears in the rail as an entry
+of its own.
+
+Documents without a path are only under **All documents**. The rail reads 1,000
+paths and offers **Show more** when there may be others; **Refresh** reads them
+again.
+
+### Filter
+
+The field above the list hides the rows on the page whose path and object ID do
+not hold what you type. It works on the loaded rows only, and says how many of
+them are left: it does not search the store, and another page may hold a match.
+
 Click a row, or press Enter on it, to read the document's chunks: a panel opens
 with the document's path and ID, and the text of its chunks, 20 to a page, in
 the order of their numbers. The text is shown as the store holds it; HTML and
