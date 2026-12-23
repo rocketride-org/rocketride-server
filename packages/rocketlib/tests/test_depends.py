@@ -2259,6 +2259,236 @@ class TestCacheFirst:
 
         assert modes == ['offline', 'online']
 
+    @staticmethod
+    def _dist(site, name, version, requires=(), extras=()):
+        """Write a minimal .dist-info METADATA record for an installed distribution."""
+        lines = ['Metadata-Version: 2.1', f'Name: {name}', f'Version: {version}']
+        lines.extend(f'Provides-Extra: {extra}' for extra in extras)
+        lines.extend(f'Requires-Dist: {req}' for req in requires)
+        _write(site / f'{name.replace("-", "_")}-{version}.dist-info' / 'METADATA', '\n'.join(lines) + '\n')
+
+    def test_compile_skips_uv_when_closure_is_pinned_and_installed(self, exe_dir, monkeypatch):
+        site = exe_dir / 'site'
+        self._dist(site, 'PyYAML', '6.0.5')
+        self._dist(site, 'dep-pkg', '1.2.0', requires=('leaf-pkg>=1.0',))
+        self._dist(site, 'leaf-pkg', '1.4.0')
+        base = _write(
+            exe_dir / 'cache' / 'base-constraints.txt',
+            '--index-url https://pypi.org/simple\npyyaml==6.0.5\ndep-pkg==1.2.0\nleaf-pkg==1.4.0\n',
+        )
+        combined = _write(exe_dir / 'combined.txt', 'pyyaml>=6.0\ndep_pkg\n')
+        overrides = _write(exe_dir / 'overrides.txt', 'mcp>=2.0.0\n')
+        out = exe_dir / 'out.txt'
+
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(site))
+        monkeypatch.setattr(depends.subprocess, 'run', lambda *a, **k: pytest.fail('uv must not be called'))
+
+        depends._compile_constraints(str(out), str(combined), str(overrides), str(base))
+
+        assert out.read_text(encoding='utf-8') == (
+            '--index-url https://pypi.org/simple\ndep-pkg==1.2.0\nleaf-pkg==1.4.0\npyyaml==6.0.5\n'
+        )
+
+    @pytest.mark.parametrize(
+        ('req_text', 'override_text'),
+        [
+            ('pyyaml>=99.0\n', ''),
+            ('missing-pkg\n', ''),
+            ('pyyaml\n', 'pyyaml>=7.0\n'),
+        ],
+    )
+    def test_compile_still_calls_uv_for_conflict_missing_or_override(
+        self, exe_dir, monkeypatch, req_text, override_text
+    ):
+        site = exe_dir / 'site'
+        self._dist(site, 'PyYAML', '6.0.5')
+        base = _write(exe_dir / 'cache' / 'base-constraints.txt', 'pyyaml==6.0.5\n')
+        combined = _write(exe_dir / 'combined.txt', req_text)
+        overrides = _write(exe_dir / 'overrides.txt', override_text)
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            return SimpleNamespace(returncode=1, stderr='No solution found', stdout='')
+
+        monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(site))
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends._compile_constraints(str(exe_dir / 'out.txt'), str(combined), str(overrides), str(base))
+
+        assert len(calls) == 1
+
+    def test_compile_uses_unpinned_installed_package_offline_without_going_online(self, exe_dir, monkeypatch):
+        site = exe_dir / 'site'
+        self._dist(site, 'redis', '7.2.0')
+        base = _write(exe_dir / 'cache' / 'base-constraints.txt', 'pyyaml==6.0.5\n')
+        combined = _write(exe_dir / 'combined.txt', 'redis>=7.1,<8\n')
+        overrides = _write(exe_dir / 'overrides.txt', '')
+        out = exe_dir / 'out.txt'
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(bool(os.environ.get('UV_OFFLINE')))
+            return SimpleNamespace(returncode=1, stderr='Because redis was not found in the cache', stdout='')
+
+        monkeypatch.setenv('UV_OFFLINE', '1')
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(site))
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+
+        depends._compile_constraints(str(out), str(combined), str(overrides), str(base))
+
+        assert calls == [True]
+        assert os.environ.get('UV_OFFLINE') == '1'
+        assert out.read_text(encoding='utf-8') == 'redis==7.2.0\n'
+
+    def test_compile_retries_offline_on_network_error(self, exe_dir, monkeypatch):
+        combined = _write(exe_dir / 'combined.txt', 'redis>=7.1,<8\n')
+        overrides = _write(exe_dir / 'overrides.txt', '')
+        out = exe_dir / 'out.txt'
+        calls = []
+
+        def fake_run(args, **kwargs):
+            offline = '--offline' in args
+            calls.append(offline)
+            if not offline:
+                return SimpleNamespace(
+                    returncode=1, stderr='Caused by: Failed to fetch: `http://127.0.0.1:9/simple/redis/`', stdout=''
+                )
+            with open(args[args.index('--output-file') + 1], 'w', encoding='utf-8') as f:
+                f.write('redis==7.2.0\n')
+            return SimpleNamespace(returncode=0, stderr='', stdout='')
+
+        monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(exe_dir / 'empty-site'))
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+
+        depends._compile_constraints(str(out), str(combined), str(overrides))
+
+        assert calls == [False, True]
+        assert out.read_text(encoding='utf-8') == 'redis==7.2.0\n'
+
+    def test_offline_conflict_then_unreachable_index_is_not_a_network_error(self, exe_dir, monkeypatch):
+        """Offline in a container: the cache says the set conflicts, the retry online cannot reach the index.
+
+        The failure is a plain RuntimeError, so _ensure_constraints still tries its joint resolve from the
+        cache (CI's offline image install of tool_daytona failed when this was raised as _NetworkError).
+        """
+        combined = _write(exe_dir / 'combined.txt', 'daytona==0.140.0\n')
+        overrides = _write(exe_dir / 'overrides.txt', '')
+        calls = []
+
+        def fake_run(args, **kwargs):
+            offline = bool(os.environ.get('UV_OFFLINE'))
+            calls.append(offline)
+            if offline:
+                return SimpleNamespace(
+                    returncode=1, stderr='No solution found when resolving dependencies: websockets conflict', stdout=''
+                )
+            return SimpleNamespace(
+                returncode=1,
+                stderr='Caused by: Failed to fetch: `<url>` Caused by: dns error: failed to lookup address',
+                stdout='',
+            )
+
+        monkeypatch.setenv('UV_OFFLINE', '1')
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(exe_dir / 'empty-site'))
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints') as raised:
+            depends._compile_constraints(str(exe_dir / 'out.txt'), str(combined), str(overrides))
+
+        assert not isinstance(raised.value, depends._NetworkError)
+        assert calls == [True, False]
+
+    def test_ensure_constraints_skips_joint_compile_on_network_error(self, exe_dir, monkeypatch):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        env = exe_dir / 'run'
+        node_dir = env / 'nodes' / 'tool_x'
+        _write(node_dir / 'requirements.txt', 'redis>=7.1,<8\n')
+        calls = []
+
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+            calls.append(os.path.basename(combined_path))
+            if os.path.basename(combined_path) == 'base-combined.txt':
+                with open(constraints_path, 'w', encoding='utf-8') as f:
+                    f.write('pyjwt==2.13.0\n')
+                return
+            raise depends._NetworkError('Failed to compile constraints: Caused by: Failed to fetch: `<url>`')
+
+        monkeypatch.setattr(depends, '_compile_constraints', fake_compile)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+        monkeypatch.setattr(depends, '_start_heartbeat', lambda: None)
+        monkeypatch.setattr(depends, '_stop_heartbeat', lambda: None)
+        depends.use_environment(str(env))
+        depends.use_node_folders([str(node_dir)])
+
+        with pytest.raises(RuntimeError, match='Failed to fetch'):
+            depends.ensure_constraints()
+
+        assert calls == ['base-combined.txt', 'combined.txt.tmp.nodes']
+
+    def test_install_node_pins_defers_error_logging_until_retries_fail(self, exe_dir, monkeypatch):
+        errors = []
+        cache_dir = exe_dir / 'cache'
+        cache_dir.mkdir()
+        target = exe_dir / 'target'
+        scope = exe_dir / 'scope.txt'
+        _write(scope, 'alpha==1.0\n')
+        offline_succeeds = {'on': True}
+
+        class _FakeProc:
+            def __init__(self, rc, output):
+                self.returncode = rc
+                self.stdout = iter(output.splitlines(True))
+
+            def wait(self):
+                return self.returncode
+
+        def fake_popen(args, **kwargs):
+            if '--offline' not in args:
+                return _FakeProc(1, 'Caused by: Failed to fetch: `http://127.0.0.1:9/simple/alpha/`\n')
+            if offline_succeeds['on']:
+                return _FakeProc(0, 'Installed 1 package\n')
+            return _FakeProc(1, 'No solution found when resolving dependencies\n')
+
+        monkeypatch.setattr(depends, '_node_install_lines', lambda _s, _t: (['alpha==1.0'], ['alpha']))
+        monkeypatch.setattr(depends, '_run_cache_dir', lambda: str(cache_dir))
+        monkeypatch.setattr(depends, '_get_executable_dir', lambda: str(exe_dir))
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends, '_get_overrides_path', lambda: '')
+        monkeypatch.setattr(depends, '_override_args', lambda _e, _o: [])
+        monkeypatch.setattr(depends, '_link_mode_args', lambda: [])
+        monkeypatch.setattr(depends, '_go_online', lambda _why: False)
+        monkeypatch.setattr(depends, '_is_offline', lambda: False)
+        monkeypatch.setattr(depends, 'updateProgress', lambda _msg: None)
+        monkeypatch.setattr(depends, 'error', errors.append)
+        monkeypatch.setattr(depends.subprocess, 'Popen', fake_popen)
+
+        depends._install_node_pins(str(scope), str(target))
+        assert errors == []
+
+        offline_succeeds['on'] = False
+        with pytest.raises(RuntimeError, match="Failed to install the run's node packages"):
+            depends._install_node_pins(str(scope), str(target))
+        assert len(errors) == 1
+
 
 #: The compile itself, for the tests that run it over a stand-in for uv while a fixture records the others
 _REAL_COMPILE_CONSTRAINTS = depends._compile_constraints
