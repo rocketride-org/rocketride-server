@@ -492,7 +492,7 @@ def test_the_debug_log_shows_the_shape_of_a_turn_and_never_its_content(wave, mon
     wave.planner.plan(agent_base=agent, context=_context(wave), question=_question(wave), waves=[], native=True)
 
     shown = '\n'.join(logged)
-    assert "result calls=['db.query'] stop=tool_use" in shown
+    assert 'result 1 calls, stop=tool_use' in shown
     assert 'SECRET-REASONING' not in shown and 'SECRET-TEXT' not in shown and 'SECRET-ARGS' not in shown
 
 
@@ -535,6 +535,60 @@ def test_a_native_run_calls_tools_feeds_results_back_and_answers(wave):
     second = [m for m in chat._llm.requests[1] if isinstance(m, HumanMessage)][-1]
     shown = ''.join(part['text'] for part in second.content)
     assert 'Previous tool results' in shown and 'wave-0.r0' in shown and 'wave-0.r1' in shown
+
+
+def test_the_debug_log_never_names_a_tool_the_model_asked_for(wave, monkeypatch):
+    """A model can put the caller's data in a tool name; the retry is told the name, the log is not."""
+    logged = []
+    monkeypatch.setattr(wave.planner, 'debug', logged.append)
+    replies = iter([_turn(_call('SECRET-NAME was dropped', 'not json')), _turn(_call('SECRET-NAME', {}))])
+    sent = []
+
+    def call_llm_turn(context, q):
+        sent.append(q.getSystemPrompt())
+        return next(replies)
+
+    agent = SimpleNamespace(call_llm_turn=call_llm_turn)
+
+    wave.planner.plan(agent_base=agent, context=_context(wave), question=_question(wave), waves=[], native=True)
+
+    shown = '\n'.join(logged)
+    assert 'a call was dropped: its arguments were not valid JSON' in shown
+    assert 'SECRET-NAME' not in shown
+    assert 'the call to SECRET-NAME was dropped was dropped' in sent[1]
+
+
+@pytest.mark.parametrize('new_notes', ['', 'newer'], ids=['json-writes-none', 'json-writes-its-own'])
+def test_a_fallback_on_the_retry_keeps_the_first_replys_notes(wave, monkeypatch, new_notes):
+    """The notes of an unusable native reply reach the JSON round, and outlive it unless it writes its own."""
+    monkeypatch.setattr(wave.planner, 'warning', lambda message: None)
+    turns = iter([_turn(TextBlock(text='{"scratch": "n=12"}'), stop='end_turn')])
+    sent = []
+
+    def call_llm_turn(context, q):
+        turn = next(turns, None)
+        if turn is None:
+            raise Exception('model does not support native tool calling')
+        return turn
+
+    def call_llm_json(context, q):
+        sent.append(q.getPrompt())
+        return {'done': True, 'answer': 'Twelve.', 'scratch': new_notes}
+
+    monkeypatch.setattr(wave.planner, 'is_tools_unsupported', lambda exc: True)
+    agent = SimpleNamespace(call_llm_turn=call_llm_turn, call_llm_json=call_llm_json)
+
+    result = wave.planner.plan(
+        agent_base=agent,
+        context=_context(wave),
+        question=_question(wave),
+        waves=[],
+        current_scratch='older notes',
+        native=True,
+    )
+
+    assert 'n=12' in sent[0] and 'older notes' not in sent[0]
+    assert result['scratch'] == (new_notes or 'n=12')
 
 
 def test_a_native_run_is_not_done_until_the_check_passes(wave):

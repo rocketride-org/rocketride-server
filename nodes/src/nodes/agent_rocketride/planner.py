@@ -897,10 +897,11 @@ def _ask_turn(
     if getattr(answer, 'message', None) is None:
         raise _NoNativeTools('the LLM node answered with text, not a model turn')
     # Log the shape of the turn, never its content: a turn can carry the model's
-    # reasoning, which may quote the task and earlier tool results.
+    # reasoning, which may quote the task and earlier tool results. A tool name is
+    # the model's text too, so the calls are counted, not named.
     content = answer.message.content
-    asked = [block.name for block in content if isinstance(block, ToolCallBlock)] if isinstance(content, list) else []
-    debug(f'plan: {label} calls={asked} stop={answer.stopReason}')
+    asked = sum(isinstance(block, ToolCallBlock) for block in content) if isinstance(content, list) else 0
+    debug(f'plan: {label} {asked} calls, stop={answer.stopReason}')
     return normalize_turn(answer)
 
 
@@ -922,7 +923,10 @@ def _plan_with(
     # answer or calls were unusable): ask once more, saying exactly what was wrong,
     # instead of ending the run on a typo.
     if not result['tool_calls'] and not result['done']:
-        debug(f'plan: unusable reply ({"; ".join(problems)}), asking once more')
+        # A dropped call's problem names the tool the model asked for: the model is told
+        # the name, the log is not.
+        logged = [re.sub(r'^the call to .* was dropped', 'a call was dropped', p, flags=re.DOTALL) for p in problems]
+        debug(f'plan: unusable reply ({"; ".join(logged)}), asking once more')
         # The retry is asked only to fix its shape, so notes this reply wrote are
         # kept unless the retry writes new ones.
         first_scratch = result.get('scratch')
@@ -1021,6 +1025,7 @@ def plan(
         )
 
     fallback = ''
+    native_scratch = ''
     if native:
         wave_prompt = _build_wave_question(**build, native=True)
         log_request(wave_prompt)
@@ -1032,6 +1037,11 @@ def plan(
             )
         except _NoNativeTools as exc:
             fallback = str(exc)
+            # Set when the refusal came on the retry: the first reply's notes, which are
+            # newer than current_scratch.
+            native_scratch = safe_str(getattr(exc, 'wave_scratch', ''))
+            if native_scratch:
+                build['scratch'] = native_scratch
             warning(f'rocketride wave: native tool calling is not available ({fallback}); using JSON tool calls')
 
     wave_prompt = _build_wave_question(**build)
@@ -1051,7 +1061,11 @@ def plan(
         if fallback:
             # The run ends on this error, so the driver copies why it was on the JSON path into the trace.
             exc.native_fallback = fallback
+        if native_scratch and not getattr(exc, 'wave_scratch', ''):
+            exc.wave_scratch = native_scratch
         raise
+    if native_scratch and not safe_str(result.get('scratch', '')).strip():
+        result['scratch'] = native_scratch
     if fallback:
         result['native_fallback'] = fallback
     return result
