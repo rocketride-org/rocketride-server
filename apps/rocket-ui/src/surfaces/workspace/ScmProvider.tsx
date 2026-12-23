@@ -130,13 +130,6 @@ const S = {
 	} as CSSProperties,
 };
 
-/** The Explorer's decoration palette — the two surfaces must agree. */
-const SCM_COLORS: Record<ChangeKind, string> = {
-	added: 'var(--rr-scm-added, #81b88b)',
-	modified: 'var(--rr-scm-modified, #e2c08d)',
-	deleted: 'var(--rr-scm-deleted, #c74e39)',
-};
-
 /** Decoration letters, VS Code vocabulary. */
 const SCM_LETTERS: Record<ChangeKind, string> = { added: 'A', modified: 'M', deleted: 'D' };
 
@@ -295,7 +288,7 @@ const ScmProvider: React.FC = () => {
 							}}
 							title={`${path} — click for diff`}
 						>
-							<span style={{ ...S.rowName, color: SCM_COLORS[kind] }}>{leaf}</span>
+							<span style={{ ...S.rowName, color: `var(--rr-scm-${kind})` }}>{leaf}</span>
 							<span style={S.rowDir}>{dir}</span>
 							{hovered && kind !== 'deleted' && (
 								<button
@@ -321,7 +314,7 @@ const ScmProvider: React.FC = () => {
 									<BxUndo size={14} />
 								</button>
 							)}
-							<span style={S.letter(SCM_COLORS[kind])}>{SCM_LETTERS[kind]}</span>
+							<span style={S.letter(`var(--rr-scm-${kind})`)}>{SCM_LETTERS[kind]}</span>
 						</div>
 					);
 				})}

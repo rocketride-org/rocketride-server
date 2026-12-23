@@ -16,8 +16,10 @@
 
 import React, { useState } from 'react';
 import { ConnectionManager } from '../../../connection/connection';
-import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import type { PromoRedemption, PromoValidation } from '../../checkout/types';
+import { InputField } from '../../../components/input-field/InputField';
+import { Button } from '../../../components/button/Button';
+import { Card } from '../../../components/card/Card';
 
 /** The two billing calls the card makes. */
 export interface IRedeemBilling {
@@ -95,11 +97,10 @@ export const RedeemCodeCard: React.FC = () => {
 
 	const isError = result?.kind === 'error';
 	return (
-		<SettingsCard header="Redeem a code">
+		<Card header="Redeem a code">
 			<form className="rr-set-redeem" onSubmit={handleSubmit} noValidate>
 				<div className="rr-set-inline">
-					<input
-						className={`rr-set-input${isError ? ' is-error' : ''}`}
+					<InputField
 						value={code}
 						onChange={(e) => {
 							setCode(e.target.value);
@@ -107,14 +108,14 @@ export const RedeemCodeCard: React.FC = () => {
 						}}
 						placeholder="Code"
 						aria-label="Code"
-						aria-invalid={isError}
+						invalid={isError}
 						aria-describedby={result ? 'rr-redeem-msg' : undefined}
 						autoComplete="off"
 						spellCheck={false}
 					/>
-					<SettingsButton type="submit" disabled={busy || !code.trim()} aria-busy={busy}>
+					<Button variant="secondary" type="submit" disabled={busy || !code.trim()} aria-busy={busy}>
 						{busy ? 'Redeeming' : 'Redeem'}
-					</SettingsButton>
+					</Button>
 				</div>
 				{result && (
 					<p id="rr-redeem-msg" role={isError ? 'alert' : 'status'} className={isError ? 'rr-set-error' : 'rr-set-note'}>
@@ -122,6 +123,6 @@ export const RedeemCodeCard: React.FC = () => {
 					</p>
 				)}
 			</form>
-		</SettingsCard>
+		</Card>
 	);
 };
