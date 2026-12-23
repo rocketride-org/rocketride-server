@@ -125,8 +125,8 @@ const styles = {
 		fontSize: 12,
 		fontWeight: 700,
 		cursor: 'pointer',
-		background: 'linear-gradient(135deg, var(--rr-color-success), #2d8a4e)',
-		color: '#fff',
+		background: 'var(--rr-color-success)',
+		color: 'var(--rr-fg-button)',
 		fontFamily: 'var(--rr-font-family)',
 	} as CSSProperties,
 
