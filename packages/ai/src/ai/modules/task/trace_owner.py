@@ -76,6 +76,8 @@ class TraceOwner:
             are delivered to it stamped with this number, which it holds
             from before it sent the request. None for a tree an open
             started: its opener has the id from the open's answer.
+        trace_level: The level the request runs at (``caller_stamp.level_of``),
+            stamped on each event of its tree. ``''`` for a tree claimed without one.
     """
 
     control_key: str
@@ -89,6 +91,7 @@ class TraceOwner:
     app_id: str = ''
     request_seq: Optional[int] = None
     index_map: Any = None
+    trace_level: str = ''
 
 
 # ==== The registry ===============================================================
@@ -125,6 +128,7 @@ class TraceOwners:
         app_id: str = '',
         request_seq: Optional[int] = None,
         index_map: Any = None,
+        trace_level: str = '',
     ) -> None:
         """
         Record that ``trace_id`` belongs to ``control_key``, opened by ``conn_id``, paid by ``billing``.
@@ -140,6 +144,7 @@ class TraceOwners:
             version: The answering artifact version (None for a sent pipeline).
             app_id: The app the control's spec run was started for (``''`` for none).
             request_seq: The opener's number of a one-frame request (``TraceOwner.request_seq``), else None.
+            trace_level: The level the request runs at.
         """
         if not trace_id:
             return
@@ -159,6 +164,7 @@ class TraceOwners:
                 app_id=app_id,
                 request_seq=request_seq,
                 index_map=index_map,
+                trace_level=trace_level,
             ),
         )
 
@@ -211,6 +217,7 @@ class TraceOwners:
             app_id=owner.app_id,
             request_seq=owner.request_seq,
             index_map=owner.index_map,
+            trace_level=owner.trace_level,
         )
 
     def sweep(self, now: Optional[float] = None) -> None:
