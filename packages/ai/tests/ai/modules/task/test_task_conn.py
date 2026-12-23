@@ -883,3 +883,96 @@ def test_rrext_handlers_still_dispatch_by_name():
     assert len(handlers) >= 30, f'rrext surface shrank to {len(handlers)}'
     for name in ('on_rrext_dashboard', 'on_rrext_deploy', 'on_rrext_store', 'on_rrext_account_me'):
         assert callable(getattr(TaskConn, name, None)), f'{name} no longer dispatches'
+
+
+@pytest.mark.asyncio
+async def test_log_segment_response_offloads_to_send_text_raw_and_enforces_r324(monkeypatch):
+    """Regression R14-C07-05-b2: large successful rrext_log segment responses offload
+    backstop + JSON encoding to send_text_raw and withhold the reply if the session
+    standing changes during the offload (R324).
+    """
+    import asyncio
+    import json
+    from ai.modules.task import run_log_seal
+
+    sent_raw: list[str] = []
+    sent_fallback: list[dict] = []
+
+    class _RawTransport:
+        def _debug_protocol_on(self) -> bool:
+            return False
+
+        async def send_text_raw(self, text: str) -> None:
+            sent_raw.append(text)
+
+        async def send(self, msg: dict) -> None:
+            sent_fallback.append(msg)
+
+    conn = _make_conn()
+    conn._transport = _RawTransport()
+    conn._protocol = 2
+    conn._session_epoch = 1
+    conn._account_info = MagicMock(userId='alice', organization={'id': 'org-1'})
+
+    # 1. Large segment chunk with a well-formed sealed token -> offloaded via send_text_raw and scrubbed by backstop
+    fake_token = f'{run_log_seal.TOKEN_START}rr2.1.{"a" * 16}.{"b" * 24}{run_log_seal.TOKEN_END}'
+    big_data = ('line\n' * 15000) + fake_token
+    msg = {
+        'type': 'response',
+        'request_seq': 7,
+        'command': 'rrext_log',
+        'success': True,
+        'body': {'segment': 0, 'offset': 0, 'data': big_data, 'size': len(big_data), 'nextOffset': None, 'final': True},
+    }
+    await TaskConn.send(conn, msg)
+    assert len(sent_raw) == 1 and not sent_fallback
+    parsed = json.loads(sent_raw[0])
+    assert fake_token not in parsed['body']['data']
+    assert run_log_seal.MASK in parsed['body']['data']
+
+    # 2. Session standing changes while asyncio.to_thread runs -> chunk withheld, SessionChanged sent
+    sent_raw.clear()
+    real_to_thread = asyncio.to_thread
+
+    async def mutating_to_thread(fn, *a, **kw):
+        res = await real_to_thread(fn, *a, **kw)
+        conn._session_epoch += 1
+        conn._account_info = None
+        return res
+
+    monkeypatch.setattr(asyncio, 'to_thread', mutating_to_thread)
+    await TaskConn.send(conn, msg)
+    assert not sent_raw
+    assert len(sent_fallback) == 1
+    assert sent_fallback[0]['success'] is False
+    assert sent_fallback[0]['request_seq'] == 7
+
+    # 3. Same-principal re-auth downgrading _protocol from 2 to 1 during offload re-encodes with legacy_wire
+    from ai.modules.task import legacy_wire
+
+    sent_raw.clear()
+    sent_fallback.clear()
+    conn._protocol = 2
+    conn._account_info = MagicMock(userId='alice', organization={'id': 'org-1'})
+    switched = False
+    legacy_calls: list[int] = []
+    real_legacy_encode = legacy_wire.encode
+
+    def tracking_legacy_encode(payload):
+        legacy_calls.append(1)
+        return real_legacy_encode(payload)
+
+    monkeypatch.setattr(legacy_wire, 'encode', tracking_legacy_encode)
+
+    async def downgrading_to_thread(fn, *a, **kw):
+        nonlocal switched
+        res = await real_to_thread(fn, *a, **kw)
+        if not switched:
+            switched = True
+            conn._protocol = 1
+        return res
+
+    monkeypatch.setattr(asyncio, 'to_thread', downgrading_to_thread)
+    await TaskConn.send(conn, msg)
+    assert len(sent_raw) == 1 and not sent_fallback
+    assert legacy_calls == [1]
