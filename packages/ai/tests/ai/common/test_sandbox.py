@@ -2836,36 +2836,50 @@ def test_worker_cpu_cap_scales_with_core_count(monkeypatch):
 def test_multithreaded_script_exceeding_wall_cpu_completes_inside_timeout():
     """A multi-threaded script burning > timeout+3 CPU seconds across cores completes when within wall timeout.
 
-    The script needs about 1.2 cores for the whole 30 s, which a busy runner may not give it.
+    Crossing timeout + 3 CPU seconds inside the wall timeout takes more than one core for the
+    whole run, which a runner busy with the other test steps does not always give (#3531). So
+    the script stops burning 3 s before the wall timeout on its own and reports the CPU it
+    used: it never times out, and a cap that is not scaled by the core count still kills it
+    the moment it crosses that cap. Only a run that did not get to timeout + 3 (it had less
+    than about 1.1 cores) proves nothing either way, and skips saying so. The long timeout
+    keeps that share low; 8 threads take a bigger share of a busy machine than one per core.
     """
+    import time
+
     cores = os.cpu_count() or 1
     if cores < 2:
         pytest.skip('requires at least 2 CPU cores')
 
-    timeout = 30
+    timeout = 60
     target_cpu = float(timeout + 4.5)
-    workers = min(cores, 8)
+    # Wall clock, shared with the worker: counted from before it starts, so its start-up counts too
+    stop_at = time.time() + timeout - 3
     script = (
         'import hashlib, threading, time\n'
         f'target_cpu = {target_cpu!r}\n'
+        f'stop_at = {stop_at!r}\n'
         'buf = b"x" * (1024 * 1024)\n'
         't0 = time.process_time()\n'
+        'w0 = time.time()\n'
         'def burn():\n'
-        '    while time.process_time() - t0 < target_cpu:\n'
+        '    while time.process_time() - t0 < target_cpu and time.time() < stop_at:\n'
         '        hashlib.sha256(buf).digest()\n'
-        f'threads = [threading.Thread(target=burn) for i in range({workers})]\n'
+        'threads = [threading.Thread(target=burn) for i in range(8)]\n'
         'for t in threads:\n'
         '    t.start()\n'
         'for t in threads:\n'
         '    t.join()\n'
-        'result = {"cpu": time.process_time() - t0}\n'
+        'result = {"cpu": time.process_time() - t0, "wall": time.time() - w0}\n'
     )
     res = execute_sandboxed(script, allowed_modules={'threading', 'hashlib', 'time'}, timeout=timeout)
-    if res['timed_out']:
-        # A CPU cap that is too low kills the worker, which is not reported as a timeout
-        pytest.skip('the runner was too busy to give the script the CPU time this test needs')
+    assert res['timed_out'] is False, res
     assert res['exit_code'] == 0, res
-    assert res['result']['cpu'] > timeout + 3
+    cpu, wall = res['result']['cpu'], res['result']['wall']
+    if cpu <= timeout + 3:
+        pytest.skip(
+            f'the runner gave the script {cpu / max(wall, 1e-6):.2f} cores ({cpu:.1f} CPU s in {wall:.1f} s): '
+            f'too few to cross the unscaled cap of {timeout + 3} CPU s inside the wall timeout'
+        )
 
 
 def test_worker_does_not_wait_on_another_processs_install_lock():
