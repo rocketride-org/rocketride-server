@@ -1699,7 +1699,9 @@ async def test_send_stream_sizes_a_chunked_or_negative_length_body_by_its_bytes(
     client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
     proc = RequestProcessing(client, 'acme.media.webhook_1')
 
-    _, _, obj = await asyncio.wait_for(proc._send_stream(_Request([b'abc', b'de'], content_type='image/png')), 5)
+    req_chunked = _Request([b'abc', b'de'], content_type='image/png')
+    req_chunked.headers['Transfer-Encoding'] = 'chunked'
+    _, _, obj = await asyncio.wait_for(proc._send_stream(req_chunked), 5)
     assert client.pipe.await_args.args[1]['size'] == 5
     assert obj.size == 5
     assert obj.storeSize == 5
