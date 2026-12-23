@@ -807,7 +807,8 @@ def _remove_installed() -> None:
     soon as the node is unpacked: another run may have installed its own version into the folder since, or
     be loading it. So each folder is taken away (or restored) only under its lock and only while it still
     holds the digest this run unpacked; otherwise the folder is another run's now and stays, and only this
-    run's kept copy of the replaced folder is dropped.
+    run's kept copy of the replaced folder is dropped. A run that found this digest already in place took
+    no lock and is not seen here: its folder is still removed (or restored) under it.
     """
     from ai.common import node_packages
 
@@ -837,6 +838,9 @@ def _remove_installed() -> None:
                     if os.path.isdir(backup_copy) and not os.path.exists(folder):
                         shutil.move(backup_copy, folder)
                     debug(f'restored {folder} from kept copy after refusing the run')
+                except OSError as e:
+                    # The rollback goes on: the other folders still go, and the run reports its own refusal
+                    warning(f'could not restore {folder} from its kept copy {backup_copy} ({e})')
                 finally:
                     if not os.path.isdir(backup_copy):
                         shutil.rmtree(backup_dir, ignore_errors=True)

@@ -1239,6 +1239,38 @@ def test_a_run_whose_nodes_cannot_be_installed_takes_away_the_folders_it_unpacke
     assert node._installed_now == []
 
 
+def test_a_restore_that_fails_does_not_stop_the_rollback(monkeypatch, tmp_path):
+    """A kept copy that cannot be moved back is logged and kept; the other folders this run unpacked still go."""
+    from ai.common import node_packages
+
+    warnings = []
+    monkeypatch.setattr(node, 'warning', warnings.append)
+    replaced, brought = tmp_path / 'acme__a', tmp_path / 'acme__b'
+    for folder, sha256 in ((replaced, 'a' * 64), (brought, 'b' * 64)):
+        folder.mkdir()
+        (folder / node_packages.DIGEST_FILE).write_text(sha256)
+    backup_dir = tmp_path / 'kept'
+    backup_copy = backup_dir / 'acme__a'
+    backup_copy.mkdir(parents=True)
+    (backup_copy / 'IInstance.py').write_text('OLD = True\n')
+    # The replaced folder is rolled back first (the list is taken from its end)
+    monkeypatch.setattr(node, '_installed_now', [(str(brought), 'b' * 64), (str(replaced), 'a' * 64)])
+    monkeypatch.setattr(node, '_replaced_now', {str(replaced): (str(backup_copy), str(backup_dir))})
+
+    def held(src, dst):
+        raise PermissionError('in use by another process')
+
+    monkeypatch.setattr(node.shutil, 'move', held)
+
+    node._remove_installed()
+
+    assert not brought.exists(), 'the next folder is still taken away'
+    assert (backup_copy / 'IInstance.py').read_text() == 'OLD = True\n', 'the kept copy that could not go back stays'
+    assert len(warnings) == 1 and str(replaced) in warnings[0] and 'in use by another process' in warnings[0]
+    assert node._installed_now == [] and node._replaced_now == {}
+    assert not any(name.startswith('.rrnode-lock-') for name in os.listdir(tmp_path))
+
+
 def test_a_compile_that_fails_naming_no_node_refuses_the_run_too(monkeypatch):
     import depends
 
