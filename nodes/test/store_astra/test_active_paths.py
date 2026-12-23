@@ -153,14 +153,14 @@ def test_a_resent_chunk_is_replaced_in_one_request_so_a_failed_write_deletes_not
     chunks = _chunks('x', [3, 4])
     stored, fresh = (str(key) for key in store.chunkKeys(chunks))
     answers = {
-        'find': page([{'_id': stored}]),
         'insertMany': {'status': {'insertedIds': [fresh]}},
         'deleteMany': {'status': {'deletedCount': 1}},
         'findOneAndReplace': {'data': {'document': None}, 'status': {'matchedCount': 1, 'modifiedCount': 1}},
     }
-    request.side_effect = lambda payload, **_: answers[next(iter(payload))]
+    finds = iter([page([]), page([{'_id': stored}])])  # nothing in the trash, then the chunks already stored
+    request.side_effect = lambda payload, **_: next(finds) if 'find' in payload else answers[next(iter(payload))]
     store.addChunks(chunks, checkCollection=False)
     payloads = [call.kwargs['payload'] for call in request.call_args_list]
-    assert [next(iter(payload)) for payload in payloads] == ['find', 'insertMany', 'findOneAndReplace']
-    replace = payloads[2]['findOneAndReplace']
+    assert [next(iter(payload)) for payload in payloads] == ['find', 'find', 'insertMany', 'findOneAndReplace']
+    replace = payloads[3]['findOneAndReplace']
     assert (replace['filter'], replace['options']['upsert']) == ({'_id': stored}, True)

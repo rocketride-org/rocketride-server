@@ -46,6 +46,10 @@ _COUNT_UPPER_BOUND = 10_000
 # The Data API's default exact-count limit, Astra DB's: past it, countDocuments
 # answers with the limit and moreData, and astrapy raises naming the limit.
 _SERVER_COUNT_LIMIT = 1_000
+# The most values the Data API takes in one $in
+_IN_LIMIT = 100
+# The documents in one page of a Data API find: a read bounded by it is one request
+_PAGE_SIZE = 20
 
 
 def close_handle(handle: Any) -> None:
@@ -84,6 +88,12 @@ class Store(DocumentStoreBase):
     similarity: str = 'cosine'
     database: Database | None = None
     collection: Collection | None = None
+
+    # $in and equality compare the whole string, so an object ID matches only itself.
+    # supports_document_listing stays off: the Data API has no grouping or distinct command, so a
+    # page of documents would mean reading every chunk's metadata.
+    exact_object_match: bool = True
+    supports_purge: bool = True
 
     def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
@@ -396,7 +406,31 @@ class Store(DocumentStoreBase):
 
         return dict(sorted(paths.items())[offset : offset + limit])
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
+    def _objectPage(self, objectIds: List[str], **conditions: Any) -> List[str]:
+        """
+        Read one page of the chunks of these objects.
+
+        Args:
+            objectIds: The object IDs to look for, at most _IN_LIMIT.
+            conditions: More metadata fields the chunks must have, by value.
+
+        Returns:
+            The object ID of each chunk read.
+        """
+        found = self.collection.find(
+            {'meta.objectId': {'$in': objectIds}, **{f'meta.{field}': value for field, value in conditions.items()}},
+            projection={'meta.objectId': True, '_id': False},
+            limit=_PAGE_SIZE,
+        )
+        return [row['meta']['objectId'] for row in found]
+
+    def _trashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Read one page of the chunks of these objects that are in the trash; see _objectPage.
+        """
+        return self._objectPage(objectIds, isDeleted=True)
+
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> List[str] | None:
         """
         Add document chunks to the document store.
 
@@ -404,17 +438,23 @@ class Store(DocumentStoreBase):
             chunks: The batch to write.
             checkCollection: Create the collection if it is missing and check that the chunks match its
                 embedding model and vector size; createCollection passes False when it writes its control row.
+
+        Returns:
+            The batch's objects that were in the trash; None when that could not be read.
         """
         if not chunks:
-            return
+            return []
 
         if checkCollection and not self.createCollection(chunks):
-            return
+            return None
 
         collection = self.collection
 
         # Clear the documents list
         documents: List[Dict] = []
+
+        # The objects in the trash, read before anything is replaced, to report them
+        trashed = self.trashedObjects(chunks, self._trashed, _IN_LIMIT)
 
         # The objects this batch starts over
         objectIds = self.objectIdsToReplace(chunks)
@@ -484,6 +524,7 @@ class Store(DocumentStoreBase):
 
         # Flush any remaining documents
         flush()
+        return trashed
 
     def remove(self, objectIds: List[str]) -> None:
         """
@@ -500,6 +541,28 @@ class Store(DocumentStoreBase):
         collection = self.collection
         collection.delete_many(filter_objectId)
         return
+
+    def removeTrashed(self, objectIds: List[str]) -> List[str]:
+        """
+        Delete the chunks of the given objects that are still in the trash.
+
+        The Data API deletes each chunk on the condition that it is unchanged since the filter
+        matched it, and tests the filter again when it is not, so a chunk restored or written live
+        in the meantime stays.
+
+        Args:
+            objectIds: The object IDs, matched exactly as given.
+
+        Returns:
+            The given object IDs that still have chunks afterwards.
+        """
+        if not self._doesCollectionExist():
+            return []
+
+        for start in range(0, len(objectIds), _IN_LIMIT):
+            batch = objectIds[start : start + _IN_LIMIT]
+            self.collection.delete_many({'meta.objectId': {'$in': batch}, 'meta.isDeleted': True})
+        return self.objectsFound(objectIds, self._objectPage, _IN_LIMIT)
 
     def markDeleted(self, objectIds: List[str]) -> None:
         """
