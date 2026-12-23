@@ -2974,14 +2974,10 @@ class RunLogReader:
                 try:
                     msg = json.loads(line)
                 except json.JSONDecodeError as exc:
-                    from rocketlib import warning
-
                     corrupt_lines += 1
                     warning(f'Run-log segment {seg["id"]} of {self._stream} contains a corrupt line: {exc}')
                     continue
                 if not isinstance(msg, dict):
-                    from rocketlib import warning
-
                     corrupt_lines += 1
                     warning(
                         f'Run-log segment {seg["id"]} of {self._stream} contains a non-object JSON line: '
@@ -3086,19 +3082,13 @@ class RunLogReader:
             raw = await self._store.read(self._segment_path(seg_id))
         except StorageNotFoundError as exc:
             if spool_err is not None:
-                from rocketlib import warning
-
                 warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
                 raise spool_err from None
             if not uploaded:
                 return []
-            from rocketlib import warning
-
             warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
             raise
         except Exception as exc:
-            from rocketlib import warning
-
             warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
             raise
         text = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
@@ -3150,6 +3140,7 @@ class RunLogReader:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
             ValueError: When it is not in the spool, and the log's stored catalog is damaged.
             StorageError: When the store cannot be read, and the spool has no file that can only be this log's.
+            OSError: When the spool holds the segment, but its file cannot be read.
         """
         limit = int(max_bytes) if max_bytes else CONST_LOG_SEGMENT_FETCH_BYTES
         limit = max(1, min(limit, CONST_LOG_SEGMENT_FETCH_BYTES))
@@ -3190,6 +3181,7 @@ class RunLogReader:
             FileNotFoundError: When it is not in the spool, and the store has none that the log lists.
             ValueError: When it is not in the spool, and the log's stored catalog is damaged.
             StorageError: When the store cannot be read, and the spool has no file that can only be this log's.
+            OSError: When the spool holds the segment, but its file cannot be read.
         """
         spool_err: Optional[OSError] = None
         # Found with the catalog: how this stream's files are named
@@ -3227,8 +3219,6 @@ class RunLogReader:
             control = await self._load_control()
         if not self._lists(control, seg_id):
             if spool_err is not None:
-                from rocketlib import warning
-
                 warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
                 raise spool_err
             raise FileNotFoundError(f'segment {seg_id} is not in the log {self._stream}')
@@ -3236,15 +3226,11 @@ class RunLogReader:
             raw = await self._store.read(self._segment_path(seg_id))
         except StorageNotFoundError as exc:
             if spool_err is not None:
-                from rocketlib import warning
-
                 warning(f'Run-log segment {seg_id} of {self._stream} could not be read from spool: {spool_err}')
                 raise spool_err from None
             # Only a missing file is a missing segment: any other failure of the store is raised as it is
             raise FileNotFoundError(f'segment {seg_id} not found in spool or store') from exc
         except Exception as exc:
-            from rocketlib import warning
-
             warning(f'Run-log segment {seg_id} of {self._stream} could not be read: {exc}')
             raise
         return raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')

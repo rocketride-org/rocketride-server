@@ -39,6 +39,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import ai.modules.task.commands.cmd_log as cmd_mod
+import ai.modules.task.run_log as run_log
 from ai.modules.task.commands.cmd_log import LogCommands
 from ai.account.file_store import FileStore
 from ai.account.models import resolve_team_permissions
@@ -838,6 +839,8 @@ class TestStreamsVisibility:
 
         warnings = []
         monkeypatch.setattr(rocketlib, 'warning', lambda msg: warnings.append(msg))
+        # The reader logs its corrupt line with the warning run_log imports, discovery with rocketlib's
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings.append(msg))
 
         conn = _conn('task.data')
         conn.verify_permission.side_effect = _data_key

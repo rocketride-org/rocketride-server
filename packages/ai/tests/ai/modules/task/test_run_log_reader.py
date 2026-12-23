@@ -314,7 +314,6 @@ class TestRead:
     @pytest.mark.asyncio
     async def test_unreadable_segment_raises_and_warns_instead_of_silent_gap(self, istore, spool_root, monkeypatch):
         """R14-C11-04-b3: store read errors and missing catalogued segments fail explicitly and log a warning."""
-        import rocketlib
         from ai.account.store import StorageError, StorageNotFoundError
 
         reader = await seed_stream(istore, spool_root, monkeypatch)
@@ -328,7 +327,7 @@ class TestRead:
         target_path = reader._segment_path(seg_id)
         real_read = reader._store.read
         warnings_logged = []
-        monkeypatch.setattr(rocketlib, 'warning', lambda msg: warnings_logged.append(msg))
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings_logged.append(msg))
 
         # 1. Transient/permission store failure raises on both read() and segment_raw()
         async def deny_segment(path, *args, **kwargs):
@@ -381,7 +380,6 @@ class TestRead:
     async def test_unreadable_local_spool_without_store_copy_raises_spool_error(self, istore, spool_root, monkeypatch):
         """R14-C11-04-b3: unreadable local spool file with no store copy re-raises OSError instead of silent empty."""
         import builtins
-        import rocketlib
 
         reader = await seed_stream(istore, spool_root, monkeypatch)
         ctrl_path = reader._control_path()
@@ -403,7 +401,7 @@ class TestRead:
 
         warnings_logged = []
         monkeypatch.setattr(builtins, 'open', deny_spool)
-        monkeypatch.setattr(rocketlib, 'warning', lambda msg: warnings_logged.append(msg))
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings_logged.append(msg))
         with pytest.raises(PermissionError):
             await reader.read(from_seq=0)
         with pytest.raises(PermissionError):
@@ -413,8 +411,6 @@ class TestRead:
     @pytest.mark.asyncio
     async def test_corrupt_jsonl_line_skips_warns_and_reports_gap(self, istore, spool_root, monkeypatch):
         """A torn/corrupt JSONL line is skipped with a warning and surfaced via corruptLines so the run stays readable."""
-        import rocketlib
-
         reader = await seed_stream(istore, spool_root, monkeypatch)
         baseline = await reader.read(from_seq=0)
         for name in os.listdir(spool_root):
@@ -431,7 +427,7 @@ class TestRead:
         await reader._store.put_bytes(seg_path, corrupted)
 
         warnings_logged = []
-        monkeypatch.setattr(rocketlib, 'warning', lambda msg: warnings_logged.append(msg))
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings_logged.append(msg))
         page = await reader.read(from_seq=0)
         assert len(page['events']) == len(baseline['events'])
         assert page['corruptLines'] == 1
@@ -440,8 +436,6 @@ class TestRead:
     @pytest.mark.asyncio
     async def test_truncated_last_line_in_spool_segment_stays_readable(self, istore, spool_root, monkeypatch):
         """A spool segment whose last line is cut mid-JSON (OOM/SIGKILL) still returns prior events and reports the gap."""
-        import rocketlib
-
         reader = await seed_stream(istore, spool_root, monkeypatch)
         baseline = await reader.read(from_seq=0)
         ctrl_path = reader._control_path()
@@ -464,7 +458,7 @@ class TestRead:
             f.write(f'{good_1}\n{good_2}\n{cut_last}')
 
         warnings_logged = []
-        monkeypatch.setattr(rocketlib, 'warning', lambda msg: warnings_logged.append(msg))
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings_logged.append(msg))
         page = await reader.read(from_seq=0)
         assert len(page['events']) == len(baseline['events']) + 2
         assert [e['body']['output'] for e in page['events'][-2:]] == ['before-1', 'before-2']
