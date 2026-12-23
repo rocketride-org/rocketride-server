@@ -81,8 +81,15 @@ Error init() noexcept {
 
     // The App monitor's stdout carries its frames: node output on 1 and 2
     // goes through the output sink from here on, before Python starts
-    if (config::monitor()->isAppMonitor())
+    if (config::monitor()->isAppMonitor()) {
         if (auto ccode = sink::install()) return ccode;
+        // Drain queued node output (including held partial lines and stderr)
+        // before crash handlers log signal / fatality text to the real stdout
+        dev::setCrashOutputDrainCallback([]() noexcept {
+            sink::exitBegun();
+            sink::drain(500);
+        });
+    }
 
     // Notify the monitor of any crash dump created
     dev::crashDumpCreatedCallback() = [](const file::Path &dumpPath) noexcept {
@@ -106,6 +113,7 @@ void deinit() noexcept {
     // turns it off), what they wrote goes out first, bounded; after an exit
     // frame the sink is closed already and nothing more goes out. Then the
     // sink stops. The exit has begun
+    dev::setCrashOutputDrainCallback(nullptr);
     sink::exitBegun();
     sink::settle(1000);
     sink::uninstall();
