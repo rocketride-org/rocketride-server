@@ -117,6 +117,20 @@ describe('the folder rail', () => {
 		assert.doesNotMatch(text(), /Send files/);
 	});
 
+	it('goes back to all documents when no path is left at all', async () => {
+		await openDocuments();
+		await press('long.txt');
+		stored = {};
+		world.paths = [];
+		world.answer = (call) => call.input.parent === undefined
+			? { success: true, documents: [{ object_id: 'no path', parent: null, chunk_count: 1 }], total: 1, offset: 0, has_more: false }
+			: list(call);
+		await press('Refresh');
+		assert.equal(rail(), undefined);
+		assert.deepEqual(asked().at(-1), { offset: 0, limit: 100 });
+		assert.deepEqual(rows(), [['', 'no path', '1']]);
+	});
+
 	it('Refresh reads the paths again too', async () => {
 		await openDocuments();
 		world.paths = ['new.txt'];

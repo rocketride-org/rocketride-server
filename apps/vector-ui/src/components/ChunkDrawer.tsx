@@ -32,13 +32,14 @@ const TITLE_LENGTH = 24;
 
 /**
  * A document's name for the panel's header: the last part of its path, or its
- * id, cut in the middle so that a file's ending stays.
+ * id, cut in the middle so that a file's ending stays. Only a slash divides a
+ * path, as in the folder rail.
  *
  * @param path - The path or the id.
  * @returns The name.
  */
 export function titleOf(path: string): string {
-	const name = Array.from(path.split(/[\\/]/).filter((part) => part.trim() !== '').at(-1) ?? path);
+	const name = Array.from(path.split('/').filter((part) => part.trim() !== '').at(-1) ?? path);
 	return name.length <= TITLE_LENGTH ? name.join('') : `${name.slice(0, 14).join('')}…${name.slice(-9).join('')}`;
 }
 
