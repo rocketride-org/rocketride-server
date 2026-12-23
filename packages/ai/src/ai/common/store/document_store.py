@@ -227,7 +227,7 @@ class DocumentStoreBase(ABC):
         Delete, in one store operation, the rows of the given objects that are still in the trash.
 
         Returns the given object IDs that still have rows afterwards: restored
-        in the meantime, or never trashed. An ID never stored is not returned.
+        or written again in the meantime, or never trashed. An ID never stored is not returned.
         """
         raise NotImplementedError(f'{type(self).__name__} does not purge the trash')
 
@@ -1560,7 +1560,7 @@ class VectorStoreToolMixin:
                 'kept': {
                     'type': 'array',
                     'items': {'type': 'string'},
-                    'description': 'Those still stored afterwards (restored, or never trashed), in the order given.',
+                    'description': 'Those still stored afterwards (restored, written again, or never trashed), in the order given.',
                 },
             },
         },

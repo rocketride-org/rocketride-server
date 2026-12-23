@@ -261,6 +261,22 @@ def test_purge_tool_removes_only_documents_still_in_the_trash(store_env):
     assert tool.list_documents({'deleted': True})['documents'] == []
 
 
+def test_purge_keeps_what_was_written_again_after_the_document_went_to_the_trash(store_env):
+    store, _, _ = store_env
+    store.addChunks([_doc(name, chunk_id, f'{name}{chunk_id}') for name in ('a', 'b') for chunk_id in range(3)])
+    tool = _tools(store)
+    tool.soft_delete({'object_ids': ['a', 'b']})
+    # a is written again whole, b only its chunk 1: b's other chunks are still in the trash
+    store.addChunks([_doc('a', 0, 'again'), _doc('b', 1, 'again')])
+
+    assert tool.purge({'object_ids': ['a', 'b']})['kept'] == ['a', 'b']
+    assert tool.list_documents({})['documents'] == [
+        {'object_id': 'a', 'parent': '/test', 'chunk_count': 1},
+        {'object_id': 'b', 'parent': '/test', 'chunk_count': 1},
+    ]
+    assert tool.list_documents({'deleted': True})['documents'] == []
+
+
 def test_purge_is_offered_only_where_the_store_declares_it(store_env, monkeypatch):
     """A store that cannot match one object exactly could purge another's rows: no purge there."""
     store, _, _ = store_env

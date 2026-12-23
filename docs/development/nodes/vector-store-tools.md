@@ -133,7 +133,7 @@ chunks it touches, and pays one count query per batch.
 
 `delete` removes the object IDs it is given whether or not they are in the
 trash. `purge` removes only the chunks still in the trash, so a document
-restored in the meantime stays. A driver opts in:
+restored or written again in the meantime stays. A driver opts in:
 
 ```python
 class Store(DocumentStoreBase):
