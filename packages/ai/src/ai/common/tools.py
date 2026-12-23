@@ -50,6 +50,7 @@ class ToolsBase(ABC):
         summary: str
         inputSchema: Dict[str, Any]
         outputSchema: Dict[str, Any]
+        console_only: bool
 
     def _owns_tool(self, tool_name: str) -> bool:
         """Return True if this provider owns the given tool name."""
