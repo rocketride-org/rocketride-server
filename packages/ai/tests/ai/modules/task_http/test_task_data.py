@@ -1731,3 +1731,143 @@ async def test_send_file_omits_size_when_upload_size_is_none(monkeypatch):
 
     await asyncio.wait_for(proc._send_file(upload, 'f'), 5)
     assert 'size' not in client.pipe.await_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_task_data_burst_stays_below_unauthed_cap(monkeypatch):
+    """A burst of HTTP-door calls queues connect/disconnect handshakes below the per-IP unauthenticated cap."""
+    from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+    from ai.modules.task_http import task_data as task_data_mod
+
+    in_flight = 0
+    peak = 0
+
+    async def _hold_slot() -> None:
+        nonlocal in_flight, peak
+        if in_flight >= CONST_MAX_UNAUTHED_CONNS_PER_IP:
+            raise ConnectionError('server rejected WebSocket connection: HTTP 403')
+        in_flight += 1
+        peak = max(peak, in_flight)
+        try:
+            for _ in range(3):
+                await asyncio.sleep(0)
+        finally:
+            in_flight -= 1
+
+    def _make_client(**_kwargs):
+        client = MagicMock()
+        client.connect = AsyncMock(side_effect=_hold_slot)
+        client.disconnect = AsyncMock(side_effect=_hold_slot)
+        return client
+
+    class _OkProc(RequestProcessing):
+        async def process(self, request):
+            return task_data_mod.response({'objectsCompleted': 1, 'objectsRequested': 1})
+
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', _make_client)
+    monkeypatch.setattr(task_data_mod, 'RequestProcessing', _OkProc)
+
+    def _req():
+        req = MagicMock()
+        req.app.state.server.get_port = MagicMock(return_value=9999)
+        req.state.account = SimpleNamespace(auth='ak_x', endpoints=None)
+        req.path_params = {'address': 'acme.docBrain.parsePDF'}
+        req.query_params = QueryParams('')
+        req.headers = {'Content-Type': 'text/plain'}
+        return req
+
+    total = CONST_MAX_UNAUTHED_CONNS_PER_IP + 5
+    results = await asyncio.gather(*(task_Data(_req(), authorization='Bearer ak_x') for _ in range(total)))
+
+    assert all('OK' in (r.body.decode() if hasattr(r, 'body') else str(r)) for r in results)
+    from ai.common.handshake_gate import MAX_CONCURRENT_HANDSHAKES
+
+    assert peak <= MAX_CONCURRENT_HANDSHAKES < CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+
+@pytest.mark.asyncio
+async def test_handshake_gate_is_shared_with_mcp():
+    """HTTP-door and MCP share the exact same per-loop handshake semaphore."""
+    from ai.modules.mcp import engine as mcp_engine
+    from ai.modules.task_http import task_data as task_data_mod
+
+    assert task_data_mod.handshake_gate() is mcp_engine.handshake_gate()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('exc_cls', [ConnectionError, asyncio.CancelledError])
+async def test_connected_client_disconnects_inside_gate_on_connect_error(monkeypatch, exc_cls):
+    """Failed or cancelled connect() disconnects once before releasing the gate slot."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    gate = asyncio.Semaphore(1)
+    monkeypatch.setattr(task_data_mod, 'handshake_gate', lambda: gate)
+    events: list[str] = []
+    client = MagicMock()
+
+    async def _connect():
+        events.append('connect')
+        raise exc_cls('boom')
+
+    async def _disconnect():
+        assert gate.locked()
+        events.append('disconnect')
+
+    client.connect = AsyncMock(side_effect=_connect)
+    client.disconnect = AsyncMock(side_effect=_disconnect)
+
+    async def _run():
+        async with task_data_mod._connected_client(client):
+            events.append('body')
+
+    with pytest.raises(exc_cls):
+        await _run()
+
+    assert events == ['connect', 'disconnect']
+    assert not gate.locked()
+
+
+@pytest.mark.asyncio
+async def test_connected_client_cancel_while_waiting_on_gate(monkeypatch):
+    """Cancelling before connect's gate skips disconnect; cancelling on exit still closes without over-releasing."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    gate = asyncio.Semaphore(1)
+    monkeypatch.setattr(task_data_mod, 'handshake_gate', lambda: gate)
+
+    # 1. Cancelled while waiting to enter connect's gate -> no connect/disconnect.
+    c1 = MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
+    async with gate:
+
+        async def _enter():
+            async with task_data_mod._connected_client(c1):
+                pass
+
+        t1 = asyncio.create_task(_enter())
+        await asyncio.sleep(0)
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+    c1.connect.assert_not_awaited()
+    c1.disconnect.assert_not_awaited()
+
+    # 2. Cancelled while waiting to enter disconnect's gate -> still closes, gate stays locked.
+    c2 = MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
+    entered = asyncio.Event()
+    release_body = asyncio.Event()
+
+    async def _use():
+        async with task_data_mod._connected_client(c2):
+            entered.set()
+            await release_body.wait()
+
+    t2 = asyncio.create_task(_use())
+    await entered.wait()
+    async with gate:
+        release_body.set()
+        await asyncio.sleep(0)
+        t2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t2
+        assert gate.locked()
+    c2.disconnect.assert_awaited_once()
