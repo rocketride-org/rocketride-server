@@ -147,7 +147,7 @@ export function openBrowser(url: string): void {
  */
 export const CALLBACK_PALETTES = {
 	dark: { bg: '#080808', paper: '#161616', text: '#ffffff', muted: 'rgba(255,255,255,0.60)', border: 'rgba(255,255,255,0.09)', buttonBg: '#00b9ec', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
-	light: { bg: '#f0efe9', paper: '#e8e7e1', text: '#0a0a0a', muted: 'rgba(10,10,10,0.62)', border: 'rgba(10,10,10,0.08)', buttonBg: '#00a3d9', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
+	light: { bg: '#ffffff', paper: '#f1f1ef', text: '#0a0a0a', muted: 'rgba(10,10,10,0.72)', border: 'rgba(10,10,10,0.12)', buttonBg: '#00a3d9', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
 } as const;
 
 /** The web app's font stack (the themes' --rr-font-family). */

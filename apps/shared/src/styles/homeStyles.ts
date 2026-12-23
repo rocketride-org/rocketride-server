@@ -382,7 +382,7 @@ const errorHomeButtonHover: CSSProperties = {
  * The home page's hero demo windows, until a scene's own background has been read: the light and dark scene
  * colours of the product drawn as an illustration (both on screen at once, so neither can follow the theme).
  */
-const heroDemoScene = { light: '#f6f5f1', dark: '#1e1e1e' } as const;
+const heroDemoScene = { light: '#fafaf9', dark: '#1e1e1e' } as const;
 
 /** The site's own looks that inline styles can express; see the file header. */
 export const homeStyles = {

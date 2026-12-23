@@ -42,12 +42,12 @@ const TOKENS: Record<Theme, { textPri: string; textSec: string; navBorder: strin
 	},
 	light: {
 		textPri: '#0a0a0a',
-		textSec: 'rgba(10,10,10,0.55)',
+		textSec: 'rgba(10,10,10,0.72)',
 		navBorder: 'rgba(0,0,0,0.08)',
-		navDropdownBg: '#f8f7f3',
+		navDropdownBg: '#ffffff',
 		navSignInBorder: 'rgba(0,0,0,0.15)',
 		ctaBg: '#0a0a0a',
-		ctaText: '#f5f4f0',
+		ctaText: '#ffffff',
 	},
 };
 import { PHONE_MARGIN, compactCopy, nextPlacement, onScreen, placementLabel, positionFor, samePlacement, variantFor, type Obstacles, type Placement, type Rect, type Variant } from './placement';

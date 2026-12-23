@@ -38,15 +38,15 @@
 export const INTRO_STYLE = `
   :root {
     /* brand */
-    --sand: #f0efe9;
-    --sand-light: #f6f5f1;
-    --sand-dark: #e8e7e1;
-    --well: #dfded8;
+    --sand: #ffffff;
+    --sand-light: #fafaf9;
+    --sand-dark: #f1f1ef;
+    --well: #e6e6e4;
     --ink: #0a0a0a;
     --ink-2: #5c5b57;
     --ink-3: #999894;
-    --line: #deddd7;
-    --line-2: #cecdc8;
+    --line: #e0e0de;
+    --line-2: #cececc;
     --cyan: #00a3d9;
     --cyan-ink: #075d7a;
     --night: #0f1923;
