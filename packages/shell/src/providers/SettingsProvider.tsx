@@ -33,8 +33,9 @@
 // - Look: the active app's (useShellLook), the sections are the same in
 //   both. 'vscode' (the default) is a settings editor: the title, a search
 //   bar, a SidebarMenu whose groups expand (dev tools under "Rocket
-//   Builder"), then the section under its title. 'desktop' is the Desktop's
-//   floating window: Settings' own nav (components/settings/SettingsNav), each
+//   Builder"), then the section under its title; under 600px of its own
+//   width the SidebarMenu is one dropdown above the section. 'desktop' is
+//   the Desktop's floating window: Settings' own nav (components/settings/SettingsNav), each
 //   group under its label, and one head band "<Group> · <Section>"; under
 //   600px of its OWN width it shows the section list first, then one section
 //   with a back arrow. One stylesheet (components/settings/settingsStyles),
@@ -95,7 +96,7 @@ import { mergeSettingsSections } from '../components/settings/settingsMerge';
 import { getSettingsDeep, onSettingsDeep, setSettingsDeep } from '../components/settings/settingsDeep';
 import { installKeyboardMode } from '../util/keyboardMode';
 import { Banner } from '../components/banner/Banner';
-import type { ViewMenu } from '../types/viewMenu';
+import type { ViewMenu, ViewMenuEntry } from '../types/viewMenu';
 import { buildSettingsNav } from '../components/workspace/settingsNav';
 import AccountProvider from './AccountProvider';
 import { switchGuardOf } from '../modules/account/WorkspaceSettings';
@@ -123,6 +124,9 @@ const SUBSCRIPTION_ACTIVE = new Set(['subscribed', 'trialing']);
 
 /** Below this width (the page's own) the page shows its list, then one section. */
 const NARROW_BELOW = 600;
+
+/** The settings nav's accessible name in every look (the narrow swap finds the nav by it). */
+const NAV_LABEL = 'Settings sections';
 
 // =============================================================================
 // STYLES
@@ -325,6 +329,16 @@ const SettingRow: React.FC<{
 function matchesSearch(entry: RegistryEntry, query: string): boolean {
 	const haystack = `${entry.key} ${labelFromKey(entry.key)} ${entry.schema.description ?? ''}`.toLowerCase();
 	return haystack.includes(query);
+}
+
+/** One nav entry as a dropdown option: an option takes no colour, so an error says so in words. */
+function navOption(entry: ViewMenuEntry): React.ReactNode {
+	const notes = [entry.count, entry.severity === 'error' ? 'needs attention' : undefined].filter((n) => n !== undefined);
+	return (
+		<option key={entry.id} value={entry.id}>
+			{notes.length ? `${entry.label} (${notes.join(', ')})` : entry.label}
+		</option>
+	);
 }
 
 /** The HOST's store adapter for 'host'-scoped settings (VS Code config).
@@ -533,25 +547,37 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	useEffect(installKeyboardMode, []);
 	const closeDialog = useContext(SettingsCloseContext);
 
-	// ── Narrow layout (the Desktop's look): keyed off the page's own width ──
-	// Under 600px the page shows the section list first, then one section
-	// with a back arrow. Measured on mount and on every window resize (no
-	// ResizeObserver on older browsers).
+	// ── Narrow layout: keyed off the page's own width ──
+	// Under 600px the Desktop's look shows the section list first, then one
+	// section with a back arrow; the settings editor's look puts its nav in
+	// one dropdown above the section. Measured on mount, when the look changes,
+	// and on every window resize (no ResizeObserver on older browsers).
 	const rootRef = useRef<HTMLDivElement>(null);
-	const [measuredNarrow, setMeasuredNarrow] = useState(false);
-	const narrow = desk && measuredNarrow;
-	// In the narrow layout: whether the list shows (a deep link opens its section)
+	const [narrow, setMeasuredNarrow] = useState(false);
+	// In the Desktop's narrow layout: whether the list shows (a deep link opens its section)
 	const [listOpen, setListOpen] = useState(!initialSectionId);
+	// The settings editor's dropdown and side nav swap at the change: focus in the one leaving moves to the other
+	const navHadFocus = useRef(false);
 	useLayoutEffect(() => {
-		if (!desk) return undefined;
+		if (typeof window === 'undefined') return undefined;
 		const measure = (): void => {
 			const width = rootRef.current?.offsetWidth ?? 0;
-			if (width > 0) setMeasuredNarrow(width < NARROW_BELOW);
+			if (width <= 0) return;
+			navHadFocus.current = !!rootRef.current?.querySelector(`nav[aria-label="${NAV_LABEL}"]`)?.contains(document.activeElement);
+			setMeasuredNarrow(width < NARROW_BELOW);
 		};
 		measure();
 		window.addEventListener('resize', measure);
 		return () => window.removeEventListener('resize', measure);
 	}, [desk]);
+	useLayoutEffect(() => {
+		if (!navHadFocus.current) return;
+		navHadFocus.current = false;
+		const nav = rootRef.current?.querySelector(`nav[aria-label="${NAV_LABEL}"]`);
+		if (!nav || nav.contains(document.activeElement)) return;
+		const target = nav.querySelector<HTMLElement>('select') ?? nav.querySelector<HTMLElement>('[aria-current="true"]') ?? nav.querySelector<HTMLElement>('[tabindex="0"]');
+		target?.focus();
+	}, [narrow]);
 
 	// ── Subscription banner (fully data-driven) ─────────────────────────────
 	// A section advertises a subscription when any app it belongs to — its
@@ -712,13 +738,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	}, [navMenu, effectiveNav, query]);
 
 	// Narrow: the list shows until a section is picked; a search shows its results under the search box
-	const showList = narrow && listOpen;
+	const showList = desk && narrow && listOpen;
 	// A section's page one level down (a team's page): the back arrow goes up one level, on a wide window too
 	const deepStep = useSyncExternalStore(onSettingsDeep, getSettingsDeep, getSettingsDeep);
 	// The page one level down may name itself in the head band ("Agent Connections · OpenAI")
 	const groupOfActive = navMenu.entries.find((entry) => entry.children?.some((c) => c.id === effectiveNav));
 	const shownTitle = deepStep?.title && !query ? (groupOfActive ? `${groupOfActive.label} · ${deepStep.title}` : deepStep.title) : headTitle;
-	const rootClass = `rr-set${desk ? ' is-desk' : ''}${deepStep && !query ? ' is-deep' : ''}${narrow ? ' is-narrow' : ''}${showList ? ' is-list' : ''}${narrow && query ? ' is-finding' : ''}${closeDialog ? ' has-close' : ''}`;
+	const rootClass = `rr-set${desk ? ' is-desk' : ''}${deepStep && !query ? ' is-deep' : ''}${narrow ? ' is-narrow' : ''}${showList ? ' is-list' : ''}${desk && narrow && query ? ' is-finding' : ''}${closeDialog ? ' has-close' : ''}`;
 	/** Whether the dialog may close: unsaved edits are discarded only when the person says so. */
 	const mayClose = (): boolean => !dirty || window.confirm('You have unsaved settings changes. Discard them and close Settings?');
 	/** Escape closes the dialog (the overlay's own listener) once mayClose allows; an open row menu stops it first. */
@@ -851,7 +877,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 
 	if (!desk) {
 		return (
-			<div className={rootClass} onKeyDown={handleKeyDown}>
+			<div ref={rootRef} className={rootClass} onKeyDown={handleKeyDown}>
 				{/* A deep-app (branded) tab never names the platform: the user is
 				    inside ONE app and must not see RocketRide mentioned. */}
 				<ContentHeader
@@ -863,10 +889,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 					<InputField type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search settings" aria-label="Search settings" style={{ maxWidth: 480 }} />
 					{query && <span className="rr-set-count">{matchCount} Settings Found</span>}
 				</div>
-				<div className="rr-set-split">
-					<nav className="rr-set-side" aria-label="Settings sections">
-						<SidebarMenu menu={navMenu} activeId={query ? '' : (effectiveNav ?? '')} onSelect={handleNavSelect} collapsed={false} />
+				{/* Narrow: the nav is one dropdown above the section, which takes the full width */}
+				{narrow && (
+					<nav className="rr-set-bar" aria-label={NAV_LABEL}>
+						<select className="rr-set-input" value={query ? '' : (effectiveNav ?? '')} onChange={(e) => handleNavSelect(e.target.value)} aria-label="Settings section">
+							{query && (
+								<option value="" disabled>
+									Search results
+								</option>
+							)}
+							{navMenu.entries.map((entry) =>
+								entry.children ? (
+									<optgroup key={entry.id} label={entry.label}>
+										{entry.children.map(navOption)}
+									</optgroup>
+								) : (
+									navOption(entry)
+								)
+							)}
+						</select>
 					</nav>
+				)}
+				<div className="rr-set-split">
+					{!narrow && (
+						<nav className="rr-set-side" aria-label={NAV_LABEL}>
+							<SidebarMenu menu={navMenu} activeId={query ? '' : (effectiveNav ?? '')} onSelect={handleNavSelect} collapsed={false} />
+						</nav>
+					)}
 					{section}
 				</div>
 				{footer}
@@ -877,7 +926,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	return (
 		<div ref={rootRef} className={rootClass} onKeyDown={handleKeyDown}>
 			{/* ── Nav: the title, search, then each group ─────────────── */}
-			<nav className="rr-set-nav" aria-label="Settings sections">
+			<nav className="rr-set-nav" aria-label={NAV_LABEL}>
 				<div className="rr-set-nav-top">
 					<h2>Settings</h2>
 					{closeButton('rr-set-nav-x')}
