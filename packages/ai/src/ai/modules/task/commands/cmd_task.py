@@ -75,8 +75,8 @@ from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..task_origin import require_restart_origin, run_origin
 from ..engine_key import key_owner
 from ..pipeline import is_format_marker
-from ..task_control import RESOLVE_ATTACH
-from ..types import require_session
+from ..task_control import RESOLVE_ATTACH, is_control_id
+from ..types import NotAControlId, TaskError, require_session
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
@@ -455,7 +455,18 @@ class TaskCommands(DAPConn):
             # finds the control by its id and requires task.control on that
             # run (sys.admin bypasses). A dev-team check alone let any
             # task.control holder restart other teams' tasks.
-            control = self.get_control(request, 'task.control')
+            try:
+                control = self.get_control(request, 'task.control')
+            except NotAControlId as exc:
+                if not is_control_id(self.get_token_slot(request)):
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        'restart() requires the control id (=control/<32 hex>) in token: '
+                        'read it with get_task_token(project_id, source) / getTaskToken({ projectId, source }) '
+                        'or reuse the token returned by use()',
+                        field='token',
+                    ) from exc
+                raise
 
             # A run takes a new pipeline only from where it was sent from: an app's from that app
             require_restart_origin(control, request.get('arguments') or {})

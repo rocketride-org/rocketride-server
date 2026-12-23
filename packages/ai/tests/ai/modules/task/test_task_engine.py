@@ -50,6 +50,7 @@ from ai.modules.task.launcher.k8s import K8sLauncher
 from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
+    CONST_ENGINE_ENV_WARNINGS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
     CONST_STARTUP_FAILURE_KEPT,
     CONST_TRACE_PAYLOAD_CAP,
@@ -61,6 +62,7 @@ from ai.modules.task.task_engine import (
     abnormal_end_reason,
     cap_trace_payload,
     engine_env_violation,
+    engine_env_warnings,
     filter_subprocess_env,
     merge_status_notes,
     named_by_node,
@@ -4371,6 +4373,7 @@ _ENV_SERVICES = {
     'rocketride.reducto': {'capabilities': [], 'path': 'nodes.reducto'},
     'rocketride.twelvelabs': {'capabilities': [], 'path': 'nodes.twelvelabs'},
     'rocketride.llamaparse': {'capabilities': [], 'path': 'nodes.llamaparse'},
+    'rocketride.db_firestore': {'capabilities': ['invoke'], 'path': 'nodes.db_firestore'},
     # another provider on the HydraDB node: matching is on the module
     'rocketride.hydra_alias': {'capabilities': [], 'path': 'nodes.graph_hydradb'},
     'rocketride.llm_openai': {'capabilities': ['invoke'], 'path': 'nodes.llm_openai'},
@@ -4438,6 +4441,25 @@ def test_env_refusal_reads_each_nodes_own_variable_only():
         is None
     )
     assert _env_violation({'REDUCTO_BASE_URL': 'x'}, {'id': 't', 'provider': 'rocketride.twelvelabs'}) is None
+
+
+def test_engine_env_warnings_warns_for_firestore_emulator_host_without_value():
+    """FIRESTORE_EMULATOR_HOST warns on db_firestore without leaking the host value, and stays silent otherwise."""
+    pipe = {'schema': 2, 'components': [{'id': 'fs_1', 'name': 'Orders DB', 'provider': 'rocketride.db_firestore'}]}
+    warns = engine_env_warnings(pipe, _env_service, {'FIRESTORE_EMULATOR_HOST': '127.0.0.1:59996'})
+    expected = next(sentence for _, var, sentence in CONST_ENGINE_ENV_WARNINGS if var == 'FIRESTORE_EMULATOR_HOST')
+    assert warns == [{'id': 'fs_1', 'message': f'Node "Orders DB" (rocketride.db_firestore): {expected}'}]
+    assert '59996' not in warns[0]['message']
+    assert engine_env_warnings(pipe, _env_service, {}) == []
+    assert engine_env_warnings(pipe, _env_service, {'FIRESTORE_EMULATOR_HOST': '   '}) == []
+    other = {'schema': 2, 'components': [{'id': 'l1', 'provider': 'rocketride.llm_openai'}]}
+    assert engine_env_warnings(other, _env_service, {'FIRESTORE_EMULATOR_HOST': '127.0.0.1:59996'}) == []
+    assert (
+        engine_env_warnings(
+            {'schema': 2, 'components': 123}, _env_service, {'FIRESTORE_EMULATOR_HOST': '127.0.0.1:59996'}
+        )
+        == []
+    )
 
 
 @pytest.mark.parametrize(

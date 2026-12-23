@@ -602,9 +602,12 @@ class MiscCommands(DAPConn):
             if credentials.errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + credentials.errors
-            if credentials.warnings:
+            from ..task_engine import engine_env_warnings
+
+            env_warnings = engine_env_warnings(as_pipeline)
+            if credentials.warnings or env_warnings:
                 data = dict(data)
-                data['warnings'] = list(data.get('warnings') or []) + credentials.warnings
+                data['warnings'] = list(data.get('warnings') or []) + list(credentials.warnings or []) + env_warnings
             # Each node that needs a connection, for this caller: bound (with
             # the connection and its level), unbound (and why), insufficient,
             # or not looked up (and why). A keyring lookup only, the one

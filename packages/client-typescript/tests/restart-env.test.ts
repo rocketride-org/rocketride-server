@@ -116,6 +116,30 @@ describe('a control a restart moved off its engine', () => {
 		expect(status.state).toBe(TASK_STATE.CANCELLED);
 	});
 
+	it('types address, controlId, engine, and engineState on TASK_STATUS', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const body = {
+			name: 'webhook_1',
+			project_id: 'docBrain',
+			source: 'webhook_1',
+			state: TASK_STATE.CANCELLED,
+			completed: true,
+			status: 'Stopped',
+			address: 'acme.docBrain.webhook_1',
+			controlId: CONTROL_ID,
+			engine: { availability: 'stopped' as const },
+			engineState: 'stopped' as const,
+		};
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: true, body });
+
+		const status: TASK_STATUS = await client.getTaskStatus(CONTROL_ID);
+
+		expect(status.address).toBe('acme.docBrain.webhook_1');
+		expect(status.controlId).toBe(CONTROL_ID);
+		expect(status.engine?.availability).toBe('stopped');
+		expect(status.engineState).toBe('stopped');
+	});
+
 	it('types the end the task channel sends with its reason', () => {
 		// The lifecycle body the server sends: an end, saying a restart moved the control
 		const ended: TaskEvent = { action: 'end', name: 'webhook_1', projectId: 'docBrain', source: 'webhook_1', reason: 'restart' };

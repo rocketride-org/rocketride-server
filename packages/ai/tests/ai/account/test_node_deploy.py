@@ -504,6 +504,9 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         ),
         (lambda: _package(files={'overrides.txt': '-r /etc/shared/pins.in'}), 'not a package name'),
         (lambda: _package(files={'overrides.txt': 'pkg @ https://evil.example/pkg.whl'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': '\ufeff-r evil.txt\n'}), 'not a package name'),
+        (lambda: _package(files={'overrides.txt': '\ufeff--no-index\n'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': '# ok\n\ufeff-r evil.txt\n'}), 'not a package name'),
         (lambda: _package(files={'acme__echo/services.json.': '{"node": "cpp"}'}), r'ends in "\." or a space'),
         (lambda: _package(files={'echo.svg ': '<svg/>'}), r'ends in "\." or a space'),
         (
@@ -620,6 +623,21 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
             ),
             'one services file',
         ),
+        (
+            lambda: _package(
+                files={
+                    'services.json': '\ufeff'
+                    + json.dumps(
+                        {'protocol': 'acme.echo://', 'node': 'python', 'path': 'nodes.acme__echo', 'properties': []}
+                    )
+                }
+            ),
+            'UTF-8 BOM',
+        ),
+        (
+            lambda: _package(files={'__MACOSX/._services.json': '\x00\x05\x16\x07'}),
+            '__MACOSX/',
+        ),
     ],
     ids=[
         'not-a-zip',
@@ -658,6 +676,9 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'overrides-below-the-top',
         'overrides-include',
         'overrides-url',
+        'requirement-bom-include',
+        'overrides-bom-flag',
+        'requirement-line2-bom-include',
         'trailing-dot-definition',
         'trailing-space-icon',
         'definitions-folder',
@@ -698,6 +719,8 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'syntax-error-in-the-validator-package',
         'syntax-error-in-the-endpoint-package',
         'two-definitions-of-one-type',
+        'services-utf8-bom',
+        'macos-finder-metadata',
     ],
 )
 @pytest.mark.asyncio

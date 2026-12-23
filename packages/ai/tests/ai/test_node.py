@@ -1007,6 +1007,33 @@ def test_a_nodes_folder_the_run_cannot_write_to_refuses_the_run_by_the_nodes_nam
     assert [command for command, _ in rail.asked] == ['node.manifests']
 
 
+@pytest.mark.parametrize('corrupt', ['dir', 'non_utf8'])
+def test_corrupt_digest_marker_refuses_run_and_cleans_up_earlier_installs(monkeypatch, tmp_path, corrupt):
+    from ai.common import node_packages
+
+    rail = _rail(
+        monkeypatch,
+        tmp_path,
+        {'acme.first': 'acme__first', 'acme.second': 'acme__second'},
+        ['acme.first', 'acme.second'],
+    )
+    second_dir = rail.nodes_dir / 'acme__second'
+    second_dir.mkdir(parents=True)
+    marker = second_dir / node_packages.DIGEST_FILE
+    if corrupt == 'dir':
+        marker.mkdir()
+    else:
+        marker.write_bytes(b'\xff\xfe')
+
+    monkeypatch.setattr(node, '_channel_signal', lambda *args: None)
+    listening = SimpleNamespace(server=SimpleNamespace(started=True))
+
+    with pytest.raises(node.TaskNodesError, match=r'^Refusing to run: node acme\.second could not be installed'):
+        node._open_channel_and_install(listening)
+
+    assert not (rail.nodes_dir / 'acme__first').exists()
+
+
 def test_a_fetch_that_is_still_going_keeps_its_lock_from_looking_abandoned(monkeypatch, tmp_path):
     from ai.modules.data import channel
 
@@ -1114,9 +1141,12 @@ def test_the_start_up_phase_ends_whatever_the_install_did(monkeypatch, tmp_path)
     monkeypatch.setattr(node, '_install_nodes', refused)
     # What the run unpacked before the refusal is taken away again: its requirements were never compiled with
     # the nodes already there, and every later engine start compiles from the whole folder
+    from ai.common import node_packages
+
     unpacked = tmp_path / 'acme__first'
     unpacked.mkdir()
-    monkeypatch.setattr(node, '_installed_now', [str(unpacked)])
+    (unpacked / node_packages.DIGEST_FILE).write_text('sha-first')
+    monkeypatch.setattr(node, '_installed_now', [(str(unpacked), 'sha-first')])
     with pytest.raises(node.TaskNodesError):
         node._open_channel_and_install(listening)
     assert signals == [('1',), 'install', ('2',)]
@@ -1212,6 +1242,8 @@ def test_a_run_whose_nodes_cannot_be_installed_takes_away_the_folders_it_unpacke
     """Left there, the folder would fail the compile of every later engine start, the server's too."""
     import depends
 
+    from ai.common import node_packages
+
     def conflict(*args, **kwargs):
         raise depends.RequirementsConflict('acme__b cannot be installed with the engine: Because shared==1')
 
@@ -1221,7 +1253,8 @@ def test_a_run_whose_nodes_cannot_be_installed_takes_away_the_folders_it_unpacke
     for folder in (before, brought):
         folder.mkdir()
         (folder / 'requirements.txt').write_text('shared==1\n')
-    monkeypatch.setattr(node, '_installed_now', [str(brought)])
+    (brought / node_packages.DIGEST_FILE).write_text('sha-b')
+    monkeypatch.setattr(node, '_installed_now', [(str(brought), 'sha-b')])
 
     with pytest.raises(node.TaskRequirementsError):
         node._compile_requirements(None)
@@ -1543,3 +1576,51 @@ def test_a_node_package_replaces_the_requirement_files_written_for_it(monkeypatc
     monkeypatch.setattr(node, '_env_holds_nodes', False)
     node._install_nodes()
     assert node_packages.digest_of(str(stub)) is None
+
+
+def test_failure_cleanup_preserves_node_replaced_by_another_run_and_removes_unreplaced_one(monkeypatch, tmp_path):
+    """When a later node fails (e.g. non-UTF-8 digest), cleanup keeps a shared node another run replaced."""
+    from ai.common import node_packages
+
+    rail = _rail(
+        monkeypatch,
+        tmp_path,
+        {'acme.first': 'acme__first', 'acme.second': 'acme__second'},
+        ['acme.first', 'acme.second'],
+    )
+    monkeypatch.setattr(node, '_channel_signal', lambda *args: None)
+    listening = SimpleNamespace(server=SimpleNamespace(started=True))
+
+    # Corrupt acme__second's digest marker with non-UTF-8 bytes so reading it raises TaskNodesError
+    second_dir = rail.nodes_dir / 'acme__second'
+    second_dir.mkdir(parents=True)
+    (second_dir / node_packages.DIGEST_FILE).write_bytes(b'\xff\xfe')
+
+    # Intercept digest_of on acme__second to simulate another run replacing acme__first after Run 1 released its lock
+    first_dir = rail.nodes_dir / 'acme__first'
+    real_digest = node_packages.digest_of
+    replaced = False
+
+    def digest_with_concurrent_replace(folder: str):
+        nonlocal replaced
+        if folder == str(second_dir) and not replaced and first_dir.exists():
+            replaced = True
+            (first_dir / node_packages.DIGEST_FILE).write_text('sha-from-second-run\n', encoding='utf-8')
+            (first_dir / 'v2_marker.txt').write_text('run2', encoding='utf-8')
+        return real_digest(folder)
+
+    monkeypatch.setattr(node_packages, 'digest_of', digest_with_concurrent_replace)
+    monkeypatch.setattr(node, '_installed_now', [])
+    with pytest.raises(node.TaskNodesError, match='acme.second'):
+        node._open_channel_and_install(listening)
+    assert first_dir.exists(), 'replacement installed by another run must not be removed'
+    assert (first_dir / 'v2_marker.txt').read_text(encoding='utf-8') == 'run2'
+    assert real_digest(str(first_dir)) == 'sha-from-second-run'
+
+    # Complementary case: when nobody replaced acme__first, cleanup removes the folder this run installed
+    shutil.rmtree(first_dir)
+    monkeypatch.setattr(node_packages, 'digest_of', real_digest)
+    monkeypatch.setattr(node, '_installed_now', [])
+    with pytest.raises(node.TaskNodesError, match='acme.second'):
+        node._open_channel_and_install(listening)
+    assert not first_dir.exists(), 'unreplaced folder installed by the failing run is removed'

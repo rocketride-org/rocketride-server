@@ -388,7 +388,7 @@ export function registerTaskCommands(program: Command): void {
 					results = await client.sendFiles(fileObjects, taskToken!, maxConcurrent);
 				} finally {
 					// step: tear down a pipeline this command started — in a
-					// finally so a failed send never strands the pipeline
+					// finally so a failed read or send never strands the pipeline
 					if (managePipeline && taskToken) {
 						try {
 							await client.terminate(taskToken);
