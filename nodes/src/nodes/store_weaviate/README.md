@@ -39,6 +39,10 @@ The configured tool-server name defaults to `weaviate`.
 | `soft_delete` | Moves the documents of a non-empty `object_ids` array to the trash, keeping their chunks; the reply echoes the distinct IDs, and `matched_chunks` is null on this store. |
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash. A document removed with `delete` cannot be restored. |
 
+`delete`, `soft_delete` and `restore` find a document by the words of its object ID, not by the whole string: this node's collections index `objectId` as word-tokenized text, so an ID also matches every stored ID that contains all of its words, whatever their case, order or separators. Deleting `report` also deletes `report-2024` and `Report final`, and so does writing `report` again from chunk 0, which first deletes its stored chunks. Use object IDs that share no such words, for example UUIDs or hashes.
+
+Two functions other stores have are not offered here. `purge` would remove the trash of those other documents too. `list_documents`: Weaviate can count chunks per object ID, but only as the largest groups first, without an offset or the parent path, so it cannot answer an ordered page.
+
 `search` requires a bound embedding provider for semantic similarity search. The functions return a failure object when their required input or an embedding cannot be obtained; `get` answers an unknown object ID the same way.
 
 `search` accepts an optional `filter` object honoring only `objectId`, `nodeId` and `parent`; any other key is rejected. `upsert` accepts an optional `metadata` object storing `nodeId`, `parent` and `chunkId`; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the document's position among the chunks sent for its object ID in the call (0 for the first), and an explicit `chunkId` may not repeat within the call.

@@ -477,6 +477,11 @@ class Store(DocumentStoreBase):
     similarity: str = 'Cosine'
     client: WeaviateClient | None = None
     collectionObj: Collection | None = None
+    # None of the optional capabilities of DocumentStoreBase is declared here, on purpose:
+    # objectId is a word-tokenized text property, so a filter on 'x' also matches 'x y' and 'X'.
+    # That rules out exact_object_match, and with it supports_purge. Changing the tokenization means
+    # a new property or a new collection. supports_document_listing: an aggregate grouped by objectId
+    # returns its groups by size, with no offset and no parent, so it cannot serve an ordered page.
     similarityDict: dict = {
         'cosine': VectorDistances.COSINE,
         'dot': VectorDistances.DOT,
