@@ -180,6 +180,29 @@ describe('RocketRideClient.waitForAppBuild', () => {
 		await expect(client.waitForAppBuild('acme.clock', 2, { intervalMs: 1 })).rejects.toThrow(/failed its server build.*buildLog/);
 	});
 
+	it.each(['private', 'submit', 'ready', 'rejected'])('returns at once for a %s version with no build: a pipeline is never built', async (state) => {
+		const client = new RocketRideClient({ persist: false });
+		const asked = jest.spyOn(client, 'listDeployments').mockImplementation(async () => rail('', state));
+
+		expect((await client.waitForAppBuild('acme.docBrain', 2, { intervalMs: 60_000 })).state).toBe(state);
+		expect(asked).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(['', 'queued'])('says to deploy again when the version failed before a build (%p)', async (build) => {
+		const client = new RocketRideClient({ persist: false });
+		jest.spyOn(client, 'listDeployments').mockImplementation(async () => rail(build, 'failed'));
+
+		await expect(client.waitForAppBuild('acme.docBrain', 2, { intervalMs: 60_000 })).rejects.toThrow('Version 2 of acme.docBrain failed to deploy — deploy it again');
+	});
+
+	it('waits for any other build word, one this client does not know included', async () => {
+		const client = new RocketRideClient({ persist: false });
+		const responses = [rail('queued'), rail('seeding'), rail('building'), rail('ok')];
+		jest.spyOn(client, 'listDeployments').mockImplementation(async () => responses.shift() as Rail);
+
+		expect((await client.waitForAppBuild('acme.clock', 2, { intervalMs: 1 })).buildStatus).toBe('ok');
+	});
+
 	it('throws when the version is unknown or the wait times out', async () => {
 		const client = new RocketRideClient({ persist: false });
 		jest.spyOn(client, 'listDeployments').mockImplementation(async () => rail('building'));
