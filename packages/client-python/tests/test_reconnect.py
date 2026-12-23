@@ -953,6 +953,10 @@ async def test_connect_with_new_credential_while_authenticated_still_logs_out_fi
             self._login_credential = 'k1'
             self.events: List[Any] = []
 
+        async def _internal_attach(self, timeout: Any = None) -> None:
+            # login() opens a new socket for the new key
+            self._transport = _Transport()
+
         async def _internal_logout(self) -> None:
             self.events.append(('logout', self._apikey))
             self._authenticated = False
@@ -977,6 +981,7 @@ async def test_a_failed_connect_on_a_non_persistent_client_leaves_auth_unchanged
             super().__init__()
             self._persist = False
             self._desired_state = 'detached'
+            self._authenticated = False
             self._apikey = 'k1'
             self._login_credential = 'k1'
             self._error = error
