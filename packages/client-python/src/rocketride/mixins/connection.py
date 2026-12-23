@@ -695,7 +695,11 @@ class ConnectionMixin(DAPClient):
         if uri:
             normalised = self._get_websocket_uri(uri) if hasattr(self, '_get_websocket_uri') else uri
             if normalised != self._uri:
+                # This login's own detach is the one counted here; any other is the caller's and cancels it
+                own = self._detach_requests + 1
                 await self.detach()
+                if self._detach_requested_since(own):
+                    raise ConnectionError('Disconnected by request')
                 self._set_uri(normalised)
 
         # Ensure attached. A detach meanwhile cancels this login, as in TypeScript

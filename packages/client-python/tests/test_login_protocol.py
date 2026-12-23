@@ -254,12 +254,21 @@ class _SlowHandshakeSocket(_ServerSocket):
         self._connected = True
 
 
-@pytest.mark.parametrize('call, kwargs', [('login', {}), ('connect', {}), ('login', {'uri': 'http://localhost:5566'})])
-def test_a_disconnect_during_the_handshake_cancels_the_login(call, kwargs):
+@pytest.mark.parametrize(
+    'call, kwargs, start',
+    [
+        ('login', {}, None),
+        ('connect', {}, None),
+        ('login', {'uri': 'http://localhost:5566'}, None),
+        ('login', {'uri': 'http://localhost:5566'}, 'connect'),
+    ],
+)
+def test_a_disconnect_during_the_handshake_cancels_the_login(call, kwargs, start):
     """
     A disconnect() that returns while a login's socket is still connecting leaves the client detached.
 
     Failed first: the detach found no connected socket to close, so the login went on, opened it and signed in.
+    A row with a start has a socket open: its disconnect() lands while the login is still closing that one.
     """
     from unittest.mock import patch
 
@@ -268,8 +277,10 @@ def test_a_disconnect_during_the_handshake_cancels_the_login(call, kwargs):
 
     async def run():
         with patch('rocketride.mixins.connection.TransportWebSocket', _SlowHandshakeSocket):
+            if start:
+                await getattr(client, start)()
             login = asyncio.ensure_future(getattr(client, call)(**kwargs))
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0 if start else 0.01)
             await client.disconnect()
             with pytest.raises(ConnectionError, match='Disconnected by request'):
                 await login
@@ -277,7 +288,7 @@ def test_a_disconnect_during_the_handshake_cancels_the_login(call, kwargs):
             assert (client.is_attached(), client.is_authenticated()) == (False, False)
 
     asyncio.run(run())
-    assert [socket.auths for socket in _ServerSocket.instances] == [[]]
+    assert [socket.auths for socket in _ServerSocket.instances] == [[GOOD_KEY] if start == 'connect' else []]
 
 
 def test_a_request_once_disconnect_has_begun_is_refused_by_name():
