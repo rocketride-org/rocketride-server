@@ -565,7 +565,8 @@ def _as_json(mime_type: str, content: bytes) -> Optional[bytes]:
     A part's JSON in UTF-8, when the json lane takes it; None when it does not.
 
     The lane takes an object or an array that its own converter (``IJson``)
-    takes: one nested too deep, or with a number past 64 bits, fails there.
+    takes: one nested too deep fails there. An integer past 64 bits does not
+    fail: the converter takes it as a double.
     """
     try:
         text = text_decoder(declared_charset(mime_type) or 'utf-8').decode(content, True)
