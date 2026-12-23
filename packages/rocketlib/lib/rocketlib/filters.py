@@ -636,8 +636,15 @@ class IGlobalBase:
         return _process_api_of(self)
 
     def __init_subclass__(cls, **kwargs):
-        """Run the subclass's ``beginGlobal`` and ``endGlobal`` as engine work, and close its pools after ``endGlobal``."""
+        """Run the subclass's ``beginGlobal`` and ``endGlobal`` as engine work, close its pools after ``endGlobal``, and warn if ``config = None`` shadows ``IGlobalBase.config``."""
         super().__init_subclass__(**kwargs)
+        if 'config' in cls.__dict__ and cls.__dict__['config'] is None:
+            from .engine import warning
+
+            warning(
+                f"{cls.__name__} defines class attribute 'config = None', which shadows the read-only "
+                f'IGlobalBase.config property. Remove `config = None` from {cls.__name__} and read `self.config` directly.'
+            )
         for name in ('beginGlobal', 'endGlobal'):
             fn = cls.__dict__.get(name)
             if callable(fn) and not getattr(fn, '__rr_global_hook__', False):
@@ -965,7 +972,7 @@ class IServiceFilterInstance(Protocol):
         """
         pass
 
-    def sendSSE(self, type: str, **data) -> None:
+    def sendSSE(self, type: str, /, **data) -> None:
         """
         Send a real-time SSE event for the binding this pipe is serving.
 
@@ -1014,7 +1021,7 @@ class IFilterInstance(IServiceFilterInstance, Protocol):
         """
         ...
 
-    def sendSSE(self, type: str, **data) -> None:
+    def sendSSE(self, type: str, /, **data) -> None:
         """Send a real-time SSE event to the UI for this pipe."""
         ...
 
@@ -1067,7 +1074,7 @@ def _avi_declared_size(payload: Any) -> Optional[int]:
         return None
     try:
         data = json.loads(bytes(payload).decode('utf-8'))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
@@ -1499,7 +1506,7 @@ class BindingLogger:
 
         error(*args)
 
-    def sendSSE(self, type: str, **data) -> None:
+    def sendSSE(self, type: str, /, **data) -> None:
         """Send a real-time SSE event for the captured binding; the engine stamps its ids."""
         self._stamp.sendSSE(type, **data)
 
@@ -1834,6 +1841,13 @@ class IInstanceBase:
 
         """
         super().__init_subclass__(**kwargs)
+        if 'settings' in cls.__dict__ and cls.__dict__['settings'] is None:
+            from .engine import warning
+
+            warning(
+                f"{cls.__name__} defines class attribute 'settings = None', which shadows the read-only "
+                f'IInstanceBase.settings property. Remove `settings = None` from {cls.__name__} and read `self.settings` directly.'
+            )
 
         # Step 1: each media handler counts its stream's bytes and settles a displaced one
         for name, lane in _AVI_MEDIA_METHODS.items():

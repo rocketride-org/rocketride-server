@@ -357,6 +357,41 @@ async def test_a_streamed_json_value_is_written_once_when_its_last_frame_is_in(m
     assert conn_pipe.stream_held == [] and conn_pipe.stream_held_bytes == 0 and not conn_pipe.stream_open
 
 
+@pytest.mark.parametrize('together', [True, False])
+async def test_an_empty_last_frame_ends_the_write_and_is_no_data(monkeypatch, together):
+    """A sender that learns of the end after its last piece ends the write with an empty frame: no lane gets an empty write."""
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+    if together:
+        # The end is there first, so the piece and the end go to the lane in one hand-off
+        end = _ack(conn, 1, b'', streamEnd=True)
+        await _settle()
+        _event(conn, 0, b'a')
+        await end
+    else:
+        await _ack(conn, 0, b'a')
+        await _ack(conn, 1, b'', streamEnd=True)
+    assert _raw_written(conn_pipe) == [b'a'] and not conn_pipe.stream_open
+
+    # An empty write that is a whole write by itself still reaches the lane, as an ordinary one does
+    await _ack(conn, 2, b'', streamEnd=True)
+    assert _raw_written(conn_pipe) == [b'a', b'']
+
+    # An empty frame that ends nothing is written as it came, and the next streamed write has its own end:
+    # here both are ready before the first frame is, so all of it goes to the lane in one hand-off
+    acks = [_ack(conn, 4, b''), _ack(conn, 5, b'', streamEnd=True), _ack(conn, 6, b'', streamEnd=True)]
+    await _settle()
+    _event(conn, 3, b'b')
+    await asyncio.gather(*acks)
+    assert _raw_written(conn_pipe) == [b'a', b'', b'b', b'', b'']
+
+    # A lane of values gets the value at that frame
+    conn, conn_pipe = _make_stream_conn(monkeypatch, lane='json')
+    _event(conn, 0, b'{"a"')
+    _event(conn, 1, b': 1}')
+    await _ack(conn, 2, b'', streamEnd=True)
+    conn_pipe.pipe.writeJson.assert_called_once_with({'a': 1})
+
+
 async def test_two_streamed_values_are_two_writes_and_an_ordinary_write_keeps_its_place(monkeypatch):
     """Streamed 1, ordinary 2, streamed 3 reach the lane as 1, 2, 3: never joined, never out of order."""
     conn, conn_pipe = _make_stream_conn(monkeypatch, lane='json')

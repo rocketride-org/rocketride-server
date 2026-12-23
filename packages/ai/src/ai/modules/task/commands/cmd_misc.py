@@ -60,9 +60,12 @@ from ..component_checks import (
     no_source_problem,
     chain_depth_problems,
     component_problems,
+    declared_problems,
+    named_source,
     node_rule_problems,
     reached_ids,
     start_sources,
+    with_configs,
 )
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import CredentialCheck, check_credentials
@@ -154,6 +157,22 @@ def _no_source_warning(pipeline: Dict[str, Any]) -> str:
     if refused is None:
         return _NO_SOURCE_WARNING
     return f'{refused}. {_PUBLISH_REFUSES} {NO_SOURCE_NODE_RULES}'
+
+
+def _marks_a_source(pipeline: Dict[str, Any]) -> bool:
+    """
+    Whether a component is marked as the source, whatever its id.
+
+    One whose id is no text (or empty) cannot be the source, and the engine's error is about that id: to say as
+    well that no component is marked would be wrong.
+
+    Args:
+        pipeline: A pipeline whose components and configs are objects, as ``resolve_implied_source`` found them.
+
+    Returns:
+        True when a component's config has the mode ``Source``.
+    """
+    return any((component.get('config') or {}).get('mode') == 'Source' for component in pipeline.get('components', []))
 
 
 def _deprecation_warnings(components: Any) -> List[Dict[str, Any]]:
@@ -454,9 +473,11 @@ class MiscCommands(DAPConn):
             if 'component' in pipeline and 'components' not in pipeline:
                 # This payload is the validator's root, where it writes its own
                 # errors and warnings, so ones the caller sent are not passed in.
-                data = validatePipeline(
-                    {k: v for k, v in pipeline.items() if k not in _DIAGNOSTICS}, node_store.custom()
-                )
+                # One without a config gets the empty one a start gives it, as a whole pipeline's do.
+                declared = []
+                sent = {k: v for k, v in pipeline.items() if k not in _DIAGNOSTICS}
+                sent['component'] = with_configs([pipeline['component']])[0]
+                data = validatePipeline(sent, node_store.custom())
                 components = [pipeline['component']]
                 # The reply's component is the one the caller sent, never the
                 # engine's echo of it (the echo is the engine's working copy:
@@ -467,10 +488,14 @@ class MiscCommands(DAPConn):
                     data = {**data, 'component': pipeline['component']}
             else:
                 # Resolve source: explicit arg > pipeline field > implied from components
-                source = args.get('source', None) or pipeline.get('source', None)
-                if not source:
+                source, source_problem = named_source(pipeline, args.get('source'))
+                if not source and not source_problem:
+                    # A marked component whose id is no text names none: the engine says what is wrong with the id
                     source = resolve_implied_source(pipeline)
+                    source = source if isinstance(source, str) else None
                 no_source = not source
+                # What publish refuses in what the pipeline says of itself: its source and its roots
+                declared = declared_problems(pipeline, source, source_problem)
 
                 # Build the C++ payload with resolved source and default version.
                 # The engine's config loader requires the FILE-form root
@@ -478,9 +503,15 @@ class MiscCommands(DAPConn):
                 # every wire-correct client with "'pipeline' is missing or
                 # invalid". Clients send the flat config per the DAP contract
                 # above; the wrap happens HERE.
+                # A component without a config goes with the empty one a start gives it.
                 inner = {**pipeline, 'version': pipeline.get('version', 1)}
+                if 'components' in pipeline:
+                    inner['components'] = with_configs(pipeline['components'])
                 if source:
                     inner['source'] = source
+                elif source_problem:
+                    # Named on the errors list below, in the engine's words; the rest is checked without it
+                    inner.pop('source', None)
 
                 # Same envelope pipe_Validate (modules/pipe) builds — the version
                 # rides INSIDE the wrapped config (see the FILE-form note above).
@@ -498,14 +529,14 @@ class MiscCommands(DAPConn):
                 # Start refuses a pipeline with no resolvable source. This is a
                 # warning, not an error: validate also runs on partial pipelines
                 # while editing, and a source can still be passed when starting.
-                if no_source:
+                if no_source and not source_problem and not _marks_a_source(pipeline):
                     data['warnings'] = [*(data.get('warnings') or []), {'message': _no_source_warning(pipeline)}]
 
             # What a start refuses in each component (an id its address cannot
             # hold, a config its node's schema refuses), by the check publish runs
             # too, on the engine's own errors list. A missing or unknown provider
             # is the engine's structural error, already on that list.
-            config_errors = component_problems(components, structural=False)
+            config_errors = component_problems(components, structural=False) + declared
             # The parameters map (plan 5.4 item 3): the same rules the start
             # and publish doors enforce, on the same errors list
             if 'components' in pipeline:
@@ -565,9 +596,12 @@ class MiscCommands(DAPConn):
             if credentials.errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + credentials.errors
-            if credentials.warnings:
+            from ..task_engine import engine_env_warnings
+
+            env_warnings = engine_env_warnings(as_pipeline)
+            if credentials.warnings or env_warnings:
                 data = dict(data)
-                data['warnings'] = list(data.get('warnings') or []) + credentials.warnings
+                data['warnings'] = list(data.get('warnings') or []) + list(credentials.warnings or []) + env_warnings
             # Each node that needs a connection, for this caller: bound (with
             # the connection and its level), unbound (and why), insufficient,
             # or not looked up (and why). A keyring lookup only, the one

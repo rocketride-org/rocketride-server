@@ -39,6 +39,9 @@ unhandledExceptionFilter(::PEXCEPTION_POINTERS pExceptionInfo) noexcept {
         dev::fatality(_location, APERR(Ec::Cancelled,
                                        "Application execution was cancelled"));
 
+    // Drain queued node output before logging crash text
+    dev::drainOutputForCrash();
+
     // Print and log the error
     const Text errorStr =
         _fmt("Application caught unhandled SEH exception: {,x,8}",
@@ -61,6 +64,9 @@ void abortHandler(int signal) noexcept {
     if (async::cancelled(_location, true))
         dev::fatality(_location, APERR(Ec::Cancelled,
                                        "Application execution was cancelled"));
+
+    // Drain queued node output before logging crash text
+    dev::drainOutputForCrash();
 
     // Print and log the error
     const Text errorStr =

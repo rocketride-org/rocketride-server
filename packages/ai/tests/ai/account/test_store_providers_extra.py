@@ -179,6 +179,36 @@ def _s3_client_error(status, code, message=None):
 
 
 @pytest.mark.asyncio
+async def test_s3_versioned_delete_is_a_conditional_delete(s3_store, s3_mock):
+    """The DeleteObject itself carries If-Match, so S3 decides between the check and the delete."""
+    s3_mock.head_object.return_value = {'ETag': '"mine"'}
+
+    await s3_store.delete_file('lease.lock', expected_version='mine')
+    s3_mock.delete_object.assert_called_once_with(Bucket='b', Key='p/lease.lock', IfMatch='mine')
+
+
+@pytest.mark.asyncio
+async def test_s3_versioned_delete_of_an_object_replaced_after_the_check_is_refused(s3_store, s3_mock):
+    """Another writer replaced the object after the HeadObject: S3 answers 412 and its object stays."""
+    from ai.account.store import VersionMismatchError
+
+    s3_mock.head_object.return_value = {'ETag': '"mine"'}
+    s3_mock.delete_object.side_effect = _s3_client_error(412, 'PreconditionFailed')
+
+    with pytest.raises(VersionMismatchError):
+        await s3_store.delete_file('lease.lock', expected_version='mine')
+    assert s3_mock.delete_object.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_s3_unversioned_delete_stays_unconditional(s3_store, s3_mock):
+    s3_mock.head_object.return_value = {'ETag': '"any"'}
+
+    await s3_store.delete_file('f.txt')
+    s3_mock.delete_object.assert_called_once_with(Bucket='b', Key='p/f.txt')
+
+
+@pytest.mark.asyncio
 async def test_s3_conditional_write_is_one_put_with_if_match_and_answers_the_new_etag(s3_store, s3_mock):
     """No existence check precedes it (write_file_atomic's head_object), so nothing comes between check and write."""
     s3_mock.put_object.return_value = {'ETag': '"new"'}

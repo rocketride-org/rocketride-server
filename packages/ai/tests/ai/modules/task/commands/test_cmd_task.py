@@ -188,6 +188,23 @@ async def test_on_execute_refuses_without_a_dev_team():
 
 
 @pytest.mark.asyncio
+async def test_on_execute_refuses_endpoints_scoped_key_without_trusted_attribution():
+    """Defense in depth: direct on_execute calls refuse endpoints-scoped keys before touching start_task."""
+    server = MagicMock()
+    server.start_task = AsyncMock()
+    account = _account_info()
+    account.endpoints = ['acme.pipe.src']
+    conn = _make_conn(account_info=account, server=server)
+    conn._trusted_attribution = None
+
+    with pytest.raises(PermissionError, match='^Command not permitted for an API key with an endpoints scope$'):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+
+    conn.verify_team_permission.assert_not_called()
+    server.start_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_on_execute_requires_task_control_permission():
     """A PermissionError from the team permission check bubbles up after logging."""
     conn = _make_conn(account_info=_account_info())
@@ -470,6 +487,93 @@ async def test_on_terminate_denied_does_not_stop_the_task():
 
 
 @pytest.mark.asyncio
+async def test_on_terminate_refuses_scoped_key_without_task_control_via_real_has_permission():
+    """An endpoints-scoped key without task.control is rejected by real has_permission before get_control."""
+    from ai.account.models import AccountInfo
+    from ai.modules.task.task_conn import TaskConn
+
+    scoped_data_only = AccountInfo(
+        userId='user-1',
+        endpoints=['acme.pipe.chat'],
+        organization={
+            'id': 'org-1',
+            'name': 'Acme',
+            'permissions': [],
+            'teams': [{'id': 'team-1', 'name': 'Dev', 'permissions': ['task.data']}],
+        },
+    )
+    server = MagicMock()
+    server.stop_task = AsyncMock(return_value=True)
+    conn = _make_conn(account_info=scoped_data_only, server=server)
+    conn.has_permission = MethodType(TaskConn.has_permission, conn)
+    conn.verify_permission = MethodType(TaskConn.verify_permission, conn)
+    conn.get_control = MagicMock(return_value=SimpleNamespace(key=CONTROL_ID))
+
+    request = {'arguments': {'token': CONTROL_ID}}
+    with pytest.raises(PermissionError, match="'task.control' denied"):
+        await TaskCommands.on_terminate(conn, request)
+
+    conn.get_control.assert_not_called()
+    server.stop_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_on_terminate_allows_unscoped_owner_after_org_switch_via_real_auth():
+    """An unscoped owner with no task.control on their current org's teams can still stop their own user-owned run."""
+    from ai.account.models import AccountInfo
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.task_server import TaskServer
+
+    switched_owner = AccountInfo(
+        userId='user-1',
+        endpoints=None,
+        organization={
+            'id': 'org-other',
+            'name': 'Other Org',
+            'permissions': [],
+            'teams': [{'id': 'team-other', 'name': 'ReadOnly', 'permissions': ['task.data']}],
+        },
+    )
+    own_control = SimpleNamespace(
+        key=CONTROL_ID,
+        id=CONTROL_ID,
+        owner_kind='user',
+        owner_id='user-1',
+        teamId='team-old',
+        rung='me',
+        address='acme.pipe.chat',
+    )
+    team_control = SimpleNamespace(
+        key='=control/fedcba9876543210fedcba9876543210',
+        id='=control/fedcba9876543210fedcba9876543210',
+        owner_kind='team',
+        owner_id='team-old',
+        teamId='team-old',
+        rung='team',
+        address='acme.pipe.chat',
+    )
+    server = TaskServer.__new__(TaskServer)
+    server._task_control = {own_control.key: own_control, team_control.key: team_control}
+    server._check_engine_available = lambda control: control
+    server.stop_task = AsyncMock(return_value=True)
+
+    conn = _make_conn(account_info=switched_owner, server=server)
+    conn.has_permission = MethodType(TaskConn.has_permission, conn)
+    conn.verify_permission = MethodType(TaskConn.verify_permission, conn)
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+
+    assert conn.has_permission('task.control') is False
+    response = await TaskCommands.on_terminate(conn, {'arguments': {'token': own_control.key}})
+    assert response['type'] == 'response'
+    server.stop_task.assert_awaited_once_with(own_control.key)
+
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        await TaskCommands.on_terminate(conn, {'arguments': {'token': team_control.key}})
+    assert server.stop_task.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_on_terminate_whose_engine_did_not_finish_stopping_is_not_a_success():
     """A stop that timed out waiting for its engine's teardown fails the request instead of acknowledging it."""
     server = MagicMock()
@@ -546,6 +650,61 @@ async def test_on_restart_authorizes_against_the_tasks_team():
     conn.get_control.assert_called_once()
     assert conn.get_control.call_args.args[1] == 'task.control'
     server.restart_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('extra', [{}, {'token': None}, {'token': ''}, {'token': 'rocketride.pipe.webhook_1'}])
+async def test_on_restart_without_control_id_returns_coded_migration_hint(extra):
+    """A 1.x restart() without a control id gets TASK_INVALID_ARGUMENT naming get_task_token/getTaskToken (not submit())."""
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import TaskError
+
+    server = MagicMock()
+    server.restart_task = AsyncMock()
+    server.control_by_id = MagicMock(
+        side_effect=lambda token, account, require: TaskServer.control_by_id(server, token, account, require)
+    )
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = lambda req, perm='': TaskConn.get_control(conn, req, perm)
+    conn.get_token_slot = lambda req: TaskConn.get_token_slot(conn, req)
+
+    with pytest.raises(TaskError) as excinfo:
+        await TaskCommands.on_restart(conn, {'arguments': {'projectId': 'pipe', 'source': 'webhook_1', **extra}})
+
+    msg = str(excinfo.value)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'token'
+    assert 'get_task_token' in msg and 'getTaskToken' in msg and 'submit()' not in msg
+    server.restart_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('message', ['Not authenticated', 'a refusal that mentions a control id'])
+async def test_on_restart_keeps_other_permission_errors_whatever_their_wording(message):
+    """Only the typed NotAControlId becomes the migration hint: a plain PermissionError is re-raised as it came."""
+    from ai.modules.task.types import TaskError
+
+    server = MagicMock()
+    server.restart_task = AsyncMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = MagicMock(side_effect=PermissionError(message))
+    conn.get_token_slot = MagicMock(return_value='acme.pipe.x')
+
+    with pytest.raises(PermissionError, match=message) as excinfo:
+        await TaskCommands.on_restart(conn, {'arguments': {'token': 'acme.pipe.x'}})
+    assert not isinstance(excinfo.value, TaskError)
+    server.restart_task.assert_not_called()
+
+
+def test_control_by_id_refuses_a_token_that_is_not_a_control_id_with_its_own_type():
+    """The shape refusal is NotAControlId (still a PermissionError), so on_restart tells it apart by type."""
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import NotAControlId
+
+    with pytest.raises(NotAControlId) as excinfo:
+        TaskServer.control_by_id(MagicMock(), 'acme.pipe.x', _account_info(), 'task.control')
+    assert isinstance(excinfo.value, PermissionError)
 
 
 # ---------------------------------------------------------------------------

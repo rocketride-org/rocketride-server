@@ -45,7 +45,7 @@ from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -179,6 +179,7 @@ class _Frame:
         trace_number: The bare trace id the server numbered a new binding's
             request tree with (``TaskEngine.next_trace``); None for a frame
             of an open pipe.
+        trace_level: The level a new binding's request runs at (``caller_stamp.level_of``).
     """
 
     engine: 'TaskEngine'
@@ -186,6 +187,7 @@ class _Frame:
     admitted_params: Optional[Dict[str, Any]] = None
     record: Optional[OpenPipe] = None
     trace_number: Optional[int] = None
+    trace_level: str = ''
 
 
 class DataCommands(DAPConn):
@@ -279,6 +281,12 @@ class DataCommands(DAPConn):
             arguments = request.get('arguments')
             if not isinstance(arguments, dict):
                 raise ValueError('arguments must be an object')
+            if 'pipe_id' in arguments:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "Argument 'pipe_id' is retired on protocol 2: use 'pipeId'",
+                    field='pipe_id',
+                )
             subcommand = arguments.get('subcommand')
             pipe_id = arguments.get('pipeId')
 
@@ -356,7 +364,7 @@ class DataCommands(DAPConn):
                 # the answer: its events reach it stamped with its own number
                 # of the request, which it has held since before it sent it
                 seq = request.get('seq') if subcommand == 'process' else None
-                self._claim(control, claimed, publication, seq if isinstance(seq, int) else None)
+                self._claim(control, claimed, publication, seq if isinstance(seq, int) else None, frame.trace_level)
                 frame.engine.bind_tree(frame.correlation_id, claimed)
             try:
                 try:
@@ -397,7 +405,7 @@ class DataCommands(DAPConn):
                     # it answered is this control's too, for what arrives late
                     ran_as = _answered_trace(body)
                     if ran_as and ran_as != claimed:
-                        self._claim(control, ran_as, publication)
+                        self._claim(control, ran_as, publication, trace_level=frame.trace_level)
                         self._server.trace_owners.release(ran_as)
                         frame.engine.bind_tree(frame.correlation_id, ran_as)
             finally:
@@ -569,6 +577,7 @@ class DataCommands(DAPConn):
             correlation_id=uuid.uuid4().hex,
             admitted_params=admitted,
             trace_number=engine.next_trace(),
+            trace_level=caller_stamp.level_of(arguments, control),
         )
 
     @staticmethod
@@ -727,9 +736,15 @@ class DataCommands(DAPConn):
                 # A stream frame goes to the task as the event it came as: nothing answers it,
                 # so the pipe stays in flight on it after the send (_stream_began)
                 if streamed:
+                    opened = frame.record is not None and frame.record.stream_bracket is None
                     if frame.record is not None:
                         _stream_began(control.key, frame.record, seq)
-                    response = await frame.engine._send_data(forwarded, stream=True)
+                    try:
+                        response = await frame.engine._send_data(forwarded, stream=True)
+                    except BaseException:
+                        if opened and frame.record is not None:
+                            _stream_settled(frame.record)
+                        raise
                 else:
                     response = await frame.engine._send_data(forwarded)
         finally:
@@ -805,7 +820,7 @@ class DataCommands(DAPConn):
             )
         )
         control.stats.totalCount += 1
-        self._claim(control, trace_id, publication)
+        self._claim(control, trace_id, publication, trace_level=frame.trace_level)
         # The tree is the binding's on the engine: it is final when the binding ends (R327)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
         return True
@@ -835,6 +850,7 @@ class DataCommands(DAPConn):
         trace_id: str,
         publication: Tuple[str, Optional[int]],
         request_seq: Optional[int] = None,
+        trace_level: str = '',
     ) -> None:
         """
         Claim a request tree for the control, paid by the control's attribution (plan 7.5, 8.3).
@@ -848,6 +864,7 @@ class DataCommands(DAPConn):
             trace_id: The tree's wire traceId.
             publication: The publication the request went out on (``TaskControl.publication`` then).
             request_seq: The opener's number of a one-frame request (``TraceOwner.request_seq``), else None.
+            trace_level: The level the request runs at.
         """
         team, version = publication
         self._server.trace_owners.claim(
@@ -861,6 +878,7 @@ class DataCommands(DAPConn):
             version=version,
             app_id=control.app_id,
             request_seq=request_seq,
+            trace_level=trace_level,
         )
 
     async def _close_unanswered(self, control: 'TaskControl', request: Dict[str, Any], body: Any, caller: Any) -> None:
@@ -1009,7 +1027,7 @@ class DataCommands(DAPConn):
             return
         control.stats.totalCount += 1
         control.stats.completedCount += 1
-        self._claim(control, trace_id, publication)
+        self._claim(control, trace_id, publication, trace_level=frame.trace_level)
         self._server.trace_owners.release(trace_id)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
 

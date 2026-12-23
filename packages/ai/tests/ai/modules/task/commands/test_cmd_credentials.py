@@ -1440,6 +1440,71 @@ async def test_a_credential_holds_every_secret_field_its_type_declares_and_no_ot
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'kind, fields, secrets, defaulted',
+    [
+        ('mysql', {'host': 'db.example.com', 'user': 'app'}, {'password': PASSWORD}, {'port': 3306}),
+        ('mariadb', {'host': 'db.example.com', 'user': 'app'}, {'password': PASSWORD}, {'port': 3306}),
+        ('postgres', {'host': 'db.example.com', 'user': 'app'}, {'password': PASSWORD}, {'port': 5432}),
+        ('memory_redis', {'host': 'cache.example.com'}, {}, {'port': 6379}),
+        ('weaviate', {'url': 'https://w.example.com'}, {}, {'grpcPort': 50051}),
+    ],
+)
+async def test_a_field_the_form_shows_at_its_default_left_out_is_stored_at_it(
+    keyring, kind, fields, secrets, defaulted
+):
+    """A port under More options, left untouched, reaches the node: the types as the services declare them, read by the engine."""
+    await _call(_conn(), 'create', **_create_args(type=kind, name=f'my-{kind}', fields=fields, secretFields=secrets))
+
+    stored = keyring.created[-1]['fields']
+    assert {name: stored.get(name) for name in defaulted} == defaulted
+    # What was given is kept as given, and the connection's other defaults are stored as the form shows them
+    assert {name: stored[name] for name in fields} == fields
+
+
+@pytest.mark.asyncio
+async def test_a_default_of_a_field_in_a_oneof_group_is_left_to_the_group_chosen(keyring):
+    """FalkorDB takes a host and port, or a URL: one given its URL holds no host or port group by a default."""
+    await _call(
+        _conn(),
+        'create',
+        **_create_args(type='falkordb', name='graph', fields={}, secretFields={'url': 'redis://g.example.com:6379'}),
+    )
+
+    stored = keyring.created[-1]['fields']
+    assert 'host' not in stored and 'port' not in stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind, port', [('mysql', 3306), ('mariadb', 3306), ('postgres', 5432)])
+async def test_a_replacement_update_leaving_out_a_field_the_form_shows_at_its_default_stores_it(
+    keyring, monkeypatch, kind, port
+):
+    """
+    CodeRabbit on #4778: new fields replace the held ones, so a port left out is stored at its default, as create stores it.
+
+    Otherwise an accepted update leaves a store with no port to start on. A port given is kept as given, and a
+    switch left out is not filled: leaving out "May write" never turns writing on.
+    """
+    _all_fixture_types(monkeypatch)
+    login = {'host': 'db.example.com', 'user': 'app'}
+    _held(keyring, f'own-{kind}', kind, {**login, 'port': port, 'mayWrite': False})
+
+    await _call(_conn(), 'update', credentialId=f'own-{kind}', fields=login)
+
+    stored = keyring.updated[-1]['fields']
+    assert {name: stored.get(name) for name in ('host', 'user', 'port')} == {**login, 'port': port}
+    assert 'mayWrite' not in stored and keyring.rows[f'own-{kind}'].fields['port'] == port
+
+    # A port of its own, given with the fields, is kept; "May write" given is kept too and needs no key
+    custom = {**login, 'port': 6543, 'mayWrite': True}
+    _held(keyring, f'own-{kind}-custom', kind, {**custom, 'mayWrite': False})
+    await _call(_conn(), 'update', credentialId=f'own-{kind}-custom', fields=custom)
+
+    assert {name: keyring.updated[-1]['fields'].get(name) for name in custom} == custom
+
+
+@pytest.mark.asyncio
 async def test_a_field_both_secret_and_not_is_named_never_its_value(keyring):
     args = _create_args(fields={'apikey': APIKEY}, secretFields={'apikey': APIKEY})
 
@@ -1782,6 +1847,94 @@ async def test_a_private_key_pasted_into_a_plain_field_is_refused_never_stored_i
     # The certificates alone are kept as plain fields, the key in the seal
     await _call(_conn(), 'create', **_create_args(type='postgres', fields=base, secretFields=secrets))
     assert keyring.created[0]['fields']['sslcert'] == cert
+
+
+@pytest.mark.asyncio
+async def test_url_userinfo_in_a_plain_field_is_refused_never_stored_in_the_clear(keyring, monkeypatch):
+    """A plain URL carrying userinfo is refused on create and update, naming the field only; emails and secret URLs pass."""
+    from ....credentials.types_fixture import bearer, field, login
+
+    q = bearer(names=('url', 'apikey'))
+    q['properties'][0]['format'] = 'url'
+    pg = login('postgres')
+    sec_url = bearer(names=('apikey',))
+    sec_url['properties'].append({**field('connUrl'), 'format': 'url', 'secret': True})
+    schemas = {
+        'qdrant': {**q, 'type': 'qdrant'},
+        'postgres': {**pg, 'type': 'postgres'},
+        'falkordb': {**sec_url, 'type': 'falkordb'},
+    }
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+    secret_pw = 'hunter2-secret-value'
+    for bad in (
+        f'https://admin:{secret_pw}@q.example.com:6333',
+        f'bolt+s://admin:{secret_pw}@q.example.com:7687',
+        'https://admin@q.example.com',
+        f'http://admin:{secret_pw}/a?b#c@q.example.com/',
+        f'admin:{secret_pw}@q.example.com:6333',
+    ):
+        with pytest.raises(TaskError) as refused:
+            await _call(
+                _conn(), 'create', **_create_args(type='qdrant', fields={'url': bad}, secretFields={'apikey': APIKEY})
+            )
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+        assert 'url' in str(refused.value) and secret_pw not in str(refused.value)
+    assert keyring.created == []
+
+    # A non-URL plain field still refuses a schemed URL with userinfo, while accepting a bare email user
+    pg_base = {'host': 'db.example.com', 'port': 5432, 'user': 'alice@example.com'}
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            _conn(),
+            'create',
+            **_create_args(
+                type='postgres',
+                fields={**pg_base, 'host': f'postgres://u:{secret_pw}@db.example.com'},
+                secretFields={'password': APIKEY},
+            ),
+        )
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert 'host' in str(refused.value) and secret_pw not in str(refused.value)
+
+    # Update refuses userinfo in fields before anything is written
+    _held(keyring, 'own-q', 'qdrant', {'url': 'https://q.example.com'})
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            _conn(),
+            'update',
+            credentialId='own-q',
+            fields={'url': f'https://admin:{secret_pw}@q.example.com'},
+        )
+    assert (refused.value.code, refused.value.field, keyring.updated) == (TaskError.INVALID_ARGUMENT, 'fields', [])
+    assert 'url' in str(refused.value) and secret_pw not in str(refused.value)
+
+    # Clean URL (with percent-encoded @), email username, and secret-field connection URL all pass
+    await _call(
+        _conn(),
+        'create',
+        **_create_args(
+            type='qdrant', fields={'url': 'https://q.example.com/%40scope'}, secretFields={'apikey': APIKEY}
+        ),
+    )
+    await _call(
+        _conn(),
+        'create',
+        **_create_args(type='postgres', name='pg-email', fields=pg_base, secretFields={'password': APIKEY}),
+    )
+    await _call(
+        _conn(),
+        'create',
+        **_create_args(
+            type='falkordb',
+            name='fk',
+            fields={},
+            secretFields={'apikey': APIKEY, 'connUrl': f'falkor://default:{secret_pw}@fk.example.com:6379'},
+        ),
+    )
+    assert len(keyring.created) == 3
 
 
 def _postgres_with_client_cert(monkeypatch) -> None:

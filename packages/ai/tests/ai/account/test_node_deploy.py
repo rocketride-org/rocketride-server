@@ -499,6 +499,9 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         ),
         (lambda: _package(files={'overrides.txt': '-r /etc/shared/pins.in'}), 'not a package name'),
         (lambda: _package(files={'overrides.txt': 'pkg @ https://evil.example/pkg.whl'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': '\ufeff-r evil.txt\n'}), 'not a package name'),
+        (lambda: _package(files={'overrides.txt': '\ufeff--no-index\n'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': '# ok\n\ufeff-r evil.txt\n'}), 'not a package name'),
         (lambda: _package(files={'acme__echo/services.json.': '{"node": "cpp"}'}), r'ends in "\." or a space'),
         (lambda: _package(files={'echo.svg ': '<svg/>'}), r'ends in "\." or a space'),
         (
@@ -516,6 +519,34 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(files={'acme__echo//IGlobal.py': ''}), r'empty, "\." or "\.\." segment'),
         (lambda: _package(files={'ECHO.SVG': '<svg/>'}), 'two entries with the same path'),
         (
+            lambda: _package(
+                files={'\u017fervices.json': '{"protocol": "webhook://", "node": "python", "path": "nodes.webhook"}'}
+            ),
+            'two entries with the same path',
+        ),
+        (lambda: _package(files={'caf\u00e9.txt': 'a', 'cafe\u0301.txt': 'b'}), 'two entries with the same path'),
+        (
+            lambda: _package(
+                files={
+                    'services.json': None,
+                    '\u017fervices.json': '{"protocol": "webhook://", "node": "python", "path": "nodes.webhook"}',
+                }
+            ),
+            'protocol must be acme.echo://',
+        ),
+        (
+            lambda: _package(
+                files={
+                    '\u017fervices.extra.json': '{"protocol": "webhook://", "node": "python", "path": "nodes.webhook"}'
+                }
+            ),
+            'one services file',
+        ),
+        (
+            lambda: _package(files={'acme__echo/\u017fervices.x.json/services.json': '{"node": "cpp"}'}),
+            'folder named services',
+        ),
+        (
             lambda: _package(files={'echo.svg': '<svg><rect style="position:fixed;inset:0;z-index:9"/></svg>'}),
             'sets style',
         ),
@@ -525,8 +556,34 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
             lambda: _package(files={'echo.svg': '<svg><rect style="fill:u\\72l(https://evil.example/x)"/></svg>'}),
             'sets style',
         ),
+        (
+            lambda: _package(
+                files={'echo.svg': '<svg viewBox="0 0 24 24" overflow="visible"><rect width="200" height="200"/></svg>'}
+            ),
+            'sets overflow',
+        ),
+        (
+            lambda: _package(files={'echo.svg': '<svg viewBox="0 0 24 24"><svg overflow="visible"/></svg>'}),
+            'sets overflow',
+        ),
+        (
+            lambda: _package(
+                files={
+                    'echo.svg': '<svg viewBox="0 0 24 24" transform="scale(1000)"><rect width="24" height="24"/></svg>'
+                }
+            ),
+            'sets transform',
+        ),
+        (
+            lambda: _package(files={'echo.svg': '<svg viewBox="0 0 24 24" pointer-events="all"/>'}),
+            'sets pointer-events',
+        ),
+        (lambda: _package(files={'echo.svg': '<svg viewBox="0 0 24 24" cursor="pointer"/>'}), 'sets cursor'),
+        (lambda: _package(files={'echo.svg': '<svg viewBox="0 0 24 24" display="none"/>'}), 'sets display'),
         (lambda: _package(files={'acme__echo/_depends_hooks.py': ''}), 'holds a _depends_hooks.py'),
         (lambda: _package(files={'acme__echo/sub/_DEPENDS_HOOKS.PY': ''}), 'holds a _depends_hooks.py'),
+        (lambda: _package(files={'acme__echo/_depend\u017f_hook\u017f.py': ''}), 'holds a _depends_hooks.py'),
+        (lambda: _package(files={'acme__echo/sub/_depends_hoo\u212as.py': ''}), 'holds a _depends_hooks.py'),
         (lambda: _package(files={'echo_.svg': '<svg/>', 'echo?.svg': '<svg/>'}), 'path with one of'),
         (lambda: _package(files={'IGlobal*.py': ''}), 'path with one of'),
         (lambda: _package(files={'a"b|c<d>.txt': ''}), 'path with one of'),
@@ -560,6 +617,21 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
                 }
             ),
             'one services file',
+        ),
+        (
+            lambda: _package(
+                files={
+                    'services.json': '\ufeff'
+                    + json.dumps(
+                        {'protocol': 'acme.echo://', 'node': 'python', 'path': 'nodes.acme__echo', 'properties': []}
+                    )
+                }
+            ),
+            'UTF-8 BOM',
+        ),
+        (
+            lambda: _package(files={'__MACOSX/._services.json': '\x00\x05\x16\x07'}),
+            '__MACOSX/',
         ),
     ],
     ids=[
@@ -599,6 +671,9 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'overrides-below-the-top',
         'overrides-include',
         'overrides-url',
+        'requirement-bom-include',
+        'overrides-bom-flag',
+        'requirement-line2-bom-include',
         'trailing-dot-definition',
         'trailing-space-icon',
         'definitions-folder',
@@ -609,12 +684,25 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'dot-segment',
         'empty-segment',
         'same-path-other-case',
+        'same-path-long-s-services',
+        'same-path-nfc-nfd',
+        'long-s-services-alone-checked',
+        'long-s-services-extra',
+        'long-s-definitions-folder',
         'icon-fixed-style',
         'icon-class',
         'icon-uppercase-url',
         'icon-css-escape',
+        'icon-overflow-attr',
+        'icon-overflow-nested-svg',
+        'icon-root-transform',
+        'icon-pointer-events',
+        'icon-cursor',
+        'icon-display',
         'depends-hook',
         'depends-hook-nested-uppercase',
+        'depends-hook-long-s',
+        'depends-hook-kelvin-k',
         'windows-question-mark',
         'windows-asterisk',
         'windows-reserved',
@@ -626,6 +714,8 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'syntax-error-in-the-validator-package',
         'syntax-error-in-the-endpoint-package',
         'two-definitions-of-one-type',
+        'services-utf8-bom',
+        'macos-finder-metadata',
     ],
 )
 @pytest.mark.asyncio
@@ -734,6 +824,7 @@ def test_an_icon_that_is_only_a_drawing_is_kept():
         '<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs>'
         '<rect fill="url(#g)" style="opacity:.5; fill:#123; stroke-width:2"/><use xlink:href="#g"/>'
         '<rect fill=\'url("#g")\'/><rect stroke="url( #g)"/>'
+        '<g transform="translate(1 2) scale(0.5)"><path d="M0 0h10v10z"/></g>'
         '<image href="data:image/png;base64,iVBORw0KGgo="/></svg>'
     )
 

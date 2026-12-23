@@ -217,9 +217,10 @@ name, `<namespace>.<name>`. Every node RocketRide ships is `rocketride.<name>`
 (`rocketride.webhook`, `rocketride.llm_openai`); a bare `webhook` is refused. A provider
 not in the catalog does not exist — never guess provider names.
 
-### `config` (object, required)
+### `config` (object)
 
-**Every component must have a `config` object**, even `{}` — a missing `config` is rejected
+Write a `config` object on every component, even `{}`. A component without one, or with
+`null`, is read as having an empty one; any other value that is not an object is rejected
 with `missing 'config' object`. Common shapes:
 
 - LLMs: `{ "connection": "<name>", "model": "<id>" }`; the node holds no key (see Connections). A local model (`llm_ollama`) declares no connection: `{ "serverbase": "<url>", "model": "<id>" }`
@@ -1684,8 +1685,9 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 
 - Start once with `client.use(filepath='...')` and reuse the returned token (the CONTROL ID:
   transient, valid for the life of the control, never persisted; the address rides beside it
-  as `address`). The same spec reuses your live control; `use_existing=True` attaches to the
-  control live for the `project_id` whatever its configuration. A control is keyed by owner +
+  as `address`). The same spec reuses your live control; `use_existing=True` validates and
+  resolves the submitted pipeline, then attaches to the control live for that `(project_id, source)`
+  whatever its configuration. A control is keyed by owner +
   `project_id` + resolved configuration, so to run the same pipe more than once at a time give
   each `use()` its own `token=` segment (it becomes that instance's `project_id`). `project_id`
   is required on every spec.
@@ -1714,7 +1716,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
 - [ ] `project_id` is a fresh literal short id, one dot-free segment (never a variable, never reused)
 - [ ] Every component `id` unique; every `provider` exists in the catalog (`getServices()`)
 - [ ] Every component has a `config` object (even `{}`)
-- [ ] Source config has all of `hideForm`, `mode: "Source"`, `type` (a source with no `mode` in its schema is named in top-level `source`)
+- [ ] Source config: a source whose schema has `mode` has all of `hideForm`, `mode: "Source"`, `type` (a marked source wins). A source whose schema has no `mode` (`telegram`, `filestore_source`) has only `type`: its schema refuses `hideForm` and `mode`. With none marked, a single such source is implied; two or more, or a modeless source beside other starts, need top-level `source`
 - [ ] More than one start? Top-level `source` names the entry component
 - [ ] Lane types match on every connection (upstream output = downstream input, per catalog)
 - [ ] Non-source, non-invoked components all have `input`; no cycles, no orphans
@@ -1740,12 +1742,15 @@ Validation errors (pipeline rejected before running):
 | --- | --- |
 | `'pipeline.components' must be an array` | Missing/malformed `components` — provide the array, first |
 | `Component 'id' must be a non-empty string` / `Duplicate component` / `'provider' must be a non-empty string` | Every component needs a unique string id and a catalog provider name |
-| `missing 'config' object` | Add `config` to the component (at minimum `{}`) |
+| `missing 'config' object` | The component's `config` is a text, a list or a number — make it an object (at minimum `{}`) |
 | `config 'profile' must be a non-empty string` / `config missing profile object '<name>'` | `profile` must be a string; a same-named section, if present, must be an object |
 | `input has unknown lane <lane>` | Use a lane name from the catalog |
 | `input references unknown component id:` / `control references unknown component id:` | `from` must name an existing component |
 | `'pipeline.source' references unknown component id:` | Point `source` at a real component id |
-| `Pipeline has multiple source components, please specify one explicitly` | Two+ `mode: "Source"` components — add top-level `source` (or pass `source` to `client.use()`) |
+| `'pipeline.source' must be a non-empty string` | `source` is a number, `true` or a non-empty list or object — write one component's id (an empty list or object, like `false`, counts as no `source`) |
+| `"<id>" is not a source: its node ... cannot start a pipeline` | `source` names a component whose node is no source — name a source component |
+| `"roots" must be a list of storage paths` / `roots: '<path>' names no team or org tree` | Write `roots` as a list of `@<team>/...` or `@org/...` paths, or leave it out |
+| `Pipeline has multiple source components, please specify one explicitly` | Two+ `mode: "Source"` components, or no marked source and two+ source nodes without `mode` — add top-level `source` (or pass `source` to `client.use()`) |
 | `...must not be shared with the main pipeline or another start` | Sub-pipeline node also reachable from a start — make the sub-pipeline self-contained (ownership rule 3) |
 | `...is reachable from two control roots...a node has exactly one lifecycle owner` | Node shared between two invoke nodes' sub-pipelines — one sub-pipeline per invoke node (rule 2) |
 | `...drives a sub-pipeline and is also data-fed...` | Remove the data input from the invoke node (rule 1) |

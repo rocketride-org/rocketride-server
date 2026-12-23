@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Dict, Optional
 from ai.constants import (
     CONST_CHANNEL_CHUNK,
     CONST_CHANNEL_CONNECT_TIMEOUT,
+    CONST_CHANNEL_MAX_INFLIGHT,
     CONST_CHANNEL_MAX_INLINE,
     CONST_CHANNEL_REQUEST_TIMEOUT,
 )
@@ -70,6 +71,7 @@ class TaskChannel:
         """Create an unbound channel; ``available`` stays False until ``bind``."""
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._conn: Optional['DataConn'] = None
+        self._slots: Optional[asyncio.Semaphore] = None
         self._connected = asyncio.Event()
         self.available = False
 
@@ -88,8 +90,12 @@ class TaskChannel:
         Args:
             conn: The connection the engine just opened.
         """
+        old_conn, old_slots = self._conn, self._slots
         self._conn = conn
+        self._slots = asyncio.Semaphore(CONST_CHANNEL_MAX_INFLIGHT)
         self._connected.set()
+        if old_conn is not conn and old_slots is not None:
+            old_slots.release()
 
     def detach(self, conn: 'DataConn') -> None:
         """Forget ``conn`` if it is still the current one; a newer one stays.
@@ -98,13 +104,18 @@ class TaskChannel:
             conn: The connection that closed.
         """
         if self._conn is conn:
+            old_slots = self._slots
             self._conn = None
+            self._slots = None
             self._connected.clear()
+            if old_slots is not None:
+                old_slots.release()
 
     def reset(self) -> None:
         """Return to the unbound state (tests)."""
         self._loop = None
         self._conn = None
+        self._slots = None
         self._connected = asyncio.Event()
         self.available = False
 
@@ -149,11 +160,11 @@ class TaskChannel:
         except asyncio.TimeoutError:
             raise ChannelUnavailable('the engine has not connected') from None
 
-        conn = self._conn
-        if conn is None:
+        conn, slots = self._conn, self._slots
+        if conn is None or slots is None:
             raise ChannelUnavailable('the engine disconnected')
 
-        response = await self._exchange(conn, command, arguments or {}, data, timeout)
+        response = await self._exchange(conn, slots, command, arguments or {}, data, timeout)
         body = dict(response.get('body') or {})
         payload = (response.get('arguments') or {}).get('data')
         stream = body.get('stream')
@@ -170,7 +181,7 @@ class TaskChannel:
 
         buffer = bytearray() if sink is None else None
         while True:
-            chunk_response = await self._exchange(conn, 'channel.read', {'stream': stream}, None, timeout)
+            chunk_response = await self._exchange(conn, slots, 'channel.read', {'stream': stream}, None, timeout)
             chunk = (chunk_response.get('arguments') or {}).get('data') or b''
             if sink is not None:
                 sink.write(chunk)
@@ -231,6 +242,7 @@ class TaskChannel:
     async def _exchange(
         self,
         conn: 'DataConn',
+        slots: asyncio.Semaphore,
         command: str,
         arguments: Dict[str, Any],
         data: Optional[bytes],
@@ -238,26 +250,52 @@ class TaskChannel:
     ) -> Dict[str, Any]:
         """Send one request on ``conn`` and map failures to the channel exceptions.
 
+        Queues behind ``slots`` (sized to ``CONST_CHANNEL_MAX_INFLIGHT``) so bursts
+        from concurrent worker threads wait their turn instead of tripping the
+        engine's per-connection cap with an immediate ``busy``.
+
         Args:
             conn: The connection to send on.
+            slots: Per-connection semaphore matching ``CONST_CHANNEL_MAX_INFLIGHT``.
             command: The command name.
             arguments: The command's arguments.
             data: Binary payload, or ``None``.
-            timeout: Seconds to wait for the response.
+            timeout: Seconds to wait for a slot, and seconds for the response.
 
         Returns:
             dict: The successful response message.
 
         Raises:
             ChannelUnavailable: The connection closed or the send failed.
-            ChannelError: Timeout, or the engine answered with an error.
+            ChannelError: No slot freed in time (``busy``), timeout, or the engine
+                answered with an error.
         """
+        acquired = False
+
+        async def acquire() -> None:
+            nonlocal acquired
+            await slots.acquire()
+            acquired = True
+
         try:
+            await asyncio.wait_for(acquire(), timeout)
+        except BaseException as exc:
+            if acquired:
+                slots.release()
+            if isinstance(exc, asyncio.TimeoutError):
+                raise ChannelError(command, 'busy') from None
+            raise
+
+        try:
+            if self._conn is not conn:
+                raise ChannelUnavailable('the engine disconnected')
             response = await conn.send_request(command, arguments, data=data, timeout=timeout)
         except asyncio.TimeoutError:
             raise ChannelError(command, 'timeout') from None
         except ConnectionError as e:
             raise ChannelUnavailable(str(e)) from None
+        finally:
+            slots.release()
 
         if not response.get('success', False):
             raise ChannelError(command, response.get('message') or 'refused')
