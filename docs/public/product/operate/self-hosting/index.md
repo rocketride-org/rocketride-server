@@ -59,13 +59,9 @@ To upgrade, extract the new release into a new, empty runtime directory, and
 carry over the state the old one holds: see [Upgrade](#upgrade). Do not
 copy the old runtime directory's `nodes/`: a `nodes/<name>/` folder an older
 release left there is loaded instead of this release's node, and nothing
-replaces it. Copy only the
-nodes you wrote yourself into the new runtime directory's `nodes/`, from the old
-runtime directory's `nodes/` and from the `local_nodes/` folder inside the folder
-you passed with `--node_path`, which the engine no longer reads. A node from
-`local_nodes/` was imported as `local_nodes.<name>`: set the `path` in its `services.json` to
-`nodes.<name>`, change its absolute `local_nodes.` imports to `nodes.`, and change
-`from local_nodes import <x>` to `from nodes import <x>`.
+replaces it. The nodes you wrote yourself do not go there either: move them to a
+folder of their own and name it when you start the engine, see
+[Add your own nodes](#add-your-own-nodes).
 
 ```bash
 # $ARCHIVE comes from the download command above; if you downloaded by hand, use that file name
@@ -214,6 +210,60 @@ Windows, and none is known for its user), or, on Linux and macOS, when its
 `.rocketlib` folder is a symbolic link, is owned by another user, or can be
 written by other users. Every node that needs a connection then fails until
 that is fixed.
+
+## Add your own nodes
+
+The runtime directory's own `nodes/` is not the place for a node you wrote: the
+engine does not look for new nodes there, and refuses a pipeline that names one.
+There are two ways to add a node.
+
+**Start the engine with `--nodes`.** Keep your nodes in a folder that is itself
+named `nodes`, outside the runtime directory so that an upgrade leaves it alone.
+It holds one folder per node, such as `/opt/my-nodes/nodes/my_node/` with the
+node's `services.json` in it. Name the `nodes` folder in the start command, or
+in the `ExecStart` line of the systemd unit:
+
+```bash
+./engine ./ai/eaas.py --host=127.0.0.1 --nodes=/opt/my-nodes/nodes
+```
+
+The nodes that ship with RocketRide stay available beside yours. The engine
+reads the folder when it starts: restart it after you add a node or change its
+`services.json`. If the folder does not exist or cannot be read, the engine
+does not start, and names the folder. Tasks that run in containers or pods
+(`--runtime=docker` or `--runtime=k8s`) cannot use these nodes: publish them
+instead.
+
+**Publish the node to the engine.** This works for a Python node, with any
+runtime:
+
+```bash
+rocketride deploy add my_node.rrnode --kind node --deploy-to @me
+```
+
+The command talks to the engine named by `ROCKETRIDE_DEPLOY_URI` and
+`ROCKETRIDE_DEPLOY_APIKEY` (see [CLI](/connect/cli)). `@me` makes the node
+available to your own runs; name a team instead to make it available to the
+team's runs.
+[Publishing a node](https://github.com/rocketride-org/rocketride-server/tree/develop/docs/development/nodes#publishing-a-node)
+says what the `.rrnode` file holds and how the node must be named in it.
+
+**Moving nodes from an earlier release.** The nodes you wrote are in the old
+runtime directory's `nodes/`, or in the `local_nodes/` folder inside the folder
+you passed with `--node_path`, which the engine no longer reads. Copy each one
+into your own `nodes` folder, then change it:
+
+- In its `services.json`, put a namespace before the name in `protocol`:
+  `my_node://` becomes `rocketride.my_node://`. Pipelines then name the node
+  `rocketride.my_node`.
+- A node from `local_nodes/` was imported as `local_nodes.<name>`: set the
+  `path` in its `services.json` to `nodes.<name>`, change its absolute
+  `local_nodes.` imports to `nodes.`, and change `from local_nodes import <x>`
+  to `from nodes import <x>`.
+
+A node can need more changes than these:
+[Converting a Custom Node from 1.x](https://github.com/rocketride-org/rocketride-server/tree/develop/docs/development/nodes#converting-a-custom-node-from-1x)
+lists them.
 
 ## Upgrade
 

@@ -672,6 +672,27 @@ async def test_scaffold_node_renders_files_checked_against_the_catalog():
         await call('scaffold_node', sdk, {'name': 'my_node', 'class_type': 'nope'})
 
 
+@pytest.mark.asyncio
+async def test_scaffold_node_steps_lead_to_an_engine_that_loads_the_node():
+    """The engine lists a new node only from the folder --nodes names, never from its own nodes/ folder.
+
+    Every path starts with nodes/, so the folder to name is the nodes/ under the one they are written to.
+    """
+    sdk = FakeSdk()
+
+    async def get_services():
+        return {'services': {'parse': {'classType': ['text'], 'lanes': {'text': ['text']}}}}
+
+    sdk.get_services = get_services
+    result = await call('scaffold_node', sdk, {'name': 'my_node'})
+
+    assert all(path.startswith('nodes/my_node/') for path in result['files'])
+    steps = result['next_steps']
+    assert "relative to a folder of your own, not the engine's" in steps[0]
+    assert 'Start the engine with --nodes=<that folder>/nodes' in steps[1]
+    assert 'publish it to the engine' in steps[2]
+
+
 def test_encode_turns_bytes_and_records_into_json():
     @dataclasses.dataclass
     class Check:

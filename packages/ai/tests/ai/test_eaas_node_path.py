@@ -37,4 +37,7 @@ async def test_a_launcher_that_still_passes_node_path_is_told_where_nodes_go(mon
     with pytest.raises(Stop):
         await eaas.run()
 
-    assert warned == ["--node_path is no longer read: put a custom node in the engine's nodes/ directory"]
+    assert warned == [
+        '--node_path is no longer read: keep custom nodes in a folder named nodes and start the engine '
+        'with --nodes=<that folder>, or publish them to the engine'
+    ]
