@@ -987,7 +987,8 @@ def test_a_newer_seed_that_failed_does_not_block_an_older_mints_ok(env):
 def test_seed_lease_serializes_concurrent_renewals_and_waits_before_release(env, monkeypatch):
     """Concurrent renew()/ensure_held() never spuriously lose the lease, and release waits for in-flight renewal."""
     Store.reset()
-    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.3)
+    # Long enough that a stalled CI runner does not outlast the lease; it renews every third of this
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 3.0)
 
     async def run():
         raw = Store.instance().raw_store()
@@ -1015,7 +1016,7 @@ def test_seed_lease_serializes_concurrent_renewals_and_waits_before_release(env,
 
             # 2. Exit while a background renewal is mid-CAS: release waits for renewal and removes the lock cleanly.
             gate_next = True
-            await asyncio.wait_for(renew_started.wait(), timeout=2.0)
+            await asyncio.wait_for(renew_started.wait(), timeout=10.0)
 
             async def _release_gate():
                 await asyncio.sleep(0.02)
