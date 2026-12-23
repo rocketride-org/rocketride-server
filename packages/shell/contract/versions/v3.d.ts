@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV3 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T20:32:05.119Z
-// Source commit: 96aa3381198b8029136348b419d2c1ba10410a6a
+// Generated:     2026-12-23T20:51:01.093Z
+// Source commit: b5c8ce5f2ef43dab89099e4eb9f2f56aa317fbf1
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -8608,7 +8608,7 @@ export declare class RocketRideClient extends DAPClient {
         pipelineTraceLevel?: PipelineTraceLevel;
         /** Optional display name for the task (e.g. shown in dashboard). */
         name?: string;
-        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
+        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. Passing one warns on the console and is named in the result's `ignored`. */
         env?: Record<string, string>;
         /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
         appId?: string;
@@ -9461,7 +9461,8 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Wait for one app version's server build to finish — deploying returns
      * at once with `buildStatus: 'queued'`, and publish/submit/serve all
-     * gate on a finished ('ok') build. Polls the version rail.
+     * gate on a finished ('ok') build. Polls the version rail. A version with
+     * no build at all (a pipeline) has nothing to wait for.
      *
      * @param appId - App id
      * @param registryVersion - Registry version number from the rail
@@ -9469,8 +9470,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.intervalMs - Poll interval (default 3 seconds)
      * @param options.onStatus - Called whenever the build status changes, without being awaited
      *   (an async one's rejection is reported on the debug channel)
-     * @returns The version's rail entry once its build is 'ok'
-     * @throws Error when the build failed, the version is unknown, or the wait timed out
+     * @returns The version's rail entry once its build is 'ok', or at once when it has no build
+     * @throws Error when the build or the deploy failed, the version is unknown, or the wait timed out
      */
     waitForAppBuild(appId: string, registryVersion: number, options?: {
         timeoutMs?: number;
