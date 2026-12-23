@@ -1017,3 +1017,65 @@ def test_a_verifying_uri_trusts_the_operator_ca_through_a_context_of_its_own(mon
     assert 'Neo4J test operator CA' in common_names(trust['ssl_context'])
     # +ssc verifies nothing, so the operator's CA has nothing to add to it
     assert open_on('neo4j+ssc://h:7687') == ('neo4j+ssc://h:7687', {})
+
+
+# ---------------------------------------------------------------------------
+# read_query: a READ session, element ids, path direction
+# ---------------------------------------------------------------------------
+
+
+class _Entity:
+    """A Bolt Node or Relationship: properties through items(), the rest as attributes."""
+
+    def __init__(self, element_id, props=None, **attrs):
+        self.element_id = element_id
+        self._props = props or {}
+        self.__dict__.update(attrs)
+
+    def items(self):
+        return self._props.items()
+
+
+def test_read_query_reads_in_a_read_session_with_element_ids_and_direction():
+    a = _Entity('4:db:1', {'name': 'Ann'}, labels=frozenset({'P'}))
+    b = _Entity('4:db:2', labels=frozenset({'P'}))
+    # b -> a, walked from a: the step runs against the relationship.
+    rel = _Entity('5:db:9', {'w': 1}, type='KNOWS', start_node=b, end_node=a)
+    path = types.SimpleNamespace(nodes=(a, b), relationships=(rel,))
+    driver = _FakeDriver(_FakeResult(records=[{'p': path}]))
+
+    out = _instance(_FakeGlobal(driver)).read_query({'query': 'MATCH p=(a)<-[:KNOWS]-(b) RETURN p'})
+
+    assert driver.session_kwargs[0].get('default_access_mode') == 'READ'
+    assert out['rows'] == [{'p': {'kind': 'path', 'nodes': ['4:db:1', '4:db:2'], 'relationships': ['5:db:9']}}]
+    assert out['relationships'] == [
+        {'id': '5:db:9', 'type': 'KNOWS', 'start': '4:db:2', 'end': '4:db:1', 'properties': {'w': 1}}
+    ]
+    assert out['nodes'][0] == {'id': '4:db:1', 'labels': ['P'], 'properties': {'name': 'Ann'}}
+
+
+class _Duration(tuple):
+    """neo4j.time.Duration: a tuple of months, days, seconds and nanoseconds, with iso_format() and no isoformat()."""
+
+    def iso_format(self):
+        return 'P1Y2M3DT4S'
+
+
+class _Point(tuple):
+    """neo4j.spatial.Point: a tuple of coordinates, with the srid that says what they mean."""
+
+    srid = 4326
+
+
+def test_a_duration_and_a_point_keep_their_meaning_in_every_tool():
+    took, at = _Duration((14, 3, 4, 0)), _Point((12.5, 55.5))
+    node = _Entity('4:db:1', {'took': took, 'at': at}, labels=frozenset({'P'}))
+    plain = {'took': 'P1Y2M3DT4S', 'at': {'srid': 4326, 'x': 12.5, 'y': 55.5}}
+    driver = _FakeDriver(_FakeResult(records=[{'n': node, 'took': took, 'at': at, 'list': [at]}]))
+    inst = _instance(_FakeGlobal(driver))
+
+    out = inst.read_query({'query': 'MATCH (n) RETURN n, n.took AS took, n.at AS at, [n.at] AS list'})
+    assert out['rows'] == [{'n': {'kind': 'node', 'id': '4:db:1'}, **plain, 'list': [plain['at']]}]
+    assert out['nodes'][0]['properties'] == plain
+    # execute and get_data read through _serialize_value alone
+    assert _glb_mod._serialize_value({'took': took, 'at': at}) == plain
