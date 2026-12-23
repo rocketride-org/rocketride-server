@@ -117,7 +117,8 @@ export function watchConsentStorage(): void {
 		}
 	});
 	window.addEventListener('pageshow', (e) => {
-		if (e.persisted) {
+		// A choice storage could not hold lives in this page alone: there is nothing newer to read
+		if (e.persisted && !consentStore.hasUnsavedDecision()) {
 			consentStore.reload();
 		}
 	});
