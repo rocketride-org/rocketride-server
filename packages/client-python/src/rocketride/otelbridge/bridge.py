@@ -62,6 +62,7 @@ from typing import Any, Callable, Dict, Optional
 
 from ..core.dap_base import DAPBase
 from .config import OtelConfig
+from .setup import scrub_urls
 
 # Wildcard monitor subscription: all tasks visible to this API key
 MONITOR_KEY: Dict[str, str] = {'token': '*'}
@@ -97,7 +98,7 @@ CLIENT_EVENT_HOOK = '_caller_on_event'
 
 def _log(message: str) -> None:
     """Write a bridge diagnostic line to stderr (never stdout)."""
-    print(f'otel-bridge: {message}', file=sys.stderr)
+    print(f'otel-bridge: {scrub_urls(message)}', file=sys.stderr)
 
 
 def _loop_owns_signal(loop: Any, sig: int) -> bool:

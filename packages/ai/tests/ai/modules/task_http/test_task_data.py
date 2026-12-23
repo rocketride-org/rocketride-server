@@ -545,6 +545,25 @@ def test_a_refused_pipe_keeps_its_code_in_the_http_envelope(code):
     assert results.objectsCompleted == 0
 
 
+@pytest.mark.parametrize(
+    ('sent', 'told'),
+    [({'mayHaveRun': True}, {'mayHaveRun': True}), ({}, {}), ({'mayHaveRun': False}, {}), ({'mayHaveRun': 'yes'}, {})],
+)
+def test_a_cut_request_says_at_the_http_door_that_it_may_have_run(sent, told):
+    """The field the WebSocket carries is in the envelope too, and only when the server said so."""
+    from rocketride.core.exceptions import PipeException
+
+    proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
+    results = DataResult()
+    cut = PipeException({'success': False, 'message': 'The engine stopped', 'code': 'TASK_STOPPED', **sent})
+
+    proc._processSingleResult(cut, SimpleNamespace(objectId='oid'), results, 'body')
+
+    error = results.objects['body']['error']
+    assert error['code'] == 'TASK_STOPPED'
+    assert {name: value for name, value in error.items() if name == 'mayHaveRun'} == told
+
+
 def test_an_uncoded_failure_carries_no_code():
     """A failure without a code is reported as before."""
     proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
@@ -1731,6 +1750,81 @@ async def test_send_file_omits_size_when_upload_size_is_none(monkeypatch):
 
     await asyncio.wait_for(proc._send_file(upload, 'f'), 5)
     assert 'size' not in client.pipe.await_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_oss_authenticate_headless_skips_registry_scans(monkeypatch):
+    """R02-C07-01-b1: headless HTTP auth validates credentials without assembling apps or desktop tiles."""
+    from ai.account.oss import Account
+
+    monkeypatch.setenv('RR_APIKEY', 'rr_secret')
+    acct = Account.__new__(Account)
+    acct._assemble_apps = AsyncMock(side_effect=AssertionError('must not scan apps'))
+    acct.desktop_pipe_tiles = AsyncMock(side_effect=AssertionError('must not scan desktop tiles'))
+
+    info = await acct.authenticate_headless('rr_secret')
+    assert info.userId == 'local'
+    assert info.apps == []
+    acct._assemble_apps.assert_not_awaited()
+    acct.desktop_pipe_tiles.assert_not_awaited()
+    assert await acct.authenticate_headless('wrong') == (401, 'Invalid API key')
+
+
+@pytest.mark.asyncio
+async def test_loopback_auth_handoff_is_single_use_and_rejects_forged_tokens(monkeypatch):
+    """R02-C07-01-b1: WebServer loopback handoff avoids double auth, cannot be replayed, and rejects forged prefixes."""
+    from ai.web.server import WebServer
+
+    server = WebServer.__new__(WebServer)
+    server._authenticators = []
+    server._loopback_tokens = {}
+    server.account = SimpleNamespace(authenticate=AsyncMock(side_effect=AssertionError('must not re-authenticate')))
+
+    info = SimpleNamespace(userId='u1', auth='rr_real_key', endpoints=['acme.bot.*'])
+    token = server.mint_loopback_auth(info)
+    assert token.startswith(WebServer._LOOPBACK_AUTH_PREFIX)
+
+    # First consumption returns the exact AccountInfo without re-authenticating
+    assert await server.authenticate_credential(token) is info
+    # Replay is rejected with 401
+    assert await server.authenticate_credential(token) == (401, 'Invalid authorization provided')
+    # Forged loopback-prefixed token is rejected with 401 (never falls through to keyless OSS)
+    assert await server.authenticate_credential(f'{WebServer._LOOPBACK_AUTH_PREFIX}forged') == (
+        401,
+        'Invalid authorization provided',
+    )
+    # Revoked token cannot be consumed
+    token2 = server.mint_loopback_auth(info)
+    server.revoke_loopback_auth(token2)
+    assert await server.authenticate_credential(token2) == (401, 'Invalid authorization provided')
+    # Expired token cannot be consumed
+    token3 = server.mint_loopback_auth(info)
+    server._loopback_tokens[token3] = (info, 0.0)
+    assert await server.authenticate_credential(token3) == (401, 'Invalid authorization provided')
+
+    # task_Data mints a loopback token for a WebServer and revokes it in finally if connect() fails
+    from ai.modules.task_http import task_data as task_data_mod
+
+    seen_auths = []
+
+    def fake_client_cls(uri, auth):
+        seen_auths.append(auth)
+        c = MagicMock()
+        c.connect = AsyncMock(side_effect=RuntimeError('boom'))
+        c.disconnect = AsyncMock()
+        return c
+
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', fake_client_cls)
+    server.get_port = MagicMock(return_value=9999)
+    req = MagicMock()
+    req.app.state.server = server
+    req.state.account = info
+    req.path_params = {'address': 'acme.bot'}
+    req.query_params = QueryParams('')
+    req.headers = {'Content-Type': 'text/plain'}
+    await task_Data(req, authorization='Bearer rr_real_key')
+    assert len(seen_auths) == 1 and seen_auths[0].startswith(WebServer._LOOPBACK_AUTH_PREFIX)
+    assert seen_auths[0] not in server._loopback_tokens
 
 
 @pytest.mark.asyncio

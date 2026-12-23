@@ -185,3 +185,20 @@ def _reset_node_channel():
     setNodeChannel(None)
     yield
     setNodeChannel(None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_builtin_schema_cache():
+    """Start and end every test with no engine schema cached by ``node_config.node_schema``.
+
+    The cache holds the engine's built-in schemas for the life of the process. A test that stands in its own
+    ``getServiceSchema`` would otherwise read a schema an earlier test cached, or leave its own for a later one.
+    Only cleared when the module is loaded: outside the engine environment nothing could have filled it.
+    """
+    node_config = sys.modules.get('ai.common.node_config')
+    if node_config is not None:
+        node_config._BUILTIN_SCHEMA_CACHE.clear()
+    yield
+    node_config = sys.modules.get('ai.common.node_config')
+    if node_config is not None:
+        node_config._BUILTIN_SCHEMA_CACHE.clear()

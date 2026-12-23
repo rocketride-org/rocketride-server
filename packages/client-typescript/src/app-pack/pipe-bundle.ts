@@ -84,6 +84,12 @@ export interface CreatedPipe {
 /** The readme cap (a store page, not a book). */
 export const MAX_PIPE_README_BYTES = 1024 * 1024;
 
+/** Maximum zip entries in a pipe bundle (matches server `_ZIP_MAX_FILES`). */
+export const MAX_PIPE_BUNDLE_FILES = 2000;
+
+/** Maximum total unpacked bytes in a pipe bundle (matches server `_ZIP_MAX_UNPACKED`). */
+export const MAX_PIPE_BUNDLE_BYTES = 100 * 1024 * 1024;
+
 /** Fixed entry timestamp: two packs of one pipe hash the same. */
 const ZIP_EPOCH = new Date(1980, 0, 1, 0, 0, 0);
 
@@ -107,10 +113,11 @@ const PIPE_ID_RE = /^[A-Za-z0-9_-]+$/;
  * @param pipeDir - The pipe file's directory.
  * @param rel - The path relative to it (posix).
  * @param cap - The role's byte cap (readme, icon, or any referenced file).
+ * @param remaining - Remaining unpacked-byte budget for the bundle, if enforced.
  * @returns The bytes.
- * @throws Error naming the path when it is missing, not a file, outside, or over its cap.
+ * @throws Error naming the path when it is missing, not a file, outside, or over its cap (or the bundle's unpacked-byte cap).
  */
-function readContained(pipeDir: string, rel: string, cap: number): Buffer {
+function readContained(pipeDir: string, rel: string, cap: number, remaining?: number): Buffer {
 	if (rel.split('/')[0] === '..') throw new Error(`${rel} resolves outside the pipe file's directory`);
 	if (isEnvFile(rel)) throw new Error(envFileRefusal(rel));
 	const root = fs.realpathSync(pipeDir);
@@ -123,6 +130,7 @@ function readContained(pipeDir: string, rel: string, cap: number): Buffer {
 	const stat = fs.statSync(real);
 	if (!stat.isFile()) throw new Error(`${rel} is not a file`);
 	if (stat.size > cap) throw new Error(`${rel} exceeds ${cap} bytes`);
+	if (remaining !== undefined && stat.size > remaining) throw new Error(`pipe bundle exceeds the ${MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit`);
 	const data = fs.readFileSync(real);
 	const npmrcName = isNpmrcFile(realRel) ? realRel : isNpmrcFile(rel) ? rel : undefined;
 	if (npmrcName !== undefined && npmrcHoldsToken(data)) throw new Error(npmrcTokenRefusal(npmrcName));
@@ -228,18 +236,37 @@ export function packPipe(pipePath: string): PackedPipe {
 	const warnings: string[] = [];
 	if (!store.readme) warnings.push('store.readme is not declared, so the listing has no page');
 
-	// Step 3: the declared files, each under its cap (checked before the read)
+	// Step 3: the declared files, each under its cap (checked before the read),
+	// while enforcing the deploy door's whole-bundle entry and unpacked-byte caps
+	let totalBytes = packedBytes.length;
+	if (totalBytes > MAX_PIPE_BUNDLE_BYTES) throw new Error(`pipe bundle exceeds the ${MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit`);
 	const entries = new Map<string, Buffer>();
+	const stage = (rel: string, cap: number): Buffer => {
+		const existing = entries.get(rel);
+		if (existing === undefined && 1 + entries.size >= MAX_PIPE_BUNDLE_FILES) {
+			throw new Error(`pipe bundle contains too many files (> ${MAX_PIPE_BUNDLE_FILES})`);
+		}
+		const prevSize = existing?.length ?? 0;
+		const remaining = MAX_PIPE_BUNDLE_BYTES - (totalBytes - prevSize);
+		const bytes = readContained(pipeDir, rel, cap, remaining);
+		const newTotal = totalBytes - prevSize + bytes.length;
+		if (newTotal > MAX_PIPE_BUNDLE_BYTES) {
+			throw new Error(`pipe bundle exceeds the ${MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit`);
+		}
+		entries.set(rel, bytes);
+		totalBytes = newTotal;
+		return bytes;
+	};
+
 	const readmeRel = store.readme ? normalizePosixPath(store.readme) : null;
 	let readmeText: string | null = null;
 	if (readmeRel) {
-		const readme = readContained(pipeDir, readmeRel, MAX_PIPE_README_BYTES);
-		entries.set(readmeRel, readme);
+		const readme = stage(readmeRel, MAX_PIPE_README_BYTES);
 		readmeText = readmeTextOf(readmeRel, readme);
 	}
 	if (store.icon) {
 		const iconRel = normalizePosixPath(store.icon);
-		entries.set(iconRel, readContained(pipeDir, iconRel, MAX_ICON_BYTES));
+		stage(iconRel, MAX_ICON_BYTES);
 	}
 
 	// Step 4: the README's references, resolved against the README and laid
@@ -249,7 +276,7 @@ export function packPipe(pipePath: string): PackedPipe {
 	for (const rel of pipeStoreFiles(store, readmeText, readmeRel).referenced) {
 		if (entries.has(rel) || rel === base) continue;
 		if (rel.endsWith('.pipe') && !rel.includes('/')) throw new Error(`${rel} is another pipeline at the root: a README may not reference a sibling .pipe`);
-		entries.set(rel, readContained(pipeDir, rel, MAX_README_IMAGE_BYTES));
+		stage(rel, MAX_README_IMAGE_BYTES);
 	}
 
 	// Step 5: the zip — pipe first, then code-point order (the Python

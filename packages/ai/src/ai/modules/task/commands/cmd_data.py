@@ -301,6 +301,9 @@ class DataCommands(DAPConn):
             # Who the frame is from, as an open pipe compares it: the account
             # (user and org, or the unattended principal), never the socket
             caller = caller_stamp.caller_identity(info)
+            # A pipe a withdrawal took away tells its opener why (TaskServer.note_cut), whatever is left of its run
+            if pipe_id is not None:
+                self._server.refuse_cut_pipe(arguments.get('token'), pipe_id, caller, arguments.get('traceId'))
             control = await self._control_for(request, subcommand, pipe_id)
 
             # The control was resolved for that session (an address awaits the
@@ -797,8 +800,14 @@ class DataCommands(DAPConn):
         control.begin_request()
         seq = arguments.get('streamSeq')
         try:
-            # A start that never confirms running is engine_start_failed
-            await wait_running(frame.engine)
+            # A start that never confirms running is engine_start_failed. A pipe's engine ran when it opened: one
+            # that has ended since cut the pipe's request, which is told so as a request in flight is (_send_data)
+            try:
+                await wait_running(frame.engine)
+            except TaskError as error:
+                if frame.record is None or error.code not in (TaskError.STOPPED, TaskError.COMPLETED):
+                    raise
+                raise frame.engine._cut_by_end() from error
             # In flight from the send to the answer, per control and engine:
             # the engine's CPU meanwhile is billable work (R190), and only
             # then; an open pipe between frames is idle

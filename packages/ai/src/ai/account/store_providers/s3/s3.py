@@ -44,11 +44,10 @@ from ...store import (
 # misconfigured region or endpoint, and retrying a config error only delays the
 # message that would have explained it.
 #
-# The import is GUARDED because boto3 is optional here: store_providers/__init__
-# imports S3Store unconditionally, so this module is loaded on filesystem-store
-# deployments that have never installed boto3. `_get_client()` handles that with
-# a readable error at call time; a hard import here would replace it with an
-# ImportError at import time, on installs that never touch S3.
+# The import is GUARDED because boto3 is optional here (e.g. unit tests that
+# import this module directly with mocked clients without installing boto3).
+# `_get_client()` handles a missing boto3 with a readable error at call time;
+# a hard import here would replace it with an ImportError at import time.
 try:
     from botocore.exceptions import (
         ConnectionError as _BotoConnectionError,

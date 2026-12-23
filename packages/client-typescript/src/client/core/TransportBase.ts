@@ -119,10 +119,19 @@ export abstract class TransportBase {
 
 	/**
 	 * Send protocol debug message to callback if available.
+	 * A failing diagnostic trace callback never drops or aborts the frame being sent or received.
 	 */
 	protected _debugProtocol(message: string): void {
 		if (this._onCallerDebugProtocol) {
-			this._onCallerDebugProtocol(message);
+			try {
+				this._onCallerDebugProtocol(message);
+			} catch (error) {
+				try {
+					this._debugMessage(`Error in protocol message callback: ${error}`);
+				} catch {
+					// Diagnostic logging must never break frame delivery
+				}
+			}
 		}
 	}
 

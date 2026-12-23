@@ -316,20 +316,24 @@ async def test_filesystem_unconditional_writers_cannot_race_conditional_delete(m
         await fs.put_json('.staging/app/other.json', {'v': 'other'})
         _, v1 = await fs.get_json_with_version(PATH)
 
-        # Pause the delete once it holds the backend's file lock, before it compares the version and unlinks
-        entered = asyncio.Event()
-        release = asyncio.Event()
-        real_acquire = istore._acquire_lock
+        # Pause the delete once it holds the backend's file lock, before it compares the version and unlinks. The
+        # backend takes the lock and runs the delete on one worker thread (_run_with_lock), so the pause is there
+        entered = threading.Event()
+        release = threading.Event()
+        real_run_with_lock = filesystem._run_with_lock
 
-        async def paused_acquire(lock_fd, shared=False, **kwargs):
-            await real_acquire(lock_fd, shared=shared, **kwargs)
-            if not shared:
-                entered.set()
-                await release.wait()
+        def paused_run_with_lock(lock_path, shared, fn, filename=''):
+            def paused():
+                if not shared and getattr(fn, '__name__', '') == '_delete':
+                    entered.set()
+                    release.wait(10)
+                return fn()
 
-        monkeypatch.setattr(istore, '_acquire_lock', paused_acquire)
+            return real_run_with_lock(lock_path, shared, paused, filename)
+
+        monkeypatch.setattr(filesystem, '_run_with_lock', paused_run_with_lock)
         delete_task = asyncio.create_task(fs.delete(PATH, if_version=v1))
-        await asyncio.wait_for(entered.wait(), 5)
+        assert await asyncio.to_thread(entered.wait, 5)
         try:
             with pytest.raises(StorageError, match='open for writing'):
                 await fs.put_json(PATH, {'v': 'uncond-json'})
@@ -346,7 +350,7 @@ async def test_filesystem_unconditional_writers_cannot_race_conditional_delete(m
             await fs.get_json(PATH)
 
         # The delete counts itself only while it runs: the path takes an unconditional write again
-        monkeypatch.setattr(istore, '_acquire_lock', real_acquire)
+        monkeypatch.setattr(filesystem, '_run_with_lock', real_run_with_lock)
         await fs.put_json(PATH, {'v': 'after'})
         assert await fs.get_json(PATH) == {'v': 'after'}
     finally:
@@ -821,6 +825,83 @@ async def test_the_case_spellings_of_one_path_take_one_lock_file():
 
 
 @pytest.mark.asyncio
+async def test_lock_directory_stays_bounded_across_many_unique_file_deletes():
+    """R01-C07-02-b4: lock striping bounds .rr-locks/ to at most _LOCK_STRIPES files regardless of delete churn."""
+    import re
+    from pathlib import Path
+
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        for i in range(300):
+            path = f'artifacts/v{i:06d}.json'
+            await istore.write_file(path, '{}')
+            await istore.delete_file(path)
+        locks_dir = Path(root) / filesystem._LOCK_DIR
+        lock_files = list(locks_dir.iterdir())
+        assert 64 <= len(lock_files) <= filesystem._LOCK_STRIPES
+        assert all(re.fullmatch(r'stripe-\d{3}\.lock', f.name) for f in lock_files)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_striped_locked_operations_do_not_deadlock():
+    """200 concurrent ops across > _LOCK_STRIPES distinct paths + same-stripe CAS never starve or deadlock."""
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        paths = [f'batch/f{i:04d}.json' for i in range(200)]
+        await asyncio.wait_for(
+            asyncio.gather(*(istore.write_file_atomic(p, f'{{"i":{i}}}') for i, p in enumerate(paths))),
+            timeout=15.0,
+        )
+        contents = await asyncio.wait_for(
+            asyncio.gather(*(istore.read_file(p) for p in paths)),
+            timeout=15.0,
+        )
+        assert len(contents) == 200
+        await asyncio.wait_for(
+            asyncio.gather(*(istore.delete_file(p) for p in paths)),
+            timeout=15.0,
+        )
+
+        # Find two distinct paths that intentionally share one stripe and verify CAS + reads on both
+        seen_stripe: dict = {}
+        pair = None
+        for i in range(500):
+            cand = f'collide/p{i}.json'
+            lp = istore._lock_path(istore._get_full_path(cand))
+            if lp in seen_stripe:
+                pair = (seen_stripe[lp], cand)
+                break
+            seen_stripe[lp] = cand
+        assert pair is not None
+        p1, p2 = pair
+        v1 = await istore.write_file_atomic(p1, '{"n":1}')
+        v2 = await istore.write_file_atomic(p2, '{"n":2}')
+        assert await asyncio.wait_for(
+            asyncio.gather(
+                istore.write_file_atomic(p1, '{"n":11}', expected_version=v1),
+                istore.write_file_atomic(p2, '{"n":22}', expected_version=v2),
+            ),
+            timeout=10.0,
+        )
+        assert await istore.read_file(p1) == '{"n":11}'
+        assert await istore.read_file(p2) == '{"n":22}'
+
+        # Fresh (not-yet-created) store root works on first write_file_atomic / append_file
+        fresh_root = os.path.join(root, 'nested', 'not-created-yet')
+        fresh_store = FilesystemStore(f'filesystem://{fresh_root}')
+        await fresh_store.write_file_atomic('sub/a.json', '{"ok":1}')
+        await fresh_store.append_file('sub/log.jsonl', '{"ev":1}\n')
+        assert await fresh_store.read_file('sub/a.json') == '{"ok":1}'
+        assert await fresh_store.read_file('sub/log.jsonl') == '{"ev":1}\n'
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
 async def test_a_versioned_read_names_the_callers_path_when_absent_and_is_bounded_like_read(fs, monkeypatch):
     from ai.account import file_store
 
@@ -1112,13 +1193,16 @@ async def test_read_file_with_metadata_maps_unlinked_after_exists_to_not_found(t
     istore = FilesystemStore(f'filesystem://{tmp_path}')
     await istore.write_object('lock.json', b'{"token": "a"}')
     target = tmp_path / 'lock.json'
-    real_acquire = istore._acquire_lock
+    # The read takes its lock in its worker thread (_run_with_lock -> _lock_blocking), not through _acquire_lock
+    from ai.account.store_providers.filesystem import filesystem as fs_mod
 
-    async def unlink_while_waiting(lock_fd, shared=False, filename=''):
-        await real_acquire(lock_fd, shared=shared, filename=filename)
+    real_lock = fs_mod._lock_blocking
+
+    def unlink_while_waiting(lock_fd, shared=False, filename='', cancel=None):
+        real_lock(lock_fd, shared=shared, filename=filename, cancel=cancel)
         if target.exists():
             target.unlink()
 
-    monkeypatch.setattr(istore, '_acquire_lock', unlink_while_waiting)
+    monkeypatch.setattr(fs_mod, '_lock_blocking', unlink_while_waiting)
     with pytest.raises(StorageNotFoundError):
         await istore.read_file_with_metadata('lock.json')

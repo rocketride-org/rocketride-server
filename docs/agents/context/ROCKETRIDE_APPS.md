@@ -1072,7 +1072,7 @@ or `rocketride_graph` belong to the organization, team or person the node's
   place. Only a member leaving, a team being deleted or an organization being
   deleted retains a database; after 30 days it is dumped and deleted.
 - An open transaction holds one of the database's server connections until
-  it ends; one operation runs 30 seconds at most and one result holds 1 MiB
+  it ends; one operation runs 30 seconds at most and one result holds 16 MiB
   and 25,000 rows at most; there are no storage, table or query-rate quotas. Backups cover the whole cluster
   only, and there is no export: read data out through the nodes.
 
