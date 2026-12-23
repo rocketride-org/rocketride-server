@@ -71,6 +71,7 @@ const columns: GridColumnDefinition[] = [
 		{ name: 'fetchDistinct', type: '(field: string) => Promise<(string | number | boolean)[]>', dir: 'in', note: "Distinct-value lookup for enum checklists (wire to list_distinct); absent = local grids derive from data, remote fall back to text." },
 		{ name: 'options', type: 'Options', dir: 'in', note: 'Native Tabulator options escape hatch - merged over the defaults.' },
 		{ name: 'onRowClick', type: '(row: Row) => void', dir: 'out', note: 'Row activation - typically opens the record DetailPanel.' },
+		{ name: 'onRowActivate', type: '(row: Row) => void', dir: 'out', note: 'Enter on the focused row. Turns on keyboard rows: Arrow / Page Up/Down / Home / End move the focused row; a click focuses its row.' },
 		{ name: 'onLoadError', type: '(error: Error) => void', dir: 'out', note: 'Remote load failure (prior rows are kept; an overlay shows briefly).' },
 		{ name: 'onFiltersChange', type: '(values: Record<string, string | string[]>) => void', dir: 'out', note: 'Debounced committed filter values - optional observation hook (URL sync, analytics, host-filtered strip-only keys).' },
 	],

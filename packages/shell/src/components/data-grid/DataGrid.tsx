@@ -69,6 +69,7 @@ import { FilterStrip } from './FilterStrip';
 import type { IGridFilterDef } from './FilterStrip';
 import type { IDataGridPersistence } from './persistence';
 import { createMessageGridPersistence } from './gridConfigChannel';
+import { useRowKeyboard } from './useRowKeyboard';
 
 // One lazy shared message adapter backs every grid that supplies only a
 // tableId — the adapter caches per table, so sharing is safe, and laziness
@@ -220,6 +221,14 @@ export interface IDataGridProps<Row extends Record<string, unknown>> {
 	emptyDescription?: string;
 	/** Row click (ignored for clicks on action buttons inside the row). */
 	onRowClick?: (row: Row) => void;
+	/**
+	 * Enter on the focused row. Setting this turns on
+	 * keyboard rows: Arrow Up/Down, Page Up/Down and Home/End (also with
+	 * Ctrl) move focus between the displayed rows, a click focuses its row,
+	 * and tabbing back into the grid resumes from the row focused last. Pass
+	 * the `onRowClick` handler too when Enter should do what a click does.
+	 */
+	onRowActivate?: (row: Row) => void;
 	/** Remote load failure (prior rows are kept; an overlay shows briefly). */
 	onLoadError?: (error: Error) => void;
 	/**
@@ -559,7 +568,7 @@ function exportTimestamp(): string {
  * @returns The grid container element.
  */
 function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProps<Row>, ref: ForwardedRef<IDataGridHandle>): ReactElement {
-	const { tableId, title, actions, noSearch, noExport, columns, data, fetchPage, remoteSort = false, pageSizes = DEFAULT_PAGE_SIZES, paginate = true, height, emptyTitle, emptyDescription, onRowClick, onLoadError, persistence, autoColumns = false, filters, onFiltersChange, fetchDistinct, options } = props;
+	const { tableId, title, actions, noSearch, noExport, columns, data, fetchPage, remoteSort = false, pageSizes = DEFAULT_PAGE_SIZES, paginate = true, height, emptyTitle, emptyDescription, onRowClick, onRowActivate, onLoadError, persistence, autoColumns = false, filters, onFiltersChange, fetchDistinct, options } = props;
 
 	// ── Instance state ──────────────────────────────────────────────────────
 	const containerRef = useRef<HTMLDivElement>(null);
@@ -577,6 +586,8 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 	fetchRef.current = fetchPage;
 	const rowClickRef = useRef(onRowClick);
 	rowClickRef.current = onRowClick;
+	// Keyboard rows (opt-in; useRowKeyboard.ts).
+	const rowKeys = useRowKeyboard<Row>({ containerRef, tableRef, builtRef, epoch, title, onRowActivate });
 	const loadErrorRef = useRef(onLoadError);
 	loadErrorRef.current = onLoadError;
 	// An explicit adapter wins; with only a tableId the grid persists over
@@ -1667,8 +1678,11 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 		});
 		table.on('rowClick', (e, row) => {
 			if (isActionTarget(e as UIEvent)) return;
+			rowKeys.rowClicked(row);
 			rowClickRef.current?.(row.getData() as Row);
 		});
+		rowKeys.wire(table);
+
 		table.on('dataProcessed', syncFooter);
 		table.on('pageLoaded', syncFooter);
 		// LOCAL grids sort in the data pipeline (no request to observe), so
@@ -1900,6 +1914,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 			// text). The gear's display-setting classes therefore apply via
 			// classList in an effect, never through this prop.
 			className={onRowClick ? 'rr-grid rr-grid--clickable' : 'rr-grid'}
+			{...rowKeys.containerProps}
 			// flex-basis 0 makes the main size flex-determined, so Tabulator's
 			// inline height:100% is ignored in favour of the flexed remainder.
 			style={fillsParent ? { flex: '1 1 0%', minHeight: 0 } : undefined}
