@@ -481,12 +481,16 @@ class EarlierVersion:
             up to the move: that version's part of a share split by in-flight
             time. A request still in flight across the move counts for the
             version served from then on, since a frame names its control only.
+        measured_ms: The part of ``window_ms`` whose CPU a sample measured, as
+            ``InFlightTime.measured_ms``: what counts in an engine's end with
+            no sample of its own.
     """
 
     attribution: TraceUsage
     closed: Dict[str, float] = field(default_factory=dict)
     seen: Dict[str, float] = field(default_factory=dict)
     window_ms: float = 0.0
+    measured_ms: float = 0.0
 
 
 @dataclass
@@ -1662,9 +1666,12 @@ class TaskMetrics:
         # The in-flight time so far is time this sample measured the CPU of
         if self._in_flight:
             now = time.monotonic()
-            for record in self._in_flight.values():
+            for key, record in self._in_flight.items():
                 self._advance(record, now)
                 record.measured_ms = record.window_ms
+                control = self._controls.get(key)
+                for part in control.earlier.values() if control is not None else ():
+                    part.measured_ms = part.window_ms
         self._end_unmeasured = False
 
         # Track peaks (user-facing — always, regardless of billing gate)
@@ -1923,8 +1930,13 @@ class TaskMetrics:
             control = self._control(before)
         self._advance(record, time.monotonic())
         current_ms = record.window_ms - sum(part.window_ms for part in control.earlier.values())
+        measured_ms = record.measured_ms - sum(part.measured_ms for part in control.earlier.values())
         control.earlier[_served(before)] = EarlierVersion(
-            attribution=before, closed=control.closed, seen=control.seen, window_ms=max(0.0, current_ms)
+            attribution=before,
+            closed=control.closed,
+            seen=control.seen,
+            window_ms=max(0.0, current_ms),
+            measured_ms=max(0.0, measured_ms),
         )
         # Back on a version it served before: that version's figures are the current ones again
         back = control.earlier.pop(_served(attribution), None)
@@ -2612,7 +2624,9 @@ class TaskMetrics:
             for tally, now in tally_seen:
                 tally.seen = now
                 if isinstance(tally, EarlierVersion):
-                    tally.window_ms = 0.0
+                    # What _read_window read of it: all, or the measured part at an unmeasured end
+                    tally.window_ms = tally.window_ms - tally.measured_ms if self._end_unmeasured else 0.0
+                    tally.measured_ms = 0.0
             self._given_up_weights.clear()
 
         # Step 2: the window's billable CPU (the busy samples'), and the
@@ -2704,7 +2718,10 @@ class TaskMetrics:
                 figures = {served: _cpu_weight(delta) for served, delta in by_version.items()}
             else:
                 whole = in_flight_ms.get(key, 0.0)
-                figures = {served: part.window_ms for served, part in control.earlier.items()}
+                figures = {
+                    served: part.measured_ms if self._end_unmeasured else part.window_ms
+                    for served, part in control.earlier.items()
+                }
             if whole > 0:
                 earlier_parts[key] = [
                     (control.earlier[served].attribution, min(1.0, figure / whole))
@@ -3860,6 +3877,10 @@ class TaskMetrics:
             self._status.tokens.gpu_inference = 0.0
             self._status.tokens.custom = {}
             self._status.tokens.total = 0.0
+
+            # Who a run nobody called is for, while its control is registered: a run removed before its first
+            # report is gone from the registry by its last one
+            self._published = self._publication() if self._publication is not None else None
 
             # Start monitoring
             self._stop_monitoring.clear()

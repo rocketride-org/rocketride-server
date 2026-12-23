@@ -47,6 +47,9 @@ test('a named secret inside JSON kept as text goes, nested JSON and a cut-off va
 	assert.deepEqual(JSON.parse(shown), { password: REDACTED, empty: '', user: 'ada', inner: JSON.stringify({ apiKey: REDACTED, port: 5 }) });
 	assert.equal(payload.text, file);
 	assert.equal(redactPayload('{"password":"","user":"ada"}'), '{"password":"","user":"ada"}');
+	const escaped = String.raw`{"\u0070assword":"plain","\u0070ort":"5"}`;
+	assert.equal(redactPayload(escaped), escaped.replace('plain', REDACTED));
+	assert.ok(!JSON.stringify(redactPayload(JSON.stringify({ body: escaped }))).includes('plain'));
 	assert.equal(redactPayload('{"password":"hunt'), `{"password":"${REDACTED}`);
 });
 

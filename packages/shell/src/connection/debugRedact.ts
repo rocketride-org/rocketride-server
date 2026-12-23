@@ -13,11 +13,16 @@ export const REDACTED = '[redacted]';
  * Field names whose string value is a credential whatever it looks like. A plain `token` is not one of them: in this
  * codebase it is most often a run's control id, which a trace needs; a key stored under it is caught by its value.
  */
-const SECRET_NAMES = 'user_?token|access_?token|refresh_?token|id_?token|api_?key|auth|authorization|password|passphrase|credential|secret|client_?secret|code_?verifier|private_?key';
-const SECRET_KEY = new RegExp(`^(?:${SECRET_NAMES})$`, 'i');
+const SECRET_KEY = /^(user_?token|access_?token|refresh_?token|id_?token|api_?key|auth|authorization|password|passphrase|credential|secret|client_?secret|code_?verifier|private_?key)$/i;
 
-/** The same names inside JSON written as text, up to the quote that opens the value; nested JSON's quotes carry backslashes. */
-const SECRET_JSON = new RegExp(String.raw`(\\*)"(?:${SECRET_NAMES})\1"\s*:\s*\1"`, 'gi');
+/**
+ * A named string field of JSON written as text, up to the quote that opens its value; nested JSON's quotes carry
+ * backslashes. The name may hold \u escapes, so it is compared once they are read (`fieldName`).
+ */
+const JSON_FIELD = /(\\*)"((?:[^"\\]|\\+u[0-9a-f]{4}){1,120})\1"\s*:\s*\1"/gi;
+
+/** A field's name as JSON reads it: its \u escapes, however deep the text is nested, are the characters they stand for. */
+const fieldName = (written: string): string => written.replace(/\\+u([0-9a-f]{4})/gi, (_all, code: string) => String.fromCharCode(parseInt(code, 16)));
 
 /** What an error says of itself; not enumerable, so listed. */
 const ERROR_FIELDS = ['name', 'message', 'stack', 'cause'];
@@ -50,15 +55,17 @@ function endOfValue(text: string, from: number, slashes: number): number {
 function redactJsonText(text: string): string {
 	let out = '';
 	let kept = 0;
-	SECRET_JSON.lastIndex = 0;
-	for (let at = SECRET_JSON.exec(text); at; at = SECRET_JSON.exec(text)) {
+	JSON_FIELD.lastIndex = 0;
+	for (let at = JSON_FIELD.exec(text); at; at = JSON_FIELD.exec(text)) {
+		// Any other field's value is read on from its start: it may be JSON itself
+		if (!SECRET_KEY.test(fieldName(at[2] as string))) continue;
 		const start = at.index + at[0].length;
 		const end = endOfValue(text, start, (at[1] as string).length);
 		// An empty value is no secret, as in redactPayload
 		if (end > start) out += text.slice(kept, start) + REDACTED;
 		else out += text.slice(kept, end);
 		kept = end;
-		SECRET_JSON.lastIndex = end;
+		JSON_FIELD.lastIndex = end;
 	}
 	return out + text.slice(kept);
 }

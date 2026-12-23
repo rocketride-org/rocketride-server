@@ -115,7 +115,7 @@ def _admitting_server():
     engine._task_metrics = None
     engine._holds = {'=control/aaaa': True}
     engine.engine_id = 7
-    control = SimpleNamespace(key='=control/aaaa', task=engine, moved=False, id='aaaa')
+    control = SimpleNamespace(key='=control/aaaa', task=engine, moved=False, id='aaaa', stopping=0)
     server = TaskServer.__new__(TaskServer)
     server._engines_stopping = set()
     server._task_control = {control.key: control}

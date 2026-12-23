@@ -6713,6 +6713,42 @@ def test_a_share_split_by_in_flight_time_follows_a_version_move(fake_psutil, mon
     assert _by_version(tm) == {1: (pytest.approx(0.3), 1), 2: (pytest.approx(0.1), 1)}
 
 
+@pytest.mark.parametrize('sampled', [True, False], ids=['sampled', 'unsampled-end'])
+def test_a_version_that_ran_after_the_last_sample_pays_none_of_it(fake_psutil, monkeypatch, sampled):
+    """Version 1 up to a sample, version 2 after it, then back: an end with no sample charges version 1 alone."""
+    tm, key = _moving_metrics(fake_psutil, {})
+    record = tm._record(key)
+    tm.open_binding(key, _usage(1, version=1))
+    record.window_ms += 1000.0
+    record.measured_ms = record.window_ms  # as the sample leaves it
+    _busy_cpu(tm, 100.0)
+    record.measured_ms = 1000.0
+    tm.open_binding(key, _usage(2, version=2))
+    record.window_ms += 1000.0
+    tm.open_binding(key, _usage(3, version=1))
+    if sampled:
+        tm._accumulate_sample(0.0, busy=False)
+    tm._end_unmeasured = not sampled
+    _report(tm, monkeypatch)
+    split = {version: tokens for version, (tokens, _) in _by_version(tm).items()}
+    assert split == {1: pytest.approx(0.05 if sampled else 0.1), 2: pytest.approx(0.05 if sampled else 0.0)}
+
+
+@pytest.mark.asyncio
+async def test_a_run_removed_before_its_first_report_still_names_its_publication(fake_psutil, mock_billing_rates):
+    """The control is registered when monitoring starts, and gone by the only report."""
+    tm, status = _make_metrics(fake_psutil)
+    tm.org_id = 'org-1'
+    answers = [_usage(1, version=3)]
+    tm._publication = lambda: answers.pop(0) if answers else None
+    tm.start_monitoring()
+    try:
+        status.tokens.cpu_utilization = 1.0
+        assert tm._prepare_report(bill_cpu=False).context['version'] == 3
+    finally:
+        tm._monitoring_task.cancel()
+
+
 def test_an_unattended_runs_debit_names_its_publication_to_the_last_report(fake_psutil, mock_billing_rates):
     """What a run-now or a schedule cost is the owner's debit alone, so the debit carries the publication."""
     tm, status = _make_metrics(fake_psutil)
