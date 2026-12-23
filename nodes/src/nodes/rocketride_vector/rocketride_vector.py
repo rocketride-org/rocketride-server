@@ -63,6 +63,7 @@ from rocketlib import warning
 from ai.common.schema import Doc, DocFilter, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE
+from ai.doors.backend import MAX_REQUEST_BYTES
 
 from .IValidator import table_problem
 
@@ -99,11 +100,12 @@ OPTIONAL_CHUNK_FIELDS = ('vectorSize', 'modelName')
 # MAX_UPSERT_CHUNKS); a larger batch is written in slices of at most this many.
 UPSERT_MAX_CHUNKS = 25_000
 
-# The estimated wire bytes one upsert slice may hold. A door frame holds at most
-# 65 MiB (ai.doors MAX_FRAME); the estimate below is close but not exact
-# (the request's envelope and any re-encoding on the way are not counted), so a
-# slice is kept to 48 MiB to stay clear of the frame limit.
-UPSERT_TARGET_BYTES = 48 * 1024 * 1024
+# The estimated wire bytes one upsert slice may hold. The server refuses a door
+# request whose arguments are over MAX_REQUEST_BYTES (ai.doors.service), and
+# nothing of a refused request runs. The estimate below is close but not exact
+# (the request's envelope is not counted), so a slice is kept to three quarters
+# of the server's own limit: when the limit changes, the slices follow it.
+UPSERT_TARGET_BYTES = MAX_REQUEST_BYTES * 3 // 4
 
 # The bytes a chunk's JSON spends on the embedding's key, quotes and separators,
 # which the estimate adds to the packed vector and the other fields.

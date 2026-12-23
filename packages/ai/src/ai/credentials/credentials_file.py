@@ -1018,6 +1018,95 @@ class _Doc:
         return json.dumps(content, indent=2).encode('utf-8') + b'\n'
 
 
+def _list_doc(
+    doc: _Doc,
+    *,
+    org_id: Optional[str] = None,
+    scope_kind: Optional[str] = None,
+    scope_id: Optional[str] = None,
+    provider: Optional[str] = None,
+    name: Optional[str] = None,
+    status: Optional[str] = None,
+) -> List[StoredAccount]:
+    """Filter one immutable document's accounts by every non-None filter."""
+    wanted = {
+        field: value
+        for field, value in (
+            ('org_id', org_id),
+            ('scope_kind', scope_kind),
+            ('scope_id', scope_id),
+            ('provider', provider),
+            ('name', name),
+            ('status', status),
+        )
+        if value is not None
+    }
+    return [_stored(account) for account in doc.accounts if all(account[f] == v for f, v in wanted.items())]
+
+
+def _named_doc(
+    doc: _Doc, *, org_id: str, levels: Sequence[Tuple[str, str]], provider: str, name: str
+) -> Optional[AccountRef]:
+    """The account of one provider a name finds in one immutable document, at the first level that holds one."""
+    if is_internal_type(provider):
+        return None
+    try:
+        key = name_key(clean_name(name))
+    except ValueError:
+        return None
+    for kind, owner in levels:
+        account = doc.by_identity.get((org_id, kind, owner, provider, key))
+        if account is not None:
+            return _account_ref(account)
+    return None
+
+
+class _FileSnapshot:
+    """
+    Point-in-time read-only view of one immutable ``_Doc`` snapshot.
+
+    Captured once under ``FileKeyringBackend._lock`` so multi-step reads (such
+    as listing visible scope layers and then looking up which of them the
+    caller's own lookup by name finds) observe one consistent keyring version
+    with a single ``os.stat()``.
+    """
+
+    def __init__(self, doc: _Doc) -> None:
+        self._doc = doc
+
+    def list(
+        self,
+        *,
+        org_id: Optional[str] = None,
+        scope_kind: Optional[str] = None,
+        scope_id: Optional[str] = None,
+        provider: Optional[str] = None,
+        name: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[StoredAccount]:
+        """The accounts in this snapshot that match every filter given."""
+        return _list_doc(
+            self._doc,
+            org_id=org_id,
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            provider=provider,
+            name=name,
+            status=status,
+        )
+
+    def named(
+        self,
+        *,
+        org_id: str,
+        levels: Sequence[Tuple[str, str]],
+        provider: str,
+        name: str,
+    ) -> Optional[AccountRef]:
+        """The account of one provider a name finds in this snapshot, as :meth:`FileKeyringBackend.named` finds it."""
+        return _named_doc(self._doc, org_id=org_id, levels=levels, provider=provider, name=name)
+
+
 # =============================================================================
 # The backend
 # =============================================================================
@@ -1127,19 +1216,9 @@ class FileKeyringBackend:
         Raises:
             CredentialsFileError: The keyring file cannot be read or is corrupt.
         """
-        if is_internal_type(provider):
-            return None
-        try:
-            key = name_key(clean_name(name))
-        except ValueError:
-            return None
         with self._lock:
             doc = self._current()
-        for kind, owner in levels:
-            account = doc.by_identity.get((org_id, kind, owner, provider, key))
-            if account is not None:
-                return _account_ref(account)
-        return None
+        return _named_doc(doc, org_id=org_id, levels=levels, provider=provider, name=name)
 
     def secret(self, row_id: str) -> str:
         """
@@ -1492,21 +1571,36 @@ class FileKeyringBackend:
         Raises:
             CredentialsFileError: The keyring file cannot be read or is corrupt.
         """
-        wanted = {
-            field: value
-            for field, value in (
-                ('org_id', org_id),
-                ('scope_kind', scope_kind),
-                ('scope_id', scope_id),
-                ('provider', provider),
-                ('name', name),
-                ('status', status),
-            )
-            if value is not None
-        }
         with self._lock:
             doc = self._current()
-        return [_stored(account) for account in doc.accounts if all(account[f] == v for f, v in wanted.items())]
+        return _list_doc(
+            doc,
+            org_id=org_id,
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            provider=provider,
+            name=name,
+            status=status,
+        )
+
+    def snapshot(self) -> _FileSnapshot:
+        """
+        Capture one point-in-time read-only snapshot of the keyring.
+
+        Multi-step reads (such as listing every visible scope layer and each
+        row's ``used`` lookup by name) call this once so every step observes
+        the same document version under concurrent writes.
+
+        Returns:
+            A read-only view implementing ``list`` and ``named`` over the
+            captured immutable document.
+
+        Raises:
+            CredentialsFileError: The keyring file cannot be read or is corrupt.
+        """
+        with self._lock:
+            doc = self._current()
+        return _FileSnapshot(doc)
 
     # -------------------------------------------------------------------------
     # Reading

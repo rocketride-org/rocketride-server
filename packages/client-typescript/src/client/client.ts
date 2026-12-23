@@ -53,8 +53,18 @@ const NO_AUTH_HINT =
 // Global counter for generating unique client IDs
 let clientId = 0;
 
+/**
+ * Per-client SSE pipe session generation: bumped whenever callbacks are cleared
+ * (logout, detach, disconnect, transport replacement) so an in-flight `DataPipe.open()`
+ * from an earlier session cannot re-insert stale callbacks after cleanup.
+ */
+const ssePipeSessions = new WeakMap<RocketRideClient, number>();
+
 /** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
 const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
+
+/** Bytes per file-upload write chunk in `sendFiles()` (1 MiB, matching Python `send_files()`). */
+const UPLOAD_CHUNK_SIZE = 1024 * 1024;
 
 /** The longest wait between two asks for a refused monitor restore (R403). */
 const MONITOR_RESTORE_RETRY_MAX_MS = 30_000;
@@ -320,6 +330,7 @@ export class DataPipe {
 			throw new Error('Pipe already opened');
 		}
 
+		const pipeSession = ssePipeSessions.get(this._client) ?? 0;
 		const request = this._client.buildRequest('rrext_process', {
 			arguments: {
 				subcommand: 'open',
@@ -377,8 +388,10 @@ export class DataPipe {
 					throw new PipeException({ message: msg });
 				}
 			}
-			this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
-			this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
+			if ((ssePipeSessions.get(this._client) ?? 0) === pipeSession) {
+				this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
+				this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
+			}
 		}
 
 		// Only mark opened after the server-side pipe is fully consistent (including SSE setup).
@@ -836,6 +849,8 @@ interface LoginLifecycleOperation {
 export class RocketRideClient extends DAPClient {
 	private _uri!: string;
 	private _apikey?: string;
+	/** The newest account pushed while a login waits for its answer, applied once that login stores it. */
+	private _loginPush?: ConnectResult;
 	private _wsPath?: string;
 	private _env: Record<string, string>;
 	private _setEnvKey?: string;
@@ -1411,6 +1426,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	protected _onTransportEpochInvalidated(epoch: number, reason: Error): void {
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		super._onTransportEpochInvalidated(epoch, reason);
 	}
 
@@ -1523,6 +1539,7 @@ export class RocketRideClient extends DAPClient {
 			if (this._clientDisplayName) authArguments.clientName = this._clientDisplayName;
 			if (this._clientDisplayVersion) authArguments.clientVersion = this._clientDisplayVersion;
 
+			this._loginPush = undefined;
 			operation.authRequestSent = true;
 			const response = await this.request({ type: 'request', command: 'auth', seq: 0, arguments: authArguments }, timeout);
 			this._assertCurrentOperation(operation);
@@ -1544,6 +1561,11 @@ export class RocketRideClient extends DAPClient {
 			this._authenticated = true;
 			this._desiredState = 'authenticated';
 			this._apikey = result.userToken || operation.credentialKey;
+			// A push that arrived while the answer was on its way, by the rules of any push; only this user's
+			// Set by onEvent while the answer was awaited: the cast stops the narrowing to the undefined set above
+			const pushed = this._loginPush as ConnectResult | undefined;
+			this._loginPush = undefined;
+			if (pushed && pushed.userId === result.userId) this._accountPushed(pushed);
 			operation.accepted = true;
 			if (operation.priority === 'foreground') this._currentReconnectDelay = 250;
 
@@ -1554,6 +1576,7 @@ export class RocketRideClient extends DAPClient {
 			const error = this._operationTerminalError(operation, caught);
 			// A refusal of the login that is still the client's: the server ends that connection
 			const refused = error instanceof AuthenticationException && this._isCurrentOperation(operation) && !operation.cancellationReason;
+			if (this._isCurrentOperation(operation)) this._loginPush = undefined;
 			if (this._isCurrentOperation(operation) && !operation.cancellationReason) {
 				this._authenticated = false;
 				this._connectResult = undefined;
@@ -1769,6 +1792,7 @@ export class RocketRideClient extends DAPClient {
 	private async _detach(deauthenticate: boolean): Promise<void> {
 		this._clearReconnectTimer();
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const operation = this._lifecycleOperation;
 		const ownerGeneration = this._lifecycleGeneration;
 		const inFlight = Boolean(operation && !operation.settled);
@@ -1836,6 +1860,7 @@ export class RocketRideClient extends DAPClient {
 		this._clearReconnectTimer();
 		// No restore retry or reconcile may ask after the deauth (the server ends an unauthenticated socket that does) (R403)
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const operation = this._lifecycleOperation;
 		const endpoint = operation?.endpoint ?? this._uri;
 		const wasAuthenticated = this._authenticated;
@@ -2295,7 +2320,7 @@ export class RocketRideClient extends DAPClient {
 			pipelineTraceLevel?: PipelineTraceLevel;
 			/** Optional display name for the task (e.g. shown in dashboard). */
 			name?: string;
-			/** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
+			/** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. Passing one warns on the console and is named in the result's `ignored`. */
 			env?: Record<string, string>;
 			/** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
 			appId?: string;
@@ -2305,7 +2330,8 @@ export class RocketRideClient extends DAPClient {
 			sentFrom?: string;
 		} = {}
 	): Promise<Record<string, unknown> & { token: string; credentials?: Record<string, NodeConnection> }> {
-		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, appId, app, sentFrom } = options;
+		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, env, appId, app, sentFrom } = options;
+		const envIgnored = Object.keys(env ?? {}).length > 0;
 
 		// An untyped caller's team would be dropped and the run started on their own rung
 		refuseTeamOption((options as Record<string, unknown>).team, TEAM_OPTION_RETIRED_START);
@@ -2321,6 +2347,11 @@ export class RocketRideClient extends DAPClient {
 			throw new Error('Pass exactly one of pipeline, filepath or app');
 		} else if (!pipeline && !filepath) {
 			throw new Error('Pipeline configuration or file path is required and must be specified');
+		}
+
+		// On stderr, so it never mixes with what a program prints; no name or value of env is shown
+		if (envIgnored) {
+			console.warn('use({ env }) is ignored: a pipeline reads no environment. Type the value into the node, or use an Agent Connection.');
 		}
 
 		let pipelineConfig: PipelineConfig | undefined;
@@ -2396,7 +2427,7 @@ export class RocketRideClient extends DAPClient {
 			const body = await this.call('execute', arguments_);
 
 			// Extract and validate response: the token slot carries the control id
-			const responseBody = body || {};
+			let responseBody = body || {};
 			const controlId = responseBody.token as string;
 
 			if (!controlId) {
@@ -2404,6 +2435,8 @@ export class RocketRideClient extends DAPClient {
 			}
 
 			this.debugMessage(`Pipeline execution started successfully, control id: ${controlId}`);
+			// It is never sent, so the server cannot name it
+			if (envIgnored) responseBody = { ...responseBody, ignored: [...((responseBody.ignored as string[] | undefined) ?? []), 'env'] };
 
 			// Type assertion to ensure token is present
 			return responseBody as Record<string, unknown> & { token: string; credentials?: Record<string, NodeConnection> };
@@ -3110,26 +3143,94 @@ export class RocketRideClient extends DAPClient {
 					upload_time: 0,
 				});
 
-				// Step 3: Transfer data in chunks
+				// Step 3: Transfer data in ~1 MiB chunks (matching Python send_files()).
+				// Slice oversized chunks (e.g. Node File.stream() yielding the whole buffer at once)
+				// and coalesce tiny chunks (e.g. 64 KiB stream reads) so every pipe.write() is <= 1 MiB.
+				const writeChunk = async (chunk: Uint8Array): Promise<void> => {
+					await pipe!.write(chunk);
+					bytesUploaded += chunk.length;
+
+					// Send progress updates during transfer
+					sendUploadEvent({
+						action: 'write',
+						filepath: file.name,
+						bytes_sent: bytesUploaded,
+						file_size: fileSize,
+						upload_time: (Date.now() - startTime) / 1000,
+					});
+				};
+
+				const flushPending = async (parts: Uint8Array[], totalBytes: number): Promise<void> => {
+					if (totalBytes === 0) return;
+					if (parts.length === 1) {
+						await writeChunk(parts[0]!);
+						return;
+					}
+					const merged = new Uint8Array(totalBytes);
+					let pos = 0;
+					for (const part of parts) {
+						merged.set(part, pos);
+						pos += part.length;
+					}
+					await writeChunk(merged);
+				};
+
 				const reader = file.stream().getReader();
+				let streamDone = false;
+				let pendingParts: Uint8Array[] = [];
+				let pendingBytes = 0;
 				try {
 					while (true) {
 						const { done, value } = await reader.read();
-						if (done) break;
+						if (done) {
+							streamDone = true;
+							break;
+						}
+						if (!value || value.length === 0) continue;
 
-						await pipe.write(value);
-						bytesUploaded += value.length;
+						let offset = 0;
 
-						// Send progress updates during transfer
-						sendUploadEvent({
-							action: 'write',
-							filepath: file.name,
-							bytes_sent: bytesUploaded,
-							file_size: fileSize,
-							upload_time: (Date.now() - startTime) / 1000,
-						});
+						// Top off any partial chunk buffered from earlier small reads.
+						if (pendingBytes > 0) {
+							const take = Math.min(UPLOAD_CHUNK_SIZE - pendingBytes, value.length);
+							pendingParts.push(take === value.length ? value : value.subarray(0, take));
+							pendingBytes += take;
+							offset += take;
+							if (pendingBytes === UPLOAD_CHUNK_SIZE) {
+								const partsToFlush = pendingParts;
+								const bytesToFlush = pendingBytes;
+								pendingParts = [];
+								pendingBytes = 0;
+								await flushPending(partsToFlush, bytesToFlush);
+							}
+						}
+
+						// Emit full 1 MiB slices directly without copying.
+						while (value.length - offset >= UPLOAD_CHUNK_SIZE) {
+							const slice = offset === 0 && value.length === UPLOAD_CHUNK_SIZE ? value : value.subarray(offset, offset + UPLOAD_CHUNK_SIZE);
+							await writeChunk(slice);
+							offset += UPLOAD_CHUNK_SIZE;
+						}
+
+						// Keep any trailing < 1 MiB remainder for coalescing with the next read or EOF.
+						if (offset < value.length) {
+							const rem = offset === 0 ? value : value.subarray(offset);
+							pendingParts.push(rem);
+							pendingBytes += rem.length;
+						}
+					}
+
+					if (pendingBytes > 0) {
+						const partsToFlush = pendingParts;
+						const bytesToFlush = pendingBytes;
+						pendingParts = [];
+						pendingBytes = 0;
+						await flushPending(partsToFlush, bytesToFlush);
 					}
 				} finally {
+					if (!streamDone) {
+						await reader.cancel().catch(() => {});
+					}
 					reader.releaseLock();
 				}
 
@@ -3335,6 +3436,22 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
+	 * Keep a pushed account (`apaext_account`) as the signed-in one. What the
+	 * server does is said once, at login: a refresh of the account keeps it.
+	 * The pushed userToken is blank by design, and a blank one never replaces
+	 * the signed-in one.
+	 */
+	private _accountPushed(pushed: ConnectResult): void {
+		const signedIn = this._connectResult;
+		this._connectResult = { ...pushed, serverFeatures: signedIn?.serverFeatures };
+		if (!pushed.userToken && signedIn?.userToken !== undefined) this._connectResult.userToken = signedIn.userToken;
+		// The key comes from the push itself, never from the account a caller was given
+		if (pushed.userToken) {
+			this._apikey = pushed.userToken;
+		}
+	}
+
+	/**
 	 * Handle incoming events from the RocketRide server.
 	 */
 	async onEvent(message: DAPMessage): Promise<void> {
@@ -3350,11 +3467,12 @@ export class RocketRideClient extends DAPClient {
 
 		// Update cached ConnectResult when the server pushes a full account refresh
 		if (eventType === 'apaext_account') {
-			// What the server does is said once, at login: a refresh of the account keeps it
-			this._connectResult = { ...(eventBody as unknown as ConnectResult), serverFeatures: this._connectResult?.serverFeatures };
-			if (this._connectResult?.userToken) {
-				this._apikey = this._connectResult.userToken;
-			}
+			const pushed = eventBody as unknown as ConnectResult;
+			// A login waiting for its answer applies the newest push once it has stored the answer:
+			// applied now, the answer would replace it
+			const login = this._lifecycleOperation;
+			if (login && login.authRequestSent && !login.accepted && !login.settled) this._loginPush = pushed;
+			else this._accountPushed(pushed);
 		}
 
 		// Dispatch pipe-scoped SSE events to the registered DataPipe callback,
@@ -3441,6 +3559,7 @@ export class RocketRideClient extends DAPClient {
 	async onDisconnected(reason: string, hasError: boolean): Promise<void> {
 		// The next login restores every monitor, so no restore retry or reconcile outlives the connection (R403)
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const ownerGeneration = this._lifecycleGeneration;
 		const operation = this._lifecycleOperation;
 		if (operation && this._isCurrentOperation(operation) && !operation.cancellationReason) {
@@ -3667,6 +3786,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async addMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
+		if (types.length === 0) return;
 		let refCounts = this._monitorKeys.get(keyStr);
 		if (!refCounts) {
 			refCounts = new Map();
@@ -3730,6 +3850,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async removeMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
+		if (types.length === 0) return;
 		const refCounts = this._monitorKeys.get(keyStr);
 		// A setEvents replacement of the key in flight replays this remove if it is refused
 		const journal = this._setEventsJournals.get(keyStr);
@@ -4019,6 +4140,16 @@ export class RocketRideClient extends DAPClient {
 		this._monitorOverlapped.clear();
 		this._monitorAcked.clear();
 		this._cancelMonitorRetries();
+	}
+
+	/**
+	 * Clears all open DataPipe SSE callbacks when a session or transport ends
+	 * (the server tears down open pipes on disconnect, detach, and logout).
+	 */
+	private _clearSsePipeCallbacks(): void {
+		ssePipeSessions.set(this, (ssePipeSessions.get(this) ?? 0) + 1);
+		this._ssePipeCallbacks.clear();
+		this._sseTraceCallbacks.clear();
 	}
 
 	/**
@@ -4959,7 +5090,8 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Wait for one app version's server build to finish — deploying returns
 	 * at once with `buildStatus: 'queued'`, and publish/submit/serve all
-	 * gate on a finished ('ok') build. Polls the version rail.
+	 * gate on a finished ('ok') build. Polls the version rail. A version with
+	 * no build at all (a pipeline) has nothing to wait for.
 	 *
 	 * @param appId - App id
 	 * @param registryVersion - Registry version number from the rail
@@ -4967,8 +5099,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.intervalMs - Poll interval (default 3 seconds)
 	 * @param options.onStatus - Called whenever the build status changes, without being awaited
 	 *   (an async one's rejection is reported on the debug channel)
-	 * @returns The version's rail entry once its build is 'ok'
-	 * @throws Error when the build failed, the version is unknown, or the wait timed out
+	 * @returns The version's rail entry once its build is 'ok', or at once when it has no build
+	 * @throws Error when the build or the deploy failed, the version is unknown, or the wait timed out
 	 */
 	async waitForAppBuild(appId: string, registryVersion: number, options: { timeoutMs?: number; intervalMs?: number; onStatus?: (status: string) => void } = {}): Promise<Awaited<ReturnType<RocketRideClient['listDeployments']>>[number]> {
 		const deadline = Date.now() + (options.timeoutMs ?? 10 * 60 * 1000);
@@ -4981,12 +5113,14 @@ export class RocketRideClient extends DAPClient {
 				// Not awaited: an async hook's rejection is observed and reported, never left unhandled
 				if (options.onStatus) observeRejection(options.onStatus(lastStatus), (reason) => this.debugMessage(`Error in user onStatus handler: ${reason}`));
 			}
-			if (row.buildStatus === 'ok') return row;
-			if (row.buildStatus === 'failed' || row.state === 'failed') {
+			if (row.buildStatus === 'failed') {
 				throw new Error(`Version ${registryVersion} of ${appId} failed its server build — read it with buildLog(appId, ${registryVersion})`);
 			}
+			// It never reached a build, so there is no log to read
+			if (row.state === 'failed') throw new Error(`Version ${registryVersion} of ${appId} failed to deploy — deploy it again`);
+			if (row.buildStatus === 'ok' || !row.buildStatus) return row;
 			if (Date.now() >= deadline) {
-				throw new Error(`Timed out waiting for version ${registryVersion} of ${appId} to build (status '${row.buildStatus || 'unknown'}')`);
+				throw new Error(`Timed out waiting for version ${registryVersion} of ${appId} to build (status '${row.buildStatus}')`);
 			}
 			await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? 3000));
 		}
