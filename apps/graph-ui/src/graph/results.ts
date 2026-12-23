@@ -244,13 +244,13 @@ export function truncationText(truncation: ITruncation): string | null {
 
 /**
  * The sentence for a table without rows. The node drops the row that passes a
- * cap, so a cut result without rows had a first row that passed it alone.
+ * cap, so a cut reply that kept no rows had a first row that passed it alone.
  *
  * @param truncation - From truncationOf.
  * @returns The sentence.
  */
 export function emptyText(truncation: ITruncation): string {
-	return truncation.truncated ? `The first row alone passed the node's ${capNoun(truncation.by)} cap, so it was dropped.` : 'The query returned no rows.';
+	return truncation.truncated && truncation.shown === 0 ? `The first row alone passed the node's ${capNoun(truncation.by)} cap, so it was dropped.` : 'The query returned no rows.';
 }
 
 // =============================================================================

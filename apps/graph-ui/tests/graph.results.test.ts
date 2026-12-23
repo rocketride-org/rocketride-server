@@ -146,6 +146,9 @@ describe('truncation', () => {
 		const dropped = ['nodes', 'relationships'].map((by) => emptyText(resolveResult(reply({ rows: [], truncated: true, truncated_by: by })).truncation));
 		assert.deepEqual(dropped, ['graph node', 'relationship'].map((noun) => `The first row alone passed the node's ${noun} cap, so it was dropped.`));
 		assert.equal(emptyText(resolveResult(reply({ rows: [] })).truncation), 'The query returned no rows.');
+		// The grid shows the same sentence when a search hides every row of a cut result.
+		const kept = resolveResult(reply({ rows: [{ n: 1 }], truncated: true, truncated_by: 'nodes' }));
+		assert.equal(emptyText(kept.truncation), 'The query returned no rows.');
 	});
 
 	it('does not flag a whole result', () => {
