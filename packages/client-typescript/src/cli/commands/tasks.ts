@@ -388,17 +388,20 @@ export function registerTaskCommands(program: Command): void {
 				const startTime = Date.now();
 				let results: UPLOAD_RESULT[];
 				try {
-					const fileObjects = validFiles.map((filePath) => {
-						const stats = fs.statSync(filePath);
-						const content = fs.readFileSync(filePath);
-						return {
-							file: new File([content], path.basename(filePath), {
-								type: guessMimeType(filePath),
-								lastModified: stats.mtimeMs,
-							}),
-							objinfo: { filepath: filePath, size: stats.size },
-						};
-					});
+					const fileObjects = await Promise.all(
+						validFiles.map(async (filePath) => {
+							const stats = fs.statSync(filePath);
+							// Prefer a disk-backed Blob so large files stream in 1 MiB chunks without loading into RAM
+							const part: BlobPart = typeof fs.openAsBlob === 'function' ? await fs.openAsBlob(filePath, { type: guessMimeType(filePath) }) : fs.readFileSync(filePath);
+							return {
+								file: new File([part], path.basename(filePath), {
+									type: guessMimeType(filePath),
+									lastModified: stats.mtimeMs,
+								}),
+								objinfo: { filepath: filePath, size: stats.size },
+							};
+						})
+					);
 					results = await client.sendFiles(fileObjects, taskToken!, maxConcurrent);
 				} finally {
 					// step: in a finally so a failed read or send never strands it, clean up

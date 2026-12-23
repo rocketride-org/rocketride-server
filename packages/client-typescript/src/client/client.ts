@@ -54,8 +54,18 @@ const NO_AUTH_HINT =
 // Global counter for generating unique client IDs
 let clientId = 0;
 
+/**
+ * Per-client SSE pipe session generation: bumped whenever callbacks are cleared
+ * (logout, detach, disconnect, transport replacement) so an in-flight `DataPipe.open()`
+ * from an earlier session cannot re-insert stale callbacks after cleanup.
+ */
+const ssePipeSessions = new WeakMap<RocketRideClient, number>();
+
 /** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
 const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
+
+/** Bytes per file-upload write chunk in `sendFiles()` (1 MiB, matching Python `send_files()`). */
+const UPLOAD_CHUNK_SIZE = 1024 * 1024;
 
 /** The longest wait between two asks for a refused monitor restore (R403). */
 const MONITOR_RESTORE_RETRY_MAX_MS = 30_000;
@@ -327,6 +337,7 @@ export class DataPipe {
 			throw new Error('Pipe already opened');
 		}
 
+		const pipeSession = ssePipeSessions.get(this._client) ?? 0;
 		const request = this._client.buildRequest('rrext_process', {
 			arguments: {
 				subcommand: 'open',
@@ -384,8 +395,10 @@ export class DataPipe {
 					throw new PipeException({ message: msg });
 				}
 			}
-			this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
-			this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
+			if ((ssePipeSessions.get(this._client) ?? 0) === pipeSession) {
+				this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
+				this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
+			}
 		}
 
 		// Only mark opened after the server-side pipe is fully consistent (including SSE setup).
@@ -1420,6 +1433,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	protected _onTransportEpochInvalidated(epoch: number, reason: Error): void {
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		super._onTransportEpochInvalidated(epoch, reason);
 	}
 
@@ -1785,6 +1799,7 @@ export class RocketRideClient extends DAPClient {
 	private async _detach(deauthenticate: boolean): Promise<void> {
 		this._clearReconnectTimer();
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const operation = this._lifecycleOperation;
 		const ownerGeneration = this._lifecycleGeneration;
 		const inFlight = Boolean(operation && !operation.settled);
@@ -1852,6 +1867,7 @@ export class RocketRideClient extends DAPClient {
 		this._clearReconnectTimer();
 		// No restore retry or reconcile may ask after the deauth (the server ends an unauthenticated socket that does) (R403)
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const operation = this._lifecycleOperation;
 		const endpoint = operation?.endpoint ?? this._uri;
 		const wasAuthenticated = this._authenticated;
@@ -3164,10 +3180,12 @@ export class RocketRideClient extends DAPClient {
 					upload_time: 0,
 				});
 
-				// Step 3: Transfer data (keep application/json as one logical value —
-				// using writeStreamed over STREAM_CHUNK when supported, or one pipe.write
-				// when it fits the transport limit — and refuse oversized JSON instead of
-				// splitting it across ordinary pipe.write calls)
+				// Step 3: Transfer data. Keep application/json as one logical value (writeStreamed
+				// over STREAM_CHUNK when supported, or one pipe.write when it fits the transport
+				// limit; oversized JSON was refused above). Everything else goes in ~1 MiB chunks
+				// (matching Python send_files()): slice oversized chunks (e.g. Node File.stream()
+				// yielding the whole buffer at once) and coalesce tiny ones (e.g. 64 KiB stream
+				// reads) so every pipe.write() is <= 1 MiB.
 				const emitWriteProgress = (): void => {
 					sendUploadEvent({
 						action: 'write',
@@ -3176,6 +3194,11 @@ export class RocketRideClient extends DAPClient {
 						file_size: effectiveSize,
 						upload_time: (Date.now() - startTime) / 1000,
 					});
+				};
+				const writeChunk = async (chunk: Uint8Array): Promise<void> => {
+					await pipe!.write(chunk);
+					bytesUploaded += chunk.length;
+					emitWriteProgress();
 				};
 				if (jsonPayload) {
 					if (jsonPayload.length > 0) {
@@ -3188,17 +3211,77 @@ export class RocketRideClient extends DAPClient {
 						emitWriteProgress();
 					}
 				} else {
+					const flushPending = async (parts: Uint8Array[], totalBytes: number): Promise<void> => {
+						if (totalBytes === 0) return;
+						if (parts.length === 1) {
+							await writeChunk(parts[0]!);
+							return;
+						}
+						const merged = new Uint8Array(totalBytes);
+						let pos = 0;
+						for (const part of parts) {
+							merged.set(part, pos);
+							pos += part.length;
+						}
+						await writeChunk(merged);
+					};
+
 					const reader = file.stream().getReader();
+					let streamDone = false;
+					let pendingParts: Uint8Array[] = [];
+					let pendingBytes = 0;
 					try {
 						while (true) {
 							const { done, value } = await reader.read();
-							if (done) break;
+							if (done) {
+								streamDone = true;
+								break;
+							}
+							if (!value || value.length === 0) continue;
 
-							await pipe.write(value);
-							bytesUploaded += value.length;
-							emitWriteProgress();
+							let offset = 0;
+
+							// Top off any partial chunk buffered from earlier small reads.
+							if (pendingBytes > 0) {
+								const take = Math.min(UPLOAD_CHUNK_SIZE - pendingBytes, value.length);
+								pendingParts.push(take === value.length ? value : value.subarray(0, take));
+								pendingBytes += take;
+								offset += take;
+								if (pendingBytes === UPLOAD_CHUNK_SIZE) {
+									const partsToFlush = pendingParts;
+									const bytesToFlush = pendingBytes;
+									pendingParts = [];
+									pendingBytes = 0;
+									await flushPending(partsToFlush, bytesToFlush);
+								}
+							}
+
+							// Emit full 1 MiB slices directly without copying.
+							while (value.length - offset >= UPLOAD_CHUNK_SIZE) {
+								const slice = offset === 0 && value.length === UPLOAD_CHUNK_SIZE ? value : value.subarray(offset, offset + UPLOAD_CHUNK_SIZE);
+								await writeChunk(slice);
+								offset += UPLOAD_CHUNK_SIZE;
+							}
+
+							// Keep any trailing < 1 MiB remainder for coalescing with the next read or EOF.
+							if (offset < value.length) {
+								const rem = offset === 0 ? value : value.subarray(offset);
+								pendingParts.push(rem);
+								pendingBytes += rem.length;
+							}
+						}
+
+						if (pendingBytes > 0) {
+							const partsToFlush = pendingParts;
+							const bytesToFlush = pendingBytes;
+							pendingParts = [];
+							pendingBytes = 0;
+							await flushPending(partsToFlush, bytesToFlush);
 						}
 					} finally {
+						if (!streamDone) {
+							await reader.cancel().catch(() => {});
+						}
 						reader.releaseLock();
 					}
 				}
@@ -3536,6 +3619,7 @@ export class RocketRideClient extends DAPClient {
 	async onDisconnected(reason: string, hasError: boolean): Promise<void> {
 		// The next login restores every monitor, so no restore retry or reconcile outlives the connection (R403)
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const ownerGeneration = this._lifecycleGeneration;
 		const operation = this._lifecycleOperation;
 		if (operation && this._isCurrentOperation(operation) && !operation.cancellationReason) {
@@ -3762,6 +3846,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async addMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
+		if (types.length === 0) return;
 		let refCounts = this._monitorKeys.get(keyStr);
 		if (!refCounts) {
 			refCounts = new Map();
@@ -3825,6 +3910,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async removeMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
+		if (types.length === 0) return;
 		const refCounts = this._monitorKeys.get(keyStr);
 		// A setEvents replacement of the key in flight replays this remove if it is refused
 		const journal = this._setEventsJournals.get(keyStr);
@@ -4114,6 +4200,16 @@ export class RocketRideClient extends DAPClient {
 		this._monitorOverlapped.clear();
 		this._monitorAcked.clear();
 		this._cancelMonitorRetries();
+	}
+
+	/**
+	 * Clears all open DataPipe SSE callbacks when a session or transport ends
+	 * (the server tears down open pipes on disconnect, detach, and logout).
+	 */
+	private _clearSsePipeCallbacks(): void {
+		ssePipeSessions.set(this, (ssePipeSessions.get(this) ?? 0) + 1);
+		this._ssePipeCallbacks.clear();
+		this._sseTraceCallbacks.clear();
 	}
 
 	/**

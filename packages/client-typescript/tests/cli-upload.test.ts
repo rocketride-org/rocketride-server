@@ -670,6 +670,30 @@ describe('rocketride start and upload: --threads default and explicit flag', () 
 	});
 });
 
+describe('rocketride upload: streams files lazily from disk (R15-C07-03-b1)', () => {
+	it('does not call fs.readFileSync when fs.openAsBlob is available', async () => {
+		const sample = write('sample.bin', 'hello streamed upload');
+		const nodeFs: typeof fs = require('fs');
+		const readFileSyncSpy = jest.spyOn(nodeFs, 'readFileSync');
+		let receivedContent = '';
+		jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			return {
+				sendFiles: jest.fn(async (files: Array<{ file: File; objinfo: { filepath: string; size: number } }>) => {
+					receivedContent = await files[0].file.text();
+					return files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }));
+				}),
+				terminate: jest.fn(async () => undefined),
+			} as unknown as RocketRideClient;
+		});
+
+		await upload(sample);
+
+		expect(process.exitCode).toBe(0);
+		expect(receivedContent).toBe('hello streamed upload');
+		expect(readFileSyncSpy).not.toHaveBeenCalledWith(sample);
+	});
+});
+
 describe('rocketride upload: --pipeline cleanup on file preparation failure', () => {
 	async function failPreparation(pipeline: Record<string, unknown>) {
 		const sample = write('sample.txt', 'hello');
