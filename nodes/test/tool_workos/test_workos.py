@@ -653,6 +653,87 @@ class TestTools:
         assert res['success'] is True
         assert res['id'] == 'user_in'
 
+    def test_user_get_with_allowlist_returns_embedded_user_without_second_request(self):
+        seen_paths: List[str] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            seen_paths.append(req.url.path)
+            if req.url.path == '/user_management/organization_memberships':
+                return httpx.Response(
+                    200,
+                    json={
+                        'data': [
+                            {
+                                'organization_id': 'org_allowed',
+                                'status': 'active',
+                                'user': _sample_user(user_id='user_in'),
+                            }
+                        ],
+                        'list_metadata': {},
+                    },
+                )
+            raise AssertionError(f'unexpected second request to {req.url.path}')
+
+        client, http_client = _make_client(handler, allowed_orgs=['org_allowed'])
+        inst = _make_instance(client)
+        try:
+            res = inst.workos_user_get({'user_id': 'user_in'})
+        finally:
+            http_client.close()
+
+        assert seen_paths == ['/user_management/organization_memberships']
+        assert res == {
+            'success': True,
+            'id': 'user_in',
+            'email': 'alice@acme.test',
+            'first_name': 'Alice',
+            'last_name': 'Smith',
+            'email_verified': True,
+            'created_at': '2026-01-01T00:00:00.000Z',
+            'updated_at': '2026-01-02T00:00:00.000Z',
+        }
+
+    @pytest.mark.parametrize(
+        'bad_embedded',
+        [
+            _sample_user(user_id='user_other'),
+            {'id': 'user_in', 'email': 'alice@acme.test'},
+        ],
+    )
+    def test_user_get_with_allowlist_ignores_mismatched_or_incomplete_embedded_user(self, bad_embedded):
+        seen_paths: List[str] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            seen_paths.append(req.url.path)
+            if req.url.path == '/user_management/organization_memberships':
+                return httpx.Response(
+                    200,
+                    json={
+                        'data': [
+                            {
+                                'organization_id': 'org_allowed',
+                                'status': 'active',
+                                'user': bad_embedded,
+                            }
+                        ],
+                        'list_metadata': {},
+                    },
+                )
+            if req.url.path == '/user_management/users/user_in':
+                return httpx.Response(200, json=_sample_user(user_id='user_in'))
+            raise AssertionError(f'unexpected call to {req.url.path}')
+
+        client, http_client = _make_client(handler, allowed_orgs=['org_allowed'])
+        inst = _make_instance(client)
+        try:
+            res = inst.workos_user_get({'user_id': 'user_in'})
+        finally:
+            http_client.close()
+
+        assert seen_paths == ['/user_management/organization_memberships', '/user_management/users/user_in']
+        assert res['success'] is True
+        assert res['id'] == 'user_in'
+
     def test_user_get_requires_user_id(self):
         client, http_client = _make_client(lambda req: httpx.Response(200, json={}))
         inst = _make_instance(client)

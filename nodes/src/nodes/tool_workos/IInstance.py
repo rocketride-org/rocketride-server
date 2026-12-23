@@ -174,8 +174,9 @@ class IInstance(IInstanceBase):
         description=(
             'Fetch a single WorkOS AuthKit user by ID. Returns id, email, first_name, '
             'last_name, email_verified, created_at, and updated_at. When an organization '
-            'allowlist is configured, performs a point-in-time membership check against '
-            'allowed organizations before fetching the user.'
+            'allowlist is configured, returns the embedded user from the matching membership '
+            'when present; otherwise falls back to a point-in-time membership check before '
+            'calling GET /user_management/users/{id}.'
         ),
     )
     def workos_user_get(self, args):

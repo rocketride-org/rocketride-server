@@ -341,6 +341,21 @@ def request(
 # ---------------------------------------------------------------------------
 
 
+_COMPLETE_USER_KEYS = ('id', 'email', 'first_name', 'last_name', 'email_verified', 'created_at', 'updated_at')
+
+
+def _extract_complete_embedded_user(membership: Mapping[str, Any], user_id: str) -> Optional[Mapping[str, Any]]:
+    """Return the membership's embedded ``user`` mapping when complete and matching ``user_id``."""
+    embedded = membership.get('user')
+    if not isinstance(embedded, Mapping):
+        return None
+    if embedded.get('id') != user_id:
+        return None
+    if not all(key in embedded for key in _COMPLETE_USER_KEYS):
+        return None
+    return embedded
+
+
 def _trim_user(raw: Mapping[str, Any], *, include_updated_at: bool = False) -> Dict[str, Any]:
     """Keep only non-sensitive identity fields for a WorkOS user."""
     out: Dict[str, Any] = {
@@ -552,29 +567,42 @@ class WorkOSClient:
         return {'users': users, 'after': _extract_after(body)}
 
     def user_get(self, user_id: str) -> Dict[str, Any]:
-        """Fetch a single AuthKit user by ID, enforcing a point-in-time allowlist check when set.
+        """Fetch a single AuthKit user by ID, scoping to ``workos.organizations`` when set.
 
-        WorkOS exposes no atomic org-scoped user-get endpoint, so when
-        ``workos.organizations`` is configured this method checks membership
-        before calling ``GET /user_management/users/{id}``.
+        When an allowlist is configured and the matching membership payload
+        already embeds the complete ``user`` object (matching ``user_id``),
+        that embedded object is trimmed and returned directly in the same
+        response so profile disclosure is bound to the membership evidence.
+
+        WorkOS exposes no atomic org-scoped ``GET /user_management/users/{id}``
+        endpoint. When the membership payload does not embed the full user
+        object, this method falls back to a **point-in-time** two-request
+        check (membership read followed by profile read): if the user's last
+        qualifying membership is removed between those requests (including
+        during a 429 retry on the profile request), that in-flight call can
+        still return the user's email and profile fields.
         """
         encoded_id = _encode_path_segment(user_id, 'user_id')
         cleaned_id = user_id.strip()
 
         if self.allowed_orgs:
-            if not self._user_in_allowed_orgs(cleaned_id):
+            membership = self._find_allowed_membership(cleaned_id)
+            if membership is None:
                 raise WorkOSAPIError(
                     404,
                     'not_found',
                     f'WorkOS API 404 (not_found): user was not found in the allowed organizations for the {self.environment} environment',
                     plain=True,
                 )
+            embedded_user = _extract_complete_embedded_user(membership, cleaned_id)
+            if embedded_user is not None:
+                return _trim_user(embedded_user, include_updated_at=True)
 
         body = self._get(f'/user_management/users/{encoded_id}')
         return _trim_user(body, include_updated_at=True)
 
-    def _user_in_allowed_orgs(self, user_id: str) -> bool:
-        """Check whether ``user_id`` holds a membership in any allowed organization.
+    def _find_allowed_membership(self, user_id: str) -> Optional[Mapping[str, Any]]:
+        """Return a matching membership in an allowed org for ``user_id``, or ``None``.
 
         For small allowlists (<= 5 orgs), queries each allowed organization
         directly so unrelated memberships never cause pagination truncation.
@@ -594,9 +622,10 @@ class WorkOSClient:
                         'limit': 1,
                     },
                 )
-                if body.get('data'):
-                    return True
-            return False
+                for item in body.get('data') or []:
+                    if isinstance(item, Mapping):
+                        return item
+            return None
 
         after: Optional[str] = None
         for _ in range(10):
@@ -610,10 +639,10 @@ class WorkOSClient:
             body = self._get('/user_management/organization_memberships', params=params)
             for item in body.get('data') or []:
                 if isinstance(item, Mapping) and item.get('organization_id') in self.allowed_orgs:
-                    return True
+                    return item
             after = _extract_after(body)
             if not after:
-                return False
+                return None
 
         raise WorkOSAPIError(
             503,
