@@ -33,10 +33,13 @@ import pytest
 from ai.account.deployment_backend import FileDeploymentBackend
 from ai.account.store import StorageError, StorageNotFoundError
 from ai.account.store_providers.filesystem.filesystem import FilesystemStore
-from ai.modules.task.commands import artifact_check
+from ai.modules.task.commands import artifact_check, cmd_pipe
 from ai.modules.task.commands.artifact_check import require_whole_artifact
 
-from .test_cmd_deploy import _account_info, _make_conn, account_stub  # noqa: F401 - a fixture
+from .test_cmd_deploy import _account_info, _make_conn, account_stub, any_readme  # noqa: F401 - fixtures
+
+# Its pipes carry no README, which is not what this file is about
+pytestmark = pytest.mark.usefixtures('any_readme')
 
 ARTIFACT = {'schema': 2, 'project_id': 'proj-1', 'components': []}
 HOOK = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
@@ -322,6 +325,30 @@ async def test_a_slow_deploy_never_undoes_what_was_done_meanwhile(then, account_
         'disable': (2, 'disabled'),
         'the same version': (2, 'enabled'),
     }[then]
+
+
+@pytest.mark.asyncio
+async def test_a_removal_while_the_readme_is_read_is_not_undone(account_stub, tmp_path, monkeypatch):  # noqa: F811
+    """The README is read from the store too, so the deploy's last look at its place comes after it."""
+    backend = FileDeploymentBackend(FilesystemStore(f'filesystem://{tmp_path}'))
+    actor = {'userId': 'user-1', 'display': 'A', 'email': 'a@example.com'}
+    for number in (1, 2):
+        await backend.publish('org-1', 'acme.p', {**ONE_SOURCE, 'description': str(number)}, actor)
+        await backend.set_artifact_state('org-1', 'acme.p', number, 'ready', actor)
+    account_stub.review_ladder = False
+    account_stub.deployments_versions, account_stub.deployments_get = backend.versions, backend.get
+    account_stub.deployments_deploy, account_stub.deployments_artifact = backend.deploy, backend.artifact
+    account_stub.deployments_set_state, account_stub.deployments_history = backend.set_state, backend.history
+    conn, place = _make_conn(_account_info()), {'projectId': 'p', 'teamId': '=team/team-1'}
+    await conn._deploy_deploy({}, {**place, 'version': 1})
+
+    async def removed_meanwhile(*_args):
+        await conn._deploy_remove({}, place)
+
+    monkeypatch.setattr(cmd_pipe, 'version_readme_refusal', removed_meanwhile)
+    with pytest.raises(ValueError, match='it was removed, and this request changed nothing'):
+        await conn._deploy_deploy({}, {**place, 'version': 2})
+    assert await backend.get('org-1', '=team/team-1', 'acme.p') is None
 
 
 @pytest.mark.asyncio

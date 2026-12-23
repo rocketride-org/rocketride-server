@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV2 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T18:49:02.162Z
-// Source commit: ba99c040a021d536ad5408c59940710a573319fb
+// Generated:     2026-12-23T18:51:43.596Z
+// Source commit: 3c41d644f3a97f5ab05fe609bda50c77a7ccf528
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -729,6 +729,8 @@ export interface ServiceSummary {
      * own. Declared by sources only; a source that declares none is a scan.
      */
     sourceKind?: "request" | "listener" | "scan";
+    /** The most the node can do with any settings; a node that declares none counts as `destructive`. */
+    permission?: "read" | "write" | "destructive";
     /** Tile/card rendering hint for the pipeline editor. */
     tile?: Record<string, unknown>;
     /**
@@ -1378,6 +1380,8 @@ export interface DocFilter {
     nodeId?: string;
     /** Filter to documents from a specific parent file or folder path. */
     parent?: string;
+    /** Only return documents whose parent is one of these paths. An empty list returns none. */
+    parents?: string[];
     /** Filter to documents with names matching this pattern. */
     name?: string;
     /** Only return documents the user has these permission levels for. Respects access controls. */
@@ -3084,6 +3088,8 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
+    /** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
+    tool?: boolean;
     /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
     items?: {
         type: string;
@@ -3101,10 +3107,20 @@ export interface PipeInterfaces {
     name?: string;
     /** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
     teamId?: string;
+    /** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
+    app?: AppPipeRef;
+    /** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
+    runKind?: "dev" | "deploy";
     /** The map. */
     interfaces: PipeInterfaceMap;
     /** What each source is, by its address; absent on a server that predates it. */
     sources?: PipeSourceMap;
+    /**
+     * The most the pipeline can do with any settings: the most permissive of its
+     * nodes'. A node that declares none, one you are not served, and a node a
+     * user published count as `destructive`. Absent on a server that predates it.
+     */
+    permission?: "read" | "write" | "destructive";
     /** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
     parameters?: PipeParameter[];
 }
@@ -8773,7 +8789,9 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address.
+     * from its service's declaration, by the same address. `permission` is the
+     * most the pipeline can do (`read`, `write` or `destructive`), the most
+     * permissive of its nodes'.
      *
      * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
      *                  `submit()`, and the map covers the whole pipe whichever source is named.
@@ -19140,8 +19158,6 @@ interface ChatSnapshot {
     readonly returned: ChatTurnView["returned"];
     /** The running turn's waiting cards, oldest first; [] when none. */
     readonly asks: readonly ChatAskView[];
-    /** When the running turn began (epoch ms); absent while idle. */
-    readonly startedAt?: number;
 }
 /** One chat's rows and its single turn slot. */
 export declare class TurnController {
@@ -19212,8 +19228,6 @@ export interface ChatMessage {
      * body is not drawn falls back to its `text`.
      */
     body?: ChatMessageBody;
-    /** On the row that carries a turn's result: how long the turn spent working, in ms (time waiting on the user excluded). */
-    elapsedMs?: number;
 }
 /** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
 export interface ChatCard {
@@ -19251,16 +19265,6 @@ export interface ChatMessageBody {
 }
 /** Draws a message's {@link ChatMessage.body}; null falls back to the text. */
 export type ChatMessageBodyRenderer = (message: ChatMessage) => React$1.ReactNode;
-/** How ChatView draws the thread: 'bubbles' (the default, bordered bubbles) or 'transcript' (plain prose with an avatar column). */
-export type ChatVariant = "bubbles" | "transcript";
-/**
- * Draws the avatar beside an agent segment (the rows after a user row) in the transcript look. Called once per
- * segment, with the segment's first row; `isLatest` is true only for the thread's last segment, the one that holds
- * the running turn (its first row may be a status row, or the turn's opening user row when nothing has come back yet).
- */
-export type ChatAvatarRenderer = (message: ChatMessage, at: {
-    isLatest: boolean;
-}) => React$1.ReactNode;
 /** Props for the top-level ChatView component. */
 export interface IChatViewProps {
     /** Current message list managed by the host via useChatMessages. */
@@ -19290,14 +19294,8 @@ export interface IChatViewProps {
     turn?: ChatTurnView;
     /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
     onCardAction?: (messageId: number, action: ChatCardAction) => void;
-    /** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. The transcript look asks it for every row, with or without a body; null keeps the text. */
+    /** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. */
     renderBody?: ChatMessageBodyRenderer;
-    /** How the thread is drawn; default 'bubbles' (see {@link ChatVariant}). */
-    variant?: ChatVariant;
-    /** Draws the avatar of each agent segment; transcript look only (see {@link ChatAvatarRenderer}). */
-    renderAvatar?: ChatAvatarRenderer;
-    /** Draws a row's card in place of the stock one, in any look; null keeps the stock card. */
-    renderCard?: ChatMessageBodyRenderer;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {
@@ -19330,8 +19328,6 @@ export interface ChatAskCard {
     readonly detail?: string;
     /** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
     readonly alwaysLabel?: string;
-    /** What the request will call if allowed, one line each ("GET api.github.com/repos"). Drawn in the transcript look. */
-    readonly calls?: readonly string[];
 }
 /** How a card ended. 'stopped': the turn ended first (Stop, the turn settling, a clear, an unmount), so nobody answered it. */
 export type ChatAskAnswer = "approve" | "always" | "deny" | "stopped";
@@ -19396,8 +19392,6 @@ interface ChatTurnView {
         get(): string;
         set(text: string): void;
     };
-    /** When the running turn began (epoch ms); absent while idle. */
-    readonly startedAt?: number;
 }
 export interface TextResult {
     text: string;
@@ -19412,9 +19406,7 @@ export interface TextResult {
  *   input (reserved for future attachments); `controlsRow` makes the composer
  *   one box with the host's controls along its bottom edge; `turn` adds Stop (and Esc) while
  *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
- *   the links and buttons of a row's card; `renderBody` draws a row's host body;
- *   `variant="transcript"` draws plain prose with an avatar column (`renderAvatar`, once per agent
- *   segment); `renderCard` draws a row's card in place of the stock one.
+ *   the links and buttons of a row's card; `renderBody` draws a row's host body.
  * @returns The chat view element.
  */
 export declare const ChatView: React$1.FC<IChatViewProps>;
@@ -19432,12 +19424,6 @@ interface MessageListProps {
     onCardAction?: (messageId: number, action: ChatCardAction) => void;
     /** Draws a message's host `body` inside its bubble (see ChatMessage.body). */
     renderBody?: ChatMessageBodyRenderer;
-    /** How the thread is drawn; default 'bubbles'. */
-    variant?: ChatVariant;
-    /** Draws each agent segment's avatar; transcript look only. */
-    renderAvatar?: ChatAvatarRenderer;
-    /** Draws a row's card in place of RowCard (any look); null keeps RowCard. Called for every row drawn on its own except user rows. */
-    renderCard?: ChatMessageBodyRenderer;
 }
 /**
  * Renders the scrollable message thread with scroll-locked autoscroll.
@@ -19466,8 +19452,6 @@ export interface ChatInputFieldProps {
     turn?: ChatTurnView;
     /** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
     allowEmpty?: boolean;
-    /** `transcript` (with a `controlsRow`) draws the box as a card on the page, without the band behind it. */
-    variant?: ChatVariant;
     /** Optional one-line hint under the row (e.g. what the agent takes). */
     hint?: React$1.ReactNode;
     /**

@@ -2,6 +2,7 @@
 	"title": "Word (app)",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_word_app://",
+	"permission": "write",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

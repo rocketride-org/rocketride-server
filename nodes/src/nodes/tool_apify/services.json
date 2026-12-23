@@ -2,6 +2,7 @@
 	"title": "Apify",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_apify://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
