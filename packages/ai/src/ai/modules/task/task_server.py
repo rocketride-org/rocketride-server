@@ -1980,12 +1980,17 @@ class TaskServer(DAPBase):
         task.add_done_callback(self._ttl_stops.discard)
         await asyncio.wait({task}, timeout=0)
 
-    def _is_stopping(self) -> bool:
-        """True once the server stop has begun (restart seal set, or uvicorn exiting before lifespan shutdown)."""
-        if getattr(self, '_restarts_stopped', False):
+    def is_stopping(self) -> bool:
+        """
+        Whether the server's stop has begun: the web server was told to exit (a signal, ``WebServer.stop``), which comes
+        before the lifespan's end, or that end began (:meth:`stop_listener_restarts`).
+
+        Returns:
+            True once the stop has begun.
+        """
+        if getattr(self, '_restarts_stopped', False) is True:
             return True
-        web_server = getattr(self, '_server', None)
-        uvicorn_server = getattr(web_server, 'server', None)
+        uvicorn_server = getattr(getattr(self, '_server', None), 'server', None)
         return (
             getattr(uvicorn_server, 'should_exit', False) is True
             or getattr(uvicorn_server, 'force_exit', False) is True
@@ -5543,7 +5548,7 @@ class TaskServer(DAPBase):
             engine: The crashed engine (still held by its dormant controls).
         """
         # The server is stopping: nothing restarts once shutdown begins (stop_listener_restarts or uvicorn exit)
-        if self._is_stopping():
+        if self.is_stopping():
             return
         # Budget per non-aging listener control so same-shape listeners never share one hourly cap
         listeners = [
@@ -5593,7 +5598,7 @@ class TaskServer(DAPBase):
         """
         # Step 1: the backoff
         await asyncio.sleep(delay)
-        if self._is_stopping():
+        if self.is_stopping():
             return
 
         # Step 2: the holders still dormant on this engine. A control a
@@ -5614,7 +5619,7 @@ class TaskServer(DAPBase):
         # Step 3: one start, every holder moved onto it
         try:
             for control in holders:
-                if self._is_stopping():
+                if self.is_stopping():
                     return
                 await self.ensure_engine(control)
         except Exception as e:
@@ -9322,7 +9327,7 @@ class TaskServer(DAPBase):
             # Step 1: the pair captured before the gate must still be the control's
             _require_captured()
             # Step 1a: no new engine starts once server shutdown has begun
-            if self._is_stopping():
+            if self.is_stopping():
                 raise TaskError(
                     TaskError.ENGINE_UNAVAILABLE,
                     f'Task "{control.id}" was not started: the server is stopping',

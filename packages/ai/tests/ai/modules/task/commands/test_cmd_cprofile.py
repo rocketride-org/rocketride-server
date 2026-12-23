@@ -1086,7 +1086,7 @@ async def test_ensure_engine_rechecks_profiler_crash_veto_under_start_gate():
     ts._engine_unavailable = {}
     ts._release_tasks = set()
     ts.debug_message = MagicMock()
-    ts._is_stopping = MagicMock(return_value=False)
+    ts.is_stopping = MagicMock(return_value=False)
 
     built_engines = []
     ts._new_engine = MagicMock(side_effect=lambda *a, **kw: built_engines.append(a))
