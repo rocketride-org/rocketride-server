@@ -122,6 +122,7 @@
       "provider": "rocketride.rocketride_vector",
       "config": {
         "collection": "explorer",
+        "scope": "@me",
         "expose_tools": true,
         "allow_write": true
       },
