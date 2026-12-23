@@ -170,6 +170,11 @@ export class LogApi {
 	 * terminate the live run before deletion to wipe the stream and let
 	 * `logSeq` restart from 1.
 	 *
+	 * A delete that comes while the last storage write of a run whose stop
+	 * timed out is still running is refused (`previous storage write is still
+	 * in flight`) and deletes nothing; call it again once that write has
+	 * returned.
+	 *
 	 * @param stream - Stream identity (projectId + source; teamId = a team deploy continuum).
 	 * @param options - Cutoff time and/or the delete-all flag.
 	 * @returns The number of segments deleted.

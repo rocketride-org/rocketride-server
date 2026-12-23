@@ -220,6 +220,9 @@ chapter), and recreates the control file so subsequent runs continue above that
 sequence rather than resetting to `1`. Terminate the live run **before
 deletion** if you want to clear the stream completely and let `logSeq` restart from `1`.
 
+A delete that comes while the last storage write of a run whose stop timed out is still running is refused
+(`previous storage write is still in flight`) and deletes nothing; call it again once that write has returned.
+
 ```typescript
 await client.log.delete(stream, { beforeTime: Date.now() / 1000 - 86400 });
 await client.log.delete(stream, { all: true });

@@ -324,6 +324,11 @@ class LogApi:
         runs continue above that sequence; terminate the live run before
         deletion to wipe the stream and let ``logSeq`` restart from 1.
 
+        A delete that comes while the last storage write of a run whose stop
+        timed out is still running is refused (``previous storage write is
+        still in flight``) and deletes nothing; call it again once that write
+        has returned.
+
         Args:
             project_id: Pipeline project id.
             source: Source component id.
