@@ -6,7 +6,8 @@
 /** Connect: the public surface (the rest of the app imports only this barrel). */
 
 export { STORE_CLASS_TYPE, pickerClient } from './pickerClient';
-export { checkConnection } from './session';
+export { readStats, readWriteAccess } from './session';
+export type { VectorStats, WriteAccess } from './session';
 export {
 	connectionFromChoice, deleteSavedConnection, loadSavedConnections,
 	resetSavedConnections, upsertSavedConnection, useSavedConnections, useSavedConnectionsStatus,

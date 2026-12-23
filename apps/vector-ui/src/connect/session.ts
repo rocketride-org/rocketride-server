@@ -11,26 +11,89 @@
  */
 
 import { createExplorerSession, endpointKey } from 'shared/explorer';
-import type { ExplorerClient } from 'shared/explorer';
+import type { ExplorerClient, ExplorerSession } from 'shared/explorer';
 import type { SavedVectorConnection } from './savedConnections';
 
+/** What a node's `stats` says of its collection, as the Overview shows it. */
+export interface VectorStats {
+	/** Documents that are not in the trash; null when the store does not list documents. */
+	document_count: number | null;
+	/** The embedding model; empty until something is stored. */
+	model: string;
+	/** The size of each vector; 0 until something is stored. */
+	vector_size: number;
+}
+
+/** Whether a node's write tools may be called; `unknown` when the node could not be asked. */
+export type WriteAccess = 'writable' | 'read-only' | 'unknown';
+
+/** A tool's refusal. */
+interface Refusal {
+	success: boolean;
+	error?: string;
+}
+
+/** How the server says a node offers no tool of the called name. */
+const NO_SUCH_TOOL = /^No handler found for tool/;
+
 /**
- * Asks a connection's node for its `stats`.
+ * The session of a connection's node.
  *
  * @param client - The realm's client.
  * @param conn - The saved connection.
- * @returns Resolves when the node answered.
- * @throws The node's sentence when it refuses, or the call's own error.
+ * @returns The session.
  */
-export async function checkConnection(client: ExplorerClient, conn: SavedVectorConnection): Promise<void> {
-	const session = createExplorerSession(client, {
+function sessionFor(client: ExplorerClient, conn: SavedVectorConnection): ExplorerSession {
+	return createExplorerSession(client, {
 		key: endpointKey(conn.address, conn.storeNodeId),
 		address: conn.address,
 		pipelineName: conn.address,
 		nodeId: conn.storeNodeId,
 		nodeName: conn.name,
 	});
-	// A refusal (the node's tools are off) comes back as a value, not as a thrown call.
-	const answer = await session.invoke<{ success: boolean; error?: string }>('stats', {});
+}
+
+/**
+ * Reads a connection's `stats`.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @returns The collection's figures.
+ * @throws The node's sentence when it refuses, what to turn on when it offers
+ *         no `stats` tool, or the call's own error.
+ */
+export async function readStats(client: ExplorerClient, conn: SavedVectorConnection): Promise<VectorStats> {
+	let answer: VectorStats & Refusal;
+	try {
+		answer = await sessionFor(client, conn).invoke('stats', {});
+	} catch (err) {
+		if (!NO_SUCH_TOOL.test(err instanceof Error ? err.message : '')) throw err;
+		throw new Error('This node offers no stats tool. Turn on "Expose as tools" in its settings, publish the pipeline again, then try again.');
+	}
+	// A tool's own refusal comes back as a value, not as a thrown call.
 	if (!answer.success) throw new Error(answer.error || 'The store refused the call.');
+	// A node that says nothing of documents does not list them.
+	return { ...answer, document_count: answer.document_count ?? null };
+}
+
+/**
+ * Asks whether a connection's node takes writes, without writing: it calls
+ * `soft_delete` with no ids. A node that takes writes refuses the empty list;
+ * one that does not has no such tool.
+ *
+ * @param client - The realm's client.
+ * @param conn - The saved connection.
+ * @returns The access; never throws.
+ */
+export async function readWriteAccess(client: ExplorerClient, conn: SavedVectorConnection): Promise<WriteAccess> {
+	let sentence: string;
+	try {
+		sentence = (await sessionFor(client, conn).invoke<Refusal>('soft_delete', { object_ids: [] })).error ?? '';
+	} catch (err) {
+		sentence = err instanceof Error ? err.message : String(err);
+	}
+	// No code tells these apart, only the server's and the node's own sentences.
+	if (sentence.includes('requires a non-empty "object_ids"')) return 'writable';
+	if (NO_SUCH_TOOL.test(sentence) || sentence.includes('writes through tools are off')) return 'read-only';
+	return 'unknown';
 }
