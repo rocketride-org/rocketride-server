@@ -1031,7 +1031,7 @@ class IServiceFilterInstance(Protocol):
         """
         pass
 
-    def sendSSE(self, type: str, **data) -> None:
+    def sendSSE(self, type: str, /, **data) -> None:
         """
         Send a real-time SSE event for the binding this pipe is serving.
 
@@ -1080,7 +1080,7 @@ class IFilterInstance(IServiceFilterInstance, Protocol):
         """
         ...
 
-    def sendSSE(self, type: str, **data) -> None:
+    def sendSSE(self, type: str, /, **data) -> None:
         """Send a real-time SSE event to the UI for this pipe."""
         ...
 
@@ -1565,7 +1565,7 @@ class BindingLogger:
 
         error(*args)
 
-    def sendSSE(self, type: str, **data) -> None:
+    def sendSSE(self, type: str, /, **data) -> None:
         """Send a real-time SSE event for the captured binding; the engine stamps its ids."""
         self._stamp.sendSSE(type, **data)
 

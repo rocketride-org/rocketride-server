@@ -105,7 +105,7 @@ ErrorOr<std::vector<int>> computeLifecycleOrder(
     // adj/edges are deduped so multiple lanes between the same pair count as a
     // single dependency (and so a node is emitted exactly once).
     std::vector<int> nodeOrder;
-    std::unordered_set<int> nodeSeen;
+    std::unordered_map<int, size_t> firstSeen;
     std::unordered_map<int, std::vector<int>> adj;
     std::set<std::pair<int, int>> edgeSeen;
     std::vector<std::pair<int, int>> edges;
@@ -113,7 +113,8 @@ ErrorOr<std::vector<int>> computeLifecycleOrder(
     // The source (-1) is the walk driver, not a walked node, so never record it
     auto seeNode = localfcn(int id) {
         if (id == SOURCE) return;
-        if (nodeSeen.insert(id).second) nodeOrder.push_back(id);
+        if (firstSeen.emplace(id, nodeOrder.size()).second)
+            nodeOrder.push_back(id);
     };
 
     for (const auto &conn : connections) {
@@ -160,37 +161,37 @@ ErrorOr<std::vector<int>> computeLifecycleOrder(
         inDegree[edge.second]++;
     }
 
-    std::vector<int> order;
-    std::unordered_set<int> emitted;
-    while (order.size() < reachable.size()) {
-        bool progressed = false;
-
-        // Emit the FIRST-SEEN node whose parents are all already emitted, then
-        // restart the scan. Scanning nodeOrder (not a hash set) is what makes
-        // the output deterministic for a given input.
-        for (int node : nodeOrder) {
-            if (!reachable.count(node) || emitted.count(node) || inDegree[node])
-                continue;
-
-            emitted.insert(node);
-            order.push_back(node);
-            for (int to : adj[node]) {
-                if (!reachable.count(to)) continue;
-                if (inDegree[to] > 0) inDegree[to]--;
-            }
-            progressed = true;
-            break;
-        }
-
-        // No emittable node but the region not exhausted => a cycle among the
-        // region's nodes (a cycle outside the region never entered it, so it
-        // does not trip this).
-        if (!progressed)
-            return APERR(Ec::InvalidParam,
-                         "Cycle detected in the pipeline connections reachable "
-                         "from lifecycle root ",
-                         root);
+    // Emit the FIRST-SEEN node whose parents are all already emitted. Using a
+    // min-heap keyed by first-seen position keeps the exact deterministic
+    // tie-break in O((N + E) log N) instead of rescanning nodeOrder per emit.
+    using ReadyItem = std::pair<size_t, int>;
+    std::priority_queue<ReadyItem, std::vector<ReadyItem>, std::greater<>>
+        ready;
+    for (int node : nodeOrder) {
+        if (reachable.count(node) && inDegree[node] == 0)
+            ready.emplace(firstSeen[node], node);
     }
+
+    std::vector<int> order;
+    order.reserve(reachable.size());
+    while (!ready.empty()) {
+        int node = ready.top().second;
+        ready.pop();
+        order.push_back(node);
+        for (int to : adj[node]) {
+            if (!reachable.count(to)) continue;
+            if (--inDegree[to] == 0) ready.emplace(firstSeen[to], to);
+        }
+    }
+
+    // No emittable node left while the region is not exhausted => a cycle among
+    // the region's nodes (a cycle outside the region never entered it, so it
+    // does not trip this).
+    if (order.size() < reachable.size())
+        return APERR(Ec::InvalidParam,
+                     "Cycle detected in the pipeline connections reachable "
+                     "from lifecycle root ",
+                     root);
 
     return order;
 }
@@ -374,129 +375,340 @@ ErrorOr<PipelineStack> computePipelineStack(
         }
     }
 
-    // Step 2: the canonical form of every component. Start from the
-    // provider (the source marked as such) and refine: a component's next
-    // label hashes its own with the sorted labels of its neighbours over
-    // every data and control edge, in and out, each with the edge's lane or
-    // classType. Stop when a round splits no class further. Ids never enter
-    // a label, so the forms of two specs that differ only in ids agree.
+    // Step 2: canonical 1-WL color refinement (Hopcroft / Paige-Tarjan) in
+    // O((N + E) log N). Initial colors partition by (provider, id == sourceId);
+    // each popped color class splits adjacent color classes by the sorted
+    // multiset of incident (direction+kind, lane/classType) edge ids. The
+    // largest sub-class (tie-breaking by first in sorted multiset order) stays
+    // in the old color id and only newly created sub-classes enter the FIFO
+    // worklist. Ids never enter any key, so isomorphic specs get identical
+    // colors regardless of component or edge order.
     const size_t count = nodes.size();
-    std::vector<std::vector<std::string>> neighbours(count);
-    std::vector<std::string> label(count);
-    for (size_t index = 0; index < count; ++index)
-        label[index] =
-            hashOf(nodes[index].provider +
-                   (nodes[index].id == sourceId ? "\x1esource" : ""));
-
-    const auto distinct = localfcn(const std::vector<std::string> &labels) {
-        return std::unordered_set<std::string>(labels.begin(), labels.end())
-            .size();
-    };
-    auto classes = distinct(label);
-    for (size_t round = 0; round < count; ++round) {
-        // Gather each component's neighbour labels, edges in both directions
-        for (auto &list : neighbours) list.clear();
+    std::vector<uint32_t> color(count, 0);
+    if (count > 0) {
+        using EdgeTag = std::pair<uint8_t, std::string>;
+        std::vector<EdgeTag> edgeTags;
         for (size_t to = 0; to < count; ++to) {
             // Edges INTO the source are not built (it is the endpoint, never
             // a stack filter), so they shape nothing
             if (nodes[to].id == sourceId) continue;
-
-            const auto link =
-                localfcn(const char *kind, const std::string &from,
-                         const std::string &tag) {
-                auto it = byId.find(from);
-                if (it == byId.end()) return;
-                neighbours[to].push_back(std::string(kind) + "<\x1f" + tag +
-                                         "\x1f" + label[it->second]);
-                neighbours[it->second].push_back(std::string(kind) + ">\x1f" +
-                                                 tag + "\x1f" + label[to]);
-            };
-            for (const auto &edge : nodes[to].inputs)
-                link("i", edge.first, edge.second);
-            for (const auto &edge : nodes[to].controls)
-                link("c", edge.first, edge.second);
-        }
-
-        // The next label: own label plus the sorted neighbourhood
-        std::vector<std::string> next(count);
-        for (size_t index = 0; index < count; ++index) {
-            auto &list = neighbours[index];
-            std::sort(list.begin(), list.end());
-            std::string signature = label[index];
-            for (const auto &entry : list) signature += "\x1e" + entry;
-            next[index] = hashOf(signature);
-        }
-
-        // A round that splits no class is the fixed point
-        auto nextClasses = distinct(next);
-        label = _mv(next);
-        if (nextClasses == classes) break;
-        classes = nextClasses;
-    }
-
-    // Step 3: the walk. Stack index 0 is the source; a member is added once,
-    // in the order the walk reaches it
-    std::vector<std::string> order{sourceId};
-    std::unordered_map<std::string, int> indexOf{{sourceId, 0}};
-    const auto add = localfcn(const std::string &id) {
-        if (indexOf.count(id)) return;
-        indexOf.emplace(id, (int)order.size());
-        order.push_back(id);
-    };
-
-    // The data consumers of a member, depth first, as the engine has always
-    // walked them: by lane name, then provider, then canonical form; the id
-    // breaks a tie only between components the shape cannot tell apart
-    std::unordered_set<std::string> walked;
-    std::function<void(const std::string &)> walkData;
-    walkData = localfcn(const std::string &fromId) {
-        if (!walked.insert(fromId).second) return;
-
-        std::vector<
-            std::tuple<std::string, std::string, std::string, std::string>>
-            consumers;
-        for (size_t index = 0; index < count; ++index) {
-            const auto &node = nodes[index];
-            for (const auto &edge : node.inputs)
-                if (edge.first == fromId)
-                    consumers.emplace_back(edge.second, node.provider,
-                                           label[index], node.id);
-        }
-        std::sort(consumers.begin(), consumers.end());
-
-        for (const auto &consumer : consumers) {
-            const auto &id = std::get<3>(consumer);
-            add(id);
-            walkData(id);
-        }
-    };
-    walkData(sourceId);
-
-    // The invoked components: one whose control edge comes from a member
-    // (the source included) joins, with its own data consumers, until none
-    // is left. Each round takes the least candidate by classType, then
-    // provider, then canonical form, then the stack index of the member that
-    // invokes it; the id breaks a tie only between indistinguishable ones
-    for (;;) {
-        bool found = false;
-        std::tuple<std::string, std::string, std::string, int, std::string>
-            best;
-        for (size_t index = 0; index < count; ++index) {
-            const auto &node = nodes[index];
-            if (indexOf.count(node.id)) continue;
-            for (const auto &edge : node.controls) {
-                auto from = indexOf.find(edge.first);
-                if (from == indexOf.end()) continue;
-                auto candidate =
-                    std::make_tuple(edge.second, node.provider, label[index],
-                                    from->second, node.id);
-                if (!found || candidate < best) best = candidate;
-                found = true;
+            for (const auto &edge : nodes[to].inputs) {
+                if (!byId.count(edge.first)) continue;
+                edgeTags.emplace_back(0, edge.second);
+                edgeTags.emplace_back(1, edge.second);
+            }
+            for (const auto &edge : nodes[to].controls) {
+                if (!byId.count(edge.first)) continue;
+                edgeTags.emplace_back(2, edge.second);
+                edgeTags.emplace_back(3, edge.second);
             }
         }
-        if (!found) break;
+        std::sort(edgeTags.begin(), edgeTags.end());
+        edgeTags.erase(std::unique(edgeTags.begin(), edgeTags.end()),
+                       edgeTags.end());
 
-        const auto &id = std::get<4>(best);
+        const auto edgeIdOf =
+            localfcn(uint8_t dirKind, const std::string &tag)->uint32_t {
+            EdgeTag key{dirKind, tag};
+            auto it = std::lower_bound(edgeTags.begin(), edgeTags.end(), key);
+            return static_cast<uint32_t>(it - edgeTags.begin());
+        };
+
+        // adj[u] stores (v, edgeId_seen_by_v) so popping u's color notifies v
+        // of the exact edge label v observes from u.
+        std::vector<std::vector<std::pair<size_t, uint32_t>>> adj(count);
+        for (size_t to = 0; to < count; ++to) {
+            if (nodes[to].id == sourceId) continue;
+            for (const auto &edge : nodes[to].inputs) {
+                auto it = byId.find(edge.first);
+                if (it == byId.end()) continue;
+                adj[it->second].emplace_back(to, edgeIdOf(0, edge.second));
+                adj[to].emplace_back(it->second, edgeIdOf(1, edge.second));
+            }
+            for (const auto &edge : nodes[to].controls) {
+                auto it = byId.find(edge.first);
+                if (it == byId.end()) continue;
+                adj[it->second].emplace_back(to, edgeIdOf(2, edge.second));
+                adj[to].emplace_back(it->second, edgeIdOf(3, edge.second));
+            }
+        }
+
+        std::vector<size_t> initOrder(count);
+        for (size_t i = 0; i < count; ++i) initOrder[i] = i;
+        std::sort(initOrder.begin(), initOrder.end(), [&](size_t a, size_t b) {
+            const bool aSrc = (nodes[a].id == sourceId);
+            const bool bSrc = (nodes[b].id == sourceId);
+            return std::tie(nodes[a].provider, aSrc) <
+                   std::tie(nodes[b].provider, bSrc);
+        });
+
+        std::vector<std::vector<size_t>> classes;
+        classes.reserve(count);
+        std::vector<size_t> posInClass(count, 0);
+        std::queue<uint32_t> worklist;
+        for (size_t i = 0; i < count;) {
+            const uint32_t cid = static_cast<uint32_t>(classes.size());
+            const auto &prov = nodes[initOrder[i]].provider;
+            const bool isSrc = (nodes[initOrder[i]].id == sourceId);
+            std::vector<size_t> members;
+            while (i < count && nodes[initOrder[i]].provider == prov &&
+                   (nodes[initOrder[i]].id == sourceId) == isSrc) {
+                const size_t u = initOrder[i++];
+                color[u] = cid;
+                posInClass[u] = members.size();
+                members.push_back(u);
+            }
+            classes.push_back(_mv(members));
+            worklist.push(cid);
+        }
+
+        std::vector<std::vector<uint32_t>> touchedEdges(count);
+        std::vector<size_t> touchedNodes;
+        std::vector<size_t> touchedStamp(count, 0);
+        size_t stamp = 0;
+
+        while (!worklist.empty()) {
+            const uint32_t popped = worklist.front();
+            worklist.pop();
+            ++stamp;
+
+            for (size_t u : classes[popped]) {
+                for (const auto &[v, eid] : adj[u]) {
+                    if (touchedStamp[v] != stamp) {
+                        touchedStamp[v] = stamp;
+                        touchedNodes.push_back(v);
+                    }
+                    touchedEdges[v].push_back(eid);
+                }
+            }
+            if (touchedNodes.empty()) continue;
+
+            for (size_t v : touchedNodes)
+                std::sort(touchedEdges[v].begin(), touchedEdges[v].end());
+
+            std::sort(touchedNodes.begin(), touchedNodes.end(),
+                      [&](size_t a, size_t b) {
+                          if (color[a] != color[b]) return color[a] < color[b];
+                          return touchedEdges[a] < touchedEdges[b];
+                      });
+
+            for (size_t runStart = 0; runStart < touchedNodes.size();) {
+                const uint32_t oldColor = color[touchedNodes[runStart]];
+                size_t runEnd = runStart + 1;
+                while (runEnd < touchedNodes.size() &&
+                       color[touchedNodes[runEnd]] == oldColor) {
+                    ++runEnd;
+                }
+
+                std::vector<std::pair<size_t, size_t>> groups;
+                for (size_t gStart = runStart; gStart < runEnd;) {
+                    size_t gEnd = gStart + 1;
+                    while (gEnd < runEnd &&
+                           touchedEdges[touchedNodes[gEnd]] ==
+                               touchedEdges[touchedNodes[gStart]]) {
+                        ++gEnd;
+                    }
+                    groups.emplace_back(gStart, gEnd);
+                    gStart = gEnd;
+                }
+
+                const size_t totalInClass = classes[oldColor].size();
+                const size_t touchedCount = runEnd - runStart;
+                const size_t untouchedCount = totalInClass - touchedCount;
+
+                if (untouchedCount == 0 && groups.size() == 1) {
+                    runStart = runEnd;
+                    continue;
+                }
+
+                const bool hasUntouched = untouchedCount > 0;
+                const size_t numSub = groups.size() + (hasUntouched ? 1 : 0);
+                size_t keepSub = 0;
+                size_t keepSize = hasUntouched
+                                      ? untouchedCount
+                                      : (groups[0].second - groups[0].first);
+                for (size_t s = 1; s < numSub; ++s) {
+                    const auto &[gs, ge] = groups[hasUntouched ? (s - 1) : s];
+                    const size_t sz = ge - gs;
+                    if (sz > keepSize) {
+                        keepSize = sz;
+                        keepSub = s;
+                    }
+                }
+
+                if (hasUntouched && keepSub == 0) {
+                    for (const auto &[gs, ge] : groups) {
+                        const uint32_t newColor =
+                            static_cast<uint32_t>(classes.size());
+                        std::vector<size_t> newMembers;
+                        newMembers.reserve(ge - gs);
+                        auto &oldMembers = classes[oldColor];
+                        for (size_t k = gs; k < ge; ++k) {
+                            const size_t v = touchedNodes[k];
+                            const size_t pos = posInClass[v];
+                            const size_t backNode = oldMembers.back();
+                            oldMembers[pos] = backNode;
+                            posInClass[backNode] = pos;
+                            oldMembers.pop_back();
+
+                            color[v] = newColor;
+                            posInClass[v] = newMembers.size();
+                            newMembers.push_back(v);
+                        }
+                        classes.push_back(_mv(newMembers));
+                        worklist.push(newColor);
+                    }
+                } else {
+                    std::vector<size_t> untouchedMembers;
+                    if (hasUntouched) {
+                        untouchedMembers.reserve(untouchedCount);
+                        for (size_t v : classes[oldColor]) {
+                            if (touchedStamp[v] != stamp)
+                                untouchedMembers.push_back(v);
+                        }
+                    }
+
+                    const size_t keepGroupIdx =
+                        hasUntouched ? (keepSub - 1) : keepSub;
+                    const auto &[kgs, kge] = groups[keepGroupIdx];
+                    {
+                        std::vector<size_t> kept;
+                        kept.reserve(kge - kgs);
+                        for (size_t k = kgs; k < kge; ++k) {
+                            const size_t v = touchedNodes[k];
+                            color[v] = oldColor;
+                            posInClass[v] = kept.size();
+                            kept.push_back(v);
+                        }
+                        classes[oldColor] = _mv(kept);
+                    }
+
+                    if (hasUntouched) {
+                        const uint32_t newColor =
+                            static_cast<uint32_t>(classes.size());
+                        for (size_t idx = 0; idx < untouchedMembers.size();
+                             ++idx) {
+                            const size_t v = untouchedMembers[idx];
+                            color[v] = newColor;
+                            posInClass[v] = idx;
+                        }
+                        classes.push_back(_mv(untouchedMembers));
+                        worklist.push(newColor);
+                    }
+                    for (size_t m = 0; m < groups.size(); ++m) {
+                        if (m == keepGroupIdx) continue;
+                        const auto &[gs, ge] = groups[m];
+                        const uint32_t newColor =
+                            static_cast<uint32_t>(classes.size());
+                        std::vector<size_t> newMembers;
+                        newMembers.reserve(ge - gs);
+                        for (size_t k = gs; k < ge; ++k) {
+                            const size_t v = touchedNodes[k];
+                            color[v] = newColor;
+                            posInClass[v] = newMembers.size();
+                            newMembers.push_back(v);
+                        }
+                        classes.push_back(_mv(newMembers));
+                        worklist.push(newColor);
+                    }
+                }
+
+                runStart = runEnd;
+            }
+
+            for (size_t v : touchedNodes) touchedEdges[v].clear();
+            touchedNodes.clear();
+        }
+    }
+
+    // Step 3: the walk. Pre-index outgoing data and control edges by `from` id
+    // (including when sourceId is absent from components), then walk data
+    // consumers iteratively and select invoked control targets via a min-heap.
+    std::unordered_map<std::string, std::vector<std::pair<size_t, size_t>>>
+        dataOut;
+    std::unordered_map<std::string, std::vector<std::pair<size_t, size_t>>>
+        controlOut;
+    for (size_t index = 0; index < count; ++index) {
+        const auto &node = nodes[index];
+        for (size_t e = 0; e < node.inputs.size(); ++e)
+            dataOut[node.inputs[e].first].emplace_back(index, e);
+        for (size_t e = 0; e < node.controls.size(); ++e)
+            controlOut[node.controls[e].first].emplace_back(index, e);
+    }
+
+    struct ControlCandidate {
+        int fromStackIdx;
+        size_t toIdx;
+        size_t edgeIdx;
+    };
+    const auto controlGreater = [&](const ControlCandidate &a,
+                                    const ControlCandidate &b) {
+        const auto &na = nodes[a.toIdx];
+        const auto &nb = nodes[b.toIdx];
+        return std::tie(na.controls[a.edgeIdx].second, na.provider,
+                        color[a.toIdx], a.fromStackIdx, na.id) >
+               std::tie(nb.controls[b.edgeIdx].second, nb.provider,
+                        color[b.toIdx], b.fromStackIdx, nb.id);
+    };
+    std::priority_queue<ControlCandidate, std::vector<ControlCandidate>,
+                        decltype(controlGreater)>
+        controlHeap(controlGreater);
+
+    std::vector<std::string> order;
+    std::unordered_map<std::string, int> indexOf;
+    const auto add = localfcn(const std::string &id) {
+        if (indexOf.count(id)) return;
+        const int stackIdx = static_cast<int>(order.size());
+        indexOf.emplace(id, stackIdx);
+        order.push_back(id);
+        auto it = controlOut.find(id);
+        if (it != controlOut.end()) {
+            for (const auto &[toIdx, edgeIdx] : it->second) {
+                if (!indexOf.count(nodes[toIdx].id))
+                    controlHeap.push(ControlCandidate{stackIdx, toIdx, edgeIdx});
+            }
+        }
+    };
+
+    // The data consumers of a member, depth first (iterative, heap-allocated
+    // stack), ordered by lane, provider, canonical color, then id.
+    std::unordered_set<std::string> walked;
+    const auto walkData = localfcn(const std::string &startId) {
+        std::vector<std::string> dfsStack;
+        dfsStack.push_back(startId);
+        while (!dfsStack.empty()) {
+            std::string fromId = _mv(dfsStack.back());
+            dfsStack.pop_back();
+            if (!walked.insert(fromId).second) continue;
+            add(fromId);
+
+            auto it = dataOut.find(fromId);
+            if (it == dataOut.end()) continue;
+            auto &edges = it->second;
+            std::sort(edges.begin(), edges.end(),
+                      [&](const auto &a, const auto &b) {
+                          const auto &na = nodes[a.first];
+                          const auto &nb = nodes[b.first];
+                          return std::tie(na.inputs[a.second].second,
+                                          na.provider, color[a.first], na.id) <
+                                 std::tie(nb.inputs[b.second].second,
+                                          nb.provider, color[b.first], nb.id);
+                      });
+            for (auto rit = edges.rbegin(); rit != edges.rend(); ++rit)
+                dfsStack.push_back(nodes[rit->first].id);
+        }
+    };
+
+    add(sourceId);
+    walkData(sourceId);
+
+    // Invoked components join after the data walk, taking the globally least
+    // candidate by (classType, provider, canonical color, fromStackIdx, id).
+    while (!controlHeap.empty()) {
+        auto cand = controlHeap.top();
+        controlHeap.pop();
+        const auto &id = nodes[cand.toIdx].id;
+        if (indexOf.count(id)) continue;
         add(id);
         walkData(id);
     }
@@ -550,28 +762,39 @@ ErrorOr<PipelineStack> computePipelineStack(
             json::Value pair(json::arrayValue);
             pair.append(edge.first);
             pair.append(edge.second.c_str());
-            inputs.append(pair);
+            inputs.append(_mv(pair));
         }
         json::Value controls(json::arrayValue);
         for (const auto &edge : entry.controls) {
             json::Value pair(json::arrayValue);
             pair.append(edge.first);
             pair.append(edge.second.c_str());
-            controls.append(pair);
+            controls.append(_mv(pair));
         }
         json::Value row(json::arrayValue);
         row.append(entry.provider.c_str());
-        row.append(inputs);
-        row.append(controls);
-        shape.append(row);
+        row.append(_mv(inputs));
+        row.append(_mv(controls));
+        shape.append(_mv(row));
     }
     const auto &mocks = pipeline["avoidMocks"];
-    bool avoidMocks = mocks.isBool()
-                          ? mocks.asBool()
-                          : (mocks.isIntegral() ? mocks.asInt() != 0 : false);
+    bool avoidMocks = false;
+    switch (mocks.type()) {
+        case json::booleanValue:
+            avoidMocks = mocks.asBool();
+            break;
+        case json::intValue:
+            avoidMocks = mocks.asLargestInt() != 0;
+            break;
+        case json::uintValue:
+            avoidMocks = mocks.asLargestUInt() != 0;
+            break;
+        default:
+            break;
+    }
     json::Value identity(json::arrayValue);
     identity.append(avoidMocks);
-    identity.append(shape);
+    identity.append(_mv(shape));
     stack.hash = hashOf(identity.stringify());
 
     return stack;

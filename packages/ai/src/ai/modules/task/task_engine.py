@@ -2486,6 +2486,11 @@ class TaskEngine(DAPBase):
         # ends it
         self._holds: Dict[str, bool] = {}
 
+        # Per-control status notes emitted inside a request binding (stamped with traceId),
+        # kept separate from engine-level source notes in self._status.notes so one control
+        # cannot leak into or wipe another control's (or engine-level) notes (R14-C01-18-b2).
+        self._control_notes: Dict[str, List[Any]] = {}
+
         # The control whose hold came first: the one that started the engine. A failed start's text goes to the
         # publishing team's record only when this control's run was the publisher side's own (deployment_failures)
         self._first_holder = ''
@@ -2515,6 +2520,9 @@ class TaskEngine(DAPBase):
         # BEFORE the first frame goes out, so a node's self.state and
         # self.files resolve their scope from the open on (plan 5.7)
         self._bindings: Dict[str, AdmittedBinding] = {}
+        self._in_flight: int = 0
+        self._in_flight_zero: Optional[asyncio.Event] = None
+        self._drain_aborted: bool = False
 
         # Why the engine is unavailable to its holders (an ops stop), or None
         self.unavailable_reason: Optional[str] = None
@@ -3387,6 +3395,13 @@ class TaskEngine(DAPBase):
                 # A reply that cannot be read (a stream, a file): answer now, not at the task's timeout
                 self.debug_message(f'Channel request {message.get("command")} failed: {e}')
                 response = client.build_error(message, 'internal error')
+        # Release the slot before awaiting _send so a peer gating on
+        # CONST_CHANNEL_MAX_INFLIGHT cannot receive the reply while _send yields
+        # (e.g. drain under backpressure) and race its own reply; the task's
+        # done_callback remains as fallback if cancelled before reaching here.
+        current = asyncio.current_task()
+        if current is not None:
+            client._handlers.discard(current)
         try:
             await client._send(response)
         except Exception as e:
@@ -3423,6 +3438,26 @@ class TaskEngine(DAPBase):
         # control the request came through, by the caller)
         if self._is_terminating:
             raise await self._kept_by_end(args)
+        # While gracefully draining (STOPPING before _is_terminating), allow validated continuation frames for
+        # admitted bindings so open streams can send their final write/close and settle their in-flight bracket
+        if getattr(self, 'state', None) is EngineState.STOPPING:
+            args_check = data.get('arguments') if isinstance(data, dict) else None
+            subcommand = args_check.get('subcommand') if isinstance(args_check, dict) else None
+            pipe_id = args_check.get('pipeId') if isinstance(args_check, dict) else None
+            stamp_check = args_check.get('_caller') if isinstance(args_check, dict) else None
+            cid = stamp_check.get('correlationId') if isinstance(stamp_check, dict) else None
+            bindings = getattr(self, '_bindings', None)
+            is_continuation = (
+                not getattr(self, '_drain_aborted', False)
+                and subcommand in ('write', 'write_stream', 'close', 'cancel')
+                and pipe_id is not None
+                and isinstance(cid, str)
+                and bool(cid)
+                and isinstance(bindings, dict)
+                and cid in bindings
+            )
+            if not is_continuation:
+                raise RuntimeError('Task is terminating, cannot process data requests')
 
         if self._channel_signalled:
             # Outside the lock: the dial the signal started runs under the lock. The teardown wakes it too
@@ -3845,11 +3880,19 @@ class TaskEngine(DAPBase):
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
+        self._in_flight = getattr(self, '_in_flight', 0) + 1
+        zero = getattr(self, '_in_flight_zero', None)
+        if zero is not None:
+            zero.clear()
         # The status carries the requests in flight: its next broadcast shows this one
         self._status_updated = True
         try:
             yield
         finally:
+            self._in_flight = max(0, getattr(self, '_in_flight', 1) - 1)
+            zero = getattr(self, '_in_flight_zero', None)
+            if self._in_flight == 0 and zero is not None:
+                zero.set()
             if metrics is not None:
                 metrics.request_ended(control_key)
             self._status_updated = True
@@ -4212,6 +4255,10 @@ class TaskEngine(DAPBase):
         # Block new operations (e.g. data requests) during teardown, and wake the ones waiting for a connection
         self._is_terminating = True
         self._data_connected.set()
+        self._drain_aborted = True
+        zero = getattr(self, '_in_flight_zero', None)
+        if zero is not None:
+            zero.set()
 
         # This run's end is on its way: a server stop that finds its writers
         # now lets this teardown write its own outcome (end_live_runs)
@@ -4705,6 +4752,38 @@ class TaskEngine(DAPBase):
         """
         metrics = self._task_metrics
         return metrics.control_in_flight(control_key) if metrics is not None else 0
+
+    def notes_for_control(self, control_key: str, base_notes: List[Any]) -> List[Any]:
+        """Merge engine-level notes with per-control notes emitted inside ``control_key``'s requests."""
+        own = self._control_notes.get(control_key)
+        if not own:
+            return base_notes
+        # Keyed per-control notes override matching nodeIds in base_notes; unkeyed
+        # per-control notes append alongside engine-level unkeyed source notes
+        # (Endpoint URL / Discord / Telegram) rather than replacing them.
+        keyed_own: Dict[str, Any] = {}
+        unkeyed_own: List[Any] = []
+        for note in own:
+            nid = _note_node_id(note)
+            if nid is None:
+                unkeyed_own.append(note)
+            else:
+                keyed_own.setdefault(nid, note)
+        merged: List[Any] = []
+        placed: set = set()
+        for note in base_notes:
+            nid = _note_node_id(note)
+            if nid is not None and nid in keyed_own:
+                if nid not in placed:
+                    merged.append(keyed_own[nid])
+                    placed.add(nid)
+            else:
+                merged.append(note)
+        for nid, note in keyed_own.items():
+            if nid not in placed:
+                merged.append(note)
+        merged.extend(unkeyed_own)
+        return merged
 
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
         """
@@ -5333,6 +5412,10 @@ class TaskEngine(DAPBase):
         # it below, but the engine's own (its status, its lifecycle, its
         # output) describe an engine that is no longer the control's
         holders = [(key, None, False) for key in self._holds if self._runs_here(key)]
+        # Status notes are platform-only on a shared engine even when stamped
+        # with a request traceId (TaskControl.project_status scrubs notes to []).
+        if self.shared and event_name == 'apaevt_status_user':
+            return []
         trace_id = body.get('traceId')
         if isinstance(trace_id, str) and trace_id:
             # Step 1: a pipe-tagged event goes to the tree's owner, the opener first
@@ -5341,7 +5424,12 @@ class TaskEngine(DAPBase):
                 return [(owner.control_key, owner.conn_id, owner.late)]
             # Step 2: an unknown or released tree: on a private engine every
             # binding is the owner's (a scan source's own getPipe has no
-            # record); on a shared one it is nobody's and goes to ops
+            # record); on a shared one it is nobody's and goes to ops.
+            # Traced status notes without an active owner only fall back on a
+            # self-driven private engine (single holder) so a released control's
+            # late note never leaks into a sibling control's detail stream or log.
+            if event_name == 'apaevt_status_user':
+                return holders if (not self.shared and self.self_driven and len(holders) == 1) else []
             return holders if not self.shared else []
         # Step 3: engine-level. A private engine's output is its owner's. On a
         # shared engine only the status (projected per holder) and the task
@@ -5629,6 +5717,9 @@ class TaskEngine(DAPBase):
             tokens=self.control_tokens(key) if self.shared else None,
             advisory=control.own_advisory(),
             in_flight=self.control_in_flight(key) if self.shared else None,
+            notes=self.notes_for_control(key, body['notes'])
+            if not self.shared and isinstance(body.get('notes'), list)
+            else None,
         )
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
@@ -6045,16 +6136,43 @@ class TaskEngine(DAPBase):
         # Handle user notes
         elif event_type == 'apaevt_status_user':
             notes = body.get('notes', [])
+            incoming = list(notes) if isinstance(notes, list) else []
+            trace_id = body.get('traceId')
+            if isinstance(trace_id, int) and not isinstance(trace_id, bool):
+                wire_trace_id: Optional[str] = self.trace_ref(trace_id)
+            elif isinstance(trace_id, str) and trace_id:
+                wire_trace_id = trace_id
+            else:
+                wire_trace_id = None
 
-            # The notes are stored AS EMITTED, placeholders intact: {token} /
-            # {address}, {project_id} and {source} name a CONTROL's identity,
-            # and one engine may serve several controls (a private engine of
-            # one owner with two addresses of identical content; a shared one
-            # scrubs notes altogether). TaskControl.project_status expands
-            # them with each holder's own address (plan 7.5). Every node
-            # writes this one slot, so a message merges by nodeId
-            # (merge_status_notes) instead of replacing the list.
-            self._status.notes = merge_status_notes(self._status.notes or [], list(notes) if notes else [])
+            if wire_trace_id is not None:
+                if self.shared:
+                    return
+                # Stamped note from inside a request binding: scope exclusively to the owning
+                # control so one control never leaks into or wipes another's (or engine-level) notes.
+                owners = getattr(self._server, 'trace_owners', None)
+                owner = owners.owner(wire_trace_id) if owners is not None else None
+                target_key: Optional[str] = None
+                if owner is not None:
+                    if owner.control_key in self._holds:
+                        target_key = owner.control_key
+                elif getattr(self, 'self_driven', False):
+                    # Self-driven sources (scans, listeners) own their engine exclusively
+                    # and call getPipe() directly without a trace_owners claim.
+                    running = [key for key in self._holds if self._runs_here(key)]
+                    if len(running) == 1:
+                        target_key = running[0]
+                if target_key is not None:
+                    merged = merge_status_notes(self._control_notes.get(target_key, []), incoming)
+                    if merged:
+                        self._control_notes[target_key] = merged
+                    else:
+                        self._control_notes.pop(target_key, None)
+            else:
+                # Engine-level notes (e.g. webhook/discord/telegram source startup/shutdown).
+                # Stored AS EMITTED, placeholders intact; TaskControl.project_status expands
+                # them per holder and merges any per-control notes on top.
+                self._status.notes = merge_status_notes(self._status.notes or [], incoming)
 
         # Handle info data from >INF* output
         elif event_type == 'apaevt_status_info':
@@ -6678,6 +6796,7 @@ class TaskEngine(DAPBase):
         # Step 1: the hold, if the control had one here, and every binding of the control
         held = control_key in self._holds
         self._holds.pop(control_key, None)
+        self._control_notes.pop(control_key, None)
         for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
             self.end_binding(correlation_id)
 
@@ -6830,6 +6949,7 @@ class TaskEngine(DAPBase):
         self._status.errors = []
         self._status.warnings = []
         self._status.notes = []
+        self._control_notes.clear()
         self._status.currentObject = ''
         self._status.currentSize = 0
         self._status.totalSize = 0
@@ -6985,6 +7105,7 @@ class TaskEngine(DAPBase):
             # of a dormant restart never alias the previous launch's (plan 7.4)
             self.engine_id = self._server.next_engine_id()
             self._is_terminating = False
+            self._drain_aborted = False
             self._reset_channel_state()
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
@@ -7301,7 +7422,7 @@ class TaskEngine(DAPBase):
         if self._launching is not None and not self._launching.cancelling():
             self._launching.cancel()
 
-    async def stop_task(self, reason: str = 'user') -> None:
+    async def stop_task(self, reason: str = 'user', *, graceful: bool = False) -> None:
         """
         Initiate graceful task termination with resource cleanup.
 
@@ -7315,7 +7436,15 @@ class TaskEngine(DAPBase):
             reason: WHY the stop happens — 'user' (explicit request) or
                 'ttl' (the run window elapsed). Drives the recorded run
                 outcome: a ttl expiry is a successful run, not a cancel.
+            graceful: When True, wait up to ``CONST_CANCEL_WAIT_TIMEOUT_SECONDS``
+                for in-flight requests to finish before signalling the subprocess.
         """
+        if not graceful:
+            self._drain_aborted = True
+            zero = getattr(self, '_in_flight_zero', None)
+            if zero is not None:
+                zero.set()
+
         try:
             # Prevent race conditions
             async with self._termination_lock:
@@ -7327,6 +7456,45 @@ class TaskEngine(DAPBase):
                     self.state = EngineState.STOPPING
                 self._stop_count += 1
                 self._stop_reason = reason
+
+                # Let requests already in flight finish and return their answers
+                # before SIGTERM tears their pipe down mid-node. Non-graceful
+                # stops (operator, revoked credential) skip or wake the drain.
+                # Every stop still sends SIGTERM with the full cancel-wait grace
+                # window so the engine runs its end hooks, writes its final
+                # metrics snapshot, and (on k8s) receives the pod delete SIGTERM
+                # before kill() closes attach stdin.
+                if (
+                    graceful
+                    and not self._is_terminating
+                    and not getattr(self, '_drain_aborted', False)
+                    and engine is not None
+                    and engine.returncode is None
+                    and getattr(self, '_in_flight', 0) > 0
+                ):
+                    zero = getattr(self, '_in_flight_zero', None)
+                    if zero is None:
+                        zero = asyncio.Event()
+                        self._in_flight_zero = zero
+                    self.debug_message(f'Waiting for {self._in_flight} in-flight request(s) before termination')
+                    loop = asyncio.get_running_loop()
+                    drain_deadline = loop.time() + CONST_CANCEL_WAIT_TIMEOUT_SECONDS
+                    try:
+                        while getattr(self, '_in_flight', 0) > 0 and not getattr(self, '_drain_aborted', False):
+                            remaining = drain_deadline - loop.time()
+                            if remaining <= 0:
+                                break
+                            zero.clear()
+                            await asyncio.wait_for(zero.wait(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        pass
+                    except asyncio.CancelledError:
+                        self._is_terminating = True
+                        if engine is not None and engine.returncode is None:
+                            with contextlib.suppress(ProcessLookupError):
+                                engine.terminate()
+                        raise
+
                 self._is_terminating = True
 
                 self._cancel_launching()
@@ -7344,7 +7512,6 @@ class TaskEngine(DAPBase):
                         try:
                             await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
                             self.debug_message('Subprocess terminated gracefully')
-
                         except asyncio.TimeoutError:
                             # Phase 2: Force termination
                             self.debug_message('Graceful termination timed out, force-killing subprocess')
