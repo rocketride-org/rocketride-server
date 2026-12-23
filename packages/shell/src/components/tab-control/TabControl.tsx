@@ -22,6 +22,7 @@ import { KBD_ATTR } from '../../util/keyboardMode';
 import { BxChevronDown } from '../BoxIcon';
 import { ViewMenu } from '../../types/viewMenu';
 import { ViewMenuBadge } from './ViewMenuBadge';
+import { TAB_GAP, useTabFocus, visibleTabs } from './tabFit';
 
 // =============================================================================
 // TYPES
@@ -78,6 +79,14 @@ const styles = {
 		position: 'relative' as const,
 		overflow: 'hidden' as const,
 		minWidth: 0,
+	} as CSSProperties,
+
+	// The tablist inside the strip: the tabs only, so the chevron and
+	// trailing slot sit beside it, not in it.
+	tabs: {
+		display: 'flex',
+		alignItems: 'stretch',
+		gap: TAB_GAP,
 	} as CSSProperties,
 
 	// The right-edge overflow chevron — appears only when tabs are hidden.
@@ -194,51 +203,30 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 	const stripRef = useRef<HTMLDivElement | null>(null);
 	const trailingRef = useRef<HTMLDivElement | null>(null);
 	const tabWidthsRef = useRef<number[]>([]);
-	const [visibleCount, setVisibleCount] = useState(menu.entries.length);
+	// Width the tabs may use; null on the render-all pass that measures them.
+	const [avail, setAvail] = useState<number | null>(null);
 	const [overflowOpen, setOverflowOpen] = useState(false);
 	const overflowMenuRef = useRef<HTMLDivElement | null>(null);
-	const entriesKey = menu.entries.map((e) => e.id).join('\0');
+	const entriesKey = menu.entries.map((e) => e.id).join('\u0000');
 
-	/** Fits as many tabs as the strip's width allows (chevron space reserved). */
+	/** Measures the width the tabs may use; the render picks the tabs that fit (see fitTabs). */
 	const recomputeFit = useCallback(() => {
 		const strip = stripRef.current;
-		const widths = tabWidthsRef.current;
-		if (!strip || widths.length !== menu.entries.length) return;
-		const GAP = 2;
+		if (!strip || tabWidthsRef.current.length !== menu.entries.length) return;
 		const PADDING = 20; // strip's own 10px left + right
-		const CHEVRON = 24;
-		const avail = strip.clientWidth - PADDING - (trailingRef.current?.offsetWidth ?? 0);
-		let total = 0;
-		let fitAll = 0;
-		for (let i = 0; i < widths.length; i++) {
-			total += widths[i] + (i > 0 ? GAP : 0);
-			if (total <= avail) fitAll = i + 1; else break;
-		}
-		if (fitAll >= widths.length) {
-			setVisibleCount(widths.length);
-			return;
-		}
-		// Not everything fits — refit leaving room for the chevron, keeping
-		// at least one tab visible.
-		let total2 = 0;
-		let fit = 0;
-		for (let i = 0; i < widths.length; i++) {
-			total2 += widths[i] + (i > 0 ? GAP : 0);
-			if (total2 <= avail - CHEVRON) fit = i + 1; else break;
-		}
-		setVisibleCount(Math.max(fit, 1));
+		setAvail(strip.clientWidth - PADDING - (trailingRef.current?.offsetWidth ?? 0));
 	}, [menu.entries.length]);
 
 	// Entries changed: render everything once so widths can be measured.
 	useLayoutEffect(() => {
 		tabWidthsRef.current = [];
-		setVisibleCount(menu.entries.length);
+		setAvail(null);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the entry SET
 	}, [entriesKey]);
 
 	// Measure on the render-all pass (before paint), then fit.
 	useLayoutEffect(() => {
-		if (visibleCount !== menu.entries.length || tabWidthsRef.current.length === menu.entries.length) return;
+		if (avail !== null || tabWidthsRef.current.length === menu.entries.length) return;
 		tabWidthsRef.current = tabRefs.current.slice(0, menu.entries.length).map((el) => (el ? el.offsetWidth : 0));
 		recomputeFit();
 	});
@@ -266,10 +254,16 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 		return () => document.removeEventListener('mousedown', handler);
 	}, [overflowOpen]);
 
-	const hiddenEntries = menu.entries.slice(visibleCount);
 	// Index of the active entry; -1 when activeId matches nothing (then the
 	// first tab stays tabbable so the strip never falls out of the tab order).
 	const activeIndex = menu.entries.findIndex((entry) => entry.id === activeId);
+	// The tabs that fit; the active tab always among them. All on the measure pass.
+	const shown = visibleTabs(menu.entries, activeId, tabWidthsRef.current, avail);
+	const isHidden = (index: number): boolean => shown !== null && !shown.has(index);
+	const hiddenEntries = menu.entries.filter((_, index) => isHidden(index));
+
+	// An arrow onto a tab in the overflow: useTabFocus focuses it once it shows.
+	const focusTab = useTabFocus(menu.entries.map((e) => e.id), tabRefs);
 
 	/**
 	 * Selects and focuses the entry at `index` (wrapping both ends) — the ARIA
@@ -282,7 +276,7 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 		if (count === 0) return;
 		const next = ((index % count) + count) % count;
 		onSelect(menu.entries[next].id);
-		tabRefs.current[next]?.focus();
+		focusTab(next);
 		// A key moved it, so the ring shows: Home and End leave no keyboard mark, and
 		// a tab that already had focus (a click, then Home) hears no focus event
 		setKbdFocusId(menu.entries[next].id);
@@ -325,7 +319,10 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 
 	return (
 		<div style={{ position: 'relative' }}>
-		<div style={styles.strip} role="tablist" ref={stripRef}>
+		{/* data-rr-tab-strip marks the band for host stylesheets (the VS Code
+		    sidebar flattens it), since role="tablist" sits on the inner tabs. */}
+		<div style={styles.strip} ref={stripRef} data-rr-tab-strip="">
+			<div style={styles.tabs} role="tablist">
 			{menu.entries.map((entry, index) => {
 				// The active tab carries the brand underline + primary text colour.
 				const isActive = entry.id === activeId;
@@ -349,7 +346,9 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 						// Roving tabIndex: only the active tab sits in the page tab
 						// order; Arrow / Home / End move within the strip.
 						tabIndex={isActive || (activeIndex === -1 && index === 0) ? 0 : -1}
-						onFocus={() => setKbdFocusId(document.documentElement.hasAttribute(KBD_ATTR) ? entry.id : null)}
+						// The ring a key just put on this tab stays: focus onto a tab from the
+						// overflow lands only after the render, and Home and End leave no mark
+						onFocus={() => setKbdFocusId((prev) => (prev === entry.id || document.documentElement.hasAttribute(KBD_ATTR) ? entry.id : null))}
 						onBlur={() => setKbdFocusId((prev) => (prev === entry.id ? null : prev))}
 						// A press of the pointer on the focused tab takes the ring off, as the keyboard mode does
 						onMouseDown={() => setKbdFocusId(null)}
@@ -358,7 +357,7 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 							...(kbdFocusId === entry.id ? styles.focusRing : {}),
 							// Measured overflow: tabs past the fit collapse into
 							// the chevron menu.
-							...(index >= visibleCount ? { display: 'none' } : {}),
+							...(isHidden(index) ? { display: 'none' } : {}),
 							// Insertion indicator: a brand edge on the side the
 							// drop would land.
 							...(hint === 'before' ? { boxShadow: 'inset 2px 0 0 var(--rr-brand)' } : {}),
@@ -404,6 +403,7 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 					</div>
 				);
 			})}
+			</div>
 			{/* Overflow chevron — only when tabs are hidden. */}
 			{hiddenEntries.length > 0 && (
 				<button

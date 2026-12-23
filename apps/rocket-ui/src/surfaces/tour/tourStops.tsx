@@ -57,7 +57,7 @@ export const CODER_STOPS: readonly IGuidedTourStop[] = [
 	},
 	{
 		id: 'toolbar',
-		selector: '#rr-shell-sidebar [role="tablist"]',
+		selector: '#rr-shell-sidebar [data-rr-tab-strip], #rr-shell-sidebar [role="tablist"]',
 		title: 'Your modules',
 		text: 'Each icon opens a different module in the sidebar. Point at one to see its name.',
 		icon: <SquareStack size={ICON} />,

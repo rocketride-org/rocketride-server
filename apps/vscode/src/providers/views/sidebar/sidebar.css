@@ -13,8 +13,10 @@
  * nothing painted into the corners there is nothing to clip.
  *
  * Stylesheet `!important` outranks the component's inline style by design —
- * this is a HOST-environment correction, not a theme choice.
+ * this is a HOST-environment correction, not a theme choice. TabControl
+ * marks the element painting its band with data-rr-tab-strip (its
+ * role="tablist" sits on an inner element without a background).
  */
-#root [role='tablist'] {
+#root [data-rr-tab-strip] {
 	background: transparent !important;
 }

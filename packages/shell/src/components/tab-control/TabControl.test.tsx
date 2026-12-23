@@ -28,16 +28,21 @@
  * `./builder shell:test`.
  *
  * The runner has no DOM, so the strip is drawn by a shallow render
- * (util/testShallow) and its tabs' handlers are called as the browser would.
+ * (util/testShallow) beside a stand-in document (util/testDom), and its tabs'
+ * handlers are called as the browser would.
  */
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import React from 'react';
+import { installFakeDom } from '../../util/testDom';
 import { findAll, shallow } from '../../util/testShallow';
 
 import { TabControl } from './TabControl';
 import type { ITabControlProps } from './TabControl';
+
+const page = installFakeDom();
+after(() => page.uninstall());
 
 /** An element's props, read loosely (the test calls what the strip wired). */
 type AnyProps = Record<string, any>;
@@ -73,6 +78,11 @@ test('a tab pressed with the pointer, then a key on it, wears the focus ring; th
 	tabs[0].onKeyDown(key('End'));
 	tabs = tabsOf(view.render({ activeId }));
 	assert.equal(activeId, 'c');
+	assert.deepEqual(tabs.map(ringed), [false, false, true]);
+
+	// step: focus reaches a tab that only showed once active after that; the ring stays
+	tabs[2].onFocus();
+	tabs = tabsOf(view.render({ activeId }));
 	assert.deepEqual(tabs.map(ringed), [false, false, true]);
 
 	// step: the pointer on the focused tab takes the ring off; Enter brings it back

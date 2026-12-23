@@ -1288,7 +1288,10 @@ import { StatusBadge, StatusDot } from 'shell';
 The page-tabs pattern: TabControl renders the strip at the very top of a
 view (above its ContentHeader); TabPanel renders the panel stack beneath it
 with every panel MOUNTED — inactive panels hide with `display: none` so
-state survives switches.
+state survives switches. `role="tablist"` holds only the tabs; a host
+stylesheet that restyles the strip's band selects it by
+`[data-rr-tab-strip]`. When tabs overflow, the active one always stays in
+the strip.
 
 | Prop | Type | Dir | Note |
 | --- | --- | --- | --- |
@@ -1297,6 +1300,8 @@ state survives switches.
 | `trailing` | `ReactNode` | in | TabControl — right-aligned slot (e.g. an id note). |
 | `panels` | `Record<string, { content: ReactNode }>` | in (req) | TabPanel — panel id to content. Hidden panels measure 0x0: canvases must lazy-mount on first activation. |
 | `onSelect` | `(id: string) => void` | out (req) | TabControl — entry selected. |
+| `iconsOnly` | `boolean` | in | TabControl — each entry's icon replaces its label (the label becomes the tooltip and accessible name). |
+| `onReorder` | `(dragId, targetId, position: 'before' \| 'after') => void` | out | TabControl — drag-reordering of entries marked `draggable`. |
 
 ```tsx
 import { TabControl, TabPanel } from 'shell';
