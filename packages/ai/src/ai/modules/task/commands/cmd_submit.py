@@ -172,6 +172,10 @@ class SubmitCommands(DAPConn):
                 'Pass exactly one of name, pipeline (or filepath) or app',
                 field='name',
             )
+        # An endpoints-scoped key may only submit by name (never the @spec or app-pipe execute path),
+        # matching TaskConn.on_receive's refusal of execute before permission or payload checks.
+        if name is None and getattr(info, 'endpoints', None) is not None:
+            raise PermissionError('Command not permitted for an API key with an endpoints scope')
         refuse_team_option(args)
 
         # Step 2: the inline payload fits, or the SDK streams it

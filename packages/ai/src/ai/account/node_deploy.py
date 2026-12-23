@@ -54,6 +54,7 @@ from ai.constants import CONST_NODES_CONTRACT
 from .app_deploy import _ZIP_MAX_ZIPPED, _zip_guard
 from .deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir
 from .roots import KIND_ORG, format_root
+from .store import fold_path
 
 PACKAGE_FILE = 'package.rrnode'
 
@@ -128,6 +129,59 @@ _ICON_STYLE = {
     'font-weight',
     'text-anchor',
 }
+# Attributes an icon element may carry: drawing (_ICON_STYLE), geometry, paint servers and refs.
+# Excludes layout/overflow/interaction presentation attributes (overflow, cursor, pointer-events,
+# display, visibility, filter, ...). transform is rejected on <svg> itself in _check_icon so the
+# root element cannot scale or move its clipped viewport over the page.
+_SVG_ATTRIBUTES = _ICON_STYLE | {
+    'id',
+    'style',
+    'href',
+    'version',
+    'role',
+    'aria-label',
+    'aria-hidden',
+    'space',
+    'viewbox',
+    'preserveaspectratio',
+    'd',
+    'x',
+    'y',
+    'x1',
+    'y1',
+    'x2',
+    'y2',
+    'cx',
+    'cy',
+    'r',
+    'rx',
+    'ry',
+    'dx',
+    'dy',
+    'width',
+    'height',
+    'points',
+    'pathlength',
+    'offset',
+    'fx',
+    'fy',
+    'fr',
+    'transform',
+    'gradientunits',
+    'gradienttransform',
+    'spreadmethod',
+    'patternunits',
+    'patterncontentunits',
+    'patterntransform',
+    'clippathunits',
+    'maskunits',
+    'maskcontentunits',
+    'clip-path',
+    'mask',
+    'font-style',
+    'dominant-baseline',
+    'letter-spacing',
+}
 
 
 def module_of(node_id: str) -> str:
@@ -173,13 +227,13 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     # Windows drops a trailing dot or space when it unpacks, so "services.json." lands on "services.json"
     if any(part != part.rstrip('. ') for name in names for part in name.split('/')):
         raise NodePackageInvalid('The package holds a path whose name ends in "." or a space')
-    if len({name.lower() for name in names}) != len(names):
+    if len({fold_path(name) for name in names}) != len(names):
         raise NodePackageInvalid('The package holds two entries with the same path')
     # depends imports every nodes/**/_depends_hooks.py it finds, also in runs this node is not published to
-    if any(name.rsplit('/', 1)[-1].lower() == '_depends_hooks.py' for name in names):
+    if any(fold_path(name.rsplit('/', 1)[-1]) == '_depends_hooks.py' for name in names):
         raise NodePackageInvalid('The package holds a _depends_hooks.py, which a node may not ship')
     # The engine's start-up scan also loads definitions from a folder named services.*json
-    if any(part.lower().startswith('services.') for name in names for part in name.split('/')[1:-1]):
+    if any(fold_path(part).startswith('services.') for name in names for part in name.split('/')[1:-1]):
         raise NodePackageInvalid('The package holds a folder named services.*, which the engine reads definitions from')
     roots = {entry.filename.split('/')[0] for entry in entries}
     if len(roots) != 1:
@@ -371,11 +425,11 @@ def _check_compiles(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str)
 
 def _is_services(name: str) -> bool:
     """A services*.json at the top of the node folder."""
-    return '/' not in name and re.fullmatch(r'services.*\.json', name) is not None
+    return '/' not in name and re.fullmatch(r'services.*\.json', fold_path(name)) is not None
 
 
 def _check_icon(what: str, svg: str) -> None:
-    """An icon is a plain drawing: listed elements, links inside itself, no handler, no script or outside URL."""
+    """An icon is a plain drawing: listed elements and attributes, links inside itself, no script or outside URL."""
     body = re.sub(r'^\s*<\?xml[^>]*\?>', '', svg)
     # What the canvas's HTML parsing could turn into markup: a processing instruction, a DTD, CDATA, a comment
     if re.search(r'<\?|<!DOCTYPE|<!ENTITY|<!\[CDATA\[|<!--', body, re.IGNORECASE):
@@ -392,8 +446,8 @@ def _check_icon(what: str, svg: str) -> None:
             local = attribute.rsplit('}', 1)[-1].lower()
             inside = value.startswith('#') or (tag == 'image' and _ICON_IMAGE.match(value))
             if (
-                local.startswith('on')
-                or local == 'class'
+                local not in _SVG_ATTRIBUTES
+                or (local == 'transform' and tag == 'svg')
                 or (local == 'href' and not inside)
                 or (local == 'style' and not _drawing_style(value))
                 # A backslash is a CSS escape, which could spell url( past the check below

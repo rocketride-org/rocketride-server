@@ -45,6 +45,7 @@ a synthetic ``local`` organisation and team with full admin permissions.
 import asyncio
 import hmac
 import os
+import time
 from depends import depends as _depends
 
 # Install any OSS-specific Python dependencies declared in the sibling
@@ -125,6 +126,11 @@ def _local_teams() -> List[Dict[str, Any]]:
     return [{'id': 'local', 'name': 'Development', 'permissions': list(_LOCAL_TEAM_PERMISSIONS)}]
 
 
+# The later incomplete-deploy pass runs this many seconds after the row it waits for is due, and a pass that
+# failed outright is tried again after _RECOVERY_RECHECK_RETRY
+_RECOVERY_RECHECK_MARGIN = 1.0
+_RECOVERY_RECHECK_RETRY = 60.0
+
 # A server with the client's key name and not its own: configured for a key,
 # so it neither starts nor accepts a login until the operator names the key.
 _CLIENT_KEY_ONLY = (
@@ -147,6 +153,9 @@ class Account(AccountBase):
     # admin, so @public publishes directly (app_deploy skips the 'ready'
     # gate; the 'failed'/built gates still apply).
     review_ladder = False
+
+    # The pending later pass of the incomplete-deploy recovery (``_recheck_incomplete_deploys``), or None
+    _recovery_recheck_task: Optional[asyncio.Task] = None
 
     # =========================================================================
     # AUTH
@@ -366,23 +375,61 @@ class Account(AccountBase):
                 'accepts any credential as an admin. Set RR_APIKEY, or bind to 127.0.0.1.'
             )
 
-        # Step 3: the built-in apps
+        # Step 3: fail any pipe/node/app version left 'private' by a killed deploy
+        try:
+            await self._recover_incomplete_deploys()
+        except Exception as exc:
+            debug(f'[oss] incomplete deploy recovery failed: {exc}')
+
+        # Step 4: the built-in apps
         try:
             await self._seed_builtin_apps()
         except Exception as exc:
             debug(f'[oss] built-in app seeding failed: {exc}')
 
-        # Step 4: the seeded nodes
+        # Step 5: the seeded nodes
         try:
             await self._seed_nodes()
         except Exception as exc:
             debug(f'[oss] seeded node seeding failed: {exc}')
 
-        # Step 5: the platform's pipelines, checked against the nodes just seeded
+        # Step 6: the platform's pipelines, checked against the nodes just seeded
         try:
             await self._seed_pipes()
         except Exception as exc:
             debug(f'[oss] platform pipeline seeding failed: {exc}')
+
+    async def _recover_incomplete_deploys(self) -> None:
+        """Fail pipe/node/app versions left ``'private'`` by a killed deploy (OSS promotes every finished one to ``'ready'``)."""
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        backend = self._deployment_backend()
+        recovered = await backend.fail_incomplete_deploys(LOCAL_ORG_ID, SYSTEM_ACTOR)
+        if recovered:
+            debug(f'[oss] marked {recovered} interrupted deploy version(s) failed')
+        # A row left for later (a peer's live upload lease, a recent leaseless row, a cleanup that failed)
+        # gets another pass once it is due, so an upload whose process died inside its lease is still failed
+        if backend.recovery_recheck_at is not None and self._recovery_recheck_task is None:
+            self._recovery_recheck_task = asyncio.create_task(self._recheck_incomplete_deploys())
+
+    async def _recheck_incomplete_deploys(self) -> None:
+        """Run the incomplete-deploy recovery again each time the previous pass said a row is due."""
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        backend = self._deployment_backend()
+        try:
+            while backend.recovery_recheck_at is not None:
+                await asyncio.sleep(max(0.0, backend.recovery_recheck_at - time.time()) + _RECOVERY_RECHECK_MARGIN)
+                try:
+                    recovered = await backend.fail_incomplete_deploys(LOCAL_ORG_ID, SYSTEM_ACTOR)
+                except Exception as exc:
+                    debug(f'[oss] incomplete deploy recheck failed: {exc}')
+                    backend.recovery_recheck_at = time.time() + _RECOVERY_RECHECK_RETRY
+                    continue
+                if recovered:
+                    debug(f'[oss] marked {recovered} interrupted deploy version(s) failed on a later pass')
+        finally:
+            self._recovery_recheck_task = None
 
     async def _seed_nodes(self) -> None:
         """
