@@ -237,6 +237,8 @@ Lower-level primitives that `connect()`/`disconnect()` build on — open a trans
 
 Every login also names the wire protocol the SDK speaks: the auth arguments carry `protocol: 2`, and `getServerInfo()` reports the server's own value as `protocol`. That one number decides compatibility; package versions are never compared. A server refuses a login whose `protocol` it does not speak with the error code `TASK_VERSION_MISMATCH` and closes the connection, so `login()`/`connect()` throw `AuthenticationException`. A 1.x SDK sends no `protocol`: the server serves it as protocol 1 and translates the renamed wire fields (`pipe_id` beside `pipeId`) at the connection, until that support is retired.
 
+In Node, on a `wss://` address or this machine, the key also rides the WebSocket handshake as an `Authorization: Bearer` header. Behind a proxy that injects the real key as that header, set `ROCKETRIDE_APIKEY` to a placeholder such as `placeholder`.
+
 - `attach(uri?: string, options?: { timeout?: number }): Promise<void>` — open the WebSocket transport without authenticating. If `uri` differs from the current one, the client detaches first; if already attached to the same URI this is a no-op. After attach, public (`rrext_public_*`) APIs are available
 - `login(credential?, options?): Promise<ConnectResult>` — authenticate over an already-attached transport; same credential forms as `connect()`. If `options.uri` differs, it detaches and re-attaches first. Throws `AuthenticationException` on failure; the server ends a connection whose login it refused, so the client closes it too and the next `login()` opens a new one (a `persist` client re-attaches without logging in). A login superseded by a newer `login()`/`logout()`/`detach()` rejects with `LoginAttemptCancelledError` (`reason`: `'superseded' | 'logout' | 'detached'`)
 - `logout(): Promise<void>` — deauthenticate (sends `deauth`) and clear client auth state. The transport stays attached, so public APIs keep working
@@ -672,10 +674,14 @@ const response = await client.chat({
 Ask a question to RocketRide's AI and get an intelligent response.
 
 ```typescript
-chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void> })
+chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>; pipelineTraceLevel?: PipelineTraceLevel })
 ```
 
+`pipelineTraceLevel` (`'none'`, `'metadata'`, `'summary'`, `'full'`; undefined is the control's own) is this question's trace level. Any level but `'none'` makes the run, an agent's model and tool calls included, emit `flow` events; `'full'` adds their data and token use. Pair them into per-call rows with `flowCalls()`.
+
 **Important:** use this with pipelines that have `chat` as the source component — for ALL conversational interfaces (web, console, API, mobile). For document processing/uploads, use `send()`/`sendFiles()` with a `webhook` source instead.
+
+A failed model call or agent run does not throw: its answer entry is an error, so check `Answer.fromResult(response).error` before reading the answer. `response.stop_reason` says why an agent's run stopped (`done`, `max_waves`, `empty_plan` or `error`), when one reported it.
 
 ```typescript
 import { Question } from 'rocketride';
@@ -878,6 +884,10 @@ const traces = await stream.getTraces(20);    // all in-flight + last 20 closed 
 // One trace's complete event set. Identity = the BEGIN event's continuum seq
 // (LogTraceSummary.beginSeq) — flow body ids are reused slots, not identities.
 const detail = await stream.getTrace(traces.closed[0].beginSeq!);
+
+// One FlowCall row per component call; type and tokens need pipelineTraceLevel 'full'.
+// The run log cuts events over 64 KB (truncated: true); live 'flow' events keep tokens. See the Run Logs docs.
+const calls = flowCalls(detail.events); // import { flowCalls } from 'rocketride'
 
 // Replay from 10 minutes ago at 10x, then keep following live:
 await stream.play(Date.now() / 1000 - 600, 10, ({ event }) => {
@@ -1628,7 +1638,7 @@ try {
 
 **Which methods throw what:**
 
-- `AuthenticationException`: thrown by `login()` (and therefore `connect()`) on auth failure. In persist mode the client does **not** retry after an auth failure — fix credentials and reconnect.
+- `AuthenticationException`: thrown by `login()` (and therefore `connect()`) on auth failure. In persist mode the client does **not** retry after an auth failure — fix credentials and reconnect. A key the server refuses reads `API key rejected (expired, revoked or for another host). Server said: <text>`, with a `hint` naming `ROCKETRIDE_APIKEY`.
 - `ConnectionException`: `attach()`/`connect()` transport failures; also delivered to the `onConnectError` constructor callback (whose argument is typed `ConnectionException`).
 - `PipeException`: `DataPipe.open()/write()/close()` (and therefore `send()`, `sendFiles()`, `chat()`) on server-reported pipe failures.
 - `LoginAttemptCancelledError`: a `login()`/`connect()` superseded by newer intent (`reason`: `'superseded' | 'logout' | 'detached'`) — treat as control flow, not an error condition.

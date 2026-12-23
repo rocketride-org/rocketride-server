@@ -1146,6 +1146,17 @@ test("a node's sentence for a key its provider refused is the provider refusing 
 	assert.deepEqual({ state: failure.key?.state, name: failure.key?.name, billed: failure.billed }, { state: 'rejected', name: 'Anthropic', billed: false });
 });
 
+test("a plain question the engine refused (a setting the node lacks) is the agent's request refused, tried again fresh and not billed", async () => {
+	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
+	// The response node writes the entry with a null `reason`
+	const error = { code: 'invalid_request', message: 'llm_anthropic_1 has no model', reason: null };
+	const failure = await openChatModel({ provider: 'anthropic', model: 'claude-sonnet-5-5' }, () => ({ ...MODEL_READS, submit: async () => ({ token: 'tk', answers: [{ error }] }) }) as never)
+		.send({ kind: 'text', spec: question })
+		.catch((thrown: unknown) => thrown);
+	assert.ok(failure instanceof ModelFailure);
+	assert.deepEqual({ message: failure.message, retryable: failure.retryable, billed: failure.billed }, { message: "The engine refused the agent's request: llm_anthropic_1 has no model", retryable: true, billed: false });
+});
+
 test("a first turn that ends on the model's own connection card keeps no model, so Continue asks the provider that can serve by then", async () => {
 	let rows = [connection('user', 'anthropic')];
 	const asked: string[] = [];

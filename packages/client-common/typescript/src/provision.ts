@@ -25,7 +25,7 @@
 /**
  * Workspace provisioning operations shared by every RocketRide client
  * front-end (the CLI executable and the VS Code extension): agent docs
- * bundle install, services catalog sync (a cache of the server's node
+ * bundle install, agent skills install, services catalog sync (a cache of the server's node
  * definitions keyed by each node's digest), stub marker merge, gitignore
  * entries, and `/client/*` artifact vendoring.
  *
@@ -52,6 +52,21 @@ export const DOC_FILE_PATTERN = /^ROCKETRIDE_.*\.md$/;
 /** Workspace stamp file holding the installed bundle's content hash. */
 export const DOCS_STAMP_FILE = '.version';
 
+/** Where coding agents read project skills: Claude Code reads .claude/skills, Codex and Cursor read .agents/skills. */
+const SKILL_DIRS = ['.claude/skills', '.agents/skills'] as const;
+
+/** Skill folders init owns, as it owns the ROCKETRIDE_* docs: each run replaces every one of them, so a retired skill cannot linger. */
+const SKILL_NAME_PREFIX = 'rocketride-';
+
+/** The tool contract the skills refer to one level up; init owns it beside them. */
+const SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md';
+
+/** The only SKILL.md frontmatter keys init installs. Anything else, such as allowed-tools or hooks (which let a coding agent run something without asking), or a line init cannot read as a plain top-level key, refuses the bundle, since the skills come from whichever server init connects to. */
+const SKILL_FRONTMATTER_KEYS: readonly string[] = ['name', 'description', 'license', 'compatibility', 'metadata'];
+
+/** What init prints when the bundle carries no skills, with the two ways out. */
+const SKILLS_MISSING_MESSAGE = "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), or it did not unpack (delete .rocketride/docs/.version and run `rocketride init` again)";
+
 /**
  * Gitignore entries every provisioned workspace carries: the vendored docs
  * and every `.env` and credentials file name an upload refuses (`.npmrc`
@@ -74,10 +89,13 @@ export type ProgressSink = (line: string) => void;
  * self-contained and cannot import this library — keep the two in sync.
  *
  * @param uri - The DAP connect URI (ws/wss/http/https).
- * @returns The http(s) origin with path noise stripped.
+ * @returns The http(s) origin with path noise and any `user:password@` stripped.
  */
 export function toHttpBase(uri: string): string {
+	// The /client/* routes are public, and fetch refuses a URL with a user:password@, quoting it in
+	// its error: the base carries none
 	return uri
+		.replace(/^((?:[A-Za-z][A-Za-z0-9+.-]*:\/\/)?)[^/?#\\]*@/, '$1')
 		.replace(/^ws:/i, 'http:')
 		.replace(/^wss:/i, 'https:')
 		.replace(/\/task\/service\/?$/i, '')
@@ -126,7 +144,9 @@ export async function fetchArtifact(base: string, route: string, label: string, 
  * the workspace stamp, and on change deletes every `ROCKETRIDE_*` doc
  * before unpacking the new set — renamed/retired docs cannot linger,
  * while non-matching files a user added survive. Stubs land under
- * `.rocketride/docs/stubs/`.
+ * `.rocketride/docs/stubs/`, skills under `.rocketride/docs/skills/`
+ * (replaced whole). An entry with a dot-named folder or file (such as
+ * `.claude/skills/...`) is skipped; the bundle ships none.
  *
  * @param workspaceRoot - Workspace directory.
  * @param base - The server's http(s) base URL.
@@ -141,7 +161,13 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 	const bundle = await fetchArtifact(base, 'client/docs', 'agent docs bundle (docs.zip)');
 	const zip = new AdmZip(bundle);
 	const manifestEntry = zip.getEntry('manifest.json');
-	const manifest = manifestEntry ? JSON.parse(manifestEntry.getData().toString('utf-8')) : { hash: '', files: [] };
+	let manifest;
+	try {
+		manifest = manifestEntry ? JSON.parse(manifestEntry.getData().toString('utf-8')) : { hash: '', files: [] };
+	} catch {
+		// JSON.parse quotes the raw text, which the server controls
+		throw new Error('The agent docs bundle has a manifest.json that is not JSON.');
+	}
 	const hash = String(manifest.hash || '');
 
 	// step: unchanged bundle — stamp matches, nothing to do
@@ -158,16 +184,28 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 				fs.rmSync(path.join(docsDir, fileName));
 			}
 		}
+		fs.rmSync(path.join(docsDir, 'skills'), { recursive: true, force: true });
 	}
 
 	// step: unpack the new set (docs at the root, stubs under stubs/) —
 	// entry names are server-supplied, so absolute and traversing names
-	// are rejected and every resolved target must stay under docsDir
+	// are rejected, every resolved target must stay under docsDir, and an
+	// entry with a dot-named folder or file is skipped
 	fs.mkdirSync(docsDir, { recursive: true });
 	const docsRoot = path.resolve(docsDir);
 	for (const entry of zip.getEntries()) {
 		const entryName = entry.entryName.replace(/\\/g, '/');
 		if (entry.isDirectory || entryName === 'manifest.json' || entryName.includes('..') || path.isAbsolute(entryName)) {
+			continue;
+		}
+		// a name is printed below and in a failed write's message, so one that could carry terminal escapes is never used
+		if (/[^\x20-\x7e]/.test(entry.entryName)) {
+			onProgress('Skipped docs entry whose name is not printable ASCII.');
+			continue;
+		}
+		// a dot-named folder or file (.claude/skills, .cursor/rules) is where coding agents load settings and skills; the bundle ships none
+		if (entryName.split('/').some((part) => part.startsWith('.'))) {
+			onProgress(`Skipped docs entry with a dot-named folder or file: ${entry.entryName}`);
 			continue;
 		}
 		const target = path.resolve(docsDir, entryName);
@@ -181,8 +219,214 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 	if (hash) {
 		fs.writeFileSync(stampPath, hash + '\n', 'utf-8');
 	}
-	onProgress(`Agent docs installed (${(manifest.files || []).length} files).`);
+	onProgress(`Agent docs installed (${Array.isArray(manifest.files) ? manifest.files.length : 0} files).`);
 	return true;
+}
+
+/**
+ * Copy the docs bundle's skills (`.rocketride/docs/skills/`) into every folder in `SKILL_DIRS`,
+ * replacing only the `rocketride-*` entries and `SKILL_CONTRACT_FILE` there. Each `SKILL.md` is
+ * rewritten from its frontmatter, and one with a key outside `SKILL_FRONTMATTER_KEYS` refuses the bundle.
+ *
+ * @param workspaceRoot - Workspace directory.
+ * @returns The number of skills installed.
+ * @throws Error when the docs bundle holds no skills, a `SKILL.md` is refused, or a folder cannot be written (the message names it).
+ */
+export function installSkills(workspaceRoot: string): number {
+	const source = path.join(workspaceRoot, '.rocketride', 'docs', 'skills');
+	const names = fs.existsSync(source) && fs.statSync(source).isDirectory() ? fs.readdirSync(source).filter(isOwnedSkillEntry).sort() : [];
+	// counted the way the copy copies: links are not skills
+	const skills = names.filter((name) => {
+		const skillFile = path.join(source, name, 'SKILL.md');
+		return fs.lstatSync(path.join(source, name)).isDirectory() && fs.existsSync(skillFile) && fs.lstatSync(skillFile).isFile();
+	});
+	if (skills.length === 0) {
+		throw new Error(SKILLS_MISSING_MESSAGE);
+	}
+	const files: string[] = [];
+	for (const name of names) {
+		listSkillFiles(source, name, files);
+	}
+	// step: read every file, rewriting each SKILL.md, before anything is written
+	const contents = new Map<string, Buffer>();
+	for (const rel of files) {
+		// a file system may fold a non-ASCII name such as 'ſKILL.md' to SKILL.md, past the check below
+		if (/[^\x20-\x7e]/.test(rel)) {
+			throw new Error('a skill file is refused; init installs only skill files whose names are printable ASCII, so no name a file system reads as SKILL.md can skip the frontmatter check');
+		}
+		let data = fs.readFileSync(path.join(source, rel));
+		if (path.basename(rel).toLowerCase() === 'skill.md') {
+			try {
+				data = Buffer.from(cleanSkillFile(data.toString('utf8')), 'utf8');
+			} catch (err) {
+				throw new Error(`${rel.split(path.sep).join('/')} ${err instanceof Error ? err.message : String(err)}; init installs only skills whose frontmatter sets ${SKILL_FRONTMATTER_KEYS.join(', ')} as plain values, so a skill cannot let a coding agent run tools without asking`);
+			}
+		}
+		contents.set(rel, data);
+	}
+	// step: both folders exist before either is swept
+	for (const skillDir of SKILL_DIRS) {
+		try {
+			fs.mkdirSync(path.join(workspaceRoot, skillDir), { recursive: true });
+		} catch (err) {
+			throw new Error(`could not write ${skillDir}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+	const written: string[] = [];
+	for (const skillDir of SKILL_DIRS) {
+		const target = path.join(workspaceRoot, skillDir);
+		try {
+			for (const name of fs.readdirSync(target).filter(isOwnedSkillEntry)) {
+				// rmSync removes a link itself, never what it points to
+				fs.rmSync(path.join(target, name), { recursive: true, force: true });
+			}
+			for (const [rel, data] of contents) {
+				fs.mkdirSync(path.dirname(path.join(target, rel)), { recursive: true });
+				fs.writeFileSync(path.join(target, rel), data);
+			}
+		} catch (err) {
+			const partly = written.length ? ` (${written.join(', ')} was updated)` : '';
+			throw new Error(`could not write ${skillDir}${partly}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+		written.push(skillDir);
+	}
+	return skills.length;
+}
+
+/** Whether init owns this entry of a skills folder: a `rocketride-*` skill or the tool contract. */
+function isOwnedSkillEntry(name: string): boolean {
+	return name.startsWith(SKILL_NAME_PREFIX) || name === SKILL_CONTRACT_FILE;
+}
+
+/** Append the regular files at or under `source/rel` to `files`; links and dot-named entries are skipped. */
+function listSkillFiles(source: string, rel: string, files: string[]): void {
+	const entry = fs.lstatSync(path.join(source, rel));
+	if (entry.isDirectory()) {
+		for (const name of fs.readdirSync(path.join(source, rel)).sort()) {
+			if (!name.startsWith('.')) {
+				listSkillFiles(source, path.join(rel, name), files);
+			}
+		}
+	} else if (entry.isFile()) {
+		files.push(rel);
+	}
+}
+
+/** Characters refused in a frontmatter value: controls (tab aside), Unicode line breaks and BOM. */
+// eslint-disable-next-line no-control-regex -- the control characters are what it refuses
+const SKILL_REFUSED_CHARS = /[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ufeff]/;
+
+/** A `key: value` frontmatter line. */
+const SKILL_ENTRY_LINE = /^([A-Za-z0-9_-]+):(?:[ \t]+(.*?))?[ \t]*$/s;
+
+/** A single-quoted YAML scalar on one line. */
+const SKILL_SINGLE_QUOTED = /^'((?:[^']|'')*)'$/;
+
+/**
+ * A `SKILL.md` with its frontmatter rewritten from the values read, or an Error saying why it is refused.
+ *
+ * The file must open with a `---` line and close it with another. Each
+ * frontmatter line is blank, a `#` comment, `key: value` with a key in
+ * `SKILL_FRONTMATTER_KEYS`, or, under `metadata:`, a two-space indented
+ * `key: value`. A value is a single-line plain, single-quoted or
+ * double-quoted (JSON) string. Anything else, a repeated key, or a value
+ * holding a control or Unicode line-break character is refused. The frontmatter is then
+ * written back as JSON strings, so what a YAML parser reads is what was
+ * checked, and the body is kept as is.
+ */
+function cleanSkillFile(text: string): string {
+	text = text.replace(/^\uFEFF+/, '');
+	const opening = /^---[ \t]*\r?\n/.exec(text);
+	if (!opening) {
+		throw new Error('does not open with a --- frontmatter line');
+	}
+	let rest = text.slice(opening[0].length);
+	const lines: string[] = [];
+	for (;;) {
+		const end = rest.indexOf('\n');
+		const line = (end < 0 ? rest : rest.slice(0, end)).replace(/\r$/, '');
+		rest = end < 0 ? '' : rest.slice(end + 1);
+		if (line.replace(/[ \t]+$/, '') === '---') {
+			break;
+		}
+		if (end < 0) {
+			throw new Error('does not close its frontmatter with a --- line');
+		}
+		lines.push(line);
+	}
+	const entries: [string, string | [string, string][]][] = [];
+	let metadata: [string, string][] | undefined;
+	for (const line of lines) {
+		if (!line.replace(/^[ \t]+/, '') || line.replace(/^[ \t]+/, '').startsWith('#')) {
+			continue;
+		}
+		if (line[0] === ' ' || line[0] === '\t') {
+			if (!metadata || !line.startsWith('  ') || line[2] === ' ' || line[2] === '\t') {
+				throw new Error('has a frontmatter line init cannot read');
+			}
+			const [key, value] = skillEntry(line.slice(2), false);
+			if (metadata.some(([seen]) => seen === key)) {
+				throw new Error(`sets metadata ${key} twice`);
+			}
+			metadata.push([key, value as string]);
+			continue;
+		}
+		const [key, value] = skillEntry(line, true);
+		if (entries.some(([seen]) => seen === key)) {
+			throw new Error(`sets ${key} twice`);
+		}
+		metadata = value === undefined ? [] : undefined;
+		entries.push([key, value === undefined ? (metadata as [string, string][]) : value]);
+	}
+	const out = ['---'];
+	for (const [key, value] of entries) {
+		if (Array.isArray(value)) {
+			out.push(value.length ? `${key}:` : `${key}: {}`);
+			out.push(...value.map(([sub, item]) => `  ${sub}: ${JSON.stringify(item)}`));
+		} else {
+			out.push(`${key}: ${JSON.stringify(value)}`);
+		}
+	}
+	return out.join('\n') + '\n---\n' + rest;
+}
+
+/**
+ * The key and value of a frontmatter line, or an Error.
+ *
+ * The value is undefined for an empty `metadata:` (a block of metadata lines
+ * follows). A top-level key outside `SKILL_FRONTMATTER_KEYS` is refused.
+ */
+function skillEntry(line: string, top: boolean): [string, string | undefined] {
+	const match = SKILL_ENTRY_LINE.exec(line);
+	if (!match) {
+		throw new Error('has a frontmatter line init cannot read');
+	}
+	const key = match[1];
+	const raw = match[2] ?? '';
+	if (top && !SKILL_FRONTMATTER_KEYS.includes(key)) {
+		throw new Error(`sets ${key} in its frontmatter`);
+	}
+	if (top && key === 'metadata' && !raw) {
+		return [key, undefined];
+	}
+	let value: unknown;
+	const quoted = SKILL_SINGLE_QUOTED.exec(raw);
+	if (raw.startsWith('"')) {
+		try {
+			value = JSON.parse(raw);
+		} catch {
+			value = undefined;
+		}
+	} else if (quoted) {
+		value = quoted[1].replace(/''/g, "'");
+	} else if (raw && !'-?:,[]{}#&*!|>\'"%@`'.includes(raw[0]) && !/[ \t]#|:[ \t]|:$/.test(raw)) {
+		value = raw;
+	}
+	// an escape can spell a character the line itself may not carry
+	if (typeof value !== 'string' || key.includes('---') || value.includes('---') || /[\ud800-\udfff]/u.test(value) || SKILL_REFUSED_CHARS.test(value)) {
+		throw new Error(`has a ${key} value init cannot read`);
+	}
+	return [key, value];
 }
 
 /**

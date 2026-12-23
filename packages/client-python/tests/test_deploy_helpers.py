@@ -24,7 +24,10 @@
 """Pure deploy/publish helpers (TS deploy-helpers twin)."""
 
 import asyncio
+import contextlib
+import json
 import math
+import sys
 from types import SimpleNamespace
 from unittest import mock
 
@@ -225,13 +228,128 @@ def test_connect_deploy_passes_a_set_key_through():
     assert out.failures == []
 
 
+CLOCK_PACKAGE = json.dumps({'name': 'clock-ui', 'appManifest': {'id': 'clock'}})
+
+
+def _deploy(tmp_path, package=CLOCK_PACKAGE, **overrides):
+    """`app deploy` args for a clock app folder written into tmp_path."""
+    (tmp_path / 'clock-ui').mkdir()
+    (tmp_path / 'clock-ui' / 'package.json').write_text(package, encoding='utf-8')
+    defaults = {
+        'uri': 'https://deploy.test',
+        'apikey': 'k',
+        'comment': None,
+        'verbose': False,
+        'publish': None,
+        'json': None,
+    }
+    return SimpleNamespace(
+        app_subcommand='deploy', folder='clock-ui', workspace=str(tmp_path), **{**defaults, **overrides}
+    )
+
+
+def _deploy_client(**overrides):
+    """A client that deploys acme.clock as registry version 5, builds it and publishes it to @me."""
+    artifact = {'registryVersion': 5, 'appVersion': '0.1.0', 'buildStatus': 'queued'}
+    calls = {
+        'developer_status': mock.AsyncMock(return_value={'developerId': 'acme'}),
+        'deploy': SimpleNamespace(add_app=mock.AsyncMock(return_value={'artifact': artifact})),
+        'wait_for_app_build': mock.AsyncMock(return_value={'registryVersion': 5, 'buildStatus': 'ok'}),
+        'publish_app': mock.AsyncMock(return_value={'publish': {'audience': '@me', 'version': 5}}),
+    }
+    return SimpleNamespace(**{**calls, **overrides})
+
+
 @pytest.mark.parametrize('apikey', ['', '  '])
-def test_app_deploy_stops_early_on_a_blank_key(apikey, capsys):
+def test_app_deploy_stops_early_on_a_blank_key(apikey, tmp_path, capsys):
     from rocketride.cli.commands import app
     from rocketride.cli.utils.env import NO_DEPLOY_APIKEY_MESSAGE
 
-    args = SimpleNamespace(app_subcommand='deploy', uri='https://deploy.test', apikey=apikey, json=None)
     with mock.patch.object(app, 'connect_client', new=mock.AsyncMock()) as connect:
-        assert asyncio.run(app.run_app(args)) == 1
+        assert asyncio.run(app.run_app(_deploy(tmp_path, apikey=apikey))) == 1
     connect.assert_not_called()
     assert NO_DEPLOY_APIKEY_MESSAGE in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ('uri', 'link'),
+    [
+        # the address the client connects with: no scheme, a password, padding
+        (' ci:s3cret@deploy.test:8443 ', 'http://deploy.test:8443/'),
+        # the default port added to a bare IPv6 host keeps its brackets
+        ('http://[::1]', 'http://[::1]:5565/'),
+    ],
+)
+def test_app_deploy_prints_its_link_after_publishing(uri, link, tmp_path, capsys):
+    from rocketride.cli.commands import app
+
+    args = _deploy(tmp_path, uri=uri, publish='me', json=str(tmp_path / 'out.json'))
+    with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=_deploy_client())):
+        assert asyncio.run(app.run_app(args)) == 0
+    assert f'Open: {link}?appid=acme.clock' in capsys.readouterr().out
+    assert json.loads((tmp_path / 'out.json').read_text())['url'] == f'{link}?appid=acme.clock'
+
+
+def test_app_deploy_names_why_a_package_json_cannot_be_read(tmp_path, capsys):
+    from rocketride.cli.commands import app
+
+    with mock.patch.object(app, 'connect_client', new=mock.AsyncMock()) as connect:
+        assert asyncio.run(app.run_app(_deploy(tmp_path, package='\ufeff' + CLOCK_PACKAGE))) == 1
+    assert "Could not read the app's package.json: Unexpected UTF-8 BOM" in capsys.readouterr().err
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'stop, message',
+    [
+        # Ctrl+C: asyncio.run cancels the command where it waits
+        (asyncio.CancelledError, 'Interrupted while waiting for the server build'),
+        (ConnectionError('Connection closed'), 'Connection closed'),
+    ],
+)
+def test_app_deploy_stopped_in_the_build_wait_says_the_version_is_not_published(stop, message, tmp_path, capsys):
+    from rocketride.cli.commands import app
+
+    client = _deploy_client(wait_for_app_build=mock.AsyncMock(side_effect=stop))
+    with mock.patch.object(app, 'connect_client', new=mock.AsyncMock(return_value=client)):
+        with contextlib.suppress(asyncio.CancelledError):
+            asyncio.run(app.run_app(_deploy(tmp_path, publish='me', json='-')))
+    client.publish_app.assert_not_called()
+    captured = capsys.readouterr()
+    hint = 'acme.clock v5 is deployed but not published; run this deploy again with --publish @me'
+    assert json.loads(captured.out)['error']['hint'] == hint
+    assert f'Error: {message} — {hint}' in captured.err
+
+
+def test_progress_lines_reach_a_pipe_as_they_are_printed(monkeypatch):
+    # stdout on a pipe is block-buffered: a deploy's lines must not wait in it through the build wait
+    import io
+
+    from rocketride.cli.utils.output import Output
+
+    pipe = io.BytesIO()
+    monkeypatch.setattr('sys.stdout', io.TextIOWrapper(pipe, encoding='utf-8'))
+    Output(None).line('Deployed clock v5 (app 0.1.0); server build queued.')
+    assert pipe.getvalue() == b'Deployed clock v5 (app 0.1.0); server build queued.\n'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='a closed pipe reads as EINVAL there')
+def test_progress_lines_after_the_reader_left_go_nowhere(monkeypatch):
+    # `app deploy --publish @me | head -1`: a line after the reader left must not end the deploy before it publishes
+    import os
+    import signal
+
+    from rocketride.cli.utils.output import Output
+
+    previous = signal.signal(signal.SIGPIPE, signal.SIG_IGN)  # as the CLI's interpreter has it
+    try:
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        stdout = os.fdopen(write_end, 'w', encoding='utf-8')
+        monkeypatch.setattr('sys.stdout', stdout)
+        out = Output(None)
+        out.line('Deployed clock v5 (app 0.1.0); server build queued.')
+        out.line('  build v5: building...')
+        stdout.close()
+    finally:
+        signal.signal(signal.SIGPIPE, previous)

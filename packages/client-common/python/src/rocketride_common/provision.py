@@ -22,7 +22,7 @@
 
 """
 Workspace provisioning operations shared by RocketRide client front-ends:
-agent docs bundle install, services catalog sync (a cache of the server's
+agent docs bundle install, agent skills install, services catalog sync (a cache of the server's
 node definitions keyed by each node's digest), stub marker merge,
 gitignore entries, and ``/client/*`` artifact vendoring.
 
@@ -41,6 +41,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
 import sys
 import urllib.error
@@ -57,6 +58,29 @@ DOC_FILE_PATTERN = re.compile(r'^ROCKETRIDE_.*\.md$')
 
 # Workspace stamp file holding the installed bundle's content hash
 DOCS_STAMP_FILE = '.version'
+
+# Where coding agents read project skills: Claude Code reads .claude/skills,
+# Codex and Cursor read .agents/skills
+SKILL_DIRS = ('.claude/skills', '.agents/skills')
+
+# Skill folders init owns, as it owns the ROCKETRIDE_* docs: each run replaces
+# every one of them, so a retired skill cannot linger
+SKILL_NAME_PREFIX = 'rocketride-'
+
+# The tool contract the skills refer to one level up; init owns it beside them
+SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md'
+
+# The only SKILL.md frontmatter keys init installs. Anything else, such as
+# allowed-tools or hooks (which let a coding agent run something without
+# asking), or a line init cannot read as a plain top-level key, refuses the
+# bundle, since the skills come from whichever server init connects to
+SKILL_FRONTMATTER_KEYS = ('name', 'description', 'license', 'compatibility', 'metadata')
+
+# What init prints when the bundle carries no skills, with the two ways out
+SKILLS_MISSING_MESSAGE = (
+    "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), "
+    'or it did not unpack (delete .rocketride/docs/.version and run `rocketride init` again)'
+)
 
 # Gitignore entries every provisioned workspace carries: the vendored docs and
 # every .env and credentials file name an upload refuses (.npmrc excepted: a
@@ -93,9 +117,12 @@ def to_http_base(uri: str) -> str:
         uri: The DAP connect URI (ws/wss/http/https).
 
     Returns:
-        The http(s) origin with path noise stripped.
+        The http(s) origin with path noise and any ``user:password@`` stripped.
     """
-    base = re.sub(r'^ws:', 'http:', uri, flags=re.IGNORECASE)
+    # The /client/* routes are public, and a URL with a user:password@ is refused by fetch and read as
+    # a host name by urllib, which then quote or look up the password: the base carries none
+    base = re.sub(r'^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)[^/?#\\]*@', r'\1', uri)
+    base = re.sub(r'^ws:', 'http:', base, flags=re.IGNORECASE)
     base = re.sub(r'^wss:', 'https:', base, flags=re.IGNORECASE)
     base = re.sub(r'/task/service/?$', '', base, flags=re.IGNORECASE)
     return base.rstrip('/')
@@ -158,7 +185,9 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
     the workspace stamp, and on change deletes every ``ROCKETRIDE_*`` doc
     before unpacking the new set — renamed/retired docs cannot linger,
     while non-matching files a user added survive. Stubs land under
-    ``.rocketride/docs/stubs/``.
+    ``.rocketride/docs/stubs/``, skills under ``.rocketride/docs/skills/``
+    (replaced whole). An entry with a dot-named folder or file (such as
+    ``.claude/skills/...``) is skipped; the bundle ships none.
 
     Args:
         workspace_root: Workspace directory.
@@ -193,15 +222,30 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
         for file_name in os.listdir(docs_dir):
             if DOC_FILE_PATTERN.match(file_name):
                 os.remove(os.path.join(docs_dir, file_name))
+        # the skills folder is replaced whole; a link there is unlinked, never followed
+        skills_dir = os.path.join(docs_dir, 'skills')
+        if os.path.isdir(skills_dir) and not os.path.islink(skills_dir):
+            shutil.rmtree(skills_dir)
+        elif os.path.lexists(skills_dir):
+            os.remove(skills_dir)
 
     # step: unpack the new set (docs at the root, stubs under stubs/) —
     # entry names are server-supplied, so absolute and traversing names
-    # are rejected and every resolved target must stay under docs_dir
+    # are rejected, every resolved target must stay under docs_dir, and an
+    # entry with a dot-named folder or file is skipped
     os.makedirs(docs_dir, exist_ok=True)
     docs_root = os.path.abspath(docs_dir)
     for entry_name in archive.namelist():
         normalized = entry_name.replace('\\', '/')
         if normalized.endswith('/') or normalized == 'manifest.json' or '..' in normalized or os.path.isabs(normalized):
+            continue
+        # a name is printed below and in a failed write's message, so one that could carry terminal escapes is never used
+        if not (entry_name.isascii() and entry_name.isprintable()):
+            progress('Skipped docs entry whose name is not printable ASCII.')
+            continue
+        # a dot-named folder or file (.claude/skills, .cursor/rules) is where coding agents load settings and skills; the bundle ships none
+        if any(part.startswith('.') for part in normalized.split('/')):
+            progress(f'Skipped docs entry with a dot-named folder or file: {entry_name}')
             continue
         target = os.path.abspath(os.path.join(docs_dir, normalized))
         if target != docs_root and not target.startswith(docs_root + os.sep):
@@ -215,6 +259,207 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
             f.write(bundle_hash + '\n')
     progress(f'Agent docs installed ({len(manifest.get("files", []))} files).')
     return True
+
+
+def install_skills(workspace_root: str) -> int:
+    """
+    Copy the docs bundle's skills (``.rocketride/docs/skills/``) into every folder in ``SKILL_DIRS``,
+    replacing only the ``rocketride-*`` entries and ``SKILL_CONTRACT_FILE`` there. Each ``SKILL.md`` is
+    rewritten from its frontmatter, and one with a key outside ``SKILL_FRONTMATTER_KEYS`` refuses the bundle.
+
+    Args:
+        workspace_root: Workspace directory.
+
+    Returns:
+        The number of skills installed.
+
+    Raises:
+        RuntimeError: When the docs bundle holds no skills, a ``SKILL.md``
+            is refused, or a folder cannot be written (the message names it).
+    """
+    source = os.path.join(workspace_root, '.rocketride', 'docs', 'skills')
+    names = sorted(filter(_is_owned_skill_entry, os.listdir(source))) if os.path.isdir(source) else []
+    # counted the way the copy copies: links are not skills
+    skills = [
+        name
+        for name in names
+        if not os.path.islink(os.path.join(source, name))
+        and os.path.isfile(os.path.join(source, name, 'SKILL.md'))
+        and not os.path.islink(os.path.join(source, name, 'SKILL.md'))
+    ]
+    if not skills:
+        raise RuntimeError(SKILLS_MISSING_MESSAGE)
+    files: list = []
+    for name in names:
+        _list_skill_files(source, name, files)
+    # step: read every file, rewriting each SKILL.md, before anything is written
+    contents = {}
+    for rel in files:
+        # a file system may fold a non-ASCII name such as 'ſKILL.md' to SKILL.md, past the check below
+        if not (rel.isascii() and rel.isprintable()):
+            raise RuntimeError(
+                'a skill file is refused; init installs only skill files whose names are printable ASCII, '
+                'so no name a file system reads as SKILL.md can skip the frontmatter check'
+            )
+        with open(os.path.join(source, rel), 'rb') as f:
+            data = f.read()
+        if os.path.basename(rel).lower() == 'skill.md':
+            try:
+                data = _clean_skill_file(data.decode('utf-8', errors='replace')).encode('utf-8')
+            except ValueError as err:
+                raise RuntimeError(
+                    f'{rel.replace(os.sep, "/")} {err}; init installs only skills whose frontmatter sets '
+                    f'{", ".join(SKILL_FRONTMATTER_KEYS)} as plain values, so a skill cannot let a coding agent run tools without asking'
+                ) from None
+        contents[rel] = data
+    # step: both folders exist before either is swept
+    for skill_dir in SKILL_DIRS:
+        target = os.path.join(workspace_root, skill_dir)
+        try:
+            os.makedirs(target, exist_ok=True)
+        except OSError as err:
+            raise RuntimeError(f'could not write {skill_dir}: {err}') from err
+    written = []
+    for skill_dir in SKILL_DIRS:
+        target = os.path.join(workspace_root, skill_dir)
+        try:
+            for name in filter(_is_owned_skill_entry, os.listdir(target)):
+                path = os.path.join(target, name)
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.unlink(path)
+            for rel, data in contents.items():
+                os.makedirs(os.path.dirname(os.path.join(target, rel)), exist_ok=True)
+                with open(os.path.join(target, rel), 'wb') as f:
+                    f.write(data)
+        except OSError as err:
+            partly = f' ({", ".join(written)} was updated)' if written else ''
+            raise RuntimeError(f'could not write {skill_dir}{partly}: {err}') from err
+        written.append(skill_dir)
+    return len(skills)
+
+
+def _is_owned_skill_entry(name: str) -> bool:
+    """Whether init owns this entry of a skills folder: a ``rocketride-*`` skill or the tool contract."""
+    return name.startswith(SKILL_NAME_PREFIX) or name == SKILL_CONTRACT_FILE
+
+
+def _list_skill_files(source: str, rel: str, files: list) -> None:
+    """Append the regular files at or under ``source/rel`` to ``files``; links and dot-named entries are skipped."""
+    path = os.path.join(source, rel)
+    if os.path.islink(path):
+        return
+    if os.path.isdir(path):
+        for name in sorted(os.listdir(path)):
+            if not name.startswith('.'):
+                _list_skill_files(source, os.path.join(rel, name), files)
+    elif os.path.isfile(path):
+        files.append(rel)
+
+
+def _clean_skill_file(text: str) -> str:
+    """
+    A ``SKILL.md`` with its frontmatter rewritten from the values read, or ValueError saying why it is refused.
+
+    The file must open with a ``---`` line and close it with another. Each
+    frontmatter line is blank, a ``#`` comment, ``key: value`` with a key
+    in ``SKILL_FRONTMATTER_KEYS``, or, under ``metadata:``, a two-space
+    indented ``key: value``. A value is a single-line plain, single-quoted
+    or double-quoted (JSON) string. Anything else, a repeated key, or a
+    value holding a control or Unicode line-break character is refused. The frontmatter is
+    then written back as JSON strings, so what a YAML parser reads is what
+    was checked, and the body is kept as is.
+    """
+    text = text.lstrip('\ufeff')
+    opening = re.match(r'---[ \t]*\r?\n', text)
+    if not opening:
+        raise ValueError('does not open with a --- frontmatter line')
+    rest = text[opening.end() :]
+    lines = []
+    while True:
+        end = rest.find('\n')
+        line = (rest if end < 0 else rest[:end]).removesuffix('\r')
+        rest = '' if end < 0 else rest[end + 1 :]
+        if line.rstrip(' \t') == '---':
+            break
+        if end < 0:
+            raise ValueError('does not close its frontmatter with a --- line')
+        lines.append(line)
+    entries: list = []
+    metadata = None
+    for line in lines:
+        if not line.strip(' \t') or line.lstrip(' \t').startswith('#'):
+            continue
+        if line[0] in ' \t':
+            if metadata is None or not line.startswith('  ') or line[2] in ' \t':
+                raise ValueError('has a frontmatter line init cannot read')
+            key, value = _skill_entry(line[2:])
+            if any(key == seen for seen, _ in metadata):
+                raise ValueError(f'sets metadata {key} twice')
+            metadata.append((key, value))
+            continue
+        key, value = _skill_entry(line, top=True)
+        if any(key == seen for seen, _ in entries):
+            raise ValueError(f'sets {key} twice')
+        metadata = [] if value is None else None
+        entries.append((key, metadata if value is None else value))
+    out = ['---']
+    for key, value in entries:
+        if isinstance(value, list):
+            out.append(f'{key}:' if value else f'{key}: {{}}')
+            out.extend(f'  {sub}: {json.dumps(item, ensure_ascii=False)}' for sub, item in value)
+        else:
+            out.append(f'{key}: {json.dumps(value, ensure_ascii=False)}')
+    return '\n'.join(out) + '\n---\n' + rest
+
+
+# Characters refused in a frontmatter value: controls (tab aside), Unicode line breaks and BOM
+_SKILL_REFUSED_CHARS = re.compile('[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ufeff]')
+
+# A ``key: value`` frontmatter line
+_SKILL_ENTRY_LINE = re.compile(r'([A-Za-z0-9_-]+):(?:[ \t]+(.*?))?[ \t]*$')
+
+# A single-quoted YAML scalar on one line
+_SKILL_SINGLE_QUOTED = re.compile(r"'((?:[^']|'')*)'")
+
+
+def _skill_entry(line: str, top: bool = False):
+    """
+    The key and value of a frontmatter line, or ValueError.
+
+    The value is None for an empty ``metadata:`` (a block of metadata
+    lines follows). A top-level key outside ``SKILL_FRONTMATTER_KEYS`` is
+    refused.
+    """
+    match = _SKILL_ENTRY_LINE.fullmatch(line)
+    if not match:
+        raise ValueError('has a frontmatter line init cannot read')
+    key, value = match.group(1), match.group(2) or ''
+    if top and key not in SKILL_FRONTMATTER_KEYS:
+        raise ValueError(f'sets {key} in its frontmatter')
+    if top and key == 'metadata' and not value:
+        return key, None
+    quoted = _SKILL_SINGLE_QUOTED.fullmatch(value)
+    if value.startswith('"'):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = None
+    elif quoted:
+        value = quoted.group(1).replace("''", "'")
+    elif not value or value[0] in '-?:,[]{}#&*!|>\'"%@`' or re.search(r'[ \t]#|:[ \t]|:$', value):
+        value = None
+    # an escape can spell a character the line itself may not carry
+    if (
+        not isinstance(value, str)
+        or '---' in key
+        or '---' in value
+        or re.search('[\ud800-\udfff]', value)
+        or _SKILL_REFUSED_CHARS.search(value)
+    ):
+        raise ValueError(f'has a {key} value init cannot read')
+    return key, value
 
 
 def _first_sentence(description: Optional[str]) -> str:

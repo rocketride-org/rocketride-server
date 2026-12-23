@@ -320,9 +320,19 @@ const SETTINGS_CSS = [
 	`.rr-set.is-narrow.is-finding .rr-set-nav-list,.rr-set.is-narrow.is-finding .rr-set-head{display:none}`,
 	`.rr-set.is-narrow.is-finding .rr-set-main{display:flex}`,
 	// 16px fields: iOS Safari zooms the page into a smaller one
-	`.rr-set.is-narrow .rr-set-back{display:inline-flex !important;margin:0 8px 0 0}`,
+	`.rr-set.is-desk.is-narrow .rr-set-back{display:inline-flex !important;margin:0 8px 0 0}`,
 	`.rr-set.is-narrow .rr-set-head{height:52px;padding:0 8px}`,
 	`.rr-set.is-narrow .rr-set-body{padding:16px 16px 32px}`,
+	// The settings editor, narrow: the page scrolls as one (title, search and dropdown with the section), the Save bar stays in view
+	`.rr-set.is-narrow:not(.is-desk){overflow-y:auto}`,
+	`.rr-set.is-narrow:not(.is-desk) > *{flex-shrink:0}`,
+	`.rr-set.is-narrow:not(.is-desk) > .rr-set-split{flex:1 0 auto}`,
+	`.rr-set.is-narrow:not(.is-desk) .rr-set-scroll{overflow:visible}`,
+	`.rr-set.is-narrow:not(.is-desk) > .rr-set-foot{position:sticky;bottom:0}`,
+	// Room for the Save bar, so a field reached with Tab scrolls clear of it
+	`.rr-set.is-narrow:not(.is-desk):has(> .rr-set-foot){scroll-padding-bottom:72px}`,
+	// The section dropdown: a field, 16px so iOS Safari does not zoom the page
+	`.rr-set-bar > select{flex:1;min-width:0;height:40px;padding:0 12px;border:1px solid ${C.line};border-radius:7px;background:${C.panel};color:${C.text};font:${T.body};font-size:16px;cursor:pointer}`,
 	`.rr-set.is-narrow .rr-set-srow{margin-left:-16px;padding-left:13px}`,
 	`.rr-set.is-narrow .rr-set-row{flex-wrap:wrap}`,
 	`.rr-set.is-narrow .rr-set-row > .rr-set-row-main{flex:1 1 100%}`,

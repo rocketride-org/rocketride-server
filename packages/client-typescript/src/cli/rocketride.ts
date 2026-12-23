@@ -31,6 +31,7 @@
  *
  *   init                       Initialize the workspace (login + provision)
  *   login                      (Re-)authenticate and save .env credentials
+ *   status                     Check the server, the API key and the account
  *   list                       List active tasks
  *   start / stop / upload      Task lifecycle
  *   store dir/type/write/...   File store operations
@@ -63,7 +64,7 @@ import { registerDeployCommands } from './commands/deploy';
 import { registerPipeCommands } from './commands/pipe';
 import { registerProfileCommands } from './commands/profile';
 import { disconnectAll, takeInterrupt } from './common';
-import { Output } from './output';
+import { Output, ignoreClosedStdout } from './output';
 import { SDK_VERSION } from '../client/constants';
 
 // The workspace .env must be in process.env before the command groups
@@ -86,7 +87,7 @@ function setupSignalHandlers(): void {
 			process.exit(exitCode);
 		}
 		// A command that ends on Ctrl+C (profile run) finishes on its own
-		if (takeInterrupt()) {
+		if (takeInterrupt(signal)) {
 			return;
 		}
 		shuttingDown = true;
@@ -124,6 +125,7 @@ function createProgram(): Command {
 			`
 Getting started:
   rocketride init --uri https://api.rocketride.ai   sign in and set up this workspace
+  rocketride status                                server, API key and account check
   rocketride app create clock                      new app in ./apps/clock-ui
   rocketride app dev clock --open                  live preview; updates on save
   rocketride app deploy clock --publish @me        deploy and put it on your desktop
@@ -159,6 +161,7 @@ Run 'rocketride <command> --help' for details, e.g. 'rocketride app --help'.`,
  */
 export async function main(): Promise<void> {
 	setupSignalHandlers();
+	ignoreClosedStdout();
 	const program = createProgram();
 	try {
 		await program.parseAsync(process.argv);

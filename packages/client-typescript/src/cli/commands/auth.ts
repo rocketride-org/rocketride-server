@@ -23,7 +23,7 @@
  */
 
 /**
- * Workspace credential and provisioning commands: `login` and `init`.
+ * Workspace credential and provisioning commands: `login`, `init` and `status`.
  *
  * `login` is the credential half: resolve the server, probe it, sign in
  * (OSS: API key; saas: browser PKCE ending in a durable minted rr_* key),
@@ -32,7 +32,10 @@
  * `init` is `login` plus the provisioning half: services catalog +
  * schemas, vendored platform packages, the agent docs bundle from
  * GET /client/docs, the CLAUDE.md stub, `.gitignore` entries, and the
- * workspace directory conventions. The provisioning operations live in
+ * workspace directory conventions.
+ *
+ * `status` changes nothing: it reports whether the server answers and
+ * accepts the key, and who the key signs in as. The provisioning operations live in
  * the client-common source library (shared with the VS Code extension);
  * this module owns only the CLI-shaped parts — prompts, the loopback
  * OAuth listener, and command wiring.
@@ -46,12 +49,13 @@ import { spawn, execSync } from 'child_process';
 import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
 import { AuthenticationException } from '../../client/exceptions/index';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/constants';
+import type { ConnectResult, ServerInfoResult } from '../../client/types';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL, WIRE_PROTOCOL } from '../../client/constants';
 import { Output } from '../output';
-import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
+import { addConnectionOptions, checkUri, connectClient, disconnectAll, displayUri, hintFor, promptHidden, promptLine, runCliCommand, safeErrorText, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
 import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
-import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
+import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, installSkills, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
 import { generatePkce, buildAuthorizeUrl } from '../../../../client-common/typescript/src/pkce';
 import { DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID } from '../../../../client-common/typescript/src/auth-defaults';
 
@@ -342,7 +346,7 @@ async function signInSaas(uri: string, out: Output): Promise<string> {
 	// step: browser authorization via the loopback redirect; the browser
 	// waits on its callback page until this sign-in finishes
 	const { code, redirectUri, finish } = await authorizeViaLoopback(DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID, challenge, out);
-	const webUrl = webAppUrlFor(toHttpBase(uri));
+	const webUrl = webAppUrlFor(toHttpBase(RocketRideClient.normalizeUri(uri)));
 	let outcome: CallbackResult = { ok: false, error: 'Sign-in did not complete; see your terminal.' };
 
 	// step: exchange the code over a temporary DAP connection — the server
@@ -409,7 +413,8 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 	}
 
 	// step: probe — unauthenticated; decides OSS vs saas sign-in
-	out.line(`Probing ${uri}...`);
+	checkUri(uri);
+	out.line(`Probing ${displayUri(uri)}...`);
 	const info = await RocketRideClient.getServerInfo(uri);
 	const isSaas = (info.capabilities || []).includes('saas');
 	// `version` is the string it is declared to be: getServerInfo takes it out of the engine's
@@ -556,11 +561,127 @@ function repointClientDependency(workspaceRoot: string, out: Output): boolean {
 }
 
 // =============================================================================
+// STATUS
+// =============================================================================
+
+/** How long `status` waits for the server to answer the probe, and then the sign-in, in milliseconds. */
+const STATUS_TIMEOUT_MS = 15000;
+
+/**
+ * A value the server sent, as one printable line: a string without its control characters
+ * (newlines and escape codes included) or the format characters that reorder or break a line
+ * (bidi marks and overrides, line and paragraph separators), anything else ''. The Python CLI's
+ * `_server_text` does the same.
+ */
+function serverText(value: unknown): string {
+	// eslint-disable-next-line no-control-regex
+	return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g, '') : '';
+}
+
+/** A JSON object (not an array or null), as the Python CLI's `isinstance(value, dict)`. */
+function isPlainObject<T>(value: T): value is T & Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Report the server, the API key and the signed-in account, changing nothing.
+ *
+ * The server is probed without the key first, so a server that cannot be
+ * reached and a key it refuses are told apart. Each check that passes prints
+ * one line; the first that fails ends the command with exit 1.
+ *
+ * @param options - Parsed command options (uri/apikey).
+ * @param out - Output channel.
+ * @returns Exit code: 0 when the server answers, speaks this CLI's protocol and accepts the key
+ *   for an active account, else 1.
+ */
+async function runStatus(options: ConnectionOptions, out: Output): Promise<number> {
+	const uri = options.uri ?? '';
+	// The address as printed: a user:password@ in it is a credential, and status output gets pasted
+	const shown = displayUri(uri);
+	// An address whose host cannot be read is refused before it is dialled (see checkUri)
+	checkUri(uri);
+
+	// step: the server, probed without the key: reachable, its kind, its version. A host that never
+	// answers is given up on after STATUS_TIMEOUT_MS, not the system's minute or more
+	// The probe also sends the wire protocol the server speaks; the SDK's result type does not name it
+	let info: ServerInfoResult & { protocol?: number };
+	try {
+		info = await RocketRideClient.getServerInfo(uri, STATUS_TIMEOUT_MS);
+		// An array passes the SDK's reading, where the Python SDK's refuses it: refused here too, as an unreadable answer
+		if (!isPlainObject(info)) throw new Error('the probe answer is not an object');
+	} catch (err) {
+		const hint = uri === CONST_DEFAULT_WEB_LOCAL ? `this is the local default address; start the local server, or point ${ENV_DEV_URI} in .env (or --uri) at your server: \`rocketride init --uri <server>\` sets it` : `check the server address (${ENV_DEV_URI} in .env, or --uri)`;
+		// A refused connection and a timeout are named, in the Python CLI's words: the socket's own text differs by language and system
+		const message = err instanceof Error ? err.message : String(err);
+		// The socket's timeout and the probe request's timeout read alike, as Python's TimeoutError does for both
+		const reason = message.includes('ECONNREFUSED') ? 'connection refused' : /^(Connection timeout|Request timed out) after/.test(message) ? `no answer within ${STATUS_TIMEOUT_MS / 1000} seconds` : safeErrorText(message, uri);
+		// The reason may be the server's own text: one line, as the probe's fields are
+		return out.fail(`Cannot reach the server at ${shown}: ${serverText(reason)}`, hint);
+	}
+	// Only the shapes the probe is documented to send are read: anything else counts as not sent
+	const mode = Array.isArray(info.capabilities) && info.capabilities.includes('saas') ? 'cloud' : 'self-hosted';
+	const version = serverText(info.version);
+	out.line(`Server: ${shown} (${mode}${version ? `, version ${version}` : ''})`);
+	const server = { uri: shown, mode, ...(version ? { version } : {}) };
+
+	// step: the protocol, which the server checks before the key: a mismatch is a version problem, not a key one
+	// Only a number is checked, as in the Python CLI
+	if (typeof info.protocol === 'number' && info.protocol !== WIRE_PROTOCOL) {
+		const hint = info.protocol > WIRE_PROTOCOL ? 'update the CLI (pip install -U rocketride, npm install -g rocketride)' : `update the server, or use an older CLI release that speaks protocol ${info.protocol}`;
+		return out.fail(`This CLI speaks protocol ${WIRE_PROTOCOL}; the server speaks protocol ${info.protocol}`, hint);
+	}
+
+	// step: the key, refused before anything is sent when there is none
+	if (!options.apikey?.trim()) {
+		return out.fail('No API key is set', `set ${ENV_DEV_APIKEY} in .env or pass --apikey; \`rocketride login\` writes it`);
+	}
+	// A refused key is the SDK's own error and hint, printed as every other command prints it
+	// The sign-in is bounded too: a server that answers the probe but never the sign-in would hold the command
+	let timer: NodeJS.Timeout | undefined;
+	let client: RocketRideClient | null;
+	try {
+		client = await Promise.race([connectClient(options), new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), STATUS_TIMEOUT_MS)))]).finally(() => clearTimeout(timer));
+	} catch (err) {
+		// As every other command prints it, but on one line: the refusal quotes the server's own words
+		return out.fail(serverText(safeErrorText(err instanceof Error ? err.message : String(err), uri)), serverText(hintFor(err, uri)));
+	}
+	if (!client) return out.fail(`The server answered the probe but not the sign-in within ${STATUS_TIMEOUT_MS / 1000} seconds`, "try again; if it keeps happening, check the server's logs, or that a proxy in front of it passes WebSocket messages");
+	out.line('API key: accepted');
+
+	// step: who the key signs in as, from the sign-in's own answer
+	// Read as the probe is: strings, an organization object and a list of team objects, else not sent
+	const signedIn = client.getAccountInfo();
+	const me: Partial<ConnectResult> = isPlainObject(signedIn) ? signedIn : {};
+	const org: Partial<NonNullable<ConnectResult['organization']>> = isPlainObject(me.organization) ? me.organization : {};
+	const teams = Array.isArray(org.teams) ? org.teams.filter(isPlainObject) : [];
+	const teamId = serverText(me.devTeam);
+	const team = serverText(teams.find((t) => t.id === teamId)?.name) || teamId;
+	const email = serverText(me.email);
+	const fields: Record<string, string> = {
+		name: serverText(me.displayName) || email || serverText(me.userId),
+		email,
+		organization: serverText(org.name),
+		team,
+	};
+	const account = Object.fromEntries(Object.entries(fields).filter(([, value]) => value));
+	if (account.name) {
+		const email = account.email || '';
+		out.line(`Account: ${account.name}${email && email !== account.name ? ` <${email}>` : ''}`);
+	}
+	if (account.organization) out.line(`Organization: ${account.organization}`);
+	if (account.team) out.line(`Team: ${account.team}`);
+	if (me.waitlisted === true) return out.fail('The account is waitlisted: its access is not active yet', 'you will be emailed when it is activated; nothing needs changing in this workspace');
+	out.result({ server, account });
+	return 0;
+}
+
+// =============================================================================
 // COMMAND REGISTRATION
 // =============================================================================
 
 /**
- * Register the `login` and `init` commands on the program.
+ * Register the `login`, `init` and `status` commands on the program.
  *
  * @param program - The root commander program.
  */
@@ -586,7 +707,7 @@ pair unless --no-deploy.`,
 				const result = await runLogin(options, out, options.deploy === true);
 				if (!result) return 1;
 				// A pair the tracked .env refused is valid but not saved: saving is this command's job, so it fails
-				out.result({ uri: result.uri, saved: result.saved });
+				out.result({ uri: displayUri(result.uri), saved: result.saved });
 				return result.saved ? 0 : 1;
 			});
 		});
@@ -595,10 +716,11 @@ pair unless --no-deploy.`,
 	// ── init ─────────────────────────────────────────────────────────────
 	const initCmd = program
 		.command('init')
-		.description('Initialize this workspace: sign in, vendor platform packages, install agent docs')
+		.description('Initialize this workspace: sign in, vendor platform packages, install agent docs and skills')
 		.option('--deploy', 'Also treat this server as the deploy target (default)', true)
 		.option('--no-deploy', 'Do not configure a deploy target')
 		.option('--no-install', 'Skip the workspace pnpm install after vendoring')
+		.option('--no-skills', 'Do not install the agent skills into .claude/skills and .agents/skills')
 		.action(async (options) => {
 			await runCliCommand(options, async (out) => {
 				const workspaceRoot = process.cwd();
@@ -626,14 +748,14 @@ pair unless --no-deploy.`,
 						const probeClient = await connectClient({ uri, apikey });
 						await probeClient.disconnect().catch(() => {});
 						haveCredentials = true;
-						out.line(`Using existing credentials for ${uri}.`);
+						out.line(`Using existing credentials for ${displayUri(uri)}.`);
 					} catch (err) {
 						if (err instanceof AuthenticationException) {
 							credentialsRejected = true;
-							out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+							out.line(`Stored credentials for ${displayUri(uri)} were rejected — signing in again.`);
 						} else {
 							const msg = err instanceof Error ? err.message : String(err);
-							out.line(`Could not reach ${uri} (${msg}) — signing in again.`);
+							out.line(`Could not reach ${displayUri(uri)} (${safeErrorText(msg, uri)}) — signing in again.`);
 						}
 					}
 				}
@@ -687,7 +809,7 @@ pair unless --no-deploy.`,
 					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
 					// .rocketride became a link (or another folder) while init ran: it stops here, writing nothing more
 					await disconnectAll();
-					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					out.result({ uri: displayUri(uri), workspaceRoot, initialized: false, catalog: { refused: err.message } });
 					return 1;
 				}
 				await disconnectAll();
@@ -697,7 +819,7 @@ pair unless --no-deploy.`,
 					checkWorkspaceCache(workspaceRoot, (line) => out.line(line));
 				} catch (err) {
 					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
-					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					out.result({ uri: displayUri(uri), workspaceRoot, initialized: false, catalog: { refused: err.message } });
 					return 1;
 				}
 
@@ -723,6 +845,14 @@ pair unless --no-deploy.`,
 				} catch (err) {
 					out.line(`CLAUDE.md stub skipped: ${err instanceof Error ? err.message : String(err)}`);
 				}
+				if (options.skills !== false) {
+					try {
+						const count = installSkills(workspaceRoot);
+						out.line(`Agent skills installed (${count}) in .claude/skills (Claude Code) and .agents/skills (Codex, Cursor).`);
+					} catch (err) {
+						out.line(`Agent skills not installed: ${err instanceof Error ? err.message : String(err)}`);
+					}
+				}
 
 				// step: workspace conventions
 				ensureGitignore(workspaceRoot);
@@ -745,7 +875,7 @@ pair unless --no-deploy.`,
 						// client — that is not an initialized workspace; only
 						// --no-install defers the link intentionally
 						out.line('pnpm install failed — run it manually to link the vendored client.');
-						out.result({ uri, workspaceRoot, initialized: false, installFailed: true, catalog });
+						out.result({ uri: displayUri(uri), workspaceRoot, initialized: false, installFailed: true, catalog });
 						return 1;
 					}
 				}
@@ -753,16 +883,26 @@ pair unless --no-deploy.`,
 				out.line('');
 				if (catalogDegraded) {
 					// Everything else is on disk; the catalog said above what it could not do
-					out.line(`Workspace set up against ${uri}, but its service catalog is not complete.`);
+					out.line(`Workspace set up against ${displayUri(uri)}, but its service catalog is not complete.`);
 					out.line('Run `rocketride init` again once the warning above is resolved.');
-					out.result({ uri, workspaceRoot, initialized: false, catalog });
+					out.result({ uri: displayUri(uri), workspaceRoot, initialized: false, catalog });
 					return 1;
 				}
-				out.line(`Workspace initialized against ${uri}.`);
+				out.line(`Workspace initialized against ${displayUri(uri)}.`);
 				out.line('Docs: .rocketride/docs/ROCKETRIDE_README.md is the starting point.');
-				out.result({ uri, workspaceRoot, initialized: true, catalog });
+				out.result({ uri: displayUri(uri), workspaceRoot, initialized: true, catalog });
 				return 0;
 			});
 		});
 	addConnectionOptions(initCmd);
+
+	// ── status ───────────────────────────────────────────────────────────
+	const statusCmd = program
+		.command('status')
+		.summary('Check the development connection: server, API key and signed-in account (exit 1 when one fails)')
+		.description('Check the development connection (ROCKETRIDE_URI / ROCKETRIDE_APIKEY): the server, the API key and the account it signs in as; changes nothing and exits 1 when a check fails.')
+		.action(async (options) => {
+			await runCliCommand(options, (out) => runStatus(options, out));
+		});
+	addConnectionOptions(statusCmd);
 }

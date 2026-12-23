@@ -27,22 +27,24 @@
  * stubbed deployment client — plus app resolution (findApp) on a temp
  * workspace.
  *
- * App files carry the SLUG only (`clock`): the CLI sends the slug on every
- * SDK call and the server composes `<developerId>.<slug>` from the deploying
- * organization. A qualified id typed with no working copy passes through as
- * written for the server door to check.
+ * App files carry the SLUG only (`clock`): the server files a deploy as
+ * `<developerId>.<slug>` for the deploying organization. `app deploy` reads
+ * the developer id first; publishing (deploy --publish and app publish) names
+ * that full id, which the Open link needs; the other verbs send the slug. A qualified id typed with no working copy
+ * passes through as written for the server door to check.
  */
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { PassThrough } from 'stream';
 import { RocketRideClient } from '../src/client/client';
 import { findApp } from '../src/app-pack/index';
 import * as common from '../src/cli/common';
 import { executeAppDeploy, executeAppPublish, executeAppReply, executeAppReview, executeAppUnbind, normalizePublishTarget, splitAppVersion } from '../src/cli/commands/app';
 import { executeDeploySourceConfig } from '../src/cli/commands/deploy';
-import { Output } from '../src/cli/output';
+import { Output, ignoreClosedStdout } from '../src/cli/output';
 
 type DeployClient = NonNullable<Awaited<ReturnType<typeof common.connectDeploy>>>;
 
@@ -91,6 +93,7 @@ function stubClient(overrides: Record<string, unknown> = {}) {
 			{ registryVersion: 2, state: 'private', buildStatus: 'building' },
 		]),
 		waitForAppBuild: stub({ registryVersion: 2, buildStatus: 'ok' }),
+		developerStatus: stub({ developerId: 'acme' }),
 		publishApp: stub({ publish: { audience: '@me', version: 2 } }),
 		submitApp: stub({ artifact: { state: 'submitted' } }),
 		withdrawApp: stub({ artifact: { state: 'private' } }),
@@ -200,6 +203,14 @@ describe('findApp', () => {
 		await expect(findApp(ws, undefined, ws)).rejects.toThrow(/not an app folder/);
 	});
 
+	it("names why the current directory's package.json cannot be read, as for a typed folder", async () => {
+		const dir = path.join(ws, 'clock-ui');
+		fs.mkdirSync(dir);
+		fs.writeFileSync(path.join(dir, 'package.json'), '\ufeff{"appManifest": {"id": "clock"}}');
+
+		await expect(findApp(ws, undefined, dir)).rejects.toThrow(/^Could not read the app's package.json: /);
+	});
+
 	it('binds one working copy per slug: the shallowest folder wins, the other stays reachable by path', async () => {
 		const shallow = writeApp('clock-ui', 'clock');
 		const nested = writeApp(path.join('nested', 'clock-copy'), 'clock');
@@ -230,15 +241,18 @@ describe('executeAppPublish', () => {
 		expect(client.waitForAppBuild).toHaveBeenCalledWith('acme.clock', 2, expect.any(Object));
 		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 2, '@me');
 		expect(logs.join('\n')).toContain('Published acme.clock v2 to @me.');
+		expect(logs.join('\n')).toContain('Open: https://deploy.test:5565/?appid=acme.clock');
 	});
 
-	it('sends the slug when the app is a local working copy', async () => {
+	it('composes the full id for a local working copy, as deploy does', async () => {
 		writeApp('clock-ui', 'clock');
 		const client = stubClient();
 
-		await executeAppPublish('clock-ui', '1', { ...target, workspace: ws }, new Output(undefined));
+		await executeAppPublish('clock-ui', undefined, { ...target, workspace: ws }, new Output(undefined));
 
-		expect(client.publishApp).toHaveBeenCalledWith('clock', 1, '@me');
+		// the rail is filed under the full id, so the default version is looked up by it too
+		expect(client.listDeployments).toHaveBeenCalledWith('acme.clock');
+		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 2, '@me');
 	});
 
 	it('takes an explicit version and target', async () => {
@@ -265,30 +279,68 @@ describe('executeAppPublish', () => {
 });
 
 describe('executeAppDeploy', () => {
-	it('deploys the working copy and, with --publish, publishes the new version once built', async () => {
+	it('deploys the working copy and, with --publish, publishes the new version once built and prints its link', async () => {
 		const dir = writeApp('clock-ui', 'clock');
 		const client = stubClient();
+		const jsonFile = path.join(ws, 'out.json');
+		const out = new Output(jsonFile);
 
-		const code = await executeAppDeploy('clock', { ...target, workspace: ws, publish: 'me' }, new Output(undefined));
+		// the address the client connects with: no scheme, a password, padding
+		const code = await executeAppDeploy('clock', { ...target, uri: ' ci:s3cret@deploy.test:8443 ', workspace: ws, publish: 'me' }, out);
+		out.finish();
 
 		expect(code).toBe(0);
 		expect(client.deploy.addApp).toHaveBeenCalledWith(dir, expect.objectContaining({ workspaceRoot: ws }));
-		// the slug goes on the wire; the server composes the registry name
-		expect(client.waitForAppBuild).toHaveBeenCalledWith('clock', 5, expect.any(Object));
-		expect(client.publishApp).toHaveBeenCalledWith('clock', 5, '@me');
+		// the server files the deploy as <developerId>.<slug>, and the wait and the publish name it so
+		expect(client.waitForAppBuild).toHaveBeenCalledWith('acme.clock', 5, expect.any(Object));
+		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 5, '@me');
 		expect(logs.join('\n')).toContain('Deployed clock v5 (app 0.1.0)');
+		expect(logs.join('\n')).toContain('Open: http://deploy.test:8443/?appid=acme.clock');
+		expect(JSON.parse(fs.readFileSync(jsonFile, 'utf8')).url).toBe('http://deploy.test:8443/?appid=acme.clock');
 	});
 
-	it('prints the publish command instead when --publish is absent', async () => {
+	it('on Ctrl+C in the build wait, says the version is deployed but not published', async () => {
+		writeApp('clock-ui', 'clock');
+		const client = stubClient({ waitForAppBuild: jest.fn(() => new Promise(() => {})) });
+
+		const run = executeAppDeploy('clock', { ...target, workspace: ws, publish: 'me' }, new Output(undefined));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		// the signal handler hands the first Ctrl+C to the command waiting on it
+		expect(common.takeInterrupt()).toBe(true);
+
+		await expect(run).rejects.toMatchObject({
+			message: 'Interrupted while waiting for the server build',
+			hint: 'acme.clock v5 is deployed but not published; run this deploy again with --publish @me',
+			interrupted: 'SIGINT',
+		});
+		expect(client.publishApp).not.toHaveBeenCalled();
+		// the next Ctrl+C shuts down as usual
+		expect(common.takeInterrupt()).toBe(false);
+	});
+
+	it('on a dropped connection in the build wait, says the version is deployed but not published', async () => {
+		writeApp('clock-ui', 'clock');
+		stubClient({
+			waitForAppBuild: jest.fn(async () => {
+				throw new Error('Connection closed unexpectedly');
+			}),
+		});
+
+		await expect(executeAppDeploy('clock', { ...target, workspace: ws, publish: 'me' }, new Output(undefined))).rejects.toMatchObject({
+			message: 'Connection closed unexpectedly',
+			hint: 'acme.clock v5 is deployed but not published; run this deploy again with --publish @me',
+		});
+	});
+
+	it('names the publish step instead when --publish is absent', async () => {
 		writeApp('clock-ui', 'clock');
 		const client = stubClient();
 
 		await executeAppDeploy('clock', { ...target, workspace: ws }, new Output(undefined));
 
 		expect(client.publishApp).not.toHaveBeenCalled();
-		// the printed command names the slug: `app publish clock` resolves the
-		// same working copy and sends the same slug
-		expect(logs.join('\n')).toContain('rocketride app publish clock 5 --to @me');
+		// the step both CLIs have: the same deploy with --publish
+		expect(logs.join('\n')).toContain('to publish, run this deploy again with --publish @me');
 	});
 
 	it('refuses an app with no local working copy', async () => {
@@ -392,5 +444,14 @@ describe('executeAppReply', () => {
 		await executeAppReply('acme.clock', undefined, { ...target, workspace: ws, message: 'hi' }, new Output(undefined));
 
 		expect(client.replyApp).toHaveBeenCalledWith('acme.clock', 'hi', undefined);
+	});
+});
+
+describe('ignoreClosedStdout', () => {
+	it('keeps a deploy running when the reader of stdout goes away (`| head -1`)', () => {
+		const stream = new PassThrough();
+		ignoreClosedStdout(stream as unknown as NodeJS.WriteStream);
+		const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE', errno: -32, syscall: 'write' });
+		expect(() => stream.emit('error', epipe)).not.toThrow();
 	});
 });

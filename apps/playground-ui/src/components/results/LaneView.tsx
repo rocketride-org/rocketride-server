@@ -26,6 +26,9 @@ const styles = {
 	block: {
 		marginTop: 4,
 	} as CSSProperties,
+	error: {
+		color: 'var(--rr-color-error)',
+	} as CSSProperties,
 	fieldTable: {
 		display: 'flex',
 		flexDirection: 'column',
@@ -218,6 +221,13 @@ export const LaneView: React.FC<ILaneViewProps> = ({ lane, simple, agentName, ca
 				<div style={styles.block}>
 					{lane.items.map((item, i) => {
 						const read = readAnswer(item);
+						if (read.kind === 'error') {
+							return (
+								<div key={i} style={styles.error}>
+									{read.message}
+								</div>
+							);
+						}
 						return read.kind === 'record' ? <FieldTable key={i} record={read.record} simple={simple} /> : <MarkdownRenderer key={i} content={read.text} untrusted />;
 					})}
 				</div>

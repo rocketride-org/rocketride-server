@@ -79,7 +79,7 @@ def staleness_note():
             d = p
     if not os.path.isfile(cand):
         return (
-            'node index has no freshness stamp — run '
+            'node index has no freshness stamp — run python3 '
             '../../rocketride-building-pipelines/tools/generate-index.py against a live '
             'engine to stamp + refresh it. Proceeding with the bundled snapshot.'
         )
@@ -92,12 +92,12 @@ def staleness_note():
         if age > STALE_DAYS:
             return (
                 f'node index snapshot is {age} days old ({meta.get("node_count")} nodes) — '
-                f'run ../../rocketride-building-pipelines/tools/generate-index.py against a '
+                f'run python3 ../../rocketride-building-pipelines/tools/generate-index.py against a '
                 f'live engine before trusting node selection. Proceeding with the bundled snapshot.'
             )
     except Exception:
         return (
-            'node index freshness stamp unreadable — consider re-running '
+            'node index freshness stamp unreadable — consider re-running python3 '
             '../../rocketride-building-pipelines/tools/generate-index.py. '
             'Proceeding with the bundled snapshot.'
         )
@@ -154,7 +154,7 @@ def load_catalog(start):
                     {
                         'code': 'CACHE_CORRUPT',
                         'retriable': False,
-                        'fallback': 'lane checks will be skipped; regenerate the index with ../../rocketride-building-pipelines/tools/generate-index.py',
+                        'fallback': 'lane checks will be skipped; regenerate the index with python3 ../../rocketride-building-pipelines/tools/generate-index.py',
                     }
                 )
                 + '\n'

@@ -10,7 +10,7 @@ only one package has:
 |---|---|---|
 | `app dev`, `app publish`, `app unpublish`, `app disable`, `app versions`, `app where`, `app log`, `app submit`, `app withdraw`, `app reply`, `app developer status`, `app developer register` | Yes | No |
 | `deploy source-config` | Yes | No |
-| `app verify --store`, `app deploy --publish`, `init --deploy` | Yes | No |
+| `app verify --store`, `init --deploy` | Yes | No |
 | `diff`, `otel` | No | Yes |
 
 Both packages ship every other command and flag in this document, so a
@@ -45,6 +45,9 @@ exported in your shell takes precedence over the same one in `.env`, even when
 empty, except that a connection setting (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`
 and the `ROCKETRIDE_DEPLOY_*` pair) exported empty (or as whitespace alone)
 counts as unset, and `.env` fills it. Whitespace around a key is never sent.
+On an `https://` address or this machine the key also rides the connection as
+an `Authorization: Bearer` header. Behind a proxy that injects the real key as
+that header, set `ROCKETRIDE_APIKEY` to a placeholder such as `placeholder`.
 Flags are never abbreviated: write `--uri`, not `--ur`.
 
 ## The loop, as commands
@@ -52,6 +55,7 @@ Flags are never abbreviated: write `--uri`, not `--ur`.
 | Step | Do this |
 |---|---|
 | Set up or refresh the workspace | `rocketride init` (first time and whenever the server changes); `rocketride login --apikey ""` when development credentials are rejected, `rocketride login --deploy --uri <uri> --apikey ""` for deployment ones (see `login` below) |
+| Check the setup works | `rocketride status`: server, API key and account; exit 1 with the reason when one fails |
 | Find components and their config fields | Read `.rocketride/services-catalog.json` and `.rocketride/schema/` — synced by `init` (and by the editor on connect); each schema file is the node's full definition as the server serves it to the workspace's connection, fetched only when the node has no file or its digest or the server's version changed, and the folder holds exactly the nodes the server serves. A failed fetch leaves the previous file (or none) and `init` reports the catalog as incomplete (exit 1, `catalog` in its `--json` result); a linked `.rocketride` or `.rocketride/schema` is refused. Restart a local server after editing a node's definition before syncing. There is no lookup command (ROCKETRIDE_COMPONENT_REFERENCE.md explains the shapes) |
 | Validate a pipeline | `rocketride validate path/to/pipeline.pipe` (globs allowed) |
 | Run a pipeline | `rocketride start --pipeline file.pipe` prints the task token; `rocketride upload files/* --pipeline file.pipe` starts, uploads, and terminates in one go |
@@ -73,7 +77,9 @@ loop is a command.
 - `rocketride init` — provision the workspace end-to-end: sign in (see
   `login`), sync the services catalog + schemas, vendor `shell.tgz` and
   `rocketride.tgz` into `.rocketride/`, install this documentation set and
-  the CLAUDE.md stub, and ensure `.gitignore` covers `.rocketride/` and
+  the CLAUDE.md stub, install the RocketRide agent skills into
+  `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex, Cursor;
+  `--no-skills` skips them), and ensure `.gitignore` covers `.rocketride/` and
   `.env`. Idempotent — re-run any time to refresh against the connected
   server. A working pair from `--uri`/`--apikey` or the shell is saved only
   into a `.env` with no development pair; a `.env` holding another pair is
@@ -108,6 +114,19 @@ loop is a command.
   because `--uri` defaults to `ROCKETRIDE_URI`, the development server. `--apikey <key>` saves that key without
   opening a browser, on either kind of server, which is how to sign in
   from CI or an agent.
+- `rocketride status` — check the development connection without changing
+  anything: whether the server answers (and whether it is RocketRide Cloud
+  or self-hosted, and its version), whether it accepts the API key, and
+  the account, organization and team the key signs in as. Exit 0 when all
+  pass; exit 1 at the first that fails (server or sign-in not answering
+  within 15 seconds, the server speaks another protocol than this CLI, no
+  `ROCKETRIDE_APIKEY`, key refused, account waitlisted), with the reason and
+  the fix on stderr. `--json` gives `{"server": {...}, "account": {...}}`.
+  It does not read the deployment pair; to check that target, with both
+  of its variables exported in the shell (an empty one falls back to the
+  development value in `.env`), run
+  `ROCKETRIDE_URI="$ROCKETRIDE_DEPLOY_URI" ROCKETRIDE_APIKEY="$ROCKETRIDE_DEPLOY_APIKEY" rocketride status`,
+  which keeps the key off the command line.
 
 ## Validate
 
@@ -227,9 +246,9 @@ is configured. `app create` reads the development connection
 developer id; `app verify` needs no connection.
 
 The Python package has only `app create`, `app verify`, and `app deploy`,
-and its `app verify` has no `--store` and its `app deploy` has no
-`--publish`. Every other command in this section needs the TypeScript
-package.
+and its `app verify` has no `--store`. Its `app deploy` takes the app folder
+only (not an app id, and not the current directory by default). Every other
+command in this section needs the TypeScript package.
 
 `[app]` takes an app folder, an app id (`personal.clock`), its name part
 (`clock`), its folder name (`clock-ui`), or nothing — the current
@@ -279,15 +298,24 @@ required.
   [--verbose] [--workspace <dir>]` — pack the app's source (App Builder
   rules: workspace-rooted layout, `appManifest.include`, gitignore +
   baseline filtering, size caps) and deploy it as the next registry
-  version; the server then builds it. `--publish @me|@<team>|=team/<tid>|@public`
-  waits for that build and publishes the new version in the same command.
-  Without it, deploying activates nothing.
+  version; the server then builds it. `--publish @me|@<team>|=team/<tid>|@org|@public`
+  waits for that build, publishes the new version in the same command, and
+  prints the link that opens it (`Open: <web app>/?appid=<developerId>.<slug>`;
+  `url` in `--json`). A failed build prints its log on stderr (with
+  `--json` too) and publishes nothing. Ctrl+C during the wait exits 130
+  with an error that says the version is deployed but not published.
+  Without `--publish`, deploying activates nothing. It reads the
+  organization's developer id before packing, and stops with nothing packed
+  or uploaded when there is none (an org admin sets it once with
+  `npx rocketride app developer register <id>`).
 - `rocketride app publish [app] [version] [--to <target>]` — bind a
   version to an audience: `@me` (default), `@<team>` (a team by name) or
-  `=team/<tid>`, or `@public`; the retired `@team/<name>` and `@user` are refused
+  `=team/<tid>`, `@org` (the whole organization; org admins only), or
+  `@public`; the retired `@team/<name>` and `@user` are refused
   (`@public` needs an approved version on a reviewing server). Without a
   version, the newest version that has not failed; it waits for that
-  version's build first.
+  version's build first, and prints the same `Open:` link as `app deploy
+  --publish` (`url` in `--json`).
 - `rocketride app unpublish [app] --from <target>` / `app disable [app]
   --from <target>` — stop serving to an audience (unpublish hides the
   binding; disable keeps it listed, switched off — publishing again

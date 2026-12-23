@@ -4,6 +4,7 @@
 
 import React, { CSSProperties, ReactElement } from 'react';
 import { renderAnswer, isAnswer } from './render_answer';
+import { isAnswerErrorEntry } from './format_answer';
 import { renderQuestion, isQuestion } from './render_question';
 import { renderDocument, isDocument } from './render_document';
 import { renderImage, isImage } from './render_image';
@@ -53,8 +54,9 @@ export const LANE_RENDERERS: Array<{
 		type: 'answers',
 		check: isAnswer,
 		render: renderAnswer,
-		// For string items: detect JSON by checking first/last chars and pass expectJson so format_answer renders it correctly.
+		// A failed call's entry renders as its error. For string items: detect JSON by checking first/last chars and pass expectJson so format_answer renders it correctly.
 		wrap: (_k, v) => {
+			if (isAnswerErrorEntry(v)) return { answers: { error: v.error } };
 			const isJsonStr = typeof v === 'string' && v.trimStart().startsWith('{') && v.trimEnd().endsWith('}');
 			return { answers: { answer: v, ...(isJsonStr ? { expectJson: true } : {}) } };
 		},

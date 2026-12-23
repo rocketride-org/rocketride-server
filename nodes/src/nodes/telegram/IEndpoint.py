@@ -39,6 +39,7 @@ depends(requirements)
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
 
+from ai.common.schema import answer_error
 from ai.common.utils.outbound import aiohttp_kwargs
 
 from rocketlib import (
@@ -75,6 +76,25 @@ def _failure(e: BaseException) -> str:
     if isinstance(status, int) and status:
         return f'HTTP {status} ({type(e).__name__})'
     return type(e).__name__
+
+
+def _reply(answers: list) -> str:
+    """The first answer, as the reply to post, or '' when there is none.
+
+    Nothing is posted for a failed call (an error entry, as ``Answer.fromResult``
+    reads it); the failure is in the task's log.
+
+    Args:
+        answers (list): The result's ``answers`` entries.
+
+    Returns:
+        str: The first answer, or '' when there is none or it is an error.
+    """
+    first = answers[0] if answers else ''
+    if answer_error(first) is not None:
+        debug('Telegram: the pipeline answered with an error; nothing is posted')
+        return ''
+    return first
 
 
 #: How long ``_run`` waits for the bot's start, in seconds.
@@ -577,7 +597,7 @@ class IEndpoint(IEndpointBase):
             results = entry.response.toDict()
             answers = results.get('answers', [])
             monitorCompleted(len(text.encode('utf-8')))
-            return answers[0] if answers else ''
+            return _reply(answers)
         except Exception as e:
             monitorFailed(len(text.encode('utf-8')))
             debug(f'Telegram: text pipeline error: {type(e).__name__}')
@@ -710,7 +730,7 @@ class IEndpoint(IEndpointBase):
             results = entry.response.toDict()
             answers = results.get('answers', [])
             monitorCompleted(len(file_data))
-            return answers[0] if answers else ''
+            return _reply(answers)
 
         except Exception as e:
             monitorFailed(len(file_data))

@@ -279,6 +279,11 @@ class TaskConn(
     #: connection: its refusal is raised to who asked for the start, and a call that starts work has its line there
     logs_refusals: bool = True
 
+    # The key on the WebSocket handshake's Authorization: Bearer header, set by
+    # task_server.listen() right after construction: a key that a sandbox or proxy
+    # injects as a header
+    handshake_auth: str = ''
+
     def __init__(
         self,
         connection_id: int,
@@ -683,22 +688,22 @@ class TaskConn(
         async with self._session_lock:
             credential = args.get('auth') or ''
 
+            # A refused key, or a valid one that is not its account's own userToken, yields to the
+            # handshake's Bearer key (a proxy-injected key). A cd_ code or the account's own userToken
+            # in the message decides
             result = await self._server._server.authenticate_credential(credential)
+            sent = credential.removeprefix('Bearer ').strip() if isinstance(credential, str) else ''
+            own = bool(sent) and not isinstance(result, tuple) and getattr(result, 'userToken', None) == sent
+            from_header = False
+            if sent and not sent.startswith('cd_') and not own and self.handshake_auth and self.handshake_auth != sent:
+                header = await self._server._server.authenticate_credential(self.handshake_auth)
+                if isinstance(header, tuple):
+                    await self._report_auth_failed(header[0], f'Authorization header: {header[1]}')
+                else:
+                    result, from_header = header, True
             if isinstance(result, tuple):
                 error_code, error_message = result
-                await self._server.broadcast_server_event(
-                    EVENT_TYPE.DASHBOARD,
-                    {
-                        'event': 'apaevt_dashboard',
-                        'body': {
-                            'action': 'auth_failed',
-                            'timestamp': time.time(),
-                            'connectionId': self.get_connection_id(),
-                            'reason': error_message,
-                            'code': error_code,
-                        },
-                    },
-                )
+                await self._report_auth_failed(error_code, error_message)
 
                 # Send an error message
                 err = self.build_error(request, error_message)
@@ -775,8 +780,27 @@ class TaskConn(
             # an SDK sends a one-frame request, and drops its per-pipe SSE
             # subscription, only to a server that says it runs them
             body = result.to_connect_result()
+            # A client is never handed a session credential for a key it did not send
+            if from_header:
+                body['userToken'] = ''
             body['serverFeatures'] = list(CONST_SERVER_FEATURES)
             return self.build_response(request, body=body)
+
+    async def _report_auth_failed(self, code: Any, reason: str) -> None:
+        """Tell the dashboard that this connection offered a credential the server refused."""
+        await self._server.broadcast_server_event(
+            EVENT_TYPE.DASHBOARD,
+            {
+                'event': 'apaevt_dashboard',
+                'body': {
+                    'action': 'auth_failed',
+                    'timestamp': time.time(),
+                    'connectionId': self.get_connection_id(),
+                    'reason': reason,
+                    'code': code,
+                },
+            },
+        )
 
     @staticmethod
     def _negotiate_protocol(args: Dict[str, Any]) -> int:

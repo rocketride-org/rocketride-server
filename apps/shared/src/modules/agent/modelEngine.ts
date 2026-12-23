@@ -313,13 +313,16 @@ const textOnly = new Set<string>();
 // THE FAILURES
 // =============================================================================
 
-/** The start of the answer the pipeline writes when the provider call failed (packages/ai/src/ai/common/llm_base.py:95). */
+/**
+ * The start of the answer text an older engine wrote when the provider call failed. The engine now
+ * answers with an error entry instead (packages/ai/src/ai/common/llm_base.py), read as answer.error.
+ */
 const LLM_ERROR_PREFIX = '**LLM error** — ';
 
 /**
  * A provider's refusal of the key (the list in packages/ai/src/ai/common/chat.py:348, a malformed
  * key's wording, and the sentence a node gives a refused key, `<node>: <service> refused the key: …`,
- * packages/ai/src/ai/common/provider_errors.py, for a 401 or a 403). Only an answer's text means this: a
+ * packages/ai/src/ai/common/provider_errors.py, for a 401 or a 403). Only the provider's text means this: a
  * thrown 401 may be the user's RocketRide session. Only the agent's own model pipelines are read here, so
  * a tool node's refusal never reaches this.
  */
@@ -347,12 +350,15 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  *   submit() threw an ENGINE_GONE_CODES code     yes        no      -
  *   submit() threw any other server code         no         no      -
  *   submit() threw with no code                  yes        yes     -
- *   a refusal in the answer                      yes        no      rejected
+ *   a refusal in the provider's text             yes        no      rejected
  *   the provider is busy or down                 no         yes     -
- *   any other **LLM error**                      yes        yes     -
+ *   any other provider_error                     yes        yes     -
  *   an empty answer (readAnswer)                 no         yes     -
- *   a turn the engine refused (invalid_request)  no         no      -
- *   a turn the provider failed (provider_error)  as any other answer's text: it names the exception type
+ *   a turn refused (shape or missing setting)    no         no      -
+ *   a disallowed model or refused text request   yes        no      -
+ *
+ * The provider's text is a provider_error's message, a turn's or a plain question's alike, or an
+ * older engine's **LLM error** answer text.
  *
  * A server code (OUT_OF_CREDITS, for one) is a refusal before the request reached the provider, so
  * nothing was billed and the server's own message says why. A thrown submit() with no code counts
@@ -380,7 +386,9 @@ function failureOf(provider: Provider, named: Named, cause: { thrown: unknown } 
 		const text = `${title} refused the key in the ${named.name} connection`;
 		return new ModelFailure(`${text}.`, { retryable: true, billed: false, key: { state: 'rejected', provider: title, service: provider.service, type: named.type, name: named.name, text, found: true } });
 	}
-	return new ModelFailure(`The model provider failed: ${cause.answer}`, { retryable: !PROVIDER_BUSY.test(cause.answer), billed: true });
+	// step: a provider_error's message already opens with "The model provider call failed" (lower case from an older engine); an older engine's **LLM error** text does not
+	const said = /^the model provider call failed\b/i.test(cause.answer) ? cause.answer : `the model provider failed: ${cause.answer}`;
+	return new ModelFailure(said.charAt(0).toUpperCase() + said.slice(1), { retryable: !PROVIDER_BUSY.test(cause.answer), billed: true });
 }
 
 /**
@@ -410,10 +418,14 @@ function refusedKey(provider: Provider, named: Named, thrown: unknown): KeyTroub
 	return { state: 'missing', provider: provider.title, service: provider.service, type: entry.type, name: entry.name ?? named.name, text: entry.text, found };
 }
 
-/** A failed turn's error, read as the session's policy needs it; `tokens` is what the provider billed before it failed. */
-function failureOfError(error: AnswerError, provider: Provider, named: Named, tokens: Tokens | undefined): ModelFailure {
-	// step: invalid_request means our own turn broke a rule, so asking again repeats it
-	const failure = error.code === 'invalid_request' ? new ModelFailure(`The engine refused the agent's turn: ${error.message}`, { retryable: false, billed: false }) : failureOf(provider, named, { answer: error.message });
+/** A failed request's error, read as the session's policy needs it; `tokens` is what the provider billed before it failed. */
+function failureOfError(error: AnswerError, asked: ModelRequest['kind'], provider: Provider, named: Named, tokens: Tokens | undefined): ModelFailure {
+	// step: invalid_request is our own turn breaking a rule or, in a turn, a setting the node lacks (the engine cannot tell
+	// them apart), which asking again repeats; a model the connection does not allow (not_allowed), or any refusal of a
+	// text request, gets a fresh try that reads the connection again
+	const what = asked === 'turn' ? "the agent's turn" : "the agent's request";
+	const retryable = asked === 'text' || error.reason === 'not_allowed';
+	const failure = error.code === 'invalid_request' ? new ModelFailure(`The engine refused ${what}: ${error.message}`, { retryable, billed: false }) : failureOf(provider, named, { answer: error.message });
 	return billedWith(failure, tokens);
 }
 
@@ -428,7 +440,7 @@ function billedWith(failure: ModelFailure, tokens: Tokens | undefined): ModelFai
  * refuses before any provider call. A text answer to a turn comes from an engine that predates
  * turn mode, so that model is asked in text too. The counts are the turn answer's own, or for a
  * text answer the result's `tokens` key, where the response node sums them; every billed failure
- * read here carries them, the `**LLM error**` answer and an empty one included.
+ * read here carries them, a provider_error, an older engine's `**LLM error**` answer and an empty one included.
  */
 function readAnswer(result: PIPELINE_RESULT, asked: ModelRequest['kind'], provider: Provider, named: Named): ModelResponse {
 	const entries: unknown = result.answers;
@@ -436,7 +448,7 @@ function readAnswer(result: PIPELINE_RESULT, asked: ModelRequest['kind'], provid
 	const answer = Answer.fromResult(result);
 	const tokens = readTokens(answer.tokens ?? result.tokens);
 	if (answer.error?.code === 'tools_unsupported') return { kind: 'unsupported' };
-	if (answer.error) throw failureOfError(answer.error, provider, named, tokens);
+	if (answer.error) throw failureOfError(answer.error, asked, provider, named, tokens);
 	if (asked === 'turn' && answer.message) return { kind: 'turn', message: answer.message, stop: answer.stopReason ?? 'end_turn', ...(tokens ? { tokens } : {}) };
 	const text = answer.getText();
 	if (text.startsWith(LLM_ERROR_PREFIX)) throw billedWith(failureOf(provider, named, { answer: text.slice(LLM_ERROR_PREFIX.length) }), tokens);

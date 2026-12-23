@@ -161,8 +161,9 @@ if your caller retries, the pipeline processes the body again. An error inside t
 pipeline is reported in the body of that reply, not delivered later: the reply is
 `200`, the object gets an `error` key and its `status` can be `"OK"` or
 `"Error"`, so check for `error`, not `status`. A failed model call is different:
-the LLM node returns it as the answer, a string that starts with `**LLM error**`,
-and the object has no `error` key, so also check the answer text. Each
+the object has no `error` key, and its answer is an object
+`{"error": {"code": ..., "message": ...}}` in place of the answer text, so also
+check each answer for `error`. Each
 result list under `body` has one entry per result the response node collected.
 
 ### When a call is refused

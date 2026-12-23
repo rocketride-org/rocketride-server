@@ -12,7 +12,15 @@ import pytest
 from pydantic import ValidationError
 
 from rocketride.mixins.chat import ChatMixin
-from rocketride.schema import Answer, AssistantMessage, Question, QuestionHistory, ToolCallBlock, UserMessage
+from rocketride.schema import (
+    Answer,
+    AnswerError,
+    AssistantMessage,
+    Question,
+    QuestionHistory,
+    ToolCallBlock,
+    UserMessage,
+)
 from rocketride.schema.doc import Doc
 
 FIXTURES = os.path.join(os.path.dirname(__file__), 'fixtures')
@@ -90,6 +98,39 @@ def test_answer_from_a_text_result_is_a_text_answer():
 
     assert answer.getText() == 'plain text'
     assert answer.message is None and answer.toolCalls() == []
+
+
+def test_answer_from_a_json_result_is_a_json_answer_not_an_error():
+    """A JSON answer whose keys a turn or an error entry also has is still the answer."""
+    for entry in (
+        {'answer': 'yes', 'error': {'code': 'E42', 'message': 'not found'}},
+        {'error': {'code': 'invalid_request', 'message': 'Missing field: email'}, 'message': 'Please supply an email'},
+        {'message': {'role': 'assistant', 'content': 'Hello!'}},
+    ):
+        answer = Answer.fromResult({'answers': [entry]})
+
+        assert answer.error is None and answer.message is None
+        assert answer.getJson() == entry
+
+
+def test_answer_from_an_error_entry_the_response_node_writes_is_the_error():
+    """The fixture's error entry is what the response node writes (a null `reason`); both SDKs read it as the failure."""
+    failed = Answer(
+        error=AnswerError(code='provider_error', message='The model provider call failed (RateLimitError)'),
+        tokens={'input': 3, 'output': 0},
+    )
+    written = failed.model_dump(include={'message', 'stopReason', 'error', 'tokens'})
+    assert FIXTURE['errorResult']['answers'] == [{k: v for k, v in written.items() if v is not None}]
+
+    answer = Answer.fromResult(FIXTURE['errorResult'])
+
+    assert answer.error == failed.error and answer.tokens == failed.tokens
+    assert not answer.isJson()
+
+
+def test_answer_from_an_agent_result_carries_its_stop_reason():
+    """A best-effort answer is marked by why the run stopped."""
+    assert Answer.fromResult(FIXTURE['agentResult']).agentStopReason == 'max_waves'
 
 
 @pytest.mark.parametrize(

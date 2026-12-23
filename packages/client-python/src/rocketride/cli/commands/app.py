@@ -24,19 +24,121 @@
 App lifecycle commands: ``app create/deploy/verify``.
 
 ``app deploy`` is a DEPLOYMENT-TARGET verb (ROCKETRIDE_DEPLOY_* pair,
-hard stop when absent). ``app create`` is a DEV-workspace operation that
-vendors platform packages from the development server. ``app verify``
-needs no connection at all. Kept in exact parity with the TypeScript
-CLI's ``src/cli/commands/app.ts``.
+hard stop when absent); with ``--publish`` it waits for the server build,
+publishes, and prints the link that opens the app. ``app create`` is a
+DEV-workspace operation that vendors platform packages from the
+development server. ``app verify`` needs no connection at all. Kept in
+exact parity with the TypeScript CLI's ``src/cli/commands/app.ts``.
 """
 
+import asyncio
+import json
 import os
+import re
+import sys
+from typing import Optional
 
 from rocketride_common.provision import to_http_base
 
-from ..utils.common import connect_client, run_cli_command
+from ...deploy_helpers import parse_registry_version, registry_id_of
+from ..utils.common import check_uri, connect_client, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
 from ..utils.output import Output
+from .auth import web_app_url_for
+
+
+def normalize_publish_target(target: str) -> str:
+    """A typed publish target as the wire takes it: 'me', 'org' and 'public' gain their '@'."""
+    typed = target.strip()
+    if not typed:
+        raise ValueError('A publish target is required: @me, @<team>, =team/<tid>, @org or @public')
+    return f'@{typed}' if typed in ('me', 'org', 'public') else typed
+
+
+def _manifest_id_at(app_dir: str) -> Optional[str]:
+    """
+    The ``appManifest.id`` of the app folder's package.json, or None when it has none.
+
+    Raises:
+        ValueError: When the package.json is there but cannot be parsed, naming why.
+    """
+    try:
+        with open(os.path.join(app_dir, 'package.json'), 'r', encoding='utf-8') as f:
+            pkg = json.load(f)
+    except OSError:
+        return None
+    except ValueError as err:
+        raise ValueError(f"Could not read the app's package.json: {err}") from err
+    manifest = (pkg.get('appManifest') if isinstance(pkg, dict) else None) or {}
+    app_id = manifest.get('id') if isinstance(manifest, dict) else None
+    return app_id if isinstance(app_id, str) and app_id else None
+
+
+async def _publish_when_built(
+    client, full_id: str, registry_version: int, target: str, out: Output, *, uri: str
+) -> dict:
+    """
+    Wait for a deployed version's server build, publish it to the target and print the link that opens it.
+
+    The twin of the TypeScript CLI's publishWhenBuilt. Every failure raises with a ``hint`` naming the
+    state left behind. Returns ``{'publish': <binding row>, 'url': <link>}``.
+    """
+
+    def fail(message: str, hint: str) -> RuntimeError:
+        err = RuntimeError(message)
+        err.hint = hint
+        return err
+
+    def on_status(status: str) -> None:
+        if status != 'ok':
+            out.line(f'  build v{registry_version}: {status or "pending"}...')
+
+    def not_published() -> str:
+        typed = f'"{target}"' if re.search(r'\s', target) else target
+        return (
+            f'{full_id} v{registry_version} is deployed but not published; run this deploy again with --publish {typed}'
+        )
+
+    try:
+        await client.wait_for_app_build(full_id, registry_version, on_status=on_status)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        # Ctrl+C during the wait: say what it leaves behind (--json reads it too), then end as interrupted
+        out.fail('Interrupted while waiting for the server build', not_published())
+        raise
+    except Exception as err:
+        # Anything but a failed build (a timeout, a lost version, a dropped connection) leaves it unpublished
+        if 'failed its server build' not in str(err):
+            raise fail(str(err), not_published()) from err
+        # The SDK's message names an SDK call: print the log here and name the CLI step
+        # (the log is a courtesy; when it cannot be read, the failed build is still what is reported).
+        # It goes to stderr, beside the error, so a --json caller reads it too
+        try:
+            log = (await client.build_log(full_id, registry_version)).get('log') or ''
+        except Exception:
+            log = ''
+        if log:
+            print(log, file=sys.stderr)
+        raise fail(
+            f'Version {registry_version} of {full_id} failed its server build', 'fix the app and deploy it again'
+        ) from err
+    try:
+        publish = (await client.publish_app(full_id, registry_version, target)).get('publish')
+    except Exception as err:
+        # A refused @public has its cause in the server's sentence (store review, public pages);
+        # trying again would be refused the same way, so no step is offered for it
+        state = f'{full_id} v{registry_version} is deployed and built but not published'
+        if target != '@public':
+            state += '; deploy again with --publish @me, @<team>, =team/<tid> or @org'
+        raise fail(str(err), state) from err
+    out.line(f'Published {full_id} v{registry_version} to {target}.')
+    from rocketride import RocketRideClient
+
+    # normalize_uri adds the default scheme and port the client connects with
+    url = f'{web_app_url_for(to_http_base(RocketRideClient.normalize_uri(uri.strip())))}?appid={full_id}'
+    out.line(f'Open: {url}')
+    if target == '@me':
+        out.line('Only you can open it. To share it with a team, deploy with --publish @<team>.')
+    return {'publish': publish, 'url': url}
 
 
 async def run_app(args) -> int:
@@ -56,11 +158,37 @@ async def run_app(args) -> int:
         # app deploy: deployment-target verb — the ROCKETRIDE_DEPLOY_*
         # pair, never the development connection as a fallback
         if subcommand == 'deploy':
+            # Same order as the TypeScript executeAppDeploy: --publish target, folder, then URI + key
+            target = normalize_publish_target(args.publish) if args.publish is not None else None
+            app_dir = os.path.join(args.workspace or os.getcwd(), args.folder)
+            if not os.path.isdir(app_dir):
+                return out.fail(f'{args.folder} has no working copy here to deploy', 'pass the app folder')
+            # The slug, as the TypeScript CLI's findApp reads it: an old manifest's prefix is ignored
+            try:
+                from ..._app_pack import app_slug_of
+
+                app_id = app_slug_of(_manifest_id_at(app_dir))
+            except ValueError as err:
+                return out.fail(str(err))
+            if not app_id:
+                return out.fail(
+                    f'"{args.folder}" has no package.json with an appManifest.id',
+                    'create an app folder with: rocketride app create <slug>',
+                )
             if not args.uri:
                 return out.fail(NO_DEPLOY_TARGET_MESSAGE)
             if not (args.apikey or '').strip():
                 return out.fail(NO_DEPLOY_APIKEY_MESSAGE)
             client = await connect_client(args.uri, args.apikey)
+            # The server files the app as <developerId>.<slug>: read the id first, so an
+            # organization without one stops before anything is packed or uploaded
+            developer_id = (await client.developer_status()).get('developerId')
+            if not developer_id:
+                return out.fail(
+                    'Your organization has no developer id yet; every app is deployed under one',
+                    'an org admin sets it once with: npx rocketride app developer register <id>',
+                )
+            full_id = registry_id_of(app_id, developer_id)
             on_progress = (lambda line: out.line(f'  {line}')) if args.verbose else None
             result = await client.deploy.add_app(
                 args.folder,
@@ -68,19 +196,32 @@ async def run_app(args) -> int:
                 comment=args.comment,
                 on_progress=on_progress,
             )
-            artifact = result.get('artifact') or {}
-            name = f' ({artifact["name"]})' if artifact.get('name') else ''
-            out.line(f'Deployed app version v{artifact.get("version", "?")}{name}')
-            if artifact.get('projectId'):
-                out.line(f'Project: {artifact["projectId"]}')
-            out.line('Deploying activates nothing - publish a rung to serve it.')
-            out.result(
-                {
-                    'projectId': artifact.get('projectId'),
-                    'version': artifact.get('version'),
-                    'name': artifact.get('name'),
-                }
+            # The app branch answers with the new rail entry
+            entry = result.get('artifact') or {}
+            version = entry.get('registryVersion')
+            app_version = f' (app {entry["appVersion"]})' if entry.get('appVersion') else ''
+            out.line(
+                f'Deployed {app_id} v{version if version is not None else "?"}{app_version}; server build {entry.get("buildStatus") or "queued"}.'
             )
+            payload = {
+                'appId': app_id,
+                'registryVersion': version,
+                'appVersion': entry.get('appVersion'),
+                'buildStatus': entry.get('buildStatus'),
+            }
+            if target:
+                if version is None:
+                    return out.fail(
+                        'The deploy reply carries no registry version, so nothing was published', 'deploy again'
+                    )
+                payload.update(
+                    await _publish_when_built(
+                        client, full_id, parse_registry_version(version), target, out, uri=args.uri
+                    )
+                )
+            else:
+                out.line('Deploying activates nothing — to publish, run this deploy again with --publish @me')
+            out.result({key: value for key, value in payload.items() if value is not None})
             return 0
 
         # app create: scaffold a new app — the programmatic twin of the
@@ -88,6 +229,8 @@ async def run_app(args) -> int:
         if subcommand == 'create':
             from ..._app_scaffold import create_app_workspace
 
+            # app create never connects: refuse an address whose password the download address would keep
+            check_uri(args.uri)
             server_base_url = to_http_base(args.uri) if args.uri else None
             created = create_app_workspace(
                 args.workspace or os.getcwd(),

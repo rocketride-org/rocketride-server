@@ -31,6 +31,21 @@ server gaps the skills make up for. The skills use only names in that file or
 names `search` returns. When the MCP server changes, update the contract and the
 skills together.
 
+## Install with `rocketride init`
+
+`rocketride init` (both CLIs) installs the `rocketride-*` skills and `MCP_TOOL_CONTRACT.md`
+into the workspace, from the docs bundle of the server it connects to:
+`.claude/skills/` for Claude Code and `.agents/skills/` for Codex and Cursor.
+Each run replaces every `rocketride-*` folder there, as it replaces the
+`ROCKETRIDE_*` docs, so a retired skill does not linger; skills you added under
+other names are left as they are. Pass `--no-skills` to skip this.
+The skills come from the server `init` connects to, so connect only to a server
+you trust. `init` refuses the skills when one's frontmatter sets anything but
+`name`, `description`, `license`, `compatibility` or `metadata`, so none can set
+`allowed-tools` or `hooks`, which would let a coding agent run tools without asking.
+Use this or the plugin install below, not both: with both, Claude Code and
+Codex may list each skill twice (once from the plugin, once from the workspace).
+
 ## Install in Claude Code
 
 This repository is a Claude Code plugin marketplace (`.claude-plugin/marketplace.json`).
@@ -84,8 +99,6 @@ and offline shims under `tools/`; the skills point to each other and to
 `LAYER1_NODE_INDEX.json` (corpus-reconciled) regenerates from a live engine via
 `rocketride-building-pipelines`' ladder — the engine remains the authority.
 
-Not part of the `/client/docs` bundle: `client-docs:agent` packs only
-`docs/agents/context/ROCKETRIDE_*.md` and `docs/agents/context/stubs/*` into
-`docs.zip`, so this subdirectory is excluded. Wire up a bundle path here when
-there is a consumer to ship these to (e.g. the VS Code extension installing
-them as agent skills).
+Part of the `/client/docs` bundle: `client-docs:agent` packs the `rocketride-*`
+folders and `MCP_TOOL_CONTRACT.md` under `skills/` in `docs.zip` (this README is
+left out). A new skill folder must be named `rocketride-*` to ship.

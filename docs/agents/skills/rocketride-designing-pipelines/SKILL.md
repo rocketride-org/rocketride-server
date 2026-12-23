@@ -48,7 +48,7 @@ gives its setup steps.
 Only after Gate A is approved.
 
 1. **Fetch each selected node's schema** (L2 — `execute_read` `describe_component` / `tools/` shim in
-   `../rocketride-configuring-pipelines/tools/fetch-node-schema.py` / `.rocketride/schema/<n>.json`).
+   `python3 ../rocketride-configuring-pipelines/tools/fetch-node-schema.py` / `.rocketride/schema/<n>.json`).
    You need the real **lane signatures** here, not the index summary — wiring from the summary is
    the most common silent bug. (Forcing function 8.) **Lazily — only for the nodes you selected at
    Gate A; never `ls`/`cat`/glob the whole `.rocketride/schema/` dir or "pull every schema up front"
@@ -92,5 +92,5 @@ Hand the approved selection + topology to `rocketride-configuring-pipelines`.
 - `examples/` — worked pipelines (simple-chat-rag, document-ingestion, agentic-chat) in
   `examples/README.md` + a `FAILURE_SCENARIOS.md` of what not to do
 - **deep docs** — when a node is unfamiliar or you're unsure how an archetype behaves, fetch ONE
-  page: `../rocketride-building-pipelines/tools/fetch-doc.py "<node-name>"` (→ `/nodes/<name>.md`)
+  page: `python3 ../rocketride-building-pipelines/tools/fetch-doc.py "<node-name>"` (→ `/nodes/<name>.md`)
   or `… "execution model"` (→ `/concepts/execution-model.md` for lanes). Never `llms-full.txt`.

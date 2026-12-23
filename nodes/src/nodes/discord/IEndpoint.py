@@ -55,6 +55,7 @@ import discord
 from discord.ext import commands
 
 from ai.common.egress_chat import sanitize_provider_message
+from ai.common.schema import answer_error
 from ai.common.utils import parse_bool
 
 from .capture import CaptureWriter, capture_row, is_valid_source_label
@@ -1268,12 +1269,19 @@ class IEndpoint(IEndpointBase):
         Answers are chosen by truthiness, so a blank one (``'\\n'``) would
         otherwise win over a real answer from a later lane.
 
+        A failed call (an error entry, as ``Answer.fromResult`` reads it)
+        becomes the error line ``looks_like_error`` knows, so it is suppressed
+        and reported as ``model_error``, never posted.
+
         Args:
             answer (Any): One pipeline answer.
 
         Returns:
             str: The answer text, or '' when it is empty or only whitespace.
         """
+        failure = answer_error(answer)
+        if failure is not None:
+            return f'LLM error: {failure.message}'
         text = answer if isinstance(answer, str) else str(answer or '')
         return text if text.strip() else ''
 

@@ -87,11 +87,14 @@ export type Message = UserMessage | AssistantMessage;
 export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'stop_sequence' | 'refusal';
 
 /**
- * Why a turn produced no message. `tools_unsupported` and `invalid_request` are decided
+ * Why a question produced no answer. `tools_unsupported` and `invalid_request` are decided
  * before any provider call. `invalid_request` means two tool names become the same provider
  * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
  * A Question sent with a broken turn rule is refused when the engine reads it.
- * `provider_error` gives only the exception type; the full text is in the engine log.
+ * `provider_error` means the model call failed. For a turn it gives only the exception
+ * type, and the full text is in the engine log; for a plain question it also gives the
+ * provider's message, with keys and URLs removed. An agent's failed run has this code
+ * too, whatever failed, and `message` says why.
  * A value the node's connection does not allow (a model it does not list) is an
  * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
  * call, and `message` is the server's sentence naming the connection.
@@ -102,6 +105,16 @@ export interface AnswerError {
 	/** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
 	reason?: 'not_allowed';
 }
+
+/** The codes an `AnswerError` can have. */
+const ANSWER_ERROR_CODES: ReadonlySet<string> = new Set<AnswerError['code']>(['tools_unsupported', 'invalid_request', 'provider_error']);
+
+/** The top-level keys of a turn and of a failure entry, as the response node writes them. */
+const TURN_KEYS: ReadonlySet<string> = new Set(['message', 'stopReason', 'tokens']);
+const FAILURE_KEYS: ReadonlySet<string> = new Set(['error', 'tokens']);
+
+/** Whether `value` is a plain object whose keys are all in `keys`. */
+const onlyKeys = (value: unknown, keys: ReadonlySet<string>): boolean => typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).every((k) => keys.has(k));
 
 /**
  * Defines different types of questions and queries you can ask.
@@ -166,18 +179,26 @@ export class Answer {
 	message?: AssistantMessage;
 	/** Why the model stopped. `tool_use` means `toolCalls` are waiting for results. */
 	stopReason?: StopReason;
-	/** Set instead of `message` when the turn failed. */
+	/** Set, with no text, when the model call or the agent's run failed. */
 	error?: AnswerError;
 	/** Token usage of the turn. */
 	tokens?: Record<string, unknown>;
+	/**
+	 * Why an agent's run stopped, when the agent reports it: `done`, or why the answer is not
+	 * a finished one, such as `max_waves` or `error`. Read from the result's `stop_reason`.
+	 */
+	agentStopReason?: string;
 
 	constructor(expectJson = false) {
 		this.expectJson = expectJson;
 	}
 
 	/**
-	 * Read the answer a turn-mode `client.chat()` call returned (the last entry under `key`).
-	 * A text entry, which an engine that predates turn mode returns, gives a text Answer.
+	 * Read the answer a `client.chat()` call returned (the last entry under `key`). For a turn,
+	 * `message` and `stopReason` are set. When the model call or the agent's run failed, `error`
+	 * is set and there is no text. A JSON answer (any other object or array) gives a JSON Answer;
+	 * otherwise it is a text Answer. `agentStopReason` is the result's `stop_reason`, when an
+	 * agent reported one.
 	 */
 	static fromResult(result: PIPELINE_RESULT, key = 'answers'): Answer {
 		const entries = (result[key] ?? []) as unknown[];
@@ -185,16 +206,25 @@ export class Answer {
 		if (entry === undefined) {
 			throw new Error(`no '${key}' entry in the result`);
 		}
-		const answer = new Answer();
-		if (typeof entry === 'string') {
-			answer.setAnswer(entry);
-			return answer;
+		// A turn or failure has exactly the top-level keys the response node writes; anything else is a
+		// JSON answer. The Python Answer.fromResult decides the same way.
+		const turn = (typeof entry === 'object' && entry !== null ? entry : {}) as Pick<Answer, 'message' | 'stopReason' | 'error' | 'tokens'>;
+		const isTurn = onlyKeys(entry, TURN_KEYS) && typeof turn.stopReason === 'string' && turn.message?.role === 'assistant';
+		const failure = turn.error;
+		const isFailure = onlyKeys(entry, FAILURE_KEYS) && typeof failure?.message === 'string' && ANSWER_ERROR_CODES.has(failure.code);
+		const answer = new Answer(!isTurn && !isFailure && typeof entry === 'object' && entry !== null);
+		if (isTurn || isFailure) {
+			answer.message = isTurn ? turn.message : undefined;
+			answer.stopReason = turn.stopReason;
+			// The response node writes a null `reason`; it and an unknown one are dropped
+			answer.error = isFailure && failure ? { code: failure.code, message: failure.message, ...(failure.reason === 'not_allowed' ? { reason: failure.reason } : {}) } : undefined;
+			answer.tokens = turn.tokens;
+		} else {
+			answer.setAnswer(entry as string | object);
 		}
-		const turn = entry as Pick<Answer, 'message' | 'stopReason' | 'error' | 'tokens'>;
-		answer.message = turn.message;
-		answer.stopReason = turn.stopReason;
-		answer.error = turn.error;
-		answer.tokens = turn.tokens;
+		if (typeof result.stop_reason === 'string') {
+			answer.agentStopReason = result.stop_reason;
+		}
 		return answer;
 	}
 

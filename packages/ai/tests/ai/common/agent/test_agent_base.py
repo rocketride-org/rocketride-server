@@ -258,8 +258,9 @@ def test_guard_answer_is_emitted_on_the_answers_lane():
     driver = _make_driver(_narrate)
     driver.run_agent(ii, _FakeQuestion(), emit_answers_lane=True)
 
-    # Even a tripped guard still emits exactly one answer downstream.
+    # Even a tripped guard still emits exactly one answer downstream: an error, not the refused text.
     assert len(ii.instance.written) == 1
+    assert 'require_tool_call' in ii.instance.written[0].error.message
 
 
 # ---------------------------------------------------------------------------
@@ -283,6 +284,9 @@ def test_a_run_that_raises_before_any_status_still_reports_why_it_stopped():
 
     assert payload['meta']['stop_reason'] == 'error'
     assert 'is not a connected tool' in payload['content']
+    # The caller of chat() gets the failure as an error, not as answer text
+    failed = ii.instance.written[0].error
+    assert failed.code == 'provider_error' and 'is not a connected tool' in failed.message
     assert ii.instance.sse, 'the run sent no status at all'
     assert ii.instance.sse[-1] == (
         'thinking',
@@ -634,10 +638,13 @@ def test_guard_answer_has_no_token_and_stops_with_error():
 def test_stop_reason_from_the_trace_reaches_the_meta():
     """A parent agent can tell a forced answer (max_waves) from a finished one."""
     driver = _make_driver(lambda self, ctx, q: ('best effort', {'stop_reason': 'max_waves'}))
+    ii = _FakeIInstance()
 
-    payload = driver.run_agent(_FakeIInstance(), _FakeQuestion())
+    payload = driver.run_agent(ii, _FakeQuestion())
 
     assert payload['meta']['stop_reason'] == 'max_waves'
+    # The reason goes with the answer to the caller of chat()
+    assert ii.instance.written[0].agentStopReason == 'max_waves'
 
 
 @pytest.mark.parametrize('raw', [None, 'text trace', {'waves': []}, {'stop_reason': 3}])

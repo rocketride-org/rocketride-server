@@ -136,7 +136,9 @@ After the sub-pipeline completes, the node reads the response value named by
 `return_type`:
 
 - **`text`**: returned as a plain string.
-- **`answers`**: the response is a list; the **first** answer is returned as a string.
+- **`answers`**: the response is a list; the **first** answer is returned as a string. If
+  that answer is an error entry `{"error": {...}}` (a failed model call or agent run), the
+  tool call fails with the entry's message.
 - **`documents`** / **`table`**: list or dict values are JSON-serialised to a string for
   the agent.
 - A missing value returns an empty string.

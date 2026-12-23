@@ -183,6 +183,8 @@ Close the connection to the RocketRide server and stop automatic reconnection. I
 
 Every login also names the wire protocol the SDK speaks: the auth arguments carry `protocol: 2`, and `get_server_info()` reports the server's own value as `protocol`. That one number decides compatibility; package versions are never compared. A server refuses a login whose `protocol` it does not speak with the error code `TASK_VERSION_MISMATCH` and closes the connection, so `login()`/`connect()` raise `AuthenticationException`. A 1.x SDK sends no `protocol`: the server serves it as protocol 1 and translates the renamed wire fields (`pipe_id` beside `pipeId`) at the connection, until that support is retired.
 
+On a `wss://` address or this machine the key also rides the WebSocket handshake as an `Authorization: Bearer` header. Behind a proxy that injects the real key as that header, set `ROCKETRIDE_APIKEY` to a placeholder such as `placeholder`.
+
 #### `async attach(uri: Optional[str] = None, *, timeout: Optional[float] = None) -> None`
 
 Open the WebSocket transport without authenticating. If `uri` is provided and differs from the current URI, detaches first; attaching to the same URI is a no-op. `timeout` (seconds) bounds the connect.
@@ -589,13 +591,15 @@ response = await client.chat(token=token, question=question, on_sse=handle_sse)
 
 ## 5. Chat & Question
 
-### `async chat(*, token: str, question: Question, on_sse=None) -> Dict[str, Any]`
+### `async chat(*, token: str, question: Question, on_sse=None, pipeline_trace_level=None) -> Dict[str, Any]`
 
-Ask a question to RocketRide's AI and get an intelligent response. All arguments are keyword-only: `token` (the chat pipeline's task token), `question` (a Question object), and optional `on_sse` for streamed SSE events (see [Streaming Callback](#streaming-callback-on_sse)).
+Ask a question to RocketRide's AI and get an intelligent response. All arguments are keyword-only: `token` (the chat pipeline's task token), `question` (a Question object), optional `on_sse` for streamed SSE events (see [Streaming Callback](#streaming-callback-on_sse)), and optional `pipeline_trace_level` (`'none'`, `'metadata'`, `'summary'`, `'full'`; None is the control's own). Any level but `'none'` makes this question's run, an agent's model and tool calls included, emit `flow` events; `'full'` adds their data and token use. Pair them into per-call rows with `flow_calls()`.
 
 **Returns:** Response dictionary containing answers (typically `response['answers']`, a list; for `expectJson=True` questions each answer is already parsed into a dict/list).
 
 **Raises:** `RuntimeError` if the question is empty or the chat operation fails; `PipeException` on transfer failure.
+
+A failed model call or agent run does not raise: its answer entry is an error, so check `Answer.fromResult(response).error` before reading the answer. `response.get('stop_reason')` says why an agent's run stopped (`done`, `max_waves`, `empty_plan` or `error`), when one reported it.
 
 **Important:** Use this method with pipelines that have `chat` as the source component. This is for ALL conversational interfaces (web, console, API, mobile), not just web-based UIs. For document processing/uploads, use `send()` or `send_files()` with a `webhook` source instead.
 
@@ -823,6 +827,7 @@ session.close_event_stream()
 - `async get_console(n: int) -> List[str]` — the last `n` console lines exactly as the console read at the position (keyframe scrollback + everything printed since).
 - `async get_traces(n: int) -> LogTracesResult` — trace state at the position: `{'open': [...], 'closed': [...]}` — ALL in-flight traces plus the `n` most recently completed. `n` must be <= 50 (`ValueError` otherwise).
 - `async get_trace(trace_id: int) -> LogTraceDetail` — one trace's complete event set. **Identity contract:** a trace is identified by its BEGIN event's continuum seq (flow events' `body.id` is a reused pipe slot and cannot name a trace). Raises `KeyError` when no trace begins at that seq or it fell below the retention horizon.
+- `flow_calls(events) -> List[FlowCall]` (module function: `from rocketride import flow_calls`) — one row per component call, paired from `apaevt_flow` events (`get_trace()`'s `events`, or a monitor's `flow` events): `pipe`, `component`, `lane`, `type`, `start`, `end`, `seconds`, `result`, `error`, `tokens`, `truncated`. `type` and `tokens` need `pipeline_trace_level='full'`; size cuts and overlapping calls are covered in the public Run Logs docs.
 - `async play(pos: Optional[LogPosition], speed: float, cb: Callable) -> None` — stream reconstructed events to `cb`, in order, strictly after the seed watermark. `pos` optionally seeks first (`None` = play from the current position). `speed`: 0 = as fast as possible; 0.25/1/10 = time-scaled (1 = real time). `cb` receives `{'event': <event dict>}` items. Auto-pins to live on catching up; while pinned, delivery follows arrival.
 - `pause() -> None` — freeze the position (unpins live; a later `play()` resumes here).
 - `ingest_live(msg) -> None` — feed one live event from your own monitor subscription into the session (the session registers its own monitor when it is created, or with its first position or play when it was created outside a running event loop; use this when your host owns the event routing). Non-stamped events are ignored.
@@ -1551,7 +1556,7 @@ except CommandException as e:
 
 ### What Actually Raises What
 
-- `connect()` / `login()`: `AuthenticationException` on rejected credentials; transport failures surface as connection errors.
+- `connect()` / `login()`: `AuthenticationException` on rejected credentials; transport failures surface as connection errors. A key the server refuses reads `API key rejected (expired, revoked or for another host). Server said: <text>`, with a `hint` naming `ROCKETRIDE_APIKEY`.
 - `use()`: `ValueError` (neither `pipeline` nor `filepath` given, or both), `FileNotFoundError` (bad `filepath`), `RuntimeError` (server refused to start or returned no token).
 - `send()` / `send_files()` / `chat()` / pipe `open()`/`write()`/`close()`: `PipeException` on transfer failure. `PipeException` also inherits `RuntimeError`, so legacy `except RuntimeError` handlers still catch it.
 - Every other typed API — `terminate()`, `restart()`, `validate()`, `get_services()`, all `fs_*` methods, and the `deploy`, `log`, `account`, `billing`, `database`, dashboard, and app methods — raises **`RuntimeError`** carrying the server's error message when the server signals failure; client-side argument problems raise `ValueError`.

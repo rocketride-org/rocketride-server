@@ -43,9 +43,36 @@ multi-turn), `addDocuments`, `addGoal`, and `addQuestion`.
 response = await client.chat(token=token, question=question)
 ```
 
-`chat(*, token, question, on_sse=None)` is keyword-only; the optional `on_sse`
+`chat(*, token, question, on_sse=None, pipeline_trace_level=None)` is keyword-only; the optional `on_sse`
 callback streams server-sent events (token-by-token output) as they arrive. The
-final answer is in the result body.
+final answer is in the result body. `pipeline_trace_level` (`'none'`, `'metadata'`,
+`'summary'`, `'full'`) traces this question's run; see `flow_calls()` in [Logs](/clients/python/logs).
+
+A failed model call or agent run does not raise and is not answer text: its entry
+is `{'error': {'code': ..., 'message': ...}}`. Check for it before you read the text:
+
+```python
+from rocketride.schema import Answer
+
+failed = Answer.fromResult(response).error
+if failed:
+    raise RuntimeError(f'{failed.code}: {failed.message}')
+```
+
+`Answer.fromResult` reads the last entry under the key. When several nodes answer
+into one response node, read each entry with `Answer.fromResult({'answers': [entry]})`.
+An entry is a failure only when it is `error` (a known code and a string message)
+with nothing beside it but `tokens`, and a turn only when it is `message` (role
+`assistant`) and `stopReason`, with nothing beside them but `tokens`. Any other JSON
+answer, including one with an `error` or `message` field of its own, is the answer.
+A JSON answer shaped exactly like an error or turn entry cannot be told apart from one.
+
+`response.get('stop_reason')` says why an agent's run stopped, when one reported it.
+The RocketRide agent (`agent_rocketride`) reports `done`, or `max_waves` or
+`empty_plan` when the answer is a best effort and not a finished one; any agent
+whose run failed reports `error`. Other agents' answers and model answers carry no
+stop reason, so the key may be missing. `Answer.fromResult` reads it as
+`agentStopReason`.
 
 ## Parse the response with Answer
 

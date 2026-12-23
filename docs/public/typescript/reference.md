@@ -68,7 +68,7 @@ supports `await using` (`Symbol.asyncDispose`).
 
 | Method | Signature | Returns | Description |
 | --- | --- | --- | --- |
-| `chat` | `chat(options: { token: string; question: Question; onSSE? }): Promise<PIPELINE_RESULT>` | `Promise<PIPELINE_RESULT>` | Sends the `Question` to the pipeline and returns the result. `onSSE` streams server-sent events (e.g. token-by-token output). See [Chat](/clients/typescript/chat). |
+| `chat` | `chat(options: { token: string; question: Question; onSSE?; pipelineTraceLevel?: PipelineTraceLevel }): Promise<PIPELINE_RESULT>` | `Promise<PIPELINE_RESULT>` | Sends the `Question` to the pipeline and returns the result. `onSSE` streams server-sent events (e.g. token-by-token output). `pipelineTraceLevel` is this question's trace level (omitted, the control's own applies); any level but `'none'` makes the run, an agent's model and tool calls included, emit `flow` events, which `flowCalls()` pairs into rows. See [Chat](/clients/typescript/chat). |
 
 ### Convenience
 
@@ -291,6 +291,10 @@ store serves only public bindings whose deployment is `ready`.
 See [Run Logs](/clients/typescript/logs) for the continuum model and the DVR
 session.
 
+| Function | Signature | Returns | Description |
+| --- | --- | --- | --- |
+| `flowCalls` | `flowCalls(events: ReadonlyArray<{ event?: unknown; body?: unknown }>): FlowCall[]` | `FlowCall[]` | Exported function (`import { flowCalls } from 'rocketride'`). Pairs `apaevt_flow` enter and leave events (a monitor's `flow` events, or `getTrace()`'s `events`) into one `FlowCall` row per component call: `pipe`, `component`, `lane`, `type`, `start`, `end`, `seconds`, `result`, `error`, `tokens`, `truncated`. See [Run Logs](/clients/typescript/logs#flowcalls). |
+
 ### Additional client surface
 
 Further public methods, present in both SDKs, in brief:
@@ -377,10 +381,11 @@ constructor(expectJson?: boolean)  // default false
 | `getJson` | `getJson(): unknown` | The stored answer as parsed JSON; **throws** if it is not JSON-compatible. |
 | `isJson` | `isJson(): boolean` | Returns the `expectJson` flag this `Answer` was constructed with (does not inspect content). |
 | `Answer.parsePython` | `parsePython(value: string): string` | Static. Extracts Python code from a code block in the response. |
-| `Answer.fromResult` | `fromResult(result: PIPELINE_RESULT, key?: string): Answer` | Static. Reads the answer a turn-mode `client.chat()` returned. A text entry gives a text `Answer`. Throws if `result` has no entry under `key`. |
+| `Answer.fromResult` | `fromResult(result: PIPELINE_RESULT, key?: string): Answer` | Static. Reads the last answer a `client.chat()` returned: a turn, an error, a JSON `Answer` for any other object or list, or a text `Answer`, with `agentStopReason` from the result's `stop_reason`. Throws if `result` has no entry under `key`. |
 | `message` | field | The model's turn (`AssistantMessage`). Set only in turn mode. |
 | `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal`. Set only in turn mode. |
-| `error` | field | `{ code, message }` when a turn failed; `code` is `tools_unsupported`, `invalid_request` or `provider_error`. |
+| `error` | field | `{ code, message }` when the model call or the agent's run failed; the answer then has no text. `code` is `tools_unsupported`, `invalid_request` or `provider_error` (a failed agent run, whatever failed, included). |
+| `agentStopReason` | field | Why an agent's run stopped, from the result's `stop_reason`: `done`, `max_waves`, `empty_plan` or `error`. Unset when no agent reported one. |
 | `toolCalls` | getter | The calls in `message`, in order. Empty for a text answer. |
 | `tokens` | field | Turn token usage, set by `fromResult`. |
 

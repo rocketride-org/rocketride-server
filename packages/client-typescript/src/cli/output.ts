@@ -204,3 +204,14 @@ function fileIdentity(file: string): { dev: bigint; ino: bigint } | undefined {
 		return undefined;
 	}
 }
+
+/**
+ * Keep a command running when the reader of stdout goes away (`| head -1`): later lines go nowhere, as in the Python CLI's Output.line.
+ *
+ * @param stream - The stream to guard (stdout by default).
+ */
+export function ignoreClosedStdout(stream: NodeJS.WriteStream = process.stdout): void {
+	stream.on('error', (err: NodeJS.ErrnoException) => {
+		if (err.code !== 'EPIPE') throw err;
+	});
+}

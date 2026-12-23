@@ -84,8 +84,9 @@ is set: set `ROCKETRIDE_DEPLOY_APIKEY` or pass `--apikey`.
 
 | Command  | What it does                                                               |
 | -------- | -------------------------------------------------------------------------- |
-| `init`   | Sign in and set up a workspace: sync the component catalog and schemas, and install the platform packages and agent docs. |
+| `init`   | Sign in and set up a workspace: sync the component catalog and schemas, and install the platform packages, agent docs and agent skills. |
 | `login`  | Sign in again and save the credentials to `.env`.                          |
+| `status` | Check that the server answers and accepts your API key, and show who you are signed in as. |
 | `start`  | Start a new pipeline from a `.pipe` file and print its task token.         |
 | `upload` | Send files through a pipeline (by `--pipeline` or an existing task token). |
 | `stop`   | Stop a running task.                                                       |
@@ -103,8 +104,16 @@ is set: set `ROCKETRIDE_DEPLOY_APIKEY` or pass `--apikey`.
 
 Run `init` once per workspace, and again whenever the server changes. It signs
 you in, syncs the services catalog and schemas into `.rocketride/`, vendors the
-platform packages, installs the agent docs, and adds `.rocketride/` and `.env`
-to `.gitignore`. Run `login` when a command reports rejected credentials.
+platform packages, installs the agent docs and the agent skills (into
+`.claude/skills/` for Claude Code and `.agents/skills/` for Codex and Cursor),
+and adds `.rocketride/` and `.env` to `.gitignore`. Run `login` when a command
+reports rejected credentials.
+
+The agent skills come from the server `init` connects to, so connect only to a
+server you trust. `init` refuses the skills when one's frontmatter sets anything
+but `name`, `description`, `license`, `compatibility` or `metadata`, so none can
+set `allowed-tools` or `hooks`, which would let a coding agent run tools without
+asking.
 
 ```bash
 # Set up a workspace against RocketRide Cloud
@@ -153,6 +162,37 @@ Key flags:
 | `--deploy` | On `login`, sign in for the deployment pair (`ROCKETRIDE_DEPLOY_*`) instead of the development pair. On `init` (TypeScript CLI only), also use this server as the deployment target, which `init` does by default. |
 | `--no-deploy` | Do not write the deployment pair. |
 | `--no-install` | `init` only. Skip the workspace `pnpm install`. |
+| `--no-skills` | `init` only. Do not install the agent skills into `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex, Cursor). |
+
+### status
+
+Use `status` to check a workspace is ready before you run anything. It changes
+nothing.
+
+```bash
+rocketride status
+```
+
+```text
+Server: https://api.rocketride.ai (cloud, version 3.1.0)
+API key: accepted
+Account: Ann Lee <ann@example.com>
+Organization: Acme
+Team: Platform
+```
+
+It exits 1 at the first check that fails, with the reason and the fix: the
+server or its sign-in does not answer within 15 seconds, the server and the CLI are on
+releases that do not speak the same protocol, no API key is set, the server
+refuses the key, or the account is waitlisted. `--json` prints the same facts as one JSON value.
+It checks the development connection (`ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`). To check the
+deployment target, export both of its variables in the shell (an empty one falls back to the
+development value in `.env`) and point the development pair at them, which keeps the key off the
+command line:
+
+```bash
+ROCKETRIDE_URI="$ROCKETRIDE_DEPLOY_URI" ROCKETRIDE_APIKEY="$ROCKETRIDE_DEPLOY_APIKEY" rocketride status
+```
 
 ### start
 
@@ -696,8 +736,8 @@ Sub-commands:
 
 Use `app` to build and ship apps from a terminal, with the same steps as the
 [App Builder](/guides/apps/app-builder). The Python CLI has only `create`,
-`verify`, and `deploy`, and its `verify` has no `--store` and its `deploy` has
-no `--publish`. The other sub-commands need the TypeScript CLI
+`verify`, and `deploy`, its `verify` has no `--store`, and its `deploy` takes
+the app folder only. The other sub-commands need the TypeScript CLI
 (`npx rocketride`).
 
 ```bash
@@ -707,6 +747,12 @@ rocketride app verify clock                 # check the app without deploying it
 rocketride app deploy clock --publish @me   # deploy, wait for the server build, publish to yourself
 rocketride app versions clock
 ```
+
+With `--publish`, `app deploy` ends with the link that opens the app
+(`Open: <web app>/?appid=<developer id>.<slug>`, and `url` in `--json`), or,
+when the server build fails, with the build log on stderr. If your organization has no
+developer id yet, `app deploy` stops before uploading anything; an org admin
+sets one with `npx rocketride app developer register <id>`.
 
 `[app]` is an app folder, an app id, the app's name, or nothing for the
 current directory. In the Python CLI, `verify` and `deploy` take only an app
@@ -720,7 +766,7 @@ Sub-commands:
 | `dev [app]` | Serve a live preview. `--open` opens it in your browser. |
 | `verify [app]` | Check the app against what the server's deploy step refuses: the manifest (its id, and the types of its listing fields and `mode`), the declared assets, the format marker of every pipe, and the pack against the server's caps (100 MB unpacked, 2000 files). Needs no connection. Your organization's developer id is checked only at deploy. `--store` adds the public store-submission checks. |
 | `deploy [app]` | Pack the source and deploy it as the next registry version. An `appManifest.include` entry or app folder that leads outside the workspace is refused; anything else that resolves outside it is left out of the pack, named by `--verbose` as it packs and listed by `app verify` either way — but only where the walk reaches it, since a directory the ignore rules exclude is never visited. `--publish <target>` waits for the server build and publishes the new version. |
-| `publish [app] [version]` | Publish a version to `--to @me` (the default), `@<team>` (a team by name) or `=team/<tid>`, or `@public`. The retired `@team/<name>` and `@user` are refused. |
+| `publish [app] [version]` | Publish a version to `--to @me` (the default), `@<team>` (a team by name) or `=team/<tid>`, `@org` (the whole organization; org admins only), or `@public`. The retired `@team/<name>` and `@user` are refused. |
 | `unpublish [app]`, `disable [app]` | Stop serving the audience given by `--from`. `disable` keeps it listed, switched off. |
 | `versions [app]` | List versions, newest first, with build status and audiences. |
 | `where [app]` | Show which audiences serve which version. |

@@ -383,6 +383,8 @@ import type { LogTracesResult as Frozen_LogTracesResult } from '../contract/vers
 import type { LogTracesResult as Current_LogTracesResult } from './client/index.js';
 import type { LogTraceDetail as Frozen_LogTraceDetail } from '../contract/versions/v2.0';
 import type { LogTraceDetail as Current_LogTraceDetail } from './client/index.js';
+import type { FlowCall as Frozen_FlowCall } from '../contract/versions/v2.0';
+import type { FlowCall as Current_FlowCall } from './client/index.js';
 import type { LogPlayItem as Frozen_LogPlayItem } from '../contract/versions/v2.0';
 import type { LogPlayItem as Current_LogPlayItem } from './client/index.js';
 import type { LogPlayCallback as Frozen_LogPlayCallback } from '../contract/versions/v2.0';
@@ -2076,6 +2078,14 @@ const _b_LogTraceDetail: [_DroppedKeys<Frozen_LogTraceDetail, Current_LogTraceDe
 void _b_LogTraceDetail;
 const _n_LogTraceDetail: _StrictSurface<Frozen_LogTraceDetail, _FPairs> = {} as _StrictSurface<Current_LogTraceDetail, _CPairs, _EPairs>;
 void _n_LogTraceDetail;
+const _t_FlowCall: Frozen_FlowCall = {} as Current_FlowCall;
+void _t_FlowCall;
+const _k_FlowCall: { [K in _AllKeys<Frozen_FlowCall>]-?: K } = {} as { [K in _AllKeys<Current_FlowCall>]-?: K };
+void _k_FlowCall;
+const _b_FlowCall: [_DroppedKeys<Frozen_FlowCall, Current_FlowCall>] extends [never] ? true : _DroppedKeys<Frozen_FlowCall, Current_FlowCall> = true;
+void _b_FlowCall;
+const _n_FlowCall: _StrictSurface<Frozen_FlowCall, _FPairs> = {} as _StrictSurface<Current_FlowCall, _CPairs, _EPairs>;
+void _n_FlowCall;
 const _t_LogPlayItem: Frozen_LogPlayItem = {} as Current_LogPlayItem;
 void _t_LogPlayItem;
 const _k_LogPlayItem: { [K in _AllKeys<Frozen_LogPlayItem>]-?: K } = {} as { [K in _AllKeys<Current_LogPlayItem>]-?: K };

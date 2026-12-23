@@ -175,7 +175,9 @@ class DeployApi:
             ValueError: The pipeline holds NaN, inf or -inf (named by its
                 path, before anything is sent).
         """
-        kwargs: dict = {'subcommand': 'add', 'kind': kind, 'comment': comment or ''}
+        kwargs: dict = {'subcommand': 'add', 'kind': kind}
+        if comment is not None:
+            kwargs['comment'] = comment
         if pipeline is not None:
             # json.dumps would send a non-finite setting as a NaN/Infinity literal the server
             # accepts, so it would be deployed: refused, by where it is, before the call

@@ -49,9 +49,39 @@ const NO_AUTH_HINT =
 	'No API key was sent. Set ROCKETRIDE_APIKEY or pass auth when you create the client. ' +
 	'A local engine accepts any non-empty value unless RR_APIKEY is set on the engine. ' +
 	'RocketRide Cloud needs a key: run `rocketride login`.';
+// How the server's refusals that are no verdict on the key begin: none sent, a connection that used up its
+// logins, a check that failed on the server's side, and a server whose own key is set in the wrong variable.
+const NOT_THE_KEY = [NO_AUTH_MESSAGE, 'Too many authentication attempts', 'Bad request', 'This server reads its API key from RR_APIKEY'];
+// What a refused key leads with, whatever the server's own words (each server words it its own way); theirs follow.
+const KEY_REJECTED_MESSAGE = 'API key rejected (expired, revoked or for another host)';
+const KEY_REJECTED_HINT = 'Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey ""` for a new one (add `--deploy --uri <uri>` for the deployment key). If a sandbox or proxy injects the key as an Authorization header, renew that key instead.';
 
 // Global counter for generating unique client IDs
 let clientId = 0;
+
+/**
+ * The key as the WebSocket handshake's `Authorization` header, or none.
+ *
+ * Node only, on `wss://` or this machine (plain `ws://` elsewhere goes out
+ * before any TLS), never for a `cd_` code or a key no header can carry.
+ *
+ * @param key - The credential the login sends
+ * @param uri - The WebSocket address the socket opens
+ * @returns `{ Authorization: 'Bearer <key>' }`, or undefined
+ */
+function handshakeHeaders(key: string, uri: string): Record<string, string> | undefined {
+	const trimmed = (key ?? '').trim();
+	let address: URL;
+	try {
+		address = new URL(uri);
+	} catch {
+		// The transport reports an address it cannot read, naming it
+		return undefined;
+	}
+	// This machine: the parser writes IPv4 as four numbers, IPv6 loopback as [::1] and an IPv4-mapped one as [::ffff:7f..:..]
+	const local = ['localhost', '[::1]'].includes(address.hostname) || /^127\.\d+\.\d+\.\d+$/.test(address.hostname) || /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(address.hostname);
+	return typeof window === 'undefined' && (address.protocol === 'wss:' || local) && /^[\x21-\x7e]{1,4096}$/.test(trimmed) && !trimmed.startsWith('cd_') ? { Authorization: `Bearer ${trimmed}` } : undefined;
+}
 
 /** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
 const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
@@ -834,11 +864,19 @@ interface LoginLifecycleOperation {
 }
 
 export class RocketRideClient extends DAPClient {
-	private _uri!: string;
+	private _uri = '';
+	/** A ROCKETRIDE_URI the constructor could not read: refused by the first dial that names no other address. */
+	private _unreadUri = '';
 	private _apikey?: string;
 	private _wsPath?: string;
 	private _env: Record<string, string>;
 	private _setEnvKey?: string;
+	// A probe (getServerInfo) never signs in, so its socket carries no key, whatever the environment holds
+	private _probe = false;
+	/** The key the client holds was given for another address, or refused here: no socket carries it until a login is accepted. */
+	private _keyElsewhere = false;
+	/** The userToken a login earned with the key its socket's handshake carried: a later login with it is the same account, so it keeps that socket. */
+	private _handshakeToken?: { transport: TransportWebSocket; token: string };
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
@@ -1100,7 +1138,13 @@ export class RocketRideClient extends DAPClient {
 
 		// Store connection details and environment
 		this._wsPath = config.wsPath;
-		this._setUri(uri);
+		// An unreadable ROCKETRIDE_URI is refused when it is dialled, not here: the caller may pass its own uri
+		try {
+			this._setUri(uri);
+		} catch (e) {
+			if (config.uri) throw e;
+			this._unreadUri = uri;
+		}
 		this._setAuth(auth ?? '');
 		this._env = clientEnv;
 
@@ -1180,6 +1224,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	public static async getServerInfo(uri: string, timeout?: number): Promise<ServerInfoResult> {
 		const client = new RocketRideClient({ uri, persist: false });
+		client._probe = true;
 		try {
 			// Open a public connection (no auth handshake)
 			await client.attach(uri, { timeout });
@@ -1256,8 +1301,19 @@ export class RocketRideClient extends DAPClient {
 			const wsScheme = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss:' : 'ws:';
 			return `${wsScheme}//${url.host}${path}`;
 		} catch {
-			return `${httpUrl}${path}`;
+			// Refused here, so nothing is dialled: no host can be picked out of an address URL cannot read. The
+			// message leaves out everything up to the last @ after the scheme, so a password holding a space or an @ goes too.
+			// Only a scheme that opens the address counts: a '://' later on, as in a query, does not move start past the @
+			const start = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.exec(uri)?.[0].length ?? 0;
+			const at = uri.lastIndexOf('@');
+			if (at < start) throw new Error(`Invalid URI '${uri}'`);
+			throw new Error(`Invalid URI '${uri.slice(0, start)}${uri.slice(at + 1)}' (user name and password left out; percent-encode a / ? # or @ in them)`);
 		}
+	}
+
+	/** The WebSocket address to dial: `uri` when given, else the client's own. */
+	private _endpoint(uri?: string): string {
+		return uri ? this._getWebsocketUri(uri) : this._uri || this._getWebsocketUri(this._unreadUri);
 	}
 
 	/**
@@ -1424,8 +1480,14 @@ export class RocketRideClient extends DAPClient {
 
 	private async _prepareOperationTransport(operation: LoginLifecycleOperation, timeout?: number): Promise<TransportWebSocket> {
 		this._assertCurrentOperation(operation);
+		// The key also rides the handshake as an Authorization header: a sandbox or proxy that holds the real key can rewrite a header, never a WebSocket message
+		const headers = handshakeHeaders(operation.credentialKey, operation.endpoint);
 		const existing = this._transport;
-		if (existing?.getConnectionInfo() === operation.endpoint) {
+		// A socket whose handshake carried another key, or none when this one can ride a header, would not sign in with this one's header (the server can let the header win), so it is opened again with this one.
+		// Not for the userToken that socket's key earned: the same account, which the server lets the token keep
+		const openedWith = (existing as TransportWebSocket | undefined)?.headers?.Authorization;
+		const earned = !!existing && this._handshakeToken?.transport === existing && this._handshakeToken.token === operation.credentialKey;
+		if (existing?.getConnectionInfo() === operation.endpoint && (openedWith === headers?.Authorization || earned)) {
 			const transport = existing as TransportWebSocket;
 			operation.transport = transport;
 			await transport.connect(timeout);
@@ -1439,7 +1501,7 @@ export class RocketRideClient extends DAPClient {
 			this._assertCurrentOperation(operation);
 		}
 
-		const transport = new TransportWebSocket(operation.endpoint);
+		const transport = new TransportWebSocket(operation.endpoint, headers);
 		operation.transport = transport;
 		this._bindTransport(transport);
 		await transport.connect(timeout);
@@ -1527,10 +1589,18 @@ export class RocketRideClient extends DAPClient {
 			const response = await this.request({ type: 'request', command: 'auth', seq: 0, arguments: authArguments }, timeout);
 			this._assertCurrentOperation(operation);
 			if (response.success !== true) {
-				if (response.message === NO_AUTH_MESSAGE && !String(authArguments.auth ?? '').trim()) {
-					throw new AuthenticationException({ ...(response as unknown as Record<string, unknown>), hint: NO_AUTH_HINT });
+				const sent = String(authArguments.auth ?? '').trim();
+				// A hint is the SDK's own text, as in Python: one the server sent is not kept
+				const { hint: _serverHint, ...refusal } = response as unknown as Record<string, unknown>;
+				if (response.message === NO_AUTH_MESSAGE && !sent) {
+					throw new AuthenticationException({ ...refusal, hint: NO_AUTH_HINT });
 				}
-				throw new AuthenticationException(response as unknown as Record<string, unknown>);
+				// A refusal with no code is the key's. A coded one (a protocol the server does not speak), the
+				// NOT_THE_KEY ones and a refused sign-in code (cd_) keep the server's text alone
+				if (sent && !sent.startsWith('cd_') && !refusal.code && !NOT_THE_KEY.some((start) => response.message?.startsWith(start))) {
+					throw new AuthenticationException({ ...refusal, message: `${KEY_REJECTED_MESSAGE}. Server said: ${response.message}`, hint: KEY_REJECTED_HINT });
+				}
+				throw new AuthenticationException(refusal);
 			}
 
 			const result = response.body as unknown as ConnectResult;
@@ -1544,6 +1614,11 @@ export class RocketRideClient extends DAPClient {
 			this._authenticated = true;
 			this._desiredState = 'authenticated';
 			this._apikey = result.userToken || operation.credentialKey;
+			this._keyElsewhere = false;
+			const openedWith = operation.transport?.headers?.Authorization;
+			if (result.userToken && operation.transport && openedWith && openedWith === handshakeHeaders(operation.credentialKey, operation.endpoint)?.Authorization) {
+				this._handshakeToken = { transport: operation.transport, token: result.userToken };
+			}
 			operation.accepted = true;
 			if (operation.priority === 'foreground') this._currentReconnectDelay = 250;
 
@@ -1559,6 +1634,7 @@ export class RocketRideClient extends DAPClient {
 				this._connectResult = undefined;
 				if (error instanceof AuthenticationException) {
 					this._desiredState = 'attached';
+					this._keyElsewhere = true;
 				} else if (operation.transport && this._transport === operation.transport) {
 					await this._discardTransport(operation.transport, 'Login failed');
 				}
@@ -1592,6 +1668,7 @@ export class RocketRideClient extends DAPClient {
 		const operation = this._createLifecycleOperation(endpoint, credentialKey, priority);
 		operation.pkce = pkce;
 		this._lifecycleOperation = operation;
+		if (endpoint !== this._uri) this._keyElsewhere = true;
 		this._uri = endpoint;
 		this._desiredState = 'authenticated';
 
@@ -1616,7 +1693,7 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	private _startForegroundLogin(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
-		const endpoint = options?.uri ? this._getWebsocketUri(options.uri) : this._uri;
+		const endpoint = this._endpoint(options?.uri);
 		let pkce: PkceCredential | undefined;
 		if (credential && typeof credential === 'object') {
 			pkce = {
@@ -1656,7 +1733,9 @@ export class RocketRideClient extends DAPClient {
 			if (this._lifecycleGeneration !== generation || this._isDetached()) return;
 		}
 
-		const transport = new TransportWebSocket(endpoint);
+		// The client's key rides the handshake, as on a login's socket, so a login() after attach() uses this socket.
+		// Not after an attach() to another address (this socket, a reconnect, a later attach()): the key the client holds was given for the address it was on
+		const transport = new TransportWebSocket(endpoint, (this._probe || this._keyElsewhere ? undefined : handshakeHeaders(this._resolveCredential(), endpoint)));
 		this._bindTransport(transport);
 		await transport.connect(timeout);
 		if (this._lifecycleGeneration !== generation || this._desiredState === 'detached') {
@@ -1734,7 +1813,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options - Optional timeout for the WebSocket handshake.
 	 */
 	async attach(uri?: string, options?: { timeout?: number }): Promise<void> {
-		const endpoint = uri ? this._getWebsocketUri(uri) : this._uri;
+		const endpoint = this._endpoint(uri);
+		if (endpoint !== this._uri) this._keyElsewhere = true;
 		this._clearReconnectTimer();
 		const current = this._lifecycleOperation;
 		if ((!current || current.settled) && this._desiredState !== 'detached' && this._transport?.getConnectionInfo() === endpoint && this._transport.isConnected()) {
@@ -1823,6 +1903,8 @@ export class RocketRideClient extends DAPClient {
 	 * updated after authentication), then the configured environment. The server ends a connection
 	 * whose login it refused, so the client closes it too and the next login opens a new one. The
 	 * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
+	 * A login with another key than the open socket was opened with opens a new socket; requests still
+	 * pending on the old one fail.
 	 */
 	async login(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -2951,16 +3033,18 @@ export class RocketRideClient extends DAPClient {
 	 * @param buffer - The payload
 	 * @param params - Per-call parameter values by public name
 	 * @param onSSE - Callback for the request's SSE events
+	 * @param pipelineTraceLevel - The trace level the request binds the pipe at; undefined is the control's own
 	 * @returns The close body
 	 * @throws PipeException when the server refused the request or the pipeline failed it
 	 */
-	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<PIPELINE_RESULT> {
+	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, pipelineTraceLevel?: PipelineTraceLevel): Promise<PIPELINE_RESULT> {
 		const request = this.buildRequest('rrext_process', {
 			arguments: {
 				subcommand: 'process',
 				object: objinfo,
 				mimeType: mimetype ?? 'application/octet-stream',
 				...(params ? { params } : {}),
+				...(pipelineTraceLevel !== undefined ? { pipelineTraceLevel } : {}),
 				data: buffer,
 			},
 			token,
@@ -3187,9 +3271,11 @@ export class RocketRideClient extends DAPClient {
 
 	/**
 	 * Ask a question to RocketRide's AI and get an intelligent response.
+	 *
+	 * @param options.pipelineTraceLevel - The trace level of this question's request ('none' | 'metadata' | 'summary' | 'full'); undefined is the control's own. Anything but 'none' makes the run, an agent's model and tool calls included, emit 'flow' events (read them with flowCalls); at 'full' they carry the calls' data and token use.
 	 */
-	async chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void> }): Promise<PIPELINE_RESULT> {
-		const { token, question, onSSE } = options;
+	async chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>; pipelineTraceLevel?: PipelineTraceLevel }): Promise<PIPELINE_RESULT> {
+		const { token, question, onSSE, pipelineTraceLevel } = options;
 
 		try {
 			// Validate that we have a question to ask
@@ -3213,12 +3299,12 @@ export class RocketRideClient extends DAPClient {
 			// number. A larger one, and a server that does not name the request among its
 			// features, keep the pipe below
 			if (questionBytes.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
-				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE);
+				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE, pipelineTraceLevel);
 			}
 
 			// Create pipe instance — no provider filter so chat() works with chat, webhook,
 			// and dropper sources. The rocketride-question MIME type routes to the 'questions' lane.
-			const pipe = await this.pipe(token, objinfo, 'application/rocketride-question', undefined, onSSE);
+			const pipe = await this.pipe(token, objinfo, 'application/rocketride-question', undefined, onSSE, undefined, undefined, pipelineTraceLevel);
 
 			try {
 				// Open the communication channel to the AI

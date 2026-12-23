@@ -27,6 +27,7 @@ Command surface (kept in exact parity with the TypeScript client's CLI):
 
     init                       Initialize the workspace (login + provision)
     login                      (Re-)authenticate and save .env credentials
+    status                     Check the server, the API key and the account
     list                       List active tasks
     start / stop / upload      Task lifecycle
     validate <files...>        Validate pipeline files (CI-friendly exit codes)
@@ -322,7 +323,7 @@ def setup_parser() -> argparse.ArgumentParser:
 
     # ── init ─────────────────────────────────────────────────────────────
     init_parser = subparsers.add_parser(
-        'init', help='Initialize this workspace: sign in, vendor platform packages, install agent docs'
+        'init', help='Initialize this workspace: sign in, vendor platform packages, install agent docs and skills'
     )
     _add_connection_args(init_parser)
     init_parser.add_argument(
@@ -330,6 +331,12 @@ def setup_parser() -> argparse.ArgumentParser:
     )
     init_parser.add_argument(
         '--no-install', dest='install', action='store_false', help='Skip the workspace install after vendoring'
+    )
+    init_parser.add_argument(
+        '--no-skills',
+        dest='skills',
+        action='store_false',
+        help='Do not install the agent skills into .claude/skills and .agents/skills',
     )
 
     # ── login ────────────────────────────────────────────────────────────
@@ -346,6 +353,17 @@ def setup_parser() -> argparse.ArgumentParser:
     login_parser.add_argument(
         '--no-deploy', dest='deploy', action='store_false', help='Do not mirror the credentials into the deploy pair'
     )
+
+    # ── status ───────────────────────────────────────────────────────────
+    status_parser = subparsers.add_parser(
+        'status',
+        help='Check the development connection: server, API key and signed-in account (exit 1 when one fails)',
+        description=(
+            'Check the development connection (ROCKETRIDE_URI / ROCKETRIDE_APIKEY): the server, the API key '
+            'and the account it signs in as; changes nothing and exits 1 when a check fails.'
+        ),
+    )
+    _add_connection_args(status_parser)
 
     # ── list ─────────────────────────────────────────────────────────────
     list_parser = subparsers.add_parser('list', help='List all active tasks')
@@ -672,6 +690,11 @@ def setup_parser() -> argparse.ArgumentParser:
         '--workspace', help='Workspace root the zip is rooted at (default: current directory)'
     )
     app_deploy_parser.add_argument('--comment', help='What-changed note kept in the registry')
+    app_deploy_parser.add_argument(
+        '--publish',
+        metavar='TARGET',
+        help='After the server build finishes, publish to @me, @<team>, =team/<tid>, @org or @public',
+    )
     app_deploy_parser.add_argument('--verbose', action='store_true', help='Narrate every pack step')
 
     app_create_parser = app_subparsers.add_parser(
@@ -861,7 +884,7 @@ async def _dispatch(args) -> int:
     """
     # Imported here so `rocketride --help` stays fast and .env is loaded
     from .commands.app import run_app
-    from .commands.auth import run_init, run_login
+    from .commands.auth import run_init, run_login, run_status
     from .commands.deploy import run_deploy
     from .commands.diff import run_diff
     from .commands.otel import run_otel
@@ -875,6 +898,8 @@ async def _dispatch(args) -> int:
         return await run_init(args)
     if args.command == 'login':
         return await run_login(args)
+    if args.command == 'status':
+        return await run_status(args)
     if args.command == 'list':
         return await run_list(args)
     if args.command == 'start':

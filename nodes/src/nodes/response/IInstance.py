@@ -31,7 +31,7 @@ from ai.common.schema import Doc, Question, Answer
 from ai.common.avi.descriptor import description_from_payload, nested_source
 from rocketlib import AVI_ACTION, Entry
 
-from .IValidator import TOKENS_RESULT_KEY, configured_keys, reserved_key_error
+from .IValidator import STOP_REASON_RESULT_KEY, TOKENS_RESULT_KEY, configured_keys, reserved_key_error
 
 # The four disjoint billing counts report_llm_tokens writes (llm_adapter.py); `model`, `calls` and
 # `breakdown` are left out, so one answer and several sum to the same shape.
@@ -275,8 +275,10 @@ class IInstance(IInstanceBase):
         if key not in self.instance.currentObject.response:
             self.instance.currentObject.response[key] = []
 
-        # A turn is written as one object under the same key, as a JSON answer already is;
-        # Answer.fromResult reads it back.
+        self._add_stop_reason(answer.agentStopReason)
+
+        # Answer.fromResult reads an entry as a turn or failure only when its top-level keys are exactly
+        # these: message and stopReason, or error, each with tokens.
         if answer.message is not None or answer.error is not None:
             turn = answer.model_dump(include={'message', 'stopReason', 'error', 'tokens'})
             self.instance.currentObject.response[key].append({k: v for k, v in turn.items() if v is not None})
@@ -289,13 +291,29 @@ class IInstance(IInstanceBase):
             self.instance.currentObject.response[key].append(answer.getText())
         self._add_tokens(answer.tokens)
 
+    def _add_stop_reason(self, stop_reason: Optional[str]) -> None:
+        """Record why an agent's run stopped under the result's STOP_REASON_RESULT_KEY.
+
+        One result object can hold several answers: the first reason other than ``done`` is kept, so a
+        best-effort or failed run is not hidden by a finished one. Nothing is written for an answer that
+        carries no reason (a model's answer, or an agent that does not report one).
+
+        Args:
+            stop_reason: ``Answer.agentStopReason``: ``done``, ``max_waves``, ``empty_plan``, ``error``, or None.
+        """
+        if not stop_reason:
+            return
+        response = self.instance.currentObject.response
+        if response.get(STOP_REASON_RESULT_KEY) in (None, 'done'):
+            response[STOP_REASON_RESULT_KEY] = stop_reason
+
     def _add_tokens(self, tokens: Optional[Dict[str, Any]]) -> None:
         """Add one text or JSON answer's token counts to the result's TOKENS_RESULT_KEY.
 
         Summed, since one result object can hold several answers. Nothing is written when the
         answer has no counts (a cached or short-circuited answer, an LLM that reports none), so a
-        reader that finds no key knows the counts are missing, not zero. The `**LLM error**` answer
-        carries what the failed call billed (llm_base.py), and that is added too.
+        reader that finds no key knows the counts are missing, not zero. A failed model call is an
+        error entry, which carries what the failed call billed inside it (llm_base.py), as a turn does.
 
         Args:
             tokens: ``Answer.tokens``: ``{input, output, cache_read, cache_creation, model, ...}`` or None.

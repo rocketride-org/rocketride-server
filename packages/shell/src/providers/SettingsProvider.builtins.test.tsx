@@ -112,3 +112,68 @@ test('a linked id no section has opens the first section the nav draws, whatever
 	assert.equal(await opened('nothing'), 'general');
 	assert.equal(await opened('agent:x'), 'general');
 });
+
+// =============================================================================
+// NARROW
+// =============================================================================
+
+test("under 600px of its own width the settings editor's nav is one dropdown, with groups as option groups", async () => {
+	// A window whose resize the test fires by hand
+	const resizes: Array<() => void> = [];
+	Object.defineProperty(globalThis, 'window', { configurable: true, value: { addEventListener: (_type: string, fn: () => void) => resizes.push(fn), removeEventListener: () => undefined } });
+	try {
+		const { SettingsPage } = await import('./SettingsProvider');
+		// The tree the page last drew, which its effects read as its DOM
+		let drawn: React.ReactElement | undefined;
+		const draw = (props: SettingsPageProps): React.ReactElement => (drawn = (SettingsPage as (props: SettingsPageProps) => React.ReactElement)(props));
+		const page = shallow(draw, {
+			registry: { sections: [], schemas: new Map(), defaults: {} },
+			overrides: {},
+			updateSetting: () => undefined,
+			extraSections: [{ id: 'connections:agent', title: 'Agent', group: { id: 'connections', label: 'Connections' }, order: 20, count: 2, severity: 'error' as const, render: () => React.createElement('p', null, 'agent pane') }],
+			initialSectionId: 'connections:agent',
+		});
+
+		// Step 1: wide, the side nav and no dropdown
+		const wide = page.render() as React.ReactElement & { ref: { current: unknown } };
+		assert.ok(find(wide, (element) => element.type === SidebarMenu));
+		assert.equal(
+			find(wide, (element) => element.type === 'select'),
+			undefined
+		);
+
+		// Step 2: the page measures 368px with focus in the side nav: no side nav; the dropdown, its group an option group, on the open section, takes the focus
+		const inSideNav = {};
+		const focused: unknown[] = [];
+		/** A drawn element as a DOM node: what it contains, and its first element of a tag. */
+		const node = (element: React.ReactElement | undefined) =>
+			element && {
+				contains: (other: unknown) => other === inSideNav && (element.props as { className?: string }).className === 'rr-set-side',
+				querySelector: (tag: string) => {
+					const inner = find(element, (child) => child.type === tag);
+					return inner && { focus: () => focused.push(inner) };
+				},
+			};
+		Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: inSideNav, getElementById: () => ({}) } }); // the stylesheet is in
+		wide.ref.current = {
+			offsetWidth: 368,
+			querySelector: (selector: string) => node(find(drawn, (element) => element.type === 'nav' && selector === `nav[aria-label="${(element.props as { 'aria-label'?: string })['aria-label']}"]`)),
+		};
+		for (const fire of resizes) fire();
+		const narrow = page.render();
+		assert.equal(
+			find(narrow, (element) => element.type === SidebarMenu),
+			undefined
+		);
+		const select = find(narrow, (element) => element.type === 'select');
+		assert.equal((select?.props as { value: string }).value, 'connections:agent');
+		const group = find(select, (element) => element.type === 'optgroup');
+		assert.equal((group?.props as { label: string }).label, 'Connections');
+		// An error count, drawn in the error colour in the side nav, says so in words
+		assert.equal(find(group, (element) => element.type === 'option')?.props.children, 'Agent (2, needs attention)');
+		assert.deepEqual(focused, [select]);
+	} finally {
+		delete (globalThis as { window?: unknown }).window;
+		delete (globalThis as { document?: unknown }).document;
+	}
+});

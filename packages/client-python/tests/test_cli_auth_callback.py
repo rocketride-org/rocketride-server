@@ -104,6 +104,11 @@ def test_palettes_match_the_web_app_themes(mode, theme_id):
         ('https://api.rocketride.ai:8443', 'https://api.rocketride.ai:8443/'),
         ('http://localhost:5565', 'http://localhost:5565/'),
         ('https://rr.example.com/', 'https://rr.example.com/'),
+        ('https://ci:s3cret@rr.example.com', 'https://rr.example.com/'),
+        # the host as a URL parser reads it; an @ past the authority names no host
+        ('HTTP://Deploy.TEST:8443/#@evil.example', 'http://deploy.test:8443/'),
+        ('http://[::1]:5565', 'http://[::1]:5565/'),
+        ('https://m\u00fcnchen.example:5565', 'https://xn--mnchen-3ya.example:5565/'),
     ],
 )
 def test_web_app_url_for(server_base, expected):

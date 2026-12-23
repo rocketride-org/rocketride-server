@@ -2490,6 +2490,8 @@ Integration tests may fail. Please ensure:
         ('https://api.rocketride.ai', 'wss://api.rocketride.ai/task/service'),
         ('ws://localhost:5565', 'ws://localhost:5565/task/service'),
         ('http://localhost:5565', 'ws://localhost:5565/task/service'),
+        # kept, so websockets sends it as Authorization: Basic
+        ('http://tok:pw@localhost:5565', 'ws://tok:pw@localhost:5565/task/service'),
     ],
 )
 def test_get_websocket_uri_normalization(input_uri: str, expected_uri: str) -> None:

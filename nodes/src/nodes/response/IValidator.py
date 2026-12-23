@@ -40,6 +40,10 @@ from rocketlib import ConfigError, IValidatorBase, reserved_problems
 # Playground and the shell's chat never see it.
 TOKENS_RESULT_KEY = 'tokens'
 
+# The key a result holds an agent's stop reason under (``done``, ``max_waves``, ...), beside its answers.
+# Not a lane either.
+STOP_REASON_RESULT_KEY = 'stop_reason'
+
 # The keys the result object holds for something other than a lane are declared once, on the
 # laneName field of every response service ("reserved": the list and the sentence). The node
 # reads that declaration here and at each call; validate and publish read the same one for

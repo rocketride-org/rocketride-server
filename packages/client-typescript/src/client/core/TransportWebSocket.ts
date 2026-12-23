@@ -97,9 +97,16 @@ export class TransportWebSocket extends TransportBase {
 	// The largest message sent or (in Node) received: the server's own limit
 	private _maxMessageBytes = WS_MAX_MESSAGE_BYTES;
 
-	constructor(uri = CONST_DEFAULT_SERVICE) {
+	/**
+	 * Extra HTTP headers sent on the handshake, e.g. `Authorization`. Node only:
+	 * a browser's WebSocket takes no headers.
+	 */
+	readonly headers?: Record<string, string>;
+
+	constructor(uri = CONST_DEFAULT_SERVICE, headers?: Record<string, string>) {
 		super();
 		this._uri = uri;
+		this.headers = headers;
 	}
 
 	getConnectionInfo(): string | undefined {
@@ -166,7 +173,7 @@ export class TransportWebSocket extends TransportBase {
 	private async _openEpoch(epoch: ConnectionEpoch, timeout?: number): Promise<void> {
 		const effectiveTimeout = timeout ?? CONST_SOCKET_TIMEOUT * 1000;
 		epoch.timeout = setTimeout(() => {
-			void this._handlePreOpenFailure(epoch, new Error(`Connection timeout after ${effectiveTimeout}ms`));
+			void this._handlePreOpenFailure(epoch, new Error(`Connection timeout after ${effectiveTimeout}ms: no answer from ${epoch.uri} while opening the connection (TCP connect, TLS or the WebSocket handshake)`));
 		}, effectiveTimeout);
 		this._connectionTimeout = epoch.timeout;
 
@@ -184,7 +191,7 @@ export class TransportWebSocket extends TransportBase {
 				}
 				// ws closes on a message over its maxPayload (100 MiB by default): it takes the
 				// server's limit, so an answer the server may send is never refused here
-				socket = new (nodeWs as unknown as new (url: string, options: { maxPayload: number }) => NodeWsInstance)(epoch.uri, { maxPayload: this._maxMessageBytes });
+				socket = new (nodeWs as unknown as new (url: string, options: { maxPayload: number; headers?: Record<string, string> }) => NodeWsInstance)(epoch.uri, { maxPayload: this._maxMessageBytes, headers: this.headers });
 			}
 
 			if (!this._owns(epoch)) {

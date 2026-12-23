@@ -188,7 +188,7 @@ from .deploy_helpers import (
 
 # Import the run-log DVR session class (the codec stays internal — only the
 # session and its user-facing types are public surface).
-from .log_stream import LogEventStream
+from .log_stream import LogEventStream, flow_calls
 
 # The versioned JSON store calls' answers and their 'no condition' default
 from .mixins.store import ANY_VERSION, JsonWrite, VersionedJson
@@ -222,6 +222,7 @@ __all__ = [
     'RocketRideClientConfig',
     'RocketRideException',
     'LogEventStream',
+    'flow_calls',
     'ANY_VERSION',
     'JsonWrite',
     'VersionedJson',

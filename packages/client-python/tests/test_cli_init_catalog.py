@@ -79,28 +79,33 @@ def init(monkeypatch, tmp_path, capsys):
     ws = tmp_path / 'ws'
     ws.mkdir()
 
-    def fetch_artifact(*args, **kwargs):
+    bases = []
+
+    def fetch_artifact(base, *args, **kwargs):
+        bases.append(base)
         return b'placeholder'
 
-    def install_docs_bundle(*args, **kwargs):
+    def install_docs_bundle(workspace_root, base, *args, **kwargs):
+        bases.append(base)
         return False
 
     monkeypatch.setattr(cli_auth, 'fetch_artifact', fetch_artifact)
     monkeypatch.setattr(cli_auth, 'install_docs_bundle', install_docs_bundle)
     monkeypatch.chdir(ws)
 
-    async def run(client):
+    async def run(client, uri='http://127.0.0.1:9'):
         async def connect_client(uri, apikey='', on_event=None):
             return client
 
         monkeypatch.setattr(cli_auth, 'connect_client', connect_client)
         result_path = tmp_path / 'result.json'
-        args = argparse.Namespace(uri='http://127.0.0.1:9', apikey='k', json=str(result_path))
+        args = argparse.Namespace(uri=uri, apikey='k', json=str(result_path))
         code = await cli_auth.run_init(args)
         result = json.loads(result_path.read_text(encoding='utf-8'))
         return code, result, capsys.readouterr().out.splitlines()
 
     run.ws = ws
+    run.bases = bases
     return run
 
 
@@ -266,3 +271,11 @@ async def test_an_older_entry_that_cannot_be_removed_makes_init_degraded_and_is_
         'warning: the service catalog is incomplete: 1 older entr(ies) could not be removed from .rocketride/schema '
         '(stale.json); run `rocketride init` again once nothing holds them.'
     ) in lines
+
+
+@pytest.mark.asyncio
+async def test_the_downloads_leave_out_the_user_and_password_in_the_address(init):
+    # urllib reads a user:password@ as part of the host name, looking the password up and quoting it in its error
+    await init(_FakeClient(), uri='ws://ci:pa=ss@127.0.0.1:9/task/service')
+
+    assert init.bases == ['http://127.0.0.1:9'] * 3
