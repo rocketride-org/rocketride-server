@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: bb714d2b186302a7ccdeddc420a7fc9b85c9f413
+// Source commit: 375e2102e841cc785edf8f933e9ef5776d62e090
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -5126,6 +5126,28 @@ export interface TASK_STATUS {
     /** Epoch when the longest unused stretch began (0 while none is recorded). */
     idleLongestAt?: number;
     /**
+     * Run address (`developerId.pipelineId[.source]`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    address?: string;
+    /**
+     * Opaque control id (`=control/<32 hex>`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    controlId?: string;
+    /**
+     * Engine availability projection (`{ availability: 'starting' | 'running' | 'stopped' }`).
+     * Present on status projections; absent on servers that predate it.
+     */
+    engine?: {
+        availability: "starting" | "running" | "stopped";
+    };
+    /**
+     * Engine availability (`'starting' | 'running' | 'stopped'`), matching `engine.availability`.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    engineState?: "starting" | "running" | "stopped";
+    /**
      * True when a restart moved this control off its engine and no request has
      * started or joined the engine of its new pipeline yet: the status reads
      * stopped (`state` CANCELLED, `completed`, `status` 'Stopped', no start
@@ -8406,7 +8428,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
      * @param options.source - Override pipeline source
      * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
-     * @param options.useExisting - Attach to your run that serves this pipe as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+     * @param options.useExisting - Validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
      * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
