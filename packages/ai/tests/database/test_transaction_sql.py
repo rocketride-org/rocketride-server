@@ -450,6 +450,8 @@ SEVERAL_WITH_AN_END = [
     'CREATE FUNCTION begin() RETURNS int LANGUAGE sql AS $$SELECT 1$$; COMMIT',
     'CREATE FUNCTION pg_temp.begin() RETURNS int LANGUAGE sql BEGIN /* c */ ATOMIC SELECT 1; END; COMMIT',
     'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT begin FROM t; END; COMMIT',
+    # Inside a body, begin atomic is a column and its alias: it opens no second body for the END to leave open
+    'CREATE FUNCTION f(begin int) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT begin atomic; END; COMMIT',
 ]
 
 #: Texts of several statements that start and end no transaction: each is sent as written, as before
@@ -506,6 +508,43 @@ def test_inside_a_transaction_a_text_that_would_end_it_is_refused_and_changes_no
     assert a._sqlSession().in_transaction
     _run(a, 'ROLLBACK')
     assert committed(glb) == []
+    a.endInstance()
+
+
+#: Read with standard_conforming_strings on, the last string never closes; off, its \' is an escaped quote, the
+#: text is three statements, and the server runs the COMMIT
+ESCAPED_QUOTE_END = "SELECT 1; COMMIT; SELECT 'a\\'b'"
+
+
+@pytest.mark.parametrize(
+    ('setting', 'sql', 'refused'),
+    [
+        ('off', ESCAPED_QUOTE_END, True),
+        (None, ESCAPED_QUOTE_END, True),
+        ('on', ESCAPED_QUOTE_END, False),
+        # One statement, or none with a backslash: the setting cannot hide an end in it
+        ('off', "INSERT INTO t (v) VALUES ('a\\'b');", False),
+        ('off', "INSERT INTO t (v) VALUES ('b'); SELECT 1", False),
+    ],
+)
+def test_with_conforming_strings_off_a_text_whose_strings_may_end_elsewhere_is_refused(
+    glb, monkeypatch, setting, sql, refused
+):
+    """A caller can SET standard_conforming_strings off on the pipe; then the reading cannot tell where strings end."""
+    a, sent = _postgres_pipe(glb, monkeypatch)
+    _run(a, 'BEGIN')
+    session = a._sqlSession()
+    monkeypatch.setattr(session.pipe_connection, 'parameter_status', lambda name: setting, raising=False)
+    del sent[:]
+    if refused:
+        with pytest.raises(ValueError, match='standard_conforming_strings is off') as refusal:
+            _run(a, sql)
+        assert 'Nothing was sent' in str(refusal.value)
+        assert sent == []
+        assert session.in_transaction
+    else:
+        _run(a, sql)
+        assert sent == [sql]
     a.endInstance()
 
 
@@ -834,6 +873,20 @@ def test_live_inside_a_transaction_a_text_that_would_end_it_is_refused_on_postgr
             # A function named begin opens no body: the COMMIT after it is a statement of its own
             with pytest.raises(ValueError, match='several statements'):
                 _run(a, 'CREATE FUNCTION pg_temp.begin() RETURNS int LANGUAGE sql AS $$SELECT 1$$; COMMIT')
+            # Nor does a column named begin with the alias atomic inside a body
+            with pytest.raises(ValueError, match='several statements'):
+                _run(
+                    a,
+                    'CREATE FUNCTION pg_temp.f(begin int) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT begin atomic; '
+                    'END; COMMIT',
+                )
+            # With standard_conforming_strings off, \' closes no string: the server would run the COMMIT
+            _run(a, 'SET standard_conforming_strings = off')
+            with pytest.raises(ValueError, match='standard_conforming_strings is off'):
+                _run(a, ESCAPED_QUOTE_END)
+            _run(a, 'SET standard_conforming_strings = on')
+            # Back on, the pipe reads the server's setting: a backslash in a string is an ordinary character again
+            _run(a, "SELECT 'a\\b' AS v; SELECT 1")
             _run(a, f'{db.insert("c")}; SELECT 1')
             _run(a, f'CREATE FUNCTION {routine}() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END')
             assert _run(a, f'SELECT {routine}() AS v')['rows'] == [{'v': 2}]
@@ -852,6 +905,11 @@ def test_live_inside_a_transaction_a_text_that_would_end_it_is_refused_on_postgr
     [
         ('CREATE FUNCTION pg_temp.begin() RETURNS int LANGUAGE sql AS $$SELECT 1$$; ROLLBACK', True),
         ('CREATE FUNCTION pg_temp.begin() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END; ROLLBACK', True),
+        (
+            'CREATE FUNCTION pg_temp.f(begin int) RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT begin atomic; END; '
+            'ROLLBACK',
+            True,
+        ),
         (
             'CREATE FUNCTION pg_temp.f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; END',
             False,

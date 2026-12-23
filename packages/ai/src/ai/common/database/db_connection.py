@@ -1261,6 +1261,26 @@ class PipeConnection:
         """
         return self._ended
 
+    def parameter_status(self, name: str) -> Optional[str]:
+        """The current value of a setting the server reports on this pipe's connection (its ParameterStatus).
+
+        psycopg2 and psycopg apply each report as they read a reply, so a SET sent on the pipe shows at once.
+
+        Args:
+            name: The setting, such as ``standard_conforming_strings``.
+
+        Returns:
+            Its value; None when the pipe holds no connection or its driver reports no settings.
+        """
+        with self._lock:
+            conn = self._conn
+            if conn is None or conn.invalidated:
+                return None
+            try:
+                return conn.connection.dbapi_connection.info.parameter_status(name)
+            except Exception:
+                return None
+
     @property
     def joins_transaction(self) -> bool:
         """Whether work on this pipe runs inside a database transaction now: begin opened one, on a database that has them."""
