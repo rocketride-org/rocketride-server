@@ -429,7 +429,7 @@ Every value goes in one of three places:
    A node never holds a secret in its settings. A node that needs one takes a connection, and the
    pipeline file names it: `"config": { "connection": "OpenAI", ... }`. The person who runs it
    (or their team, or the workspace) holds a connection of the node's type by that name in
-   Settings > Agent Connections; over MCP, `list_integrations` gives the setup steps. See
+   Settings > Agent Connections; over MCP, `describe_component` gives the setup steps. See
    "Connections" below.
 2. **Any other value is written in the node's setting:** model name, URL, collection, ids, paths
    and prompts (`"instructions": ["Answer questions about our refund policy."]`). A setting the
@@ -1269,7 +1269,7 @@ key each entry is `{ "mime_type": ..., "audio": "<base64>" }`. For long audio, o
 caller wants a link instead of a payload, persist and return a reference instead:
 `... → tts_1 → filestore (emitUrl on) → response_json` — the response then carries
 `{ "path": ..., "url": ... }` per file: `url` is a signed download link (TTL `urlExpiresIn`,
-max 3600s), `path` stays fetchable later via the SDK's `fs_*` methods (Pattern 18).
+max 3600s), `path` (`.node-storage/output/...`) stays fetchable later via the SDK's `fs_*` methods (Pattern 18).
 
 ### Pattern 18: Drop-zone uploads and fetching files after the run
 
@@ -1288,12 +1288,15 @@ written explicitly, and the sink for that is `filestore`, config
 - `filestore` accepts `documents`/`text`/`table`/`image`/`audio`/`video` — not `tags`, so it
   persists processed lane data, not the raw upload (media lanes do carry the original bytes;
   parsed text stores as `.txt`/`.md`).
-- Files land in the account file store under `targetDir` (default `output/`), named from the
-  source file's stem; `onConflict` = `unique` (default, `_1`/`_2` suffixes) / `overwrite` /
-  `skip`. One `{ "path": ..., "url"? }` reference per file goes out on `json`.
+- Files land in the `.node-storage` folder of the caller's file store under `targetDir`
+  (default `output/`), named from the source file's stem; `onConflict` = `unique` (default,
+  `_1`/`_2` suffixes) / `overwrite` / `skip`. One `{ "path": ..., "url"? }` reference per file
+  goes out on `json`; `path` is the file's path in the caller's files
+  (`.node-storage/output/report.md`), which `fs_read` takes as-is.
 - **Fetching afterwards:** the same store is the one the client SDK reaches — `fs_list_dir()`,
   `fs_read()` / `fs_read_string()`, `fs_get_url()` (signed browser URL) — or re-ingest with
-  `filestore_source` (config `path`, optional `recursive`). Runs of a pipeline you sent anchor
+  `filestore_source` (config `path` relative to `.node-storage`, so `output/report.md`;
+  optional `recursive`). Runs of a pipeline you sent anchor
   to your user file tree, deployed runs to the task's team subtree; relative paths behave identically.
 
 ### Pattern 19: Video understanding (`twelvelabs`)

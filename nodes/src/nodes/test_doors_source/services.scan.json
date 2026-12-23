@@ -9,6 +9,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "rocketride.test_doors_scan://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does

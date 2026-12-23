@@ -1966,6 +1966,7 @@ class NodeVector(_TransactionDoor):
         metric: str = 'cosine',
         model: str = '',
         index: Optional[Dict[str, Any]] = None,
+        keywords: bool = False,
     ) -> Dict[str, Any]:
         """
         Create a collection unless it exists.
@@ -1976,14 +1977,24 @@ class NodeVector(_TransactionDoor):
             metric: The distance metric.
             model: The embedding model's name.
             index: The index's parameters, ``{m, ef_construction}``.
+            keywords: Make a new collection with a keyword index, for ``hybrid`` (PostgreSQL only).
 
         Returns:
             ``{created, dims, metric, model}``.
 
         Raises:
-            DoorRefused: The collection exists with other dims or another model.
+            DoorRefused: The collection exists with other dims or another model, or without the keyword index
+                ``keywords`` asks for.
         """
-        return self._call('ensure', collection=collection, dims=int(dims), metric=metric, model=model, index=index)
+        return self._call(
+            'ensure',
+            collection=collection,
+            dims=int(dims),
+            metric=metric,
+            model=model,
+            index=index,
+            keywords=bool(keywords),
+        )
 
     def info(self, collection: str, *, count: bool = False) -> Dict[str, Any]:
         """
@@ -2061,6 +2072,60 @@ class NodeVector(_TransactionDoor):
             metric=metric,
             exactRetryBelow=exact_retry_below,
             withEmbeddings=bool(with_embeddings),
+        )
+        return [_chunk_in(chunk) for chunk in _rows(body)]
+
+    def hybrid(
+        self,
+        collection: str,
+        text: str,
+        embedding: Iterable[float],
+        *,
+        limit: Optional[int] = 10,
+        filter: Optional[Dict[str, Any]] = None,
+        min_score: Optional[float] = None,
+        ef_search: Optional[int] = None,
+        metric: Optional[str] = None,
+        with_embeddings: bool = False,
+        ranking: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        The chunks holding the text's words and the chunks nearest the embedding, ranked as one list.
+
+        Each list is ranked, then the two are merged by rank. The collection
+        must have been made with ``ensure(..., keywords=True)``.
+
+        Args:
+            collection: The collection.
+            text: The words to match.
+            embedding: The query embedding.
+            limit: The most chunks returned; None for 10.
+            filter: A ``DocFilter`` as JSON (``model_dump(mode='json')``, None values kept).
+            min_score: The lowest similarity score of the nearest chunks (never under 0.20); a keyword match
+                needs none.
+            ef_search: The index's search breadth.
+            metric: ``cosine``, ``l2`` or ``inner_product`` for this call; None for the collection's own.
+            with_embeddings: Return each chunk's embedding too (left out by default).
+            ranking: How the two lists are merged: ``standard`` (None) or ``catalog``, for short catalog
+                entries (the door's ``HYBRID_RANKINGS``).
+
+        Returns:
+            The chunks, best first, each with its merged ``score``, its ``keywordRank`` and ``meaningRank``
+            (None for a list that does not hold it), and its ``meaningScore``, the similarity score a ``search``
+            gives it (None when the meaning list does not hold it).
+        """
+        body = self._call(
+            'hybrid',
+            collection=collection,
+            text=text,
+            embedding=_pack_embedding(embedding),
+            limit=_limit(limit),
+            filter=filter,
+            minScore=min_score,
+            efSearch=ef_search,
+            metric=metric,
+            withEmbeddings=bool(with_embeddings),
+            ranking=ranking,
         )
         return [_chunk_in(chunk) for chunk in _rows(body)]
 
