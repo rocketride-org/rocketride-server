@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type React from 'react';
 import { Documents, type LayoutNode } from 'shell';
-import { isBareStarter, openFromStart, opensBehind, sendsOnEnter, showsTarget, STARTERS } from './BuilderStart';
+import { isBareStarter, openFromStart, opensBehind, sendsOnEnter, STARTERS } from './BuilderStart';
+import { showsTarget } from '../mode/stagePlace';
 
 const START = 'tool:agent/s1';
 const APP = 'tool:apps/daybook';
