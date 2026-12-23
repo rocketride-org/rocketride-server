@@ -1,0 +1,28 @@
+[
+	{
+		"name": "key-rejected-validate",
+		"why": "A refused key says the API key was rejected and names ROCKETRIDE_APIKEY, then gives the server's own words; validate reports it as every other command does, and still exits 2 for a connection it could not make. Checked through --json: the human line joins message and hint with a dash the engine's ASCII stderr cannot print.",
+		"argv": ["validate", "--uri", "{URI}", "--apikey", "rr_bad", "p.pipe", "--json"],
+		"files": { "p.pipe": "{\"components\": []}" },
+		"server": { "auth": { "$error": "Invalid or expired access_token" } },
+		"expect": {
+			"exit": 2,
+			"json": {
+				"error": {
+					"message": "API key rejected (expired, revoked or for another host). Server said: Invalid or expired access_token",
+					"hint": "Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey \"\"` for a new one (add `--deploy --uri <uri>` for the deployment key). If a sandbox or proxy injects the key as an Authorization header, renew that key instead."
+				}
+			}
+		}
+	},
+	{
+		"name": "key-rejected-not-the-key",
+		"why": "A server whose own key is set in the wrong variable refuses every key: its words stand alone, with no 'API key rejected' lead and no hint to replace the client's key.",
+		"argv": ["list", "--uri", "{URI}", "--apikey", "rr_local", "--json"],
+		"server": { "auth": { "$error": "This server reads its API key from RR_APIKEY. ROCKETRIDE_APIKEY is the key a client sends; set RR_APIKEY to the key this server requires (or unset both for an open local server)." } },
+		"expect": {
+			"exit": 1,
+			"json": { "error": { "message": "This server reads its API key from RR_APIKEY. ROCKETRIDE_APIKEY is the key a client sends; set RR_APIKEY to the key this server requires (or unset both for an open local server)." } }
+		}
+	}
+]

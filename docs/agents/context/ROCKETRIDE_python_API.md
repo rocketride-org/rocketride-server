@@ -1553,7 +1553,7 @@ except CommandException as e:
 
 ### What Actually Raises What
 
-- `connect()` / `login()`: `AuthenticationException` on rejected credentials; transport failures surface as connection errors.
+- `connect()` / `login()`: `AuthenticationException` on rejected credentials; transport failures surface as connection errors. A key the server refuses reads `API key rejected (expired, revoked or for another host). Server said: <text>`, with a `hint` naming `ROCKETRIDE_APIKEY`.
 - `use()`: `ValueError` (neither `pipeline` nor `filepath` given, or both), `FileNotFoundError` (bad `filepath`), `RuntimeError` (server refused to start or returned no token).
 - `send()` / `send_files()` / `chat()` / pipe `open()`/`write()`/`close()`: `PipeException` on transfer failure. `PipeException` also inherits `RuntimeError`, so legacy `except RuntimeError` handlers still catch it.
 - Every other typed API — `terminate()`, `restart()`, `validate()`, `get_services()`, all `fs_*` methods, and the `deploy`, `log`, `account`, `billing`, `database`, dashboard, and app methods — raises **`RuntimeError`** carrying the server's error message when the server signals failure; client-side argument problems raise `ValueError`.

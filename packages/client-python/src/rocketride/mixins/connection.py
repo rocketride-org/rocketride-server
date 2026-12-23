@@ -79,6 +79,23 @@ _NO_AUTH_HINT = (
     'A local engine accepts any non-empty value unless RR_APIKEY is set on the engine. '
     'RocketRide Cloud needs a key: run `rocketride login`.'
 )
+# How the server's refusals that are no verdict on the key begin: none sent, a connection that used up its
+# logins, a check that failed on the server's side, and a server whose own key is set in the wrong variable.
+_NOT_THE_KEY = (
+    _NO_AUTH_MESSAGE,
+    'Too many authentication attempts',
+    'Bad request',
+    'This server reads its API key from RR_APIKEY',
+)
+# What a refused key leads with, whatever the server's own words (each server words it its own way); theirs follow.
+_KEY_REJECTED_MESSAGE = 'API key rejected (expired, revoked or for another host)'
+_KEY_REJECTED_HINT = (
+    'Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), '
+    'or the key you pass in, to a current key for this server. '
+    'RocketRide Cloud: run `rocketride login --apikey ""` for a new one '
+    '(add `--deploy --uri <uri>` for the deployment key).'
+    ' If a sandbox or proxy injects the key as an Authorization header, renew that key instead.'
+)
 
 
 def _authorization(key: Optional[str], uri: str) -> Optional[str]:
@@ -461,8 +478,18 @@ class ConnectionMixin(DAPClient):
             self._key_elsewhere = True
             message = response.get('message', 'Authentication failed')
             result: Dict[str, Any] = {'message': message}
-            if message == _NO_AUTH_MESSAGE and not str(auth_args['auth'] or '').strip():
+            sent = str(auth_args['auth'] or '').strip()
+            if message == _NO_AUTH_MESSAGE and not sent:
                 result['hint'] = _NO_AUTH_HINT
+            elif (
+                sent
+                and not sent.startswith('cd_')
+                and not response.get('code')
+                and not message.startswith(_NOT_THE_KEY)
+            ):
+                # A refusal with no code is the key's. A coded one (a protocol the server does not speak), the
+                # _NOT_THE_KEY ones and a refused sign-in code (cd_) keep the server's text alone
+                result = {'message': f'{_KEY_REJECTED_MESSAGE}. Server said: {message}', 'hint': _KEY_REJECTED_HINT}
             error = AuthenticationException(result)
             if 'hint' in result and hasattr(error, 'add_note'):
                 # Python 3.11+: an uncaught traceback prints the hint under the message.
