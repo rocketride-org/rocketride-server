@@ -2184,9 +2184,8 @@ class TaskServer(DAPBase):
                 caller is not a member of (or not a scoped key's frozen
                 team), another org, outside the key's endpoints scope, or (a
                 ``start``) a scoped key on a publication that is not free
-                (``required='account key'``). Every one but the first and the
-                last is a ``TaskPermissionDenied``: it carries
-                ``TASK_PERMISSION_DENIED``.
+                (``required='account key'``). Every one but the first is a
+                ``TaskPermissionDenied``: it carries ``TASK_PERMISSION_DENIED``.
             SubscriptionRequiredError: A ``start`` whose caller has no
                 subscription to a subscription-priced publication.
         """
@@ -9478,9 +9477,8 @@ class TaskServer(DAPBase):
             PermissionError: The control is not the caller's, it was
                 removed while the checks ran, a scoped key restarts a
                 control of a publication that is not free, or a caller other
-                than the run's person sends a changed pipeline. All but the
-                scoped key's refusal carry ``TASK_PERMISSION_DENIED``
-                (``TaskPermissionDenied``).
+                than the run's person sends a changed pipeline. Each carries
+                ``TASK_PERMISSION_DENIED`` (``TaskPermissionDenied``).
             SubscriptionRequiredError: The control serves a paid publication
                 the caller's org holds no subscription to.
             OutOfCreditsError: The run's paying org may not spend.

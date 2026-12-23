@@ -22,10 +22,16 @@
 // =============================================================================
 
 #include <engLib/eng.h>
+#include <atomic>
+#include <chrono>
+#include <climits>
+#include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_set>
 #ifdef _WIN32
 #include <fcntl.h>  // for _O_RDONLY
@@ -122,6 +128,8 @@ Error preInitialize() {
 ///------------------------------------------------------------------------
 Error setPaths() {
     // Setup our paths
+    file::Path customNodesDir;
+
     auto python = localfcn()->Error {
         // Get our root directory to the python files1
         const auto root = engine::python::rootDir();
@@ -170,11 +178,18 @@ Error setPaths() {
         if (paths.empty()) LOG(Python, "Python production path:", root);
 
         // The node sources an engine is started with (--nodes=<folder>): a
-        // node imports as nodes.<name>, so it is the folder's parent that
-        // goes on the path, ahead of the installed nodes
+        // node imports as nodes.<name>. When the folder itself is named
+        // "nodes", its parent goes on sys.path (the normal PEP 420 namespace
+        // layout). When it has any other name, pushing its parent would
+        // import a sibling <parent>/nodes/ or fail, so register a meta_path
+        // finder mapping the "nodes" namespace package directly to it.
         if (const auto nodes = application::nodesSourceDir()) {
             LOG(Python, "Python node sources:", nodes);
-            paths.push_back(nodes.parent());
+            if (Text{nodes.fileName()} == "nodes") {
+                paths.push_back(nodes.parent());
+            } else {
+                customNodesDir = nodes;
+            }
         }
 
         // The production path, last in every build: it holds the installed
@@ -225,7 +240,10 @@ Error setPaths() {
     };
 
     // Call it
-    return callPython(python);
+    if (auto ccode = callPython(python)) return ccode;
+    if (customNodesDir)
+        return engine::python::registerNodesSourceFinder(customNodesDir);
+    return {};
 }
 
 //---------------------------------------------------------------------
@@ -540,6 +558,138 @@ bool isPython() noexcept {
 
 //---------------------------------------------------------------------
 /// @details
+///		Strips retired C++ engine options (such as 3.6's --node_path) from
+///		CPython's interpreter-option prefix before the script / -c / -m
+///		target, leaving all arguments after the script untouched so
+///		eaas.py still handles --node_path when passed after ./ai/eaas.py.
+//---------------------------------------------------------------------
+std::vector<Text> stripRetiredPythonOpts(const std::vector<Text> &args,
+                                         bool &warnNodePath) {
+    warnNodePath = false;
+    std::vector<Text> out;
+    out.reserve(args.size());
+    if (args.empty()) return out;
+
+    out.push_back(args[0]);
+
+    for (size_t index = 1; index < args.size(); ++index) {
+        const Text &arg = args[index];
+
+        if (arg.startsWith("--node_path=") || arg == "--node_path") {
+            warnNodePath = true;
+            if (arg == "--node_path" && index + 1 < args.size()) {
+                const Text &next = args[index + 1];
+                if (!next.startsWith("-") && !next.endsWith(".py")) ++index;
+            }
+            continue;
+        }
+
+        if (arg == "-W" || arg == "-X" || arg == "--check-hash-based-pycs") {
+            out.push_back(arg);
+            if (index + 1 < args.size()) out.push_back(args[++index]);
+            continue;
+        }
+
+        if (arg == "-" || arg == "--" || !arg.startsWith("-") ||
+            arg.startsWith("-c") || arg.startsWith("-m") ||
+            arg.startsWith("-Im")) {
+            for (; index < args.size(); ++index) out.push_back(args[index]);
+            break;
+        }
+
+        out.push_back(arg);
+    }
+
+    return out;
+}
+
+//---------------------------------------------------------------------
+/// @details
+///		Registers a sys.meta_path finder that resolves the top-level
+///		"nodes" namespace package from nodesDir first, followed by any
+///		"<entry>/nodes" directories on sys.path (evaluated dynamically so
+///		later sys.path additions are picked up after invalidate_caches).
+///		Used when --nodes / RR_NODES points to a folder whose basename is
+///		not "nodes", avoiding putting nodesDir.parent() onto sys.path.
+//---------------------------------------------------------------------
+Error registerNodesSourceFinder(const file::Path &nodesDir) noexcept {
+    if (!nodesDir) return {};
+
+    const auto python = localfcn()->Error {
+        const std::string rawPath = nodesDir.str().c_str();
+        py::object pathlib = py::module_::import("pathlib");
+        const std::string resolved =
+            py::str(pathlib.attr("Path")(rawPath).attr("resolve")());
+
+        py::dict ns;
+        ns["source_dir"] = py::str(resolved);
+        py::exec(R"PY(
+import importlib.machinery
+import os
+import sys
+
+class _NodesNamespacePath:
+    def __init__(self, source_dir):
+        self._source_dir = source_dir
+
+    def _entries(self):
+        out = []
+        seen = set()
+
+        def _add(p):
+            key = os.path.normcase(os.path.realpath(p))
+            if key not in seen and os.path.isdir(p):
+                seen.add(key)
+                out.append(p)
+
+        _add(self._source_dir)
+        for entry in sys.path:
+            if entry:
+                _add(os.path.join(entry, 'nodes'))
+        return out
+
+    def __iter__(self):
+        return iter(self._entries())
+
+    def __len__(self):
+        return len(self._entries())
+
+    def __getitem__(self, index):
+        return self._entries()[index]
+
+    def __contains__(self, item):
+        return item in self._entries()
+
+    def __repr__(self):
+        return f'_NodesNamespacePath({self._entries()!r})'
+
+class _NodesSourceFinder:
+    _rr_nodes_source_finder = True
+
+    def __init__(self, source_dir):
+        self._path = _NodesNamespacePath(source_dir)
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == 'nodes' and path is None and self._path._entries():
+            spec = importlib.machinery.ModuleSpec('nodes', None, is_package=True)
+            spec.submodule_search_locations = self._path
+            return spec
+        return None
+
+sys.meta_path[:] = [
+    f for f in sys.meta_path if not getattr(f, '_rr_nodes_source_finder', False)
+]
+sys.meta_path.insert(0, _NodesSourceFinder(source_dir))
+)PY",
+                 ns);
+        return {};
+    };
+
+    return callPython(python);
+}
+
+//---------------------------------------------------------------------
+/// @details
 ///		Init method for initializing the RocketRide Python subsystem
 ///--------------------------------------------------------------------
 Error init() noexcept {
@@ -552,16 +702,25 @@ Error init() noexcept {
 
     // Get the original arguments
     auto args = application::args();
+    const bool pythonMode = isPython();
+    if (pythonMode) {
+        bool warnNodePath = false;
+        args = stripRetiredPythonOpts(args, warnNodePath);
+        if (warnNodePath)
+            LOG(Always,
+                "Warning: --node_path is no longer read: use --nodes=<folder> "
+                "or put a custom node in the engine's nodes/ directory");
+    }
 
     // Wide characters we pass over to Py_Main
-    wchar_t **argv = new wchar_t *[application::argc()];
+    wchar_t **argv = new wchar_t *[args.size()];
     int argc = 0;
 
     // If we are actually running a python script, then send all the parameters
     // to python. Otherwise, only send the executable name
-    if (isPython()) {
+    if (pythonMode) {
         // Loop through all the arguments that are left
-        for (auto index = 0; index < args.size(); index++) {
+        for (size_t index = 0; index < args.size(); index++) {
             // Get the arg
             auto arg = args[index];
 
@@ -573,7 +732,7 @@ Error init() noexcept {
             // One more argument
             argc++;
         }
-    } else {
+    } else if (!args.empty()) {
         // Get the executable name and save it
         argv[0] = ::Py_DecodeLocale(args[0], nullptr);
         if (argv[argc] == nullptr)
@@ -618,6 +777,141 @@ Error init() noexcept {
         } catch (const py::error_already_set &e2) {
             LOG(Python, "Warning: the sink's exit mark could not be set up",
                 e2.what());
+        }
+    }
+
+    // Wrap os._exit under the output sink so Python hard exits flush
+    // sys.stdout/sys.stderr and drain the in-process fd 1 / fd 2 pipes before
+    // kernel _exit(2) kills the reader threads (R14-C11-02-b1).
+    if (engine::monitor::sink::installed()) {
+        try {
+            py::module_ os = py::module_::import("os");
+            py::object origExit = os.attr("_exit");
+#if !ROCKETRIDE_PLAT_WIN
+            const auto ownerPid = ::getpid();
+#endif
+            os.attr("_exit") = py::cpp_function(
+                [origExit
+#if !ROCKETRIDE_PLAT_WIN
+                 ,
+                 ownerPid
+#endif
+            ](py::object status) {
+                    // Convert status through __index__ and validate C int range
+                    // before exitBegun() so a caught TypeError/OverflowError
+                    // never latches permanent exit mode.
+                    py::object indexObj = py::reinterpret_steal<py::object>(
+                        PyNumber_Index(status.ptr()));
+                    if (!indexObj) throw py::error_already_set();
+
+                    int overflow = 0;
+                    const long longVal =
+                        PyLong_AsLongAndOverflow(indexObj.ptr(), &overflow);
+                    if (overflow != 0 || longVal < INT_MIN ||
+                        longVal > INT_MAX) {
+                        if (!PyErr_Occurred())
+                            PyErr_SetString(
+                                PyExc_OverflowError,
+                                "Python int too large to convert to C int");
+                        throw py::error_already_set();
+                    }
+                    if (longVal == -1 && PyErr_Occurred())
+                        throw py::error_already_set();
+
+                    const int exitCode = static_cast<int>(longVal);
+                    bool sameProcess = true;
+#if !ROCKETRIDE_PLAT_WIN
+                    sameProcess = (::getpid() == ownerPid);
+#endif
+                    static thread_local bool settling = false;
+                    if (sameProcess && !settling) {
+                        settling = true;
+                        util::Guard resetSettling{
+                            [] {}, [&] { settling = false; }};
+                        engine::monitor::sink::exitBegun();
+
+                        // Flush sys.stdout and sys.stderr on detached threads
+                        // under a bounded budget so a blocked stream lock or
+                        // full pipe cannot prevent reaching hard exit.
+                        constexpr uint32_t totalBudgetMs = 1000;
+                        constexpr uint32_t flushBudgetMs = 500;
+                        const auto start = std::chrono::steady_clock::now();
+                        const auto totalUntil =
+                            start + std::chrono::milliseconds(totalBudgetMs);
+                        const auto flushUntil =
+                            start + std::chrono::milliseconds(flushBudgetMs);
+
+                        bool allFlushed = false;
+                        {
+                            py::gil_scoped_release release;
+                            auto doneOut =
+                                std::make_shared<std::atomic<bool>>(false);
+                            auto doneErr =
+                                std::make_shared<std::atomic<bool>>(false);
+                            auto startFlush =
+                                [](const char *name,
+                                   const std::shared_ptr<std::atomic<bool>>
+                                       &done) noexcept {
+                                    try {
+                                        std::thread([name, done] {
+                                            {
+                                                py::gil_scoped_acquire gil;
+                                                try {
+                                                    py::module_ sys =
+                                                        py::module_::import(
+                                                            "sys");
+                                                    py::object stream =
+                                                        sys.attr(name);
+                                                    if (!stream.is_none())
+                                                        stream.attr("flush")();
+                                                } catch (...) {
+                                                    // Best-effort per-stream
+                                                    // flush
+                                                }
+                                            }
+                                            done->store(
+                                                true,
+                                                std::memory_order_release);
+                                        }).detach();
+                                    } catch (...) {
+                                        done->store(true,
+                                                    std::memory_order_release);
+                                    }
+                                };
+                            startFlush("stdout", doneOut);
+                            startFlush("stderr", doneErr);
+
+                            while (
+                                (!doneOut->load(std::memory_order_acquire) ||
+                                 !doneErr->load(std::memory_order_acquire)) &&
+                                std::chrono::steady_clock::now() < flushUntil)
+                                std::this_thread::sleep_for(
+                                    std::chrono::milliseconds(1));
+
+                            const auto left =
+                                std::chrono::duration_cast<
+                                    std::chrono::milliseconds>(
+                                    totalUntil -
+                                    std::chrono::steady_clock::now())
+                                    .count();
+                            if (left > 0)
+                                engine::monitor::sink::settle(
+                                    static_cast<uint32_t>(left));
+
+                            allFlushed =
+                                doneOut->load(std::memory_order_acquire) &&
+                                doneErr->load(std::memory_order_acquire);
+                            if (!allFlushed) std::_Exit(exitCode);
+                        }
+                        origExit(py::int_(exitCode));
+                        return;
+                    }
+                    origExit(py::int_(exitCode));
+                },
+                py::arg("status"));
+        } catch (const py::error_already_set &e) {
+            LOG(Python, "Warning: could not wrap os._exit for output sink",
+                e.what());
         }
     }
 

@@ -321,6 +321,53 @@ TEST_CASE("store::parse") {
 
         REQUIRE_NO_ERROR(filter.disconnect());
     }
+
+    //-----------------------------------------------------------------
+    // Corrupt PDF and DOCX emit parse warnings rather than succeeding
+    // silently (R15-C11-06-b1)
+    //-----------------------------------------------------------------
+    SECTION("corrupt pdf and docx emit parse warnings (R15-C11-06-b1)") {
+        ParseFilterTest filter;
+        REQUIRE_NO_ERROR(filter.connect());
+
+        auto feedCorrupt = [&](TextView name, const std::string &bytes) {
+            auto &mon = ::engine::config::monitor();
+            REQUIRE(mon);
+            {
+                auto guard = mon->lock();
+                mon->warnings().clear();
+            }
+
+            auto pipe = filter.openObject(name, Entry::FLAGS::INDEX);
+            REQUIRE_NO_ERROR(pipe);
+            REQUIRE_NO_ERROR(filter.writeTagBeginStream(*pipe));
+            REQUIRE_NO_ERROR(filter.writeTagData(
+                *pipe, bytes.size(), const_cast<char *>(bytes.data())));
+            REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
+            REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+
+            std::string lastWarning;
+            {
+                auto guard = mon->lock();
+                REQUIRE_FALSE(mon->warnings().empty());
+                const auto &msg = mon->warnings().back().message();
+                lastWarning.assign(msg.data(), msg.size());
+            }
+            REQUIRE(lastWarning.find(std::string(name.data(), name.size())) !=
+                    std::string::npos);
+            REQUIRE(lastWarning.size() > name.size() + 4);
+        };
+
+        std::string badPdf = "%PDF-1.7\n";
+        for (int i = 0; i < 50; ++i) badPdf.append("garbage\0\1", 9);
+        feedCorrupt("bad.pdf"_tv, badPdf);
+
+        std::string badDocx =
+            std::string("PK\x03\x04", 4) + std::string(200, 'x');
+        feedCorrupt("bad.docx"_tv, badDocx);
+
+        REQUIRE_NO_ERROR(filter.disconnect());
+    }
 }
 
 /*------------------------------------------------------------------
