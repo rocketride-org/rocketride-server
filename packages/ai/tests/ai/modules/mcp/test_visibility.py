@@ -381,6 +381,40 @@ async def test_list_running_pipelines_returns_tasks(fake_engine):
     assert result['tasks'][0]['token']
 
 
+@pytest.mark.asyncio
+async def test_list_running_pipelines_strips_pipeline_spec(fake_engine):
+    """`list_running_pipelines` must omit `pipeline` so inline node secrets never transit MCP."""
+    original = {
+        'name': 'bedrock_pipe',
+        'description': 'desc',
+        'source': 'chat_1',
+        'token': '=control/abc',
+        'controlId': '=control/abc',
+        'address': 'dev.proj.chat_1',
+        'status': 'running',
+        'engineState': 'running',
+        'pipeline': {
+            'schema': 2,
+            # a key the node declares, so the literal stays in the current config format; its value
+            # stands in for anything sensitive a spec can carry
+            'components': [{'id': 'llm_1', 'provider': 'rocketride.llm_bedrock', 'config': {'region': 'SUPER-SECRET'}}],
+        },
+    }
+    fake_engine._tasks = [original]
+    registry = ToolRegistry()
+    visibility.register(registry)
+
+    result = await registry.handler('list_running_pipelines')(fake_engine, None, {})
+
+    assert result['ok'] is True
+    assert result['count'] == 1
+    row = result['tasks'][0]
+    assert 'pipeline' not in row
+    assert 'SUPER-SECRET' not in str(result)
+    assert row == {k: v for k, v in original.items() if k != 'pipeline'}
+    assert 'pipeline' in original
+
+
 def test_list_running_pipelines_registered():
     registry = ToolRegistry()
 

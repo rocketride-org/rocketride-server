@@ -258,13 +258,19 @@ async def test_a_session_that_ended_during_the_read_moves_nothing(account_stub):
 
 @pytest.mark.asyncio
 async def test_a_version_the_registry_does_not_hold_is_left_to_the_pointer_write(account_stub):  # noqa: F811
-    """Its sentence is the registry's, also for one deleted while its artifact was read."""
+    """Its sentence is the registry's, also for one deleted while its artifact was read.
+
+    The rail's read of the versions, after the artifact's, refuses it in the registry's own words
+    (``FileDeploymentBackend.deploy``) before any pointer is written: a version published meanwhile
+    never slips past the gate.
+    """
     account_stub.deployments_versions.return_value = [{'version': 3}]
     account_stub.deployments_artifact.side_effect = StorageError('acme.proj-1 v9: not in the registry')
     account_stub.deployments_deploy.side_effect = StorageError('acme.proj-1 has no version 9')
 
-    with pytest.raises(StorageError, match='has no version 9'):
+    with pytest.raises(ValueError, match='version 9 is not published for acme.proj-1'):
         await _make_conn(_admin())._deploy_deploy({}, {'projectId': 'proj-1', 'version': 9, 'teamId': '@me'})
+    account_stub.deployments_deploy.assert_not_awaited()
 
 
 @pytest.mark.asyncio
