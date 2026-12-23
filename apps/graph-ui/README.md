@@ -78,9 +78,10 @@ Opening a connection first asks the node for its `dialect`:
   connection) shows one sentence for the kind of failure, with the
   server's message under it.
 - A refused or failed query shows the node's sentence as an error. When the
-  sentence names a position (Neo4j, FalkorDB 4.x, and AGE syntax errors), the
+  sentence names a position (Neo4j, FalkorDB, and AGE syntax errors), the
   editor underlines the word there and puts the caret on it; an edit or a new
-  run clears the mark. The node refuses a query whose brackets do not balance
+  run clears the mark. On FalkorDB 6 only an `Invalid input` or `Unexpected
+  clause` error is marked. The node refuses a query whose brackets do not balance
   or whose string, identifier or comment is not closed before any engine sees
   it, and that refusal names no position.
 - The editor completes from the node's `get_schema`, asked once when the

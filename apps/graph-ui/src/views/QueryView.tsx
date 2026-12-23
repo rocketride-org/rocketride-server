@@ -247,7 +247,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 				<Button variant="ghost" pressed={drawer === 'styles'} ariaExpanded={drawer === 'styles'} title="Choose a colour, size and caption per label" onClick={() => setDrawer(drawer === 'styles' ? null : 'styles')}>
 					Styles
 				</Button>
-				{resolved && <span style={styles.count}>{resolved.rows.length} rows · {resolved.entities.nodes.size} nodes · {resolved.entities.relationships.size} relationships</span>}
+				{resolved && <span style={styles.count}>{countText(resolved.rows.length, 'row')} · {countText(resolved.entities.nodes.size, 'node')} · {countText(resolved.entities.relationships.size, 'relationship')}</span>}
 			</div>
 			{failure && (
 				<Banner variant="error">
