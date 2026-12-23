@@ -82,6 +82,14 @@ function fakeChannel() {
 	};
 }
 
+/** The sidebars a test mounted, disposed after it so the next one starts on a reset store. */
+const mounted: Array<{ dispose(): void }> = [];
+const mountSidebar = (channel: ToolChannel) => {
+	const sidebar = bridge.createSidebarBridge({ channel });
+	mounted.push(sidebar);
+	return sidebar;
+};
+
 beforeEach(() => {
 	store.reset();
 	active.set(null);
@@ -89,13 +97,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	for (const sidebar of mounted.splice(0)) sidebar.dispose();
 	delete (globalThis as { document?: unknown }).document;
 });
 
 describe('controller side', () => {
 	it('publishes the list once ready, and commits a save op sent before the owner load', async () => {
 		const fake = fakeChannel();
-		bridge.createSidebarBridge({ channel: fake.channel });
+		mountSidebar(fake.channel);
 		const saved = bridge.sendConnectionSave({ channel: fake.channel }, B);
 		assert.deepEqual(fake.published, []);
 		const writes: unknown[] = [];
@@ -107,7 +116,7 @@ describe('controller side', () => {
 
 	it('answers a save only once its write settles, and hands a failed write back to the sender', async () => {
 		const fake = fakeChannel();
-		bridge.createSidebarBridge({ channel: fake.channel });
+		mountSidebar(fake.channel);
 		let fail!: (err: Error) => void;
 		await store.load(ownerClient(() => new Promise((_resolve, reject) => { fail = reject; })));
 		let settled = false;
@@ -118,9 +127,22 @@ describe('controller side', () => {
 		await assert.rejects(saved, /disk full/);
 	});
 
+	it('releases the store, the events and the ops on dispose, so the store can reset', async () => {
+		const fake = fakeChannel();
+		const sidebar = mountSidebar(fake.channel);
+		await store.load(ownerClient(async () => undefined));
+		const published = fake.published.length;
+		sidebar.dispose();
+		assert.equal(fake.live(), 0);
+		await store.upsert(B);
+		assert.equal(fake.published.length, published);
+		store.reset();
+		assert.deepEqual(store.list(), []);
+	});
+
 	it('carries a refusal\'s code across the channel, so the sidebar offers "Choose connections"', async () => {
 		const fake = fakeChannel();
-		bridge.createSidebarBridge({ channel: fake.channel });
+		mountSidebar(fake.channel);
 		store.apply([A]);
 		const ops = createEndpointOpsClient<never, Conn>(fake.channel, OPS);
 		const local = bridge.createLocalSidebarBridge({ open: (conn) => ops.resolveEndpoint(conn.id), openEditor: () => undefined });
@@ -136,7 +158,6 @@ describe('document side', () => {
 		const fake = fakeChannel();
 		const first = bridge.attachDocumentHost({ channel: fake.channel });
 		const second = bridge.attachDocumentHost({ channel: fake.channel });
-		// [B], not [A]: the store is shared with the tests above, which leave [A] in it
 		fake.deliver('state:connections', [B]);
 		active.set('acme.p1:db_1');
 		document.dispatchEvent(new Event('visibilitychange'));
