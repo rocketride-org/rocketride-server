@@ -1691,9 +1691,9 @@ def _engine_metrics(fake_psutil, owners, shared=True, start=True, seeded=True):
     tm.usage_sink.post = lambda usage, tokens, requests=0: posts.append((usage.control_key, dict(tokens), requests))
     post_share = tm._post_cpu_share
 
-    def share(control, ms, rate, requests=0):
+    def share(control, ms, rate, requests=0, attribution=None):
         posts.shares.append((control.attribution.control_key, ms * rate))
-        post_share(control, ms, rate, requests)
+        post_share(control, ms, rate, requests, attribution)
 
     tm._post_cpu_share = share
     if start:
@@ -6649,6 +6649,68 @@ def test_requests_after_a_version_move_are_posted_under_the_new_version(fake_psu
 
     counted = {p['row']['context']['version']: p['request_count'] for p in tm.usage_sink.pending.values()}
     assert counted == {1: 1, 2: 2}
+
+
+def _moving_metrics(fake_psutil, versions):
+    """A shared engine's metrics whose trees all belong to one control, tree ``t`` on version ``versions[t]``."""
+    key = 'team.team-1.acme.docBrain.chat'
+    tm, _, _ = _engine_metrics(fake_psutil, dict.fromkeys(versions, key))
+    tm._attribute = lambda trace_id: _usage(trace_id, version=versions[trace_id])
+    _unbounded(tm, key)
+    tm.usage_sink = task_metrics.UsageSink(post=None)
+    return tm, key
+
+
+def _by_version(tm):
+    """The tokens and requests waiting to be written, by version."""
+    out = {}
+    for pending in tm.usage_sink.pending.values():
+        version = pending['row']['context']['version']
+        tokens, requests = out.get(version, (0.0, 0))
+        out[version] = (tokens + pending['amount'], requests + pending['request_count'])
+    return out
+
+
+def test_cpu_on_both_sides_of_a_version_move_is_posted_under_the_version_that_used_it(fake_psutil, monkeypatch):
+    """One window, a closed and an open binding of version 1, the move, more CPU of both; then a window after it."""
+    tm, key = _moving_metrics(fake_psutil, {1: 1, 2: 1, 3: 2})
+    tm.open_binding(key, _usage(1, version=1))
+    tm.open_binding(key, _usage(2, version=1))
+    _window(tm, 1000.0, 0.0, t1=(300.0, 0.0, 400.0, True), t2=(200.0, 0.0, 400.0, False))
+    tm.open_binding(key, _usage(3, version=2))
+    _window(tm, 2000.0, 0.0, t2=(600.0, 0.0, 800.0, False), t3=(100.0, 0.0, 200.0, False))
+    _report(tm, monkeypatch)
+    assert _by_version(tm) == {1: (pytest.approx(0.9), 2), 2: (pytest.approx(0.1), 1)}  # 0.001 tokens per ms
+
+    # The binding left open on version 1 ends in the next window: only its rise is posted, still under version 1
+    _window(tm, 3000.0, 0.0, t2=(650.0, 0.0, 900.0, True), t3=(400.0, 0.0, 600.0, True))
+    _report(tm, monkeypatch)
+    assert _by_version(tm) == {1: (pytest.approx(0.95), 2), 2: (pytest.approx(0.4), 1)}
+
+
+def test_a_move_back_to_an_earlier_version_charges_nothing_twice(fake_psutil, monkeypatch):
+    tm, key = _moving_metrics(fake_psutil, {1: 1, 2: 2, 3: 1})
+    tm.open_binding(key, _usage(1, version=1))
+    _window(tm, 1000.0, 0.0, t1=(300.0, 0.0, 400.0, True))
+    _report(tm, monkeypatch)
+    tm.open_binding(key, _usage(2, version=2))
+    _window(tm, 2000.0, 0.0, t2=(200.0, 0.0, 400.0, True))
+    tm.open_binding(key, _usage(3, version=1))
+    _window(tm, 3000.0, 0.0, t3=(50.0, 0.0, 100.0, True))
+    _report(tm, monkeypatch)
+    assert _by_version(tm) == {1: (pytest.approx(0.35), 2), 2: (pytest.approx(0.2), 1)}
+
+
+def test_a_share_split_by_in_flight_time_follows_a_version_move(fake_psutil, monkeypatch):
+    """No request measured any CPU: each version pays for the part of the window it was in flight in."""
+    tm, key = _moving_metrics(fake_psutil, {})
+    tm.open_binding(key, _usage(1, version=1))
+    _in_flight_for(tm, **{key: 300.0})
+    tm.open_binding(key, _usage(2, version=2))
+    _in_flight_for(tm, **{key: 100.0})
+    _busy_cpu(tm, 400.0)
+    _report(tm, monkeypatch)
+    assert _by_version(tm) == {1: (pytest.approx(0.3), 1), 2: (pytest.approx(0.1), 1)}
 
 
 def test_an_unattended_runs_debit_names_its_publication_to_the_last_report(fake_psutil, mock_billing_rates):

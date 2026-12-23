@@ -196,6 +196,18 @@ describe('pipelineExampleParams', () => {
 		assert.deepEqual(names({ profile: 'custom' }), ['profile', 'policy', 'note']);
 	});
 
+	it('reads a selector inside a branch whose name has a dot', () => {
+		const policy = { name: 'policy', path: 'gpt-5.2.custom.policy', type: 'string' };
+		const inner = { name: 'profile', path: 'gpt-5.2.profile', type: 'string', default: 'basic', enum: { basic: { properties: [] }, custom: { properties: [policy] } } };
+		const properties = [{ name: 'model', path: 'model', type: 'string', default: 'other', enum: { other: { properties: [] }, 'gpt-5.2': { properties: [inner] } } }] as never[];
+		const config = { model: 'gpt-5.2', 'gpt-5.2': { profile: 'custom', custom: { policy: 'warn' } } };
+		const params = [descriptor({ field: 'gpt-5.2.custom.policy', default: 'block' })];
+		assert.deepEqual(
+			pipelineExampleParams({ policy: 'g_1.gpt-5.2.custom.policy' }, [{ id: 'g_1', provider: 'g', config }], () => params, () => properties),
+			[{ name: 'policy', value: 'warn' }]
+		);
+	});
+
 	it('answers nothing for a pipeline without a parameters map', () => {
 		assert.deepEqual(pipelineExampleParams(undefined, COMPONENTS, (provider) => DESCRIPTORS[provider]), []);
 	});

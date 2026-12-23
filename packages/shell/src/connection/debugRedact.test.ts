@@ -38,3 +38,25 @@ test('cycles end at the redacted copy, and binary data and dates pass through', 
 	assert.equal(out.when, when);
 	assert.equal(redactPayload(undefined), undefined);
 });
+
+test('a named secret inside JSON kept as text goes, nested JSON and a cut-off value included; the rest of the text stays', () => {
+	const file = JSON.stringify({ password: 'hunter "2" \\', empty: '', user: 'ada', inner: JSON.stringify({ apiKey: 'plain-key', port: 5 }) }, null, 2);
+	const payload = { path: 'a.json', text: file };
+	const shown = (redactPayload(payload) as { text: string }).text;
+	assert.ok(!shown.includes('hunter') && !shown.includes('plain-key'), shown);
+	assert.deepEqual(JSON.parse(shown), { password: REDACTED, empty: '', user: 'ada', inner: JSON.stringify({ apiKey: REDACTED, port: 5 }) });
+	assert.equal(payload.text, file);
+	assert.equal(redactPayload('{"password":"","user":"ada"}'), '{"password":"","user":"ada"}');
+	assert.equal(redactPayload('{"password":"hunt'), `{"password":"${REDACTED}`);
+});
+
+test('an error is shown as its fields without the key they quote, and the error itself is untouched', () => {
+	const err = Object.assign(new Error(`Rejected ${KEY}`), { apiKey: 'x', code: 401 });
+	Object.defineProperty(err, 'cause', { value: new Error(`Bad ${KEY}`) });
+	const out = redactPayload({ error: err }) as { error: Record<string, unknown> };
+	assert.ok(!JSON.stringify(out).includes(KEY), JSON.stringify(out));
+	assert.equal(out.error.message, `Rejected rr_${REDACTED}`);
+	assert.equal((out.error.cause as Record<string, unknown>).message, `Bad rr_${REDACTED}`);
+	assert.deepEqual([out.error.name, out.error.apiKey, out.error.code], ['Error', REDACTED, 401]);
+	assert.ok(err.message.includes(KEY));
+});

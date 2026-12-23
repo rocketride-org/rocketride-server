@@ -285,6 +285,8 @@ class TaskConn(
     # Wakes when the session's credential expires, and the sign-out it started (_watch_expiry)
     _expiry_timer: Optional[asyncio.TimerHandle] = None
     _expiry_sign_out: Optional['asyncio.Future[bool]'] = None
+    # The socket has stopped: a handler still finishing arms no timer on it (on_closing)
+    _closed_for_good: bool = False
 
     def __init__(
         self,
@@ -576,8 +578,10 @@ class TaskConn(
 
         # An expired key is refused at its next use, as a new connection with it is
         if self._credential_expired():
+            # Taken before the send: a new sign-in that lands during it is not the one that expired
+            expired = self._account_info
             await self.send(self.build_error(message, 'The API key has expired'))
-            await self.sign_out_identity(self._account_info)
+            await self.sign_out_identity(expired)
             return
 
         # A stream frame is an event, so nothing answers it.
@@ -905,7 +909,7 @@ class TaskConn(
         """
         self._stop_expiry_watch()
         ends = getattr(self._account_info, 'credentialExpiresAt', None)
-        if not self._authenticated or ends is None:
+        if self._closed_for_good or not self._authenticated or ends is None:
             return
         delay = min(max(0.0, ends - time.time()), CONST_EXPIRY_RECHECK_SECONDS)
         self._expiry_timer = asyncio.get_running_loop().call_later(delay, self._on_expiry_timer)
@@ -926,6 +930,7 @@ class TaskConn(
 
     async def on_closing(self) -> None:
         """Close data pipes this connection opened as soon as the socket stops, before handlers drain."""
+        self._closed_for_good = True
         self._stop_expiry_watch()
         try:
             self._close_session_pipes()

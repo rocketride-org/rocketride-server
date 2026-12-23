@@ -379,6 +379,27 @@ async def test_a_key_with_no_expiry_or_a_later_one_is_left_alone(monkeypatch):
         assert (conn._expiry_timer is None) == (ends is None)
         await conn.on_closing()
         assert conn._expiry_timer is None
+        # A sign-in or a refresh that finishes after the socket stopped arms nothing on it
+        conn._watch_expiry()
+        assert conn._expiry_timer is None
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_lands_during_the_expired_answer_is_kept(monkeypatch):
+    server, _service, _store = _server_with(monkeypatch, None)
+    held = _identity()
+    held.credentialExpiresAt = time.time() - 1
+    conn = _connected(server, held)
+    fresh = _identity()
+
+    async def send(_message):
+        conn._account_info = fresh
+
+    conn._transport.send.side_effect = send
+    await conn.on_receive({'type': 'request', 'seq': 1, 'command': 'rrext_list_tasks', 'arguments': {}})
+
+    assert conn._authenticated is True and conn._account_info is fresh
+    conn._transport.disconnect.assert_not_called()
 
 
 def test_the_expiry_is_never_sent_to_a_client():

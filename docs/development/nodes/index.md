@@ -975,8 +975,8 @@ own, so two runs can use two versions of one node at the same time.
   serves them. Two versions of one node never share an engine: a run on the
   new version starts beside one still on the old. A run keeps the version it
   started with, so pointing a rung at a new version changes nothing for a
-  pipeline that is already running: publish the pipeline again, or stop its
-  run and let the next call start it, to move it to the new version. Before the
+  pipeline that is already running: stop its run, and the next call starts the
+  new version. Before the
   node loads, the run solves its requirements against the server's pins
   (`uv pip compile -c`) and refuses, naming them, nodes that cannot be
   installed together. The run's environment holds exact names only.

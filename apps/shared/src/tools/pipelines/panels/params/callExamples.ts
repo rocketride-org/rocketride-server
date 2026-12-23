@@ -33,7 +33,7 @@
  */
 
 import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
-import { flattenLeaves, getAtPath, isReachable } from 'shell';
+import { dottedNames, flattenLeaves, getAtPath, isReachable } from 'shell';
 
 import { callBodyOf } from './callBody';
 import type { ICallBody } from './callBody';
@@ -132,7 +132,7 @@ export function exampleValue(descriptor: ServiceParamDescriptor, effectiveDefaul
 function isChosenField(properties: ReadonlyArray<ServiceProperty>, config: Record<string, unknown>, field: string): boolean {
 	const byPath = new Map(flattenLeaves([...properties]).map((leaf) => [leaf.path, leaf]));
 	const leaf = byPath.get(field);
-	return !leaf || isReachable(config, leaf, byPath);
+	return !leaf || isReachable(config, leaf, byPath, dottedNames([...properties]));
 }
 
 /**
@@ -174,7 +174,7 @@ export function pipelineExampleParams(
 		if (properties && !isChosenField(properties, component?.config ?? {}, field)) continue;
 
 		// Its example: the config value, else the node's default, else a sample; a placeholder until the descriptor is known
-		out.push({ name, value: descriptor ? exampleValue(descriptor, getAtPath(component?.config ?? {}, descriptor.field)) : 'value' });
+		out.push({ name, value: descriptor ? exampleValue(descriptor, getAtPath(component?.config ?? {}, descriptor.field, properties && dottedNames([...properties]))) : 'value' });
 	}
 	return out;
 }

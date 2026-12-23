@@ -180,6 +180,21 @@ test('the used figure is the usage read since the period began, not the allowanc
 	await settle();
 	assert.deepEqual(texts(card.render()), ['106']);
 	assert.equal(asked[0]?.[0], '2026-11-20');
+	// The reads go (the reader is no admin any more): the last answer goes with them
+	assert.deepEqual(texts(card.render({ given: undefined })), ['null']);
+
+	// A refresh that fails after a good read: not known, rather than the old count
+	let fails = false;
+	const flaky = { usageDays: async () => { if (fails) throw new Error('down'); return { days: [{ day: '2026-11-21', tokens: 100, requests: 1 }] }; } } as unknown as IBillingReads;
+	const Again = ({ balance }: { balance?: number }): React.ReactElement => <i>{String(cards.useTokensUsed(plan, flaky, balance))}</i>;
+	const later = shallow(Again as unknown as (p: AnyProps) => React.ReactElement, { balance: 1 });
+	later.render();
+	await settle();
+	assert.deepEqual(texts(later.render()), ['100']);
+	fails = true;
+	later.render({ balance: 2 });
+	await settle();
+	assert.deepEqual(texts(later.render()), ['null']);
 
 	/** The card's sentence and whether it draws the meter. */
 	const drawn = (tokens: number, spent: number | null): { said: string; meter: boolean } => {

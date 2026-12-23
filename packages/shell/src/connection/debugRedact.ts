@@ -13,7 +13,14 @@ export const REDACTED = '[redacted]';
  * Field names whose string value is a credential whatever it looks like. A plain `token` is not one of them: in this
  * codebase it is most often a run's control id, which a trace needs; a key stored under it is caught by its value.
  */
-const SECRET_KEY = /^(user_?token|access_?token|refresh_?token|id_?token|api_?key|auth|authorization|password|passphrase|credential|secret|client_?secret|code_?verifier|private_?key)$/i;
+const SECRET_NAMES = 'user_?token|access_?token|refresh_?token|id_?token|api_?key|auth|authorization|password|passphrase|credential|secret|client_?secret|code_?verifier|private_?key';
+const SECRET_KEY = new RegExp(`^(?:${SECRET_NAMES})$`, 'i');
+
+/** The same names inside JSON written as text, up to the quote that opens the value; nested JSON's quotes carry backslashes. */
+const SECRET_JSON = new RegExp(String.raw`(\\*)"(?:${SECRET_NAMES})\1"\s*:\s*\1"`, 'gi');
+
+/** What an error says of itself; not enumerable, so listed. */
+const ERROR_FIELDS = ['name', 'message', 'stack', 'cause'];
 
 /** Credentials recognised by their value: an rr_ key, a JSON web token, an Authorization header's value. */
 const SECRET_TEXT: Array<[RegExp, string]> = [
@@ -22,15 +29,50 @@ const SECRET_TEXT: Array<[RegExp, string]> = [
 	[/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
 ];
 
+/**
+ * Where the JSON string that starts at `from` ends in `text`: the index of its closing quote's first character, or the
+ * text's end for a value cut off.
+ *
+ * @param slashes - How many backslashes its own quotes carry (0; 1 for JSON inside a JSON string; 3 inside that).
+ */
+function endOfValue(text: string, from: number, slashes: number): number {
+	const quote = /(\\*)"/g;
+	quote.lastIndex = from;
+	for (let at = quote.exec(text); at; at = quote.exec(text)) {
+		// The value's own backslashes come in whole groups before a closing quote; an escaped quote leaves another count
+		const run = (at[1] as string).length;
+		if (run % (2 * (slashes + 1)) === slashes) return at.index + run - slashes;
+	}
+	return text.length;
+}
+
+/** JSON kept as text (a file being saved, a body held as a string) without the values of its secret-named fields. */
+function redactJsonText(text: string): string {
+	let out = '';
+	let kept = 0;
+	SECRET_JSON.lastIndex = 0;
+	for (let at = SECRET_JSON.exec(text); at; at = SECRET_JSON.exec(text)) {
+		const start = at.index + at[0].length;
+		const end = endOfValue(text, start, (at[1] as string).length);
+		// An empty value is no secret, as in redactPayload
+		if (end > start) out += text.slice(kept, start) + REDACTED;
+		else out += text.slice(kept, end);
+		kept = end;
+		SECRET_JSON.lastIndex = end;
+	}
+	return out + text.slice(kept);
+}
+
 function redactText(text: string): string {
-	return SECRET_TEXT.reduce((out, [pattern, label]) => out.replace(pattern, label), text);
+	return SECRET_TEXT.reduce((out, [pattern, label]) => out.replace(pattern, label), redactJsonText(text));
 }
 
 /**
  * A payload as the debug log may show it: every credential in it replaced, the rest as it was.
  *
  * The payload itself is never changed (its listeners need the real values). Binary data, dates and the like are passed
- * through, and an object that contains itself is walked once.
+ * through, and an object that contains itself is walked once. An error becomes a plain object of its name, message,
+ * stack, cause and own fields, since any of them can quote a credential.
  *
  * @param payload - The event's payload.
  * @returns The payload, or a copy of it without its credentials.
@@ -42,13 +84,16 @@ export function redactPayload(payload: unknown): unknown {
 		if (typeof value === 'string') return redactText(value);
 		if (!value || typeof value !== 'object') return value;
 		const isArray = Array.isArray(value);
-		if (!isArray && Object.prototype.toString.call(value) !== '[object Object]') return value;
+		const isError = value instanceof Error;
+		if (!isArray && !isError && Object.prototype.toString.call(value) !== '[object Object]') return value;
 		if (seen.has(value)) return seen.get(value);
 
 		// Registered before its children, so a cycle ends at the copy and never leads back to the original
 		const copy: Record<string, unknown> | unknown[] = isArray ? [] : {};
 		seen.set(value, copy);
-		for (const [key, child] of Object.entries(value)) {
+		// An error's own text is not enumerable, so Object.entries alone would drop it
+		const fields = isError ? { ...Object.fromEntries(ERROR_FIELDS.map((key) => [key, (value as unknown as Record<string, unknown>)[key]]).filter(([, field]) => field !== undefined)), ...value } : value;
+		for (const [key, child] of Object.entries(fields)) {
 			(copy as Record<string, unknown>)[key] = !isArray && typeof child === 'string' && child !== '' && SECRET_KEY.test(key) ? REDACTED : walk(child);
 		}
 		return copy;

@@ -449,6 +449,9 @@ class ControlUsage:
             and pricing never reads them.
         ended: Its control released this engine: the entry is dropped once
             everything it used is posted.
+        earlier: The versions it served before it moved to the one in
+            ``attribution``, by what served them (``_served``): the CPU their
+            requests measured is posted under them, whenever it is split.
     """
 
     attribution: TraceUsage
@@ -458,6 +461,32 @@ class ControlUsage:
     shown_custom: Dict[str, float] = field(default_factory=dict)
     advisory: Dict[str, int] = field(default_factory=dict)
     ended: bool = False
+    earlier: Dict[Tuple[Any, ...], 'EarlierVersion'] = field(default_factory=dict)
+
+    def tally(self, usage: TraceUsage) -> Union['ControlUsage', 'EarlierVersion']:
+        """Where a tree's split figures belong: the earlier version that served it, else the control itself."""
+        return self.earlier.get(_served(usage), self)
+
+
+@dataclass
+class EarlierVersion:
+    """
+    What a control's requests on a version it has moved off measured, split and posted apart from the current one's.
+
+    Attributes:
+        attribution: Who the control was on that version.
+        closed: As ``ControlUsage.closed``, of that version's trees.
+        seen: As ``ControlUsage.seen``, of that version's trees.
+        window_ms: The control's in-flight milliseconds of the current window
+            up to the move: that version's part of a share split by in-flight
+            time. A request still in flight across the move counts for the
+            version served from then on, since a frame names its control only.
+    """
+
+    attribution: TraceUsage
+    closed: Dict[str, float] = field(default_factory=dict)
+    seen: Dict[str, float] = field(default_factory=dict)
+    window_ms: float = 0.0
 
 
 @dataclass
@@ -1871,8 +1900,10 @@ class TaskMetrics:
 
         A control moved to a new version keeps its key and its engine, so its
         entry here outlives the move. The requests admitted before it are
-        posted first, under what served them; what comes after is posted
-        under ``attribution``.
+        posted first, under what served them. The CPU measured before it,
+        and what that version's open requests still measure, is kept apart
+        (``ControlUsage.earlier``) and posted under that version at the next
+        reports; what comes after is posted under ``attribution``.
 
         Args:
             control_key: The control's registry key.
@@ -1886,8 +1917,19 @@ class TaskMetrics:
         if record.requests > 0:
             self.usage_sink.post(record.attribution or before, {'tokens': 0.0}, requests=record.requests)
             record.requests = 0
-        if control is not None:
-            control.attribution = attribution
+        # An entry even when no tree has reached a snapshot yet: one made later, from a tree of the version left,
+        # would post what comes after the move under that version
+        if control is None:
+            control = self._control(before)
+        self._advance(record, time.monotonic())
+        current_ms = record.window_ms - sum(part.window_ms for part in control.earlier.values())
+        control.earlier[_served(before)] = EarlierVersion(
+            attribution=before, closed=control.closed, seen=control.seen, window_ms=max(0.0, current_ms)
+        )
+        # Back on a version it served before: that version's figures are the current ones again
+        back = control.earlier.pop(_served(attribution), None)
+        control.closed, control.seen = (back.closed, back.seen) if back is not None else ({}, {})
+        control.attribution = attribution
 
     def request_began(self, control_key: str) -> None:
         """
@@ -2213,7 +2255,14 @@ class TaskMetrics:
             control.shown_custom[name] = control.shown_custom.get(name, 0.0) + tokens
             self._posted_custom[name] = self._posted_custom.get(name, 0.0) + tokens
 
-    def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float, requests: int = 0) -> None:
+    def _post_cpu_share(
+        self,
+        control: ControlUsage,
+        ms: float,
+        rate: float,
+        requests: int = 0,
+        attribution: Optional[TraceUsage] = None,
+    ) -> None:
         """
         Post a control's share of a shared engine's CPU, and count it where the task and the control show it.
 
@@ -2228,13 +2277,16 @@ class TaskMetrics:
             rate: The ``cpu_compute`` rate, tokens per ms.
             requests: The bindings the server admitted for the control since
                 the last report, counted with the share.
+            attribution: What served the share, when it is a version the
+                control has moved off; the control's own otherwise.
         """
         tokens = _tokens(ms, rate)
-        self.usage_sink.post(control.attribution, {'tokens': tokens}, requests=requests)
+        attribution = attribution or control.attribution
+        self.usage_sink.post(attribution, {'tokens': tokens}, requests=requests)
         record = self._in_flight.get(control.attribution.control_key)
         if record is not None:
             record.charged_ms += ms
-        if has_payer(control.attribution):
+        if has_payer(attribution):
             self._shared_cpu_tokens += tokens
             control.shown['cpu_utilization'] = control.shown.get('cpu_utilization', 0.0) + tokens
 
@@ -2393,16 +2445,22 @@ class TaskMetrics:
         """
         return {key: self.control_tokens(key) for key in self._controls}
 
-    def _open_totals(self) -> Dict[str, Dict[str, float]]:
+    def _open_totals(self) -> Dict[str, Dict[Tuple[Any, ...], Dict[str, float]]]:
         """
-        The split timers of the open trees, summed per control in one pass over the trees.
+        The split timers of the open trees, summed per control and what serves them, in one pass over the trees.
 
         Returns:
-            ``{control_key: {timer: ms}}`` for each control with an open tree.
+            ``{control_key: {served: {timer: ms}}}`` for each control with an
+            open tree, ``served`` as ``_served`` names it, or ``()`` for all
+            that is not of a version the control has moved off.
         """
-        totals: Dict[str, Dict[str, float]] = {}
+        totals: Dict[str, Dict[Tuple[Any, ...], Dict[str, float]]] = {}
         for usage in self.traces.values():
-            sums = totals.setdefault(usage.control_key, {})
+            control = self._controls.get(usage.control_key)
+            served = _served(usage)
+            if control is None or served not in control.earlier:
+                served = ()
+            sums = totals.setdefault(usage.control_key, {}).setdefault(served, {})
             for name in CONST_SPLIT_TIMERS:
                 sums[name] = sums.get(name, 0.0) + float(usage.timers.get(name, 0.0))
         return totals
@@ -2531,19 +2589,30 @@ class TaskMetrics:
         opened = self._open_totals()
         self._open_controls = set(opened)
         deltas: Dict[str, Dict[str, float]] = {}
-        control_seen: Dict[str, Dict[str, float]] = {}
+        tally_seen: List[Tuple[Union[ControlUsage, EarlierVersion], Dict[str, float]]] = []
+        # What the versions a control moved off measured of its delta: their part of its share (earlier_parts)
+        earlier_deltas: Dict[str, Dict[Tuple[Any, ...], Dict[str, float]]] = {}
         for key, control in self._controls.items():
             running = opened.get(key, {})
-            now = {name: control.closed.get(name, 0.0) + running.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
-            deltas[key] = {name: now[name] - control.seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
-            control_seen[key] = now
+            total = {name: 0.0 for name in CONST_SPLIT_TIMERS}
+            for served, tally in [((), control), *control.earlier.items()]:
+                open_now = running.get(served, {})
+                now = {name: tally.closed.get(name, 0.0) + open_now.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
+                delta = {name: now[name] - tally.seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
+                total = {name: total[name] + delta[name] for name in CONST_SPLIT_TIMERS}
+                tally_seen.append((tally, now))
+                if served:
+                    earlier_deltas.setdefault(key, {})[served] = delta
+            deltas[key] = total
 
         def commit_window() -> None:
             # The window and what each control has seen of it, taken together; the
             # weights of the trees given up since the last split are this window's alone
             self._take_window(busy_ms, in_flight_ms, requests)
-            for key, now in control_seen.items():
-                self._controls[key].seen = now
+            for tally, now in tally_seen:
+                tally.seen = now
+                if isinstance(tally, EarlierVersion):
+                    tally.window_ms = 0.0
             self._given_up_weights.clear()
 
         # Step 2: the window's billable CPU (the busy samples'), and the
@@ -2625,6 +2694,24 @@ class TaskMetrics:
         # in-flight share, it goes to the window's other controls with room
         shares = self._bounded(shares, weights, in_flight_ms, spread=not measured)
 
+        # A share of a control that moved to another version is posted in parts, one per version that measured
+        # it (or was in flight, when nothing measured any): each version's fraction, read before the window goes
+        earlier_parts: Dict[str, List[Tuple[TraceUsage, float]]] = {}
+        for key, by_version in earlier_deltas.items():
+            control = self._controls[key]
+            if measured:
+                whole = _cpu_weight(deltas[key])
+                figures = {served: _cpu_weight(delta) for served, delta in by_version.items()}
+            else:
+                whole = in_flight_ms.get(key, 0.0)
+                figures = {served: part.window_ms for served, part in control.earlier.items()}
+            if whole > 0:
+                earlier_parts[key] = [
+                    (control.earlier[served].attribution, min(1.0, figure / whole))
+                    for served, figure in figures.items()
+                    if figure > 0
+                ]
+
         # Step 6: the charges are worked out: the window is taken, then posted
         commit_window()
         for trace_id, weighed in tree_weighed.items():
@@ -2632,6 +2719,13 @@ class TaskMetrics:
         for key in deltas:
             ms = shares.get(key, 0.0)
             count = requests.get(key, 0)
+            if ms > 0 and rate is not None:
+                whole_ms = ms
+                for attribution, fraction in earlier_parts.get(key, ()):
+                    part_ms = min(ms, whole_ms * fraction)
+                    ms -= part_ms
+                    if part_ms > 0:
+                        self._post_cpu_share(self._controls[key], part_ms, rate, attribution=attribution)
             if ms > 0 and rate is not None:
                 self._post_cpu_share(self._controls[key], ms, rate, requests=count)
             elif count > 0:
@@ -3278,9 +3372,10 @@ class TaskMetrics:
             self.usage_sink.post(usage, tokens, requests=0)
             self._show(control, usage, priced)
             self._attribute_posted(usage, tokens)
-            # Its final split figures stay with its control for the reports to come
+            # Its final split figures stay with its control (its version of it) for the reports to come
+            tally = control.tally(usage)
             for name in CONST_SPLIT_TIMERS:
-                control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
+                tally.closed[name] = tally.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
             self._remember_closed(trace_id)
             # A copy of its own, so nothing else that holds the accumulator moves it
             self._final_usage[trace_id] = replace(usage, timers=dict(usage.timers), counters=dict(usage.counters))
@@ -3402,10 +3497,11 @@ class TaskMetrics:
             self.usage_sink.post(grown, tokens, requests=0)
             self._show(control, grown, added)
             self._attribute_posted(grown, tokens)
+        tally = control.tally(grown)
         for name in CONST_SPLIT_TIMERS:
             rise = float(grown.timers.get(name, 0.0)) - float(final.timers.get(name, 0.0))
             if rise > 0:
-                control.closed[name] = control.closed.get(name, 0.0) + rise
+                tally.closed[name] = tally.closed.get(name, 0.0) + rise
 
     def _unclaimed_trees(self) -> Dict[int, Dict[str, float]]:
         """
@@ -3431,8 +3527,10 @@ class TaskMetrics:
         """
         # Its totals now count with its control's: what earlier splits
         # already weighed for it is counted as seen, so it is not weighed twice
+        usage = self.traces.get(trace_id)
+        tally = control.tally(usage) if usage is not None else control
         for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
-            control.seen[name] = control.seen.get(name, 0.0) + ms
+            tally.seen[name] = tally.seen.get(name, 0.0) + ms
         reserved = self._reserved.pop(trace_id, 0.0)
         if reserved <= 0:
             return
@@ -3444,7 +3542,7 @@ class TaskMetrics:
         # Held to the control's bound like any share; what it cannot take is charged to nobody
         reserved = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
         if rate is not None and reserved > 0:
-            self._post_cpu_share(control, reserved, rate)
+            self._post_cpu_share(control, reserved, rate, attribution=tally.attribution)
 
     def _give_up(self, trace_id: int) -> None:
         """

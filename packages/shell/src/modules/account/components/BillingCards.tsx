@@ -114,9 +114,10 @@ export function useTokensUsed(plan: PlatformPlan | undefined, reads: IBillingRea
 	const today = utcDay(new Date());
 	const start = plan?.allowance?.periodStart ? parseWireDate(plan.allowance.periodStart) : null;
 	const since = start && !Number.isNaN(start.getTime()) ? utcDay(start) : null;
-	const { data } = useBillingRead(reads && since ? () => reads.usageDays(since, addDays(today, 1)).then((reply) => ({ since, tokens: reply.days.reduce((sum, day) => sum + day.tokens, 0) })) : null, [reads, since, today, refreshKey]);
-	// An answer for another period says nothing about this one
-	return data && data.since === since ? data.tokens : null;
+	const { data, error } = useBillingRead(reads && since ? () => reads.usageDays(since, addDays(today, 1)).then((reply) => ({ since, tokens: reply.days.reduce((sum, day) => sum + day.tokens, 0) })) : null, [reads, since, today, refreshKey]);
+	// The hook keeps its last answer when a later read fails or is no longer allowed: that one is not today's usage.
+	// Nor does an answer for another period say anything about this one
+	return reads && !error && data && data.since === since ? data.tokens : null;
 }
 
 // =============================================================================
