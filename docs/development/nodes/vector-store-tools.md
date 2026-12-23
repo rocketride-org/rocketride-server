@@ -152,7 +152,15 @@ a page of first chunks.
 
 A driver that leaves the flag off must not store a time a document brings along.
 Postgres and Elasticsearch write a fixed list of fields; Weaviate drops the
-key, since its server would otherwise add a property to the collection.
+key, since its server would otherwise add a property to the collection, and so
+does the OpenSearch lane, which writes the whole metadata.
+
+A document written in several batches has several times. `list_documents` shows
+the one of the batch that held chunk 0, so appending chunks later does not change
+it, and shows none for what is left of a document without its chunk 0.
+
+The time adds about 40 bytes to a chunk's metadata. A store that caps the size of
+metadata (Milvus, Pinecone) can refuse a chunk that was just under the cap before.
 
 ## Trash: `markDeleted` and `markActive`
 

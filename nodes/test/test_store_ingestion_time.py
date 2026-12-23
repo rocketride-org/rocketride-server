@@ -14,6 +14,7 @@ of it is in ``store_qdrant`` and ``store_atlas/test_list_and_purge.py`` and in t
 
 import contextlib
 import re
+import sys
 import time
 import types
 from datetime import datetime, timedelta, timezone
@@ -203,6 +204,22 @@ def test_a_store_that_cannot_take_the_field_says_so_and_never_sends_it(monkeypat
     assert stored['objectId'] == 'a'
     assert 'ingestedat' not in {name.lower() for name in stored}
     assert store.records_ingestion_time is False
+
+
+def test_the_opensearch_lane_leaves_out_a_time_the_document_brings(monkeypatch):
+    """It writes the whole metadata and not a list of fields, so everything else a producer added stays."""
+    monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda *args, **kwargs: None))
+    from nodes.store_elasticsearch.IInstance import IInstance
+
+    lane, client = IInstance.__new__(IInstance), MagicMock()
+    lane._os_get_client = lambda: client
+    lane._os_get_index = lambda: 'test'
+    lane._os_get_vector_dim = lambda: 2
+    chunk = _chunk('a', 0, ingestedAt='caller', author='x')
+    lane._os_write_documents_vector([chunk])
+    stored = client.upsert_vector_document.call_args.kwargs['metadata']
+    assert (stored['objectId'], stored['author'], 'ingestedAt' in stored) == ('a', 'x', False)
+    assert chunk.metadata.ingestedAt == 'caller'
 
 
 def test_the_time_is_utc_whatever_the_zone_of_the_server(monkeypatch):

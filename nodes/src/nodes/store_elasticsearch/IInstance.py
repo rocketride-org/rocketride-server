@@ -324,8 +324,11 @@ class IInstance(IInstanceBase):
                 debug('Vector mode missing vector_dim; cannot index')
                 continue
             client.ensure_index_vector(index=index, dimension=vector_dim)
+            # A time another store recorded is left out: this one records none, and a copied one would be false here
             metadata_payload = (
-                meta.model_dump(exclude_none=True) if meta is not None and hasattr(meta, 'model_dump') else None
+                meta.model_dump(exclude_none=True, exclude={'ingestedAt'})
+                if meta is not None and hasattr(meta, 'model_dump')
+                else None
             )
             try:
                 embedding_list = [float(x) for x in embedding]  # type: ignore
