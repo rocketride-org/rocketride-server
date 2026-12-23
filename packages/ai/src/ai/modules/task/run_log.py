@@ -131,6 +131,10 @@ _FLAT_SPOOL_STALE_SECONDS = 24 * 60 * 60
 # not keep the folder on disk forever.
 _PRESERVED_SPOOL_MAX_SECONDS = 7 * _FLAT_SPOOL_STALE_SECONDS
 
+# The file salvage leaves in a dead server's spool folder the first time it keeps
+# it: its mtime is when the cap above starts counting (``_kept_since``)
+_KEPT_MARKER = '.salvage-kept'
+
 # This process's spool folder per spool root: root -> (pid that made it, path).
 _PROCESS_SPOOL_DIRS: Dict[str, Tuple[int, str]] = {}
 
@@ -1520,6 +1524,28 @@ def _hold_unsalvaged_ids(control: Dict[str, Any], files: List[Tuple[int, str]]) 
     control['lastSeq'] = last_seq
 
 
+def _kept_since(path: str, now: float) -> float:
+    """When salvage first kept the spool folder ``path`` unsalvaged: its marker's mtime, the marker made now if none.
+
+    The marker (``_KEPT_MARKER``) is never written again, so its mtime stays the time of the first failed salvage;
+    ``_SPOOL_PARTS_RE`` does not match its name, so salvage never takes it for a segment. A marker that cannot be
+    made or read counts as made now: the folder is kept rather than removed on a guess.
+    """
+    marker = os.path.join(path, _KEPT_MARKER)
+    try:
+        return os.lstat(marker).st_mtime
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return now
+    try:
+        with open(marker, 'x', encoding='utf-8'):
+            pass
+        return os.lstat(marker).st_mtime
+    except OSError:
+        return now
+
+
 def _spool_dir_mtime(path: str, fallback: float) -> float:
     """Newest ``st_mtime`` inside ``path`` (recursively), falling back to ``fallback``."""
     newest = fallback
@@ -1609,18 +1635,23 @@ async def recover_spool_root(
             preserved = True
             if key is not None:
                 _UNSALVAGED[key] = (owner, ident, project_id, source, run_kind, version, files, store_factory)
-        try:
-            os.rmdir(path)
-        except OSError:
-            age = now - _spool_dir_mtime(path, status.st_mtime)
-            if not preserved and age >= _FLAT_SPOOL_STALE_SECONDS:
-                shutil.rmtree(extended_length_path(path), ignore_errors=True)
-            elif preserved and age >= _PRESERVED_SPOOL_MAX_SECONDS:
+        if preserved:
+            # The cap counts from when salvage first kept the folder, not from the dead server's last write
+            kept_for = now - _kept_since(path, now)
+            if kept_for >= _PRESERVED_SPOOL_MAX_SECONDS:
                 logging.getLogger(__name__).warning(
                     'run-log recovery: removing spool folder %s, kept unsalvaged for %.0f days; its segments are lost',
                     path,
-                    age / 86400,
+                    kept_for / 86400,
                 )
+                shutil.rmtree(extended_length_path(path), ignore_errors=True)
+            continue
+        # Nothing in it is kept any more: neither is the folder
+        _try_remove(os.path.join(path, _KEPT_MARKER))
+        try:
+            os.rmdir(path)
+        except OSError:
+            if now - _spool_dir_mtime(path, status.st_mtime) >= _FLAT_SPOOL_STALE_SECONDS:
                 shutil.rmtree(extended_length_path(path), ignore_errors=True)
     _sweep_flat_and_legacy(root, now)
 

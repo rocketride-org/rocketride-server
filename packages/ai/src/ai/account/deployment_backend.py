@@ -97,6 +97,11 @@ _UPLOAD_LEASE_TTL = 60.0
 # replica from an earlier release during a rolling upgrade) is treated as abandoned.
 _LEASELESS_RECOVERY_AGE = 3600.0
 
+# The longest wait before a recovery pass retries a failed version's cleanup: each
+# failure doubles the wait from _UPLOAD_LEASE_TTL up to this, so a cleanup that
+# cannot succeed is not retried and logged every minute
+_CLEANUP_RETRY_MAX = 3600.0
+
 
 def _is_leaseless_row_recent(entry: Dict[str, Any]) -> bool:
     """Whether a 'private' row lacking uploadLeaseId is still younger than _LEASELESS_RECOVERY_AGE."""
@@ -553,6 +558,8 @@ class FileDeploymentBackend:
         self._store = store
         #: When the last ``fail_incomplete_deploys`` pass left a row for a later one, or None
         self.recovery_recheck_at: Optional[float] = None
+        #: A failed version whose cleanup failed: (org, project, version) -> (failures so far, next try at)
+        self._cleanup_retry: Dict[Tuple[str, str, int], Tuple[int, float]] = {}
 
     # =========================================================================
     # PUBLISH — immutable artifact into the org registry
@@ -1888,6 +1895,15 @@ class FileDeploymentBackend:
             return False
         return True
 
+    def _cleanup_failed(self, org_id: str, project_id: str, version: int) -> float:
+        """Count one more failed cleanup of a version; return when it is next worth a try (``_CLEANUP_RETRY_MAX``)."""
+        key = (org_id, project_id, version)
+        failures = self._cleanup_retry.get(key, (0, 0.0))[0] + 1
+        wait = min(_UPLOAD_LEASE_TTL * 2 ** min(failures - 1, 16), _CLEANUP_RETRY_MAX)
+        at = time.time() + wait
+        self._cleanup_retry[key] = (failures, at)
+        return at
+
     async def fail_incomplete_deploys(self, org_id: str, actor: Dict[str, Any]) -> int:
         """Mark pipe/node/app versions left explicitly ``'private'`` as ``'failed'`` and drop their partial content.
 
@@ -1926,9 +1942,16 @@ class FileDeploymentBackend:
                 if kind not in ('pipe', 'node', 'app'):
                     continue
                 if entry.get('state') == 'failed' and entry.get('cleanupPending'):
-                    # A failed version whose partial content an earlier pass could not remove: removed now
-                    if not await self._clean_failed_content(org_id, project_id, entry):
-                        recheck.append(time.time() + _UPLOAD_LEASE_TTL)
+                    # A failed version whose partial content an earlier pass could not remove: removed now, unless
+                    # its back-off after the last failure has not run out
+                    failed_version = int(entry.get('version', 0))
+                    retry = self._cleanup_retry.get((org_id, project_id, failed_version))
+                    if retry is not None and time.time() < retry[1]:
+                        recheck.append(retry[1])
+                    elif await self._clean_failed_content(org_id, project_id, entry):
+                        self._cleanup_retry.pop((org_id, project_id, failed_version), None)
+                    else:
+                        recheck.append(self._cleanup_failed(org_id, project_id, failed_version))
                     continue
                 if entry.get('state') != 'private':
                     continue
@@ -2005,7 +2028,7 @@ class FileDeploymentBackend:
                 if not await self._clean_failed_content(
                     org_id, project_id, {'version': version, 'artifactPath': artifact_file}
                 ):
-                    recheck.append(time.time() + _UPLOAD_LEASE_TTL)
+                    recheck.append(self._cleanup_failed(org_id, project_id, version))
                 if stale_lease:
                     try:
                         await self._store.delete_file(_upload_lease_path(org_id, stale_lease))

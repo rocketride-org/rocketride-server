@@ -2746,13 +2746,51 @@ async def test_recover_spool_root_logs_why_a_spool_is_kept_and_drops_it_past_the
     assert any('no first run' in r.getMessage() for r in caplog.records)
 
     caplog.clear()
+    # The limit counts from when salvage first kept the folder: its marker
     ancient = time.time() - run_log._PRESERVED_SPOOL_MAX_SECONDS - 3600
-    os.utime(seg, (ancient, ancient))
-    os.utime(kept_dir, (ancient, ancient))
+    marker = kept_dir / run_log._KEPT_MARKER
+    assert marker.exists()
+    os.utime(marker, (ancient, ancient))
     with caplog.at_level(logging.WARNING, logger=run_log.__name__):
         await run_log.recover_spool_root(str(tmp_path), store_factory=factory)
     assert not kept_dir.exists()
     assert any(str(kept_dir) in r.getMessage() and 'removing' in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_recover_spool_root_keeps_a_long_dead_servers_spool_on_its_first_failed_salvage(tmp_path, monkeypatch):
+    """A server down past the limit whose first start cannot salvage keeps its spool: the limit counts from then."""
+    monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNSALVAGED', {})
+    kept_dir = tmp_path / f'rocketride-log-spool-{dead_pid()}-s{run_log._store_tag()}-aabbccdd'
+    kept_dir.mkdir()
+    seg = kept_dir / f'{SCOPE_ID}.{STREAM}.000000.jsonl'
+    seg.write_text(
+        json.dumps({'event': 'output', 'body': {'logSeq': 1, 'eventTime': 1.0, 'output': 'x'}}) + '\n',
+        encoding='utf-8',
+    )
+    # Its server's last write was 8 days ago, past the limit
+    long_ago = time.time() - 8 * 24 * 60 * 60
+    os.utime(seg, (long_ago, long_ago))
+    os.utime(kept_dir, (long_ago, long_ago))
+    assert 8 * 24 * 60 * 60 > run_log._PRESERVED_SPOOL_MAX_SECONDS
+
+    class _DownStore:
+        """The store, not reachable yet."""
+
+        async def read(self, _path):
+            raise StorageError('store is down')
+
+    await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: _DownStore())
+    assert seg.exists()
+    marker = kept_dir / run_log._KEPT_MARKER
+    assert marker.exists() and time.time() - marker.stat().st_mtime < 3600
+
+    # A later pass that still fails keeps it, and leaves the marker's time as it was
+    first_kept = marker.stat().st_mtime
+    await run_log.recover_spool_root(str(tmp_path), store_factory=lambda _cid: _DownStore())
+    assert seg.exists() and marker.stat().st_mtime == first_kept
 
 
 class _BreakableStore:

@@ -34,9 +34,11 @@ import json
 import os
 import shutil
 import tempfile
+import time
 
 import pytest
 
+import ai.account.deployment_backend as deployment_backend
 from ai.account.deployment_backend import (
     FileDeploymentBackend,
     artifact_content_dir,
@@ -2186,12 +2188,63 @@ class TestFailIncompleteDeploys:
         assert backend.recovery_recheck_at is not None
 
         monkeypatch.setattr(store, 'delete_tree', real_delete_tree)
+        # The pass the recheck asked for, once its back-off ran out
+        clock = backend.recovery_recheck_at + 1
+        monkeypatch.setattr(deployment_backend.time, 'time', lambda: clock)
         assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
         with pytest.raises(StorageNotFoundError):
             await store.read_file(content)
         row = (await backend.versions('local', 'rocketride.dirty'))[0]
         assert row['state'] == 'failed' and 'cleanupPending' not in row
         assert backend.recovery_recheck_at is None
+
+    @pytest.mark.asyncio
+    async def test_a_cleanup_that_keeps_failing_backs_off_to_an_hour(self, backend, store, monkeypatch):
+        """Each failed cleanup doubles the wait before the next try, from the lease's 60 s up to an hour."""
+        from ai.account.deployment_backend import _CLEANUP_RETRY_MAX, _UPLOAD_LEASE_TTL
+
+        await self._crashed_upload(backend, store, 'rocketride.stuck', 1.0)
+        tries = []
+
+        async def failing_delete_tree(path):
+            tries.append(path)
+            raise StorageError('read-only folder')
+
+        monkeypatch.setattr(store, 'delete_tree', failing_delete_tree)
+        clock = [time.time()]
+        monkeypatch.setattr(deployment_backend.time, 'time', lambda: clock[0])
+
+        waits = []
+        await backend.fail_incomplete_deploys('local', ACTOR)
+        waits.append(backend.recovery_recheck_at - clock[0])
+        for _ in range(8):
+            # A pass before the wait ran out does not try again, and keeps the same recheck
+            due = backend.recovery_recheck_at
+            clock[0] = due - 1
+            before = len(tries)
+            await backend.fail_incomplete_deploys('local', ACTOR)
+            assert len(tries) == before and backend.recovery_recheck_at == due
+            # The pass at the recheck tries, fails, and waits twice as long
+            clock[0] = due
+            await backend.fail_incomplete_deploys('local', ACTOR)
+            assert len(tries) == before + 1
+            waits.append(backend.recovery_recheck_at - clock[0])
+        expected = [min(_UPLOAD_LEASE_TTL * 2**n, _CLEANUP_RETRY_MAX) for n in range(9)]
+        assert waits == pytest.approx(expected)
+        assert waits[0] == pytest.approx(60.0) and waits[-1] == pytest.approx(3600.0)
+
+    @pytest.mark.asyncio
+    async def test_a_live_upload_lease_is_still_rechecked_every_lease_ttl(self, backend, store, monkeypatch):
+        """The back-off is for cleanups only: a skipped live lease is looked at again one lease TTL later."""
+        from ai.account.deployment_backend import _UPLOAD_LEASE_TTL
+
+        clock = [time.time()]
+        monkeypatch.setattr(deployment_backend.time, 'time', lambda: clock[0])
+        await self._crashed_upload(backend, store, 'rocketride.live', clock[0] + 10 * _UPLOAD_LEASE_TTL)
+        for _ in range(3):
+            assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+            assert backend.recovery_recheck_at - clock[0] == pytest.approx(_UPLOAD_LEASE_TTL)
+            clock[0] = backend.recovery_recheck_at
 
     @pytest.mark.asyncio
     async def test_a_skipped_live_lease_gets_a_later_pass_that_fails_it_once_it_lapses(
