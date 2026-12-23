@@ -291,6 +291,73 @@ async def test_on_auth_success_sets_account_and_releases_unauthed_slot():
     assert response == {'type': 'response', 'body': {'session': 'abc', 'serverFeatures': ['process', 'stream']}}
 
 
+def _logged_in_server(account, during_broadcast):
+    """A server whose login accepts ``account`` and runs ``during_broadcast(conn)`` inside the dashboard broadcast."""
+    server = MagicMock()
+    server._server = MagicMock()
+    server._server.authenticate_credential = AsyncMock(return_value=account)
+    server.release_unauthed_slot = MagicMock()
+    holder = {}
+
+    async def broadcast(*_args, **_kwargs):
+        during_broadcast(holder['conn'])
+
+    server.broadcast_server_event = AsyncMock(side_effect=broadcast)
+    conn = _make_conn(authenticated=False, server=server)
+    holder['conn'] = conn
+    return conn
+
+
+@pytest.mark.asyncio
+async def test_a_push_installed_during_the_login_broadcast_is_in_the_login_answer():
+    """The push may reach the client before the answer: the answer then carries the same account, not the older one."""
+    # This login created the user: only the login knows it, a rebuilt account cannot
+    account = _make_account_info()
+    account.isNewUser = True
+    account.to_connect_result = MagicMock(
+        return_value={'userId': 'user-1', 'userToken': account.userToken, 'isNewUser': True, 'apps': []}
+    )
+    fresh = _make_account_info()
+    fresh.isNewUser = None
+    fresh.to_connect_result = MagicMock(
+        return_value={'userId': 'user-1', 'userToken': 'token-other', 'isNewUser': None, 'apps': [{'id': 'acme.clock'}]}
+    )
+
+    def install_fresh(conn):
+        conn._account_info = fresh
+
+    conn = _logged_in_server(account, install_fresh)
+    response = await TaskConn.on_auth(conn, {'command': 'auth', 'arguments': {'auth': 'secret-key'}})
+
+    # The account is the one installed now; the token, and whether the login
+    # created the user, stay this login's
+    assert response['body'] == {
+        'userId': 'user-1',
+        'userToken': account.userToken,
+        'isNewUser': True,
+        'apps': [{'id': 'acme.clock'}],
+        'serverFeatures': ['process', 'stream'],
+    }
+
+
+@pytest.mark.asyncio
+async def test_an_identity_of_another_user_installed_meanwhile_is_never_the_login_answer():
+    """Only the same user's newer account replaces the one this login built."""
+    account = _make_account_info()
+    account.to_connect_result = MagicMock(return_value={'userId': 'user-1', 'userToken': account.userToken, 'apps': []})
+    other = _make_account_info(user_id='user-2')
+    other.to_connect_result = MagicMock(return_value={'userId': 'user-2', 'userToken': '', 'apps': []})
+
+    def install_other(conn):
+        conn._account_info = other
+
+    conn = _logged_in_server(account, install_other)
+    response = await TaskConn.on_auth(conn, {'command': 'auth', 'arguments': {'auth': 'secret-key'}})
+
+    assert response['body']['userId'] == 'user-1'
+    assert response['body']['userToken'] == account.userToken
+
+
 # ---------------------------------------------------------------------------
 # on_auth — wire protocol negotiation
 # ---------------------------------------------------------------------------
