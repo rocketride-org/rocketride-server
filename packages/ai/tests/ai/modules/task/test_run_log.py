@@ -39,6 +39,7 @@ import json
 import time
 import shutil
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 from rocketlib import extended_length_path
@@ -2795,6 +2796,48 @@ async def test_cancelled_filesystem_catalog_write_cannot_overwrite_successor_cat
     await writer2.end_run('ok')
 
 
+def thread_backed_store(root) -> 'tuple[FilesystemStore, SimpleNamespace]':
+    """
+    A FilesystemStore that writes the stream's catalog the way S3 and Azure do: the whole write inside asyncio.to_thread.
+
+    Once the returned gates' ``armed`` is set, the next catalog write blocks in its thread until ``release`` is set:
+    ``entered`` is set when that thread starts, ``exited`` when it returns. Every other write is the plain one.
+
+    Args:
+        root: The store's folder.
+
+    Returns:
+        The store and its gates (``armed``, ``entered``, ``release``, ``exited``).
+    """
+    import threading
+
+    control_name = os.path.basename(control_store_path(PROJECT, SOURCE, KIND))
+    gates = SimpleNamespace(
+        armed=False, done=False, entered=threading.Event(), release=threading.Event(), exited=threading.Event()
+    )
+
+    class ThreadBackedStore(FilesystemStore):
+        async def write_object(self, filename, data):
+            if os.path.basename(filename) == control_name and gates.armed and not gates.done:
+                gates.done = True
+                target = self._get_full_path(filename)
+
+                def put_object():
+                    gates.entered.set()
+                    try:
+                        gates.release.wait(timeout=5.0)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(data)
+                    finally:
+                        gates.exited.set()
+
+                await asyncio.to_thread(put_object)
+                return
+            await super().write_object(filename, data)
+
+    return ThreadBackedStore(f'filesystem://{root}'), gates
+
+
 @pytest.mark.asyncio
 async def test_cancelled_thread_backed_catalog_write_keeps_the_fence_until_the_thread_returns(
     tmp_path, spool_root, monkeypatch
@@ -2805,42 +2848,14 @@ async def test_cancelled_thread_backed_catalog_write_keeps_the_fence_until_the_t
     opened meanwhile is refused (and deferred by its caller), and the old catalog PUT cannot land over the
     successor's catalog.
     """
-    import threading
-
     monkeypatch.setattr(run_log, 'WRITERS', {})
     monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
-    control_name = os.path.basename(control_store_path(PROJECT, SOURCE, KIND))
-    entered = threading.Event()
-    release = threading.Event()
-    exited = threading.Event()
-    blocked_once = {'armed': False, 'done': False}
-
-    class ThreadBackedStore(FilesystemStore):
-        """Writes the catalog the way S3 and Azure do: the whole write inside asyncio.to_thread."""
-
-        async def write_object(self, filename, data):
-            if os.path.basename(filename) == control_name and blocked_once['armed'] and not blocked_once['done']:
-                blocked_once['done'] = True
-                target = self._get_full_path(filename)
-
-                def put_object():
-                    entered.set()
-                    try:
-                        release.wait(timeout=5.0)
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(data)
-                    finally:
-                        exited.set()
-
-                await asyncio.to_thread(put_object)
-                return
-            await super().write_object(filename, data)
-
-    store = ThreadBackedStore(f'filesystem://{tmp_path / "store"}')
+    store, put = thread_backed_store(tmp_path / 'store')
+    entered, release, exited = put.entered, put.release, put.exited
     stamp1, floor1, _ = make_stamp()
     writer1 = await open_writer(store, spool_root, stamp1, floor1)
     writer1.append(stamp1(output_event('predecessor-line')))
-    blocked_once['armed'] = True
+    put.armed = True
 
     # Cancel writer1's end_run while its catalog PUT is in the backend thread
     end_task = asyncio.create_task(writer1.end_run('cancelled', '', reason='restart'))
@@ -2885,42 +2900,14 @@ async def test_a_delete_is_refused_while_a_cancelled_writers_thread_backed_catal
     On S3 and Azure the PUT runs in a backend thread that a cancel does not stop. A delete that went ahead while it
     was in flight would be undone when it lands; it is refused instead, and once the write returns it goes through.
     """
-    import threading
-
     monkeypatch.setattr(run_log, 'WRITERS', {})
     monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
-    control_name = os.path.basename(control_store_path(PROJECT, SOURCE, KIND))
-    entered = threading.Event()
-    release = threading.Event()
-    exited = threading.Event()
-    blocked_once = {'armed': False, 'done': False}
-
-    class ThreadBackedStore(FilesystemStore):
-        """Writes the catalog the way S3 and Azure do: the whole write inside asyncio.to_thread."""
-
-        async def write_object(self, filename, data):
-            if os.path.basename(filename) == control_name and blocked_once['armed'] and not blocked_once['done']:
-                blocked_once['done'] = True
-                target = self._get_full_path(filename)
-
-                def put_object():
-                    entered.set()
-                    try:
-                        release.wait(timeout=5.0)
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(data)
-                    finally:
-                        exited.set()
-
-                await asyncio.to_thread(put_object)
-                return
-            await super().write_object(filename, data)
-
-    store = ThreadBackedStore(f'filesystem://{tmp_path / "store"}')
+    store, put = thread_backed_store(tmp_path / 'store')
+    entered, release, exited = put.entered, put.release, put.exited
     stamp1, floor1, _ = make_stamp()
     writer1 = await open_writer(store, spool_root, stamp1, floor1)
     writer1.append(stamp1(output_event('predecessor-line')))
-    blocked_once['armed'] = True
+    put.armed = True
 
     # Cancel writer1's end_run while its catalog PUT is in the backend thread
     end_task = asyncio.create_task(writer1.end_run('cancelled', '', reason='restart'))
