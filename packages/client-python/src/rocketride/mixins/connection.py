@@ -633,6 +633,10 @@ class ConnectionMixin(DAPClient):
         from the same desired state reached by a drop on a ``persist=False`` client.
         """
         self._detach_requests += 1
+        await self._internal_detach()
+
+    async def _internal_detach(self) -> None:
+        """Detach without counting it: a login's own move to another address is no caller's detach."""
         self._desired_state = 'detached'
         self._clear_reconnect_timer()
         self._monitor_session_ends()
@@ -691,19 +695,19 @@ class ConnectionMixin(DAPClient):
         if isinstance(resolved, str):
             resolved = resolved.strip()
 
+        # A detach the caller asks for while this login waits cancels it, as in TypeScript
+        detaches = self._detach_requests
+
         # URI change → detach; the ensure-attached step below opens the new address
         if uri:
             normalised = self._get_websocket_uri(uri) if hasattr(self, '_get_websocket_uri') else uri
             if normalised != self._uri:
-                # This login's own detach is the one counted here; any other is the caller's and cancels it
-                own = self._detach_requests + 1
-                await self.detach()
-                if self._detach_requested_since(own):
-                    raise ConnectionError('Disconnected by request')
+                await self._internal_detach()
                 self._set_uri(normalised)
+                if self._detach_requested_since(detaches):
+                    raise ConnectionError('Disconnected by request')
 
-        # Ensure attached. A detach meanwhile cancels this login, as in TypeScript
-        detaches = self._detach_requests
+        # Ensure attached
         if not self.is_attached():
             await self._internal_attach(timeout)
         if self._detach_requested_since(detaches):
@@ -730,6 +734,8 @@ class ConnectionMixin(DAPClient):
                 await self._internal_logout()
             except Exception:
                 pass
+            if self._detach_requested_since(detaches):
+                raise ConnectionError('Disconnected by request')
         if not (unchanged and self._authenticated):
             self._set_auth(resolved)
             self._login_credential = resolved

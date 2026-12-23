@@ -261,6 +261,7 @@ class _SlowHandshakeSocket(_ServerSocket):
         ('connect', {}, None),
         ('login', {'uri': 'http://localhost:5566'}, None),
         ('login', {'uri': 'http://localhost:5566'}, 'connect'),
+        ('login', {'credential': 'rr_other'}, 'connect'),
     ],
 )
 def test_a_disconnect_during_the_handshake_cancels_the_login(call, kwargs, start):
@@ -268,7 +269,7 @@ def test_a_disconnect_during_the_handshake_cancels_the_login(call, kwargs, start
     A disconnect() that returns while a login's socket is still connecting leaves the client detached.
 
     Failed first: the detach found no connected socket to close, so the login went on, opened it and signed in.
-    A row with a start has a socket open: its disconnect() lands while the login is still closing that one.
+    A row with a start has a socket open: its disconnect() lands while the login still closes or signs out of that one.
     """
     from unittest.mock import patch
 
