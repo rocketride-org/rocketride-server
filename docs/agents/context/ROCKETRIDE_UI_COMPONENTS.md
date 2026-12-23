@@ -455,6 +455,7 @@ small (26px) and mini (16px, canvas chrome) sizes.
 | `small` | `boolean` | in | Compact 26px size. |
 | `mini` | `boolean` | in | Micro 16px size (canvas-node chrome). Wins over `small`. |
 | `disabled` | `boolean` | in | Dimmed and non-interactive. |
+| `disabledReason` | `string` | in | Why it is disabled; read only with `disabled`. The button then stays focusable (`aria-disabled`, not the native attribute), ignores click, Enter and Space, announces the reason as its description, and shows it as the tooltip unless `title` is set. |
 | `children` | `ReactNode` | in (req) | Label / content. |
 | `title` | `string` | in | Native tooltip. |
 | `pressed` | `boolean` | in | Rendered as `aria-pressed` (toggle usage). |
@@ -467,6 +468,7 @@ import { Button } from 'shell';
 <Button onClick={handleClick}>Run pipeline</Button>
 <Button variant="secondary" small onClick={refresh}>Refresh</Button>
 <Button variant="danger" disabled={!canDelete} onClick={remove}>Delete</Button>
+<Button disabled={!isConnected} disabledReason="Connect to a database first" onClick={run}>Run</Button>
 ```
 
 ### Card
