@@ -183,8 +183,9 @@ const S = {
 		// OPAQUE fill, never a text token: --rr-text-secondary is a
 		// translucent rgba in dark themes, which made the avatar read as a
 		// smudged see-through disc on the rail (design feedback 2026-10-12).
-		background: 'var(--rr-bg-avatar, #64748b)',
-		color: '#ffffff',
+		// The button pair is opaque in every theme, with its contrast set there.
+		background: 'var(--rr-bg-button)',
+		color: 'var(--rr-fg-button)',
 		display: 'flex',
 		alignItems: 'center',
 		justifyContent: 'center',
@@ -194,13 +195,14 @@ const S = {
 	} as CSSProperties,
 
 	// What waits for the person (a menu item's count): a small pill, as the rail draws its badges.
+	// The theme's button pair, so the count keeps its contrast in every theme.
 	countBadge: {
 		minWidth: 16,
 		height: 16,
 		padding: '0 4px',
 		borderRadius: 8,
-		background: 'var(--rr-brand)',
-		color: '#fff',
+		background: 'var(--rr-bg-button)',
+		color: 'var(--rr-fg-button)',
 		fontSize: 10,
 		fontWeight: 700,
 		lineHeight: '16px',

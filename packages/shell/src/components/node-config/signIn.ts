@@ -195,6 +195,81 @@ export function coveredAccesses(type: SignInType, allowed: SignInAllowed, grante
 }
 
 // =============================================================================
+// Where the broker returns
+// =============================================================================
+
+/** The hosts of RocketRide's own OAuth brokers (the server's `signin.BUILT_IN_BROKER_HOSTS`). */
+const HOSTED_BROKER_HOSTS: ReadonlySet<string> = new Set(['oauth2.rocketride.ai', 'oauth.rocketride.ai']);
+
+/**
+ * The origin of the address a sign-in returns to, as the person reads it.
+ *
+ * @param returnUrl - The return address.
+ * @returns Its origin (`http://localhost:5565`), or the address as given when it is no URL.
+ */
+export function returnOrigin(returnUrl: string): string {
+	try {
+		return new URL(returnUrl).origin;
+	} catch {
+		return returnUrl;
+	}
+}
+
+/**
+ * Whether the broker refuses to return to this address, known from the two
+ * addresses alone, nothing asked of the broker: RocketRide's hosted broker
+ * answers a return to a local address (`localhost`, `127.x.x.x`, `[::1]`)
+ * with `invalid_redirect_url`. A broker of a developer's own may take one.
+ *
+ * @param brokerRoot - The broker's root.
+ * @param returnUrl - Where the sign-in returns.
+ * @returns True when the hosted broker would refuse it.
+ */
+export function brokerRefusesReturn(brokerRoot: string, returnUrl: string): boolean {
+	let broker: URL;
+	let back: URL;
+	try {
+		broker = new URL(brokerRoot);
+		back = new URL(returnUrl);
+	} catch {
+		return false;
+	}
+	const host = back.hostname.toLowerCase();
+	const local = host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
+	return HOSTED_BROKER_HOSTS.has(broker.hostname.toLowerCase()) && local;
+}
+
+/**
+ * What the control says beside the button when the broker refuses this address ({@link brokerRefusesReturn}).
+ *
+ * @param origin - Where the sign-in returns ({@link returnOrigin}).
+ * @returns The sentence.
+ */
+export function localAddressNote(origin: string): string {
+	return `The sign-in service does not accept a local address (${origin}): signing in from here shows invalid_redirect_url.`;
+}
+
+/**
+ * What the control says when the sign-in window was closed with no return.
+ *
+ * @param origin - Where the sign-in returns ({@link returnOrigin}).
+ * @returns The sentence.
+ */
+export function closedWithoutReturn(origin: string): string {
+	return `The sign-in window closed without signing in. If it showed invalid_redirect_url, the sign-in service does not accept this server's address (${origin}).`;
+}
+
+/**
+ * What the control says when the sign-in waited too long for its return.
+ *
+ * @param origin - Where the sign-in returns ({@link returnOrigin}).
+ * @returns The sentence.
+ */
+export function waitedTooLong(origin: string): string {
+	return `The sign-in took too long and was stopped. If its window showed invalid_redirect_url, the sign-in service does not accept this server's address (${origin}).`;
+}
+
+// =============================================================================
 // The broker's return
 // =============================================================================
 
