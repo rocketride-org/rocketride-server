@@ -239,6 +239,8 @@ class FakeVector:
         if model is not None and model != have:
             raise RuntimeError(f'The collection uses {have} but the document was encoded with {model}')
         rows = self._rows(collection)
+        in_trash = {row['objectId'] for row in rows if row['isDeleted']}
+        was_trashed = [name for name in dict.fromkeys(chunk['objectId'] for chunk in chunks) if name in in_trash]
         replaced = {chunk['objectId'] for chunk in chunks if chunk['chunkId'] == 0}
         rows[:] = [row for row in rows if row['objectId'] not in replaced]
         for chunk in chunks:
@@ -246,7 +248,7 @@ class FakeVector:
             # it is stored as given, a None as NULL, as the psycopg2 driver stored it. The
             # embedding is kept as sent (a large batch shares one numpy array across its chunks).
             rows.append({**chunk, 'isDeleted': chunk.get('isDeleted', False)})
-        return {'written': len(chunks)}
+        return {'written': len(chunks), **({'wasTrashed': was_trashed} if was_trashed else {})}
 
     def search(
         self,
@@ -842,6 +844,21 @@ def test_a_mark_whose_count_the_door_does_not_report_is_none(door, monkeypatch):
     monkeypatch.setattr(door, 'set_deleted', lambda *args: {})
 
     assert store.markDeleted(['a']) is None
+
+
+@pytest.mark.parametrize('max_chunks, upserts', [(100, 1), (2, 5)], ids=['one-upsert', 'sliced'])
+def test_a_batch_names_each_object_it_found_in_the_trash_once(door, monkeypatch, max_chunks, upserts):
+    monkeypatch.setattr(driver, 'UPSERT_MAX_CHUNKS', max_chunks)
+    store = Store(door, SETTINGS)
+    old = [_doc(name, _unit(1, 0), chunk_id=chunk_id) for name in ('a', 'b', 'c') for chunk_id in (5, 6)]
+    store.addChunks(old)
+    store.markDeleted(['a', 'c'])
+    door.calls.clear()
+
+    batch = [_doc(name, _unit(1, 0), chunk_id=chunk_id) for name in ('a', 'b', 'c') for chunk_id in (1, 2, 3)]
+
+    assert store.addChunks(batch) == ['a', 'c']
+    assert door.names().count('upsert') == upserts
 
 
 def test_the_listing_maps_the_doors_items_and_total(door):

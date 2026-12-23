@@ -1055,24 +1055,6 @@ def test_documents_move_between_the_active_list_and_the_trash(lite):
     assert _call(lite, 'set_deleted', collection='docs', objectIds=['b'], deleted=False) == {'updated': 0}
 
 
-def _check_a_trashed_object_written_again_stays_trashed(backend, collection):
-    """Trash object a, then write it again from chunk 0 and past it: every new row is written trashed."""
-    _call(backend, 'ensure', collection=collection, dims=2)
-    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0]), _chunk('a', 1, [1, 0])])
-    _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=True)
-    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0], content='again')])
-    again = _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 1, [1, 0], content='again')])
-    assert again == {'written': 1, 'trashed': ['a']}
-    assert _call(backend, 'list', collection=collection)['items'] == []
-    assert _call(backend, 'list', collection=collection, deleted=True)['items'] == [
-        {'objectId': 'a', 'parent': None, 'chunks': 2}
-    ]
-
-
-def test_a_trashed_object_written_again_stays_trashed(lite):
-    _check_a_trashed_object_written_again_stays_trashed(lite, 'docs')
-
-
 def _check_a_resent_chunk_replaces_its_stored_copy(backend, collection):
     """A batch without chunk 0 replaces the rows of its (object, chunk) keys; an object sharing a token is kept."""
     _call(backend, 'ensure', collection=collection, dims=2)
@@ -2509,9 +2491,19 @@ def test_live_pgvector_writes_marks_and_deletes(live_pgvector):
     assert _call(backend, 'info', collection=collection)['exists'] is False
 
 
-def test_live_pgvector_a_trashed_object_written_again_stays_trashed(live_pgvector):
+def test_live_pgvector_reingest_of_a_trashed_object_is_live_and_the_answer_names_it(live_pgvector):
+    # The SQLite backend's case is nodes/test/rocketride_vector/test_door_reingest.py
     backend, _, collection = live_pgvector
-    _check_a_trashed_object_written_again_stays_trashed(backend, collection)
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', i, [1, 0]) for i in range(3)])
+    _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=True)
+    # A chunk past 0 comes back alone; chunk 0 replaces the object, so nothing of it is left in the trash
+    for chunk_id, live, trashed in ((1, 1, 2), (0, 1, 0)):
+        again = _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', chunk_id, [1, 0])])
+        assert again == {'written': 1, 'wasTrashed': ['a']}
+        for deleted, chunks in ((False, live), (True, trashed)):
+            items = _call(backend, 'list', collection=collection, deleted=deleted)['items']
+            assert [item['chunks'] for item in items] == ([chunks] if chunks else [])
 
 
 def test_live_pgvector_a_resent_chunk_replaces_its_stored_copy(live_pgvector):

@@ -846,7 +846,7 @@ class VectorBackend:
                  index={m, efConstruction}
     info         collection, count=False                               {exists, dims, model, metric, setupRows,
                                                                        count (only when asked)}
-    upsert       collection, chunks, model?                            {written, trashed (when any)}
+    upsert       collection, chunks, model?                            {written, wasTrashed (when any)}
     search       collection, embedding, limit=10, filter, minScore,    {rows: [row + distance + score]}
                  exactRetryBelow, efSearch, metric, withEmbeddings
     keyword      collection, text, limit=10, offset=0, filter,         {rows: [row]}
@@ -1014,8 +1014,8 @@ class VectorBackend:
         Write chunks in one unit (``addChunks``).
 
         An object whose chunk 0 is in the batch is replaced; any other chunk replaces the rows of its (objectId,
-        chunkId). A chunk of an object in the trash is written trashed, and ``trashed`` names those objects when
-        there are any.
+        chunkId). ``wasTrashed`` names the objects that were in the trash, when there are any; their chunks are
+        written like any other's.
         """
         # Step 1: the arguments
         collection = _collection(args)
@@ -1039,7 +1039,7 @@ class VectorBackend:
             # Step 4: the objects in the trash, read before anything is replaced
             objects = list(dict.fromkeys(row['objectId'] for row in rows))
             cur.execute(self._format('trashed_object_ids', collection), (self._array(objects),))
-            trashed = {object_id for (object_id,) in cur.fetchall()}
+            in_trash = {object_id for (object_id,) in cur.fetchall()}
             # Step 5: the objects whose chunk 0 the batch holds start over, the other chunks replace their keys
             replace = list(dict.fromkeys(row['objectId'] for row in rows if row['chunkId'] == 0))
             if replace:
@@ -1047,14 +1047,11 @@ class VectorBackend:
             keys = [[row['objectId'], row['chunkId']] for row in rows if row['objectId'] not in replace]
             if keys:
                 cur.execute(self._format('delete_by_chunk_keys', collection), (json.dumps(keys),))
-            # Step 6: every chunk is inserted, trashed when its object was
-            for row in rows:
-                if row['objectId'] in trashed:
-                    row['isDeleted'] = True
+            # Step 6: every chunk is inserted
             self._insert(cur, collection, rows)
         answer: Dict[str, Any] = {'written': len(rows)}
-        if trashed:
-            answer['trashed'] = [object_id for object_id in objects if object_id in trashed]
+        if in_trash:
+            answer['wasTrashed'] = [object_id for object_id in objects if object_id in in_trash]
         return answer
 
     def _search(self, args: Dict[str, Any]) -> Dict[str, Any]:

@@ -498,7 +498,7 @@ class Store(PgVectorStoreBase):
 
         @param chunks: A list of documents to add.
         @param checkCollection: Whether to check if the collection exists.
-        @return: The batch's objects kept in the trash.
+        @return: The batch's objects that were in the trash.
         """
         if not chunks:
             return
@@ -511,18 +511,16 @@ class Store(PgVectorStoreBase):
         # Replace in one transaction: an invalid new chunk must leave the
         # previously stored document intact.
         with self._transaction() as cur:
-            # The objects in the trash, read before anything is replaced: their new chunks are written trashed
+            # The objects in the trash, read before anything is replaced, to report them
             objects = list(dict.fromkeys(chunk.metadata.objectId for chunk in chunks))
             cur.execute(SQL_QUERIES['trashed_object_ids'].format(collection=self.collection), (objects,))
-            trashed = {row[0] for row in cur.fetchall()}
+            in_trash = {row[0] for row in cur.fetchall()}
             if objectIds:
                 cur.execute(SQL_QUERIES['delete_by_object_ids'].format(collection=self.collection), (objectIds,))
             if keys:
                 cur.execute(SQL_QUERIES['delete_by_chunk_keys'].format(collection=self.collection), (json.dumps(keys),))
             for chunk in chunks:
                 data = {'content': chunk.page_content, **chunk.metadata.model_dump(), 'embedding': chunk.embedding}
-                if chunk.metadata.objectId in trashed:
-                    data['isDeleted'] = True
                 if 'vectorSize' not in data or data['vectorSize'] is None:
                     data['vectorSize'] = len(chunk.embedding) if chunk.embedding else 0
                 if 'modelName' not in data or data['modelName'] is None:
@@ -538,7 +536,7 @@ class Store(PgVectorStoreBase):
                     ),
                     list(data.values()),
                 )
-        return [object_id for object_id in objects if object_id in trashed]
+        return [object_id for object_id in objects if object_id in in_trash]
 
     def remove(self, objectIds: List[str]) -> None:
         """

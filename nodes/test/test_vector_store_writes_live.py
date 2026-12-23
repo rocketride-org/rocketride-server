@@ -316,7 +316,16 @@ def _tool(store):
     return tool
 
 
-def test_a_trashed_document_upserted_again_stays_trashed_and_the_answer_names_it(store_env):
+def _states(conn, table):
+    """Every stored chunk as (objectId, chunkId, content, isDeleted)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT objectId, chunkId, content, isDeleted FROM {table} WHERE objectId != 'schema' ORDER BY 1, 2"
+        )
+        return cur.fetchall()
+
+
+def test_reingest_of_a_trashed_object_is_live_and_the_answer_names_it(store_env):
     store, raw, table = store_env
     tool = _tool(store)
     tool._settings['allow_write'] = True
@@ -324,14 +333,30 @@ def test_a_trashed_document_upserted_again_stays_trashed_and_the_answer_names_it
     store.markDeleted(['a'])
 
     again = {'content': 'again', 'embedding': [1.0, 0.0, 0.0], 'embedding_model': 'test-model'}
-    result = tool.upsert({'documents': [{**again, 'object_id': 'a'}, {**again, 'object_id': 'b'}]})
+    documents = [{**again, 'object_id': 'a'}, {**again, 'object_id': 'b'}]
 
-    assert result == {'success': True, 'count': 2, 'skipped': 0, 'trashed': ['a']}
-    with raw.cursor() as cur:
-        cur.execute(
-            f"SELECT objectId, chunkId, content, isDeleted FROM {table} WHERE objectId != 'schema' ORDER BY 1, 2"
-        )
-        assert cur.fetchall() == [('a', 0, 'again', True), ('b', 0, 'again', False)]
+    assert tool.upsert({'documents': documents}) == {
+        'success': True,
+        'count': 2,
+        'skipped': 0,
+        'was_trashed': ['a'],
+    }
+    assert _states(raw, table) == [('a', 0, 'again', False), ('b', 0, 'again', False)]
+    # Out of the trash now, so the next write has nothing to report.
+    assert tool.upsert({'documents': documents}) == {'success': True, 'count': 2, 'skipped': 0}
+
+
+def test_a_chunk_added_to_a_trashed_object_is_live_and_leaves_the_others_in_the_trash(store_env):
+    store, raw, table = store_env
+    store.addChunks([_doc('a', chunk_id) for chunk_id in range(3)])
+    store.markDeleted(['a'])
+
+    assert store.addChunks([_doc('a', 1, 'again')]) == ['a']
+    assert _states(raw, table) == [
+        ('a', 0, 'original', True),
+        ('a', 1, 'again', False),
+        ('a', 2, 'original', True),
+    ]
 
 
 @pytest.mark.parametrize('repeated_chunk_id', [False, True])
@@ -440,9 +465,10 @@ async def test_door_replacement_preserves_other_documents(rig):  # noqa: F811 - 
 
     assert await _door_rows(call, 'a') == [(0, 'replacement 0')]
     assert await _door_rows(call, 'b') == [(0, 'original 0')]
-    # A trashed object written again stays trashed, and the upsert answer says so
+    # A trashed object written again comes back live, and the upsert answer says it was in the trash
     await call('soft_delete', object_ids=['b'])
-    assert (await call('upsert', documents=_door_chunks('b', [0]))).get('trashed') == ['b']
+    assert (await call('upsert', documents=_door_chunks('b', [0], content='again'))).get('was_trashed') == ['b']
+    assert await _door_rows(call, 'b') == [(0, 'again 0')]
 
 
 @_door

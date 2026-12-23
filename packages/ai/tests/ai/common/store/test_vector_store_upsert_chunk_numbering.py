@@ -144,3 +144,14 @@ def test_a_missing_embedder_is_still_reported_after_numbering():
 
     assert result['success'] is False and 'embedding' in result['error']
     store.addChunks.assert_not_called()
+
+
+@pytest.mark.parametrize('returned, reported', [(['a'], {'was_trashed': ['a']}), ([], {}), (None, {})])
+def test_the_answer_names_the_documents_an_exact_match_store_found_in_the_trash(returned, reported):
+    store = make_store()
+    store.exact_object_match = True
+    store.addChunks.return_value = returned
+
+    result = Tools(store).upsert({'documents': [_doc('a', 'a0')]})
+
+    assert result == {'success': True, 'count': 1, 'skipped': 0, **reported}
