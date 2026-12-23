@@ -147,6 +147,23 @@ chat -> RocketRide agent -> response
 
 ---
 
+### rocketride-vector-explorer.pipe
+
+**Store browser with upload and question flows** on one RocketRide vector collection, `explorer`.
+
+```text
+Browse:  tools   -> rocketride_vector (tools on, writes allowed)
+Ingest:  dropper -> parse -> preprocessor -> embedding -> the same rocketride_vector
+Ask:     chat    -> embedding -> rocketride_vector (tools off) -> prompt -> LLM -> response
+```
+
+- An app calls the store's functions (`stats`, `list_documents`, `get`, `upsert`, `delete`, ...) with `client.tool` on node `rrvector_1`. Writes are allowed, so give access only to callers who may change the collection
+- `"source": "tools_1"` starts the browse flow by default; name `dropper_1` or `chat_1` to start another
+
+**Required connection:** an Anthropic connection named `Anthropic` in Settings > Agent Connections. The server checks it before any of the three flows starts, so browsing and uploading need it too.
+
+---
+
 ### slack-agent.pipe
 
 **Slack-connected agent** that can post messages, list channels, and read channel history.

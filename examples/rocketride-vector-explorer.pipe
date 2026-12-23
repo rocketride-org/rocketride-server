@@ -1,0 +1,318 @@
+{
+  "components": [
+    {
+      "id": "tools_1",
+      "provider": "rocketride.tools",
+      "config": {
+        "hideForm": true,
+        "mode": "Source",
+        "type": "rocketride.tools"
+      },
+      "ui": {
+        "position": {
+          "x": 20,
+          "y": 40
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "dropper_1",
+      "provider": "rocketride.dropper",
+      "config": {
+        "hideForm": true,
+        "mode": "Source",
+        "type": "rocketride.dropper"
+      },
+      "ui": {
+        "position": {
+          "x": 20,
+          "y": 220
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "parse_1",
+      "provider": "rocketride.parse",
+      "config": {},
+      "input": [
+        {
+          "lane": "tags",
+          "from": "dropper_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 240,
+          "y": 220
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "preprocessor_langchain_1",
+      "provider": "rocketride.preprocessor_langchain",
+      "config": {
+        "mode": "strlen",
+        "splitter": "RecursiveCharacterTextSplitter",
+        "strlen": 512
+      },
+      "input": [
+        {
+          "lane": "text",
+          "from": "parse_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 460,
+          "y": 220
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "embedding_transformer_1",
+      "provider": "rocketride.embedding_transformer",
+      "config": {
+        "profile": "miniLM"
+      },
+      "input": [
+        {
+          "lane": "documents",
+          "from": "preprocessor_langchain_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 680,
+          "y": 220
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "rrvector_1",
+      "provider": "rocketride.rocketride_vector",
+      "config": {
+        "collection": "explorer",
+        "expose_tools": true,
+        "allow_write": true
+      },
+      "input": [
+        {
+          "lane": "documents",
+          "from": "embedding_transformer_1"
+        }
+      ],
+      "control": [
+        {
+          "classType": "tool",
+          "from": "tools_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 900,
+          "y": 220
+        },
+        "measured": {
+          "width": 150,
+          "height": 135
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "chat_1",
+      "provider": "rocketride.chat",
+      "config": {
+        "hideForm": true,
+        "mode": "Source",
+        "type": "rocketride.chat"
+      },
+      "ui": {
+        "position": {
+          "x": 20,
+          "y": 500
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "embedding_transformer_2",
+      "provider": "rocketride.embedding_transformer",
+      "config": {
+        "profile": "miniLM"
+      },
+      "input": [
+        {
+          "lane": "questions",
+          "from": "chat_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 240,
+          "y": 500
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "rrvector_2",
+      "provider": "rocketride.rocketride_vector",
+      "config": {
+        "collection": "explorer",
+        "expose_tools": false,
+        "allow_write": false
+      },
+      "input": [
+        {
+          "lane": "questions",
+          "from": "embedding_transformer_2"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 460,
+          "y": 500
+        },
+        "measured": {
+          "width": 150,
+          "height": 135
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "prompt_1",
+      "provider": "rocketride.prompt",
+      "config": {
+        "instructions": [
+          "Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
+        ]
+      },
+      "input": [
+        {
+          "lane": "documents",
+          "from": "rrvector_2"
+        },
+        {
+          "lane": "questions",
+          "from": "rrvector_2"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 680,
+          "y": 500
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "llm_1",
+      "provider": "rocketride.llm_anthropic",
+      "config": {
+        "connection": "Anthropic",
+        "model": "claude-haiku-5-5"
+      },
+      "input": [
+        {
+          "lane": "questions",
+          "from": "prompt_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 900,
+          "y": 500
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "response_answers_1",
+      "provider": "rocketride.response_answers",
+      "config": {
+        "laneName": "answers"
+      },
+      "input": [
+        {
+          "lane": "answers",
+          "from": "llm_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 1120,
+          "y": 500
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    }
+  ],
+  "source": "tools_1",
+  "project_id": "df202d32-8d41-4e66-be1f-a6b881bffcfc",
+  "viewport": {
+    "x": 0,
+    "y": 0,
+    "zoom": 1
+  },
+  "schema": 2,
+  "version": 1
+}
