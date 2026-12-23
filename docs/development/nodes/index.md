@@ -998,8 +998,11 @@ contract above. In order:
    with the license header only.
 3. **Configuration.** Replace `Config.getNodeConfig(...)` and
    `getMultiProviderConfig(...)` (both deleted) with `self.config` in
-   `IGlobal` and `self.settings` in `IInstance`. A `param`-flagged key is read
-   from `self.settings`; `self.config` refuses it.
+   `IGlobal` and `self.settings` in `IInstance`. Both are read-only properties
+   on the base classes: remove any 1.x class attributes (`config = None`,
+   `settings = None`) that would shadow them, and remove assignments such as
+   `self.config = ...` or `self.config = None` in `beginGlobal`/`endGlobal`.
+   A `param`-flagged key is read from `self.settings`; `self.config` refuses it.
 4. **Validation.** Delete the `OPEN_MODE.CONFIG` guards and move semantic
    checks into an import-light `IValidator.py`. Heavy imports may move to the
    top of `IGlobal.py` and `IInstance.py`.

@@ -153,9 +153,30 @@ def test_every_other_status_leaves_the_restart_signal_out():
     status = TASK_STATUS(name='webhook_1', project_id='docBrain', source='webhook_1')
 
     assert status.awaitingRequestAfterRestart is None
-    assert 'awaitingRequestAfterRestart' not in status.model_dump()
-    assert 'awaitingRequestAfterRestart' not in status.model_dump(mode='json')
-    assert 'awaitingRequestAfterRestart' not in status.model_dump_json()
+    for optional in ('awaitingRequestAfterRestart', 'address', 'controlId', 'engine', 'engineState'):
+        assert optional not in status.model_dump()
+        assert optional not in status.model_dump(mode='json')
+        assert optional not in status.model_dump_json()
+
+
+def test_task_status_preserves_control_and_engine_fields():
+    """TASK_STATUS declares and preserves address, controlId, engine, and engineState from rrext_get_task_status."""
+    from rocketride import TASK_STATUS
+
+    status = TASK_STATUS(
+        name='webhook_1',
+        project_id='docBrain',
+        source='webhook_1',
+        address='acme.docBrain.webhook_1',
+        controlId='=control/0123456789abcdef0123456789abcdef',
+        engine={'availability': 'stopped'},
+        engineState='stopped',
+    )
+    dumped = status.model_dump()
+    assert dumped['address'] == 'acme.docBrain.webhook_1'
+    assert dumped['controlId'] == '=control/0123456789abcdef0123456789abcdef'
+    assert dumped['engine'] == {'availability': 'stopped'}
+    assert dumped['engineState'] == 'stopped'
 
 
 def test_the_end_of_a_moved_control_names_its_reason():
