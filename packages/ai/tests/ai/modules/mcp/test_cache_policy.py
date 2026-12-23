@@ -21,8 +21,7 @@ async def test_list_tools_carries_cache_hints(fake_engine):
 async def test_list_tools_order_is_deterministic_and_pinned(fake_engine):
     """Spec 2026-07-28 SHOULD: deterministic order for client/prompt caching.
 
-    Pins the exact registration order from tools/__init__.register_all:
-    introspection, execution, capability, visibility, logs.
+    Pins the exact registration order from tools/__init__.register_all.
     """
     from ai.modules.mcp.handlers import build_mcp_server
 

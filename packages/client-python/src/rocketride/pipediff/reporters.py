@@ -211,14 +211,14 @@ def _organize(diff: 'PipeDiff') -> Dict[str, Any]:
         )
         nodes_changed.append(entry)
 
-    edges_added: List[Tuple[str, str, str]] = []
-    edges_removed: List[Tuple[str, str, str]] = []
+    edges_added: List[Tuple[str, str, str, str]] = []
+    edges_removed: List[Tuple[str, str, str, str]] = []
     for edge_change in diff.edge_changes:
-        triple = (edge_change.from_id, edge_change.lane, edge_change.to_id)
+        quad = (edge_change.from_id, edge_change.lane, edge_change.to_id, getattr(edge_change, 'wire', 'input'))
         if edge_change.kind == 'added':
-            edges_added.append(triple)
+            edges_added.append(quad)
         elif edge_change.kind == 'removed':
-            edges_removed.append(triple)
+            edges_removed.append(quad)
 
     return {
         'nodes_added': sorted(nodes_added, key=lambda t: t[0]),
@@ -650,11 +650,13 @@ def render_human(diff: 'PipeDiff', *, use_color: bool) -> str:
     if org['edges_added'] or org['edges_removed']:
         lines.append('')
         lines.append('Edges')
-        for from_id, lane, to_id in org['edges_added']:
-            body = f'{_MARK_ADDED} {_term_safe(_ident(from_id))} --{_term_safe(_ident(lane))}--> {_term_safe(_ident(to_id))}'
+        for from_id, lane, to_id, wire in org['edges_added']:
+            suffix = ' (control)' if wire == 'control' else ''
+            body = f'{_MARK_ADDED} {_term_safe(_ident(from_id))} --{_term_safe(_ident(lane))}--> {_term_safe(_ident(to_id))}{suffix}'
             lines.append('  ' + palette.added(body))
-        for from_id, lane, to_id in org['edges_removed']:
-            body = f'{_MARK_REMOVED} {_term_safe(_ident(from_id))} --{_term_safe(_ident(lane))}--> {_term_safe(_ident(to_id))}'
+        for from_id, lane, to_id, wire in org['edges_removed']:
+            suffix = ' (control)' if wire == 'control' else ''
+            body = f'{_MARK_REMOVED} {_term_safe(_ident(from_id))} --{_term_safe(_ident(lane))}--> {_term_safe(_ident(to_id))}{suffix}'
             lines.append('  ' + palette.removed(body))
 
     # --- Config ---
@@ -762,8 +764,14 @@ def render_json(diff: 'PipeDiff') -> Dict[str, Any]:
             }
         )
 
-    edges_added = [{'from': from_id, 'lane': lane, 'to': to_id} for from_id, lane, to_id in org['edges_added']]
-    edges_removed = [{'from': from_id, 'lane': lane, 'to': to_id} for from_id, lane, to_id in org['edges_removed']]
+    edges_added = [
+        {'from': from_id, 'lane': lane, 'to': to_id, **({'wire': wire} if wire == 'control' else {})}
+        for from_id, lane, to_id, wire in org['edges_added']
+    ]
+    edges_removed = [
+        {'from': from_id, 'lane': lane, 'to': to_id, **({'wire': wire} if wire == 'control' else {})}
+        for from_id, lane, to_id, wire in org['edges_removed']
+    ]
 
     counts = _summary_counts(org)
     version_change = list(org['version_change']) if org['version_change'] else None
@@ -924,13 +932,15 @@ def render_markdown(diff: 'PipeDiff', *, title: Optional[str] = None) -> str:
     if org['edges_added'] or org['edges_removed']:
         lines.append('')
         lines.append('**Edges**')
-        for from_id, lane, to_id in org['edges_added']:
+        for from_id, lane, to_id, wire in org['edges_added']:
+            suffix = ' (control)' if wire == 'control' else ''
             lines.append(
-                f'- {_md_code(_MD_ADDED)} {_md_code(_ident(from_id))} --{_md_code(_ident(lane))}--> {_md_code(_ident(to_id))}'
+                f'- {_md_code(_MD_ADDED)} {_md_code(_ident(from_id))} --{_md_code(_ident(lane))}--> {_md_code(_ident(to_id))}{suffix}'
             )
-        for from_id, lane, to_id in org['edges_removed']:
+        for from_id, lane, to_id, wire in org['edges_removed']:
+            suffix = ' (control)' if wire == 'control' else ''
             lines.append(
-                f'- {_md_code(_MD_REMOVED)} {_md_code(_ident(from_id))} --{_md_code(_ident(lane))}--> {_md_code(_ident(to_id))}'
+                f'- {_md_code(_MD_REMOVED)} {_md_code(_ident(from_id))} --{_md_code(_ident(lane))}--> {_md_code(_ident(to_id))}{suffix}'
             )
 
     # --- Config (table) ---

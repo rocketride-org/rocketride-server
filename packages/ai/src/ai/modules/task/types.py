@@ -319,6 +319,16 @@ class TaskPermissionDenied(TaskError, PermissionError):
         TaskError.__init__(self, TaskError.PERMISSION_DENIED, message)
 
 
+class NotAControlId(PermissionError):
+    """
+    The token slot of a call that names a run by its control id holds something else.
+
+    A ``PermissionError``, so every ``except PermissionError`` handles it as
+    before; its own type lets a caller tell this shape refusal from an
+    unauthenticated one without reading the message.
+    """
+
+
 class SessionChanged(PermissionError):
     """
     A handler's session was replaced while it awaited, so what it began is refused (R314).

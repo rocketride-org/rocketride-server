@@ -371,6 +371,32 @@ export interface TASK_STATUS {
 	/** Epoch when the longest unused stretch began (0 while none is recorded). */
 	idleLongestAt?: number;
 
+	// Control and Engine Projection
+
+	/**
+	 * Run address (`developerId.pipelineId[.source]`) of the control this status describes.
+	 * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+	 */
+	address?: string;
+
+	/**
+	 * Opaque control id (`=control/<32 hex>`) of the control this status describes.
+	 * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+	 */
+	controlId?: string;
+
+	/**
+	 * Engine availability projection (`{ availability: 'starting' | 'running' | 'stopped' }`).
+	 * Present on status projections; absent on servers that predate it.
+	 */
+	engine?: { availability: 'starting' | 'running' | 'stopped' };
+
+	/**
+	 * Engine availability (`'starting' | 'running' | 'stopped'`), matching `engine.availability`.
+	 * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+	 */
+	engineState?: 'starting' | 'running' | 'stopped';
+
 	// Restart Signal
 
 	/**

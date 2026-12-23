@@ -270,6 +270,119 @@ class TestBoundPortPublisher:
         assert web.get_port() == BOUND_PORT
 
 
+# ============================================================================
+# Widget origins on the MCP upload route
+# ============================================================================
+
+
+async def test_widget_origins_reach_the_upload_route_only_and_without_credentials(monkeypatch):
+    import httpx
+    from fastapi.responses import JSONResponse
+
+    monkeypatch.setenv('RR_CORS_WIDGET_ORIGINS', 'https://*.claudemcpcontent.com, http://rrv-widget.localhost:9')
+    monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+    web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+
+    async def ok(request):
+        return JSONResponse({'ok': True})
+
+    web.add_route('/mcp/upload/{nonce}', ok, ['PUT'], public=True)
+    web.add_route('/version2', ok, ['PUT'], public=True)
+    widget = 'https://0123abcd.claudemcpcontent.com'
+    preflight = {
+        'origin': widget,
+        'access-control-request-method': 'PUT',
+        'access-control-request-headers': 'content-type',
+    }
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url='http://127.0.0.1') as client:
+        upload_preflight = await client.options('/mcp/upload/n1', headers=preflight)
+        upload = await client.put('/mcp/upload/n1', content=b'x', headers={'origin': widget})
+        elsewhere = await client.options('/version2', headers=preflight)
+        stranger = await client.options('/mcp/upload/n1', headers={**preflight, 'origin': 'https://evil.example'})
+
+    assert upload_preflight.status_code == 204
+    assert upload_preflight.headers['access-control-allow-origin'] == widget
+    assert 'PUT' in upload_preflight.headers['access-control-allow-methods']
+    assert upload.headers['access-control-allow-origin'] == widget
+    for answer in (upload_preflight, upload):
+        assert 'access-control-allow-credentials' not in answer.headers
+    assert 'access-control-allow-origin' not in elsewhere.headers
+    assert 'access-control-allow-origin' not in stranger.headers
+
+
+async def _widget_preflights(monkeypatch, configured, origins, path='/mcp/upload/n1'):
+    """Preflight ``path`` from each of ``origins`` on a server configured with ``RR_CORS_WIDGET_ORIGINS=configured``.
+
+    Returns the ``Access-Control-Allow-Origin`` each preflight was answered with, or None.
+    """
+    import httpx
+    from fastapi.responses import JSONResponse
+
+    monkeypatch.setenv('RR_CORS_WIDGET_ORIGINS', configured)
+    # Neither the engine's own CORS list nor its localhost default may answer for a widget origin
+    monkeypatch.delenv('RR_CORS_ORIGINS', raising=False)
+    monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+    web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+
+    async def ok(request):
+        return JSONResponse({'ok': True})
+
+    web.add_route('/mcp/upload/{nonce}', ok, ['PUT'], public=True)
+    answers = {}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url='http://127.0.0.1') as client:
+        for origin in origins:
+            headers = {'origin': origin, 'access-control-request-method': 'PUT'}
+            answers[origin] = (await client.options(path, headers=headers)).headers.get('access-control-allow-origin')
+    return answers
+
+
+@pytest.mark.parametrize(
+    'origin',
+    [
+        'https://claudemcpcontent.com',  # the wildcard stands for one label, never none
+        'https://a.b.claudemcpcontent.com',  # ... and never two
+        'https://0123abcd.claudemcpcontent.com.evil.example',  # a listed origin as a prefix of another host
+        'https://evil.example/https://0123abcd.claudemcpcontent.com',  # ... or a path
+        'https://evil-claudemcpcontent.com',  # the listed dot is a dot, not any character
+        'http://0123abcd.claudemcpcontent.com',  # another scheme
+        'https://0123abcd.claudemcpcontent.com:8443',  # another port
+        'https://0123abcd.claudemcpcontent.com/',  # not an origin: a trailing slash
+        'https://ab_cd.claudemcpcontent.com',  # a label character the wildcard does not take
+        'null',  # an opaque origin (a sandboxed iframe without allow-same-origin)
+        '',
+    ],
+)
+async def test_an_origin_that_only_resembles_a_widget_origin_gets_no_cors_on_the_upload_route(monkeypatch, origin):
+    answers = await _widget_preflights(monkeypatch, 'https://*.claudemcpcontent.com', [origin])
+    assert answers[origin] is None
+
+
+async def test_a_lone_wildcard_widget_origin_does_not_open_the_upload_route_to_every_origin(monkeypatch):
+    # ``*`` stands for one host label, so it matches no origin a browser sends
+    origins = ['https://evil.example', 'https://0123abcd.claudemcpcontent.com', 'https://evil']
+    answers = await _widget_preflights(monkeypatch, '*', origins)
+    assert answers == dict.fromkeys(origins)
+
+
+async def test_blank_widget_origins_add_no_widget_cors(monkeypatch):
+    widget = 'https://0123abcd.claudemcpcontent.com'
+    answers = await _widget_preflights(monkeypatch, ' , ,', [widget])
+    assert answers[widget] is None
+
+
+async def test_widget_origins_are_matched_whatever_case_they_are_configured_in(monkeypatch):
+    widget = 'https://0123abcd.claudemcpcontent.com'
+    answers = await _widget_preflights(monkeypatch, ' HTTPS://*.ClaudeMcpContent.com ,', [widget])
+    assert answers[widget] == widget
+
+
+async def test_a_widget_origin_gets_no_cors_beside_the_upload_route(monkeypatch):
+    widget = 'https://0123abcd.claudemcpcontent.com'
+    for path in ('/mcp', '/mcp/upload', '/mcp/uploads/n1', '/x/mcp/upload/n1'):
+        answers = await _widget_preflights(monkeypatch, 'https://*.claudemcpcontent.com', [widget], path=path)
+        assert answers[widget] is None, path
+
+
 #: Bind hosts and the base URL each publishes: an IPv6 literal is bracketed exactly once, the
 #: IPv4 wildcard is published as localhost, and every other host is written as it is.
 _PUBLISHED_BASE_URLS = [
@@ -300,3 +413,49 @@ class TestPublishedBaseUrlHost:
         web = WebServer(config={'host': host, 'port': 0}, load_env=False)
         await web.server.startup()
         assert os.environ['RR_BASE_URL'] == published.replace(':5565', f':{BOUND_PORT}')
+
+
+class TestRetiredTaskTokenAuth:
+    """Retired tk_/pk_ tokens rejected at auth get migration guidance on WS and HTTP without echoing the token."""
+
+    @pytest.mark.parametrize('retired', ['tk_0123456789abcdef0123456789abcdef', 'pk_0123456789abcdef0123456789abcdef'])
+    async def test_retired_token_gets_migration_hint_on_ws_and_http(self, monkeypatch, retired):
+        from unittest.mock import AsyncMock
+        from starlette.requests import Request
+
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+        web.account = MagicMock()
+        web.account.authenticate = AsyncMock(return_value=(401, 'Invalid API key'))
+
+        code, msg = await web.authenticate_credential(retired)
+        assert code == 401 and retired not in msg and 'retired' in msg.lower() and 'rr_' in msg
+
+        scope = {
+            'type': 'http',
+            'method': 'POST',
+            'path': '/webhook/rocketride.demo.webhook_1',
+            'headers': [(b'authorization', f'Bearer {retired}'.encode()), (b'content-type', b'text/plain')],
+        }
+        resp = await web.authenticate_request(Request(scope))
+        assert resp.status_code == 401
+        body = resp.body.decode('utf-8')
+        assert retired not in body and 'retired' in body.lower() and 'rr_' in body
+
+        # Ordinary bad keys keep generic 'Access denied' on HTTP
+        bad_scope = {**scope, 'headers': [(b'authorization', b'Bearer rr_wrong'), (b'content-type', b'text/plain')]}
+        bad_resp = await web.authenticate_request(Request(bad_scope))
+        assert bad_resp.status_code == 401 and bad_resp.body.decode('utf-8') == 'Access denied'
+
+    async def test_client_key_only_message_is_not_overwritten_by_retired_token_hint(self, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE
+
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+        web.account = MagicMock()
+        web.account.authenticate = AsyncMock(return_value=(401, CLIENT_KEY_ONLY_MESSAGE))
+
+        code, msg = await web.authenticate_credential('tk_0123456789abcdef0123456789abcdef')
+        assert (code, msg) == (401, CLIENT_KEY_ONLY_MESSAGE)

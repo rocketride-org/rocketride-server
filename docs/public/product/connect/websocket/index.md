@@ -51,6 +51,10 @@ this page are protocol 2's (camelCase: `pipeId`, `traceId`).
   and recorded SSE events, and renames an inbound `pipe_id` to `pipeId`.
   Nothing else changes for it. Protocol 1 is temporary and will be switched
   off; a client of your own sends `protocol: 2`.
+- **Removed in 4.0:** `PUT /task` and the DAP `launch` command are removed
+  (`Unsupported command: launch`) — start runs with `POST /task` or DAP
+  `execute` (the SDKs' `use()`). The `publicToken` field is also removed from
+  task-list and status payloads.
 
 ### Pre-auth probe (`rrext_public_probe`)
 
@@ -131,6 +135,10 @@ frame cannot change it. For example:
 
 followed immediately by the `\n` byte and the raw payload bytes -- `data` never
 appears in the JSON itself.
+
+Reserved keys such as `_caller` are stripped from client `arguments` on every
+data subcommand, and per-call `params` reach the pipeline only for parameters it
+declares (undeclared keys are denied by default).
 
 ### Responses
 
