@@ -157,3 +157,14 @@ def test_the_answer_names_the_documents_an_exact_match_store_found_in_the_trash(
     result = Tools(store).upsert({'documents': [_doc('a', 'a0')]})
 
     assert result == {'success': True, 'count': 1, 'skipped': 0, **reported}
+    assert store.addChunks.call_args.kwargs == {'reportTrash': True}
+
+
+def test_a_store_that_cannot_match_exactly_is_not_asked_for_the_trash():
+    # Such a driver may not take the parameter at all
+    store = make_store()
+
+    result = Tools(store).upsert({'documents': [_doc('a', 'a0')]})
+
+    assert result == {'success': True, 'count': 1, 'skipped': 0, 'trash_checked': False}
+    assert store.addChunks.call_args.kwargs == {}

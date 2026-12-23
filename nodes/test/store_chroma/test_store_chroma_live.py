@@ -62,7 +62,9 @@ def test_a_write_names_exactly_the_object_that_was_in_the_trash(store, object_id
     store.markDeleted([object_id])
 
     # Without chunk 0 the stored chunks stay, so the lookalikes are asked for while the trash still holds the object
-    assert store.addChunks([_doc(other, 1) for other in lookalikes]) == []
-    assert store.addChunks([_doc(object_id, 7)] + [_doc(other, 2) for other in lookalikes]) == [object_id]
+    assert store.addChunks([_doc(other, 1) for other in lookalikes], reportTrash=True) == []
+    assert store.addChunks([_doc(object_id, 7)] + [_doc(other, 2) for other in lookalikes], reportTrash=True) == [
+        object_id
+    ]
     live = store.get(DocFilter(objectIds=[object_id]))
     assert [(doc.metadata.objectId, doc.metadata.chunkId) for doc in live] == [(object_id, 7)]

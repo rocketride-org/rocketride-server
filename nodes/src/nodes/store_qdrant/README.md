@@ -65,7 +65,7 @@ every question.
 
 ## As a tool
 
-Pipeline agents address the functions as `<node id>.<function>`. The configured `serverName` (default `qdrant`) labels tool-response messages. The available functions are `search`, `objdir`, `list_documents`, `get`, `stats`, `upsert`, `delete`, `soft_delete`, `restore`, and `purge`; write functions require `allow_write`, and all functions require `expose_tools`.
+Pipeline agents address the functions as `<node id>.<function>`. The configured `serverName` (default `qdrant`) labels tool-response messages. The available functions are `search`, `objdir`, `list_documents`, `get`, `stats`, `upsert`, `delete`, `soft_delete`, `restore`, and `purge`. This node has no setting that turns them off (it has neither the `expose_tools` nor the `allow_write` field of RocketRide Vector): an agent it is wired to as a tool gets every function, including the ones that change or permanently delete documents. To limit that, give this node a connection whose API key may only read.
 
 ### `search`
 
@@ -85,9 +85,9 @@ List the distinct parent paths of active documents in the collection as a map of
 
 ### `list_documents`
 
-List the documents one by one, ordered by object ID, each with its `parent` and `chunk_count`. Takes optional `parent` (an exact path, unlike `objdir`), `deleted` (true lists the trash; default false), `offset` and `limit` (default 100, cap 1000), and returns `total` and `has_more` beside the page.
+List the documents one by one, ordered by object ID (by the IDs' characters, so `B` comes before `a`; the Postgres stores use their database's collation), each with its `parent` and `chunk_count`. Takes optional `parent` (an exact path, unlike `objdir`), `deleted` (true lists the trash; default false), `offset` and `limit` (default 100, cap 1000), and returns `total` and `has_more` beside the page.
 
-Qdrant counts the chunks per object ID on the server (a facet) but cannot skip or order them by ID, so every page takes one entry per document of the collection and is cut in the node: ask for large pages. The function needs a Qdrant server of 1.12 or newer and the keyword index on `meta.objectId` that this node creates with a collection. It is not offered, and `document_count` in `stats` is null, on a collection without them, or on one whose strict mode caps the size of a request (`max_query_limit`) at or below its number of points; the node changes neither.
+Qdrant counts the chunks per object ID on the server (a facet) but cannot skip or order them by ID, so every page takes one entry per document that matches and is cut in the node: ask for large pages. The count is exact, which makes Qdrant count each document separately, and the time grows faster than the collection. Measured on a laptop (Qdrant 1.21, one chunk per document), one count takes 0.6 s for 50,000 documents, 3 s for 100,000, 15 s for 200,000 and 33 s for 300,000. So with more than 100,000 matching documents the function refuses with a message instead of running into the client's timeout, and `document_count` in `stats` is null; a listing narrowed to an exact `parent` with fewer documents still works. Qdrant's approximate count is fast at any of these sizes, but its counts can be wrong, so the node uses it only to see whether there are too many. The function needs a Qdrant server of 1.12 or newer and the keyword index on `meta.objectId` that this node creates with a collection. It is not offered, and `document_count` in `stats` is null, on a collection without them, or on one whose strict mode caps the size of a request (`max_query_limit`) at or below its number of points; the node changes neither.
 
 ### `get`
 
@@ -95,7 +95,7 @@ Return the chunks of one document. Takes a required `object_id` and optional `of
 
 ### `stats`
 
-Return the collection's point count as Qdrant reports it, `document_count` (the active documents; null where `list_documents` is not offered), the embedding model name and the vector size.
+Return the collection's point count as Qdrant reports it, `document_count` (the active documents; null where `list_documents` is not offered, with more than 100,000 active documents, or when counting them fails or takes longer than 10 seconds), the embedding model name and the vector size.
 
 ### `upsert`
 
@@ -103,7 +103,7 @@ Add or update documents in the collection.
 
 Each item in the `documents` array requires `content` and `object_id` (used for deduplication) and may include `metadata` (keys `nodeId`/`parent`/`chunkId` are stored; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the position among the chunks sent for that object ID in the call, 0 for the first; an explicit `chunkId` may not repeat within the call), plus optional pre-computed `embedding` and `embedding_model` to skip automatic embedding. Without a pre-computed vector the node's bound embedding provider is used; if none is configured the call fails. Returns `{"success": true, "count": n, "skipped": n}`, with `"was_trashed": [...]` when a document was in the trash.
 
-Each chunk is written under a point ID made from its object ID and chunk ID, so a batch without chunk 0 that repeats a stored chunk number replaces that chunk; chunks written before this keying have random IDs, and such a batch adds a second copy beside them until the object is written again from chunk 0. A batch is written in several requests, not in one transaction, so a write that fails part way can leave old and new chunks of an object mixed. A chunk of a soft-deleted object is written live, and `was_trashed` names the object: each write first asks Qdrant which of its objects are in the trash. Written from chunk 0 the object comes back whole; without chunk 0 its other chunks stay in the trash. When the read of the trash fails, the write goes on and the reply carries `"trash_checked": false` instead.
+Each chunk is written under a point ID made from its object ID and chunk ID, so a batch without chunk 0 that repeats a stored chunk number replaces that chunk; chunks written before this keying have random IDs, and such a batch adds a second copy beside them until the object is written again from chunk 0. A batch is written in several requests, not in one transaction, so a write that fails part way can leave old and new chunks of an object mixed. A chunk of a soft-deleted object is written live, and `was_trashed` names the object: the `upsert` tool first asks Qdrant which of its objects are in the trash, which a write on the `documents` lane does not. Written from chunk 0 the object comes back whole; without chunk 0 its other chunks stay in the trash. When the read of the trash fails, the write goes on and the reply carries `"trash_checked": false` instead.
 
 ### `delete`
 
@@ -117,7 +117,7 @@ Move documents to the trash and back by object ID. Both take a required `object_
 
 ### `purge`
 
-Remove for good the documents of a required, non-empty `object_ids` string array that are still in the trash. This cannot be undone. An ID must match exactly, spaces included. The node sends one filtered delete, which Qdrant runs in order with every other write, so a document restored or written again first stays: `kept` in the reply lists every ID that still has chunks. Returns `{"success": true, "object_ids": [...], "kept": [...]}`.
+Remove for good the documents of a required, non-empty `object_ids` string array that are still in the trash. This cannot be undone. An ID must match exactly, spaces included. The node sends one filtered delete, and Qdrant tests each chunk as it deletes, so on a server without replicas a document restored or written again first stays. On a cluster with replicas that is not guaranteed for a restore or write at the same moment: the node uses Qdrant's default (weak) write ordering, under which replicas may apply overlapping writes in different orders. `kept` in the reply lists every ID that still has chunks. Returns `{"success": true, "object_ids": [...], "kept": [...]}`.
 
 ## Configuration
 

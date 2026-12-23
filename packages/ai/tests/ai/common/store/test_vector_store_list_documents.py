@@ -66,6 +66,13 @@ def test_a_page_with_more_to_follow():
     store.countDocuments.assert_called_once_with(parent=None, deleted=False)
 
 
+def test_a_listing_the_store_refuses_answers_with_its_words():
+    store = make_store(lists_documents=True)
+    store.listDocuments.side_effect = ValueError('too many documents')
+
+    assert Tools(store).list_documents({}) == {'success': False, 'error': 'list_documents: too many documents'}
+
+
 @pytest.mark.parametrize('returned', [2, 1, 0])
 def test_a_last_page_has_no_more(returned):
     store = make_store(lists_documents=True)

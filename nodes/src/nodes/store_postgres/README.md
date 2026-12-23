@@ -142,9 +142,9 @@ When a batch holds an object's chunk 0, the runtime removes that object's
 existing rows and inserts the batch in one transaction; any other chunk replaces
 the rows of its object ID and chunk ID in that transaction. If the write fails,
 the transaction rolls back and the previous rows remain in place. The table has
-no index on `objectId` and no unique key: every write scans the table once to find
-its objects in the trash, and a write with chunks other than chunk 0 scans it once
-more to replace them, so a write takes longer as the table grows. Two writers of
+no index on `objectId` and no unique key: a write scans the table to
+replace the chunks it holds, and the `upsert` tool scans it once more to find its
+objects in the trash, so a write takes longer as the table grows. Two writers of
 the same chunk at the same moment can still leave two rows.
 
 ## Upstream docs

@@ -27,7 +27,7 @@ from depends import depends
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import List, Callable, Dict, Any, Mapping
+from typing import List, Callable, Dict, Iterator, Any, Mapping
 import re
 
 from astrapy import Collection, Database
@@ -430,7 +430,7 @@ class Store(DocumentStoreBase):
         """
         return self._objectPage(objectIds, isDeleted=True)
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> List[str] | None:
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True, reportTrash: bool = False) -> List[str] | None:
         """
         Add document chunks to the document store.
 
@@ -438,9 +438,10 @@ class Store(DocumentStoreBase):
             chunks: The batch to write.
             checkCollection: Create the collection if it is missing and check that the chunks match its
                 embedding model and vector size; createCollection passes False when it writes its control row.
+            reportTrash: Look for the batch's objects in the trash, which costs a request.
 
         Returns:
-            The batch's objects that were in the trash; None when that could not be read.
+            The batch's objects that were in the trash; None when not asked, or when that could not be read.
         """
         if not chunks:
             return []
@@ -454,7 +455,7 @@ class Store(DocumentStoreBase):
         documents: List[Dict] = []
 
         # The objects in the trash, read before anything is replaced, to report them
-        trashed = self.trashedObjects(chunks, self._trashed, _IN_LIMIT)
+        trashed = self.trashedObjects(chunks, self._trashed, _IN_LIMIT) if reportTrash else None
 
         # The objects this batch starts over
         objectIds = self.objectIdsToReplace(chunks)
@@ -526,6 +527,12 @@ class Store(DocumentStoreBase):
         flush()
         return trashed
 
+    @staticmethod
+    def _objectFilters(objectIds: List[str]) -> Iterator[Dict]:
+        """Yield filters that together match every chunk of the given objects, each with a list the Data API takes."""
+        for start in range(0, len(objectIds), _IN_LIMIT):
+            yield {'meta.objectId': {'$in': objectIds[start : start + _IN_LIMIT]}}
+
     def remove(self, objectIds: List[str]) -> None:
         """
         Delete all documents with a matching objectIds from the document store.
@@ -535,11 +542,8 @@ class Store(DocumentStoreBase):
         if not self._doesCollectionExist():
             return
 
-        # Build a filter for an object id
-        filter_objectId = {'meta.objectId': {'$in': objectIds}}
-
-        collection = self.collection
-        collection.delete_many(filter_objectId)
+        for objectFilter in self._objectFilters(objectIds):
+            self.collection.delete_many(objectFilter)
         return
 
     def removeTrashed(self, objectIds: List[str]) -> List[str]:
@@ -559,9 +563,8 @@ class Store(DocumentStoreBase):
         if not self._doesCollectionExist():
             return []
 
-        for start in range(0, len(objectIds), _IN_LIMIT):
-            batch = objectIds[start : start + _IN_LIMIT]
-            self.collection.delete_many({'meta.objectId': {'$in': batch}, 'meta.isDeleted': True})
+        for objectFilter in self._objectFilters(objectIds):
+            self.collection.delete_many({**objectFilter, 'meta.isDeleted': True})
         return self.objectsFound(objectIds, self._objectPage, _IN_LIMIT)
 
     def markDeleted(self, objectIds: List[str]) -> None:
@@ -575,12 +578,8 @@ class Store(DocumentStoreBase):
         if not self._doesCollectionExist():
             return
 
-        # Build a filter for an object id
-        filter_objectId = {'meta.objectId': {'$in': objectIds}}
-
-        # Set all the objects with the given objectId to true
-        collection = self.collection
-        collection.update_many(filter_objectId, {'$set': {'meta.isDeleted': True}})
+        for objectFilter in self._objectFilters(objectIds):
+            self.collection.update_many(objectFilter, {'$set': {'meta.isDeleted': True}})
         return
 
     def markActive(self, objectIds: List[str]) -> None:
@@ -594,12 +593,8 @@ class Store(DocumentStoreBase):
         if not self._doesCollectionExist():
             return
 
-        # Build a filter for an object id
-        filter_objectId = {'meta.objectId': {'$in': objectIds}}
-
-        # Set all the objects with the given objectId to true
-        collection = self.collection
-        collection.update_many(filter_objectId, {'$set': {'meta.isDeleted': False}})
+        for objectFilter in self._objectFilters(objectIds):
+            self.collection.update_many(objectFilter, {'$set': {'meta.isDeleted': False}})
         return
 
     # Since chunks are returned in any order, and a single objectId

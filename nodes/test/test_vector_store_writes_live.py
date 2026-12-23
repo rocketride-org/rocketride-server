@@ -351,7 +351,7 @@ def test_a_chunk_added_to_a_trashed_object_is_live_and_leaves_the_others_in_the_
     store.addChunks([_doc('a', chunk_id) for chunk_id in range(3)])
     store.markDeleted(['a'])
 
-    assert store.addChunks([_doc('a', 1, 'again')]) == ['a']
+    assert store.addChunks([_doc('a', 1, 'again')], reportTrash=True) == ['a']
     assert _states(raw, table) == [
         ('a', 0, 'original', True),
         ('a', 1, 'again', False),
