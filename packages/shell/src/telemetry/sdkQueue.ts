@@ -424,8 +424,8 @@ export class SdkQueue {
 		}
 	}
 
-	/** Remove the mirror from storage. Never throws. */
-	private clearMirror(): void {
+	/** Remove the mirror from storage; what waits in memory stays. Never throws. */
+	clearMirror(): void {
 		if (!this.storage) return;
 		try {
 			this.storage.removeItem(HOLD_STORAGE_KEY);

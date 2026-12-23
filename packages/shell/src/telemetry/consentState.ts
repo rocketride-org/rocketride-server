@@ -106,10 +106,18 @@ export function consentExpiresAt(): number | null {
 	return record?.choice === 'accepted' ? record.at + CONSENT_TTL_MS : null;
 }
 
-/** Follow another tab's decision or withdrawal (its storage event). Installed once, by the TelemetryHost. */
+/**
+ * Follow another tab's decision or withdrawal (its storage event), or one a page restored from the
+ * back-forward cache slept through. Installed once, by the TelemetryHost.
+ */
 export function watchConsentStorage(): void {
 	window.addEventListener('storage', (e) => {
 		if (e.key === null || e.key === CONSENT_KEY) {
+			consentStore.reload();
+		}
+	});
+	window.addEventListener('pageshow', (e) => {
+		if (e.persisted) {
 			consentStore.reload();
 		}
 	});

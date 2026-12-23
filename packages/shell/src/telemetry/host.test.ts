@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { Identity, type IdentityMode } from './identity.ts';
 import { appReporter, clearTelemetryOnSignOut, getReporter, initTelemetryHost, knownSignedOutForTests, loadTransportForTests, markTelemetrySignedIn, resetTelemetryHostForTests, setPageActive, setTelemetryIdentity, shellReporter, telemetryAppStamp, dropTelemetryHold, peekQueuedCaptures, trackConsentShown } from './host.ts';
 import { HOLD_STORAGE_KEY } from './sdkQueue.ts';
+import { consentStore, withdrawConsent } from './consentState.ts';
 import { resetDevGateForTests } from '../util/devGate.ts';
 
 /** Run `fn` with the given globals installed, restoring the originals after. */
@@ -408,6 +409,24 @@ for (const [label, nav] of [['DNT', { doNotTrack: '1' }], ['GPC', { globalPrivac
 		assert.deepEqual(left.cookies, ['other']);
 	});
 }
+
+test('a withdrawal before the transport chunk is in removes the held events and PostHog storage at once', async (t) => {
+	consentStore.decide('accepted');
+	t.after(() => consentStore.reload());
+	const local = store([...PH_LOCAL, 'rr_consent_v1']);
+	const tab = store(PH_SESSION);
+	const { win } = page({ localStorage: local.storage, sessionStorage: tab.storage });
+	await withGlobals({ window: win, document: Object.assign(cookieDoc([]).doc, { addEventListener: () => {} }), sessionStorage: tab.storage, localStorage: local.storage, navigator: {} }, () => {
+		resetTelemetryHostForTests();
+		initTelemetryHost({ key: 'phc_x', host: 'https://e.example.test', consentSource: 'stored' });
+		shellReporter()('cta:click', {});
+		assert.ok(tab.data.has(HOLD_STORAGE_KEY));
+		withdrawConsent();
+		assert.deepEqual([...local.data.keys(), ...tab.data.keys()], ['rr_consent_v1']);
+		assert.equal(peekQueuedCaptures().length, 1, 'the event itself still goes out, without storage');
+	});
+	resetTelemetryHostForTests();
+});
 
 test('without a privacy signal a disabled boot leaves PostHog storage alone', async () => {
 	// the host-consent branch: disabled at boot like the signal branch, but no signal
