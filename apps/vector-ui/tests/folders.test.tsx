@@ -84,7 +84,7 @@ describe('the folder rail', () => {
 		await press('short.txt');
 		assert.deepEqual(asked().at(-1), { parent: 'docs/short.txt', offset: 0, limit: 100 });
 		await press('docs');
-		assert.ok(!entries().includes('short.txt'));
+		assert.deepEqual(entries().slice(3), ['docs', 'long.txt']);
 	});
 
 	it('shows no row of the last path while another is read, nor when that fails', async () => {
@@ -189,9 +189,9 @@ describe('the filter over the rows', () => {
 	});
 
 	it('takes a document without a path', async () => {
-		world.answer = () => ({ success: true, documents: [{ object_id: 'id-a', parent: null, chunk_count: 1 }], total: 1, offset: 0, has_more: false });
+		world.answer = () => ({ success: true, documents: [{ object_id: 'Id-A', parent: null, chunk_count: 1 }], total: 1, offset: 0, has_more: false });
 		await openDocuments();
-		await type(field(), 'ID-');
+		await type(field(), 'id-a');
 		assert.equal(rows().length, 1);
 	});
 });
