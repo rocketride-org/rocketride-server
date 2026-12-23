@@ -168,6 +168,12 @@ comments, and PostgreSQL dollar-quoted bodies, so a semicolon inside any of
 those is not a separator. Each dialect's own rules apply: MySQL needs
 whitespace after `--` before it is a comment (`SELECT 1--2` is arithmetic),
 and a `$tag$` that continues an identifier opens no PostgreSQL dollar quote.
+The text inside MySQL's `/*! … */` and MariaDB's `/*M! … */` executable
+comments is code, because the server runs it; a database whose dialect
+could not be probed reads it as code too. PostgreSQL ends a `--` comment at a
+bare carriage return. ClickHouse takes `--`, `//`, `# ` and `#!` line
+comments (any other `#` is code), nests block comments, and reads a
+`$tag$ … $tag$` heredoc as a string when its closing tag follows.
 MySQL's `DELIMITER` directive is **not**
 supported: a buffer that changes the terminator mid-file splits wrongly, so
 run stored-routine definitions through the MySQL client instead.
@@ -182,16 +188,19 @@ not run`.
 
 For the same reason `BEGIN`, `COMMIT` and `ROLLBACK` are refused before
 anything is sent: `Transaction statements have no effect here: each
-statement runs and commits on its own.` The node does have a transaction
+statement runs and commits on its own.` The other spellings are refused the
+same way: `SAVEPOINT`, `RELEASE`, `SET autocommit`, PostgreSQL's `ABORT`,
+`END` and `PREPARE TRANSACTION`, and MySQL's `XA …` and `SET @@autocommit`.
+The node does have a transaction
 surface (`begin` / `commit` / `rollback` with a session id), but SQL
 Explorer does not use it, and transaction control that quietly does nothing
 would be worse than a refusal.
 
 One statement can also arrive twice. If the pipeline task restarts while a
 statement is in flight, a statement the app classifies as a read may be
-sent once more; a write never is. The classification is by text, so a read
-that changes something — `SELECT … INTO`, a `nextval` or another
-volatile function — counts as a read here and can be re-sent.
+sent once more; a write never is. `SELECT … INTO` counts as a write. The
+classification is by text, so a read that changes something — a `nextval`
+or another volatile function — counts as a read here and can be re-sent.
 
 ### The row limit
 
@@ -221,6 +230,13 @@ return every order belonging to those ten customers. The line describes the
 RESULT, not the text. Choose **200** or **1000** to have a limit appended to
 the outer query, or move the `LIMIT` to the top level, to bound what comes
 back.
+
+A `SELECT … INTO` (a new table, a file or variables) returns no rows, so it
+goes out as typed with `no limit applied`. On ClickHouse, and on a
+database whose dialect could not be probed, a per-group `LIMIT n BY` is not
+the statement's limit: the header's `LIMIT` follows it. There the limit is
+also inserted in front of a trailing `SETTINGS` or `FORMAT` clause, since
+ClickHouse rejects a `LIMIT` after either.
 
 A statement that ENDS in a locking clause — `FOR UPDATE`, `FOR NO KEY
 UPDATE`, `FOR SHARE`, `FOR KEY SHARE` or MySQL's `LOCK IN SHARE MODE` — gets
@@ -258,8 +274,9 @@ server to report.
 
 A locking clause that sits behind a `#` on the same line is left alone: the
 statement goes out exactly as typed and the line reads `no limit applied`.
-`#` starts a comment in MySQL only, so on any other database — including one
-whose dialect could not be probed — the app cannot tell a commented-out `# for
+Only MySQL (and ClickHouse, for `# ` and `#!`) reads `#` as a comment, so on
+any other database — including one whose dialect could not be probed — the
+app cannot tell a commented-out `# for
 update` from a real clause, and moving the limit in front of it would lift the
 clause out of the comment. On a PostgreSQL database this also costs the
 limit on a statement that uses `#` as an operator on that line — and, on a
@@ -318,8 +335,18 @@ is never flagged, inside a clause or out.
 
 `EXPLAIN ANALYZE` runs the statement it describes rather than only planning
 it, so it is checked as that statement: `EXPLAIN ANALYZE DELETE FROM orders`
-is asked about like the `DELETE` it would run. A plain `EXPLAIN` runs
-nothing and is never asked about.
+is asked about like the `DELETE` it would run, and so are the `ANALYSE`
+spelling and MySQL's `DESCRIBE ANALYZE` or `DESC ANALYZE`. A plain `EXPLAIN`
+runs nothing and is never asked about.
+
+Each MySQL `/*! … */` or MariaDB `/*M! … */` executable comment is read both
+ways here, as code and as a comment, because which one runs depends on the
+server and its version, and the app asks if any mix of readings calls for it
+(past four such comments in one statement, only all-code and all-comment):
+`DELETE FROM orders /*M!100100 WHERE id = 1 */` is asked about, since MySQL
+skips that comment and deletes every row. The price is one extra
+confirmation for a bounded statement such as `DELETE FROM t /*!50000 WHERE
+id = 1 */`.
 
 Read that sentence literally. The check reads the statement text; it never
 consults the database, does not know what a `WHERE` clause actually matches,

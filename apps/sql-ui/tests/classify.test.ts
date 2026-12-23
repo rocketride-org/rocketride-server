@@ -156,6 +156,37 @@ describe('classifyStatement', () => {
 	});
 });
 
+describe('classifyStatement — SELECT INTO and other transaction spellings', () => {
+	const expectKind = (kind: StatementKind, cases: [string, SqlDialect][]) => {
+		for (const [sql, dialect] of cases) assert.equal(classifyStatement(sql, dialect), kind, `${dialect}: ${sql}`);
+	};
+
+	it('SELECT INTO: a SELECT that fills a table, a file or variables is a write', () => {
+		expectKind('write', [
+			['SELECT * INTO orders_backup FROM orders', 'postgres'],
+			['WITH r AS (SELECT 1) SELECT * INTO t FROM r', 'postgres'],
+			["SELECT * FROM orders INTO OUTFILE '/tmp/o.csv'", 'mysql'],
+		]);
+		expectKind('read', [["SELECT 'into' AS w", 'unknown']]);
+	});
+
+	it('ABORT/END/XA: each dialect\'s other transaction-control spellings are tx', () => {
+		expectKind('tx', [
+			['ABORT', 'postgres'],
+			['ABORT', 'unknown'],
+			['END', 'postgres'],
+			['END WORK AND NO CHAIN', 'postgres'],
+			["PREPARE TRANSACTION 'x'", 'postgres'],
+			["XA START 'x'", 'mysql'],
+			["XA COMMIT 'x'", 'unknown'],
+			['SET @@session.autocommit = 0', 'mysql'],
+			['/*!40101 START TRANSACTION */', 'mysql'],
+			['/*M!100000 START TRANSACTION */', 'mysql'],
+		]);
+		expectKind('other', [['END', 'unknown'], ["SET @@sql_mode = ''", 'mysql']]);
+	});
+});
+
 // =============================================================================
 // PATTERN CHECK
 // =============================================================================
@@ -255,6 +286,18 @@ describe('patternCheck', () => {
 		assert.deepEqual(patternCheck('DELETE FROM t whereX'), { kind: 'DELETE without WHERE' });
 		assert.equal(patternCheck('DELETE FROM t WHERE id = 1'), null);
 	});
+
+	it('asks when either reading of a /*! */ or /*M! */ comment, code or comment, needs it', () => {
+		// MySQL skips /*M! */, and either server skips a newer version's /*! */
+		assert.deepEqual(patternCheck('DELETE FROM w /*M!100100 WHERE n = 1 */', 'mysql'), { kind: 'DELETE without WHERE' });
+		assert.deepEqual(patternCheck('UPDATE w SET n = 0 /*!99999 WHERE n = 1 */', 'unknown'), { kind: 'UPDATE without WHERE' });
+		assert.deepEqual(patternCheck('/*!50000 DROP TABLE w */', 'mysql'), { kind: 'DROP' });
+		assert.equal(patternCheck('DELETE FROM w /*M!100100 IGNORE */ WHERE n = 1', 'mysql'), null);
+		// one comment runs and the other is skipped
+		assert.deepEqual(patternCheck('/*!50000 DELETE FROM w */ /*!99999 WHERE n = 1 */', 'mysql'), { kind: 'DELETE without WHERE' });
+		// too many comments to mix: the all-comment reading is still judged
+		assert.deepEqual(patternCheck(`DELETE FROM w /*M!100100 WHERE n = 1 */${' /*!40000 */'.repeat(8)}`, 'mysql'), { kind: 'DELETE without WHERE' });
+	});
 });
 
 // =============================================================================
@@ -311,6 +354,14 @@ describe('patternCheck — EXPLAIN', () => {
 		// nothing.
 		assert.equal(classifyStatement('EXPLAIN ANALYZE DELETE FROM orders'), 'write');
 		assert.notEqual(patternCheck('EXPLAIN ANALYZE DELETE FROM orders'), null);
+	});
+
+	it('ANALYSE, DESCRIBE ANALYZE and DESC ANALYZE: each is the statement it runs', () => {
+		assert.equal(classifyStatement('EXPLAIN ANALYSE DELETE FROM orders', 'postgres'), 'write');
+		assert.deepEqual(patternCheck('EXPLAIN ANALYSE DELETE FROM orders', 'postgres'), { kind: 'DELETE without WHERE' });
+		assert.equal(classifyStatement('DESCRIBE ANALYZE DELETE FROM orders', 'mysql'), 'write');
+		assert.deepEqual(patternCheck('DESC ANALYZE UPDATE orders SET x = 1', 'mysql'), { kind: 'UPDATE without WHERE' });
+		assert.equal(classifyStatement('DESCRIBE orders', 'mysql'), 'read');
 	});
 });
 

@@ -50,7 +50,7 @@
 // =============================================================================
 
 import type { SqlDialect } from '../connect';
-import { codeOnly, hasTopLevelKeyword, keywordSites, stripSqlComments } from './split';
+import { codeOnly, executableCommentCount, hasTopLevelKeyword, keywordSites, stripSqlComments } from './split';
 import type { KeywordSite } from './split';
 
 // =============================================================================
@@ -61,7 +61,8 @@ import type { KeywordSite } from './split';
  * What a statement does, by text pattern.
  *
  * - `read` — returns rows and changes nothing (SELECT, SHOW, EXPLAIN, DESCRIBE).
- * - `write` — changes rows (INSERT, UPDATE, DELETE, REPLACE, MERGE, TRUNCATE).
+ * - `write` — changes rows (INSERT, UPDATE, DELETE, REPLACE, MERGE, TRUNCATE),
+ *   or sends a SELECT's rows into a table, a file or variables (`SELECT ... INTO`).
  * - `ddl` — changes the schema (CREATE, ALTER, DROP, RENAME).
  * - `tx` — transaction control, which has no effect through this app's
  *   per-call autocommit execution path.
@@ -97,11 +98,24 @@ const TX_LEADERS = /^(begin|start\s+transaction|commit|rollback|savepoint|releas
 /** `SET` forms that are transaction control rather than a session variable. */
 const TX_SET = /^set\s+(?:session\s+|global\s+|local\s+)?(?:autocommit|transaction)\b/i;
 
+/** PostgreSQL's `ABORT` and `PREPARE TRANSACTION`. */
+const TX_POSTGRES = /^(?:abort|prepare\s+transaction)\b/i;
+
+/** PostgreSQL's `END [WORK | TRANSACTION] [AND [NO] CHAIN]`; elsewhere a lone END closes a compound statement. */
+const TX_POSTGRES_END = /^end(?:\s+(?:work|transaction))?(?:\s+and\s+(?:no\s+)?chain)?$/i;
+
+/** MySQL's XA statements and `SET @@[scope.]autocommit`. */
+const TX_MYSQL = /^(?:xa\s+(?:start|begin|end|prepare|commit|rollback|recover)\b|set\s+@@(?:(?:session|global|local)\.)?autocommit\b)/i;
+
+/** `EXPLAIN` and MySQL's synonyms for it, `DESCRIBE` and `DESC`. */
+const EXPLAIN_LEADER = /^(?:explain|describe|desc)\b/i;
+
 /**
  * The `EXPLAIN` prefix: the keyword, an optional parenthesised option list, and
- * any bare option words before the statement being explained.
+ * any bare option words before the statement being explained. A `DESCRIBE`
+ * that carries no ANALYZE (a table, or a plan only) stays a read.
  */
-const EXPLAIN_PREFIX = /^explain\s*(?:\([^)]*\)\s*)?(?:(?:analyz[se]|verbose|extended|partitions|costs|buffers|settings|summary|timing|wal|format\s*=?\s*\w+)\s+)*/i;
+const EXPLAIN_PREFIX = /^(?:explain|describe|desc)\s*(?:\([^)]*\)\s*)?(?:(?:analy[sz]e|verbose|extended|partitions|costs|buffers|settings|summary|timing|wal|format\s*=?\s*\w+)\s+)*/i;
 
 /**
  * Data-modifying keywords that can appear inside a CTE chain.
@@ -111,6 +125,19 @@ const EXPLAIN_PREFIX = /^explain\s*(?:\([^)]*\)\s*)?(?:(?:analyz[se]|verbose|ext
  * unbounded under a meta line that says otherwise.
  */
 export const CTE_WRITE_WORDS = ['insert', 'update', 'delete', 'merge', 'replace'];
+
+/**
+ * Whether a read-led statement sends its rows into a table, a file or
+ * variables (`SELECT ... INTO`): an `into` in code, at any depth. Shared with
+ * the row-limit rule in `batch.ts`.
+ *
+ * @param sql - The statement.
+ * @param dialect - The engine dialect.
+ * @returns True when the statement carries an INTO in code.
+ */
+export function selectsInto(sql: string, dialect: SqlDialect = 'unknown'): boolean {
+	return keywordSites(sql, ['into'], dialect).length > 0;
+}
 
 /**
  * Keywords that can lead a statement, whether it is the one a `WITH` chain
@@ -138,6 +165,9 @@ const CTE_BODY = /^\s*as\s*(?:(?:not\s+)?materialized\s*)?\(/i;
  */
 const CTE_MUTATIONS = ['update', 'delete'];
 
+/** Executable comments judged in every mix of code and comment (2^n readings). */
+const MAX_MIXED_COMMENTS = 4;
+
 // =============================================================================
 // HELPERS
 // =============================================================================
@@ -148,10 +178,11 @@ const CTE_MUTATIONS = ['update', 'delete'];
  *
  * @param sql - The statement text.
  * @param dialect - The engine dialect.
+ * @param asComment - Bit k set drops the k-th `/*! *\/` or `/*M! *\/` comment too; -1 drops all.
  * @returns The comment-free text, trimmed.
  */
-function normalize(sql: string, dialect: SqlDialect): string {
-	return stripSqlComments(sql, dialect).replace(/^[\s(]+/, '').trim();
+function normalize(sql: string, dialect: SqlDialect, asComment = 0): string {
+	return stripSqlComments(sql, dialect, asComment).replace(/^[\s(]+/, '').trim();
 }
 
 /**
@@ -229,20 +260,23 @@ export function classifyStatement(sql: string, dialect: SqlDialect = 'unknown'):
 	if (!head) return 'other';
 
 	// EXPLAIN: read, UNLESS it is an ANALYZE form, which runs the statement.
-	if (/^explain\b/i.test(head)) {
+	if (EXPLAIN_LEADER.test(head)) {
 		const prefix = EXPLAIN_PREFIX.exec(head)?.[0] ?? 'explain';
 		const inner = head.slice(prefix.length).trim();
 		if (!/\banaly[sz]e\b/i.test(prefix)) return 'read';
-		if (!inner || /^explain\b/i.test(inner)) return 'read';
+		if (!inner || EXPLAIN_LEADER.test(inner)) return 'read';
 		return classifyStatement(inner, dialect);
 	}
 
 	if (TX_SET.test(head)) return 'tx';
 	if (TX_LEADERS.test(head)) return 'tx';
-	if (READ_LEADERS.test(head)) return 'read';
+	if ((dialect === 'postgres' || dialect === 'unknown') && TX_POSTGRES.test(head)) return 'tx';
+	if (dialect === 'postgres' && TX_POSTGRES_END.test(head)) return 'tx';
+	if ((dialect === 'mysql' || dialect === 'unknown') && TX_MYSQL.test(head)) return 'tx';
+	if (READ_LEADERS.test(head)) return /^select\b/i.test(head) && selectsInto(head, dialect) ? 'write' : 'read';
 	if (WRITE_LEADERS.test(head)) return 'write';
 	if (DDL_LEADERS.test(head)) return 'ddl';
-	if (/^with\b/i.test(head)) return keywordSites(head, CTE_WRITE_WORDS, dialect).length > 0 ? 'write' : 'read';
+	if (/^with\b/i.test(head)) return keywordSites(head, CTE_WRITE_WORDS, dialect).length > 0 || selectsInto(head, dialect) ? 'write' : 'read';
 	return 'other';
 }
 
@@ -297,23 +331,47 @@ export function classifyStatement(sql: string, dialect: SqlDialect = 'unknown'):
  *   top-level MERGE is not confirmed either.
  * - Nothing here knows what the database will do with triggers or cascades.
  *
+ * Each `/*! *\/` or `/*M! *\/` comment is judged both ways, as code and as a
+ * comment, in every mix, and the first finding is reported: MySQL skips
+ * `/*M! *\/`, and either server skips a `/*!NNNNN *\/` written for a newer
+ * version, so a WHERE that exists only inside one may not run. Past
+ * {@link MAX_MIXED_COMMENTS} such comments only the two uniform readings, all
+ * code and all comment, are judged.
+ *
  * @param sql - One statement.
  * @param dialect - The engine dialect.
  * @returns The finding, or null when nothing matched.
  */
 export function patternCheck(sql: string, dialect: SqlDialect = 'unknown'): PatternFinding | null {
-	const head = normalize(sql, dialect);
+	const count = executableCommentCount(sql, dialect);
+	// Mask 0 is all code. Too many comments to mix: all code, then all comment (-1).
+	const masks = count > MAX_MIXED_COMMENTS ? [0, -1] : Array.from({ length: 2 ** count }, (_, mask) => mask);
+	for (const mask of masks) {
+		const finding = patternIn(normalize(sql, dialect, mask), dialect);
+		if (finding) return finding;
+	}
+	return null;
+}
+
+/**
+ * The pattern check on one reading of a statement.
+ *
+ * @param head - The statement, comment-free ({@link normalize}).
+ * @param dialect - The engine dialect.
+ * @returns The finding, or null when nothing matched.
+ */
+function patternIn(head: string, dialect: SqlDialect): PatternFinding | null {
 	if (!head) return null;
 
 	// EXPLAIN ANALYZE RUNS the statement it describes, and every call here
 	// commits on its own, so the prefix is peeled exactly as
 	// `classifyStatement` peels it and the check is made on what would really
 	// run. A plain EXPLAIN runs nothing and is never a finding.
-	if (/^explain\b/i.test(head)) {
+	if (EXPLAIN_LEADER.test(head)) {
 		const prefix = EXPLAIN_PREFIX.exec(head)?.[0] ?? 'explain';
 		if (!/\banaly[sz]e\b/i.test(prefix)) return null;
 		const inner = head.slice(prefix.length).trim();
-		if (!inner || /^explain\b/i.test(inner)) return null;
+		if (!inner || EXPLAIN_LEADER.test(inner)) return null;
 		return patternCheck(inner, dialect);
 	}
 
