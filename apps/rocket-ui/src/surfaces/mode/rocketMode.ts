@@ -22,7 +22,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { typedPrefs, usePref, useWorkspace } from 'shell';
+import { typedPrefs, usePref, useViewportSize, useWorkspace } from 'shell';
 import { appPrefsStore } from '../devtools/devToolPins';
 
 /** Rocket Builder's two modes. */
@@ -30,6 +30,9 @@ export type RocketMode = 'coder' | 'builder';
 
 /** The mode's key in the app's prefs partition. */
 export const ROCKET_MODE_KEY = 'rocketMode';
+
+/** The shell's COMPACT_BREAKPOINT_PX, which its API does not export: below it the sidebar is a drawer. */
+const COMPACT_PX = 1024;
 
 /** The typed view of the one key this module owns. */
 interface RocketModePrefs {
@@ -82,4 +85,16 @@ export function useRocketMode(): RocketModeState {
 
 	const setMode = useCallback((mode: RocketMode) => store.set(ROCKET_MODE_KEY, mode), [store]);
 	return { mode: rocketModeOf(raw), ready: readyStore === store, setMode };
+}
+
+/**
+ * Whether Builder's stage layout shows: Builder mode in a window with room for a chat and an app side by side.
+ * Where the shell's sidebar is a drawer, Builder keeps the split layout.
+ *
+ * @returns False in Coder mode.
+ */
+export function useBuilderLayout(): boolean {
+	const { mode } = useRocketMode();
+	const { w } = useViewportSize();
+	return mode === 'builder' && w >= COMPACT_PX;
 }

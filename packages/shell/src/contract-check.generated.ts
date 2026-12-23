@@ -1138,8 +1138,10 @@ import type { ITaskStatus as Frozen_ITaskStatus } from '../contract/versions/v0'
 import type { ITaskStatus as Current_ITaskStatus } from './api';
 import type { IFlowData as Frozen_IFlowData } from '../contract/versions/v0';
 import type { IFlowData as Current_IFlowData } from './api';
-import type { ClientAppManifestEntry as Frozen_ClientAppManifestEntry } from '../contract/versions/v3';
-import type { ClientAppManifestEntry as Current_ClientAppManifestEntry } from './api';
+import type { ChatVariant as Frozen_ChatVariant } from '../contract/versions/v3';
+import type { ChatVariant as Current_ChatVariant } from './api';
+import type { ChatAvatarRenderer as Frozen_ChatAvatarRenderer } from '../contract/versions/v3';
+import type { ChatAvatarRenderer as Current_ChatAvatarRenderer } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
@@ -2274,5 +2276,7 @@ const _t_ITaskStatus: Frozen_ITaskStatus = {} as Current_ITaskStatus;
 void _t_ITaskStatus;
 const _t_IFlowData: Frozen_IFlowData = {} as Current_IFlowData;
 void _t_IFlowData;
-const _t_ClientAppManifestEntry: Frozen_ClientAppManifestEntry = {} as Current_ClientAppManifestEntry;
-void _t_ClientAppManifestEntry;
+const _t_ChatVariant: Frozen_ChatVariant = {} as Current_ChatVariant;
+void _t_ChatVariant;
+const _t_ChatAvatarRenderer: Frozen_ChatAvatarRenderer = {} as Current_ChatAvatarRenderer;
+void _t_ChatAvatarRenderer;
