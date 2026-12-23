@@ -8,7 +8,7 @@
 // =============================================================================
 //
 // No box and no divider: the tile's icon, the name, one line of description,
-// then the maker and at most one status, and one quiet button on the right
+// then whose it is (the viewer's or their workspace's) and at most one status, and one quiet button on the right
 // (Add, Open, the price or Requested). Pressing anywhere else on the row
 // opens the listing.
 
@@ -38,7 +38,7 @@ export interface IPartsRowProps {
 	tone: 'ink' | 'paper';
 	/** Whether the entry is an agent. */
 	agent: boolean;
-	/** "You" on the viewer's own publication, else empty. */
+	/** "You" or "Your workspace" (`makerWords`), else empty. */
 	maker: string;
 	/** The one status, if any. */
 	status?: IRowStatus | null;

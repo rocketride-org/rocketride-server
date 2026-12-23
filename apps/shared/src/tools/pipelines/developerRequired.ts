@@ -335,6 +335,8 @@ export function publicNameProblem(name: string): string {
 	if (!trimmed) return 'Enter a public name.';
 	if (trimmed.length > PUBLIC_NAME_MAX) return `Use ${PUBLIC_NAME_MAX} characters or fewer.`;
 	if (DEFAULT_WORKSPACE_NAME_RE.test(trimmed)) return 'Use your own name or your studio\u2019s.';
+	// The server shows the developer id in place of such a name
+	if (trimmed.toLowerCase().replace(/[^a-z]/g, '').includes('rocketride')) return 'Only RocketRide publishes under that name.';
 	return '';
 }
 

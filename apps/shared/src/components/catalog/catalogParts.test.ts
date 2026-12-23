@@ -117,8 +117,9 @@ test('search results ignore the switch, split by the Desktop, names that start w
 	assert.deepEqual(searchResults(added, 'notes', new Set(['zeta.notes'])).cat.map((e) => e.id), ['zeta.notes', 'zeta.planner']);
 });
 
-test('a row names no publisher, only the viewer', () => {
+test('a row names no publisher, only the viewer and their workspace', () => {
 	const chat = { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', publisher: 'acme', publisherName: 'Acme Tools' } as PartsEntry;
 	assert.equal(makerWords(chat), '');
 	assert.equal(makerWords({ ...chat, rung: 'personal' }), 'You');
+	assert.equal(makerWords({ ...chat, rung: 'org' }), 'Your workspace');
 });
