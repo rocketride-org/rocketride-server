@@ -382,8 +382,11 @@ def test_a_persistent_client_never_sends_a_refused_key_again():
     finally:
         loop.close()
 
-    # One auth in all, over every socket the client opened
-    assert [key for socket in _ServerSocket.instances for key in socket.auths] == ['rr_bad']
+    # One auth in all, and the reconnect's handshake carries no key
+    assert [(socket.headers, socket.auths) for socket in _ServerSocket.instances] == [
+        ({'Authorization': 'Bearer rr_bad'}, ['rr_bad']),
+        (None, []),
+    ]
 
 
 def test_logout_gives_up_on_a_silent_server_after_5_s():

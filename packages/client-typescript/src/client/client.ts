@@ -845,7 +845,7 @@ export class RocketRideClient extends DAPClient {
 	private _setEnvKey?: string;
 	// A probe (getServerInfo) never signs in, so its socket carries no key, whatever the environment holds
 	private _probe = false;
-	/** The key the client holds was given for another address: no socket opened here carries it until a login here is accepted. */
+	/** The key the client holds was given for another address, or refused here: no socket carries it until a login is accepted. */
 	private _keyElsewhere = false;
 	/** The userToken a login earned with the key its socket's handshake carried: a later login with it is the same account, so it keeps that socket. */
 	private _handshakeToken?: { transport: TransportWebSocket; token: string };
@@ -1572,6 +1572,7 @@ export class RocketRideClient extends DAPClient {
 				this._connectResult = undefined;
 				if (error instanceof AuthenticationException) {
 					this._desiredState = 'attached';
+					this._keyElsewhere = true;
 				} else if (operation.transport && this._transport === operation.transport) {
 					await this._discardTransport(operation.transport, 'Login failed');
 				}
