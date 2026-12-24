@@ -125,7 +125,15 @@ from ai.credentials.credential_types import (
     credential_types,
     load_credential_types,
 )
-from ai.credentials.keyring import AccountRef, KeyringOff, clean_name, is_internal_type, keyring_backend
+from ai.credentials.keyring import (
+    AccountRef,
+    CredentialsError,
+    CredentialsFileError,
+    KeyringOff,
+    clean_name,
+    is_internal_type,
+    keyring_backend,
+)
 from ai.common.scopes import (
     allows,
     allows_some,
@@ -1665,6 +1673,14 @@ async def look_up(
         raise CredentialMissing(node_id, decl, SIGN_IN_NEEDED, **found)
     if account.status != 'active':
         raise CredentialMissing(node_id, decl, CONNECTION_DISABLED, **found)
+    # A connection whose sealed secret no longer opens (a seal copied from another row, or damaged) cannot run
+    # the node: refused here, at start, rather than when the node first asks for its secret. Its owner fixes it
+    # by entering the secret again, so it is said as SIGN_IN_NEEDED: the connection is not disabled. The check is
+    # looked up on the backend's class, so an object that answers every name (a recording fake) is not taken for
+    # a backend that can open a seal
+    seal_opens = getattr(type(backend), 'seal_opens', None)
+    if callable(seal_opens) and not await asyncio.to_thread(seal_opens, backend, account.row_id):
+        raise CredentialMissing(node_id, decl, SIGN_IN_NEEDED, **found)
     mismatch = match_problem(decl, account, stored)
     if mismatch is not None:
         raise CredentialMissing(node_id, decl, CONNECTION_MISMATCH, mismatch=mismatch, **found)
@@ -2138,6 +2154,12 @@ async def connection_id_of(row_id: str) -> Optional[str]:
     return await asyncio.get_running_loop().run_in_executor(None, method, row_id)
 
 
+def _auth_required(missing: List[Dict[str, Any]]) -> TaskError:
+    """Build the ``TASK_AUTH_REQUIRED`` refusal naming every node that cannot run (each entry's ``text``)."""
+    nodes = ', '.join(node_refusal(entry) for entry in missing)
+    return TaskError(TaskError.AUTH_REQUIRED, f'The pipeline needs a credential for {nodes}', missing=missing)
+
+
 async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
     """
     Resolve every node with a credential: its connection, its scopes and the value its config carries (spec §5).
@@ -2229,6 +2251,23 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
     levels = await run_levels(control) if resolved_nodes else ()
     seen = await levels_seen(told) if own and resolved_nodes else frozenset()
 
+    keyring_warned = False
+
+    def _warn_keyring(exc: CredentialsError) -> None:
+        nonlocal keyring_warned
+        if keyring_warned:
+            return
+        keyring_warned = True
+        detail = str(exc) if isinstance(exc, CredentialsFileError) else type(exc).__name__
+        warning(f'Server keyring unavailable while starting {control.control_id!r}: {detail}')
+
+    def keyring_fault(exc: CredentialsError, node_id: str, decl: CredentialDecl, stored: Mapping[str, Any]) -> None:
+        # A keyring that cannot be read (its file or its key file) is the server's fault, said to anyone as
+        # NO_KEYRING ("did not answer"); the fault's own words, which name host paths, go to the server log only
+        _warn_keyring(exc)
+        entry = CredentialMissing(node_id, decl, NO_KEYRING, name=connection_name(node_id, stored)).entry
+        missing.append({'node': node_id, 'title': titles[node_id], **entry})
+
     for node_id, decl, scopes, value, stored in resolved_nodes:
         # Step 6: the connection the node's name finds, kept with its scopes and value as one record. On another
         # person's run every outcome but what the .pipe or the server says to anyone is the one entry, and so is a
@@ -2243,23 +2282,32 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
                 entry = dict(exc.entry)
             missing.append({'node': node_id, 'title': titles[node_id], **entry})
             continue
+        except CredentialsError as exc:
+            keyring_fault(exc, node_id, decl, stored)
+            continue
         credentials[node_id] = NodeCredential(account, scopes, value)
 
     # Step 7: one refusal naming every node that cannot run, so a client asks for them together. Each entry
     # carries its own sentence (``text``), the very words the message joins
     if missing:
-        nodes = ', '.join(node_refusal(entry) for entry in missing)
-        raise TaskError(TaskError.AUTH_REQUIRED, f'The pipeline needs a credential for {nodes}', missing=missing)
+        raise _auth_required(missing)
 
     # The connection each node runs on, by an id that is the row's alone and no secret (R377):
     # a node keys its own state by it (db_hotdata's scratch database per connection). Asked
     # once no node is missing, so a keyring that cannot say (a file keyring whose key cannot
     # be read) never hides the refusal above; it fails the run on its own
+    declared = {node_id: (decl, stored) for node_id, decl, _, _, stored in resolved_nodes}
     for node_id, resolved in list(credentials.items()):
-        connection = await connection_id_of(resolved.account.row_id)
+        try:
+            connection = await connection_id_of(resolved.account.row_id)
+        except CredentialsError as exc:
+            keyring_fault(exc, node_id, *declared[node_id])
+            continue
         if connection is not None:
             value = with_connection(resolved.value, connection, resolved.account)
             credentials[node_id] = NodeCredential(resolved.account, resolved.scopes, value)
+    if missing:
+        raise _auth_required(missing)
 
     # Step 8: every node's record at once, as a new dict. Each node's scopes lie within what the connection its
     # name found allows (Step 6, ``look_up``)

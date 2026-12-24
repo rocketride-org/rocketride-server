@@ -619,6 +619,29 @@ CONST_KEPT_CONNECTION = (
 )
 
 
+#: The ``reason`` a run's stop and its ``TASK_ENGINE_UNAVAILABLE`` carry when a
+#: connection it holds was disabled or deleted.
+CONST_CONNECTION_REVOKED_REASON = 'connection revoked'
+
+#: Cap on remembered connection-revoked control snapshots, so follow-up calls
+#: after teardown still receive a coded refusal without unbounded growth.
+_MAX_CONNECTION_REVOKED = 512
+
+
+@dataclass(frozen=True)
+class _RevokedControl:
+    """Identity snapshot of a control stopped for a revoked connection."""
+
+    address: str
+    engine_key: str
+    owner_kind: str
+    owner_id: str
+    run_kind: str
+    teamId: str
+    orgId: str
+    caller_id: str
+
+
 def _revoked_cause(reason: str, address: str) -> str:
     """
     The start of the refusal a revoked control gets, by why it was revoked.
@@ -1295,6 +1318,7 @@ class TaskServer(DAPBase):
         # connection it was handed still reaches it (_stop_engine_now, connection_changed)
         self._engines_stopping: Set[TaskEngine] = set()
         self._engine_unavailable: Dict[str, Tuple[str, str]] = {}  # Control key -> (engineKey, reason)
+        self._connection_revoked_controls: OrderedDict[str, _RevokedControl] = OrderedDict()
         # Which control each live request tree belongs to, by wire traceId (plan 7.5)
         self.trace_owners = TraceOwners()
         # Deployments whose holds were released (disabled/removed), by the monotonic
@@ -2078,7 +2102,14 @@ class TaskServer(DAPBase):
             raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
         return control
 
-    def control_by_id(self, control_id: Any, account_info: AccountInfo, require: Optional[str] = None) -> TaskControl:
+    def control_by_id(
+        self,
+        control_id: Any,
+        account_info: AccountInfo,
+        require: Optional[str] = None,
+        *,
+        allow_connection_revoked: bool = False,
+    ) -> TaskControl:
         """
         The control a client names by its id, re-checked against the caller (plan section 1).
 
@@ -2116,15 +2147,24 @@ class TaskServer(DAPBase):
 
         # Step 2: the registry hit, then the caller: a foreign or unknown id
         # reads the same, message and code
+        revoked_map = getattr(self, '_connection_revoked_controls', None)
         control = self._task_control.get(control_id)
         if control is None:
+            revoked = revoked_map.get(control_id) if revoked_map is not None else None
+            if revoked is not None:
+                try:
+                    self._verify_control(revoked, account_info, require)
+                except PermissionError as exc:
+                    raise TaskPermissionDenied('Access denied: not your control, or it no longer exists') from exc
+                check_endpoint_scope(getattr(account_info, 'endpoints', None), revoked.address)
+                raise self._connection_revoked_error(revoked)
             raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
         try:
             self._verify_control(control, account_info, require)
         except PermissionError as exc:
             raise TaskPermissionDenied('Access denied: not your control, or it no longer exists') from exc
         check_endpoint_scope(getattr(account_info, 'endpoints', None), control.address)
-        return self._check_engine_available(control)
+        return self._check_engine_available(control, allow_connection_revoked=allow_connection_revoked)
 
     # ==== Resolution: the one entry of every address-taking verb (plan 3.2) =====
 
@@ -3427,7 +3467,7 @@ class TaskServer(DAPBase):
             rungsTried=tried,
         )
 
-    def _check_engine_available(self, control: TaskControl) -> TaskControl:
+    def _check_engine_available(self, control: TaskControl, *, allow_connection_revoked: bool = False) -> TaskControl:
         """
         Tell a holder, once, that an operator stopped its engine.
 
@@ -3449,6 +3489,12 @@ class TaskServer(DAPBase):
             TaskError: TASK_ENGINE_UNAVAILABLE with ``address``, ``engineKey``
                 and ``reason``.
         """
+        if not allow_connection_revoked:
+            revoked_map = getattr(self, '_connection_revoked_controls', None)
+            if revoked_map is not None:
+                revoked_conn = revoked_map.get(control.key)
+                if revoked_conn is not None:
+                    raise self._connection_revoked_error(revoked_conn)
         told = self._engine_unavailable.get(control.key)
         if told is None:
             # A deployment revoked, or a team or org of the run deleted, after
@@ -5865,7 +5911,9 @@ class TaskServer(DAPBase):
             ends = revoked and own_row
             # Steps 1 to 3: its IGlobals released on a running engine and, on a revocation, the control ended
             engine = control.task
-            reached = self._release_and_end(control, ends=ends, reason='connection revoked', _pending=_pending)
+            reached = self._release_and_end(
+                control, ends=ends, reason=CONST_CONNECTION_REVOKED_REASON, _pending=_pending
+            )
             if reached is None:
                 continue
             running, starting = reached
@@ -5933,6 +5981,39 @@ class TaskServer(DAPBase):
             self._engines_stopping.discard(engine)
         return list(self._engines_stopping)
 
+    def _note_connection_revoked(self, control: TaskControl) -> None:
+        """Record a stopped control's identity so follow-up calls receive a coded revocation refusal."""
+        revoked_map = getattr(self, '_connection_revoked_controls', None)
+        if revoked_map is None:
+            revoked_map = OrderedDict()
+            self._connection_revoked_controls = revoked_map
+        engine = getattr(control, 'task', None)
+        revoked_map[control.key] = _RevokedControl(
+            address=str(getattr(control, 'address', '') or ''),
+            engine_key=str(getattr(engine, 'engine_key', '') or ''),
+            owner_kind=str(getattr(control, 'owner_kind', '') or ''),
+            owner_id=str(getattr(control, 'owner_id', '') or ''),
+            run_kind=str(getattr(control, 'run_kind', 'dev') or 'dev'),
+            teamId=str(getattr(control, 'teamId', '') or ''),
+            orgId=str(getattr(control, 'orgId', '') or ''),
+            caller_id=str(getattr(control, 'caller_id', '') or ''),
+        )
+        revoked_map.move_to_end(control.key)
+        while len(revoked_map) > _MAX_CONNECTION_REVOKED:
+            revoked_map.popitem(last=False)
+
+    @staticmethod
+    def _connection_revoked_error(revoked: _RevokedControl) -> TaskError:
+        """Build the coded refusal for a control stopped because its connection was disabled or deleted."""
+        return TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            f'The run of {revoked.address!r} was stopped because its connection was disabled or deleted; '
+            'choose or enable a connection and start it again',
+            address=revoked.address,
+            engineKey=revoked.engine_key,
+            reason=CONST_CONNECTION_REVOKED_REASON,
+        )
+
     @staticmethod
     def _holds_old_global(control: TaskControl) -> bool:
         """Whether work under way keeps the control's old IGlobal: a self-driven source, or an open binding or pipe."""
@@ -5986,8 +6067,11 @@ class TaskServer(DAPBase):
             if _pending is not None and task is not None:
                 _pending.append(task)
 
-        # Step 3: an end stops the control, whatever its work holds
+        # Step 3: an end stops the control, whatever its work holds. A revocation is noted first, so a call that
+        # lands before (or after) the background stop gets the coded refusal, not a stale or foreign one
         if ends:
+            if reason == CONST_CONNECTION_REVOKED_REASON:
+                self._note_connection_revoked(control)
             self._in_background(self.stop_task(control.key, reason=reason), f'stop of {control.key}')
         return running, starting
 
@@ -9971,9 +10055,12 @@ class TaskServer(DAPBase):
             return True
 
         # Marked before the first await: a restart landing
-        # while this stop runs is refused (_refuse_stopping). A withdrawal's
-        # reason is kept for the openers of its pipes at once: the control
-        # may stay registered until its run has ended
+        # while this stop runs is refused (_refuse_stopping). A revocation is
+        # noted for the coded refusal; a withdrawal's reason is kept for the
+        # openers of its pipes at once: the control may stay registered until
+        # its run has ended
+        if reason == CONST_CONNECTION_REVOKED_REASON:
+            self._note_connection_revoked(control)
         self.note_cut(control, reason)
         control.stopping += 1
         left_to_cleanup = False

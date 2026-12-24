@@ -190,6 +190,19 @@ Each entry is one of:
   the shape only (`validateConfig(syntaxOnly=True)`) still holds a value to it,
   as it holds the value to its type and its bounds. What shape-only mode leaves
   out is a node's own judgements, not the schema's.
+- **`exclusiveMaximumOf`** — a number that must be less than another setting's
+  value, the one rule that reads two settings: `"exclusiveMaximumOf":
+  "chunk_size"` on the chunker's overlap. It names the other setting by its
+  short name (the last part of its path), found among the settings the config
+  reaches, so a leaf inside a selector branch is bounded by its own branch's
+  setting of that name. The engine checks it while the config resolves
+  (validate, publish, start, and a call's parameters) and the node panel before
+  the save, naming both settings and never a value: `"sentence.chunk_overlap"
+  must be < the value of "sentence.chunk_size"`. A value that is not a number
+  is left to its own checks, and a rule naming no setting the config reaches
+  checks nothing, so `nodes/test/test_bound_of.py` fails a rule that names no
+  number beside it. Keep a node's own check of the same rule where it has one:
+  a single node's save runs it too.
 - **`reserved`** — the values a string field may not take, and the sentence
   that says so:
   ```jsonc
@@ -229,7 +242,16 @@ Each entry is one of:
   inline single field (`"items": {"type": "string"}`) names nothing and is
   read the same either way.
 - **`type: "constant"`** — a fixed, non-editable value baked into the schema
-  (e.g. a discriminator field).
+  (e.g. a discriminator field). For a setting, the node always reads the
+  constant. A pipeline may leave it out, store `null` or `""` (both read as
+  nothing stored), or store the constant itself; any other stored value is
+  refused at validate, start and publish, naming the key and the constant,
+  since the node would never read it. A key under a selector branch that is
+  not selected is not checked: it is kept as it is. The root `type` is the
+  exception: it is the engine's key, judged by the checks of a source.
+  Inside a list (a list of constants, or a field of a list's rows) a stored
+  value is held to the constant the same way, but a missing one is not
+  filled in: the node reads the row as stored.
 - **`type: "oauth2"`** — a sign-in grant. It is a field of a sign-in
   connection's form only (the `google` and `microsoft` types, in
   `core/services.common.google.json` and `core/services.common.microsoft.json`),

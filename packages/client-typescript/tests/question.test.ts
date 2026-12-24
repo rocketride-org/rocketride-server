@@ -91,6 +91,7 @@ describe('Question turn mode', () => {
 			content: [{ type: 'tool_result', callId: 'toolu_03', content: 'done', isError: false }],
 		});
 		expect(() => question.addToolResult('unknown', 'x')).toThrow('no tool call');
+		expect(() => question.addToolResult('toolu_03', 'rejected', true)).toThrow('already has a result');
 	});
 
 	it('reads a text entry as a text answer', () => {
