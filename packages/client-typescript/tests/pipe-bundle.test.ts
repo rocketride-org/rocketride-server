@@ -355,6 +355,12 @@ describe('packPipe', () => {
 		expect(packed.store).toEqual({ tagline: 'As written' });
 	});
 
+	it('refuses invalid UTF-8 bytes in a pipe file', () => {
+		const bad = Buffer.concat([Buffer.from('{"schema":2,"components":[],"name":"caf', 'ascii'), Buffer.from([0xe9]), Buffer.from('"}', 'ascii')]);
+		const folder = folderOf('bad-utf8', { 'cafe.pipe': bad });
+		expect(() => packPipe(path.join(folder, 'cafe.pipe'))).toThrow(/cafe\.pipe is not valid JSON:/);
+	});
+
 	it('refuses a missing declared file, a missing referenced file and an upward escape by name', () => {
 		const declared = folderOf('d1', { 'd1.pipe': pipeJson({ icon: 'logo.png' }) });
 		expect(() => packPipe(path.join(declared, 'd1.pipe'))).toThrow(/logo\.png does not exist beside the pipe/);

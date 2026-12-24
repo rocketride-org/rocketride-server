@@ -1363,9 +1363,9 @@ class TestStoreFactory:
 
         assert rocketlib_folder() == Path(tempfile.gettempdir()) / '.rocketlib'
 
-    def test_create_with_env_var(self, tmp_path):
-        """Test creating store from STORE_URL environment variable."""
-        os.environ['RR_STORE_URL'] = f'filesystem://{tmp_path}'
+    def test_create_with_env_var(self, tmp_path, monkeypatch):
+        """Test creating store from RR_STORE_URL environment variable."""
+        monkeypatch.setenv('RR_STORE_URL', f'filesystem://{tmp_path}')
 
         store = Store.create()
 
@@ -1374,12 +1374,9 @@ class TestStoreFactory:
         # The root is stored in the CANONICAL spelling (Windows: \\?\).
         assert store._store._root_path == _os_path(tmp_path.resolve())
 
-        # Cleanup
-        os.environ.pop('RR_STORE_URL', None)
-
-    def test_env_var_expansion_windows(self, tmp_path):
+    def test_env_var_expansion_windows(self, tmp_path, monkeypatch):
         """Test environment variable expansion (Windows style)."""
-        os.environ['TEST_VAR'] = str(tmp_path)
+        monkeypatch.setenv('TEST_VAR', str(tmp_path))
 
         url = 'filesystem://%TEST_VAR%/logs'
         store = Store.create(url=url)
@@ -1388,12 +1385,9 @@ class TestStoreFactory:
         assert isinstance(store._store, FilesystemStore)
         assert str(tmp_path) in str(store._store._root_path)
 
-        # Cleanup
-        os.environ.pop('TEST_VAR', None)
-
-    def test_env_var_expansion_unix(self, tmp_path):
+    def test_env_var_expansion_unix(self, tmp_path, monkeypatch):
         """Test environment variable expansion (Unix style)."""
-        os.environ['TEST_VAR'] = str(tmp_path)
+        monkeypatch.setenv('TEST_VAR', str(tmp_path))
 
         url = 'filesystem://${TEST_VAR}/logs'
         store = Store.create(url=url)
@@ -1401,9 +1395,6 @@ class TestStoreFactory:
         assert isinstance(store, Store)
         assert isinstance(store._store, FilesystemStore)
         assert str(tmp_path) in str(store._store._root_path)
-
-        # Cleanup
-        os.environ.pop('TEST_VAR', None)
 
     def test_tilde_expansion(self):
         """Test tilde expansion to user home directory."""

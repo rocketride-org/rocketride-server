@@ -133,6 +133,10 @@ Each entry is one of:
   Standard constraints also apply:
   `minLength`/`maxLength` for strings, `minimum`/`maximum` and
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
+  As in JSON Schema, an `integer` setting takes a number with no fraction
+  however it is written (`5`, `5.0`, `1e1`), and the node reads it as an int.
+  The pipeline file keeps the number as written: the engine converts it only
+  for the node, and the node panel writes `5` the next time it saves the node.
 - **Empty text** — the `default` stands in for a field left out, outside a list
   only, and never for empty text. A field stored under a branch that is not
   selected is not checked and does not reach the node (in a row of a list, storing
@@ -155,7 +159,9 @@ Each entry is one of:
   `\w`, whose meanings differ between them (spell the characters out as a class
   instead), and anchor it with `^` and `$`: the check is a search, so an
   unanchored pattern also takes any value that merely contains an acceptable
-  part. A test over every pattern every node ships holds all of this.
+  part. `$` is the end of the value in both engines, as in JSON Schema: the
+  engine does not read it as Python's "end, or before a final newline". A test
+  over every pattern every node ships holds all of this.
 
   `patternDescription` says the same form in words, and it is what the person
   reads when the value is refused; without it the refusal prints the pattern

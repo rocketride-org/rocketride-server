@@ -39,6 +39,7 @@ import type { PromptPrefix } from './plan';
 import { cut, done, notesIn, plan, raw, resultsIn, scriptedModel, type ScriptedModel, type Step } from './scripted';
 import { MODEL_CALL_LIMIT_MS, openSession } from './session';
 import { summarize } from './summary';
+import { stepLabel } from './stepLabel';
 
 // =============================================================================
 // FIXTURES
@@ -810,4 +811,15 @@ both('a key in a result, error, prepare error, refusal, late return or user mess
 		assert.ok(seen.request.includes(kept), `the ${kind} reached the model with its words, without the key`);
 	}
 	assert.equal(heard.find((call) => call.late)?.result, 'late with [redacted]', 'the finish rule heard the late return, redacted');
+});
+
+test('stepLabel names the first call that touched the work as going on, and never a secret, a token or an id', () => {
+	const hide = (text: string): string => text.replace(/sk-[a-z0-9]{10,}/g, '[redacted]');
+	assert.equal(stepLabel([{ tool: 'edit_file', args: { path: 'a.ts' } }, { tool: 'read_file', args: { path: 'b.ts' } }]), 'Editing a.ts and 1 more');
+	assert.equal(stepLabel([{ tool: 'memory.peek', args: { ref: 'r1' } }, { tool: 'check_app', args: { app: 'apps/x-ui' } }]), 'Checking apps/x-ui and 1 more');
+	assert.equal(stepLabel([{ tool: 'rocketride_client', args: { method: 'validate', params: [] } }]), 'Checking with validate');
+	assert.equal(stepLabel([{ tool: 'toString', args: {} }]), 'Using toString', 'a tool the model made up');
+	assert.equal(stepLabel([{ tool: 'ask_user', args: { question: 'Which key, sk-abcdefghijkl?' } }], hide), 'Asking you');
+	assert.equal(stepLabel([{ tool: 'read_file', args: { path: 'keys/sk-abcdefghijklmnop.txt' } }], hide), 'Reading a file', 'a target the redaction changes is left out');
+	assert.equal(stepLabel([{ tool: 'deploy_app', args: { task_token: 'tk_secret_run' } }]), 'Deploying an app', 'a token is never named');
 });

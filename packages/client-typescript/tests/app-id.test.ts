@@ -171,7 +171,7 @@ describe.each([
 	])('refuses a pipeline file holding %s before any request', async (literal, words) => {
 		const { client, sent } = recordingClient();
 		const text = `{"schema": 2, "components": [{"id": "a", "config": {"n": ${literal}}}]}`;
-		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => text });
+		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => Buffer.from(text, 'utf-8') });
 
 		const err = await call(client, { filepath: 'odd.pipe' }).catch((e: unknown) => e);
 
@@ -185,10 +185,19 @@ describe.each([
 	it('reads an ordinary pipeline file and sends it unwrapped', async () => {
 		const { client, sent } = recordingClient();
 		const text = JSON.stringify({ pipeline: { ...PIPELINE, components: [{ id: 'a', config: { ratio: 0.5, zero: 0 } }] } });
-		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => text });
+		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => Buffer.from(text, 'utf-8') });
 
 		await call(client, { filepath: 'ok.pipe' });
 
 		expect(sent[0].arguments.pipeline).toEqual({ ...PIPELINE, components: [{ id: 'a', config: { ratio: 0.5, zero: 0 } }] });
+	});
+
+	it('refuses a pipeline file containing invalid UTF-8 bytes before any request', async () => {
+		const { client, sent } = recordingClient();
+		const badBytes = Buffer.concat([Buffer.from('{"schema":2,"name":"caf', 'ascii'), Buffer.from([0xe9]), Buffer.from('"}', 'ascii')]);
+		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => badBytes });
+
+		await expect(call(client, { filepath: 'cp1252.pipe' })).rejects.toThrow(/utf-8/i);
+		expect(sent).toEqual([]);
 	});
 });

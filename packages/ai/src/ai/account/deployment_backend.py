@@ -548,6 +548,10 @@ def delete_block_of(entry: Dict[str, Any], pins: List[Dict[str, Any]]) -> str:
         The refusal sentence, or '' when the version may be deleted.
     """
     version = int(entry.get('version', 0))
+    from ai.account.seed_apps import SEED_COMMENT
+
+    if str(entry.get('comment') or '') == SEED_COMMENT:
+        return f'v{version} is a platform-seeded version and cannot be deleted'
     if pins:
         handles = sorted({audience_handle(dict(pin.get('audience') or {})) for pin in pins})
         return f'v{version} is published to {", ".join(handles)}; unpublish it first'

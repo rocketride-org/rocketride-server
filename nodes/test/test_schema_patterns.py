@@ -160,9 +160,9 @@ def test_no_pattern_uses_a_construct_the_two_engines_read_differently():
     """One text, two engines, so it must mean one thing.
 
     The patterns in this tree spell their whitespace out as a class for exactly this reason rather
-    than writing ``\\s``. The remaining difference the two keep is Python's ``$``, which matches
-    before a final newline where ECMAScript matches only at the end; it cannot be written out of a
-    pattern, so it is pinned in the scope words' own test instead.
+    than writing ``\\s``. Python's ``$``, which matches before a final newline where ECMAScript
+    matches only at the end, is no construct to avoid: the resolver compiles it as the end of the
+    value (``rocketlib.config._schema_pattern``), and the test below holds the two to one verdict.
     """
     for logical_type, key, descriptor in _every_patterned_leaf():
         for construct, why in DIVERGING_CONSTRUCTS.items():
@@ -179,7 +179,11 @@ _CROSS_ENGINE_VALUES = [
     '',
     'a',
     'rr:',
+    'rr:\n',
     'tenant:',
+    'evt',
+    'evt\n',
+    'acct01\n',
     '@org',
     '@me',
     '@team',
@@ -237,11 +241,12 @@ def test_every_pattern_reads_the_same_in_the_panel_engine(tmp_path):
     it cannot explain. Asked rather than reasoned about: the patterns and the values go to node, and
     the verdicts come back to be compared with Python's.
 
-    The one difference the two keep is Python's ``$``, which matches before a final newline where
-    ECMAScript matches only at the end. It cannot be written out of a pattern, so it is allowed here
-    for values ending in a newline, and Python is the more permissive side -- the panel never
-    approves what the resolver refuses. The scope words' own test pins the case.
+    Python's own ``$`` matches before a final newline where ECMAScript matches only at the end, so
+    the resolver does not use it: it compiles each pattern with ``$`` as the end of the value
+    (``_schema_pattern``), and that compile is what is compared here, with no exception.
     """
+    from rocketlib.config import _schema_pattern
+
     node = shutil.which('node')
     if node is None:
         pytest.skip('node is not on PATH, so the panel engine cannot be asked for its verdicts')
@@ -265,14 +270,11 @@ def test_every_pattern_reads_the_same_in_the_panel_engine(tmp_path):
             f'{name}: the panel cannot compile this pattern ({answer.get("error")}), so the form '
             f'it describes is not enforced in the panel at all'
         )
-        compiled = re.compile(pattern)
+        compiled = _schema_pattern(pattern)
         for value, theirs in zip(_CROSS_ENGINE_VALUES, answer['verdicts']):
             ours = compiled.search(value) is not None
-            if ours == theirs:
-                continue
-            assert value.endswith('\n') and ours and not theirs, (
-                f'{name}: Python and the panel disagree about {value!r} '
-                f'(python={ours}, panel={theirs}), and it is not the known newline difference'
+            assert ours == theirs, (
+                f'{name}: the resolver and the panel disagree about {value!r} (resolver={ours}, panel={theirs})'
             )
 
 

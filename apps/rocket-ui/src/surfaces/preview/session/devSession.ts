@@ -77,7 +77,7 @@ import { isTextFile } from './appFiles';
 import { readAppImageDataUri, readAppPackage, readAppText } from './appStore';
 import type { PackageJsonLike } from 'shared/tools/appdev';
 import { fetchPlatformTypeLibs } from './typesFeed';
-import { linkModules, revokeLink, ensureLexer } from './linker';
+import { importInPreview, linkModules, revokeLink, ensureLexer } from './linker';
 import type { LinkModule, LinkResult } from './linker';
 import { linkResolvedDependencies, lockFilePath, relinkDependencies, resolveDependencies } from './deps';
 import type { DependencyResolution, DependencySet } from './deps';
@@ -564,6 +564,7 @@ export class WebDevSession {
 	private readonly errorListeners = new Set<(row: AppErrorRow) => void>();
 	private watchStatus: WatchStatus = { state: 'idle' };
 	private readonly watchListeners = new Set<(status: WatchStatus) => void>();
+	private readonly unbuiltListeners = new Set<() => void>();
 
 	/**
 	 * The working tree as a caching VFS: the FULL inventory (binary assets
@@ -806,6 +807,16 @@ export class WebDevSession {
 		this.setWatch({ state: 'idle' });
 		// step: the files are the user's to run now, so their imports' types are fetched too, from here on live
 		this.acquireTypesOf(this.openSourceTexts());
+	}
+
+	/** Whether the files hold changes the preview does not run yet. */
+	get hasUnbuiltChanges(): boolean {
+		return this.unbuilt;
+	}
+
+	/** The build's status, as the watch feed last said it. */
+	get watch(): WatchStatus {
+		return this.watchStatus;
 	}
 
 	/** Whether the session adopts file changes on its own (false: held, it builds only through an approved catch-up). */
@@ -1390,7 +1401,8 @@ export class WebDevSession {
 
 		// step: a foreign BINARY change never becomes a model — record the
 		// entry (new assets appear in the tree) and drop stale cached bytes;
-		// a binary ICON still re-registers through a rebuild
+		// a binary ICON still re-registers through a rebuild. No other is noted
+		// as unbuilt: no build links binaries
 		if (!isTextFile(path)) {
 			this.vfs.invalidate(path);
 			this.vfs.upsert(path, 'file');
@@ -1429,7 +1441,7 @@ export class WebDevSession {
 		if (!this.previewWindow) return;
 		// step: a session that does not re-render on its own only notes the change; catchUp() builds it
 		if (!this.adoptsOnItsOwn) {
-			this.unbuilt = true;
+			this.noteUnbuilt();
 			return;
 		}
 		if (this.mounted && this.refresh && path.endsWith('.tsx') && path !== ENTRY_PATH && this.lastLink) {
@@ -1445,7 +1457,19 @@ export class WebDevSession {
 	/** Rebuilds for an adopted change, or only notes it on a session that does not re-render on its own. */
 	private async rerender(): Promise<void> {
 		if (this.adoptsOnItsOwn) await this.rebuild();
-		else this.unbuilt = true;
+		else this.noteUnbuilt();
+	}
+
+	/** The files are ahead of what the preview runs. Not said on the watch feed: check_app takes each status there as a build's result. */
+	private noteUnbuilt(): void {
+		this.unbuilt = true;
+		for (const listener of this.unbuiltListeners) listener();
+	}
+
+	/** Calls `listener` when the files get ahead of what the preview runs (hasUnbuiltChanges); the watch feed says when a build starts. */
+	subscribeUnbuilt(listener: () => void): () => void {
+		this.unbuiltListeners.add(listener);
+		return () => this.unbuiltListeners.delete(listener);
 	}
 
 	/** Queues/coalesces a full rebuild from the models as they stand; a relink a reload asked for is dropped, since this build supersedes it. */
@@ -1642,7 +1666,7 @@ export class WebDevSession {
 				}
 			}
 
-			// step: instrument every .tsx module for Fast Refresh in this realm; the rest link as read
+			// step: instrument every .tsx module for Fast Refresh; the rest link as read
 			const linkInputs = new Map<string, LinkModule>();
 			for (const [path, source] of sources) {
 				linkInputs.set(path, this.refresh && path.endsWith('.tsx') ? this.refresh.instrument(source.js, path, source.map, this.sessionId) : source);
@@ -1658,7 +1682,7 @@ export class WebDevSession {
 				modules: linkInputs,
 				entryPath: ENTRY_PATH,
 				scope,
-				cssDocument: win.document,
+				previewWindow: win,
 				resolveDependency: deps.resolve,
 			});
 			// step: a relink's diagnostics belong to the approved files, not the models the editor shows
@@ -1683,7 +1707,14 @@ export class WebDevSession {
 				this.loadedLink = Math.max(this.loadedLink, link);
 				this.poke();
 			};
-			api.registerLocalApp(this.appId, () => import(/* webpackIgnore: true */ entryUrl).then((m: { default?: unknown }) => m.default ?? m).finally(loaded), this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId });
+			api.registerLocalApp(
+				this.appId,
+				() =>
+					importInPreview(win, entryUrl)
+						.then((m) => m.default ?? m)
+						.finally(loaded),
+				this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId }
+			);
 			api.invalidateApp(this.appId);
 			this.revisions++;
 			this.mounted = true;
@@ -1710,7 +1741,8 @@ export class WebDevSession {
 	private async hotSwap(path: string, emitted: { js: string; map?: string }): Promise<boolean> {
 		const last = this.lastLink;
 		const refresh = this.refresh;
-		if (!last || !refresh) return false;
+		const win = this.previewWindow;
+		if (!last || !refresh || !win) return false;
 		try {
 			const instrumented = refresh.instrument(emitted.js, path, emitted.map, this.sessionId);
 			// step: single-module relink against the existing graph
@@ -1726,15 +1758,16 @@ export class WebDevSession {
 				modules: new Map([...this.buildResolutionMap(), ...single]),
 				entryPath: path,
 				preLinked: new Map([...last.moduleUrls].filter(([p]) => p !== path)),
-				scope: (this.previewWindow as unknown as { __rrShellDev: { getShareScope: () => Record<string, unknown> } }).__rrShellDev.getShareScope(),
-				cssDocument: this.previewWindow?.document ?? null,
+				scope: (win as unknown as { __rrShellDev: { getShareScope: () => Record<string, unknown> } }).__rrShellDev.getShareScope(),
+				previewWindow: win,
 				resolveDependency: this.deps?.resolve ?? (() => null),
 			});
-			if (result.errors.length > 0 || !result.entryUrl) {
+			// a rebuild that landed meanwhile replaced the graph this link binds to
+			if (result.errors.length > 0 || !result.entryUrl || this.lastLink !== last) {
 				revokeLink(result.blobUrls);
 				return false;
 			}
-			await import(/* webpackIgnore: true */ result.entryUrl);
+			await importInPreview(win, result.entryUrl);
 			refresh.performRefresh();
 			this.revisions++;
 			this.setWatch({ state: 'ok', durationMs: 0, target: 'hot refresh' });

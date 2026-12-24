@@ -66,6 +66,7 @@ from ai.modules.task.task_credentials import (
     SIGN_IN_NEEDED,
     UNAVAILABLE,
     CredentialDecl,
+    CredentialMissing,
     Mismatch,
     NodeCredential,
     NodeScopes,
@@ -750,6 +751,82 @@ async def test_the_keyring_is_called_off_the_servers_loop(keyring):
 
     assert keyring.called() == ['named']
     assert threading.get_ident() not in keyring.threads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tamper', ['copy-seal', 'name', 'org_id', 'scope_id'])
+async def test_a_connection_whose_seal_fails_or_owner_changed_is_refused(tmp_path, tamper):
+    """Tampering with a connection's seal refuses it at start; with its name, org or owner, the name finds nothing."""
+    from ai.credentials.credentials_file import FileKeyringBackend
+
+    path = tmp_path / 'credentials.json'
+    ring = FileKeyringBackend(str(path))
+    x = ring.create(
+        org_id=ORG,
+        scope_kind='user',
+        scope_id=USER,
+        provider='qdrant',
+        name='row-x',
+        secret=json.dumps({'apikey': 'x'}),
+    )
+    y = ring.create(
+        org_id=ORG,
+        scope_kind='user',
+        scope_id=USER,
+        provider='qdrant',
+        name='row-y',
+        secret=json.dumps({'apikey': 'y'}),
+    )
+    doc = json.loads(path.read_text())
+    rows = {a['id']: a for a in doc['accounts']}
+    if tamper == 'copy-seal':
+        rows[y.id]['nonce'] = rows[x.id]['nonce']
+        rows[y.id]['ciphertext'] = rows[x.id]['ciphertext']
+    elif tamper == 'name':
+        rows[y.id]['name'] = 'row-y-renamed'
+    else:
+        rows[y.id][tamper] = 'someone-else'
+    path.write_text(json.dumps(doc))
+
+    set_keyring_backend(ring)
+    try:
+        with pytest.raises(CredentialMissing) as missing:
+            await look_up(
+                'store_1', CredentialDecl('qdrant'), {'connection': 'row-y'}, None, org_id=ORG, levels=(('user', USER),)
+            )
+        # A seal that no longer opens is fixed by entering the secret again: it needs signing in, it is not disabled
+        assert missing.value.code == (SIGN_IN_NEEDED if tamper == 'copy-seal' else NAME_NOT_FOUND)
+        if tamper == 'copy-seal':
+            assert missing.value.entry['text'] == 'row-y (yours) needs signing in again'
+    finally:
+        set_keyring_backend(None)
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_answers_every_name_is_not_taken_to_check_seals():
+    """An object whose ``__getattr__`` answers any name has no seal check: its active connection is found."""
+
+    class _Answering(_Keyring):
+        def __getattr__(self, method):
+            if method.startswith('__'):
+                raise AttributeError(method)
+
+            def call(**arguments):
+                self.calls.append((method, arguments))
+
+            return call
+
+    ring = _Answering(ROW)
+    set_keyring_backend(ring)
+    try:
+        account = await look_up(
+            'store_1', CredentialDecl('qdrant'), {'connection': WORK}, None, org_id=ORG, levels=(('user', USER),)
+        )
+    finally:
+        set_keyring_backend(None)
+
+    assert account.row_id == ROW.row_id
+    assert ring.called() == ['named']
 
 
 @pytest.mark.asyncio
@@ -2562,6 +2639,37 @@ async def test_no_keyring_on_the_server_is_said_to_anyone(catalog, engines, stor
     assert [entry['reason'] for entry in _entries(refused.value)] == [NO_KEYRING]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('where', ['lookup', 'connection_id'])
+async def test_a_damaged_keyring_refuses_with_auth_required_and_no_host_path(
+    catalog, engines, stores, keyring, monkeypatch, where
+):
+    """A keyring fault becomes TASK_AUTH_REQUIRED (NO_KEYRING) without host paths and logs a server warning."""
+    from ai.credentials.keyring import CredentialsFileError
+    from ai.modules.task import task_credentials
+
+    logged = []
+    monkeypatch.setattr(task_credentials, 'warning', logged.append)
+    path = '/srv/secret-host-path/credentials.key'
+
+    def damaged(*args, **kwargs):
+        raise CredentialsFileError(f'The keyring key file {path} is missing')
+
+    keyring.rows = {TEAM_ROW.row_id: TEAM_ROW}
+    if where == 'lookup':
+        keyring.named = damaged
+    else:
+        keyring.connection_id = damaged
+
+    with pytest.raises(TaskError) as refused:
+        await _team_run(_proxied(), trigger='manual')
+
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    assert path not in str(refused.value)
+    assert [entry['reason'] for entry in _entries(refused.value)] == [NO_KEYRING]
+    assert any('keyring' in msg.lower() and path in msg for msg in logged)
+
+
 #: The team's connection, for another url than the collection the node names.
 TEAM_ELSEWHERE = AccountRef('row-2', 'team', 'qdrant', 'Work', '', {'url': 'https://t.example.com'}, ALLOWED)
 
@@ -2652,3 +2760,20 @@ async def test_a_publication_whose_scheduled_run_is_refused_for_credentials_stil
     control = await sharing._resolve(_proxied(), sharing.ADDRESS, _caller(USER), 'task.data')
     assert control is not None and control.live
     assert control.credentials['store_1'].account == ROW
+
+
+@pytest.mark.asyncio
+async def test_keyless_pipeline_starts_without_loading_credentials_file_module(catalog, engines, monkeypatch):
+    """A server whose credentials_file module cannot load keeps its no-keyring fallback for keyless pipelines."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, 'ai.credentials.credentials_file', None)
+
+    keyless = {
+        'schema': 2,
+        'project_id': 'proj-keyless',
+        'source': 'webhook_1',
+        'components': [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}],
+    }
+    control = await _start(_proxied(), keyless)
+    assert control.live and control.control_id

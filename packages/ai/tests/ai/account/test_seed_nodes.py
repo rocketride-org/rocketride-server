@@ -32,6 +32,7 @@ import glob
 import json
 import os
 import time
+import types
 
 import pytest
 
@@ -489,6 +490,65 @@ def test_a_definition_the_engine_refuses_fails_that_nodes_seed_and_the_rest_are_
         assert [v['version'] for v in _meta(store_dir, node_id)[1]['versions']] == [1]
 
 
+def _echo_with(block):
+    """Echo with a root mode setting, its credentials block given the members of ``block``."""
+    definition = json.loads(json.dumps(ECHO_DEFINITION))
+    definition['propertyDefinitions']['echo.authMode'] = {
+        'type': 'string',
+        'title': 'Sign in with',
+        'default': 'key',
+        'enum': [['key', 'A key'], ['connection', 'A connection']],
+    }
+    definition['properties'] = ['echo.authMode']
+    definition['credentials'].update(block)
+    return json.dumps(definition)
+
+
+#: Blocks the engine takes and every validation refuses (``task_credentials.credential_decl``), with what it says.
+BAD_BLOCKS = [
+    pytest.param({'when': {'noSuchSetting': ['connection']}}, 'no setting of the node', id='when_on_no_setting'),
+    pytest.param({'when': {'authMode': ['bogusMode']}}, 'not one of its values', id='when_outside_the_enum'),
+    pytest.param({'scopes': [{'field': 'noSuchField'}]}, 'which is no setting of the node', id='scope_on_no_setting'),
+    pytest.param(
+        {'scopes': [{'field': 'authMode', 'perCall': True}]}, 'has the unknown member "perCall"', id='scope_per_call'
+    ),
+    pytest.param(
+        {'matches': {'apikey': 'authMode'}}, 'a secret field of the seedecho type', id='matches_a_secret_field'
+    ),
+]
+
+
+@pytest.mark.parametrize('block, says', BAD_BLOCKS)
+def test_a_block_that_breaks_a_server_rule_fails_that_nodes_seed_and_the_rest_are_seeded(env, capsys, block, says):
+    store_dir, seed = env
+    (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with(block))
+
+    _boot()
+
+    assert not os.path.exists(_project_dir(store_dir, ECHO))
+    for node_id in (MAIL, CAL):
+        assert [v['version'] for v in _meta(store_dir, node_id)[1]['versions']] == [1]
+    # The start says which node and why, in the words a run would use
+    failed = [line for line in capsys.readouterr().err.splitlines() if 'seed FAILED' in line and ECHO in line]
+    assert len(failed) == 1 and 'declares its credential wrongly' in failed[0] and says in failed[0]
+
+
+@pytest.mark.parametrize('block, says', BAD_BLOCKS)
+def test_a_block_broken_after_a_good_seed_keeps_the_good_version_bound(env, block, says):
+    store_dir, seed = env
+    (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with({'when': {'authMode': ['connection']}}))
+    _boot()
+    _raw, meta = _meta(store_dir, ECHO)
+    assert [v['version'] for v in meta['versions']] == [1] and meta['publishes']['@public']['version'] == 1
+
+    (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with(block))
+    _boot()
+
+    _raw, meta = _meta(store_dir, ECHO)
+    assert [v['version'] for v in meta['versions']] == [1]
+    assert meta['publishes']['@public']['version'] == 1
+
+
 def test_a_node_this_engine_does_not_offer_is_left_out_and_is_no_failure_of_the_seed(env):
     from ai.account.seed_apps import SYSTEM_ACTOR
 
@@ -928,8 +988,12 @@ def test_a_newer_seed_that_failed_does_not_block_an_older_mints_ok(env):
 def test_seed_lease_serializes_concurrent_renewals_and_waits_before_release(env, monkeypatch):
     """Concurrent renew()/ensure_held() never spuriously lose the lease, and release waits for in-flight renewal."""
     Store.reset()
-    # Long enough that a stalled CI runner does not outlast the lease; it renews every third of this
-    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 3.0)
+    # The short TTL brings the background renewal (every TTL/3, on the event loop's clock) round at once.
+    # The lease's expiry clock stands still: this test is about the order of the renewals, and a runner that
+    # spends the TTL between two of them (a slow store write on macOS) would lose the lease for real (#3531)
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 0.3)
+    frozen = time.time()
+    monkeypatch.setattr(seed_nodes, 'time', types.SimpleNamespace(time=lambda: frozen, monotonic=time.monotonic))
 
     async def run():
         raw = Store.instance().raw_store()

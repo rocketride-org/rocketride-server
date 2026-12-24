@@ -29,13 +29,229 @@
 // importable by the VS Code extension host.
 // =============================================================================
 
+import { introHeader } from '../introHeader';
 import { INTRO_STYLE } from '../introStyle';
 
 /** Tab / panel title. */
 export const INTRO_TITLE = 'Introduction to Apps';
 
+/** The header: the page's title and its one line. */
+const HEADER = introHeader('apps', 'Apps', 'An app is a React UI that RocketRide loads, signs people into, and connects to your pipelines. This page covers making one, what its code looks like, and how it reaches people.');
+
 /** The complete standalone HTML document. */
-export const INTRO_HTML =
-	'<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>RocketRide Apps — An Introduction</title>\n<style>' +
-	INTRO_STYLE +
-	'</style>\n</head>\n<body>\n\n<header class="hero">\n  <div class="inner">\n    <div class="kicker">RocketRide Platform</div>\n    <h1>RocketRide Apps</h1>\n    <p class="lede">\n      A RocketRide app is a web application that runs inside the RocketRide\n      platform shell and puts AI pipelines to work for real users — document\n      processing, chat over your data, agents, dashboards. This page explains\n      what apps are, how people use them, and how they are built and shipped.\n    </p>\n  </div>\n</header>\n\n<div class="wrap">\n\n  <!-- ========================================================== -->\n  <!-- WHAT IS AN APP                                              -->\n  <!-- ========================================================== -->\n\n  <h2>What is a RocketRide app?</h2>\n  <p>\n    Think of the RocketRide platform as three layers working together. A person\n    uses an <strong>app</strong> — a friendly, interactive user interface. The\n    app runs <strong>pipelines</strong> — AI and data workflows that execute on\n    the RocketRide server. Pipelines are assembled from\n    <strong>pipeline components</strong> — a catalog of building blocks for\n    parsing documents, calling language models, searching, storing, and\n    connecting to outside systems.\n  </p>\n\n  <div class="diagram">\n    <div class="flow">\n      <div class="node"><div class="t">Person</div><div class="s">uses</div></div>\n      <div class="arrow">&#8594;</div>\n      <div class="node"><div class="t">App</div><div class="s">React UI in the shell</div></div>\n      <div class="arrow">&#8594;</div>\n      <div class="node"><div class="t">Pipeline</div><div class="s">runs on the server</div></div>\n      <div class="arrow">&#8594;</div>\n      <div class="node"><div class="t">Components</div><div class="s">from the catalog</div></div>\n    </div>\n    <div class="caption">The solution model: each layer has a clean contract with the next.</div>\n  </div>\n\n  <p>\n    Technically, an app is a React application loaded by the\n    <strong>platform shell</strong> — a thin host that provides the frame around\n    every app: the app switcher, sign-in and account management, settings,\n    themes, and a live connection to the RocketRide server. The app itself\n    focuses purely on its own experience; everything platform-shaped is\n    provided for it.\n  </p>\n\n  <div class="grid2">\n    <div class="card">\n      <h4>What apps are for</h4>\n      <p>Turning AI pipelines into products people can actually use: upload a\n      contract and get a summary, chat with a knowledge base, monitor a data\n      feed, review generated reports — without anyone touching code or\n      configuration.</p>\n    </div>\n    <div class="card">\n      <h4>What the shell does for them</h4>\n      <p>Authentication, the server connection, workspace persistence, theming,\n      settings, billing and subscriptions, and a store to discover apps. Apps\n      never handle credentials or manage their own connections.</p>\n    </div>\n  </div>\n\n  <!-- ========================================================== -->\n  <!-- HOW A USER INTERACTS                                        -->\n  <!-- ========================================================== -->\n\n  <h2>How a user experiences an app</h2>\n  <p>\n    A user opens the RocketRide shell in their browser (or inside VS Code),\n    signs in once, and picks an app from the app switcher or the store. The\n    shell draws the consistent frame; the app fills the client area with its\n    own interface.\n  </p>\n\n  <div class="diagram">\n    <div class="shellmock">\n      <div>\n        <span class="zone-label">Sidebar</span>\n        <span class="zone-sub">App switcher, the app\'s navigation, account &amp; theme footer</span>\n      </div>\n      <div class="client">Client area — the app itself</div>\n      <div>\n        <span class="zone-label">Debug</span>\n        <span class="zone-sub">ALT+D event log</span>\n      </div>\n      <div class="status"><span class="dot"></span> Connected &nbsp;&middot;&nbsp; Status bar (connection identity + the app\'s status messages)</div>\n    </div>\n    <div class="caption">The shell\'s screen zones. The app owns the client area and can opt into a sidebar and status bar.</div>\n  </div>\n\n  <h3>The everyday experience</h3>\n  <ul>\n    <li><strong>One sign-in for everything.</strong> The shell handles\n      authentication; every app the user opens already knows who they are.</li>\n    <li><strong>Discover apps in the store.</strong> Public apps have listings\n      with an icon, description, README, and categories. Apps can be free,\n      subscription-based, or paywalled — subscriptions and checkout are handled\n      by the platform.</li>\n    <li><strong>Everything remembers where you left it.</strong> Each app\'s\n      preferences and state persist per user on the server, so the same\n      workspace follows the user across browsers and machines.</li>\n    <li><strong>Settings, not code.</strong> Apps declare user-editable\n      settings (just like a VS Code extension does), and they appear in the\n      shell\'s standard Settings overlay.</li>\n    <li><strong>Themes apply everywhere.</strong> Light and dark palettes flow\n      through every app instantly via shared theme tokens.</li>\n    <li><strong>Live results.</strong> Because pipelines run on the server and\n      stream results back, users see AI output token by token, watch task\n      status update in real time, and can close their laptop without killing a\n      long-running job.</li>\n  </ul>\n\n  <!-- ========================================================== -->\n  <!-- HOW APPS ARE BUILT                                          -->\n  <!-- ========================================================== -->\n\n  <h2>How apps are built</h2>\n  <p>\n    Apps are built by developers in a <strong>RocketRide workspace</strong> —\n    an ordinary project folder with an <code>./apps</code> directory for app\n    projects and a <code>./pipelines</code> directory for pipeline files. The\n    development experience centers on the <strong>App Builder</strong>, a\n    dedicated tool with everything needed to create, preview, package, and\n    ship an app.\n  </p>\n\n  <h3>Creating an app</h3>\n  <p>\n    New apps are always created through the platform\'s scaffold — the App\n    Builder\'s <strong>New App wizard</strong> (or the API, for automation). The\n    wizard asks for a name, a template (Blank or Dashboard), and which frame\n    elements the app wants: a navigation sidebar, a status footer, and\n    document tabs. It then generates a complete, working app with the correct\n    build configuration baked in.\n  </p>\n\n  <h3>The dev loop</h3>\n  <p>\n    Opening an app in the App Builder starts a live development session:\n    dependencies install, a dev server builds the app on every save, and the\n    <strong>Preview</strong> shows the app running inside a real shell session\n    — with device frames for desktop, tablet, and phone. Only the developer\n    sees the in-progress version; a personal <em>dev overlay</em> on the server\n    keeps development invisible to everyone else.\n  </p>\n\n  <div class="table-scroll">\n  <table>\n    <tr><th>App Builder tab</th><th>The question it answers</th></tr>\n    <tr><td><strong>Design</strong></td><td>Does it look and behave right? The live preview with the console docked under it (console output, errors, and events as one log), and a gallery of stock UI components.</td></tr>\n    <tr><td><strong>Package</strong></td><td>How is the app described, built, listed, and reviewed? Side tabs: Identity, Assets, Build, Store (billing mode, plans, store requirements), Requirements (the checklist), and Review (the message thread with the store review team).</td></tr>\n    <tr><td><strong>Deploy</strong></td><td>Which versions exist, and who is served which one?</td></tr>\n  </table>\n  </div>\n\n  <h3>What the code looks like</h3>\n  <p>\n    An app is standard React and TypeScript. Everything platform-provided —\n    layout, hooks, stock UI components, the server connection — is imported\n    from one package, <code>\'shell\'</code>. The app\'s root renders an\n    <code>AppLayout</code> and declares its frame with props:\n  </p>\n\n<pre><code>import { AppLayout, useShellConnection } from \'shell\';\n\nexport default function App() {\n  const { client, isConnected } = useShellConnection();\n  if (!client || !isConnected) return &lt;div&gt;Connecting...&lt;/div&gt;;\n\n  return (\n    &lt;AppLayout sidebar={&lt;Nav /&gt;} showStatus&gt;\n      &lt;MyContent /&gt;\n    &lt;/AppLayout&gt;\n  );\n}</code></pre>\n\n  <p>\n    The shell provides a rich toolkit so apps stay consistent and small:\n    connection and identity hooks, per-user preference and state persistence,\n    a typed platform event bus, a VS Code-style document and file-tree system\n    for file-oriented apps, and a full set of stock UI components — all themed\n    automatically.\n  </p>\n\n  <h3>Putting a pipeline inside an app</h3>\n  <p>\n    This is the heart of most apps. A pipeline is a JSON file with a\n    <code>.pipe</code> extension; the app imports it like any module, starts it\n    through the shared client, and then talks to the running task — sending\n    data, uploading files, or chatting — while streaming results straight into\n    the UI:\n  </p>\n\n<pre><code>import summarizer from \'./summarizer.pipe\';\n\nconst { token } = await client.use({ pipeline: summarizer });\n\nawait client.chat({\n  token,\n  question: \'Summarize the uploaded contract.\',\n  onSSE: async (type, data) =&gt; {\n    setStreamText((prev) =&gt; prev + String(data.text ?? \'\'));\n  },\n});</code></pre>\n\n  <div class="callout">\n    <strong>Every user gets their own pipeline instance.</strong> When an app\n    starts a pipeline, it runs and bills under the signed-in user\'s identity,\n    with their own isolated state. For shared services — one big index, one\n    warm model for a whole team — a pipeline is deployed separately as its own\n    project and the app simply addresses the running task.\n  </div>\n\n  <p>\n    Secrets never ship inside an app. A node that needs a key takes it from\n    the connection it names in its settings, and a\n    <code>${...}</code> in a pipeline is plain text that nothing fills.\n  </p>\n\n  <!-- ========================================================== -->\n  <!-- SHIPPING                                                    -->\n  <!-- ========================================================== -->\n\n  <h2>Shipping: deploy, publish, and the store</h2>\n  <p>\n    RocketRide uses two verbs with precise meanings, and they are worth\n    learning early because they are never interchangeable:\n  </p>\n\n  <div class="grid2">\n    <div class="card">\n      <h4>Deploy</h4>\n      <p>Ship a snapshot of the app\'s <em>source</em> to the server. The server\n      builds it and records the result as the next immutable registry version\n      (v1, v2, v3, ...). Deploying changes nothing a user sees.</p>\n    </div>\n    <div class="card">\n      <h4>Publish</h4>\n      <p>Bind an already-deployed version to an <em>audience</em>. Publishing\n      moves a pointer — it never rebuilds anything. The same verb covers first\n      release, updates, promotion, and instant rollback.</p>\n    </div>\n  </div>\n\n  <p>Audiences are called <strong>rungs</strong>, and there are three:</p>\n\n  <div class="rungs">\n    <div class="rung">\n      <span class="tag">@me</span>\n      <p>Only the developer. The place to try a deployed build exactly as users\n      will receive it.</p>\n    </div>\n    <div class="rung">\n      <span class="tag">@team/&lt;name&gt;</span>\n      <p>A team in the organization. Serves immediately — ideal for internal\n      tools and staged rollouts.</p>\n    </div>\n    <div class="rung">\n      <span class="tag">@public</span>\n      <p>The app store. Adds a human review step: submit a version, converse\n      with the reviewer, and go live on approval.</p>\n    </div>\n  </div>\n\n  <h3>The path from idea to store</h3>\n  <ol class="steps">\n    <li><span class="st">Create</span><span class="sd">Scaffold the app with the New App wizard and shape it in the live preview.</span></li>\n    <li><span class="st">Package</span><span class="sd">Give it a name, description, icon, and README; the readiness checklist confirms it is complete.</span></li>\n    <li><span class="st">Deploy</span><span class="sd">Upload the source; the server builds it into an immutable version with a build log.</span></li>\n    <li><span class="st">Publish to @me, then @team</span><span class="sd">Verify the real deployed build yourself, then share it with the team.</span></li>\n    <li><span class="st">Submit to the store</span><span class="sd">For public apps: complete the store checklist, submit the version for review, and message the review team in the app\'s own conversation thread.</span></li>\n    <li><span class="st">Update and roll back freely</span><span class="sd">New versions deploy alongside old ones; moving an audience between versions is instant, in both directions.</span></li>\n  </ol>\n\n  <p>\n    Because published apps are served from versioned, immutable URLs, two\n    audiences can safely be on different versions at once, rollback takes\n    effect immediately, and nothing ever mutates underneath a user.\n  </p>\n\n  <h3>Identity and trust</h3>\n  <p>\n    Every app id has the form <code>&lt;developerId&gt;.&lt;name&gt;</code> —\n    for example <code>acme.brandy</code>. An organization claims its developer\n    id once and can then only deploy apps inside that namespace, so an app\'s id\n    reliably tells users who published it.\n  </p>\n\n  <!-- ========================================================== -->\n  <!-- VOCABULARY                                                  -->\n  <!-- ========================================================== -->\n\n  <h2>Vocabulary worth keeping straight</h2>\n  <div class="table-scroll">\n  <table>\n    <tr><th>Term</th><th>Means exactly</th><th>Never confuse with</th></tr>\n    <tr><td><strong>deploy</strong></td><td>Version an artifact into the server registry</td><td>publish</td></tr>\n    <tr><td><strong>publish</strong></td><td>Bind a deployed version to a rung</td><td>deploy</td></tr>\n    <tr><td><strong>rung</strong></td><td><code>@me</code>, <code>@team/&lt;name&gt;</code>, <code>@public</code></td><td>organizations (there is no org rung)</td></tr>\n    <tr><td><strong>registry version</strong></td><td>Server-assigned integer (v1, v2, ...)</td><td>the package\'s own semver</td></tr>\n    <tr><td><strong>UI component</strong></td><td>A React component in an app</td><td>pipeline component</td></tr>\n    <tr><td><strong>pipeline component</strong></td><td>A processing node inside a <code>.pipe</code></td><td>UI component</td></tr>\n    <tr><td><strong>task / token</strong></td><td>One running pipeline instance and its handle</td><td>the pipeline definition itself</td></tr>\n    <tr><td><strong>shell</strong></td><td>The platform host that loads apps and owns the frame</td><td>the app itself</td></tr>\n  </table>\n  </div>\n\n  <!-- ========================================================== -->\n  <!-- GETTING STARTED                                             -->\n  <!-- ========================================================== -->\n\n  <h2>Where to go next</h2>\n  <div class="grid2">\n    <div class="card">\n      <h4>Using apps</h4>\n      <p>Open the RocketRide shell, sign in, and browse the store. Installed\n      and subscribed apps appear in your app switcher; each one remembers your\n      preferences and state automatically.</p>\n    </div>\n    <div class="card">\n      <h4>Building apps</h4>\n      <p>Open a RocketRide workspace, run the App Builder\'s New App wizard,\n      and start from the live preview. The full developer guide lives in the\n      workspace docs under <code>.rocketride/docs/</code> —\n      start with <code>ROCKETRIDE_README.md</code>, then\n      <code>ROCKETRIDE_APPS.md</code>.</p>\n    </div>\n  </div>\n\n  <footer>\n    RocketRide Apps — introduction for new users.\n  </footer>\n\n</div>\n\n</body>\n</html>\n';
+export const INTRO_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Introduction to Apps</title>
+<style>${INTRO_STYLE}</style>
+</head>
+<body>
+
+${HEADER}
+
+<div class="wrap">
+
+  <h2>What an app is</h2>
+  <p>
+    An app is a React and TypeScript project. RocketRide loads it in the
+    browser and passes it the signed-in user and a connected client. The app
+    uses that client to start pipelines on the server and show their results.
+  </p>
+
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><div class="t">Person</div><div class="s">in the browser</div></div>
+      <div class="arrow">&#8594;</div>
+      <div class="node"><div class="t">App</div><div class="s">your React UI</div></div>
+      <div class="arrow">&#8594;</div>
+      <div class="node"><div class="t">Pipeline</div><div class="s">runs on the server</div></div>
+      <div class="arrow">&#8594;</div>
+      <div class="node"><div class="t">Nodes</div><div class="s">the steps in a .pipe</div></div>
+    </div>
+  </div>
+
+  <h2>Making an app</h2>
+  <p>
+    Choose <strong>New app</strong> in the Apps sidebar. The form asks for
+    three things:
+  </p>
+  <ul>
+    <li><strong>The frame.</strong> Tick any of <strong>Sidebar</strong>,
+      <strong>Status footer</strong> and <strong>Tabs / Documents</strong>.
+      The picture beside them shows the layout you get.</li>
+    <li><strong>App name.</strong> Starts with a lowercase letter, then
+      letters, digits, underscores and hyphens. It names the folder and
+      becomes part of the app's id.</li>
+    <li><strong>Display name.</strong> What people see.</li>
+  </ul>
+  <p>
+    <strong>Create App</strong> writes a project that runs as it is, in a
+    folder named <code>&lt;app name&gt;-ui</code>:
+  </p>
+
+  <div class="table-scroll">
+  <table>
+    <tr><th>File</th><th>What it is</th></tr>
+    <tr><td><code>src/App.tsx</code></td><td>The root component. Start here.</td></tr>
+    <tr><td><code>src/AppDescriptor.ts</code></td><td>What RocketRide loads: the id, the name and the root component.</td></tr>
+    <tr><td><code>package.json</code></td><td>Dependencies, plus <code>appManifest</code>: id, name, description, icon, README, categories and mode (free by default).</td></tr>
+    <tr><td><code>&lt;app name&gt;.rrapp</code></td><td>Open this file to open the app in the App Builder.</td></tr>
+    <tr><td><code>icon.svg</code>, <code>README.md</code></td><td>Placeholders for the app's tile and its store listing.</td></tr>
+    <tr><td><code>rsbuild.config.mts</code>, <code>tsconfig.json</code>, <code>src/index.ts</code></td><td>Build setup. Leave these alone.</td></tr>
+  </table>
+  </div>
+
+  <h3>Working on it</h3>
+  <p>
+    Save a file and the preview reloads.
+  </p>
+  <ul>
+    <li><strong>Builder mode</strong> (web). Tell the agent what to build. It
+      creates the app and edits its files, and the app runs beside the chat.
+      The bar over the app switches between Desktop and Phone, refreshes, and
+      has <strong>Publish</strong>.</li>
+    <li><strong>Coder mode</strong> (web) and <strong>VS Code</strong>. The
+      app opens in the App Builder, which has three tabs.
+      <strong>Design</strong> is the live preview at Desktop, Tablet or Phone
+      size. <strong>Package</strong> holds the app's Identity, Assets, Build,
+      Store, Requirements and Review. <strong>Deploy</strong> lists versions
+      and who is on which one.</li>
+  </ul>
+
+  <h2>What the code looks like</h2>
+  <p>
+    The root component gets <code>isConnected</code> and
+    <code>identity</code> as props and returns an <code>AppLayout</code>.
+    The frame you ticked in the form is two props on it,
+    <code>sidebar</code> and <code>showStatus</code>, so you can change it
+    later.
+  </p>
+
+<pre><code>import React from 'react';
+import type { ShellAppProps } from 'shell';
+import { AppLayout } from 'shell';
+
+const App: React.FC&lt;ShellAppProps&gt; = ({ isConnected, identity }) =&gt; (
+  &lt;AppLayout showStatus&gt;
+    &lt;h1&gt;Daybook&lt;/h1&gt;
+    &lt;p&gt;Connected: {isConnected ? 'yes' : 'no'}&lt;/p&gt;
+    &lt;p&gt;User: {identity?.displayName ?? 'not signed in'}&lt;/p&gt;
+  &lt;/AppLayout&gt;
+);
+
+export default App;</code></pre>
+
+  <h3>Calling a pipeline</h3>
+  <p>
+    A pipeline is a <code>.pipe</code> file, which is JSON. The scaffold's
+    build lets you import one. Get the client from
+    <code>useShellConnection()</code>, start the pipeline with
+    <code>use()</code>, and keep the token it returns for the calls that
+    follow.
+  </p>
+
+<pre><code>import { useShellConnection } from 'shell';
+import { Question } from 'rocketride';
+import summarizer from './summarizer.pipe';
+
+// inside a component
+const { client, isConnected } = useShellConnection();
+
+async function ask(text: string) {
+  if (!client || !isConnected) return;
+  const { token } = await client.use({ pipeline: summarizer, useExisting: true });
+
+  const question = new Question();
+  question.addQuestion(text);
+  return client.chat({ token, question });
+}</code></pre>
+
+  <p>
+    <code>chat()</code> is for a pipeline that starts with a chat source. For
+    other sources, send data with <code>client.send(token, data)</code> or
+    files with <code>client.sendFiles(files, token)</code>.
+  </p>
+
+  <h2>Deploy and publish</h2>
+  <p>
+    Getting an app to people takes two steps, on the <strong>Deploy</strong>
+    tab. In Builder mode, <strong>Publish</strong> over the app opens the
+    same view.
+  </p>
+
+  <div class="grid2">
+    <div class="card">
+      <h4>Deploy</h4>
+      <p>Packs the app's source and sends it to the server, which builds it as
+      the next version: v1, v2, v3. A version never changes after that.
+      Nobody sees it yet. If the build fails, the version's card opens the
+      build log.</p>
+    </div>
+    <div class="card">
+      <h4>Publish</h4>
+      <p>Points an audience at one deployed version. A first release, an
+      update and a rollback are all this one move, and nothing is rebuilt.
+      Two audiences can be on different versions.</p>
+    </div>
+  </div>
+
+  <p>
+    <strong>Publish to&hellip;</strong> on a version card lists the audiences
+    you can choose:
+  </p>
+
+  <div class="table-scroll">
+  <table>
+    <tr><th>Audience</th><th>Who gets the app</th></tr>
+    <tr><td><strong>Me</strong></td><td>Only you. Use it to try the deployed build.</td></tr>
+    <tr><td><strong>A team</strong></td><td>One row for each of your teams, by name.</td></tr>
+    <tr><td><strong>Org: every member</strong></td><td>Your whole organization. Only org admins see this row.</td></tr>
+    <tr><td><strong>Public: the app store</strong></td><td>Anyone, through the store.</td></tr>
+  </table>
+  </div>
+
+  <p>
+    Before it publishes, the confirmation lists the connections the version
+    uses and any the audience is missing. <strong>Where this app is
+    live</strong> shows each audience and its version.
+    <strong>Unpublish</strong> stops serving the app to one audience and
+    keeps every version. A version can be deleted once no audience is on it
+    and it is not in review.
+  </p>
+
+  <h3>The store</h3>
+  <p>
+    A store listing needs a description, and at least one pricing plan unless
+    its Mode on Package &gt; Store is Free. Package &gt; Requirements checks
+    both.
+  </p>
+  <p>
+    Where the server reviews store apps, a version must be approved before
+    the store row opens. <strong>Submit for review</strong> is offered on the
+    newest version only, and <strong>Withdraw</strong> cancels it. Messages
+    with the reviewers are in Package &gt; Review. Publishing to Me, a team
+    or the organization never waits on review.
+  </p>
+
+  <h3>The app's id</h3>
+  <p>
+    A deployed app is named <code>&lt;developerId&gt;.&lt;app name&gt;</code>,
+    for example <code>acme.daybook</code>. The developer id belongs to your
+    organization and an org admin registers it. The files carry the app name
+    only, and the developer id is attached at deploy, so you can create and
+    preview an app before the id exists. Deploying needs it.
+  </p>
+
+  <h3>More detail</h3>
+  <p>
+    The full guide is <code>.rocketride/docs/ROCKETRIDE_APPS.md</code> in
+    the workspace.
+  </p>
+
+</div>
+
+</body>
+</html>
+`;

@@ -1550,3 +1550,58 @@ def test_a_malformed_revision_is_corrupt_and_named(ring, path, value):
     with pytest.raises(CredentialsFileError) as caught:
         ring.list()
     assert str(caught.value) == f'The keyring file {path} is corrupt: account 0 has no valid revision'
+
+
+def test_crash_left_temp_files_are_swept_on_start_and_on_next_write(path):
+    """Leftover .credentials.json.*.tmp and .credentials.key.*.tmp files are removed on startup and on write."""
+    folder = os.path.dirname(path)
+    ring = FileKeyringBackend(path)
+    created = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+
+    # Plant crash-left temp files for both the keyring and its key, plus an unrelated file
+    # and a sibling backend's live temp file whose basename starts with credentials.json.
+    json_tmp = os.path.join(folder, '.credentials.json.crash1.tmp')
+    key_tmp = os.path.join(folder, '.credentials.key.crash2.tmp')
+    sibling_tmp = os.path.join(folder, '.credentials.json.backup.live1234.tmp')
+    unrelated = os.path.join(folder, '.other.tmp')
+    for target in (json_tmp, key_tmp, sibling_tmp, unrelated):
+        with open(target, 'wb') as f:
+            f.write(b'leftover')
+
+    # Swept on fresh startup (without needing a write)
+    restarted = FileKeyringBackend(path)
+    assert not os.path.exists(json_tmp)
+    assert not os.path.exists(key_tmp)
+    assert os.path.exists(sibling_tmp)
+    assert os.path.exists(unrelated)
+
+    # Plant again while running: swept on the next write under the exclusive lock
+    with open(json_tmp, 'wb') as f:
+        f.write(b'leftover-again')
+    restarted.delete(created.id, org_id=ORG)
+    assert not os.path.exists(json_tmp)
+    assert os.path.exists(sibling_tmp)
+    assert os.path.exists(unrelated)
+
+
+def test_startup_temp_sweep_skips_without_blocking_when_lock_is_busy(path):
+    """Constructor skips the startup temp-file sweep rather than blocking when another writer holds the lock."""
+    from ai.credentials.credentials_file import _exclusive
+
+    folder = os.path.dirname(path)
+    ring = FileKeyringBackend(path)
+    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+
+    in_flight_tmp = os.path.join(folder, '.credentials.json.busy1234.tmp')
+    with open(in_flight_tmp, 'wb') as f:
+        f.write(b'in-flight')
+
+    # Hold the exclusive lock file as another writer would; constructor must return immediately and leave the temp file.
+    with _exclusive(path + '.lock', path):
+        concurrent = FileKeyringBackend(path)
+        assert concurrent.path == os.path.abspath(path)
+        assert os.path.exists(in_flight_tmp)
+
+    # Once the lock is released, a fresh startup sweeps it cleanly.
+    FileKeyringBackend(path)
+    assert not os.path.exists(in_flight_tmp)

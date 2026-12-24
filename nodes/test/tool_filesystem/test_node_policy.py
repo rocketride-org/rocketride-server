@@ -261,3 +261,10 @@ def test_the_tool_definition_never_writes_through_the_sink_without_its_write_swi
     with pytest.raises(ValueError, match='write access is not enabled'):
         call._sink_write(b'd', 'report.txt')
     call.files.write.assert_not_called()
+
+
+def test_the_source_definition_starts_without_parameters_in_conn_config():
+    """The scan source renders with an empty filter connConfig; beginGlobal must not require parameters.path."""
+    control = control_for('rocketride.filestore_source', {})
+    assert control.policy.allow_write is False
+    assert control.policy.allow_delete is False

@@ -295,20 +295,86 @@ def test_the_reference_nodes_beginGlobal_runs_on_an_IGlobal(channel):
     assert arguments['correlationId'] == 'cid-build', "the BUILDING request's binding"
 
 
-def test_an_iglobal_asked_after_its_build_has_no_binding_to_borrow(channel):
-    """The engine clears the building binding when beginGlobal returns."""
+def test_an_engine_level_iglobal_sends_no_binding(channel):
+    """An IGlobal built with no binding (self-driven source) sends no correlationId."""
 
     class _Node(IGlobalBase):
         def __init__(self):
             self.glb = SimpleNamespace(id='llm_1', connConfig={})
 
+        def beginGlobal(self):  # noqa: N802
+            self.server.credentials('openai')
+
     node = _Node()
     node._rr_node = 'llm_1'
-    node._rr_binding = None  # as the engine leaves it after the build
+    node._rr_binding = None
 
-    node.server.credentials('openai')
+    node.beginGlobal()
 
-    assert 'correlationId' not in channel[0][1], 'no binding rather than one that has ended'
+    assert 'correlationId' not in channel[0][1]
+
+
+def test_super_beginGlobal_keeps_binding_for_subclass_fetch(channel):
+    """Calling super().beginGlobal() must not clear _rr_binding before the subclass finishes."""
+
+    class _Base(IGlobalBase):
+        def __init__(self):
+            self.glb = SimpleNamespace(id='llm_1', connConfig={})
+
+        def beginGlobal(self):  # noqa: N802
+            pass
+
+    class _Sub(_Base):
+        def beginGlobal(self):  # noqa: N802
+            super().beginGlobal()
+            self.server.credentials('openai')
+
+    node = _Sub()
+    node._rr_node = 'llm_1'
+    node._rr_binding = 'cid-super'
+
+    node.beginGlobal()
+
+    assert channel[0][1]['correlationId'] == 'cid-super'
+    with pytest.raises(CredentialUnavailable) as raised:
+        node.server.credentials('openai')
+    assert raised.value.code == 'no_node'
+
+
+@pytest.mark.parametrize('override,fail', [(True, False), (True, True), (False, False)])
+def test_a_request_built_iglobal_cannot_fetch_after_beginGlobal(channel, override, fail):
+    """A late call from an IGlobal built by a request must not fall back to engine-level work."""
+
+    class _Base(IGlobalBase):
+        def __init__(self):
+            self.glb = SimpleNamespace(id='llm_1', connConfig={})
+
+    if override:
+
+        class _Node(_Base):
+            def beginGlobal(self):  # noqa: N802
+                self.server.credentials('openai')
+                if fail:
+                    raise RuntimeError('boom')
+    else:
+        _Node = _Base
+
+    node = _Node()
+    node._rr_node = 'llm_1'
+    node._rr_binding = 'cid-build'
+
+    if fail:
+        with pytest.raises(RuntimeError, match='boom'):
+            node.beginGlobal()
+    else:
+        node.beginGlobal()
+
+    sent_before = len(channel)
+    with pytest.raises(CredentialUnavailable) as raised:
+        node.server.credentials('openai')
+
+    assert raised.value.code == 'no_node'
+    assert len(channel) == sent_before
 
 
 def test_an_instance_asks_for_its_own_binding(channel):

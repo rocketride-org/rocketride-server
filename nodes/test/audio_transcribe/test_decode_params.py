@@ -208,8 +208,8 @@ def test_zero_is_kept_on_every_other_vad_key():
 def test_types_match_what_vadoptions_declares():
     """CTranslate2 wants an int beam size, so the schema declares integers and the resolver enforces them.
 
-    JSON does not distinguish 5 from 5.0; the node no longer casts, a stored 5.0
-    is a config error rather than a silently coerced value.
+    JSON does not distinguish 5 from 5.0, so the resolver reads a whole-number float as
+    the integer it is and hands the node an int; a fraction is still a config error.
     """
     definitions = _definitions()
     for name in ('beam_size', 'vad_min_silence_duration_ms', 'vad_speech_pad_ms', 'chunk_duration'):
@@ -219,8 +219,11 @@ def test_types_match_what_vadoptions_declares():
     assert isinstance(kw['beam_size'], int)
     assert isinstance(kw['vad_parameters']['min_silence_duration_ms'], int)
 
+    kw = _decode_kwargs({'beam_size': 5.0})
+    assert kw['beam_size'] == 5 and type(kw['beam_size']) is int
+
     with pytest.raises(ConfigError, match='"beam_size" expects integer'):
-        _decode_kwargs({'beam_size': 5.0})
+        _decode_kwargs({'beam_size': 5.5})
 
 
 # -----------------------------------------------------------------------------

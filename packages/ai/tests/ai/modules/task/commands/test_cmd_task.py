@@ -514,7 +514,7 @@ async def test_on_terminate_allows_unscoped_owner_after_org_switch_via_real_auth
     )
     server = TaskServer.__new__(TaskServer)
     server._task_control = {own_control.key: own_control, team_control.key: team_control}
-    server._check_engine_available = lambda control: control
+    server._check_engine_available = lambda control, **_: control
     server.stop_task = AsyncMock(return_value=True)
 
     conn = _make_conn(account_info=switched_owner, server=server)
