@@ -664,10 +664,11 @@ test("a move to another credential mode is held to the secrets the connection wo
 	const before = api.secretsOf('g3');
 	// g3 is in its API key mode. The service account's key is required: a move that gives none is refused
 	await assert.rejects(api.updateConnection('g3', { fields: { credentialMode: 'serviceAccount' }, clearSecretFields: ['apiKey.apikey'] }), /A google connection needs serviceAccount\.serviceKey in secretFields/);
-	// The old mode's key still held is a field of another mode: refused too
-	await assert.rejects(api.updateConnection('g3', { fields: { credentialMode: 'serviceAccount' }, secretFields: { 'serviceAccount.serviceKey': 'sa-key-0001' } }), /holds apiKey\.apikey, a field of another credential mode: its own is serviceAccount/);
 	assert.deepEqual(api.secretsOf('g3'), before);
 	assert.equal((await api.listConnections()).find((connection) => connection.id === 'g3')?.fields.credentialMode, 'apiKey');
+	// Every secret field of the new mode given: they replace the held ones whole, so the old mode's key is not kept
+	await api.updateConnection('g3', { fields: { credentialMode: 'serviceAccount' }, secretFields: { 'serviceAccount.serviceKey': 'sa-key-0001' } });
+	assert.deepEqual(api.secretsOf('g3'), { 'serviceAccount.serviceKey': 'sa-key-0001' });
 });
 
 test("a move to another credential mode may remove the old mode's required key, never the new mode's", async () => {

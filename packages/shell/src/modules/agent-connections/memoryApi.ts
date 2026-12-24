@@ -247,6 +247,23 @@ function declaredProblem(type: IConnectionType | undefined, kind: string, fields
 }
 
 /**
+ * Whether the secret fields an update gives are every secret field of the credential mode its connection will be in:
+ * the server then replaces the held ones whole, so no held key is kept (a key of the mode it leaves among them).
+ *
+ * @param type - The connection's type.
+ * @param fields - The fields after the update, the mode they state among them.
+ * @param given - The secret fields the update gives; undefined when it gives none.
+ * @returns True when they cover the mode's every secret field, of which it has at least one.
+ */
+function givesEverySecret(type: IConnectionType | undefined, fields: Record<string, unknown>, given: Record<string, unknown> | undefined): boolean {
+	if (!type?.fields || given === undefined) return false;
+	const leaves = flattenLeaves(type.fields);
+	const selectors = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const own = leaves.filter((entry) => (isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2') && entry.under.every(([selector, branch]) => (fields[selector] ?? selectors.get(selector)) === branch));
+	return own.length > 0 && own.every((entry) => entry.path in given);
+}
+
+/**
  * What a change of credential mode leaves wrong among the secrets the connection would hold, as the server refuses
  * it: a secret field of another mode still held, or a required key of the new mode not held. A sign-in's grant is
  * not asked for (a signed-out connection holds none).
@@ -452,7 +469,9 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			const clearRefusal = cleared !== undefined ? clearedProblem(typeOf(row.connection.type), row.connection.type, cleared, changes.fields ?? row.connection.fields) : null;
 			if (clearRefusal) throw new Error(clearRefusal);
 			const kept = Object.fromEntries(Object.entries(row.secrets).filter(([name]) => !(cleared ?? []).includes(name)));
-			const secretsAfter = changes.secretFields !== undefined || cleared !== undefined ? { ...kept, ...(changes.secretFields ?? {}) } : row.secrets;
+			// Every secret field of the mode it will be in, given: they replace the held ones whole, as the server does
+			const whole = givesEverySecret(typeOf(row.connection.type), changes.fields ?? row.connection.fields, changes.secretFields);
+			const secretsAfter = whole ? { ...changes.secretFields } : changes.secretFields !== undefined || cleared !== undefined ? { ...kept, ...(changes.secretFields ?? {}) } : row.secrets;
 			// A change of credential mode is held to the secrets the connection would then hold, as the server holds it
 			const changesMode = changes.fields !== undefined && changes.fields.credentialMode !== undefined && changes.fields.credentialMode !== row.connection.fields.credentialMode;
 			const modeRefusal = changesMode ? modeSecretsProblem(typeOf(row.connection.type), row.connection.type, changes.fields ?? {}, secretsAfter) : null;
