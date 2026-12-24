@@ -1604,11 +1604,15 @@ class TaskMetrics:
         if baseline:
             self._odo_base = self._odo_prev, self._odo_at = odo, began
             self._unused_s = self._unused_new_s = 0.0
+        window = getattr(self._sampler, 'last_window', None)
         if odo is not None and not baseline and self._add_total(odo, began):
             due_ms = self._unbilled_ms()
         elif rate_seconds is None:
             due_ms = None
-        elif self._odo_prev is not None and not baseline and getattr(self._sampler, 'last_window', None) is not None:
+        elif window is not None and self._billing_closes_at is not None and window[1] > self._billing_closes_at:
+            # Its average holds the shutdown's CPU: the closing sample bills what the window has from before it
+            due_ms = None
+        elif window is not None and self._odo_prev is not None and not baseline:
             # Nothing beyond it yet: no reading, and the next total has this time
             due_ms = self._unbilled_ms() or None
         else:
@@ -4445,6 +4449,7 @@ class TaskMetrics:
                 return None
             self._apply_sampler_reading(reading)
             if self._has_odometer() and len(reading) > 2:
+                # A pod's, with no window too: nothing says then which time its average is of
                 if not self._bill_windows(last, end, busy):
                     return None
                 busy = False

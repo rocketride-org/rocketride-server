@@ -7626,6 +7626,17 @@ async def test_a_last_sample_that_bills_nothing_leaves_the_busy_flag(fake_psutil
     assert tm._in_flight_seen is True
 
 
+@pytest.mark.parametrize('closes_at, counts', [(1013.0, False), (1015.0, True)], ids=['ends-after-it', 'ends-with-it'])
+async def test_the_loops_percent_bills_no_window_with_the_shutdown_in_it(fake_psutil, monkeypatch, closes_at, counts):
+    """The loop's reading came as the pipeline reported down: a window that ends after it is the closing sample's to bill."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None, None], make=_Held)
+    sampler.last_window = (1000.0, 1015.0, 15.0)
+    tm._cpu_percent_raw = 100.0
+    tm._billing_closes_at = closes_at
+    assert tm._take_container_cpu(None, 1016.0, 13.0) is counts
+    assert tm._sample_cpu_ms == (13000.0 if counts else 0.0)
+
+
 @pytest.mark.parametrize('listed', [True, False], ids=['listed', 'failed'])
 async def test_a_last_sample_cut_short_bills_the_window_it_has(fake_psutil, monkeypatch, listed):
     """The total does not come in time, the metrics API answered: its window is billed, and its time is not billed again."""
