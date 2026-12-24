@@ -48,6 +48,7 @@ per-call parameter filter.
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import math
 import re
@@ -609,7 +610,11 @@ def _type_error(kind: str, value: Any) -> Optional[str]:
     checks = {
         'string': lambda v: isinstance(v, str),
         'boolean': lambda v: isinstance(v, bool),
-        'integer': lambda v: isinstance(v, int) and not isinstance(v, bool),
+        # A number with no fraction is an integer, as JSON Schema counts one: Python's json reads 5.0 and 1e1 as
+        # float where JavaScript reads the number 5 or 10, so one file must not be invalid to one client only
+        'integer': lambda v: (
+            (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and v.is_integer())
+        ),
         'number': lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
         'array': lambda v: isinstance(v, (list, tuple)),
         'object': lambda v: isinstance(v, dict),
@@ -619,6 +624,97 @@ def _type_error(kind: str, value: Any) -> Optional[str]:
         return None
     # The value itself is never quoted: a value of the wrong type may be a secret pasted into the wrong field
     return f'expects {kind}, got {type(value).__name__}'
+
+
+@functools.lru_cache(maxsize=256)
+def _schema_pattern(pattern: str) -> 're.Pattern[str]':
+    """
+    Compile a schema ``pattern`` so that ``$`` means the end of the value, as it does in JSON Schema.
+
+    JSON Schema reads a pattern as ECMA-262 does, and so does the node panel, where ``$`` (without the ``m`` flag) is
+    the end of the text. Python's ``$`` also matches just before one final newline, so ``"rr:\\n"`` met
+    ``^[A-Za-z0-9:_-]{0,127}:$`` here while the panel and the node refused it. Each ``$`` that is neither escaped nor
+    inside a character class becomes ``\\Z``; nothing else of the pattern changes.
+
+    Raises:
+        re.error: The pattern does not compile.
+    """
+    out: List[str] = []
+    index, in_class = 0, False
+    while index < len(pattern):
+        char = pattern[index]
+        if char == '\\':
+            out.append(pattern[index : index + 2])
+            index += 2
+            continue
+        if in_class:
+            in_class = char != ']'
+        elif char == '[':
+            # A ']' first in a class (after an optional '^') is one of its characters, not its end
+            start = index + 1
+            if pattern.startswith('^', start):
+                start += 1
+            if pattern.startswith(']', start):
+                start += 1
+            out.append(pattern[index:start])
+            index, in_class = start, True
+            continue
+        elif char == '$':
+            out.append('\\Z')
+            index += 1
+            continue
+        out.append(char)
+        index += 1
+    return re.compile(''.join(out))
+
+
+def _as_declared(value: Any, descriptor: Dict[str, Any]) -> Any:
+    """
+    A valid value in the type its leaf declares: a whole-number float on an integer leaf is that int.
+
+    The type check takes ``5.0`` as an integer; the node must still read an int, which ``range`` and indexing need.
+    Walks an array's items as the validator does (a scalar item, or the fields of an item that is a group of them).
+    Any other value is returned as it is.
+    """
+    kind = descriptor.get('type')
+    if kind == 'integer' and isinstance(value, float) and value.is_integer():
+        return int(value)
+    if kind != 'array' or not isinstance(value, (list, tuple)):
+        return value
+    item = descriptor.get('item') or descriptor.get('items')
+    if not isinstance(item, dict):
+        return value
+    fields = _group_fields(item)
+    if fields is None:
+        return [_as_declared(element, item) for element in value]
+    return [_object_as_declared(element, fields) for element in value]
+
+
+def _object_as_declared(element: Any, fields: List[Dict[str, Any]]) -> Any:
+    """
+    An array element whose item is a group of fields, each field as it declares (see :func:`_as_declared`).
+
+    Walks what :func:`_validate_object` checks: the declared fields, and a selector's branch block beside it (only
+    the selected branch's block can hold a value once the element is valid).
+    """
+    if not isinstance(element, dict):
+        return element
+    declared = {str(child['name']): child for child in fields if child.get('name')}
+    blocks = {
+        branch: branch_fields
+        for child in declared.values()
+        for branch, branch_fields in (_selector_branches(child) or {}).items()
+    }
+    out = dict(element)
+    for name, member in element.items():
+        child = declared.get(name)
+        if child is None:
+            if name in blocks:
+                out[name] = _object_as_declared(member, blocks[name])
+            continue
+        grouped = _group_fields(child)
+        out[name] = _object_as_declared(member, grouped) if grouped is not None else _as_declared(member, child)
+    return out
 
 
 def _blank_is_refused(descriptor: Dict[str, Any]) -> bool:
@@ -706,7 +802,8 @@ def _validate_value(
             problems.append(f'"{key}" must be at most {descriptor["maxLength"]} characters')
         # The form the schema asks for. A search, not a full match, because that is what `pattern`
         # means in JSON Schema; the patterns in this tree anchor themselves with ^ and $ where they
-        # mean to. The pattern is named, never the value, as the bounds above name theirs.
+        # mean to, and $ is the end of the value (_schema_pattern). The pattern is named, never the
+        # value, as the bounds above name theirs.
         pattern = descriptor.get('pattern')
         if isinstance(pattern, str) and pattern:
             # The length is bounded BEFORE the search, because a search costs time in the length of
@@ -720,7 +817,7 @@ def _validate_value(
                     problems.append(f'"{key}" must be at most {limit} characters')
             else:
                 try:
-                    matched = re.search(pattern, value) is not None
+                    matched = _schema_pattern(pattern).search(value) is not None
                 except re.error:
                     # A pattern that does not compile is the schema's defect, not this value's, and
                     # refusing every save over it would be worse than checking nothing. It is caught
@@ -1482,7 +1579,7 @@ class ConfigView(Mapping):
             if found:
                 problems[str(target)] = found.format()
                 continue
-            values_by_path[path] = value
+            values_by_path[path] = _as_declared(value, descriptor)
             target_of[path] = str(target)
         if problems:
             raise _overlay_error(problems)
@@ -1954,6 +2051,11 @@ def resolveConfig(
 
     if problems:
         raise ConfigError(problems.format())
+
+    # As each leaf declares it: a whole-number float on an integer leaf is the int the node reads. Only a valid
+    # configuration is converted, so a refused one is never walked past its refusal (a list over maxItems included)
+    for name, value in values.items():
+        values[name] = _as_declared(value, descriptors[name])
 
     capabilities = schema.get('capabilities')
     if not isinstance(capabilities, int) or isinstance(capabilities, bool):
