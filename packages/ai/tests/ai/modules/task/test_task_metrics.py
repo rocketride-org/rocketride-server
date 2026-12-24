@@ -7744,6 +7744,11 @@ async def test_the_time_after_the_last_total_weighs_for_no_caller(fake_psutil, m
     assert sampler.odo_calls == 2 and not sample.done()
     tm.request_ended('a')
     clock[0] += 1.0
+    if after is not None:
+        in_the_wait = min(after, measured + 400.0)
+        tm.merge_subprocess_metrics(
+            _snapshot(0.0, 0.0, t1=(measured, 0.0, 0.0, False), t2=(in_the_wait, 0.0, 0.0, False))
+        )
     sampler.listed.set()
     await sample
     clock[0] += 2.0
@@ -7852,6 +7857,7 @@ async def test_a_last_sample_out_of_time_after_its_total_keeps_the_weights(fake_
         assert sampler.odo_calls == 2 and not sample.done()
         tm.request_ended('a')
         clock[0] += 1.0
+        tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(2000.0, 0.0, 0.0, False), t2=(2400.0, 0.0, 0.0, False)))
         sample.cancel()
         with pytest.raises(asyncio.CancelledError):
             await sample
@@ -8083,6 +8089,35 @@ async def test_a_spawned_tree_is_read_once_more_when_the_pipeline_goes_down(fake
     clock[0] += 1.0
     await tm._final_sample()
     assert tm._cpu_seconds == pytest.approx(3.0), "the shutdown's CPU after the report is not billed"
+
+
+async def test_a_spawned_shared_engines_tail_is_split_as_of_the_down_report(fake_psutil, monkeypatch):
+    """A and B measured the same up to the report: B's request, open and idle until the engine's end, pays no less."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    tm, _ = _make_metrics(fake_psutil, sample_interval=1.0)
+    tm.debit_remainder = False
+    tm._attribute = lambda trace_id: _owned_by({1: 'a', 2: 'b'}[trace_id])
+    process = fake_psutil.Process.return_value
+    process.cpu_percent.return_value = 0.0
+    process.memory_info.return_value = SimpleNamespace(rss=64 * 1024 * 1024)
+    process.children.return_value = []
+    _root_cpu(process, (10.0, 0.0), (14.0, 0.0), (14.5, 0.0))
+    assert tm._sample_cpu_memory() is True
+    tm._last_sample_time = clock[0]
+    tm.set_service_up(True)
+    tm.request_began('a')
+    tm.request_began('b')
+
+    clock[0] += 5.0
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(2000.0, 0.0, 0.0, False), t2=(2000.0, 0.0, 0.0, False)))
+    tm.close_billing()
+    await tm._closing_task
+    tm.request_ended('a')
+    clock[0] += 3.0
+    await tm._final_sample()
+    tm._bill_cpu()
+    assert [tm._in_flight[key].charged_ms for key in 'ab'] == [pytest.approx(2000.0), pytest.approx(2000.0)]
 
 
 def test_a_process_tree_read_before_one_already_applied_is_dropped(fake_psutil):

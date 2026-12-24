@@ -478,11 +478,13 @@ class SampleEnd(NamedTuple):
         at: When it ends, epoch seconds.
         busy: Whether it was busy (``TaskMetrics._take_busy``).
         in_flight: Each control's in-flight milliseconds of the window up to then (``InFlightTime.window_ms``).
+        weights: What each control's requests had measured up to then (``TaskMetrics._control_weights``).
     """
 
     at: float
     busy: bool
     in_flight: Dict[str, float]
+    weights: Dict[str, float]
 
 
 @dataclass
@@ -1291,8 +1293,8 @@ class TaskMetrics:
         # The engine's end measured no CPU since the loop's last sample
         # (_final_sample): its split weighs only what that sample measured
         self._end_unmeasured: bool = False
-        #: What each control's requests had measured when the last sample of a pipeline that
-        #: reported down was through (_close_gate): the time after it takes nothing from that.
+        #: What each control's requests had measured at the end of the last sample of a pipeline
+        #: that reported down (_close_gate): the time after it takes nothing from that.
         self._closing_weights: Dict[str, float] = {}
         # The container's running CPU total: its last reading and when that read began (None: the
         # next one is the baseline), the baseline's own two, and what the readings add up to since the gate opened
@@ -1535,21 +1537,21 @@ class TaskMetrics:
         except Exception as e:  # noqa: BLE001 - the tail is lost at worst, and the gate closes
             debug(f'[TaskMetrics] The last reading before the gate closed failed: {e}')
         if not self._billing_gated:
-            self._close_gate(measured=False)
+            # The last sample measured nothing: what the requests used since the one before it is no weight
+            self._close_gate({})
 
-    def _close_gate(self, measured: bool) -> None:
+    def _close_gate(self, weights: Dict[str, float]) -> None:
         """
         Nothing after this is billed until the pipeline is up again.
 
         Args:
-            measured: Whether the last sample measured the CPU up to here. If not, what the controls' requests
-                used since the sample before it is no weight of theirs.
+            weights: What each control's requests had measured at the end of the last sample (``_control_weights``).
         """
         self._billing_gated = True
         self._billing_opened_at = None
-        self._closing_weights = self._control_weights() if measured else {}
+        self._closing_weights = weights
 
-    def _close_after(self, closes_at: Optional[float]) -> None:
+    def _close_after(self, closes_at: Optional[float], weights: Dict[str, float]) -> None:
         """
         Close the gate after a sample that was billed, when it began after the down report.
 
@@ -1557,9 +1559,10 @@ class TaskMetrics:
 
         Args:
             closes_at: The down report's time as the sample began (``_billing_closes_at``), None without one.
+            weights: What each control's requests had measured at the sample's end.
         """
         if closes_at is not None and closes_at == self._billing_closes_at:
-            self._close_gate(measured=True)
+            self._close_gate(weights)
 
     def _control_weights(self) -> Dict[str, float]:
         """What each control's requests measured since the last report, up to now: its split weight (ms) by control key."""
@@ -1604,11 +1607,9 @@ class TaskMetrics:
             last = self._sample_start()
             if last is None or self._billing_gated:
                 return
-            closes_at = self._billing_closes_at
             billed_to = await self._sample_since(last, final=False)
             if billed_to is not None:
                 self._last_sample_time = billed_to
-                self._close_after(closes_at)
 
     async def _baseline_read(self) -> None:
         """Wait for a baseline still being read: it is the opening's, and no sample's total may take its place."""
@@ -2012,7 +2013,7 @@ class TaskMetrics:
         for record in self._in_flight.values():
             self._advance(record, now)
         in_flight = {key: record.window_ms for key, record in self._in_flight.items()}
-        return SampleEnd(time.time(), self._take_busy(), in_flight)
+        return SampleEnd(time.time(), self._take_busy(), in_flight, self._control_weights())
 
     def _accumulate_sample(
         self, interval: float, busy: Optional[bool] = None, in_flight: Optional[Dict[str, float]] = None
@@ -4492,6 +4493,7 @@ class TaskMetrics:
                 return await self._sample_container_since(last, final or self._billing_closes_at is not None)
             # As in the loop: readiness in this interval bills only the time after it
             now = time.time()
+            closes_at = self._billing_closes_at
             interval = self._ready_seconds(last, now)
             # As in the loop: whether the sample was busy is taken before the read is awaited
             busy = self._take_busy() or self._busy_taken_by_loop
@@ -4508,6 +4510,7 @@ class TaskMetrics:
                     self._in_flight_seen = True
                 return None
             self._accumulate_sample(interval, busy)
+            self._close_after(closes_at, self._control_weights())
             return now
         except Exception as e:
             # The final report still runs on what was sampled before
@@ -4583,12 +4586,13 @@ class TaskMetrics:
                 billed = self._bill_windows(last, end)
             if billed:
                 self._last_sample_time = end.at
-                self._close_after(closes_at)
             raise
         finally:
             if look is not None:
                 look.cancel()
-            if end is not None and end.busy and not billed:
+            if billed:
+                self._close_after(closes_at, end.weights)
+            elif end is not None and end.busy:
                 # Nothing billed: that a request was in flight stays for the reading that bills this time
                 self._in_flight_seen = True
 
