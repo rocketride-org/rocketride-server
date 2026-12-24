@@ -60,9 +60,11 @@ the same request once more without a temperature. If that request goes through, 
 writes a warning and leaves the temperature out of that model's requests for the rest of
 the run, so the model runs at its own default; the first request of such a run is
 therefore refused once. A call that names another model still sends that model its
-temperature. If the second request is refused as well, the node keeps its value and
-reports that second refusal, which names what the endpoint still does not accept. This
-retry does not send a request again for any other refusal.
+temperature. If the second request is refused as well, the node keeps its value for the
+next calls and reports that second refusal, which names what the endpoint still does not
+accept. The other tries of the same call then leave the temperature out, unless the
+endpoint named it only in a copy of the request. This retry does not send a request again
+for any other refusal.
 
 The Nebius preset does not show the field. It sends 0 and recovers the same way.
 

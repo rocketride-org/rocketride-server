@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -342,6 +343,10 @@ class _Endpoint(BaseHTTPRequestHandler):
     stop_rejection = None
     # (status, body) for a request that carries `stream_options` and was not refused above, or None.
     usage_rejection = None
+    # (status, body) for a streamed request that was not refused above, or None.
+    stream_rejection = None
+    # (status, body) for any request that was not refused above, or None.
+    other_rejection = None
 
     def log_message(self, *args):
         pass
@@ -363,7 +368,14 @@ class _Endpoint(BaseHTTPRequestHandler):
             status, payload = _Endpoint.stop_rejection
             data, content_type = json.dumps(payload).encode(), 'application/json'
         elif _Endpoint.usage_rejection is not None and 'stream_options' in body:
-            status, payload = _Endpoint.usage_rejection
+            refused = _Endpoint.usage_rejection
+            status, payload = refused(body) if callable(refused) else refused
+            data, content_type = json.dumps(payload).encode(), 'application/json'
+        elif _Endpoint.stream_rejection is not None and body.get('stream'):
+            status, payload = _Endpoint.stream_rejection
+            data, content_type = json.dumps(payload).encode(), 'application/json'
+        elif _Endpoint.other_rejection is not None:
+            status, payload = _Endpoint.other_rejection
             data, content_type = json.dumps(payload).encode(), 'application/json'
         else:
             status, data = 200, _completion(body)
@@ -385,6 +397,8 @@ def endpoint():
     _Endpoint.barrier = None
     _Endpoint.stop_rejection = None
     _Endpoint.usage_rejection = None
+    _Endpoint.stream_rejection = None
+    _Endpoint.other_rejection = None
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Endpoint)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -745,7 +759,7 @@ def test_a_streamed_chat_answers_and_is_still_metered(node, endpoint):
 
 def test_a_proxy_that_also_refuses_streaming_usage_still_answers(node, endpoint):
     """The node's retry and the shared layer's own retry without usage each handle their part."""
-    build, _warnings = node
+    build, warnings = node
     _url, bodies = endpoint
     _Endpoint.rejection = OPENAI
     _Endpoint.usage_rejection = USAGE_REJECTION
@@ -753,9 +767,376 @@ def test_a_proxy_that_also_refuses_streaming_usage_still_answers(node, endpoint)
 
     assert _chat_string(chat, on_chunk=lambda text: None) == 'ok'
 
-    sent = [sorted(k for k in ('stream_options', 'temperature') if k in b) for b in bodies]
-    assert sent == [['stream_options', 'temperature'], ['stream_options'], ['temperature'], []]
+    assert _sent(bodies) == [['stream_options', 'temperature'], ['stream_options'], []]
     assert _dropped(chat) == {'any-model'}
+    assert len(warnings) == 1
+
+
+# --- within one call, a refused temperature is not sent again ---
+
+
+def _sent(bodies) -> list:
+    """What each request carried of the values a retry may leave out."""
+    return [sorted(k for k in ('stop', 'stream_options', 'temperature') if k in b) for b in bodies]
+
+
+TOO_LONG = (
+    400,
+    {
+        'error': {
+            'message': "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000.",
+            'type': 'invalid_request_error',
+            'param': 'messages',
+            'code': 'context_length_exceeded',
+        }
+    },
+)
+
+
+def _ask_and_fail(chat: _Node) -> None:
+    with pytest.raises(Exception):
+        _chat_string(chat, on_chunk=lambda text: None)
+
+
+@pytest.mark.parametrize('rejection', TEMPERATURE_REJECTIONS)
+def test_a_call_that_fails_without_it_too_sends_the_temperature_once(node, endpoint, rejection):
+    """The prompt is too long as well: the shared layer's other tries leave the temperature out."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = rejection
+    _Endpoint.other_rejection = TOO_LONG
+    chat = build()
+
+    _ask_and_fail(chat)
+
+    assert _sent(bodies) == [['stream_options', 'temperature'], ['stream_options'], [], []]
+    assert [bool(b.get('stream')) for b in bodies] == [True, True, True, False]
+    # Nothing went through without it, so the next call starts with it again
+    assert _dropped(chat) == set() and warnings == []
+    bodies.clear()
+    _ask_and_fail(chat)
+    assert _sent(bodies) == [['stream_options', 'temperature'], ['stream_options'], [], []]
+
+
+@pytest.mark.parametrize('rejection', [OPENAI, LITELLM], ids=['openai', 'litellm'])
+def test_an_endpoint_that_names_the_temperature_whatever_is_sent_gets_it_once(node, endpoint, rejection):
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = rejection
+    _Endpoint.reject_always = True
+    chat = build()
+
+    _ask_and_fail(chat)
+
+    assert sum('temperature' in b for b in bodies) == 1 and len(bodies) == 4
+    assert _dropped(chat) == set() and warnings == []
+
+
+def test_a_later_try_that_goes_through_without_it_is_remembered_for_the_run(node, endpoint):
+    """The stream and the temperature are both refused: the plain request answers, and the next call sends none."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = ANTHROPIC
+    _Endpoint.stream_rejection = TOO_LONG
+    chat = build()
+
+    assert _chat_string(chat, on_chunk=lambda text: None) == 'ok'
+
+    assert sum('temperature' in b for b in bodies) == 1
+    assert _dropped(chat) == {'any-model'}
+    assert len(warnings) == 1 and 'temperature=0' in warnings[0] and 'HTTP 400' in warnings[0]
+    bodies.clear()
+    assert _chat_string(chat, on_chunk=lambda text: None) == 'ok'
+    assert not any('temperature' in b for b in bodies)
+    assert len(warnings) == 1
+
+
+def test_a_streamed_request_that_goes_through_without_it_is_remembered_too(node, endpoint):
+    """The same for a try that streams, and for a stop sequence the endpoint refuses."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    _Endpoint.stop_rejection = STOP_REJECTION
+    chat = build()
+    token = STOP_SEQUENCES_VAR.set(['END'])
+    try:
+        assert _chat_string(chat, on_chunk=lambda text: None) == 'ok'
+    finally:
+        STOP_SEQUENCES_VAR.reset(token)
+
+    assert _sent(bodies) == [['stop', 'stream_options', 'temperature'], ['stop', 'stream_options'], ['stream_options']]
+    assert _dropped(chat) == {'any-model'} and len(warnings) == 1
+
+
+@pytest.mark.parametrize('prompt', ['hi', 'what is the temperature=20 outside?'])
+@pytest.mark.parametrize('numbered', [False, True], ids=['plain', 'numbered'])
+@pytest.mark.parametrize('style', [repr, json.dumps])
+def test_a_copied_request_does_not_cost_the_call_its_temperature(node, endpoint, style, numbered, prompt):
+    """A server that copies the request names the temperature in any refusal: only the usage flag was wrong here."""
+    build, warnings = node
+    _url, bodies = endpoint
+
+    def refused(body):
+        number = f' (request 7f3a{len(bodies)})' if numbered else ''
+        message = f"Unknown parameter: 'stream_options'{number}. Request: {style(body)}"
+        return 400, {'error': {'message': message, 'param': None}}
+
+    _Endpoint.usage_rejection = refused
+    chat = build(temperature=0.2)
+
+    with chat.calling():
+        assert chat.driver.chat_string(prompt, on_chunk=lambda text: None) == 'ok'
+
+    assert _sent(bodies) == [['stream_options', 'temperature'], ['stream_options'], ['temperature']]
+    assert bodies[-1]['temperature'] == 0.2
+    assert _dropped(chat) == set() and warnings == []
+
+
+# The step counter below walks the tree `re` itself builds from a pattern.
+try:
+    from re import _constants as _sre
+    from re import _parser as _sre_parse
+except ImportError:  # Python 3.10
+    import sre_constants as _sre
+    import sre_parse as _sre_parse
+
+
+def _is_word(char: str) -> bool:
+    """Tell whether a character is a word character as `re` sees one in a str pattern."""
+    return char.isalnum() or char == '_'
+
+
+_CATEGORIES = {
+    _sre.CATEGORY_SPACE: str.isspace,
+    _sre.CATEGORY_NOT_SPACE: lambda char: not char.isspace(),
+    _sre.CATEGORY_DIGIT: str.isdecimal,
+    _sre.CATEGORY_NOT_DIGIT: lambda char: not char.isdecimal(),
+    _sre.CATEGORY_WORD: _is_word,
+    _sre.CATEGORY_NOT_WORD: lambda char: not _is_word(char),
+}
+
+
+class _StepCounter:
+    """
+    Match a pattern by backtracking, as `re` does, and count the steps taken.
+
+    It walks Python's own parse of the pattern. A step is one look at a character, one
+    boundary or lookaround check, or one retry of a shorter run, so the count is the
+    pattern's work on a text, measured the same on every machine. Like ``finditer`` and
+    ``sub`` it tries every start position. It knows only the constructs the client's patterns
+    use and fails on any other, so a changed pattern is never measured wrongly in silence.
+    """
+
+    def __init__(self, pattern: re.Pattern) -> None:
+        parsed = _sre_parse.parse(pattern.pattern, pattern.flags)
+        self.ignorecase = bool(parsed.state.flags & re.IGNORECASE)
+        self.tree = list(parsed)
+        self.steps = 0
+        self.text = ''
+
+    def spans(self, text: str) -> list:
+        """Return where the pattern matches in ``text``, as ``finditer`` finds it."""
+        self.text, found, start = text, [], 0
+        while start <= len(text):
+            end = self._sequence(self.tree, 0, start, lambda end: end)
+            if end is None:
+                start += 1
+                continue
+            assert end > start, 'an empty match is not supported'
+            found.append((start, end))
+            start = end
+        return found
+
+    def sub(self, text: str) -> str:
+        """Return ``text`` without the pattern's matches, as ``sub(text, '')`` does."""
+        kept, last = [], 0
+        for start, end in self.spans(text):
+            kept.append(text[last:start])
+            last = end
+        return ''.join(kept) + text[last:]
+
+    def _sequence(self, items: list, index: int, at: int, then):
+        """Match ``items[index:]`` at ``at``, then ``then``: the end of the whole match, or None."""
+        if index == len(items):
+            return then(at)
+        op, value = items[index]
+        self.steps += 1
+
+        def rest(end: int):
+            return self._sequence(items, index + 1, end, then)
+
+        if op in (_sre.LITERAL, _sre.IN):
+            return rest(at + 1) if at < len(self.text) and self._one(op, value, self.text[at]) else None
+        if op == _sre.AT:
+            assert value == _sre.AT_BOUNDARY, f'unsupported position {value}'
+            before = at > 0 and _is_word(self.text[at - 1])
+            after = at < len(self.text) and _is_word(self.text[at])
+            return rest(at) if self.text and before != after else None
+        if op == _sre.BRANCH:
+            for branch in value[1]:
+                end = self._sequence(list(branch), 0, at, rest)
+                if end is not None:
+                    return end
+            return None
+        if op in (_sre.ASSERT, _sre.ASSERT_NOT):
+            direction, inner = value
+            low, high = inner.getwidth()
+            assert direction == 1 or low == high, 'a lookbehind has one width'
+            start = at if direction == 1 else at - low
+            found = start >= 0 and self._sequence(list(inner), 0, start, lambda end: end) is not None
+            return rest(at) if found == (op == _sre.ASSERT) else None
+        if op == _sre.MAX_REPEAT:
+            least, most, repeated = value
+            repeated = list(repeated)
+            assert len(repeated) == 1 and repeated[0][0] in (_sre.LITERAL, _sre.IN), 'only one character repeats'
+            (one, one_value), run = repeated[0], 0
+            while run < most and at + run < len(self.text):
+                self.steps += 1
+                if not self._one(one, one_value, self.text[at + run]):
+                    break
+                run += 1
+            # Greedy: the longest run first, then each shorter one
+            for length in range(run, least - 1, -1):
+                self.steps += 1
+                end = rest(at + length)
+                if end is not None:
+                    return end
+            return None
+        raise AssertionError(f'the step counter does not know {op}')
+
+    def _one(self, op, value, char: str) -> bool:
+        """Tell whether one character matches a literal or a class."""
+        chars = {char, char.lower(), char.upper()} if self.ignorecase else {char}
+        if op == _sre.LITERAL:
+            return chr(value) in chars
+        negated = bool(value) and value[0][0] == _sre.NEGATE
+        return any(self._in_class(item, c) for item in value for c in chars) != negated
+
+    @staticmethod
+    def _in_class(item, char: str) -> bool:
+        """Tell whether a character matches one member of a class."""
+        op, value = item
+        if op == _sre.NEGATE:
+            return False
+        if op == _sre.LITERAL:
+            return chr(value) == char
+        if op == _sre.CATEGORY:
+            assert value in _CATEGORIES, f'the step counter does not know {value}'
+            return _CATEGORIES[value](char)
+        raise AssertionError(f'the step counter does not know {op} in a class')
+
+
+_PATTERNS = ('_TEMPERATURE_WORD', '_TEMPERATURE_ITEM', '_NOT_COMPARED')
+_FILLINGS = ['a', '\\', '"', ' ', '1', 'temperature ']
+# Characters of copied prompt in the shorter copy: every filling fits a whole number of times
+_COPIED = 1_200
+
+
+def _copied(filling: str, length: int) -> tuple:
+    """A refusal that copies a long prompt and the temperature, and the same refusal without it."""
+    copy = f"stream_options is refused. Request: {filling * (length // len(filling))} {{'temperature': 0.2, 'n': 1}}"
+    return copy, copy.replace("'temperature': 0.2, ", '')
+
+
+def _counted_only_copied(refusal: str, second: str) -> tuple:
+    """Read two refusals as ``_only_copied`` does, on step counters: its answer and the steps taken."""
+    word, item, not_compared = (_StepCounter(getattr(openai_client, name)) for name in _PATTERNS)
+    texts = refusal, second
+    named, named_still = (len(word.spans(text)) for text in texts)
+    said, said_still = (not_compared.sub(item.sub(text)) for text in texts)
+    return named > named_still and said == said_still, word.steps + item.steps + not_compared.steps
+
+
+@pytest.mark.parametrize('filling', _FILLINGS, ids=repr)
+def test_a_copied_request_is_read_once_however_long_it_is(filling):
+    """
+    A server may copy a prompt of megabytes: reading it must not take the square of its length.
+
+    The work is counted, not timed. A reading that looks at each character a fixed number of
+    times takes at most twice the steps for a copy twice as long (the fixed text around the
+    copy only lowers the ratio). One that reads a run again from each of its characters takes
+    nearly four times as many. The limit of 2.5 lies between the two.
+    """
+    steps = []
+    for length in (_COPIED, 2 * _COPIED):
+        refusal, second = _copied(filling, length)
+        answer, work = _counted_only_copied(refusal, second)
+        assert answer and openai_client._only_copied(Exception(refusal), Exception(second))
+        steps.append(work)
+
+    assert steps[1] <= 2.5 * steps[0], steps
+
+
+@pytest.mark.parametrize('name', _PATTERNS)
+def test_the_step_counter_matches_what_re_matches(name):
+    """The steps counted above are those of the real patterns: the counter finds what `re` finds."""
+    pattern = getattr(openai_client, name)
+    probes = [
+        '{"temperature": 0.2, "n": 1}',
+        '\\"temperature\\": -1.5e-3 and \\\'temperature\\\'=+2',
+        "TEMPERATURE = 1, Temperature:0., 'temperature' : 1E5",
+        'xtemperature: 1 temperature_x: 2 temperatures=3 "\'temperature"=4',
+        'request 7f3a1, id_9 abc a1b _2 \t\n x9y temperature1=5',
+        'température 2 ٣ temp\u00e9rature=1',
+    ]
+    texts = probes + [text for filling in _FILLINGS for text in _copied(filling, _COPIED)]
+    counter = _StepCounter(pattern)
+
+    for text in texts:
+        assert counter.spans(text) == [match.span() for match in pattern.finditer(text)], text
+
+
+def test_two_calls_at_once_learn_nothing_from_each_other(node, endpoint):
+    """One client serves every caller of a run: each call sends its own temperature once."""
+    build, warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    _Endpoint.other_rejection = TOO_LONG
+    _Endpoint.barrier = threading.Barrier(2)
+    chat = build()
+
+    threads = [threading.Thread(target=_ask_and_fail, args=(chat,)) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert sum('temperature' in b for b in bodies) == 2 and len(bodies) == 8
+    assert _dropped(chat) == set() and warnings == []
+
+
+def test_a_call_inside_a_call_keeps_the_outer_ones_memory(node, endpoint):
+    """A call served inside another starts fresh, and the outer one still leaves its temperature out."""
+    build, _warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    _Endpoint.other_rejection = TOO_LONG
+    chat = build()
+
+    with chat.calling():
+        with pytest.raises(openai.BadRequestError):
+            chat.driver.bound_llm().invoke('hi')
+        with chat.calling(), pytest.raises(openai.BadRequestError):
+            chat.driver.bound_llm().invoke('hi')
+        with pytest.raises(openai.BadRequestError):
+            chat.driver.bound_llm().invoke('hi')
+
+    assert ['temperature' in b for b in bodies] == [True, False, True, False, False]
+
+
+def test_another_model_in_the_same_call_keeps_its_temperature(node, endpoint):
+    build, _warnings = node
+    _url, bodies = endpoint
+    _Endpoint.rejection = OPENAI
+    _Endpoint.other_rejection = TOO_LONG
+    chat = build()
+
+    with chat.calling():
+        for model in ('any-model', 'other-model'):
+            with pytest.raises(openai.BadRequestError):
+                chat.llm.bind(**{**chat.driver.call_kwargs(), 'model': model}).invoke('hi')
+
+    assert ['temperature' in b for b in bodies] == [True, False, True, False]
 
 
 @pytest.mark.parametrize('streamed', [True, False], ids=['streamed', 'not-streamed'])
@@ -775,7 +1156,7 @@ def test_a_model_that_also_refuses_stop_sequences_still_answers(node, endpoint, 
         STOP_SEQUENCES_VAR.reset(active)
 
     sent = [sorted(k for k in ('stop', 'temperature') if k in b) for b in bodies]
-    assert sent == [['stop', 'temperature'], ['stop'], ['temperature'], []]
+    assert sent == [['stop', 'temperature'], ['stop'], []]
     assert _dropped(chat) == {'any-model'}
 
 
