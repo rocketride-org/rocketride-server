@@ -15,7 +15,12 @@ import threading
 from dataclasses import dataclass
 from typing import Optional
 
-from contract_checks.engine_env import installed_version, normalize_dist_name, read_constraints
+from contract_checks.engine_env import (
+    ConstraintsUnavailable,
+    installed_version,
+    normalize_dist_name,
+    read_constraints,
+)
 from contract_checks.manifest import AnyOf, HeavyClass, ImportRequirement
 
 
@@ -342,10 +347,19 @@ def verify_constraint_match(package: str) -> CheckResult:
             ``importlib.metadata`` doesn't know about the package. Caller
             should treat this the same as a missing-package skip.
           * ``ok=True, message="installed X matches pin"`` — no drift.
+          * ``ok=False, message="cannot verify pin for X: ..."`` — the engine
+            env is present but constraints could not be compiled or read.
           * ``ok=False, message="installed X but constraints pin Y -- ..."``
             — drift detected; lane fails.
     """
-    pinned = read_constraints().get(normalize_dist_name(package))
+    try:
+        pinned = read_constraints().get(normalize_dist_name(package))
+    except ConstraintsUnavailable as e:
+        return CheckResult(
+            ok=False,
+            message=f'cannot verify pin for {package}: {e}',
+            where=package,
+        )
     if pinned is None:
         return CheckResult(
             ok=True,

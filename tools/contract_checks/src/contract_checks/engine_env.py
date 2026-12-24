@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import re
+import stat
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -57,6 +58,10 @@ class DoesNotResolve(RuntimeError):
     """A requirements file the resolver finds no versions for beside the engine's own; the message says why."""
 
 
+class ConstraintsUnavailable(RuntimeError):
+    """The engine's resolved constraints file could not be compiled or read."""
+
+
 #: The engine's words when it refuses a file for its packages because the file's compile with them failed
 _REFUSED = "it does not resolve under the engine's versions"
 #: uv's verdict when no versions satisfy the requirements; a download or a line it cannot read fails otherwise
@@ -67,6 +72,45 @@ _FROM_CACHE_ALONE = 'from the wheel cache alone: '
 
 #: The requirements file whose resolve ``read_constraints`` reads, or None for the engine's own set
 _constraints_of: Optional[str] = None
+
+
+def _resolve_constraints(requirements_path: Optional[str] = None) -> Optional[Path]:
+    """
+    Run the engine's constraint-compile step and verify the returned path exists.
+
+    Returns:
+        Path to the resolved ``constraints.txt`` on success, or ``None`` when
+        running outside the engine env (no ``depends.ensure_constraints``).
+
+    Raises:
+        ConstraintsUnavailable: When the engine env is present but compiling
+            constraints fails, returns no path, or yields a missing,
+            inaccessible, or non-file path.
+    """
+    mod = _try_import_engine_depends()
+    if mod is None:
+        return None
+    fn = getattr(mod, 'ensure_constraints', None)
+    if fn is None:
+        return None
+    try:
+        raw_path = fn(requirements_path) if requirements_path else fn()
+        if raw_path is None:
+            raise ConstraintsUnavailable('depends.ensure_constraints() returned no path')
+        path = Path(raw_path)
+    except ConstraintsUnavailable:
+        raise
+    except Exception as e:
+        raise ConstraintsUnavailable(f'cannot compile constraints: {type(e).__name__}: {e}') from e
+    try:
+        is_regular = stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError as e:
+        raise ConstraintsUnavailable(f'constraints file does not exist: {path}') from e
+    except (OSError, ValueError) as e:
+        raise ConstraintsUnavailable(f'cannot access constraints file {path}: {type(e).__name__}: {e}') from e
+    if not is_regular:
+        raise ConstraintsUnavailable(f'constraints path is not a file: {path}')
+    return path
 
 
 def ensure_constraints(requirements_path: Optional[str] = None) -> Optional[Path]:
@@ -83,15 +127,9 @@ def ensure_constraints(requirements_path: Optional[str] = None) -> Optional[Path
         engine env is not available (e.g., framework self-tests on a dev
         laptop) or the compile failed.
     """
-    mod = _try_import_engine_depends()
-    if mod is None:
-        return None
-    fn = getattr(mod, 'ensure_constraints', None)
-    if fn is None:
-        return None
     try:
-        return Path(fn(requirements_path) if requirements_path else fn())
-    except Exception:
+        return _resolve_constraints(requirements_path)
+    except ConstraintsUnavailable:
         return None
 
 
@@ -196,21 +234,20 @@ def use_constraints_of(requirements_path: str) -> None:
 
 
 @lru_cache(maxsize=1)
-def read_constraints() -> dict[str, str]:
-    """
-    Parse the engine's resolved constraints file into ``{package: version}``.
-
-    The engine's own set, or the resolve :func:`use_constraints_of` names.
-
-    Returns:
-        Dict mapping each pinned package name to its resolved version.
-        Empty dict when the engine env / file is unavailable.
-    """
-    constraints_path = ensure_constraints(_constraints_of)
-    if constraints_path is None or not constraints_path.exists():
+def _load_constraints() -> dict[str, str] | str:
+    """Load and parse constraints once per cache generation, caching failure messages too."""
+    try:
+        constraints_path = _resolve_constraints(_constraints_of)
+    except ConstraintsUnavailable as e:
+        return str(e)
+    if constraints_path is None:
         return {}
+    try:
+        text = constraints_path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as e:
+        return f'cannot read constraints file {constraints_path}: {type(e).__name__}: {e}'
     pins: dict[str, str] = {}
-    for raw in constraints_path.read_text(encoding='utf-8').splitlines():
+    for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith('#'):
             continue
@@ -222,6 +259,31 @@ def read_constraints() -> dict[str, str]:
         name, version = spec.split('==', 1)
         pins[normalize_dist_name(name)] = version.strip()
     return pins
+
+
+def read_constraints() -> dict[str, str]:
+    """
+    Parse the engine's resolved constraints file into ``{package: version}``.
+
+    The engine's own set, or the resolve :func:`use_constraints_of` names.
+
+    Returns:
+        Dict mapping each pinned package name to its resolved version.
+        Empty dict when running outside the engine env (no
+        ``depends.ensure_constraints``).
+
+    Raises:
+        ConstraintsUnavailable: When the engine env is present but the
+            constraints file could not be compiled or read.
+    """
+    result = _load_constraints()
+    if isinstance(result, str):
+        raise ConstraintsUnavailable(result)
+    return result
+
+
+read_constraints.cache_clear = _load_constraints.cache_clear
+read_constraints.cache_info = _load_constraints.cache_info
 
 
 def version_matches(spec: str, version: str) -> bool:
