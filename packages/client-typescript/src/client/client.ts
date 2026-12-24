@@ -4363,7 +4363,10 @@ export class RocketRideClient extends DAPClient {
 				this._replaySetEventsRefusal(keyStr, types, id, prevKeys, prevAdds, prevLanded, journal);
 			}
 			if (err instanceof ConnectionException) throw err;
-			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+			const message = `Event subscription failed: ${err instanceof Error ? err.message : err}`;
+			// Keep the server's code with the message
+			if (err instanceof CommandException) throw new CommandException({ ...err.dapResult, message });
+			throw new Error(message);
 		} finally {
 			if (this._setEventsJournals.get(keyStr) === journal) this._setEventsJournals.delete(keyStr);
 			this._monitorDrained(keyStr, key, session);
