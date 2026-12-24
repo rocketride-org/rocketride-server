@@ -1368,12 +1368,16 @@ class TestReads:
             trace_level=None,
             debug_out=False,
             listing=None,
+            version=None,
+            deployment_epoch=None,
         ):
             dispatched.update(
                 pipeline=pipeline,
                 attribution=attribution,
                 deployment=deployment,
                 trigger=trigger,
+                version=version,
+                deployment_epoch=deployment_epoch,
                 ttl=ttl,
                 trace_level=trace_level,
                 debug_out=debug_out,
@@ -1434,6 +1438,11 @@ class TestReads:
         assert dispatched['deployment'] == DeploymentRef(
             org_id='org-1', team_id='=team/team-1', project_id='acme.proj-1'
         )
+        # The run records the version it starts: a call by name after a newer version is published finds it a run of
+        # version 1, never one that serves no version (on @public the caller's own run and the fired one are one run)
+        assert dispatched['version'] == 1
+        # When it read the deployment, as the scheduler passes it: a disable or delete after the read refuses the run
+        assert isinstance(dispatched['deployment_epoch'], float)
         # The run carries the listing of the version it starts, not another version's
         assert (dispatched['listing'].mode, dispatched['listing'].plan) == ('subscription', 'Pro')
         assert dispatched['pipeline']['source'] == 'webhook_1'
@@ -2556,6 +2565,67 @@ class TestDelete:
         assert account_stub.deployments_delete_version.await_args.args[1] == 'acme.brandy'
 
     @pytest.mark.asyncio
+    async def test_a_delete_ends_the_versions_runs_before_anyone_is_told(self, account_stub, monkeypatch):
+        # R02-C01-01-b1: a run of the deleted version went on answering by its id. The delete is its kill switch now,
+        # as a disable's is: its runs end in every process, before the deploy-changed signal goes out
+        order = []
+        released = AsyncMock(side_effect=lambda *args: order.append(('released', args[1:])))
+        monkeypatch.setattr('ai.modules.task.commands.cmd_deploy.release_version_holds', released)
+        account_stub.deployments_delete_version = AsyncMock(
+            return_value={'projectId': 'acme.proj-1', 'version': 2, 'kind': 'pipe', 'sha256': 'abc', 'deleted': True}
+        )
+        conn = _make_conn(_account_info())
+        conn._server.broadcast_server_event = AsyncMock(side_effect=lambda *args, **kwargs: order.append(('told',)))
+        await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
+        assert released.await_args.args == (conn._server, 'org-1', 'acme.proj-1', 2)
+        assert order[0] == ('released', ('org-1', 'acme.proj-1', 2)) and ('told',) in order[1:]
+
+    @pytest.mark.asyncio
+    async def test_a_delete_whose_files_failed_after_the_registry_let_the_version_go_still_ends_its_runs(
+        self, account_stub, monkeypatch
+    ):
+        # The registry no longer lists the version: it is gone, and so are its runs; the failure still reaches the
+        # caller, who can call again to remove the files left
+        from ai.account.store import StorageError
+
+        released = AsyncMock()
+        monkeypatch.setattr('ai.modules.task.commands.cmd_deploy.release_version_holds', released)
+        account_stub.deployments_delete_version = AsyncMock(side_effect=StorageError('files left behind'))
+        account_stub.deployments_versions = AsyncMock(
+            side_effect=[[{'version': 1}, {'version': 2}, {'version': 3}], [{'version': 1}, {'version': 3}]]
+        )
+        conn = _make_conn(_account_info())
+        with pytest.raises(StorageError, match='files left behind'):
+            await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
+        assert released.await_args.args == (conn._server, 'org-1', 'acme.proj-1', 2)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'listed',
+        [
+            pytest.param(([2], [2]), id='still listed'),
+            pytest.param(([1, 3], [1, 3]), id='never listed'),
+            pytest.param((ConnectionError('away'), [1, 3]), id='unreadable before'),
+            pytest.param(([2], ConnectionError('away')), id='unreadable after'),
+        ],
+    )
+    async def test_a_refused_delete_ends_no_run(self, account_stub, monkeypatch, listed):
+        # Refused (a pin, a review, a build, a version that was never there), the version's runs stay; a registry that
+        # cannot be read ends nothing on a guess
+        from ai.account.store import StorageError
+
+        released = AsyncMock()
+        monkeypatch.setattr('ai.modules.task.commands.cmd_deploy.release_version_holds', released)
+        account_stub.deployments_delete_version = AsyncMock(side_effect=StorageError('acme.proj-1 v2 is refused'))
+        account_stub.deployments_versions = AsyncMock(
+            side_effect=[r if isinstance(r, Exception) else [{'version': v} for v in r] for r in listed]
+        )
+        conn = _make_conn(_account_info())
+        with pytest.raises(StorageError, match='is refused'):
+            await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
+        released.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_delete_refusals_pass_through_untouched(self, account_stub):
         # The account layer states the reason (pinned / in review / building);
         # the door neither swallows nor rewrites it, and audits nothing.
@@ -2997,6 +3067,24 @@ class TestSessionReplacedMidHandler:
     """Every mutating rail handler takes ONE snapshot (org, actor) before its first await and refuses once the
     session moved: nothing is written with the next session's actor, and no reply goes to it.
     """
+
+    @pytest.mark.asyncio
+    async def test_a_delete_deletes_nothing_when_the_versions_read_awaits_a_replacement(
+        self, account_stub, monkeypatch
+    ):
+        from ai.modules.task.types import SessionChanged
+
+        released = AsyncMock()
+        monkeypatch.setattr('ai.modules.task.commands.cmd_deploy.release_version_holds', released)
+        account_stub.deployments_delete_version = AsyncMock()
+        conn = _session_conn()
+        account_stub.deployments_versions = _replacing(conn, [{'version': 2}])
+        with pytest.raises(SessionChanged, match='session changed'):
+            await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
+        account_stub.deployments_delete_version.assert_not_awaited()
+        released.assert_not_awaited()
+        account_stub.audit.assert_not_awaited()
+        conn.build_response.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_deploy_to_the_store_points_nothing_when_the_gate_awaits_a_replacement(self, account_stub):

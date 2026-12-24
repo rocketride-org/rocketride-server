@@ -163,6 +163,7 @@ from ai.account.server_bus import (
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_PUBLISHER,
     TOPIC_HOLDS_RELEASE_TEAM,
+    TOPIC_HOLDS_RELEASE_VERSION,
     TOPIC_NODES_CHANGED,
     BusMessage,
     check_message,
@@ -647,7 +648,8 @@ def _revoked_cause(reason: str, address: str) -> str:
     The start of the refusal a revoked control gets, by why it was revoked.
 
     Args:
-        reason: 'unpublished' (its deployment), ``CONST_DELETED_REASON`` (a team or org of its run) or
+        reason: 'unpublished' (its deployment), ``CONST_DELETED_REASON`` (a team or org of its run),
+            :data:`VERSION_DELETED_REASON` (the version it runs) or
             :data:`CONSENT_REVOKED_REASON` (a consent grant its start rested on), ``PUBLISHER_LEFT`` (its
             personal publication's publisher left the organization) or :data:`CONNECTION_UNREACHABLE_REASON` (a
             connection its start found that its person can no longer reach).
@@ -658,6 +660,8 @@ def _revoked_cause(reason: str, address: str) -> str:
     """
     if reason == CONST_DELETED_REASON:
         return f'The team or organization the run of {address!r} belongs to was deleted'
+    if reason == VERSION_DELETED_REASON:
+        return f'The version of {address!r} the run started from was deleted'
     if reason == CONSENT_REVOKED_REASON:
         return f'A consent the run of {address!r} rested on was revoked'
     if reason == PUBLISHER_LEFT:
@@ -670,6 +674,10 @@ def _revoked_cause(reason: str, address: str) -> str:
 #: Why a run ends, or is refused before it runs, when a consent grant it rested on is revoked.
 CONSENT_REVOKED_REASON = 'consent revoked'
 
+#: Why a run ends, or is refused before it runs, when the version of the pipeline it runs is deleted
+#: (``TaskServer.release_version_holds``).
+VERSION_DELETED_REASON = 'version deleted'
+
 #: Why a run ends, or is refused before it runs, when its person can no longer reach a connection its start found
 #: (``TaskServer.reach_lost``): the connection itself stays as it was.
 CONNECTION_UNREACHABLE_REASON = 'connection no longer reachable'
@@ -677,7 +685,14 @@ CONNECTION_UNREACHABLE_REASON = 'connection no longer reachable'
 #: The reasons a run is taken away from its callers (``_revoked_cause`` says each): an open pipe of the run is told
 #: why on its later frames (``TaskServer.refuse_cut_pipe``)
 WITHDRAWN_REASONS = frozenset(
-    {'unpublished', CONST_DELETED_REASON, CONSENT_REVOKED_REASON, PUBLISHER_LEFT, CONNECTION_UNREACHABLE_REASON}
+    {
+        'unpublished',
+        CONST_DELETED_REASON,
+        CONSENT_REVOKED_REASON,
+        PUBLISHER_LEFT,
+        CONNECTION_UNREACHABLE_REASON,
+        VERSION_DELETED_REASON,
+    }
 )
 
 
@@ -1250,6 +1265,12 @@ class TaskServer(DAPBase):
     # Empty and read-only as a class default, for the same reason as above;
     # _release_scope_holds replaces it with a new mapping, never edits it
     _scope_revoked: Mapping[Scope, float] = MappingProxyType({})
+
+    # Versions of a pipeline whose runs were released for a delete, by (org, registry name, version), at the
+    # monotonic time of the release: a run of the version registered after that, or one the pass missed, is
+    # refused on its next request (_revoked_after). Read-only as a class default, for the same reason as above;
+    # release_version_holds replaces it with a new mapping, never edits it
+    _version_deleted: Mapping[Tuple[str, str, int], float] = MappingProxyType({})
 
     # Consent grants revoked, by the monotonic time this process heard of each (consent_revoked): a start or a
     # restart whose consent check read a grant before it was revoked is refused when it would take effect
@@ -5680,8 +5701,9 @@ class TaskServer(DAPBase):
         """
         Whether the kill switch landed on ``control`` after ``epoch``, and why.
 
-        Its deployment disabled or removed (plan 7.2), or a team or an org its
-        run belongs to (``control_scopes``) deleted, after ``epoch``.
+        Its deployment disabled or removed (plan 7.2), the version it runs
+        deleted, or a team or an org its run belongs to (``control_scopes``)
+        deleted, after ``epoch``.
         Each release stamps its time before its pass, so a control the pass
         did not reach, or one registered while it ran, reads revoked here.
 
@@ -5690,15 +5712,21 @@ class TaskServer(DAPBase):
             epoch: Monotonic time its state was last known good.
 
         Returns:
-            'unpublished' or ``CONST_DELETED_REASON`` when revoked after
-            ``epoch``; None when not.
+            'unpublished', :data:`VERSION_DELETED_REASON` or
+            ``CONST_DELETED_REASON`` when revoked after ``epoch``; None when
+            not.
         """
-        # Step 1: the deployment it resolved through
+        # Step 1: the deployment it resolved through, and the version of it it runs
         deployment = control.deployment
         if deployment is not None:
             revoked = self._deployment_revoked.get(deployment)
             if revoked is not None and revoked > epoch:
                 return 'unpublished'
+            deleted = self._version_deleted
+            if deleted and control.version is not None:
+                revoked = deleted.get((deployment.org_id, deployment.project_id, control.version))
+                if revoked is not None and revoked > epoch:
+                    return VERSION_DELETED_REASON
 
         # Step 2: a deleted team or org of its run; none was, on almost every server
         scoped = self._scope_revoked
@@ -5774,7 +5802,8 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE with ``reason`` 'unpublished',
-                ``CONST_DELETED_REASON``, :data:`CONSENT_REVOKED_REASON` or ``PUBLISHER_LEFT``.
+                :data:`VERSION_DELETED_REASON`, ``CONST_DELETED_REASON``, :data:`CONSENT_REVOKED_REASON` or
+                ``PUBLISHER_LEFT``.
         """
         revoked = self._revoked_after(control, state_epoch) or self._spec_revoked(control)
         if revoked is None:
@@ -5830,6 +5859,67 @@ class TaskServer(DAPBase):
         if failures:
             raise RuntimeError(
                 f'{len(failures)} hold(s) of {deployment.team_id}/{deployment.project_id} could not be released '
+                f'(their next request is refused): ' + '; '.join(failures)
+            )
+        return released
+
+    async def release_version_holds(self, org_id: str, project_id: str, version: int) -> int:
+        """
+        Release every hold whose control runs ``version`` of the pipeline ``project_id`` in ``org_id``, on every rung.
+
+        A deleted version's kill switch, as :meth:`release_deployment_holds` is a disabled or removed deployment's:
+        each control of the version that resolved through one of the pipeline's deployments (a call that named
+        ``:<version>``, a caller's run still on it after a newer version was published, a run Run now or a schedule
+        started of it) is removed with reason :data:`VERSION_DELETED_REASON`, and an engine stops when no hold remains
+        on it. A run of another version, and a sent run (it resolved through no deployment), keep theirs. Safe to run
+        again: a deleted version is never served again and its number is never given out again.
+
+        Args:
+            org_id: The pipeline's org.
+            project_id: Its registry name (``developerId.pipeId``).
+            version: The deleted version.
+
+        Returns:
+            The number of holds released.
+
+        Raises:
+            RuntimeError: Some hold could not be released; each such control is refused on its next request.
+        """
+        # Step 1: stamp the delete FIRST. A control of the version registered after this moment (its start had read
+        # the version before the delete), or one whose release below fails, is refused on its next request by
+        # _check_engine_available: the kill switch does not depend on this pass reaching every control
+        self._version_deleted = {**self._version_deleted, (org_id, project_id, version): time.monotonic()}
+
+        # Step 2: every control of the version, by the deployment index (never a walk); one failure never stops the
+        # others
+        released = 0
+        failures: List[str] = []
+        for deployment in self._task_control.deployments():
+            if (deployment.org_id, deployment.project_id) != (org_id, project_id):
+                continue
+            for control in self._task_control.for_deployment(deployment):
+                if control.version != version:
+                    continue
+                # Marked stopping before the first await, as a stop marks it: a repoint waiting to move the run to
+                # the published version (_repoint_superseded) is refused, so the removal never ends a run of another
+                # version
+                control.stopping += 1
+                try:
+                    await self.remove_task(control.key, reason=VERSION_DELETED_REASON)
+                    released += 1
+                except TaskError as exc:
+                    # Removed meanwhile (a stop, another release): nothing is left to release, which is no failure
+                    if exc.code != TaskError.NOT_REGISTERED:
+                        failures.append(f'{control.key}: {exc!r}')
+                except Exception as exc:  # noqa: BLE001 - every remaining control is still released
+                    failures.append(f'{control.key}: {exc!r}')
+                finally:
+                    control.stopping -= 1
+        if released:
+            self.debug_message(f'Released {released} hold(s) of {project_id} v{version} (version deleted)')
+        if failures:
+            raise RuntimeError(
+                f'{len(failures)} hold(s) of {project_id} v{version} could not be released '
                 f'(their next request is refused): ' + '; '.join(failures)
             )
         return released
@@ -6418,6 +6508,7 @@ class TaskServer(DAPBase):
         try:
             for topic in (
                 TOPIC_HOLDS_RELEASE_DEPLOYMENT,
+                TOPIC_HOLDS_RELEASE_VERSION,
                 TOPIC_HOLDS_RELEASE_TEAM,
                 TOPIC_HOLDS_RELEASE_ORG,
                 TOPIC_HOLDS_RELEASE_PUBLISHER,
@@ -6518,6 +6609,12 @@ class TaskServer(DAPBase):
             work = self._release_deployment_if_ended(
                 DeploymentRef(org_id=payload['org_id'], team_id=payload['team_id'], project_id=payload['project_id'])
             )
+        elif topic == TOPIC_HOLDS_RELEASE_VERSION:
+            # A delete is final: no state is read again, a late or repeated message releases nothing that should stay
+            if not (payload['version'].isascii() and payload['version'].isdecimal()):
+                return
+            what = f'{payload["project_id"]} v{payload["version"]}'
+            work = self.release_version_holds(payload['org_id'], payload['project_id'], int(payload['version']))
         elif topic == TOPIC_HOLDS_RELEASE_TEAM:
             what = f'team {payload["org_id"]}/{payload["team_id"]}'
             work = self.release_team_holds(payload['org_id'], payload['team_id'])
@@ -6552,6 +6649,9 @@ class TaskServer(DAPBase):
         re-reads the state of every deployment a run it holds resolved
         through, the way the trusted dispatch reads it, and releases each one
         disabled or removed meanwhile (``_recheck_deployments_after_gap``).
+        For a version, it asks the registry which versions each pipeline it
+        holds a run of still has, and releases the runs of each one deleted
+        meanwhile (``_recheck_versions_after_gap``).
 
         For a team or an org, this process asks the account once which of
         the teams and orgs it holds a run of were deleted
@@ -6575,6 +6675,8 @@ class TaskServer(DAPBase):
         # Step 1: which re-check the topic's lost messages call for, on the loop
         if topic == TOPIC_HOLDS_RELEASE_DEPLOYMENT:
             start, what = self._start_gap_recheck, 'no deployment is re-checked'
+        elif topic == TOPIC_HOLDS_RELEASE_VERSION:
+            start, what = self._start_version_recheck, 'no version is re-checked'
         elif topic in (TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG, TOPIC_HOLDS_RELEASE_PUBLISHER):
             start, what = self._start_scope_recheck, 'no team, org or publisher is re-checked'
         else:
@@ -7198,6 +7300,51 @@ class TaskServer(DAPBase):
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""
         self._in_background(self._recheck_deployments_after_gap(), 'Re-checking the held deployments after a gap')
+
+    def _start_version_recheck(self) -> None:
+        """Start, on the server's loop, the re-check of the held versions after a bus gap, in the background."""
+        self._in_background(self._recheck_versions_after_gap(), 'Re-checking the held versions after a gap')
+
+    async def _recheck_versions_after_gap(self) -> int:
+        """
+        Release the holds of every held version of a pipeline deleted while the bus was away.
+
+        For each pipeline a registered control runs a version of, through one of its deployments, the registry's
+        versions are read (``account.deployments_versions``): a version it no longer lists was deleted (its entry goes
+        with the delete, and its number is never given out again), and its runs are released as a delete on this
+        process releases them. A read that fails keeps that pipeline's runs and says so; it never stops the next read.
+
+        Returns:
+            The number of holds released.
+        """
+        # Deferred: the account singleton loads after this module
+        from ai.account import account
+
+        # Step 1: the versions held here, by pipeline
+        held: Dict[Tuple[str, str], Set[int]] = {}
+        for deployment in self._task_control.deployments():
+            for control in self._task_control.for_deployment(deployment):
+                if control.version is not None:
+                    held.setdefault((deployment.org_id, deployment.project_id), set()).add(control.version)
+
+        # Step 2: each pipeline's versions now; one the registry no longer lists is released
+        released = 0
+        for (org_id, project_id), versions in held.items():
+            try:
+                rows = await account.deployments_versions(org_id, project_id)
+            except Exception as e:  # noqa: BLE001 - an unreadable registry keeps the runs
+                warning(
+                    f'After a server bus gap, the versions of {project_id} could not be read: {type(e).__name__}; '
+                    'its runs keep their holds here'
+                )
+                continue
+            listed = {row.get('version') for row in rows or [] if isinstance(row, dict)}
+            for version in sorted(versions - listed):
+                try:
+                    released += await self.release_version_holds(org_id, project_id, version)
+                except Exception as e:  # noqa: BLE001 - the stamp refuses what the pass missed
+                    warning(f'After a server bus gap, releasing {project_id} v{version} failed: {e}')
+        return released
 
     async def _recheck_deployments_after_gap(self) -> int:
         """

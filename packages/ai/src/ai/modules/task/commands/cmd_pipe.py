@@ -62,6 +62,7 @@
 # deploy.
 # =============================================================================
 
+import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -768,7 +769,10 @@ class DeployPipeCommands(_DeployBase):
         # Same artifact-membership guard as schedule_set/source_config: a
         # sourceId the deployed version does not contain must fail HERE as a
         # validation error, not at launch with an engine-level message. A
-        # request source takes no run-now: its callers start it
+        # request source takes no run-now: its callers start it. When it was
+        # read, as the scheduler does: a disable, a remove or a delete of the
+        # version between this read and the registration refuses the run
+        state_epoch = time.monotonic()
         dep = await self._require_source_in_artifact(
             org_id, team_id, project_id, source_id, unattended=True, fires='run'
         )
@@ -836,7 +840,9 @@ class DeployPipeCommands(_DeployBase):
                 pipeline,
                 attribution=attribution,
                 deployment=DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id),
+                deployment_epoch=state_epoch,
                 trigger='manual',
+                version=dep['version'],
                 ttl=None,
                 trace_level=sched.get('traceLevel') or 'full',
                 debug_out=bool(sched.get('debugOut')),

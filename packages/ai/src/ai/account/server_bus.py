@@ -138,6 +138,11 @@ TOPIC_CONSENT_ANSWERED = 'consent.answered'
 #: teamId: '=user/<uid>', '=team/<tid>', '=org/<oid>' or '@public'>, 'project_id': <its pipeline>}``.
 TOPIC_HOLDS_RELEASE_DEPLOYMENT = 'holds.release_deployment'
 
+#: A version of a pipeline was deleted: every process releases the holds of the runs of that version, on every
+#: rung. Payload: ``{'org_id': <the pipeline's org>, 'project_id': <its registry name>, 'version': <the deleted
+#: version, in decimal>}``.
+TOPIC_HOLDS_RELEASE_VERSION = 'holds.release_version'
+
 #: A team was deleted: every process releases the holds of the team's runs, of every
 #: rung. Payload: ``{'org_id': <the team's org>, 'team_id': <the team's id>}``.
 TOPIC_HOLDS_RELEASE_TEAM = 'holds.release_team'
@@ -193,6 +198,13 @@ TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
                 'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
                 'team_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
                 'project_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+            }
+        ),
+        TOPIC_HOLDS_RELEASE_VERSION: MappingProxyType(
+            {
+                'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+                'project_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+                'version': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
             }
         ),
         TOPIC_HOLDS_RELEASE_TEAM: MappingProxyType(

@@ -141,7 +141,17 @@ running. Every `deploy.versions` row carries `deletable`, the same check
 evaluated for you. What goes is all of the version's server storage; the history
 keeps the deploy line and gains a `delete` line (who, when), and the version
 number is never reused, so a later deploy can never be mistaken for the deleted
-one. The CLI form is `rocketride deploy delete <project> <version>`, confirmed on
+one. Every pipe run still on the version ends, on every rung and every server
+process, as runs do when their publication is disabled: a run started for a
+call that named the version (`name:2`), a caller's run left on it after a newer
+version was published, and one Run now or a schedule started. Its open requests
+are cut with the reason, a later request by its run id finds no run, and a call
+by name looks its rung up again. In other server processes the end is best
+effort, as for a disable: they hear of the delete over the server bus, and one
+that missed it ends the runs when its bus reconnects and it can read the
+registry. If the message could not be sent at all, or the registry could not be
+read, a run there goes on until it ends or is stopped. An app's run of a pipe
+its version ships goes on, as on a disable. The CLI form is `rocketride deploy delete <project> <version>`, confirmed on
 a terminal and `--yes` in scripts.
 
 ## Permissions
