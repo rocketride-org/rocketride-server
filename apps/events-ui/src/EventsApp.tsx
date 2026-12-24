@@ -80,6 +80,7 @@ const EventsApp: React.FC<ShellAppProps> = (_props) => {
 		config,
 		snapshot,
 		connected,
+		error,
 		toggleActive,
 		clear,
 		setToken,
@@ -131,6 +132,7 @@ const EventsApp: React.FC<ShellAppProps> = (_props) => {
 						onToggleType={toggleType}
 						onSelectAllTypes={selectAllTypes}
 						onClearTypes={clearTypes}
+						error={error}
 					/>
 				</div>
 

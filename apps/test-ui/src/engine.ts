@@ -893,7 +893,7 @@ export function createTestEngine(): TestEngine {
 				if (!ctx.pipelineToken) throw new Error('No pipeline token');
 				await client.addMonitor(
 					{ token: ctx.pipelineToken },
-					['STATUS'],
+					['summary'],
 				);
 				return;
 			}
@@ -901,7 +901,7 @@ export function createTestEngine(): TestEngine {
 				if (!ctx.pipelineToken) throw new Error('No pipeline token');
 				await client.removeMonitor(
 					{ token: ctx.pipelineToken },
-					['STATUS'],
+					['summary'],
 				);
 				return;
 			}

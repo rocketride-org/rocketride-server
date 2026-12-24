@@ -229,12 +229,15 @@ import summarizer from './summarizer.pipe';
 import { useShellConnection } from 'shell';
 
 const { client } = useShellConnection();
-const { token } = await client.use({ pipeline: summarizer, useExisting: true });
+const { token } = await client.use({ pipeline: summarizer });
 ```
 
 Every signed-in user gets their own instance. Start it once per session and
-keep the token; `useExisting: true` re-attaches after a reload instead of
-failing because the pipeline is already running. To run two instances for the
+keep the token. Calling `use()` again with the same pipeline returns the same
+instance (`reused: true`), so a reload re-attaches by itself. Leave
+`useExisting` off: it attaches to the user's live instance even when the
+pipeline differs (ignoring the new pipeline), so after you ship an updated
+`.pipe` a reloading user would keep running the old one. To run two instances for the
 same user at once, give each `use()` its own `token`: it replaces the
 pipeline-id segment of the run's address (`developerId.<token>.source`), one
 segment of letters, digits, `_` and `-`, and is not a credential. The

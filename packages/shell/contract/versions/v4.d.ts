@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV4 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T22:27:07.858Z
-// Source commit: 99079d19856890064e56c6461dfc7718e0ddb327
+// Generated:     2026-12-23T23:03:30.028Z
+// Source commit: 397226628a8a5511c3a2de78f4e61c151443d0d5
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -3601,6 +3601,8 @@ export interface LogReadResult {
     nextSeq?: number;
     /** Present when the request reached below the retention horizon. */
     truncatedAtSeq?: number;
+    /** Lines of the segment that could not be decoded and were skipped. */
+    corruptLines?: number;
 }
 /** Response of `client.log.delete()`. */
 export interface LogDeleteResult {
@@ -6585,9 +6587,8 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next statement or commit fails with the code
- * `PIPE_RECLAIMED` and the transaction has ended: nothing of it is committed
- * but what no rollback undoes (above), and `rollback()` answers `ok: true`.
+ * After a reap the next call on the transaction fails with the server's
+ * error, and nothing of it is committed but what no rollback undoes (above).
  */
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
@@ -6630,10 +6631,7 @@ export interface DatabaseTransaction {
      * transaction has ended. A refusal carries the PipeException `code`
      * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
      * statement or insert batch ran in it, savepoint statements aside), so
-     * nothing of it can be in the database. The code `PIPE_RECLAIMED` says the
-     * pipe was reaped idle before the commit, which never ran (on MySQL a
-     * DDL statement in the transaction had already committed the work before
-     * it). Every other failure (any other
+     * nothing of it can be in the database. Every other failure (any other
      * refusal, the database failing the COMMIT, an answer that never came)
      * leaves the outcome unknown: some or all of it may have been committed.
      */
@@ -6644,7 +6642,7 @@ export interface DatabaseTransaction {
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
      * `ok: true` only when it certainly ended without a commit (rolled back,
-     * closed, reaped idle, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
      * once the pipe has closed when another rollback or close is still under
      * way; `ok: false` when it committed or when a commit's outcome is unknown
      * (any other commit failure, or an answer that never came or has not come
@@ -7019,48 +7017,6 @@ export declare class DatabaseApi {
         sequelizeOptions?: import("sequelize").Options;
     }): import("sequelize").Sequelize;
 }
-/**
- * Whether a path's file name is `.npmrc`, the one file a pack is refused for
- * by its content.
- *
- * Read as `isEnvFile` reads a name (any case, either reading of the name,
- * without leading whitespace or trailing dots and whitespace), and by its 8.3
- * short name (`NPMRC~1`). The name alone refuses nothing: an `.npmrc` is
- * refused only when `npmrcHoldsToken` finds a registry credential in it.
- * Mirrors the Python SDK's and the server's `is_npmrc_file`.
- *
- * @param path - A file path, relative or absolute, with `/` or `\` separators.
- * @returns True when the file name is `.npmrc`.
- */
-export declare function isNpmrcFile(path: string): boolean;
-/**
- * Whether an `.npmrc`'s content holds a registry credential, which refuses
- * the pack carrying it.
- *
- * The content is read as npm reads it (UTF-8, ini 2.0.0's `decode`): lines
- * split at `\r` and `\n`; a key is the text before a line's first `=`, the
- * value the text after it; each is trimmed of every whitespace JavaScript's
- * `trim` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
- * spaces), unquoted from a matching pair of `"` or `'` (then JSON-parsed when
- * it parses, and used as `String()` gives it: `'["_authToken"]'` is the key
- * `_authToken`), and otherwise cut at an inline `;` or `#` comment; a key
- * ending `[]` is an array key. A credential is a key whose last
- * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case),
- * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`),
- * quoted or not. A value that is exactly an environment reference after that
- * reading (`${NPM_TOKEN}`, `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret
- * and is not one; `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A
- * commented-out credential ships in the file all the same, so a comment line
- * is read without its markers, and every piece of a line between unescaped
- * comment markers is read as a line too, however many markers stand before
- * it (one pass, linear in the line's length). An `.npmrc` without one is
- * plain registry config and packs. Mirrors the Python SDK's and the server's
- * `npmrc_holds_token`.
- *
- * @param content - The file's bytes.
- * @returns True when a line sets one of the credential keys.
- */
-export declare function npmrcHoldsToken(content: Uint8Array): boolean;
 /** The result of {@link scaffoldPipe}. */
 export interface CreatedPipe {
     /** Workspace-relative POSIX path of the created folder. */
@@ -8972,6 +8928,7 @@ export declare class RocketRideClient extends DAPClient {
     onDisconnected(reason: string, hasError: boolean): Promise<void>;
     /**
      * Subscribe to specific types of events from the server.
+     * @throws TypeError if `eventTypes` is not an array of strings (for example, a bare string).
      * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
      */
     setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void>;
@@ -8981,6 +8938,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key: `{ token }` (the control id) for one control, or `{ projectId, source }` for a project.
      * @param types - Event types to subscribe to (e.g. `['summary', 'flow']`).
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     addMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -8989,6 +8947,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key (must match the key used in addMonitor).
      * @param types - Event types to unsubscribe from.
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     removeMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -9631,13 +9590,15 @@ export declare class RocketRideClient extends DAPClient {
      * Stop the active cProfile profiling session.
      *
      * @param target - Control id if profiling a pipeline, or undefined for server.
+     * @param session - Optional expected session name; when provided, the server
+     *          refuses to stop a different active session.
      * @returns Result with session name and runtime. With no active session, or a
      *          server-process session another connection started, status is
      *          'error' with a message instead.
      * @throws Error if the caller lacks task.control, or the target is not a
      *         task the caller may control.
      */
-    cprofileStop(target?: string | null): Promise<CProfileStopResponse>;
+    cprofileStop(target?: string | null, session?: string | null): Promise<CProfileStopResponse>;
     /**
      * Get the current cProfile profiling status.
      *
@@ -10078,51 +10039,6 @@ export declare function resolveTeamArg(input: string, _teams: DeployTeamRef[]): 
  * @returns The basename without its `.pipe` extension.
  */
 export declare function pipelineNameFromPath(filePath: string): string;
-/**
- * The app-folder-relative path the server will look for when a manifest declares an icon or
- * readme, or why it would look for none.
- *
- * Asked of the declaration as the manifest wrote it, before anything is resolved: the pack carries
- * it as written, and the server validates it again (`_safe_asset_rel`) and SKIPS an asset it
- * refuses without a word, so the app publishes without the icon its manifest promises. Resolving
- * first hid two of these: `missing/../icon.png` collapses into a file that does exist, and an
- * absolute path pointing INSIDE the folder resolves to itself.
- *
- * @param declared - The path as the manifest wrote it, with or without a leading `./`.
- * @returns The path as the server reads it, or the reason as a fragment that follows the asset name.
- */
-export declare function appAssetPath(declared: string): {
-    rel: string;
-    why?: undefined;
-} | {
-    rel?: undefined;
-    why: string;
-};
-/**
- * Why what stands at a declared asset's path is not an asset.
- *
- * @param declared - The path as the manifest wrote it.
- * @param rel - The path `appAssetPath` read from it.
- * @param kind - What is there: null for nothing, 'other' for neither a file nor a folder.
- * @returns The reason as a fragment that follows the asset name, or undefined for a file.
- */
-export declare function appAssetProblem(declared: string, rel: string, kind: "file" | "dir" | "other" | null): string | undefined;
-/**
- * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
- *
- * Normalization and validation travel together on purpose. They were split once -- preflight
- * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
- * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
- * checks then asked about the workspace root itself and passed. A preflight that approves what the
- * deploy will reject is worse than one that is merely strict.
- *
- * @param item - The entry exactly as the manifest spells it.
- * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
- */
-export declare function readIncludeEntry(item: string): {
-    entry: string;
-    problem: string | null;
-};
 interface ShellConnectionState {
     /**
      * The realm's RocketRideClient, or `null` while the realm has none yet.
