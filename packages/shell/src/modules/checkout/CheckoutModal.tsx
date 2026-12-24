@@ -14,7 +14,7 @@
  */
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-// The /pure entry: the package's main one adds Stripe's script to the page on import, and every shell page loads this module.
+// The /pure entry: the plain one adds Stripe's script to every page that loads the shell
 import { loadStripe } from '@stripe/stripe-js/pure';
 import type { PaymentWalletsOption } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js';

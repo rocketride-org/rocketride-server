@@ -873,7 +873,7 @@ function unmarkedPipe(files: PackedFile[]): string | undefined {
 		// step: a runnable pipe is a JSON pipeline naming its project id
 		let parsed: unknown;
 		try {
-			const text = fs.readFileSync(file.absPath, 'utf8');
+			const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file.absPath));
 			// A byte-order mark is no JSON; the server's reader skips one
 			parsed = JSON.parse(asServerJson(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
 		} catch {

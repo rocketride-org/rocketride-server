@@ -412,10 +412,10 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 	}
 
 	const featureLineStyle: CSSProperties | undefined = featureFontSize ? { fontSize: featureFontSize } : undefined;
-	const renderFeatureLine = (line: string, i: number) => {
+	const renderFeatureLine = (line: string, i: number, check = true) => {
 		return (
 			<div key={i} className="rr-co-feat" style={featureLineStyle}>
-				<span className="rr-co-feat-check">&#10003;</span>
+				{check && <span className="rr-co-feat-check">&#10003;</span>}
 				<span className="rr-co-feat-text">{line}</span>
 			</div>
 		);
@@ -452,7 +452,9 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 					const isCurrent = !isAction && !!currentPriceId && plan.stripePriceId === currentPriceId;
 					const cta = isAction ? undefined : ctaConfig?.[plan.stripePriceId];
 					const ctaDisabled = cta?.disabled ?? false;
-					const desc = planDescription(plan);
+					// A token pack is one amount at one price: plain lines, without its name again
+					const isTokenPack = plan.metadata?.kind === 'topup';
+					const desc = planDescription(plan)?.filter((line) => !isTokenPack || line !== plan.nickname);
 					const hasFeatureBlock = (desc?.length ?? 0) > 0 || uniformCardHeight;
 					// The other interval's list, which a uniform-height card also reserves room for.
 					let twinDesc: string[] | null = null;
@@ -528,10 +530,10 @@ export const PlanPicker: React.FC<PlanPickerProps> = ({
 							    keeps the CTA at the bottom. */}
 							{hasFeatureBlock && (
 								<div className="rr-co-feats">
-									<div className="rr-co-feat-list">{(desc ?? []).map(renderFeatureLine)}</div>
+									<div className="rr-co-feat-list">{(desc ?? []).map((line, i) => renderFeatureLine(line, i, !isTokenPack))}</div>
 									{twinDesc && (
 										<div className="rr-co-feat-list is-twin" aria-hidden="true">
-											{twinDesc.map(renderFeatureLine)}
+											{twinDesc.map((line, i) => renderFeatureLine(line, i))}
 										</div>
 									)}
 								</div>

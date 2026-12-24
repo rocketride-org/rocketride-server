@@ -176,7 +176,7 @@ const CSS = [
 	`.${B.walls}.is-many>*{scroll-snap-align:start}`,
 	`.${B.sep}{flex:none;width:1px;height:22px;background:${LINE2}}`,
 	// A segment: a soft track, the chosen one a white chip (never cyan)
-	`.${B.seg}{display:inline-flex;flex:none;padding:2px;border-radius:8px;background:${SOFT}}`,
+	`.${B.seg}{display:inline-flex;flex:none;padding:2px;border-radius:8px;background:var(--rr-bg-rail-active, var(--rr-bg-toolbar-hover))}`,
 	`.${B.seg} button{display:inline-flex;align-items:center;height:28px;margin:0;padding:0 12px;border:0;border-radius:6px;background:transparent;color:${SECOND};font-size:13px;font-weight:400;line-height:1.5;white-space:nowrap;cursor:pointer}`,
 	`.${B.seg} button>svg{flex:none}`,
 	`.${B.seg} button>svg+span{margin-left:6px}`,

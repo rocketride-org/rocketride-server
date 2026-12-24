@@ -38,9 +38,9 @@ from ai.account.audience import PUBLIC_AUDIENCE
 from ai.account.pipe_deploy import pipe_catalog_row, publish_rows, resolve_pipe_version
 
 
-def _row(audience, version=1, state='enabled', artifact_state='ready', billing=''):
-    """One publish row as publish_of_app answers it."""
-    return {
+def _row(audience, version=1, state='enabled', artifact_state='ready', billing='', build=None):
+    """One publish row as publish_of_app answers it; ``build`` its version's build status, when it records one."""
+    row = {
         'kind': 'pipe',
         'audience': audience,
         'version': version,
@@ -48,6 +48,9 @@ def _row(audience, version=1, state='enabled', artifact_state='ready', billing='
         'artifactState': artifact_state,
         'billingTeamId': billing,
     }
+    if build is not None:
+        row['artifactBuild'] = build
+    return row
 
 
 @pytest.mark.asyncio
@@ -214,6 +217,91 @@ async def test_anonymous_resolution_is_the_publishers_public_row_alone(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_row_carries_its_versions_build_status():
+    account = AsyncMock()
+    account.publish_of_app = AsyncMock(
+        return_value=[_row(PUBLIC, build='failed'), _row({'type': 'team', 'id': 'team-1'}, version=2)]
+    )
+
+    rows = await publish_rows(account, 'org-1', 'docBrain', [PUBLIC_AUDIENCE, '=team/team-1'])
+
+    assert [(r.version, r.artifact_build) for r in rows] == [(1, 'failed'), (2, '')]
+
+
+def _version(build=None, kind='pipe', version=1):
+    """A registry entry; ``build`` its recorded build status, when it records one."""
+    entry = {'version': version, 'kind': kind, 'state': 'ready'}
+    if build is not None:
+        entry['metadata'] = {'build': {'status': build}}
+    return entry
+
+
+@pytest.mark.parametrize(
+    'entries, incomplete',
+    [
+        ([_version('failed')], 'failed'),
+        ([_version('seeding', kind='node')], 'seeding'),
+        ([_version('ok')], ''),
+        ([_version()], ''),
+        # An app's build is the app door's; a version the registry does not list is no business of this check
+        ([_version('running', kind='app')], ''),
+        ([_version('failed', version=2)], ''),
+    ],
+)
+def test_the_incomplete_build_of_a_listed_version(entries, incomplete):
+    assert pipe_deploy_mod.incomplete_build_of(entries, 1) == incomplete
+
+
+@pytest.mark.parametrize(
+    'state, build, serves',
+    [
+        ('ready', '', True),
+        ('ready', 'ok', True),
+        ('ready', 'failed', False),
+        ('ready', 'seeding', False),
+        ('failed', '', False),
+    ],
+)
+def test_a_pipe_versions_bytes_are_served_only_when_its_files_were_all_stored(state, build, serves):
+    from ai.account.app_deploy import _version_serves
+
+    assert _version_serves('pipe', state, build) is serves
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('build, serves', [('seeding', False), ('failed', False), ('ok', True), (None, True)])
+async def test_a_seeded_pipe_serves_only_once_its_files_were_all_stored(monkeypatch, build, serves):
+    """A rung set on a seeded version whose build did not end 'ok' serves nothing; a version with no build does."""
+    monkeypatch.setattr(account_singleton, 'get_org_of_developer_id', AsyncMock(return_value='org-9'), raising=False)
+    monkeypatch.setattr(
+        account_singleton,
+        'publish_of_app',
+        AsyncMock(return_value=[_row(PUBLIC, version=3, build=build)]),
+        raising=False,
+    )
+
+    pin = await resolve_pipe_version(None, 'acme.docBrain')
+
+    assert (pin.version if pin else None) == (3 if serves else None)
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_seed_on_one_rung_leaves_the_next_rung_to_answer(monkeypatch):
+    """@me points at a failed seed: the caller's @org row answers, as for any rung that does not serve."""
+    caller = _caller()
+    monkeypatch.setattr(
+        account_singleton,
+        'publish_of_app',
+        AsyncMock(return_value=[_row(ME, version=2, build='failed'), _row(ORG, version=1, build='ok')]),
+        raising=False,
+    )
+
+    pins = await pipe_deploy_mod.resolve_pins('pipe', caller, 'acme.docBrain')
+
+    assert (pins.first.rung, pins.first.version) == ('org', 1)
+
+
+@pytest.mark.asyncio
 async def test_a_caller_gets_the_first_pin_and_a_bad_name_is_nothing(monkeypatch):
     """Authenticated: resolve_pins answers; a malformed name or a source address is a None, never an error."""
     first = SimpleNamespace(version=2)
@@ -255,9 +343,12 @@ def _caller(endpoints=None, teams=('team-a', 'team-b'), order=('team-b', 'team-a
     )
 
 
-def _pub(name, audience, *, org='org-1', version=1, state='enabled', artifact_state='private', snapshot=None):
+def _pub(
+    name, audience, *, org='org-1', version=1, state='enabled', artifact_state='private', snapshot=None, build=None
+):
     """One publish row as publish_list answers it."""
     return {
+        **({'artifactBuild': build} if build is not None else {}),
         'orgId': org,
         'projectId': name,
         'appId': name,
@@ -333,6 +424,23 @@ async def test_own_publications_skip_rows_that_do_not_serve_and_rows_of_other_or
     entries = await pipe_deploy_mod.own_pipe_publications(account, _caller())
 
     assert [e['pipe'] for e in entries] == ['acme.ok']
+
+
+@pytest.mark.asyncio
+async def test_own_publications_skip_a_seeded_version_whose_files_were_not_all_stored():
+    account = AsyncMock()
+    account.publish_list = AsyncMock(
+        return_value=[
+            _pub('acme.seeding', TEAM_A, build='seeding'),
+            _pub('acme.failed', TEAM_A, build='failed'),
+            _pub('acme.seeded', TEAM_A, build='ok'),
+            _pub('acme.uploaded', TEAM_A),
+        ]
+    )
+
+    entries = await pipe_deploy_mod.own_pipe_publications(account, _caller())
+
+    assert [e['pipe'] for e in entries] == ['acme.seeded', 'acme.uploaded']
 
 
 @pytest.mark.asyncio

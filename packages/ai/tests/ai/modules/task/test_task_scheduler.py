@@ -271,6 +271,71 @@ class TestStartRun:
         assert 'failed' in recorded.await_args.kwargs['text']
 
     @pytest.mark.asyncio
+    async def test_a_deployment_left_on_a_failed_seed_never_fires_and_marks_errored(
+        self, scheduler, account_stub, dispatch, monkeypatch
+    ):
+        # A rung pointed at a seeded version whose files failed to store, before the door refused it:
+        # no rung serves that version and no writer changes a failed build, so its schedule is refused
+        # and stops retrying, as a failed version's
+        recorded = AsyncMock(return_value=True)
+        monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+        account_stub.deployments_versions.return_value = [
+            {'version': 1, 'kind': 'pipe', 'state': 'ready', 'metadata': {'build': {'status': 'failed'}}}
+        ]
+        await scheduler._start_run(_entry(scheduler))
+        dispatch.assert_not_awaited()
+        account_stub.deployments_artifact.assert_not_awaited()
+        assert account_stub.deployments_set_state.await_args.args[3] == 'errored'
+        assert account_stub.deployments_set_state.await_args.kwargs == {'only_version': 1}
+        assert "is not complete (build 'failed')" in recorded.await_args.kwargs['text']
+
+    @pytest.mark.asyncio
+    async def test_a_deployment_on_a_seed_still_running_is_refused_and_not_marked_errored(
+        self, scheduler, account_stub, dispatch, monkeypatch
+    ):
+        """Failing first: the tick that read 'seeding' marked the deployment errored, and that write landed even after
+        the seed ended 'ok' and the deployment was re-enabled on the same version (the mark checks only the version),
+        stopping every schedule on a complete version. Now that firing is only refused, and the next tick runs it.
+        """
+        recorded = AsyncMock(return_value=True)
+        monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+        account_stub.deployments_versions.return_value = [
+            {'version': 1, 'kind': 'pipe', 'state': 'ready', 'metadata': {'build': {'status': 'seeding'}}}
+        ]
+        entry = _entry(scheduler)
+        # The tick loop marks the key in flight before it starts the run
+        scheduler._active_tokens[entry.key] = sched_mod._DISPATCHING
+        await scheduler._start_run(entry)
+        dispatch.assert_not_awaited()
+        account_stub.deployments_artifact.assert_not_awaited()
+        account_stub.deployments_set_state.assert_not_awaited()
+        assert "is not complete (build 'seeding')" in recorded.await_args.kwargs['text']
+        # The schedule stays as it was, and the in-flight mark is gone, so the next tick may fire it
+        assert scheduler._entries.get(entry.key) is entry
+        assert entry.key not in scheduler._active_tokens
+
+        # The seed ends 'ok': the next tick fires the same entry, with no re-sync and nothing cleared by hand
+        account_stub.deployments_versions.return_value = [
+            {'version': 1, 'kind': 'pipe', 'state': 'ready', 'metadata': {'build': {'status': 'ok'}}}
+        ]
+        scheduler._active_tokens[entry.key] = sched_mod._DISPATCHING
+        await scheduler._start_run(entry)
+        dispatch.assert_awaited_once()
+        account_stub.deployments_set_state.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_complete_seed_or_an_upload_fires(self, scheduler, account_stub, dispatch):
+        for version in (
+            {'version': 1, 'kind': 'pipe', 'state': 'ready', 'metadata': {'build': {'status': 'ok'}}},
+            {'version': 1, 'kind': 'pipe', 'state': 'ready'},
+        ):
+            account_stub.deployments_versions.return_value = [version]
+            scheduler._active_tokens.clear()
+            await scheduler._start_run(_entry(scheduler))
+        assert dispatch.await_count == 2
+        account_stub.deployments_set_state.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_deployment_moved_to_another_version_meanwhile_is_not_marked_errored(
         self, scheduler, account_stub, dispatch, monkeypatch
     ):

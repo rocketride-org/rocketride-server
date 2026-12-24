@@ -35,10 +35,12 @@ import json
 import os
 import re
 import stat
+import tokenize
+import unicodedata
 import zipfile
 from collections import OrderedDict
 from xml.etree import ElementTree
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import json5
 from rocketlib import warning
@@ -58,6 +60,22 @@ PACKAGE_FILE = 'package.rrnode'
 # tree in the server's memory, many times the source's size, so a larger file is refused unread; a node's
 # hand-written sources are far below it
 MAX_PYTHON_SOURCE_BYTES = 1024 * 1024
+
+# The most Python source the upload reads for imports, all of a package's .py files together (the modules the
+# engine imports are read whatever their total): the time it takes grows with the size, and a helper past it is
+# not read. The largest node the build ships holds under 0.4 MiB
+MAX_PACKAGE_PYTHON_BYTES = 4 * 1024 * 1024
+
+# The longest line of a module the engine imports, and of a helper the upload reads for imports (a helper with a
+# longer line is not read): it bounds the time the scan takes per line. The longest line of the repo's own Python
+# is under 1 KiB
+MAX_PYTHON_LINE_BYTES = 16 * 1024
+
+# The most braces inside f-strings a module the engine imports may hold: each replacement field (``{...}``) opens
+# one, and so does a dict or set written inside a field. A limit on what the compile check works through, which
+# bounds the time it takes (a module at the 1 MiB limit compiles in under a second at the cap). The most any .py
+# file of the build's nodes holds is 108
+MAX_PYTHON_FSTRING_FIELDS = 2000
 
 # The largest SVG icon an uploaded node may ship (matches pipe_bundle.MAX_PIPE_ICON_BYTES):
 # ElementTree builds a Python object per XML element, so an uncapped multi-megabyte SVG can
@@ -229,6 +247,10 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     names = [entry.filename.rstrip('/') for entry in entries]
     if any(part in ('', '.', '..') for name in names for part in name.split('/')):
         raise NodePackageInvalid('The package holds a path with an empty, "." or ".." segment')
+    # A name or a path no file system takes would fail every run's unpack of the node, naming the server's folders
+    problem = _unwritable_entry(names)
+    if problem:
+        raise NodePackageInvalid(problem)
     # Windows drops a trailing dot or space when it unpacks, so "services.json." lands on "services.json"
     if any(part != part.rstrip('. ') for name in names for part in name.split('/')):
         raise NodePackageInvalid('The package holds a path whose name ends in "." or a space')
@@ -258,8 +280,19 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         not re.fullmatch(r'[a-z][a-z0-9_]*', module)
         or module_of(node_id) != module
         or not node_id.startswith(f'{developer_id}.')
+        # The name, what follows the developer id: there, and starting with a letter as every shipped node's does
+        or not re.fullmatch(r'[a-z][a-z0-9_]*', node_id[len(developer_id) + 1 :])
     ):
-        raise NodePackageInvalid(f'The node id {node_id!r} must be {developer_id}.<name>, in lowercase')
+        raise NodePackageInvalid(
+            f'The node id {node_id!r} must be {developer_id}.<name>, in lowercase: '
+            'the name a letter, then letters, digits and "_"'
+        )
+    # A node the platform provides keeps its name, also one it never seeds: the rail would serve the upload for it
+    if developer_id == PLATFORM_NAMESPACE and _platform_provides(node_id):
+        raise NodePackageInvalid(
+            f'{node_id} is a node the platform provides: an upload may not take its name. '
+            'Choose another name for the node.'
+        )
 
     files = {entry.filename[len(module) + 1 :]: entry for entry in entries if not entry.is_dir()}
     if '.rrnode' not in files:
@@ -283,6 +316,10 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     # node's top (a module or a package), no pipeline could ever use the node
     if not any(name in files for name in _INSTANCE_MODULES):
         raise NodePackageInvalid('The package has no IInstance.py (or IInstance/__init__.py) at the top of the node')
+    # A run holds only the nodes its pipeline names: a node that imports another one could never load
+    problem = _foreign_import(archive, files, module)
+    if problem:
+        raise NodePackageInvalid(problem)
 
     icons = {}
     for name, definition in services.items():
@@ -411,9 +448,9 @@ def _check_compiles(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str)
         name: The source's path inside the node, for the refusal.
 
     Raises:
-        NodePackageInvalid: The source is over the size limit, has a syntax
-            error, holds bytes the compiler refuses, or nests deeper than the
-            compiler can take.
+        NodePackageInvalid: The source is over the size limit, holds a line
+            over ``MAX_PYTHON_LINE_BYTES``, has a syntax error, holds bytes the
+            compiler refuses, or nests deeper than the compiler can take.
     """
     # The size first, by the entry's declared size and again by what is read (a header may understate it)
     too_large = f'{name} is over the {MAX_PYTHON_SOURCE_BYTES // (1024 * 1024)} MiB limit for a Python source'
@@ -423,6 +460,10 @@ def _check_compiles(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str)
         source = stream.read(MAX_PYTHON_SOURCE_BYTES + 1)
     if len(source) > MAX_PYTHON_SOURCE_BYTES:
         raise NodePackageInvalid(too_large)
+
+    problem = _long_line(_python_lines(source), name)
+    if problem:
+        raise NodePackageInvalid(problem)
 
     # Compiled and dropped; every way the compiler refuses a source is the package's fault
     try:
@@ -504,6 +545,424 @@ def _check_definition(name: str, definition: Dict[str, Any], node_id: str, modul
     icon = definition.get('icon')
     if icon and (os.path.isabs(icon) or '..' in re.split(r'[\\/]', icon)):
         raise NodePackageInvalid(f'{name}: icon {icon!r} must be a file inside the node')
+
+
+# The longest file or folder name most file systems take (ext4, APFS, NTFS), in UTF-8 bytes
+MAX_ENTRY_NAME_BYTES = 255
+
+# The longest path of an entry of a package, its node folder included, in UTF-8 bytes. A run unpacks the package
+# below a folder of its own (<server>/envs/<pid>/<launch>/nodes/.rrnode-staging-<random>/), and macOS takes a path
+# of at most 1,024 bytes: half of that is left to the run's folder
+MAX_ENTRY_PATH_BYTES = 512
+
+# A run installs a node beside a lock file named after its folder (``.rrnode-lock-<folder>``, ``ai/node.py``),
+# which is held to the same name limit: the node's folder name leaves room for the prefix
+_NODE_LOCK_PREFIX = '.rrnode-lock-'
+MAX_NODE_FOLDER_BYTES = MAX_ENTRY_NAME_BYTES - len(_NODE_LOCK_PREFIX)
+
+
+def _unwritable_entry(names: Iterable[str]) -> Optional[str]:
+    """
+    The refusal of a package entry whose name or path is too long to unpack, or None.
+
+    Args:
+        names: The package's entry paths, without a trailing "/".
+
+    Returns:
+        The sentence naming the first such entry (cut short), or None when every entry can be written.
+    """
+    for name in names:
+        shown = name if len(name) <= 60 else f'{name[:60]}...'
+        if any(len(part.encode('utf-8', 'surrogatepass')) > MAX_ENTRY_NAME_BYTES for part in name.split('/')):
+            return f'The package holds a name over {MAX_ENTRY_NAME_BYTES} bytes ({shown!r}), which no file system takes'
+        folder = name.split('/', 1)[0]
+        if len(folder.encode('utf-8', 'surrogatepass')) > MAX_NODE_FOLDER_BYTES:
+            shown = folder if len(folder) <= 60 else f'{folder[:60]}...'
+            return (
+                f'The node folder {shown!r} is over {MAX_NODE_FOLDER_BYTES} bytes: a run installs the node beside a '
+                f'lock file named {_NODE_LOCK_PREFIX}<folder>, which no file system takes over '
+                f'{MAX_ENTRY_NAME_BYTES} bytes'
+            )
+        if len(name.encode('utf-8', 'surrogatepass')) > MAX_ENTRY_PATH_BYTES:
+            return (
+                f'The package holds a path over {MAX_ENTRY_PATH_BYTES} bytes ({shown!r}), the most a node may hold, '
+                "leaving room under every file system's path limit for the folder a run unpacks into"
+            )
+    return None
+
+
+# The folders of the shared core: every node may import nodes.core, and no upload may take its name
+_SHARED_FOLDERS = ('core',)
+
+
+def _platform_provides(node_id: str) -> bool:
+    """
+    Whether a node id of the platform's namespace names a node the platform provides, seeded or not.
+
+    The platform provides every service the engine defines itself (the shared core's filesys, null and zip, and
+    the test nodes), every node of the build's seed manifest (also one not seeded yet), and the shared core's
+    own name. A Python node of the folder a server is started ``--nodes`` with, in a folder of its own and not a
+    test node, is the developer's: they publish it this way to run it in a task container.
+
+    Args:
+        node_id: The node's id, ``rocketride.<name>``.
+
+    Returns:
+        True when an upload may not take the name.
+
+    Raises:
+        NodePackageInvalid: The build's seed manifest is there but cannot be read (unreadable, in a folder the
+            server may not enter, a link to nothing, not UTF-8, not JSON, or not an object with a ``nodes``
+            list): which names it reserves is unknown, so none is taken.
+    """
+    from rocketlib import getServiceDefinition
+
+    from .seed_nodes import seed_root
+
+    if node_id.partition('.')[2] in _SHARED_FOLDERS:
+        return True
+    service = getServiceDefinition(node_id)
+    if service is not None and not _developer_source_node(node_id, service):
+        return True
+    unreadable = NodePackageInvalid(
+        f"The server's seed manifest cannot be read, so whether the platform provides {node_id} cannot be "
+        'checked: an upload under the platform namespace waits until the manifest is repaired'
+    )
+    # Read here, not through the seed loader: it reports a manifest in a folder it may not enter as not found,
+    # and one without a node list as empty, where the build always writes {"nodes": [...]}
+    path = os.path.join(seed_root(), 'nodes.json')
+    try:
+        with open(path, 'rb') as handle:
+            data = json.loads(handle.read().decode('utf-8'))
+    except FileNotFoundError:
+        # Only a manifest that is truly absent means the server seeds nothing (the seeded versions' own check
+        # covers the rest); a link to nothing, or a path that cannot be looked at, is a manifest not read
+        if not _absent(path):
+            raise unreadable from None
+        return False
+    except (OSError, ValueError):
+        raise unreadable from None
+    entries = data.get('nodes') if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise unreadable
+    return any(isinstance(entry, dict) and str(entry.get('id') or '').lower() == node_id for entry in entries)
+
+
+def _developer_source_node(node_id: str, service: Any) -> bool:
+    """
+    Whether a service the engine defines is a node of the server's ``--nodes`` folder that an upload may take.
+
+    True for a Python node the folder defines in a folder other than the shared core's, which is not a test
+    node (``CONST_TEST_NODE_CAPABILITIES``): the developer publishes it to run it in a task container
+    (``task-containers.md``). The shared core's filesys, null and zip, a test node and a C++ node stay the
+    platform's; a node the build ships is still refused by the seed manifest.
+
+    Args:
+        node_id: The node's id, ``rocketride.<name>``.
+        service: Its definition, as the engine holds it.
+    """
+    from rocketlib import nodesSourceDir
+
+    from ai.modules.task import node_store
+    from ai.modules.task.task_engine import CONST_TEST_NODE_CAPABILITIES, _service_capabilities
+
+    sources = nodesSourceDir()
+    if not sources:
+        return False
+    folder = node_store._source_module(sources, node_id)
+    if folder is None or folder in _SHARED_FOLDERS:
+        return False
+    return not CONST_TEST_NODE_CAPABILITIES <= set(_service_capabilities(service))
+
+
+def _absent(path: str) -> bool:
+    """Whether nothing is at ``path``: False when a file is there or the path cannot be looked at."""
+    try:
+        # Not following a link: a link to nothing is there
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+# How tokenizing a source Python could not import ends (a bad encoding, an unclosed bracket or string, ...); the
+# engine's Python 3.12 also raises SystemError on some malformed sources (a NUL after a dedent, a broken f-string)
+_TOKENIZE_ERRORS = (tokenize.TokenError, SyntaxError, UnicodeDecodeError, LookupError, ValueError, SystemError)
+
+
+class _UnreadableSource(Exception):
+    """A source Python cannot tokenize; the message says why."""
+
+
+class _TooManyFields(Exception):
+    """A source with more than ``MAX_PYTHON_FSTRING_FIELDS`` braces inside f-strings; the message is the count."""
+
+
+# The tokens that open and close an f-string (Python 3.12 on); none before
+_FSTRING_START = getattr(tokenize, 'FSTRING_START', -1)
+_FSTRING_END = getattr(tokenize, 'FSTRING_END', -1)
+
+
+def _python_lines(source: bytes) -> bytes:
+    """The source with its line ends as Python reads them: ``\\r\\n`` and ``\\r`` become ``\\n``."""
+    return source.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+
+
+def _long_line(source: bytes, name: str) -> Optional[str]:
+    """
+    The refusal of a Python source with a line over ``MAX_PYTHON_LINE_BYTES``, or None.
+
+    Args:
+        source: The source, its line ends already ``\\n`` (``_python_lines``).
+        name: The source's path inside the node, for the refusal.
+    """
+    if max(map(len, source.split(b'\n'))) > MAX_PYTHON_LINE_BYTES:
+        return f"{name} has a line over {MAX_PYTHON_LINE_BYTES // 1024} KiB, the longest a node's Python may hold"
+    return None
+
+
+class _Tokens:
+    """
+    A Python source's tokens, read one at a time: ``(kind, text)``.
+
+    The kind is ``NAME`` (the text normalised as Python normalises an identifier), ``OP``, or ``''`` for any
+    other token (a string, a number, the end of a statement); comments and line breaks inside brackets are
+    dropped. A source Python cannot tokenize ends where its tokens stop, and ``failure`` says why. ``fields``
+    counts the braces inside f-strings of every token read (a field's and those of a literal in it).
+
+    A module the engine imports is read as its compile check reads it, in the encoding its coding cookie names.
+    Any other file is read as UTF-8 (a byte that is not is replaced), whatever its cookie: a cookie such as
+    ``punycode`` makes decoding take time that grows faster than the file.
+    """
+
+    _DROPPED = (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING)
+
+    def __init__(self, source: bytes, compiled: bool) -> None:
+        self.fields = 0
+        if compiled:
+            tokens = tokenize.tokenize(io.BytesIO(source).readline)
+        else:
+            tokens = tokenize.generate_tokens(io.StringIO(source.decode('utf-8-sig', 'replace')).readline)
+        self._tokens = self._counted(tokens)
+        self._ahead: Optional[Tuple[str, str]] = None
+        self.failure: Optional[str] = None
+
+    def _counted(self, tokens: Iterator[tokenize.TokenInfo]) -> Iterator[tokenize.TokenInfo]:
+        """The tokens, counting each ``{`` inside an f-string (a brace of a literal in a field counts too)."""
+        depth = 0
+        for token in tokens:
+            if token.type == _FSTRING_START:
+                depth += 1
+            elif token.type == _FSTRING_END:
+                depth -= 1
+            elif depth and token.type == tokenize.OP and token.string == '{':
+                self.fields += 1
+            yield token
+
+    def _failed(self, error: Exception) -> None:
+        # Its text is never shown (SystemError's is the interpreter's own): such a file is passed over, and the
+        # compile check refuses a module the engine imports, naming its line
+        self.failure = type(error).__name__
+
+    def _read(self) -> Tuple[str, str]:
+        while True:
+            try:
+                token = next(self._tokens)
+            except StopIteration:
+                return ('', '')
+            except _TOKENIZE_ERRORS as e:
+                self._failed(e)
+                return ('', '')
+            if token.type in self._DROPPED:
+                continue
+            if token.type == tokenize.NAME:
+                name = token.string
+                return ('NAME', name if name.isascii() else unicodedata.normalize('NFKC', name))
+            if token.type == tokenize.OP:
+                return ('OP', token.string)
+            if token.type == tokenize.ENDMARKER:
+                return ('', '')
+            return ('', ' ')
+
+    def peek(self) -> Tuple[str, str]:
+        if self._ahead is None:
+            self._ahead = self._read()
+        return self._ahead
+
+    def take(self) -> Tuple[str, str]:
+        token = self.peek()
+        self._ahead = None
+        return token
+
+    def next_keyword(self) -> Optional[str]:
+        """Move past the next ``import`` or ``from`` keyword and name it; None at the end of the source."""
+        ahead, self._ahead = self._ahead, None
+        if ahead in (('NAME', 'import'), ('NAME', 'from')):
+            return ahead[1]
+        # The tokens between two keywords are only passed over: a keyword is spelled in ASCII
+        try:
+            for token in self._tokens:
+                if token.type == tokenize.NAME and token.string in ('import', 'from'):
+                    return token.string
+        except _TOKENIZE_ERRORS as e:
+            self._failed(e)
+        return None
+
+    def dotted_name(self) -> List[str]:
+        """The parts of a dotted name (``a.b.c``) at this point, taken; none when no name starts here."""
+        parts: List[str] = []
+        while self.peek()[0] == 'NAME':
+            parts.append(self.take()[1])
+            if self.peek() != ('OP', '.'):
+                break
+            self.take()
+        return parts
+
+    def skip_alias(self) -> None:
+        if self.peek() == ('NAME', 'as'):
+            self.take()
+            self.take()
+
+
+def _imports_of(source: bytes, depth: int, compiled: bool = False) -> Tuple[List[str], bool]:
+    """
+    The folders of nodes/ a Python source imports, and whether a relative import climbs above nodes/.
+
+    The source is read token by token as Python reads it (its line ends made ``\\n`` first), never compiled
+    or run: ``import`` and ``from`` are keywords, so every import statement anywhere in the file is seen, and a
+    string or a comment is not. A source that tokenizes but does not parse is read the same way.
+
+    Args:
+        source: The file's bytes.
+        depth: The number of folders between the node's folder and the file.
+        compiled: The engine imports the file, so the compile check compiles it: it is read in the encoding its
+            coding cookie names and held to ``MAX_PYTHON_FSTRING_FIELDS``.
+
+    Returns:
+        The folder names (``*`` for a star import from nodes/), and True when an import climbs above nodes/.
+
+    Raises:
+        _TooManyFields: A compiled source holds more than ``MAX_PYTHON_FSTRING_FIELDS`` braces inside f-strings,
+            counted up to where its tokens stop.
+        _UnreadableSource: Python cannot tokenize the source.
+    """
+    found: List[str] = []
+    above = False
+    tokens = _Tokens(_python_lines(source), compiled)
+    while True:
+        keyword = tokens.next_keyword()
+        if keyword is None:
+            break
+        if keyword == 'import':
+            # import a.b [as x], c.d [as y]
+            while True:
+                parts = tokens.dotted_name()
+                if parts[:1] == ['nodes'] and len(parts) > 1:
+                    found.append(parts[1])
+                tokens.skip_alias()
+                if not parts or tokens.peek() != ('OP', ','):
+                    break
+                tokens.take()
+        else:
+            # from [dots][a.b] import (x [as y], z) | *; "yield from" and "raise ... from" have no import after
+            level = 0
+            while tokens.peek()[0] == 'OP' and tokens.peek()[1].strip('.') == '':
+                level += len(tokens.take()[1])
+            # "from .. import x" names no module: the keyword is not one
+            parts = [] if tokens.peek() == ('NAME', 'import') else tokens.dotted_name()
+            if tokens.peek() != ('NAME', 'import'):
+                continue
+            tokens.take()
+            if tokens.peek() == ('OP', '('):
+                tokens.take()
+            names: List[str] = []
+            while True:
+                if tokens.peek() == ('OP', '*'):
+                    names.append(tokens.take()[1])
+                    break
+                if tokens.peek()[0] != 'NAME':
+                    break
+                names.append(tokens.take()[1])
+                tokens.skip_alias()
+                if tokens.peek() != ('OP', ','):
+                    break
+                tokens.take()
+            # A file's package is its folder inside the node: one dot more than its depth reaches nodes/ itself
+            if level > depth + 2:
+                above = True
+            elif level == depth + 2 or (level == 0 and parts[:1] == ['nodes']):
+                rest = parts[1:] if level == 0 else parts
+                found.extend(rest[:1] or names)
+    # The count first: the compiler works through the fields before the point where the tokens stop
+    if compiled and tokens.fields > MAX_PYTHON_FSTRING_FIELDS:
+        raise _TooManyFields(tokens.fields)
+    if tokens.failure:
+        raise _UnreadableSource(tokens.failure)
+    return found, above
+
+
+def _foreign_import(archive: zipfile.ZipFile, files: Dict[str, zipfile.ZipInfo], module: str) -> Optional[str]:
+    """
+    The refusal of a Python file of the package that imports another node, or None.
+
+    A run unpacks only the nodes its pipeline names, so a node may import its own folder and the shared core
+    alone, as the build requires of the nodes it ships (``nodes/scripts/tasks.js``). The ``.py`` files are read
+    for their import statements (``_imports_of``), ``nodes.<other>`` and a relative import that climbs out of the
+    node's folder; nothing is compiled or run. An early warning, not a guarantee: an import made at run time
+    (``importlib``) is not seen, and a file the scan cannot read in bounded time is passed over, not refused.
+
+    The modules the engine imports are read first, each within the compile check's limits; one over them, or
+    one Python cannot tokenize, is passed over here and refused by the compile check, which names its line. A
+    module the engine imports with more than ``MAX_PYTHON_FSTRING_FIELDS`` braces inside f-strings is refused
+    here, before any module is compiled. Then the other ``.py`` files, by name, while what is read stays within
+    ``MAX_PACKAGE_PYTHON_BYTES``; a helper past that, with a line over ``MAX_PYTHON_LINE_BYTES``, or that Python
+    cannot tokenize (Python could not import it either) is passed over.
+
+    Args:
+        archive: The package.
+        files: Path inside the node -> its entry.
+        module: The node's folder name.
+
+    Returns:
+        The sentence naming the first such file and what it imports, or None.
+    """
+    allowed = (module, *_SHARED_FOLDERS)
+    sources = sorted(
+        (name for name in files if name.endswith('.py')),
+        key=lambda name: (name not in _ENGINE_IMPORTED_MODULES, name),
+    )
+    budget = MAX_PACKAGE_PYTHON_BYTES
+    for name in sources:
+        entry = files[name]
+        compiled = name in _ENGINE_IMPORTED_MODULES
+        # By the sizes the entries declare: reading an entry never returns more than its entry declares
+        if entry.file_size > (MAX_PYTHON_SOURCE_BYTES if compiled else budget):
+            continue
+        budget = max(0, budget - entry.file_size)
+        source = _python_lines(archive.read(entry))
+        if _long_line(source, name):
+            continue
+        try:
+            found, above = _imports_of(source, name.count('/'), compiled)
+        except _UnreadableSource:
+            continue
+        except _TooManyFields as e:
+            return (
+                f'{name} holds {e} braces inside f-strings (each replacement field opens one, as does a dict or set in '
+                f'a field), over the {MAX_PYTHON_FSTRING_FIELDS} a module the engine imports may hold: a limit that '
+                'bounds the time the compile check takes'
+            )
+        if above:
+            return f'{name} imports from above the nodes folder: a node may import only its own folder and nodes.core'
+        for other in found:
+            if other not in allowed:
+                return (
+                    f'{name} imports another node (nodes.{other}): a run holds only the nodes its pipeline names. '
+                    'A node may import only its own folder and nodes.core'
+                )
+    return None
 
 
 def package_path(org_id: str, entry: Dict[str, Any]) -> str:
@@ -658,7 +1117,7 @@ async def _read_served_row(account_info: Any, node_id: str) -> Optional[Dict[str
     ``teams_to_probe`` order and ``@org``, all rows of the caller's own org and only for an id in the
     caller's own developer namespace; then ``@public``, the row of the org that owns the id's namespace. A
     row serves when ``pipe_serving_block_of`` finds nothing in its way (a public one needs its version
-    ``ready``).
+    ``ready``) and its version's build, when it records one, is 'ok' (``build_incomplete``).
 
     The node's rows are read ONCE (``publish_of_app``: every binding of the node, each carrying its
     version's node record), and once more only when another org publishes the node. Nothing else is read:
@@ -674,15 +1133,19 @@ async def _read_served_row(account_info: Any, node_id: str) -> Optional[Dict[str
     from ai.account import account
 
     from .audience import PUBLIC_AUDIENCE, audience_of_fields, org_audience, team_audience, user_audience
-    from .pipe_deploy import _org_of, pipe_serving_block_of, teams_to_probe
+    from .pipe_deploy import _org_of, build_incomplete, pipe_serving_block_of, teams_to_probe
 
     def serving(rows: List[Dict[str, Any]], slot: str, public: bool) -> Optional[Dict[str, Any]]:
         for row in rows:
             if audience_of_fields(row.get('audience') or {}) != slot or not isinstance(row.get('version'), int):
                 continue
             artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
-            if not pipe_serving_block_of(str(row.get('state') or ''), artifact_state, public):
-                return row
+            if pipe_serving_block_of(str(row.get('state') or ''), artifact_state, public):
+                continue
+            # A version whose seed did not store all its files has no package to serve: the next rung serves
+            if build_incomplete(str(row.get('artifactBuild') or '')):
+                continue
+            return row
         return None
 
     namespace = node_id.partition('.')[0]
@@ -842,8 +1305,9 @@ async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
     teams in ``teams_to_probe`` order (the first team with a serving row answers), and ``@org`` are the
     caller's own org's rows, for ids in the caller's own developer namespace; ``@public`` is the row of the
     org that owns the id's namespace. A row serves when ``pipe_serving_block_of`` finds nothing in its way
-    (a public one needs its version ``ready``). Per id the first rung in that order answers. No definition
-    file is read: each row carries its version's ``metadata.node`` (``publish_list``).
+    (a public one needs its version ``ready``) and its version's build, when it records one, is 'ok'. Per id
+    the first rung in that order answers. No definition file is read: each row carries its version's
+    ``metadata.node`` (``publish_list``).
 
     Args:
         account_info: The caller, or None for no caller: the platform org's public rows only.
@@ -907,12 +1371,15 @@ async def _list_nodes_uncached(
 ) -> Dict[str, Dict[str, Any]]:
     from .audience import PUBLIC_AUDIENCE, audience_fields, audience_of_fields, org_audience, team_audience
     from .audience import user_audience
-    from .pipe_deploy import pipe_serving_block_of
+    from .pipe_deploy import build_incomplete, pipe_serving_block_of
 
     def serves(row: Dict[str, Any], public: bool) -> bool:
         state = str(row.get('state') or '')
         artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
-        return isinstance(row.get('version'), int) and not pipe_serving_block_of(state, artifact_state, public)
+        if not isinstance(row.get('version'), int) or pipe_serving_block_of(state, artifact_state, public):
+            return False
+        # As a run reads it (_read_served_row): a seed that did not store all its files serves nothing
+        return not build_incomplete(str(row.get('artifactBuild') or ''))
 
     # node id (lower case) -> (rung, row): the first rung that serves it
     picked: Dict[str, Tuple[str, Dict[str, Any]]] = {}

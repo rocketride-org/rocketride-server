@@ -324,6 +324,19 @@ export function isDefaultWorkspaceName(name: string | null | undefined): boolean
 	return DEFAULT_WORKSPACE_NAME_RE.test((name ?? '').trim());
 }
 
+/** Characters that pass for the letters of "rocketride": digits and signs, then Cyrillic, then Greek (lower case). */
+const LOOKALIKES: Record<string, string> = {
+	'0': 'o', '1': 'i', '3': 'e', l: 'i', '|': 'i', '\u0131': 'i',
+	'\u0433': 'r', '\u043e': 'o', '\u0441': 'c', '\u043a': 'k', '\u0435': 'e', '\u0442': 't', '\u0456': 'i', '\u04cf': 'i', '\u0501': 'd',
+	'\u03bf': 'o', '\u03c2': 'c', '\u03ba': 'k', '\u03b5': 'e', '\u03c4': 't', '\u03b9': 'i', '\u03b4': 'd',
+};
+
+/** Whether a name reads as RocketRide's own, however it is spaced, punctuated or spelled with lookalikes ("sprocket" is a word of its own). */
+function looksLikeRocketRide(name: string): boolean {
+	const letters = Array.from(name.normalize('NFKD').toLowerCase(), (c) => LOOKALIKES[c] ?? c).join('').replace(/[^a-z]/g, '');
+	return letters.replace(/sprocket/g, ' ').includes('rocketride');
+}
+
 /**
  * What is wrong with a public name, if anything.
  *
@@ -335,6 +348,7 @@ export function publicNameProblem(name: string): string {
 	if (!trimmed) return 'Enter a public name.';
 	if (trimmed.length > PUBLIC_NAME_MAX) return `Use ${PUBLIC_NAME_MAX} characters or fewer.`;
 	if (DEFAULT_WORKSPACE_NAME_RE.test(trimmed)) return 'Use your own name or your studio\u2019s.';
+	if (looksLikeRocketRide(trimmed)) return 'Only RocketRide publishes under that name.';
 	return '';
 }
 
