@@ -2199,6 +2199,36 @@ def _node_of(path: str) -> Optional[str]:
     return parts[0]
 
 
+#: In a failed compile's text, the words of the resolver's own conclusion that the set cannot be resolved
+_CONCLUSION_MARKS = ('we can conclude', 'unsatisfiable', 'No solution found')
+
+#: In a failed compile's text, the words of a request that failed or was not allowed
+_REQUEST_FAILED_MARKS = (
+    'error sending request',
+    'Failed to fetch',
+    'Request failed',
+    'needs to be downloaded',
+    'network was disabled',
+)
+
+
+def _is_conflict(reason: str) -> bool:
+    """
+    Whether a failed probe's text says the set cannot be resolved, and not that uv could not try.
+
+    Only the last attempt is judged: what follows ``_FROM_CACHE_ALONE`` is the
+    earlier attempt without the network, which may well have lacked a package.
+
+    Args:
+        reason: The text ``_probe`` returned.
+
+    Returns:
+        True when it carries the resolver's conclusion and no failed request.
+    """
+    last = reason.split(_FROM_CACHE_ALONE)[0]
+    return any(mark in last for mark in _CONCLUSION_MARKS) and not any(mark in last for mark in _REQUEST_FAILED_MARKS)
+
+
 def _probe(
     req_files: list[str],
     override_files: list[str],
@@ -2254,8 +2284,9 @@ def _conflict(
     failure that is no node's doing names no node; then each node with them;
     then, with at most ``_CONFLICT_PAIR_LIMIT`` node folders, each pair of
     nodes with them. Every probe resolves under ``base_path``, the base set's
-    versions, and leaves out ``excludes``, as the compile that failed did. The first probe that fails is
-    the answer. No probe starts once the probes have taken
+    versions, and leaves out ``excludes``, as the compile that failed did. The first probe of a node that
+    fails with the resolver's conclusion (``_is_conflict``) is the answer; one that fails for another
+    reason, such as a request that failed, names no node. No probe starts once the probes have taken
     ``_CONFLICT_BUDGET_SECONDS`` in all: every other install waits on them,
     and the resolver's own error is refusal enough.
 
@@ -2309,7 +2340,7 @@ def _conflict(
         if out_of_time():
             return None
         reason = fails([name])
-        if reason is not None:
+        if reason is not None and _is_conflict(reason):
             return f'{name} cannot be installed with the engine: {reason}'
     if len(names) > _CONFLICT_PAIR_LIMIT:
         debug(f'{len(names)} node folders: over {_CONFLICT_PAIR_LIMIT}, the pairs are not probed')
@@ -2319,7 +2350,7 @@ def _conflict(
             if out_of_time():
                 return None
             reason = fails([first, second])
-            if reason is not None:
+            if reason is not None and _is_conflict(reason):
                 return f'{first} and {second} cannot be installed together: {reason}'
     return None
 
