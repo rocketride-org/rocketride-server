@@ -7281,6 +7281,20 @@ async def test_a_task_that_alters_its_total_is_billed_no_more_than_its_cpu_limit
     assert tm._cpu_seconds == pytest.approx(2.0)
 
 
+@pytest.mark.parametrize('totals', [(1e6, 1e6, 1e6), (2.5, 4.0, 10.0)], ids=['made-up', 'honest'])
+async def test_a_made_up_total_adds_only_where_no_window_was_measured(fake_psutil, monkeypatch, totals):
+    """
+    A tenth of a core by the metrics API's windows, up to 5 s before the end: a total can add a full core for those 5 s.
+
+    On a shared engine the other callers pay a share of what it adds. The first window began before the
+    opening: what it says still bounds the time after it.
+    """
+    windows = [(990.0, 1010.0), (1010.0, 1025.0), (1025.0, 1040.0)]
+    steps = [(15, 10.0, total, window) for total, window in zip(totals, windows)]
+    tm = await _run_loop(fake_psutil, monkeypatch, 0.0, steps, cpu_limit=1.0)
+    assert tm._cpu_seconds == pytest.approx(2.0 + 1.5 + 1.5 + 5.0)
+
+
 @pytest.mark.parametrize(
     'baseline, first', [(0.0, []), (None, [(15, 0.0, 0.0)])], ids=['at-the-opening', 'in-the-loop']
 )
@@ -7476,6 +7490,90 @@ async def test_a_metrics_api_that_does_not_answer_does_not_cost_the_last_total(f
     assert len(sampler.looks) == 1
     await asyncio.wait(sampler.looks, timeout=30)
     assert sampler.looks[0].cancelled()
+
+
+async def _waiting_for_the_window(fake_psutil, monkeypatch, totals):
+    """A last sample that has read its total and waits for the metrics API; no timer ends the wait."""
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_WINDOW_WAIT', 3600)
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_CLOSING_TIMEOUT', 3600)
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, totals, make=_Held)
+    # Ended as the gate opened: it says nothing of the time after
+    sampler.window = (985.0, 1000.0, 0.0)
+    sampler.listed.clear()
+    clock[0] += 5.0
+    tm._billing_closes_at = clock[0]
+    sample = asyncio.ensure_future(tm.sample_now())
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert sampler.odo_calls == 2 and not sample.done()
+    return tm, clock, sampler, sample
+
+
+async def test_a_request_that_begins_while_the_window_is_awaited_is_the_next_samples(fake_psutil, monkeypatch):
+    """Nothing was in flight up to the total: its CPU stays idle, and the request counts from the next sample on."""
+    tm, _, sampler, sample = await _waiting_for_the_window(fake_psutil, monkeypatch, [10.0, 13.0])
+    tm.request_began('a')
+    sampler.listed.set()
+    await sample
+    assert (tm._busy_cpu_ms, tm._idle_cpu_ms) == (0.0, pytest.approx(3000.0))
+    assert tm._in_flight_seen is True
+
+
+async def test_a_total_that_was_read_bills_when_the_time_for_the_sample_runs_out(fake_psutil, monkeypatch):
+    """Cut short while it waits for the window: the total counts, and its time is not billed again by the next sample."""
+    tm, clock, sampler, sample = await _waiting_for_the_window(fake_psutil, monkeypatch, [10.0, 13.0, 14.0])
+    sample.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sample
+    assert (tm._cpu_seconds, tm._duration_seconds) == (pytest.approx(3.0), pytest.approx(5.0))
+    sampler.listed.set()
+    clock[0] += 1.0
+    await tm.sample_now()
+    assert (tm._cpu_seconds, tm._duration_seconds) == (pytest.approx(4.0), pytest.approx(5.0))
+
+
+async def test_one_reading_after_the_down_report_closes_the_bill(fake_psutil, monkeypatch):
+    """Stops' samples are queued ahead of the closing one: the first read after the report is the last that bills."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0, 14.0, 18.0])
+    clock[0] += 3.0
+    sampler.hold = asyncio.Event()
+    samples = [asyncio.ensure_future(tm.sample_now()) for _ in range(2)]
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert sampler.odo_calls == 2, 'the first is reading, the second waits for it'
+    tm.close_billing()
+    clock[0] += 1.0
+    sampler.hold.set()
+    await asyncio.gather(tm._closing_task, *samples)
+    assert sampler.odo_calls == 3
+    assert (tm._cpu_seconds, tm._duration_seconds) == (pytest.approx(4.0), pytest.approx(3.0))
+    assert tm._billing_gated is True
+
+
+async def test_a_stops_sample_does_not_wait_for_the_metrics_api(fake_psutil, monkeypatch):
+    """Before a signal the total bills at once: a wait would put off the signal and the reading at the end."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0], make=_Held)
+    clock[0] += 5.0
+    await tm.sample_now()
+    assert tm._cpu_seconds == pytest.approx(3.0) and sampler.looks == []
+
+
+@pytest.mark.parametrize('cpu_limit', [None, 4.0])
+async def test_an_idle_containers_total_read_again_is_a_reading(fake_psutil, monkeypatch, cpu_limit):
+    """0.03 + (0.29 - 0.03) is more than 0.29: the same total must not look lower than the last, and bill by the percent."""
+    steps = [(2, 100.0, 0.29), (2, 100.0, 0.29)]
+    tm = await _run_loop(fake_psutil, monkeypatch, 0.03, steps, cpu_limit=cpu_limit)
+    assert tm._cpu_seconds == pytest.approx(0.26)
+
+
+async def test_a_last_total_that_is_no_reading_leaves_the_busy_flag(fake_psutil, monkeypatch):
+    """A total lower than the last bills nothing here: that a request was in flight stays for the reading that does."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [10.0])
+    tm.request_began('a')
+    tm.request_ended('a')
+    clock[0] += 5.0
+    assert tm._bill_total(1000.0, 1005.0, 9.0, 1005.0, tm._take_busy()) is False
+    assert tm._in_flight_seen is True
 
 
 async def test_a_total_read_for_an_earlier_opening_is_no_reading(fake_psutil, monkeypatch):

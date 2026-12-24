@@ -493,9 +493,10 @@ An engine that runs as a pod needs the same annotations on its own pod
   every 15 seconds, and lag behind the task by a few seconds. With the
   `pods/exec` permission the engine also reads the task container's own CPU
   total from its cgroup (`kubectl exec` of `cat`), up to the moment the task
-  ends, and bills by it. The task's code could alter that total, so what the
-  metrics API measured is the least that is billed, and the container's CPU
-  limit the most. Without the permission (the engine's log says so once),
+  ends, and bills by it. The task's code could alter that total, so it only
+  adds to what the metrics API measured: the time no reading of that API covers
+  yet, as a rule the last half a minute or less, and no more in it than the
+  container's CPU limit. Without the permission (the engine's log says so once),
   without a CPU limit (`RR_K8S_CPUS` of `0`), or in an image without
   `/bin/cat`, the metrics API's readings alone bill, and a task's last seconds
   are billed only as far as whole readings reach: one averaged over a window
