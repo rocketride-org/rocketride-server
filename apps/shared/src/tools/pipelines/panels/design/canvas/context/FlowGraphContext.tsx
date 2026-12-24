@@ -59,6 +59,7 @@ import { getNodesFromProject, getEdgesFromNodes, getProjectComponents, generateN
 import { useFlowPreferences } from './FlowPreferencesContext';
 import { useFlowProject } from './FlowProjectContext';
 import { useFlowConnections } from './FlowConnectionsContext';
+import { withConstantMarkers } from '../util/constantMarkers';
 import { deepEquals, hasConfigurableSchema } from '../util/helpers';
 import { PIPELINE_SCHEMA_VERSION, constantMarkers, validateConfig } from 'shell';
 import { credentialsOf, withInitialConnection } from '../../../../connectionCheck';
@@ -1009,12 +1010,13 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 				const provider = data?.provider as string;
 				const service = servicesJson?.[provider];
 				if (service?.properties) {
-					// Only the constant markers are backfilled UNDER the persisted
-					// config (nodes created while the full definition was
-					// unavailable miss the `mode: "Source"` marker the source lists
-					// key on); every other default stays a ghost in the form.
+					// Only the constant markers are backfilled (nodes created while
+					// the full definition was unavailable miss the `mode: "Source"`
+					// marker the source lists key on), laid OVER the persisted
+					// config so a stale stored constant heals (withConstantMarkers);
+					// every other default stays a ghost in the form.
 					const existing = (data?.config ?? {}) as Record<string, unknown>;
-					const config = { ...constantMarkers(service), ...existing };
+					const config = withConstantMarkers(service, existing);
 					(data as any).config = config;
 					// Non-configurable definitions render no config form: force
 					// valid (self-healing any stale persisted flag) instead of
@@ -1165,12 +1167,14 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			const service = servicesJson[provider];
 			if (!service?.properties) return node;
 
-			// Backfill only the constant markers UNDER the persisted config
-			// (nodes created while the full definition was unavailable miss the
-			// `mode: "Source"` marker the source lists key on). Explicit values
-			// win; every other default stays a ghost in the form.
+			// Backfill only the constant markers (nodes created while the full
+			// definition was unavailable miss the `mode: "Source"` marker the
+			// source lists key on), laid OVER the persisted config: a stored
+			// constant the node has since changed heals (withConstantMarkers).
+			// Every other stored value stays; every other default stays a
+			// ghost in the form.
 			const existing = (data?.config ?? {}) as Record<string, unknown>;
-			const config = { ...constantMarkers(service), ...existing };
+			const config = withConstantMarkers(service, existing);
 			const configChanged = !deepEquals(config, existing);
 
 			// Non-configurable definitions render no config form: force valid

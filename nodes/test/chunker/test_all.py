@@ -319,6 +319,11 @@ def _control(conn_config):
     return iglobal
 
 
+#: The resolver's refusal of an overlap not below its strategy's size (the overlap's exclusiveMaximumOf), which
+#: comes before the node's own check of the same rule wherever a config is resolved
+_NOT_BELOW_SIZE = r'"(sentence|token)\.chunk_overlap" must be < the value of "(sentence|token)\.chunk_size"'
+
+
 class TestInstanceStrategy:
     """Each call's strategy, built from its settings through the real resolver (the engine's schema)."""
 
@@ -381,8 +386,12 @@ class TestInstanceStrategy:
         ids=['sentence-equal'],
     )
     def test_the_start_refuses_an_overlap_not_below_the_size(self, stored):
-        """The node's own sizes are checked when it starts, before any call: no send would succeed with them."""
-        with pytest.raises(ValueError, match='must be less than chunk_size'):
+        """The node's own sizes are refused when it starts, before any call: no send would succeed with them.
+
+        The resolver refuses them first (the overlap's exclusiveMaximumOf), so a whole-pipeline validate,
+        publish and start, which never run the node's code, refuse them too.
+        """
+        with pytest.raises(ValueError, match=_NOT_BELOW_SIZE):
             _control(stored)
 
     @pytest.mark.parametrize(
@@ -393,18 +402,34 @@ class TestInstanceStrategy:
         ids=['sentence'],
     )
     def test_saving_an_overlap_not_below_the_size_is_refused(self, stored):
-        """The validator refuses the same sizes when the node is saved or validated on its own."""
+        """The same sizes are refused when the node is saved or validated on its own (the resolver, first)."""
         from chunker.IValidator import IValidator
 
         validator = IValidator()
         validator.glb = SimpleNamespace(logicalType='rocketride.chunker', id='node_1', connConfig=stored)
-        with pytest.raises(ConfigError, match='must be less than chunk_size'):
+        with pytest.raises(ConfigError, match=_NOT_BELOW_SIZE):
             validator.validateConfig()
-        # The shape-only check does not compare them
-        validator.validateConfig(syntaxOnly=True)
+        # The shape-only check compares them too now: the rule is the schema's, which that check resolves
+        with pytest.raises(ConfigError, match=_NOT_BELOW_SIZE):
+            validator.validateConfig(syntaxOnly=True)
+
+    @pytest.mark.parametrize(
+        ('size', 'overlap', 'problem'),
+        [
+            (100, 99, None),
+            (1, 0, None),
+            (100, 100, 'chunk_overlap (100) must be less than chunk_size (100)'),
+            (50, 60, 'chunk_overlap (60) must be less than chunk_size (50)'),
+        ],
+    )
+    def test_the_nodes_own_overlap_check(self, size, overlap, problem):
+        """The node's own rule, which the validator, the start and each call keep behind the resolver's."""
+        from chunker.IValidator import overlap_problem
+
+        assert overlap_problem(SimpleNamespace(chunk_size=size, chunk_overlap=overlap)) == problem
 
     def test_an_overlap_param_not_below_the_size_fails_the_call(self):
-        with pytest.raises(ValueError, match='must be less than chunk_size'):
+        with pytest.raises(ValueError, match=_NOT_BELOW_SIZE):
             self._begin({}, {'sentence.chunk_size': 100, 'sentence.chunk_overlap': 100})
 
 
