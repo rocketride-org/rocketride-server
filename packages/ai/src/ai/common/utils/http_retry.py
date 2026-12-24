@@ -13,13 +13,13 @@ policy, with httpx's error types in place of requests' (see
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import ItemsView, Iterator, Mapping
 from contextlib import closing
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 import httpx
 import requests
-from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+from tenacity import RetryCallState, Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 
 from .no_env_http import no_cookie_session
 
@@ -315,14 +315,25 @@ def _upload_positions(data: Any, files: Any) -> Optional[list[tuple[Any, int]]]:
     streams = []
     if hasattr(data, 'read'):
         streams.append(data)
-    elif data is not None and not isinstance(data, (Mapping, list, tuple, bytes, bytearray, str)):
+    elif isinstance(data, (Mapping, list, tuple)):
+        # requests iterates each form value, even when sending files alongside it.
+        for entry in data.items() if isinstance(data, Mapping) else data:
+            if isinstance(entry, Iterator):
+                return None
+            _, value = entry
+            if isinstance(value, Iterator):
+                return None
+    elif data is not None and not isinstance(data, (bytes, bytearray, str)):
         # A streaming iterator cannot be inspected without consuming it.
         return None
     if files:
-        if not isinstance(files, (Mapping, list, tuple)):
+        if not isinstance(files, (Mapping, ItemsView, list, tuple)):
             return None
-        parts = files.values() if isinstance(files, Mapping) else (part for _, part in files)
-        for part in parts:
+        for entry in files.items() if isinstance(files, Mapping) else files:
+            # Unpacking a one-shot pair here would break even the first send.
+            if isinstance(entry, Iterator):
+                return None
+            _, part = entry
             stream = part[1] if isinstance(part, (tuple, list)) else part
             if hasattr(stream, 'read'):
                 streams.append(stream)
@@ -367,7 +378,8 @@ def post_with_retry(
     4xx responses other than 429 are raised immediately without retry.
 
     Each requests retry reads upload streams from their original positions.
-    A stream that cannot be rewound gets only one attempt.
+    One-shot streams and form iterators get only one attempt. If rewinding
+    fails, the last request error is raised without sending another POST.
 
     With ``client`` (an ``httpx.Client``), the POST goes through that client instead, ``url`` being a path
     under its base URL (or an absolute URL), with the same attempts, waits and
@@ -412,20 +424,27 @@ def post_with_retry(
     positions = _upload_positions(data, files)
     if positions is None:
         max_attempts = 1
+
+    def _rewind(state: RetryCallState) -> None:
+        try:
+            for stream, offset in positions or ():
+                stream.seek(offset)
+        except Exception:
+            # Only called before a retry. Keep the request error and its response.
+            assert state.outcome is not None
+            state.outcome.result()
+
     with closing(no_cookie_session()) as session:
-        sent = False
 
         def _attempt() -> requests.Response:
-            nonlocal sent
-            if sent and positions:
-                for stream, offset in positions:
-                    stream.seek(offset)
-            sent = True
             resp = session.post(url, headers=headers, json=json, data=data, files=files, timeout=timeout)
             resp.raise_for_status()
             return resp
 
-        return _retrying(max_attempts, base_delay, max_delay)(_attempt)
+        retrying = _retrying(max_attempts, base_delay, max_delay)
+        if positions:
+            retrying.before_sleep = _rewind
+        return retrying(_attempt)
 
 
 def get_with_retry(
