@@ -50,7 +50,7 @@ Plus the standard global builder flags (`--verbose`, `--force`, `--log=FILE`, et
 
 ### Direct CLI flags (`engine tools/contract_checks/cli.py`)
 
-Use these when the engine + trees are already built and you want a faster inner loop without the builder pipeline. Same `check-externals:run-checks` action runs internally, just without the build-step preamble. Besides every `requirement*.txt` under a tree's root, the run installs the files a tree names in `Tree.requirements` (`trees.py`): client-python names `tools/contract_checks/requirements-client-python.txt`, the dependencies and the `[otel]` extra its `pyproject.toml` declares, because no file under its root names them (`_app_pack` imports `pathspec`, `otelbridge` the OTLP/HTTP exporter). A self-test keeps the file equal to `pyproject.toml`.
+Use these when the engine + trees are already built and you want a faster inner loop without the builder pipeline. Same `check-externals:run-checks` action runs internally, just without the build-step preamble. Besides every `requirement*.txt` under a tree's root, the run installs the files a tree names in `Tree.requirements` (`trees.py`), and the one it writes from `Tree.from_pyproject`: for client-python, `build/contract_checks/requirements-client-python.txt` holds the dependencies and the `[otel]` extra its `pyproject.toml` declares, because no file under its root names them (`_app_pack` imports `pathspec`, `otelbridge` the OTLP/HTTP exporter).
 
 **Flags marked "repeatable" below can be specified multiple times**, repeated values combine with **OR semantics within the flag** (any match accepts the row), **AND across flags** (e.g., `--tree=nodes --tree=ai --package=requests` = "rows where tree ∈ {nodes, ai} AND package == requests").
 

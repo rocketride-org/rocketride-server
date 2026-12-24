@@ -488,7 +488,8 @@ def _scanned_requirements(trees) -> dict[Path, list[Path]]:
 
     Each maps to the folders it applies to (see :func:`_owns`): each
     ``requirement*.txt`` under a tree's root, by the folder it was found in,
-    and each file a tree names (``Tree.requirements``), by the tree's root.
+    and each file a tree names (``Tree.requirements``) or has written
+    (``Tree.from_pyproject``, written here), by the tree's root.
     """
     found: dict[Path, list[Path]] = {}
     for tree in trees:
@@ -497,7 +498,10 @@ def _scanned_requirements(trees) -> dict[Path, list[Path]]:
         for req in sorted(tree.root.rglob('requirement*.txt')):
             if req.is_file():
                 found.setdefault(req.resolve(), []).append(req.parent.resolve())
-        for req in tree.requirements:
+        named = list(tree.requirements)
+        if tree.from_pyproject is not None:
+            named.append(tree.from_pyproject.write())
+        for req in named:
             if req.is_file():
                 found.setdefault(req.resolve(), []).append(tree.root.resolve())
     return found
@@ -653,6 +657,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             seen_names.add(name)
     else:
         trees = list(SCANNED_TREES)
+
+    # Written before --requirements is read: it may name one of these files, which a fresh checkout does not
+    # hold yet and an earlier run may have left behind a pyproject.toml that has changed since
+    for tree in trees:
+        if tree.from_pyproject is not None and tree.root.exists():
+            tree.from_pyproject.write()
 
     # --requirements: list[str] when supplied; union the resolved module set
     # across every file. Restricts the per-package loop below.
