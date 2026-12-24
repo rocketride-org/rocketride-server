@@ -830,19 +830,21 @@ async def test_concurrent_striped_locked_operations_do_not_deadlock():
     root = tempfile.mkdtemp()
     try:
         istore = FilesystemStore(f'filesystem://{root}')
+        # Room for a busy CI runner (30 s seen on macOS); a lock that is really stuck fails sooner, on the store's own wait
+        batch_limit = 60.0
         paths = [f'batch/f{i:04d}.json' for i in range(200)]
         await asyncio.wait_for(
             asyncio.gather(*(istore.write_file_atomic(p, f'{{"i":{i}}}') for i, p in enumerate(paths))),
-            timeout=15.0,
+            timeout=batch_limit,
         )
         contents = await asyncio.wait_for(
             asyncio.gather(*(istore.read_file(p) for p in paths)),
-            timeout=15.0,
+            timeout=batch_limit,
         )
         assert len(contents) == 200
         await asyncio.wait_for(
             asyncio.gather(*(istore.delete_file(p) for p in paths)),
-            timeout=15.0,
+            timeout=batch_limit,
         )
 
         # Find two distinct paths that intentionally share one stripe and verify CAS + reads on both
