@@ -2504,6 +2504,24 @@ def test_a_markdown_block_after_data_objects_that_never_close_quotes_the_call(fi
         assert_asked_again(raw + '\n' + TOOL_CALL)
 
 
+@pytest.mark.parametrize(
+    'data', ['{"a":1,', '{"rows":[', '{"type":"record","rows":['], ids=['untyped', 'list', 'typed']
+)
+def test_a_call_in_the_block_of_the_finished_answer_stays_pending_behind_data_that_never_closes(data):
+    """A block that opened before the data quotes nothing that follows the data: the call shares the answer's block."""
+    assert_asked_again('```json\n' + FINISHED_ANSWER + '\n' + data + '\n' + TOOL_CALL + '\n```')
+
+
+@pytest.mark.parametrize(
+    'cut_off',
+    ['{"name":"crm.create","note":"cut', '{"name":"crm.create", "x":"a "b" c'],
+    ids=['open_quote', 'quotes_out_of_place'],
+)
+def test_arguments_in_a_block_opened_inside_an_open_quote_still_make_a_call(cut_off):
+    """The block may be that quote's text, so the arguments in it are the cut-off call's own."""
+    assert_asked_again(FINISHED_ANSWER + '\n' + cut_off + '\n```json\n{"args":{"name":"Acme"}}\n```')
+
+
 @pytest.mark.parametrize('call', [TOOL_CALL, '- ' + TOOL_CALL], ids=['alone', 'bullet'])
 @pytest.mark.parametrize(
     'data',
