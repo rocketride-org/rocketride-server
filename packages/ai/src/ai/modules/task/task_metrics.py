@@ -1311,7 +1311,7 @@ class TaskMetrics:
         # a total the task altered never bills less (_note_window)
         self._floor_ms: float = 0.0
         self._window_end: float = 0.0
-        # What was billed so far, by either: a total read after a stretch the rate billed adds the rest only
+        # What was billed since the gate opened, by either: a total read after a stretch the rate billed adds the rest only
         self._billed_ms: float = 0.0
         # How many times the gate opened: a baseline read for an earlier opening is not this one's
         self._open_gen: int = 0
@@ -1474,6 +1474,8 @@ class TaskMetrics:
             # What the container used until now is startup's: its total at this moment is the baseline
             self._open_gen += 1
             self._odo_prev = self._odo_at = None
+            # What the last run was billed beyond its windows is no debt of this one
+            self._odo_ms = self._floor_ms = self._billed_ms = 0.0
             if self._has_odometer():
                 try:
                     self._baseline_task = asyncio.ensure_future(self._take_baseline(self._open_gen))
@@ -3053,7 +3055,9 @@ class TaskMetrics:
         # flight moves no charge onto it. It weighs in the share of that time
         # a sample measured: all of it, but at an engine's end with no sample,
         # and after the last one of a pipeline that reported down. There it
-        # weighs no less than it did at that sample
+        # weighs no less than it did at that sample, and more when a later
+        # snapshot says so: snapshots trail the work, so what one adds may be
+        # from before that sample
         measured_share = {key: min(1.0, ms / self._in_flight[key].window_ms) for key, ms in in_flight_ms.items()}
         weights = {
             key: max(_cpu_weight(delta) * measured_share[key], self._closing_weights.get(key, 0.0))

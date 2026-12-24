@@ -7765,6 +7765,25 @@ async def test_the_time_after_the_last_total_weighs_for_no_caller(fake_psutil, m
     }
 
 
+@pytest.mark.parametrize('flat', [False, True], ids=['total-ahead', 'windows-ahead'])
+async def test_a_pipeline_up_again_owes_nothing_for_its_last_run(fake_psutil, monkeypatch, flat):
+    """The last run's total and its windows did not agree: the next run is billed all that its own windows say."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 10.0 if flat else 20.0, 30.0, None], make=_Held)
+    sampler.window = (1000.0, 1005.0, 10.0) if flat else (985.0, 1000.0, 0.0)
+    clock[0] += 5.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._cpu_seconds == pytest.approx(10.0)
+
+    clock[0] += 1.0
+    tm.set_service_up(True)
+    await tm._baseline_task
+    sampler.window = (1006.0, 1021.0, 5.0)
+    clock[0] += 16.0
+    await tm.sample_now()
+    assert tm._cpu_seconds == pytest.approx(15.0)
+
+
 async def test_a_pipeline_up_again_starts_new_weights(fake_psutil, monkeypatch):
     """What a caller measured before the pipeline went down was split then: it weighs nothing once it is up again."""
     tm, clock, _ = await _opened(fake_psutil, monkeypatch, [10.0, 14.0, 20.0, 21.0])
