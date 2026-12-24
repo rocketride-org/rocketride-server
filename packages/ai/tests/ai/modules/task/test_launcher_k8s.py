@@ -3100,6 +3100,34 @@ async def test_a_later_step_that_fails_with_another_error_carries_what_an_ended_
         assert raised.value is failure
 
 
+@pytest.mark.parametrize('reach', ['forward', 'pod'])
+async def test_a_removed_pods_error_carries_what_an_ended_attach_said(reach):
+    """A pod removed after a refused attach names the attach too; dialled by its IP, no later step can fail (#4537)."""
+    cli = FakeKubectl()
+    original = cli.attach
+
+    async def attach_then_lose_the_pod(args):
+        """While the stream is sent, the attach writes its refusal and exits, and the pod is deleted."""
+        process = await original(args)
+
+        async def drain():
+            process.stderr.feed('Error from server (Forbidden): pods/attach\n')
+            process.exit(1)
+            cli.emit('Running', event='DELETED')
+            await _settle()
+
+        process.stdin.drain = drain
+        return process
+
+    cli.attach = attach_then_lose_the_pod
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli, reach=reach).start(_spec())
+    assert str(raised.value) == (
+        f'Pod {cli.pod} was removed before it took the task; '
+        'kubectl attach had ended: Error from server (Forbidden): pods/attach'
+    )
+
+
 @pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
 async def test_what_an_ended_attach_said_in_a_later_steps_error_is_masked(cut):
     """The attach's words in a later step's error are masked before they are cut, as #4555's are (#4537)."""
