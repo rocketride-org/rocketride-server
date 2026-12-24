@@ -8,7 +8,8 @@ adapters that drivers route every LLM/tool call through:
 
 Framework drivers subclass `AgentBase` and implement `_run(*, context, question)`.
 The two host adapters above are the *only* code in the agent package that
-builds engine envelopes (`Question`, `IInvokeLLM.Ask`).  Drivers never touch
+builds engine envelopes (`Question`, `IInvokeLLM.Ask`; `model_context_length`
+asks the same node for its context window).  Drivers never touch
 `IInvokeLLM` directly.
 """
 
@@ -61,11 +62,16 @@ class AgentBase(ABC):
     Subclasses set `REQUIRES_MEMORY = True` if their `_run` requires a memory
     node to be connected.  `run_agent` enforces the requirement at first
     question (during the lazy `AgentHostServices` construction).
+
+    Subclasses set `INSTRUCTIONS_ON_QUESTION = False` if their `_run` puts the
+    node's instructions in the framework's own system prompt. `run_agent` then
+    leaves them off the question, so the model reads them once.
     """
 
     FRAMEWORK: str = 'unknown'
     _AGENT_TOOL_NAME: str = 'run_agent'
     REQUIRES_MEMORY: bool = False
+    INSTRUCTIONS_ON_QUESTION: bool = True
 
     def __init__(
         self,
@@ -180,7 +186,7 @@ class AgentBase(ABC):
             try:
                 # Add this call's instructions to a copy: the lane hands this same
                 # Question to every listener, so the next agent must not see them
-                instructions = self.instructions_of(iInstance)
+                instructions = self.instructions_of(iInstance) if self.INSTRUCTIONS_ON_QUESTION else []
                 if instructions:
                     question = question.model_copy(update={'instructions': list(question.instructions or [])})
                 for inst in instructions:
@@ -463,6 +469,34 @@ class AgentBase(ABC):
 
         result = context.llm.invoke(IInvokeLLM.Ask(question=q))
         return result.getJson()
+
+    def model_context_length(self, context: AgentContext) -> Optional[int]:
+        """
+        Return the context window, in tokens, of the model this run's LLM node uses.
+
+        Frameworks that budget their own conversation (CrewAI, for one) need this
+        number: without it they fall back to a small fixed default and start
+        compacting or dropping the conversation long before the model is full.
+
+        Args:
+            context: The current agent run context.
+
+        Returns:
+            A positive token count, or ``None`` when the model node cannot say
+            (the call failed or returned something that is not a positive
+            number). The caller picks its own fallback.
+        """
+        from rocketlib.types import IInvokeLLM
+
+        try:
+            size = context.llm.invoke(IInvokeLLM.GetContextLength())
+        except Exception as e:
+            warning(f'agent: the model node did not give its context length: {type(e).__name__}: {e}')
+            return None
+        if isinstance(size, bool) or not isinstance(size, (int, float)) or not 1 <= size < float('inf'):
+            warning(f'agent: the model node gave no usable context length ({size!r})')
+            return None
+        return int(size)
 
     def call_tool(
         self,
