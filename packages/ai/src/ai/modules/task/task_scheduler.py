@@ -486,6 +486,7 @@ class TaskScheduler:
                     # registration refuses the run instead of starting it
                     deployment_epoch=state_epoch,
                     trigger='schedule',
+                    version=dep['version'],
                     ttl=int(ttl) if isinstance(ttl, (int, float)) and ttl else None,
                     # Per-source execution settings ride the schedule record.
                     trace_level=sched.get('traceLevel') or 'full',

@@ -2766,3 +2766,97 @@ async def test_a_move_whose_run_is_removed_while_its_old_engine_stops_is_recorde
     except TaskError:
         pass
     assert log.markers == [_moved_by(mine)] and mine.unlogged_moves == []
+
+
+# =============================================================================
+# A RUN THAT RUN NOW OR A SCHEDULE STARTED RECORDS ITS VERSION
+# =============================================================================
+
+
+def _fired_listener(version):
+    """The place's pipeline whose ``prompt_1`` listener says ``v<version>`` and is marked a source, as Run now needs."""
+    pipeline = _pipeline(instructions=[f'v{version}'])
+    prompt = next(c for c in pipeline['components'] if c['id'] == 'prompt_1')
+    prompt['config'] = {**prompt.get('config', {}), 'mode': 'Source'}
+    return pipeline
+
+
+def _publish_on_public(deployments, version):
+    """``acme.docBrain`` version ``version`` published on ``@public``: the store row a call reads, the pointer Run now reads."""
+    deployments.publish(version=version)
+    deployments.deploy('@public', version=version, billing='', pipeline=_fired_listener(version))
+
+
+@pytest.fixture(params=['run now', 'schedule'])
+def fires(request, monkeypatch, deployments):
+    """One firing of ``prompt_1`` on ``@public`` through the code of its door: ``deploy.run``'s or the scheduler's own."""
+    from unittest.mock import AsyncMock
+
+    from ai.modules.task import task_scheduler
+    from ai.modules.task.commands import cmd_pipe
+
+    from .commands.test_cmd_deploy import _account_info, _make_conn
+
+    for name in ('deployments_mark_run', 'audit', 'deployments_record'):
+        setattr(deployments, name, AsyncMock())
+    for module in (cmd_pipe, task_scheduler):
+        monkeypatch.setattr(module, 'account', deployments)
+
+    async def fire(ts):
+        ts.broadcast_server_event = AsyncMock()
+        scheduler = task_scheduler.TaskScheduler(ts)
+        deployments.deployments[('org-1', '@public', 'acme.docBrain')]['schedules'] = {
+            'prompt_1': {'cron': '* * * * *'}
+        }
+        before = set(ts._task_control)
+        if request.param == 'run now':
+            admin = _account_info(user_id='org-1')
+            admin.organization['permissions'] = ['org.admin']
+            conn = _make_conn(admin, scheduler=scheduler)
+            conn._server = ts
+            monkeypatch.setattr(type(conn), '_scheduler', scheduler, raising=False)
+            await conn._deploy_run({}, {'projectId': 'acme.docBrain', 'sourceId': 'prompt_1', 'teamId': '@public'})
+        else:
+            record = {**deployments.deployments[('org-1', '@public', 'acme.docBrain')], 'projectId': 'acme.docBrain'}
+            scheduler.sync('org-1', record)
+            await scheduler._start_run(scheduler._entries[('@public', 'acme.docBrain', 'prompt_1')])
+        (started,) = set(ts._task_control) - before
+        return ts._task_control[started]
+
+    return fire
+
+
+async def test_a_fired_run_is_of_the_version_it_fired(catalog, engines, deployments, fires):
+    """Run now and a schedule record the version they start: its events, usage rows and status name it."""
+    _publish_on_public(deployments, 3)
+    control = await fires(_server())
+    assert (control.version, control.pinned, control.trigger in ('manual', 'schedule')) == (3, False, True)
+
+
+async def test_on_a_one_user_server_a_newer_version_is_refused_by_name_beside_a_fired_run(
+    catalog, engines, deployments, fires
+):
+    """
+    R01-C04-06-b1. On a server with one user that user's id is the org's: their own ``@public`` run and the one Run now
+    or a schedule started are one run. Before, a call by name after version 2 was published joined the version 1 run,
+    and the reply named no version. Now it is refused as the caller's own run of an older version is.
+    """
+    ts = _server()
+    _publish_on_public(deployments, 1)
+    fired = await fires(ts)
+    _publish_on_public(deployments, 2)
+
+    one_user = _caller('org-1')
+    one_user.organization['permissions'] = ['org.admin']  # the one user administers the one org
+    with pytest.raises(TaskError) as excinfo:
+        await _resolve(ts, 'acme.docBrain.prompt_1', one_user, 'task.data')
+
+    assert (excinfo.value.code, excinfo.value.reason, excinfo.value.version) == (
+        TaskError.ENGINE_UNAVAILABLE,
+        'superseded',
+        1,
+    )
+    assert str(excinfo.value).startswith("Version 1 of 'acme.docBrain.prompt_1' still runs on the public rung")
+    assert str(excinfo.value).endswith('stop it and call it again to run the new version')
+    assert list(ts._task_control.values()) == [fired] and (fired.version, fired.live) == (1, True)
+    assert _instructions(fired) == ['v1']

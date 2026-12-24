@@ -388,9 +388,12 @@ class TestStartRun:
         # Plan 8.3: an unattended @public run is the org's: no user, no team,
         # whatever stamp the row carries; it sits on the public rung
         entry = _entry(scheduler, team='@public')
-        account_stub.deployments_get.return_value = {**_dep(team='@public'), 'billingTeamId': 'team-dev'}
+        account_stub.deployments_get.return_value = {**_dep(team='@public', version=3), 'billingTeamId': 'team-dev'}
         await scheduler._start_run(entry)
         kwargs = dispatch.await_args.kwargs
+        # The run records the version it fires, so a call by name after a newer version is published finds a run of
+        # version 3 (on a one-user server the caller's own @public run and this one are one run)
+        assert kwargs['version'] == 3
         attribution = kwargs['attribution']
         assert (attribution.rung, attribution.owner_kind, attribution.owner_id) == ('public', 'org', 'org-1')
         assert (attribution.user_id, attribution.team_id, attribution.env_team) == ('', '', '')
