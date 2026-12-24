@@ -50,7 +50,16 @@ _NODES_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 if str(_NODES_DIR) not in sys.path:
     sys.path.insert(0, str(_NODES_DIR))
 
-_STUB_MODULE_NAMES = ('rocketlib', 'crewai', 'crewai.tools', 'ai', 'ai.common', 'ai.common.agent', 'ai.common.utils')
+_STUB_MODULE_NAMES = (
+    'rocketlib',
+    'crewai',
+    'crewai.tools',
+    'crewai.utilities.pydantic_schema_utils',
+    'ai',
+    'ai.common',
+    'ai.common.agent',
+    'ai.common.utils',
+)
 
 
 def _build_stubs() -> dict:
@@ -78,6 +87,18 @@ def _build_stubs() -> dict:
 
     mod_crewai_tools.BaseTool = BaseTool
     mod_crewai.tools = mod_crewai_tools
+    renderer = types.ModuleType('crewai.utilities.pydantic_schema_utils')
+
+    def generate_model_description(model):
+        schema = model.model_json_schema()
+        # CrewAI unwraps Pydantic's Optional[T] before counting the displayed detail.
+        for name, field in schema['properties'].items():
+            branches = field.get('anyOf', [])
+            if len(branches) == 2 and branches[-1] == {'type': 'null'}:
+                schema['properties'][name] = branches[0]
+        return {'json_schema': {'schema': schema}}
+
+    renderer.generate_model_description = generate_model_description
 
     mod_ai = types.ModuleType('ai')
     mod_ai_common = types.ModuleType('ai.common')
@@ -99,6 +120,7 @@ def _build_stubs() -> dict:
         'rocketlib': mod_rocketlib,
         'crewai': mod_crewai,
         'crewai.tools': mod_crewai_tools,
+        'crewai.utilities.pydantic_schema_utils': renderer,
         'ai': mod_ai,
         'ai.common': mod_ai_common,
         'ai.common.agent': mod_agent,
@@ -494,6 +516,57 @@ class TestNestedSchema:
         for _ in range(16):
             assert crewai_base._shown_schema(prop, schema, budget) is None
         assert crewai_base._shown_schema({'enum': ['short']}, schema, budget) is None
+
+    def test_detail_is_shared_across_thirty_tools_and_resets_for_each_build(self):
+        field = {'type': 'string', 'enum': ['x' * 4500]}
+        schema = {'properties': {'code': field}, 'required': ['code']}
+        descriptors = [{'name': f'tool_{i}', 'inputSchema': schema} for i in range(30)]
+        tools = _tools(*descriptors)
+        assert len(tools) == 30
+        fields = [tool.args_schema.model_json_schema()['properties']['code'] for tool in tools]
+        assert 'enum' in fields[0] and 'enum' not in fields[-1]
+        assert sum(len(f['enum'][0]) for f in fields if 'enum' in f) <= 32_768
+        assert all(f['type'] == 'string' for f in fields)
+        assert _shown(schema, 'code')['enum'] == field['enum']
+
+    def test_renderer_failure_keeps_flat_arguments_and_restores_space_for_the_next_tool(self, monkeypatch):
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 1000)
+        renderer = sys.modules['crewai.utilities.pydantic_schema_utils']
+        render = renderer.generate_model_description
+        calls = []
+
+        def reject_first(model):
+            calls.append(model)
+            if len(calls) == 1:
+                raise ValueError('unsupported schema')
+            return render(model)
+
+        monkeypatch.setattr(renderer, 'generate_model_description', reject_first)
+        schema = {'properties': {'code': {'type': 'string', 'enum': ['x' * 600]}}, 'required': ['code']}
+        first, second = _tools(*[{'name': name, 'inputSchema': schema} for name in ('first', 'second')])
+        assert len(calls) == 2
+        assert 'enum' not in first.args_schema.model_json_schema()['properties']['code']
+        assert first.args_schema.model_validate({'code': 'ok'}).code == 'ok'
+        assert 'enum' in second.args_schema.model_json_schema()['properties']['code']
+
+    def test_rendered_overhead_only_trims_arguments_that_do_not_fit(self, monkeypatch):
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 1000)
+        field = {'type': 'string', 'enum': ['x' * 410]}
+        schema = {'properties': {'first': field, 'second': field}, 'required': ['first', 'second']}
+        fields = _schema_of(schema).model_json_schema()['properties']
+        assert fields['first']['enum'] == field['enum']
+        assert fields['second']['type'] == 'string'
+        assert 'enum' not in fields['second']
+
+    def test_failed_expansions_share_the_work_budget_across_tools(self, monkeypatch):
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 100)
+        ref = {'$ref': '#/$defs/Long'}
+        schema = {'properties': {'item': {'anyOf': [ref, ref]}}, '$defs': {'Long': {'enum': ['x' * 70]}}}
+        tools = [{'name': f'bad_{i}', 'inputSchema': schema} for i in range(16)]
+        small = {'properties': {'code': {'enum': ['short']}}, 'required': ['code']}
+        last = _tools(*tools, {'name': 'last', 'inputSchema': small})[-1]
+        assert 'enum' not in last.args_schema.model_json_schema()['properties']['code']
+        assert _shown(small, 'code')['enum'] == ['short']
 
     def test_budget_limits_repeated_reference_text_across_arguments(self, monkeypatch):
         # Even a handful of references can repeat a long description or enum across the prompt.
