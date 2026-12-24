@@ -1361,12 +1361,20 @@ class PodMetrics:
         """
         List the pods once, as a reading does, without keeping what it lists.
 
+        A refusal is the caller's to say: a reading that fails after it does not say it again. A check that is
+        answered ends that, so the next failure, a new cause, is said.
+
         Raises:
             K8sError: If they cannot be listed: no metrics API, a role without ``list`` on it, no answer in time, or
                 an answer that is no list of pods.
             OSError: If kubectl cannot be started.
         """
-        await self._fetch()
+        try:
+            await self._fetch()
+        except K8sError:
+            self._refused = True
+            raise
+        self._refused = False
 
     async def _fetch(self) -> List[Any]:
         """
@@ -1421,14 +1429,12 @@ class PodMetrics:
                 except (AttributeError, KeyError, TypeError):
                     # One pod that cannot be read does not cost the others their reading
                     continue
-        except K8sError as e:
+        except (K8sError, OSError, ValueError, AttributeError) as e:
             usages, used, ends, windows = {}, {}, {}, {}
             if not self._refused:
                 # Said once: a cluster without a metrics API, or a role without `list`, answers the same every time
                 self._refused = True
-                debug(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {e}')
-        except (OSError, ValueError, AttributeError):
-            usages, used, ends, windows = {}, {}, {}, {}
+                warning(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {e}')
         finally:
             # Whatever happened, the next task that asks starts a new listing. Its age counts from
             # the request, so a task that samples once an interval finds the list due again
@@ -1638,7 +1644,7 @@ class K8sLaunch(Launch):
         try:
             await self._cli.run(['delete', 'pod', self._pod.name, *how, '--ignore-not-found', '--wait=false'])
         except (OSError, K8sError) as e:
-            debug(f'[k8s] could not delete pod {self._pod.name}: {e}')
+            warning(f'[k8s] could not delete pod {self._pod.name}: {e}')
 
     async def _kill(self) -> None:
         """
@@ -2301,14 +2307,24 @@ class K8sLauncher(Launcher):
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
             await self._send(process, payload, spec.scrub)
-            if pod.vanished:
-                raise K8sError(f'Pod {pod.name} was removed before it took the task')
-            if self.forwarded:
-                port = self._server.assign_port()
-                forward = await self._forward(pod.name, port)
-                address = f'127.0.0.1:{port}'
-            else:
-                address = f'{pod.ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
+            try:
+                if pod.vanished:
+                    raise K8sError(f'Pod {pod.name} was removed before it took the task')
+                if self.forwarded:
+                    port = self._server.assign_port()
+                    forward = await self._forward(pod.name, port)
+                    address = f'127.0.0.1:{port}'
+                else:
+                    address = f'{pod.ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
+            except (RuntimeError, OSError) as e:
+                # A stream that fit in the pipe was "sent" before the attach was refused: it says why, whichever
+                # later step failed, a K8sError, the port pool used up or a port-forward that cannot run
+                if process.returncode is None:
+                    raise
+                said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, spec.scrub)
+                if not said:
+                    raise
+                raise K8sError(f'{e}; kubectl attach had ended: {said}') from None
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
             # or the Job stays, watched by no one
