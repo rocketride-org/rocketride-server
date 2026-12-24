@@ -2504,6 +2504,18 @@ def test_a_markdown_block_after_data_objects_that_never_close_quotes_the_call(fi
         assert_asked_again(raw + '\n' + TOOL_CALL)
 
 
+@pytest.mark.parametrize('call', [TOOL_CALL, '- ' + TOOL_CALL], ids=['alone', 'bullet'])
+@pytest.mark.parametrize(
+    'data',
+    ['{"a":1,', 'Here is data: {"rows": [1, 2', '{"type":"record","rows":['],
+    ids=['untyped', 'after_words', 'typed'],
+)
+@pytest.mark.parametrize('between', ['\n', ' '], ids=['own_line', 'same_line'])
+def test_a_call_after_the_markdown_block_behind_data_that_never_closes_is_pending(between, data, call):
+    """The block quotes the call in it, not the one on its own line after it: that call is not lost."""
+    assert_asked_again(FINISHED_ANSWER + between + data + '\n```json\n' + TOOL_CALL + '\n```\n' + call)
+
+
 @pytest.mark.parametrize(
     'broken',
     [
@@ -2548,6 +2560,10 @@ _FAILED_STRING = {
     '"': re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*', re.S),
     "'": re.compile(r"'[^'\\\r\n]*(?:\\.[^'\\\r\n]*)*", re.S),
 }
+#: A quote a scan may try a string at
+_ANY_QUOTE = re.compile('["\']')
+#: How many characters before a quote a pattern's look-behind may need
+_LOOK_BEHIND = 8
 
 
 class _CountingPattern:
@@ -2575,17 +2591,40 @@ class _CountingPattern:
         self._tally[0] += max(1, found.end() - pos) if found else 1
         return found
 
+    def _strings_given_up(self, text: str, start: int, stop: int) -> int:
+        """
+        What the scan read at quotes from `start` to `stop` where it found nothing: a string it tried there and gave up.
+
+        The pattern tries a string at a quote and fails where ``_FAILED_STRING`` stops. Whether it tries one at all is
+        asked of the pattern itself: given that text with the quote closed, does it read it as one string.
+        """
+        work = 0
+        for quote in _ANY_QUOTE.finditer(text, start, stop):
+            at, mark = quote.start(), quote.group()
+            reach = _FAILED_STRING[mark].match(text, at).end()
+            before = max(0, at - _LOOK_BEHIND)
+            probe = text[before:reach] + mark
+            tried = self._pattern.match(probe, at - before)
+            if tried and tried.end() == len(probe):
+                work += reach - at
+        return work
+
     def finditer(self, text: str, pos: int = 0, endpos: int = sys.maxsize) -> Iterator[Any]:
         read_to = pos
         for found in self._pattern.finditer(text, pos, endpos):
             self._tally[0] += max(1, found.end() - read_to)
-            if self._strings and found.group() in _FAILED_STRING:
-                # A quote alone: the string that opens there was read to where it fails first
-                self._tally[0] += _FAILED_STRING[found.group()].match(text, found.start()).end() - found.start()
+            if self._strings:
+                self._tally[0] += self._strings_given_up(text, read_to, found.start())
+                if found.group() in _FAILED_STRING:
+                    # A quote alone: the string that opens there was read to where it fails first
+                    self._tally[0] += _FAILED_STRING[found.group()].match(text, found.start()).end() - found.start()
             read_to = found.end()
             yield found
         # Run to its end: the scan looked at the rest of the range. A walk that stops early reads no further.
-        self._tally[0] += max(0, min(len(text), endpos) - read_to)
+        end = min(len(text), endpos)
+        self._tally[0] += max(0, end - read_to)
+        if self._strings:
+            self._tally[0] += self._strings_given_up(text, read_to, end)
 
 
 class _CountingJson:
@@ -2618,7 +2657,8 @@ def characters_read(call: Callable[[], Any]) -> int:
 
     Every compiled pattern of the module and its ``json`` are swapped for ones that count. A search counts the
     characters up to the end of what it finds, or to the end of its range; a walk over matches counts as far
-    as it is taken, plus what a string that never closes made the walk read before it gave up; an anchored match
+    as it is taken, plus what a string that never closes made the walk read before it gave up, also at a quote where
+    the walk then found nothing (as at an escaped quote, if the pattern tried a string there); an anchored match
     counts what it matched; a parse counts the text it is given. Reading the same characters again counts again,
     so a reader that goes back over the reply shows as a count that grows faster than the reply. Plain string
     methods (``find``, slicing) are not counted.
@@ -2720,6 +2760,25 @@ def test_objects_out_of_step_inside_one_another_in_a_broken_answer_are_read_in_l
     assert_linear_work(read, 500, 2000)
 
 
+def test_the_work_count_sees_a_string_tried_at_every_escaped_quote(monkeypatch):
+    """
+    A token pattern that tries a string at each escaped quote reads to the end of the line each time; the count shows it.
+
+    Such work stays inside one search of ``re``, so it is counted from what the pattern itself reads at each quote.
+    """
+    module = _Adapter.module
+    real = module._LOOSE_TOKEN.pattern
+    broken = real.replace("|(?<!\\\\)'[^", "|'[^", 1)
+    assert broken != real
+
+    def work(count: int) -> int:
+        return characters_read(lambda: list(module._LOOSE_TOKEN.finditer("'" + "\\'" * count)))
+
+    assert work(2000) < 8 * work(500)
+    monkeypatch.setattr(module, '_LOOSE_TOKEN', re.compile(broken, re.S))
+    assert work(2000) > 8 * work(500)
+
+
 @pytest.mark.parametrize('end', ['', '\n' + TOOL_CALL, "'"])
 def test_a_string_in_single_quotes_that_never_closes_is_read_in_linear_time(end):
     def read(count):
@@ -2751,8 +2810,8 @@ FENCED_CALL = '\n```json\n' + TOOL_CALL + '\n```'
 
 @pytest.mark.parametrize(
     'before',
-    ['Here is data: {"rows": [1, 2', '{"note":"x "y" z","name":"a"}'],
-    ids=['data_cut_off', 'data_with_a_name'],
+    ['Here is data: {"rows": [1, 2', '{"note":"x "y" z","name":"a"}', 'Sure.\n{"type":"note","text":"cut'],
+    ids=['data_cut_off', 'data_with_a_name', 'typed_data_cut_off'],
 )
 def test_a_closed_block_does_not_hide_a_call_when_no_answer_came_before(before):
     """With no finished answer, a closed block is not a place for examples: the reply is asked for a tool call again."""

@@ -575,14 +575,18 @@ def _own_members(text: str, at: int) -> Tuple[Dict[str, Optional[str]], Optional
 
 
 #: Where a reply names envelope members (``_mentions``): tool call types, their kinds, `final` types, ``args`` keys,
-#: where its closed markdown blocks open, and its double quotes
-_Mentions = Tuple[List[int], List[str], List[int], List[int], List[int], List[int]]
+#: where its closed markdown blocks open, its double quotes, where the block holding each tool call type opens (-1
+#: for none), and, for each count of double quotes before a block (even, odd), the next tool call type at or after
+#: each one that is not in such a block
+_Mentions = Tuple[
+    List[int], List[str], List[int], List[int], List[int], List[int], List[int], Tuple[List[int], List[int]]
+]
 
 
 def _mentions(text: str) -> _Mentions:
     """
     Where the text names what an envelope has: the tool call types with their positions, the `final` types, the ``args`` keys.
-    Also where its closed markdown blocks open and where its double quotes stand.
+    Also where its closed markdown blocks open, where its double quotes stand, and which tool call types are in a block.
 
     Collected in one pass, so that asking what is named after one object or another costs a lookup.
     """
@@ -598,28 +602,49 @@ def _mentions(text: str) -> _Mentions:
         else:
             calls.append(named.start())
             kinds.append(named.group(1))
-    fences = [start for start, _end in _closed_fences(text)]
-    return calls, kinds, finals, args, fences, [quote.start() for quote in _QUOTE.finditer(text) if quote.group(1)]
+    blocks = list(_closed_fences(text))
+    quotes = [quote.start() for quote in _QUOTE.finditer(text) if quote.group(1)]
+    # The block each tool call type stands in, both in order: each is looked at once
+    in_block, block = [-1] * len(calls), 0
+    for index, at in enumerate(calls):
+        while block < len(blocks) and blocks[block][1] <= at:
+            block += 1
+        if block < len(blocks) and blocks[block][0] <= at:
+            in_block[index] = blocks[block][0]
+    # From the last one back: the next tool call type not in a block that opens after an even or odd count of quotes
+    outside: Tuple[List[int], List[int]] = ([len(calls)] * (len(calls) + 1), [len(calls)] * (len(calls) + 1))
+    for index in range(len(calls) - 1, -1, -1):
+        parity = bisect_left(quotes, in_block[index]) % 2 if in_block[index] >= 0 else -1
+        for count in (0, 1):
+            outside[count][index] = outside[count][index + 1] if parity == count else index
+    return calls, kinds, finals, args, [start for start, _end in blocks], quotes, in_block, outside
 
 
 def _named(mentions: _Mentions, at: int, stop: int, *, examples_after: bool = False) -> Tuple[Optional[str], bool]:
     """
     What the text names from `at` up to `stop`: an envelope type, and whether a tool call's arguments.
 
-    With `examples_after`, a closed markdown block after `at` quotes examples, so the search stops there; unless it
-    opens while a quote after `at` is still open, as it may be that quote's text. A tool call's type comes before
-    `final`, because a broken call must stay a call.
+    With `examples_after`, a closed markdown block after `at` quotes examples: a tool call type in it does not count,
+    and the search for `final` and arguments stops at the first one. A tool call type after the block still counts. A
+    block is no example when it opens while a quote after `at` is still open, as it may be that quote's text. A tool
+    call's type comes before `final`, because a broken call must stay a call.
     """
-    calls, kinds, finals, args, fences, quotes = mentions
+    calls, kinds, finals, args, fences, quotes, in_block, outside = mentions
     fence = bisect_right(fences, at) if examples_after else len(fences)
-    if fence < len(fences) and (bisect_left(quotes, fences[fence]) - bisect_left(quotes, at)) % 2 == 0:
-        stop = min(stop, fences[fence])
+    parity = bisect_left(quotes, at) % 2
+    if fence < len(fences) and bisect_left(quotes, fences[fence]) % 2 == parity:
+        stop_others = min(stop, fences[fence])
+    else:
+        stop_others = stop
     call, final, arg = bisect_left(calls, at), bisect_left(finals, at), bisect_left(args, at)
+    if examples_after and call < len(calls) and not 0 <= in_block[call] < at:
+        # Past the ones in a block that opens after `at` with every quote since `at` closed
+        call = outside[parity][call]
     if call < len(calls) and calls[call] < stop:
         named_type: Optional[str] = kinds[call]
     else:
-        named_type = 'final' if final < len(finals) and finals[final] < stop else None
-    return named_type, arg < len(args) and args[arg] < stop
+        named_type = 'final' if final < len(finals) and finals[final] < stop_others else None
+    return named_type, arg < len(args) and args[arg] < stop_others
 
 
 def _unread_tool_call(text: str, at: int) -> bool:
