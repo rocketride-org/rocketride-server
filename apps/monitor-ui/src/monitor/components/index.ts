@@ -17,5 +17,5 @@ export { ActivityPanel, getEventDisplay } from './ActivityPanel';
 export type { IActivityPanelProps, IEventDisplay, EventTone } from './ActivityPanel';
 export { ConnectionRecordPanel } from './ConnectionRecordPanel';
 export type { IConnectionRecordPanelProps } from './ConnectionRecordPanel';
-export { TaskRecordPanel, taskStatusText, taskStatusVariant } from './TaskRecordPanel';
+export { isTaskFinished, TaskRecordPanel, taskRowKey, taskStatusText, taskStatusVariant } from './TaskRecordPanel';
 export type { ITaskRecordPanelProps } from './TaskRecordPanel';

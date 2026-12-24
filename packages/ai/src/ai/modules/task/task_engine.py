@@ -2742,6 +2742,10 @@ class TaskEngine(DAPBase):
         # was handed, and its stop is signalled again (TaskServer.connection_changed). Not cleared on a restart in
         # place: a row of an earlier launch at most signals again the stop of an engine already stopping
         self.handed_rows: Set[str] = set()
+        # The last automatic-restart notice of this crashed listener engine ({'message', 'capped'}), None before
+        # one: it names only the engine's restart delay or count, so each holder of a shared engine reads it in its
+        # status as well (TaskControl.project_status). A restart starts a new engine, which has none
+        self.listener_restart_notice: Optional[Dict[str, Any]] = None
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
@@ -3670,10 +3674,26 @@ class TaskEngine(DAPBase):
         if forms:
             try:
                 response['body'] = await asyncio.to_thread(credential_scrub.mask_answer, response['body'], forms)
-            except credential_scrub.MaskingFailed:
-                raise TaskError(
-                    credential_scrub.MASKING_FAILED, 'The answer could not be masked and was not sent'
-                ) from None
+            except credential_scrub.MaskingFailed as err:
+                msg = (
+                    'The answer could not be masked and was not sent (masking_failed): '
+                    'a node holding a connection returned output that could not be safely scrubbed'
+                )
+                try:
+                    warning(f'Engine "{self.engine_key}" refused an answer ({credential_scrub.MASKING_FAILED}: {err})')
+                    if not self.shared:
+                        err_event = self.build_event('apaevt_status_error', id=self.id, body={'message': msg})
+                        self._update_status(err_event)
+                        self._status_updated = True
+                        await self._forward_task_event(EVENT_TYPE.DETAIL, err_event)
+                    else:
+                        await self._emit_ops(
+                            credential_scrub.MASKING_FAILED,
+                            {'level': 'warning', 'controlId': frame_control, 'message': msg},
+                        )
+                except Exception:
+                    pass
+                raise TaskError(credential_scrub.MASKING_FAILED, msg) from None
 
         # Those two failure members say the node's own words to the caller, never where its code raised them
         answer = response.get('body')
@@ -4593,6 +4613,7 @@ class TaskEngine(DAPBase):
         # completed goes with the final state, so a status sent during the
         # cleanup above reads Stopping, not completed
         self._status.completed = True
+        listener_restart: Optional[Dict[str, Any]] = None
         if stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
@@ -4637,9 +4658,12 @@ class TaskEngine(DAPBase):
             if was_running:
                 self.dormant_reason = 'crash'
                 try:
-                    self._server.engine_crashed(self)
+                    listener_restart = self._server.engine_crashed(self)
                 except Exception as e:
                     self.debug_message(f'Error reporting the engine crash: {e}')
+
+        if isinstance(listener_restart, dict):
+            await self._emit_listener_restart_notice(listener_restart)
 
         # Send final status update — the stream's LAST status. For a real
         # termination the utilization gauges are explicitly zeroed: the
@@ -4760,6 +4784,7 @@ class TaskEngine(DAPBase):
                     'outcome': outcome,
                     'exitMessage': self._engine_said or self._status.exitMessage or '',
                     'reason': stop_reason,
+                    **({'signal': self._crash} if self._crash else {}),
                 },
             )
             # The publishing team reads why its shared engine failed in its deployment's history. The write is
@@ -5257,6 +5282,7 @@ class TaskEngine(DAPBase):
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
         numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
+        to_holders: bool = False,
         target_keys: Optional[Set[str]] = None,
         already_masked: FrozenSet[str] = frozenset(),
     ):
@@ -5277,6 +5303,12 @@ class TaskEngine(DAPBase):
                 (it may be numbered again here, Step 4) and before anything
                 is broadcast: a caller's state that names the seq (the trace
                 analytics) is then current before any send can suspend.
+            to_holders: Deliver it to every holder whose spec runs here, on a
+                shared engine too: for an engine-level line that names no
+                holder's data (a listener's restart notice).
+            target_keys: Deliver it only to these controls of its recipients;
+                none of them a recipient drops it.
+            already_masked: Control keys whose output body was already scrubbed.
         """
         # Step 1: the identity every task-scoped body carries (project_id +
         # source, the run classification) so clients filter uniformly by body
@@ -5302,7 +5334,10 @@ class TaskEngine(DAPBase):
         # Step 2: who receives it (a lifecycle event's action decides which of them take it, _takes_lifecycle)
         event_name = message.get('event', '') if isinstance(message, dict) else ''
         action = body.get('action') if isinstance(body, dict) else None
-        targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+        if to_holders:
+            targets = [(key, None, False) for key in self._holds if self._runs_here(key)]
+        else:
+            targets = self._route(type, event_name, body if isinstance(body, dict) else {})
         if target_keys is not None:
             targets = [t for t in targets if t[0] in target_keys]
             if not targets:
@@ -5535,7 +5570,10 @@ class TaskEngine(DAPBase):
             return client, stored
         except Exception as e:
             # Nothing that could not be masked goes out or is stored as it was
-            self.debug_message(f'An event of {key} could not be masked: {type(e).__name__}')
+            warning(
+                f'Engine "{self.engine_key}" withheld an event of {key} '
+                f'({credential_scrub.MASKING_FAILED}: {type(e).__name__})'
+            )
             withheld = {**event, 'body': credential_scrub.WITHHELD}
             return withheld, withheld
 
@@ -5693,6 +5731,64 @@ class TaskEngine(DAPBase):
             # A key the server no longer knows is a plain holder until it goes
             return False
 
+    async def report_to_owner(
+        self,
+        control_key: Optional[str],
+        message: str,
+        trace_id: str = '',
+        *,
+        server: Any = None,
+    ) -> None:
+        """
+        Record an owner-scoped error on a private engine's status and forward console output to the owning control.
+
+        Best-effort: never raises, never mutates a shared engine's engine-level status, and never routes to
+        another holder or to the ops stream.
+        """
+        if (
+            not message
+            or not control_key
+            or getattr(self, '_is_terminating', False)
+            or not callable(getattr(self, '_forward_task_event', None))
+            or not callable(getattr(self, 'build_event', None))
+        ):
+            return
+        try:
+            shared = bool(getattr(self, 'shared', False))
+            holds = getattr(self, '_holds', ())
+            srv = server if server is not None else getattr(self, '_server', None)
+            owners = getattr(srv, 'trace_owners', None)
+            owner = owners.owner(trace_id) if (trace_id and owners is not None) else None
+            owns_trace = bool(
+                owner is not None
+                and owner.control_key == control_key
+                and owner.control_key in holds
+                and not getattr(owner, 'late', False)
+            )
+
+            if not shared:
+                if control_key not in holds:
+                    return
+                runs_here = self._runs_here(control_key)
+                if runs_here:
+                    status = getattr(self, '_status', None)
+                    if status is not None and isinstance(getattr(status, 'errors', None), list):
+                        status.errors.append(cap_status_message(message))
+                        if len(status.errors) > CONST_STATUS_HISTORY_LIMIT:
+                            status.errors = status.errors[-CONST_STATUS_HISTORY_LIMIT:]
+                        self._status_updated = True
+                can_route = owns_trace or runs_here
+            else:
+                can_route = owns_trace
+
+            if can_route:
+                body: Dict[str, Any] = {'category': 'console', 'output': f'{message}\n'}
+                if owns_trace:
+                    body['traceId'] = trace_id
+                await self._forward_task_event(EVENT_TYPE.OUTPUT, self.build_event('output', body=body))
+        except Exception as exc:
+            debug(f'Task {getattr(self, "id", "?")}: owner error report failed: {type(exc).__name__}')
+
     def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any]) -> List[tuple]:
         """
         The controls an event is delivered to, as ``(control_key, opener_conn_id, late)``.
@@ -5778,6 +5874,41 @@ class TaskEngine(DAPBase):
             await self._server.broadcast_server_event(EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': ops_body})
         except Exception as e:
             self.debug_message(f'Ops event delivery failed: {e}')
+
+    async def _emit_listener_restart_notice(self, notice: Dict[str, Any]) -> None:
+        """
+        Route a listener restart notice to each holder's output/run log and, at the cap, to OPS; status as below.
+
+        The notice names only the engine's restart delay or count, no holder's data, so on a shared engine each
+        holder gets it too: the output line on its own control, and the text in its status (``status``, and at the
+        cap ``exitMessage``), which a shared engine's projection otherwise blanks (``TaskControl.project_status``).
+        A private engine's owner gets the output line; its status keeps the engine's own text while the restart is
+        only scheduled and carries the notice once the cap is reached.
+
+        Args:
+            notice: Notice dict returned by ``TaskServer._schedule_listener_restart``.
+        """
+        owner_message = notice.get('owner_message')
+        if owner_message:
+            self.listener_restart_notice = {'message': owner_message, 'capped': bool(notice.get('capped'))}
+        if owner_message and any(self._runs_here(k) for k in self._holds):
+            try:
+                await self._forward_task_event(
+                    EVENT_TYPE.OUTPUT,
+                    self.build_event('output', body={'category': 'console', 'output': f'{owner_message}\n'}),
+                    to_holders=True,
+                )
+            except Exception as e:
+                self.debug_message(f'Listener restart output event failed: {e}')
+        if notice.get('capped'):
+            await self._emit_ops(
+                'listener_restart_stopped',
+                {
+                    'level': 'warning',
+                    'message': notice.get('ops_message') or owner_message or '',
+                    'restarts': notice.get('restarts'),
+                },
+            )
 
     async def _refuse_frame(self, frame: str, detail: str) -> None:
         """
@@ -5929,8 +6060,15 @@ class TaskEngine(DAPBase):
                     starter = None
             from ai.account import account
 
+            crash_signal = credential_scrub.mask_strings(self._crash, self.masking_keys()) if self._crash else ''
             await deployment_failures.record_engine_end(
-                account, controls, kind, sentence, self._status.exitMessage or '', starter
+                account,
+                controls,
+                kind,
+                sentence,
+                self._status.exitMessage or '',
+                starter,
+                **({'signal': crash_signal} if crash_signal else {}),
             )
         except Exception as e:
             self.debug_message(f'Failure record not written: {e}')
@@ -7760,8 +7898,19 @@ class TaskEngine(DAPBase):
             else:
                 said = self.masked_log_line(said)
             failure = f'Task startup failed: {said}'
+            os_error = isinstance(e, OSError) and not isinstance(e, TaskError)
+            # Masked before the teardown, as said is; str(e) keeps the path that repr(e) drops
+            launch_line = self.masked_log_line(f'Engine "{self.engine_key}" failed to launch: {e}') if os_error else ''
             await self._terminated()
             self.debug_message(failure)
+            if os_error:
+                warning(launch_line)
+                reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
+                raise TaskError(
+                    TaskError.ENGINE_START_FAILED,
+                    f'The engine {self.engine_key!r} could not be launched ({reason})',
+                    engineKey=self.engine_key,
+                ) from e
             raise
 
     def _cancel_launching(self) -> None:

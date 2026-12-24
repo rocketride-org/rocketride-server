@@ -1490,6 +1490,8 @@ class TaskServer(DAPBase):
 
                 # An engine left running that has ended by itself since is let go of, not kept until a revocation
                 self._stopping_engines()
+                if self._launcher is not None and hasattr(self._launcher, 'cleanup_leftovers'):
+                    self._launcher.cleanup_leftovers()
 
             except Exception as e:
                 # Log cleanup errors but continue operation to maintain system stability
@@ -5321,7 +5323,7 @@ class TaskServer(DAPBase):
             mayHaveRun=True,
         )
 
-    def engine_crashed(self, engine: TaskEngine) -> None:
+    def engine_crashed(self, engine: TaskEngine) -> Optional[Dict[str, Any]]:
         """
         An engine exited abnormally after it had confirmed running.
 
@@ -5338,6 +5340,9 @@ class TaskServer(DAPBase):
 
         Args:
             engine: The crashed engine.
+
+        Returns:
+            A listener-restart notice dict when a listener restart was scheduled or capped, else None.
         """
         # Step 1: out of the pool, so the next start under the key builds anew
         self._drop_engine(engine)
@@ -5354,7 +5359,8 @@ class TaskServer(DAPBase):
         # requests, so it is restarted here; a request/response engine waits
         # for a request
         if engine.holds and not engine.ages:
-            self._schedule_listener_restart(engine)
+            return self._schedule_listener_restart(engine)
+        return None
 
     # ==== Listener auto-restart ==================================================
 
@@ -5388,19 +5394,26 @@ class TaskServer(DAPBase):
         recent.append(now)
         return delay
 
-    def _schedule_listener_restart(self, engine: TaskEngine) -> None:
+    def _schedule_listener_restart(
+        self, engine: TaskEngine, *, after_failure: bool = False
+    ) -> Optional[Dict[str, Any]]:
         """
         Schedule the automatic restart of a crashed listener engine, or leave it dormant at the cap.
 
         At the cap the engine stays stopped: its holders stay dormant and are
-        listed ``stopped``, and their next request (if any) still restarts it.
+        listed ``stopped``, its status explains that automatic restarts stopped,
+        and their next request (if any) still restarts it.
 
         Args:
             engine: The crashed engine (still held by its dormant controls).
+            after_failure: True when called after an automatic restart attempt raised.
+
+        Returns:
+            A notice dict for the caller to route to the owner's output/run log and OPS stream, or None when sealed.
         """
         # The server is stopping: nothing restarts behind the seal (stop_listener_restarts)
         if getattr(self, '_restarts_stopped', False):
-            return
+            return None
         # Budget per non-aging listener control so same-shape listeners never share one hourly cap
         listeners = [
             key
@@ -5411,23 +5424,55 @@ class TaskServer(DAPBase):
             and (not control.ttl or not control.ages_engine)
         ]
         if not listeners:
-            return
+            return None
         now = time.monotonic()
         claimed = {key: d for key in listeners if (d := self._listener_restart_delay(key, now)) is not None}
         if not claimed:
-            # TODO(C.9): route this to the OPS stream and the owner's run log
             message = (
                 f'Engine "{engine.engine_key}" crashed again: {CONST_ENGINE_RESTART_MAX_PER_HOUR} automatic '
                 'restarts in the last hour, leaving it stopped'
             )
+            owner_message = (
+                f'Stopped unexpectedly: {CONST_ENGINE_RESTART_MAX_PER_HOUR} automatic '
+                'restarts in the last hour, leaving it stopped'
+            )
             warning(message)
             self.debug_message(message)
-            return
+            status = engine.get_status()
+            status.status = owner_message
+            status.exitMessage = owner_message
+            return {
+                'capped': True,
+                'owner_message': owner_message,
+                'ops_message': message,
+                'restarts': CONST_ENGINE_RESTART_MAX_PER_HOUR,
+            }
         delay = min(claimed.values())
         self.debug_message(f'Engine "{engine.engine_key}" is a listener; restarting it in {delay:g}s')
         task = asyncio.ensure_future(self._restart_listener(engine, delay, frozenset(claimed)))
         self._restart_tasks.add(task)
         task.add_done_callback(self._restart_tasks.discard)
+        owner_message = (
+            f'Automatic restart failed; retrying in {delay:g}s'
+            if after_failure
+            else f'Listener crashed; automatic restart scheduled in {delay:g}s'
+        )
+        return {
+            'capped': False,
+            'delay': delay,
+            'owner_message': owner_message,
+        }
+
+    def _dormant_listener_holders(self, engine: TaskEngine) -> List[TaskControl]:
+        """Return controls still dormant and unmoved on ``engine``."""
+        return [
+            control
+            for key in sorted(engine.holds)
+            if (control := self._task_control.get(key)) is not None
+            and control.task is engine
+            and control.dormant
+            and not control.moved
+        ]
 
     async def _restart_listener(self, engine: TaskEngine, delay: float, claimed: FrozenSet[str]) -> None:
         """
@@ -5455,12 +5500,8 @@ class TaskServer(DAPBase):
         # its own next request, never by the listener's automatic restart
         holders = [
             control
-            for key in sorted(engine.holds)
-            if (control := self._task_control.get(key)) is not None
-            and control.task is engine
-            and control.dormant
-            and not control.moved
-            and (key in claimed or (bool(control.ttl) and control.ages_engine))
+            for control in self._dormant_listener_holders(engine)
+            if control.key in claimed or (bool(control.ttl) and control.ages_engine)
         ]
         if engine.ages or not any(c.key in claimed and (not c.ttl or not c.ages_engine) for c in holders):
             return
@@ -5471,7 +5512,23 @@ class TaskServer(DAPBase):
                 await self.ensure_engine(control)
         except Exception as e:
             self.debug_message(f'Automatic restart of engine "{engine.engine_key}" failed: {e}')
-            self._schedule_listener_restart(engine)
+            # Re-check whether any dormant, non-aging holder still remains on this engine:
+            # if the listener was stopped/removed/moved mid-restart, do not consume a slot or emit notices
+            if not self._dormant_listener_holders(engine) or engine.ages:
+                return
+            notice = self._schedule_listener_restart(engine, after_failure=True)
+            if isinstance(notice, dict):
+                await engine._emit_listener_restart_notice(notice)
+                if notice.get('capped') and any(engine._runs_here(k) for k in engine.holds):
+                    try:
+                        final_body = engine.get_status().model_dump()
+                        final_body['final'] = True
+                        await engine._forward_task_event(
+                            EVENT_TYPE.SUMMARY,
+                            engine.build_event('apaevt_status_update', id=engine.id, body=final_body),
+                        )
+                    except Exception as emit_err:
+                        self.debug_message(f'Listener restart-cap status emit failed: {emit_err}')
 
     async def stop_engine(self, key: str, reason: str = 'ops') -> None:
         """
@@ -5931,7 +5988,7 @@ class TaskServer(DAPBase):
                 if (starting and self_driven) or (running and self._holds_old_global(control)):
                     still_held += 1
                 if may_see(control):
-                    named.append(control.id)
+                    named.append(control.control_id)
             except Exception as error:  # noqa: BLE001 - the release went; only this control's counts are short
                 self.debug_message(f'Connection row {row_id}: a control could not be counted ({type(error).__name__})')
 

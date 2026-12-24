@@ -22,7 +22,7 @@ Databases and vector stores are **not bundled**. Users are expected to provision
 - **ChromaDB** -- use Chroma Cloud or deploy via the community Helm chart
 - **Milvus** -- add the official Milvus Helm chart as a subchart dependency
 
-See `deploy/helm/examples/` for configuration examples.
+Configure database and vector store endpoints and credentials in **Settings > Agent Connections** (or each node's pipeline settings) rather than `engine.env` or `engine.secrets`.
 
 ## SaaS vs Community Helm Chart
 

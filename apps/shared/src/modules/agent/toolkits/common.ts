@@ -242,6 +242,7 @@ const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type
 	{ kind: 'Stripe-style', sure: true, pattern: /(?<![\w-])[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g },
 	{ kind: 'AWS-style', sure: true, pattern: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g },
 	{ kind: 'GitHub-style', sure: true, pattern: /(?<![\w-])(?:gh[oprsu]_[A-Za-z0-9]{30,}|github_pat_\w{22,})/g },
+	{ kind: 'Hugging Face-style', sure: true, pattern: /(?<![\w-])hf_[A-Za-z0-9]{30,}/g },
 	{ kind: 'Slack-style', sure: true, pattern: /(?<![\w-])xox[abp]-[A-Za-z0-9-]{20,}/g },
 	{ kind: 'Google-style', sure: true, pattern: /(?<![\w-])AIza[\w-]{35,}/g, type: 'gemini' },
 	{ kind: 'xAI-style', sure: true, pattern: /(?<![\w-])xai-[A-Za-z0-9_]{80,}/g, type: 'xai' },
@@ -526,7 +527,7 @@ export function isJsonObject(value: unknown): value is JsonObject {
  * Strips the `{ "pipeline": { ... } }` wrapper. The engine reads a missing version as legacy, so a
  * version written beside the wrapper moves inside.
  */
-function unwrap(file: JsonObject): JsonObject {
+export function unwrap(file: JsonObject): JsonObject {
 	const inner = file.pipeline;
 	if (!isJsonObject(inner)) return file;
 	return typeof file.version === 'number' && inner.version === undefined ? { ...inner, version: file.version } : inner;

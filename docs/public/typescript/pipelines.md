@@ -341,8 +341,12 @@ finds one you may use; see
 
 ## Stop with `terminate()`
 
-`terminate(token)` stops the pipeline and frees server resources. Long-lived tasks
-without a `ttl` run until terminated.
+`terminate(token)` stops the pipeline and frees server resources. A task started
+without `ttl` stops after 15 minutes idle (the server default, 900 s); pass
+`ttl: 0` for a task that runs until you terminate it. Reusing an existing control
+with `useExisting: true` keeps that control's original `ttl` — to change an
+existing control to `ttl: 0`, call `terminate()` first and start a new one with
+`ttl: 0`.
 
 ## Discover services
 

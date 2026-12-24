@@ -288,3 +288,32 @@ def test_request_preserves_transport_connection_error_on_send():
         assert client._pending_requests == {}
 
     asyncio.run(run_test())
+
+
+def test_a_request_cancelled_during_blocked_send_clears_pending_requests():
+    """Cancelling a request while transmit is blocked still removes its entry from _pending_requests."""
+
+    class BlockingSendTransport(SilentTransport):
+        def __init__(self):
+            super().__init__()
+            self.send_started = asyncio.Event()
+
+        async def send(self, _message):
+            self.send_started.set()
+            await asyncio.sleep(60)
+
+    async def run_test():
+        transport = BlockingSendTransport()
+        client = DAPClient(module='TEST', transport=transport, request_timeout=None)
+        req_task = asyncio.ensure_future(client.request({'type': 'request', 'command': 'example', 'seq': 42}))
+
+        await asyncio.wait_for(transport.send_started.wait(), timeout=2.0)
+        assert 42 in client._pending_requests
+
+        req_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await req_task
+
+        assert 42 not in client._pending_requests
+
+    asyncio.run(run_test())

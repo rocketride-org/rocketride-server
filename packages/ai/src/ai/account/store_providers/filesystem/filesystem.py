@@ -966,6 +966,11 @@ def _run_with_lock(lock_path: Path, shared: bool, fn, filename: str = ''):
     ``filename`` is named in the timeout warning.
     """
     lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+    return _run_with_open_lock(lock_fd, shared, fn, filename)
+
+
+def _run_with_open_lock(lock_fd: int, shared: bool, fn, filename: str = ''):
+    """``_run_with_lock`` for a lock file the caller already opened (``_try_open_read_lock``); closes ``lock_fd``."""
     try:
         _lock_blocking(lock_fd, shared=shared, filename=filename)
         try:
@@ -1331,10 +1336,12 @@ class FilesystemStore(IStore):
         """
         Read data from file.
 
-        On POSIX every locked writer replaces the target atomically (``os.replace``), so reading opens the file
-        directly without taking the path lock (like ``read_bytes``); a reader sees either the previous or the new
-        whole file and is not stalled by a stuck lock holder. On Windows a conditional write can fall back to an
-        in-place copy past a reader's hold, so reads take a shared lock.
+        On POSIX every writer replaces the target atomically (``os.replace``), so reads open
+        the file directly without creating or locking files in ``.rr-locks`` (allowing a
+        read-only store root to serve reads); a reader sees either the previous or the new
+        whole file and is not stalled by a stuck lock holder. On Windows a conditional write
+        can fall back to an in-place copy past a reader's hold, so reads take a shared lock
+        when the store is writable and fall back to an unlocked read on a read-only root.
         """
         try:
             self._ensure_root()
@@ -1351,9 +1358,7 @@ class FilesystemStore(IStore):
                     raise StorageNotFoundError(f'File not found: {filename}') from None
 
             # Windows: a conditional write can fall back to an in-place copy past a reader, so read under the
-            # path's shared lock
-            lock_path = self._lock_path(full_path)
-
+            # path's shared lock when the store is writable; a read-only root reads unlocked
             def _read() -> str:
                 try:
                     with open(full_path, 'r', encoding='utf-8', opener=_READ_OPENER) as f:
@@ -1362,8 +1367,14 @@ class FilesystemStore(IStore):
                     self._ensure_root()
                     raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read, filename)
+            lock_fd = self._try_open_read_lock(full_path)
+            if lock_fd is None:
+                return await asyncio.to_thread(_read)
+            return await asyncio.to_thread(_run_with_open_lock, lock_fd, True, _read, filename)
 
+        except FileNotFoundError:
+            self._ensure_root()
+            raise StorageNotFoundError(f'File not found: {filename}') from None
         except StorageError:
             raise
         except Exception as e:
@@ -1373,15 +1384,19 @@ class FilesystemStore(IStore):
         """
         Read data from file with metadata.
 
-        Uses shared locking to prevent reading while write is in progress.
+        Reads the modification time from the open file descriptor so content and version match
+        the same file even without taking a lock on POSIX or on a read-only store root.
         """
         try:
             self._ensure_root()
             full_path = self._get_full_path(filename)
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
-            lock_path = self._lock_path(full_path)
 
+            # The version is the modification time of the open descriptor just read, not whatever the name points
+            # at afterwards, so content and version always match. On Windows the read shares delete, so a replace
+            # is not held off, and takes the path's shared lock when the store is writable; POSIX and a read-only
+            # root read unlocked (_try_open_read_lock)
             def _read_meta() -> tuple:
                 try:
                     with open(full_path, 'r', encoding='utf-8', opener=_READ_OPENER) as f:
@@ -1392,11 +1407,14 @@ class FilesystemStore(IStore):
                     self._ensure_root()
                     raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read_meta, filename)
+            lock_fd = self._try_open_read_lock(full_path)
+            if lock_fd is None:
+                return await asyncio.to_thread(_read_meta)
+            return await asyncio.to_thread(_run_with_open_lock, lock_fd, True, _read_meta, filename)
 
-        except FileNotFoundError as e:
+        except FileNotFoundError:
             self._ensure_root()
-            raise StorageNotFoundError(f'File not found: {filename}') from e
+            raise StorageNotFoundError(f'File not found: {filename}') from None
         except StorageError:
             raise
         except Exception as e:
@@ -1650,8 +1668,9 @@ class FilesystemStore(IStore):
         """
         Replace the file with ``data`` only while it is at ``expected_version`` (its modification time); absent is a mismatch.
 
-        Under the file's exclusive lock (the lock ``write_file_atomic``,
-        ``read_file_with_metadata`` and ``delete_file`` take), so the check and
+        Under the file's exclusive lock (the lock ``write_file_atomic`` and
+        ``delete_file`` take, plus ``read_file_with_metadata`` on writable
+        Windows roots), so the check and
         the write cannot interleave with another of those on any process
         sharing the volume: of two writers holding one version exactly one
         succeeds. The write is ``write_object``'s whole-file replace, so a
@@ -2231,12 +2250,37 @@ class FilesystemStore(IStore):
 
         return full_path
 
+    def _try_open_read_lock(self, full_path: Path) -> Optional[int]:
+        """Open a path's lock file for a shared read lock on Windows, or return None on POSIX / read-only roots."""
+        if sys.platform != 'win32':
+            return None
+        lock_path: Optional[Path] = None
+        try:
+            lock_path = self._lock_path(full_path)
+            return os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            # If the lock file already exists (for example, only .rr-locks is read-only),
+            # open it read-only so LockFileEx still takes a shared lock against writers.
+            if lock_path is not None and lock_path.exists():
+                try:
+                    return os.open(str(lock_path), os.O_RDONLY)
+                except FileNotFoundError:
+                    return None
+                except OSError:
+                    if e.errno != errno.EROFS and os.access(str(full_path), os.W_OK):
+                        raise
+                    return None
+            return None
+
     def _lock_path(self, full_path: Path) -> Path:
         """
         The lock file of one store path: in the store's own lock folder, named by a hash of the path.
 
-        Every locked operation on a path (``read_file``, ``read_file_with_metadata``, ``write_file_atomic``,
-        ``write_object_if_version``, ``delete_file``) takes the same file, on every process sharing the volume.
+        Every locked operation on a path (``write_file_atomic``, ``write_object_if_version``,
+        ``delete_file``, plus ``read_file`` and ``read_file_with_metadata`` on writable Windows
+        roots) takes the same file, on every process sharing the volume.
         It lives under ``_LOCK_DIR`` at the store root, outside every user tree, so a client never sees, moves,
         reads or deletes it. A lock file is never removed: one removed while another caller waits on it would let
         a newcomer lock a new file while the waiter locks the old one, both inside one critical section. Paths hash

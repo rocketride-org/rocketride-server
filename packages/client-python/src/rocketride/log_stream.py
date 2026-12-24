@@ -64,7 +64,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
 
-from ._log_codec import SegmentDecoder, normalize_stamps
+from ._log_codec import SegmentDecoder, fold_status_event as _fold_status_event, normalize_stamps
 from .types.log import (
     LogEvent,
     LogPlayItem,
@@ -842,14 +842,13 @@ class LogEventStream:
         self._assert_open()
         pos = self.position()
         seg = await self._ensure_covering_segment(pos)
-        # Start from the keyframe base, then replay interior status updates.
+        # Start from the keyframe base, then replay interior status snapshots and deltas.
         status: Optional[Dict[str, Any]] = None
         kf_status = (seg.keyframe or {}).get('status') if seg else None
         if kf_status:
-            status = kf_status
+            status = dict(kf_status)
         for ev in self._events_through(seg, pos):
-            if ev.get('event') == 'apaevt_status_update' and ev.get('body'):
-                status = ev['body']
+            status = _fold_status_event(status, ev)
         return status
 
     async def get_console(self, n: int) -> List[str]:
@@ -893,7 +892,19 @@ class LogEventStream:
             raise ValueError(f'get_traces: n must be <= {_MAX_TRACES}')
         pos = self.position()
         seg = await self._ensure_covering_segment(pos)
-        open_map, closed = self._fold_traces(seg, pos)
+        open_map, closed, approx_begin = self._fold_traces(seg, pos)
+        chapters = (self._timeline or {}).get('chapters') or []
+        if open_map and chapters:
+            for pid, entry in list(open_map.items()):
+                ch = _chapter_for_trace(chapters, entry.get('beginSeq'), entry.get('beginTime'))
+                ch_end = ch.get('endTime') if ch is not None else None
+                if isinstance(ch_end, (int, float)) and not isinstance(ch_end, bool) and pos >= ch_end:
+                    open_map.pop(pid, None)
+                    done_entry = dict(entry)
+                    done_entry['open'] = False
+                    if entry.get('beginTime') is not None and pid not in approx_begin:
+                        done_entry['elapsed'] = max(0.0, ch_end - entry['beginTime'])
+                    closed.append(done_entry)
         return {'open': list(open_map.values()), 'closed': closed[-max(0, n) :] if n > 0 else []}
 
     async def get_trace(self, trace_id: int) -> LogTraceDetail:
@@ -996,42 +1007,107 @@ class LogEventStream:
         # The request tree the begin belongs to: SSE lines correlate by it (a
         # slot is reused by the next request; a traceId never is)
         tree = begin_body.get('traceId')
+        begin_control_id = begin_body.get('controlId')
+
+        # Chapter bounds for this trace: a trace belongs to one run (chapter)
+        # and must never cross into a subsequent run even if the original run
+        # crashed before emitting an end event or a run-end marker.
+        chapters = (self._timeline or {}).get('chapters') or []
+        owning_chapter: Optional[Dict[str, Any]] = None
+        next_chapter_seq: Optional[int] = None
+        for ch_idx, ch in enumerate(chapters):
+            ch_seq = ch.get('beginSeq')
+            if isinstance(ch_seq, int) and not isinstance(ch_seq, bool) and ch_seq <= trace_id:
+                owning_chapter = ch
+                if ch_idx + 1 < len(chapters):
+                    nxt_seq = chapters[ch_idx + 1].get('beginSeq')
+                    next_chapter_seq = nxt_seq if isinstance(nxt_seq, int) and not isinstance(nxt_seq, bool) else None
+                else:
+                    next_chapter_seq = None
+
+        ch_end = owning_chapter.get('endTime') if owning_chapter is not None else None
+        chapter_end_time: Optional[float] = (
+            float(ch_end) if isinstance(ch_end, (int, float)) and not isinstance(ch_end, bool) else None
+        )
+
         events: List[LogEvent] = []
-        state = {'ended': False, 'end_time': None, 'calls': 0}
+        state: Dict[str, Any] = {'stopped': False, 'open': True, 'end_time': None, 'calls': 0}
 
         def consume(source: List[LogEvent], from_idx: int) -> None:
             for i in range(from_idx, len(source)):
-                if state['ended']:
+                if state['stopped']:
                     return
                 ev = source[i]
-                if _seq_of(ev) < trace_id:
+                seq = _seq_of(ev)
+                if seq < trace_id:
                     continue
+                if next_chapter_seq is not None and seq >= next_chapter_seq:
+                    state['stopped'] = True
+                    state['open'] = False
+                    if state['end_time'] is None and chapter_end_time is not None:
+                        state['end_time'] = chapter_end_time
+                    return
                 body = ev.get('body') or {}
+                ev_name = ev.get('event')
+                if seq > trace_id and ev_name == 'apaevt_log_lifecycle':
+                    action = body.get('action')
+                    if action in ('run-end', 'run-begin'):
+                        state['stopped'] = True
+                        state['open'] = False
+                        if action == 'run-end':
+                            state['end_time'] = _time_of(ev)
+                        elif state['end_time'] is None and chapter_end_time is not None:
+                            state['end_time'] = chapter_end_time
+                        return
+                # In multi-control streams, ignore events from a different control.
+                ev_control_id = body.get('controlId')
+                if begin_control_id is not None and ev_control_id is not None and ev_control_id != begin_control_id:
+                    continue
                 # The trace's events: its flow ops (slot = body.id) and the
                 # node's SSE narration in the same request tree (body.traceId)
-                is_flow = ev.get('event') == 'apaevt_flow' and body.get('id') == slot
-                is_sse = ev.get('event') == 'apaevt_sse' and tree is not None and body.get('traceId') == tree
+                is_flow = ev_name == 'apaevt_flow' and body.get('id') == slot
+                is_sse = ev_name == 'apaevt_sse' and tree is not None and body.get('traceId') == tree
                 if not is_flow and not is_sse:
                     continue
+                # A second begin on the same slot means the prior request ended
+                # without emitting an end event; stop before stitching the next request.
+                if is_flow and seq > trace_id and body.get('op') == 'begin':
+                    state['stopped'] = True
+                    state['open'] = False
+                    return
                 # Seq-dedupe across sources (a tail copy may duplicate disk).
-                if events and _seq_of(events[-1]) >= _seq_of(ev):
+                if events and _seq_of(events[-1]) >= seq:
                     continue
                 events.append(ev)
                 if is_flow and body.get('op') == 'enter':
                     state['calls'] += 1
                 if is_flow and body.get('op') == 'end':
-                    state['ended'] = True
+                    state['stopped'] = True
+                    state['open'] = False
                     state['end_time'] = _time_of(ev)
 
+        span_first_seq = {
+            span['id']: span['seq']
+            for span in (self._timeline or {}).get('segments', [])
+            if span.get('id') is not None and isinstance(span.get('seq'), int) and not isinstance(span.get('seq'), bool)
+        }
         consume(begin_list, begin_idx)
         for seg_id in later_seg_ids:
-            if state['ended']:
+            if state['stopped']:
+                break
+            first_seq = span_first_seq.get(seg_id)
+            if next_chapter_seq is not None and first_seq is not None and first_seq >= next_chapter_seq:
                 break
             seg = await self._ensure_segment(seg_id)
             if seg is not None:
                 consume(seg.events, 0)
-        if not state['ended']:
+        if not state['stopped']:
             consume(self._live.events, 0)
+
+        if state['open'] and chapter_end_time is not None:
+            state['open'] = False
+            if state['end_time'] is None:
+                state['end_time'] = chapter_end_time
 
         begin_time = _time_of(begin_event)
         summary: LogTraceSummary = {
@@ -1039,7 +1115,7 @@ class LogEventStream:
             'doc': begin_body.get('component') or ((begin_body.get('pipes') or [None])[0]),
             'beginTime': begin_time,
             'calls': state['calls'],
-            'open': not state['ended'],
+            'open': state['open'],
         }
         if state['end_time'] is not None and begin_time is not None:
             summary['elapsed'] = max(0.0, state['end_time'] - begin_time)
@@ -1949,6 +2025,8 @@ class LogEventStream:
         """Fold open/closed trace state from the keyframe + interior <= pos."""
         open_map: Dict[Any, LogTraceSummary] = {}
         closed: List[LogTraceSummary] = []
+        # Keys whose beginTime fell back to a component frame's enterTime (legacy keyframes lacking beginTime)
+        approx_begin: set = set()
 
         # Seed from the keyframe: openTraces carries every in-flight trace
         # (including ones between frames); openFrames fills in older keyframes
@@ -1970,17 +2048,20 @@ class LogEventStream:
             if frame.get('id') not in open_map:
                 begin_seq = frame.get('beginSeq')
                 begin_time = frame.get('beginTime')
+                has_begin_time = begin_time is not None
                 entry = {
                     'id': frame['id'],
                     'beginSeq': begin_seq if begin_seq is not None else frame.get('enterSeq'),
                     'doc': frame.get('doc'),
-                    'beginTime': begin_time if begin_time is not None else frame.get('enterTime'),
+                    'beginTime': begin_time if has_begin_time else frame.get('enterTime'),
                     'open': True,
                     'touched': list(frame['touched']) if frame.get('touched') is not None else None,
                 }
                 if frame.get('calls') is not None:
                     entry['calls'] = frame['calls']
                 open_map[frame['id']] = entry
+                if not has_begin_time:
+                    approx_begin.add(frame['id'])
         for done in (seg.keyframe or {}).get('closedRecent', []) if seg else []:
             closed.append(
                 {
@@ -1995,7 +2076,7 @@ class LogEventStream:
                 }
             )
 
-        # Replay interior flow and SSE events up to the position.
+        # Replay interior flow, SSE and lifecycle events up to the position.
         for ev in self._events_through(seg, pos):
             event_name = ev.get('event')
             body = ev.get('body')
@@ -2009,20 +2090,48 @@ class LogEventStream:
                     if seg.id not in entry['touched']:
                         entry['touched'].append(seg.id)
                 continue
+            if event_name == 'apaevt_log_lifecycle':
+                action = body.get('action')
+                if action == 'run-begin':
+                    open_map.clear()
+                    closed.clear()
+                    approx_begin.clear()
+                elif action == 'run-end':
+                    end_time = _time_of(ev)
+                    for pid_key, entry in open_map.items():
+                        done_entry = dict(entry)
+                        done_entry['open'] = False
+                        if entry.get('beginTime') is not None and pid_key not in approx_begin:
+                            done_entry['elapsed'] = max(0.0, end_time - entry['beginTime'])
+                        closed.append(done_entry)
+                    open_map.clear()
+                    approx_begin.clear()
+                continue
             if event_name != 'apaevt_flow':
                 continue
             pid = body.get('id')
+            control_id = body.get('controlId')
+            key: Any = (control_id, pid) if control_id is not None else pid
             op = body.get('op')
             # An interior event proves this trace touches the covering
             # segment — the keyframe's touched list predates it.
-            entry = open_map.get(pid)
+            entry = open_map.get(key)
+            if entry is None and control_id is not None:
+                entry = open_map.get(pid)
+                if entry is not None:
+                    key = pid
             if entry is not None and seg is not None:
                 if not entry.get('touched'):
                     entry['touched'] = []
                 if seg.id not in entry['touched']:
                     entry['touched'].append(seg.id)
             if op == 'begin':
-                open_map[pid] = {
+                begin_key: Any = (control_id, pid) if control_id is not None else pid
+                if entry is not None and key != begin_key:
+                    open_map.pop(key, None)
+                approx_begin.discard(key)
+                approx_begin.discard(begin_key)
+                open_map[begin_key] = {
                     'id': pid,
                     # The trace's PERMANENT identity — what get_trace resolves.
                     'beginSeq': _seq_of(ev),
@@ -2033,18 +2142,19 @@ class LogEventStream:
                     'touched': [seg.id] if seg else [],
                 }
             elif op == 'enter':
-                entry = open_map.get(pid)
                 if entry is not None:
                     entry['calls'] = (entry.get('calls') or 0) + 1
             elif op == 'end':
-                entry = open_map.pop(pid, None)
+                entry = open_map.pop(key, None)
+                was_approx = key in approx_begin
+                approx_begin.discard(key)
                 if entry is not None:
                     done_entry = dict(entry)
                     done_entry['open'] = False
-                    if entry.get('beginTime') is not None:
+                    if entry.get('beginTime') is not None and not was_approx:
                         done_entry['elapsed'] = max(0.0, _time_of(ev) - entry['beginTime'])
                     closed.append(done_entry)
-        return open_map, closed
+        return open_map, closed, approx_begin
 
     def _last_seq_at_or_before(self, seg: Optional[_CachedSegment], pos: float) -> int:
         """Highest seq at-or-before ``pos`` in the segment (0 when none)."""
@@ -2079,6 +2189,28 @@ def _current_task() -> Optional['asyncio.Task']:
         return asyncio.current_task()
     except RuntimeError:
         return None
+
+
+def _chapter_for_trace(
+    chapters: List[Dict[str, Any]],
+    begin_seq: Any,
+    begin_time: Any,
+) -> Optional[Dict[str, Any]]:
+    """Return the chapter that owns a trace identified by ``begin_seq`` or ``begin_time``."""
+    owner: Optional[Dict[str, Any]] = None
+    if isinstance(begin_seq, int) and not isinstance(begin_seq, bool):
+        for ch in chapters:
+            ch_seq = ch.get('beginSeq')
+            if isinstance(ch_seq, int) and not isinstance(ch_seq, bool) and ch_seq <= begin_seq:
+                owner = ch
+        if owner is not None:
+            return owner
+    if isinstance(begin_time, (int, float)) and not isinstance(begin_time, bool):
+        for ch in chapters:
+            ch_time = ch.get('beginTime')
+            if isinstance(ch_time, (int, float)) and not isinstance(ch_time, bool) and ch_time <= begin_time:
+                owner = ch
+    return owner
 
 
 def _is_run_end(ev: LogEvent) -> bool:

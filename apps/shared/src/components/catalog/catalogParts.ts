@@ -301,15 +301,15 @@ export function livesWords(e: PartsEntry, identity: unknown): string {
 }
 
 /**
- * The maker line's name: "You" for the viewer's own publication, else the
- * publishing workspace. Never a person.
+ * Whose a row is: "You" for the viewer's own publication, "Your workspace" for one shared inside it, else nothing.
+ * The publisher is named on the app's own page, at checkout and in consent.
  *
  * @param e - The catalog entry.
  * @returns The words.
  */
 export function makerWords(e: PartsEntry): string {
 	if (e.rung === 'personal') return 'You';
-	return publisherOf(e)?.name ?? '';
+	return e.rung === 'team' || e.rung === 'org' ? 'Your workspace' : '';
 }
 
 /**

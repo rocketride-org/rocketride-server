@@ -2434,7 +2434,13 @@ async def resolve_app_pins(
             continue
         try:
             artifact = await account.deployments_artifact(row_org, app_id, version)
-        except Exception:
+        except Exception as exc:
+            debug(f'[app_deploy] {app_id} v{version} left out, its artifact could not be read: {exc}')
+            if user_id is None:
+                # The anonymous list is held in memory: one missing an app must not be
+                from ai.modules.shell.data_sources import drop_public_apps
+
+                drop_public_apps()
             continue
         if not isinstance(artifact, dict) or artifact.get('kind') != 'app':
             continue

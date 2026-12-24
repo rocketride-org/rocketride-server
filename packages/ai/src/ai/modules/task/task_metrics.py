@@ -28,7 +28,7 @@ import uuid
 import psutil
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, TYPE_CHECKING, Tuple, Union
 from rocketlib import debug, error, warning
 from ai.llm_usage import (
     count_llm_names,
@@ -646,6 +646,8 @@ class UsageSink:
         # Per-increment backoff after a failed write: {increment_id: {'backoff': flushes, 'skips': remaining}}.
         # Tracked per increment so one row that keeps failing never blocks or backs off other rows.
         self._retry: Dict[str, Dict[str, int]] = {}
+        # Open-entry increment ids brought in via adopt() under an active outage
+        self._adopted_outage_ids: Set[str] = set()
 
     def post(self, usage: 'TraceUsage', tokens: Dict[str, float], requests: int = 0) -> None:
         """
@@ -849,12 +851,16 @@ class UsageSink:
         from ai.account.base import UsageRefusedError
 
         key = pending['row']['idempotency_key']
+        timeout = max(CONST_BILLING_REPORT_INTERVAL, 1e-9)
         try:
-            await post(
-                amount=pending['amount'],
-                request_count=pending['request_count'],
-                increment_id=increment_id,
-                **pending['row'],
+            await asyncio.wait_for(
+                post(
+                    amount=pending['amount'],
+                    request_count=pending['request_count'],
+                    increment_id=increment_id,
+                    **pending['row'],
+                ),
+                timeout=timeout,
             )
         except UsageRefusedError as e:
             # Refused for good (its validation): every retry would be refused
@@ -863,6 +869,7 @@ class UsageSink:
             # ValueError (a decode or a driver's validation error) may come
             # from a transient path, and is retried below with the rest
             self._unconfirmed.pop(increment_id, None)
+            self._adopted_outage_ids.discard(increment_id)
             self._retry.pop(increment_id, None)
             self._refused.append(
                 {
@@ -880,10 +887,14 @@ class UsageSink:
                 f'{pending["amount"]} {pending["row"].get("resource")}, {pending["request_count"]} request(s): {e}'
             )
             return True
+        except asyncio.TimeoutError:
+            self._failed(key, increment_id, TimeoutError(f'ledger write timed out after {timeout:g} s'))
+            return False
         except Exception as e:
             self._failed(key, increment_id, e)
             return False
         self._unconfirmed.pop(increment_id, None)
+        self._adopted_outage_ids.discard(increment_id)
         self._retry.pop(increment_id, None)
         return True
 
@@ -919,6 +930,9 @@ class UsageSink:
 
     def _recovered(self) -> None:
         """Every failed increment went through: the backoff resets, and an outage that was on is reported over."""
+        # An outage adopted from another sink is over only once its open entries are written too
+        if self._adopted_outage_ids:
+            return
         self._retry.clear()
         if self._outage is None:
             return
@@ -944,7 +958,10 @@ class UsageSink:
 
         Its unanswered writes keep their own ids (each may have committed);
         its open entries, never sent, merge into this sink's open entry of
-        the same row.
+        the same row. Each unanswered write keeps its own backoff, and an
+        active outage (start time and failure count) is carried over or
+        merged so one outage still pairs one start line with one recovery
+        line.
 
         Args:
             other: The sink handing its increments on.
@@ -953,16 +970,28 @@ class UsageSink:
             How many increments were taken.
         """
         taken = len(other._unconfirmed) + len(other._pending)
+        adopted_pending_ids: Set[str] = set()
         self._unconfirmed.update(other._unconfirmed)
         self._retry.update(other._retry)
         for key, pending in other._pending.items():
             mine = self._pending.get(key)
             if mine is None:
                 self._pending[key] = pending
+                adopted_pending_ids.add(pending['increment_id'])
             else:
                 mine['amount'] += pending['amount']
                 mine['request_count'] += pending['request_count']
+                adopted_pending_ids.add(mine['increment_id'])
         other._unconfirmed, other._pending, other._retry = {}, {}, {}
+        other._adopted_outage_ids.clear()
+        if taken and other._outage is not None:
+            self._adopted_outage_ids.update(adopted_pending_ids)
+            if self._outage is None:
+                self._outage = dict(other._outage)
+            else:
+                self._outage['since'] = min(self._outage['since'], other._outage['since'])
+                self._outage['failures'] += other._outage['failures']
+            other._outage = None
         return taken
 
     @property

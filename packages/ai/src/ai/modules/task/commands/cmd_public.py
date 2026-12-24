@@ -103,6 +103,9 @@ class PublicCommands(DAPConn):
         Returns:
             DAP response with server info in the body.
         """
+        # Local import: the shell module loads the account layer
+        from ai.modules.shell.data_sources import public_apps
+
         acct = self._server._server.account
         info = {
             'version': getVersion(),
@@ -115,7 +118,7 @@ class PublicCommands(DAPConn):
             # Server features a client checks before using them: an SDK's
             # submit() refuses clearly against a server without it (plan 3.1)
             'features': ['submit'],
-            'apps': await acct.get_public_apps(),
+            'apps': await public_apps(acct),
             # The server's public addresses. ALWAYS present, both keys, so no
             # client ever branches on absence: each value is an absolute URL
             # or the literal 'origin' = "the address you probed me at" (the

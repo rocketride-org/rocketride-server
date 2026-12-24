@@ -1118,7 +1118,7 @@ def _dollar(sql: str, i: int) -> int:
     return close + len(tag.group())
 
 
-def _lex(sql: str, nested: bool, *, fast: bool = False) -> Iterator[Tuple[int, int, int]]:
+def _lex(sql: str, nested: bool, *, fast: bool = False, conforming: bool = True) -> Iterator[Tuple[int, int, int]]:
     """
     The tokens of the text, ``;`` among them, by PostgreSQL's lexical rules: ``(kind code, start, end)``.
 
@@ -1128,6 +1128,8 @@ def _lex(sql: str, nested: bool, *, fast: bool = False) -> Iterator[Tuple[int, i
         fast: A count-only scan: a run of characters that can open nothing
             (digits, whitespace, inert punctuation) is one token. Where the
             strings, comments and ``;`` are is read exactly as in a full scan.
+        conforming: PostgreSQL's ``standard_conforming_strings``: on (the default), a backslash in a '' or N''
+            string is an ordinary character; off, it starts an escape there as in an E'' string.
 
     Yields:
         Each token in order; comments and whitespace yield none.
@@ -1149,7 +1151,7 @@ def _lex(sql: str, nested: bool, *, fast: bool = False) -> Iterator[Tuple[int, i
             i = _block_comment(sql, i, nested)
         # Step 2: strings, quoted identifiers, placeholders and dollar quotes
         elif c == "'":
-            end = _string(sql, i, escapes=False)
+            end = _string(sql, i, escapes=not conforming)
             yield _S, i, end
             i = end
         elif c == '"':
@@ -1191,7 +1193,7 @@ def _lex(sql: str, nested: bool, *, fast: bool = False) -> Iterator[Tuple[int, i
             k = _IDENT.match(sql, i).end()
             word = sql[i:k]
             if k < n and sql[k] == "'" and word in ('e', 'E', 'b', 'B', 'x', 'X', 'n', 'N'):
-                end = _string(sql, k, escapes=word in ('e', 'E'))
+                end = _string(sql, k, escapes=word in ('e', 'E') or (not conforming and word in ('n', 'N')))
                 yield _S, i, end
             elif word in ('u', 'U') and sql.startswith("&'", k):
                 end = _string(sql, k + 1, escapes=False)

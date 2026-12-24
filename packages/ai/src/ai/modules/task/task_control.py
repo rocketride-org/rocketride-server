@@ -1971,7 +1971,9 @@ class TaskControl:
         engine-level diagnostics (warnings, errors, component stats, slowest
         documents, metrics, the status message, the exit text) are scrubbed,
         the body names this control, and no holder count rides anywhere
-        (``pipeflow`` is empty).
+        (``pipeflow`` is empty). A crashed listener's restart notice
+        (``TaskEngine.listener_restart_notice``) names no holder's data, so
+        it stays the status message (and at the cap the exit text).
 
         On every engine, private or shared, ``inFlightCount`` is how many of
         this control's own requests are still open (``ControlStats.in_flight``),
@@ -2076,6 +2078,14 @@ class TaskControl:
         ):
             if key in body:
                 body[key] = empty
+        # Step 3a: a crashed listener's automatic restart, scheduled or given up at the cap, names only the
+        # engine's restart delay or count: every holder reads it; a private engine's own status says it only at the cap
+        notice = getattr(self.task, 'listener_restart_notice', None)
+        if isinstance(notice, dict) and isinstance(notice.get('message'), str) and notice['message']:
+            if 'status' in body:
+                body['status'] = notice['message']
+            if notice.get('capped') and 'exitMessage' in body:
+                body['exitMessage'] = notice['message']
         # Step 4: the tokens this control was charged, never the engine's sum (R107)
         if 'tokens' in body and isinstance(tokens, dict):
             body['tokens'] = tokens

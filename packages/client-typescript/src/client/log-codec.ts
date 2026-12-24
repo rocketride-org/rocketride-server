@@ -52,8 +52,9 @@ export interface KeyframeOpenFrame {
 	id: number | string;
 	component?: string;
 	doc?: string;
-	/** Begin-event continuum seq — the trace's permanent identity. */
+	/** The trace's begin event seq (its permanent identity); absent on keyframes written before it was kept. */
 	beginSeq?: number;
+	/** The trace's begin event time; absent on keyframes written before it was kept. */
 	beginTime?: number;
 	calls?: number;
 	enterTime?: number;

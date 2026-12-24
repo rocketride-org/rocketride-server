@@ -190,6 +190,10 @@ export function cookielessBeforeSend(event: CaptureResult | null): CaptureResult
 	if (carriesAttribution(event)) {
 		return null;
 	}
+	// Product events of a signed-in visitor who declined.
+	if (event?.event.startsWith('agent_') && getConsentState() === 'rejected') {
+		return null;
+	}
 	const out = sanitizeEvent(stripAttribution(event));
 	noteCookielessEvent(out);
 	return out;

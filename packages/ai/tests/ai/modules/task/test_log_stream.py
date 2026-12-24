@@ -110,7 +110,12 @@ def open_session(reader):
 
 
 def make_monotonic_stamp(step: float = 0.01):
-    """Wrap make_stamp with a strictly-increasing clock anchored behind now so seeks never collide on coarse clocks."""
+    """
+    Create a stamping callback whose timestamps strictly increase from a clock
+    anchored safely behind wall-clock now so coarse clocks (Windows 15.6 ms
+    timer resolution) never assign identical eventTime across distinct events
+    or consecutive runs.
+    """
     base_stamp, raise_floor, state = make_stamp()
     clock = [time.time() - 60.0]
 
@@ -406,6 +411,195 @@ class TestSeededReads:
         for expected in statuses:
             await session.seek(time_of(expected))
             assert await session.get_status() == expected['body']
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
+    async def test_get_status_folds_status_deltas_between_snapshots(self, istore, spool_root):
+        """Between 5s status_update samples, get_status() folds counts/message/error/warning/object deltas."""
+        base_stamp, raise_floor, _ = make_stamp()
+        clock = [time.time() - 30.0]
+
+        def stamp(message):
+            clock[0] += 1.0
+            return base_stamp(message, event_time=clock[0])
+
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        t_pre = clock[0] + 1.0
+        writer.append(stamp({'type': 'event', 'event': 'apaevt_status_message', 'body': {'message': 'Too early'}}))
+        t_init = clock[0] + 1.0
+        writer.append(
+            stamp(
+                status_event(
+                    state=3,
+                    serviceUp=True,
+                    status='Starting',
+                    completedCount=0,
+                    failedCount=0,
+                    errors=[],
+                    warnings=[],
+                )
+            )
+        )
+        t_msg = clock[0] + 1.0
+        writer.append(stamp({'type': 'event', 'event': 'apaevt_status_message', 'body': {'message': 'Webhook ready'}}))
+        t_counts = clock[0] + 1.0
+        writer.append(
+            stamp(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_counts',
+                    'body': {'completedCount': 4, 'failedCount': 1, 'totalCount': 5},
+                }
+            )
+        )
+        writer.append(stamp({'type': 'event', 'event': 'apaevt_status_error', 'body': {'message': 'bad json'}}))
+        writer.append(stamp({'type': 'event', 'event': 'apaevt_status_warning', 'body': {'message': 'slow node'}}))
+        writer.append(
+            stamp({'type': 'event', 'event': 'apaevt_status_object', 'body': {'object': 'q3.txt', 'size': 42}})
+        )
+        t_after_deltas = clock[0]
+        clock[0] += 10.0
+        t_next_snap = clock[0] + 1.0
+        writer.append(
+            stamp(
+                status_event(
+                    state=3,
+                    serviceUp=True,
+                    status='Webhook ready',
+                    completedCount=5,
+                    failedCount=1,
+                    errors=['bad json'],
+                    warnings=['slow node'],
+                )
+            )
+        )
+        await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(
+            make_file_store(istore),
+            OWNER,
+            PROJECT,
+            SOURCE,
+            KIND,
+            spool_root=spool_root,
+        )
+        session = open_session(reader)
+
+        # Delta before the first status_update snapshot still yields None
+        await session.seek(t_pre)
+        assert await session.get_status() is None
+
+        await session.seek(t_msg)
+        s_msg = await session.get_status()
+        assert s_msg is not None and s_msg['status'] == 'Webhook ready' and s_msg['completedCount'] == 0
+
+        await session.seek(t_counts)
+        s_counts = await session.get_status()
+        assert s_counts is not None and s_counts['completedCount'] == 4 and s_counts['failedCount'] == 1
+
+        await session.seek(t_after_deltas)
+        s_end = await session.get_status()
+        assert s_end is not None
+        assert s_end['errors'] == ['bad json']
+        assert s_end['warnings'] == ['slow node']
+        assert s_end['currentObject'] == 'q3.txt'
+        assert s_end['currentSize'] == 42
+
+        # Subsequent full snapshot replaces folded state without duplicating errors/warnings
+        await session.seek(t_next_snap)
+        s_next = await session.get_status()
+        assert s_next is not None
+        assert s_next['completedCount'] == 5
+        assert s_next['errors'] == ['bad json']
+        assert s_next['warnings'] == ['slow node']
+
+        # Earlier seek still sees the unmutated initial snapshot
+        await session.seek(t_init)
+        s_init = await session.get_status()
+        assert s_init is not None and s_init['status'] == 'Starting' and s_init['errors'] == []
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
+    async def test_get_status_preserves_folded_counts_across_segment_rollover(self, istore, spool_root, monkeypatch):
+        """Folded status deltas survive segment rollover and keep the new segment's delta base consistent."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 512)
+        base_stamp, raise_floor, _ = make_stamp()
+        clock = [time.time() - 30.0]
+
+        def stamp(message):
+            clock[0] += 1.0
+            return base_stamp(message, event_time=clock[0])
+
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(
+            stamp(
+                status_event(
+                    state=3,
+                    serviceUp=True,
+                    status='Running',
+                    completedCount=0,
+                    failedCount=0,
+                    errors=[],
+                    warnings=[],
+                )
+            )
+        )
+        t_counts = clock[0] + 1.0
+        writer.append(
+            stamp(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_counts',
+                    'body': {'completedCount': 4, 'failedCount': 0, 'totalCount': 4},
+                }
+            )
+        )
+        # Emit enough output to force rollover into a fresh segment before the next status snapshot
+        for i in range(6):
+            writer.append(stamp({'type': 'event', 'event': 'output', 'body': {'output': f'pad-{i}-' + ('x' * 120)}}))
+        t_after_rollover = clock[0]
+
+        # Later full snapshot in the new segment (encoded as a delta against the rolled keyframe base)
+        clock[0] += 10.0
+        t_next_snap = clock[0] + 1.0
+        writer.append(
+            stamp(
+                status_event(
+                    state=3,
+                    serviceUp=True,
+                    status='Still running',
+                    completedCount=4,
+                    failedCount=0,
+                    errors=[],
+                    warnings=[],
+                )
+            )
+        )
+        await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(
+            make_file_store(istore),
+            OWNER,
+            PROJECT,
+            SOURCE,
+            KIND,
+            spool_root=spool_root,
+        )
+        timeline = await reader.chapters()
+        assert len(timeline['segments']) >= 2
+
+        session = open_session(reader)
+        await session.seek(t_counts)
+        s_pre = await session.get_status()
+        assert s_pre is not None and s_pre['completedCount'] == 4
+
+        await session.seek(t_after_rollover)
+        s_rolled = await session.get_status()
+        assert s_rolled is not None and s_rolled['completedCount'] == 4
+
+        await session.seek(t_next_snap)
+        s_next = await session.get_status()
+        assert s_next is not None and s_next['completedCount'] == 4 and s_next['status'] == 'Still running'
         session.close_event_stream()
 
     @pytest.mark.asyncio
@@ -774,3 +968,556 @@ class TestLiveIngest:
         # Byte accounting matches what is actually retained.
         assert session._live_bytes > 0
         assert not session._reconciling
+
+
+class TestCrashedRunTraces:
+    @pytest.mark.asyncio
+    async def test_crashed_run_closes_open_trace_with_error_and_does_not_stitch_next_run(
+        self, istore, spool_root, monkeypatch
+    ):
+        """R15-C11-05-b2: end_run closes any open trace with an error end event; a later run never stitches into it."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 1 << 20)
+        stamp, raise_floor, state = make_monotonic_stamp()
+
+        writer1 = await open_writer(istore, spool_root, stamp, raise_floor)
+        run1_begin = state['next']
+        ev_begin1 = flow_op('begin', pid=0, component='doc1.txt', pipes=['doc1.txt'])
+        ev_begin1['body']['controlId'] = '=control/run1'
+        ev_begin1['body']['userId'] = 'user-a'
+        writer1.append(stamp(ev_begin1))
+        ev_enter1 = flow_op('enter', pid=0, component='fail_1', pipes=['doc1.txt', 'fail_1'], data={'text': 'sigkill'})
+        ev_enter1['body']['controlId'] = '=control/run1'
+        ev_enter1['body']['userId'] = 'user-a'
+        writer1.append(stamp(ev_enter1))
+        await writer1.end_run('error', 'worker killed by SIGKILL')
+
+        writer2 = await open_writer(istore, spool_root, stamp, raise_floor)
+        run2_begin = state['next']
+        for op, comp in [('begin', 'doc2.txt'), ('enter', 'fail_1'), ('leave', 'fail_1'), ('end', 'doc2.txt')]:
+            ev = flow_op(op, pid=0, component=comp, pipes=['doc2.txt'])
+            ev['body']['controlId'] = '=control/run2'
+            ev['body']['userId'] = 'user-a'
+            writer2.append(stamp(ev))
+        await writer2.end_run('ok')
+
+        reader = run_log.RunLogReader(
+            make_file_store(istore),
+            OWNER,
+            PROJECT,
+            SOURCE,
+            KIND,
+            spool_root=spool_root,
+        )
+        session = open_session(reader)
+        chapters = await session.get_chapters()
+        assert len(chapters) == 2
+
+        await session.seek(chapters[0]['endTime'])
+        traces = await session.get_traces(50)
+        assert traces['open'] == []
+        assert len(traces['closed']) == 1
+        assert traces['closed'][0]['beginSeq'] == run1_begin
+        assert traces['closed'][0]['open'] is False
+
+        detail1 = await session.get_trace(run1_begin)
+        assert detail1['summary']['open'] is False
+        ops1 = [e['body'].get('op') for e in detail1['events']]
+        assert ops1 == ['begin', 'enter', 'end']
+        assert {e['body'].get('controlId') for e in detail1['events']} == {'=control/run1'}
+        assert {e['body'].get('userId') for e in detail1['events']} == {'user-a'}
+        assert detail1['events'][-1]['body']['trace'] == {'result': 'error', 'error': 'worker killed by SIGKILL'}
+
+        detail2 = await session.get_trace(run2_begin)
+        assert detail2['summary']['open'] is False
+        assert [e['body'].get('op') for e in detail2['events']] == ['begin', 'enter', 'leave', 'end']
+        assert {e['body'].get('controlId') for e in detail2['events']} == {'=control/run2'}
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
+    async def test_legacy_unclosed_trace_stops_at_run_boundary_and_chapter_end(self):
+        """R15-C11-05-b2: even without a synthetic end event, get_traces and get_trace never leak open or stitch runs."""
+        import json as _json
+
+        base = 1700000000.0
+        # Recording with NO synthetic end event on run 1 (e.g. abrupt server crash or legacy segment)
+        seg0 = (
+            '\n'.join(
+                [
+                    _json.dumps(
+                        {
+                            'type': 'keyframe',
+                            'ver': 2,
+                            'status': {},
+                            'openFrames': [],
+                            'closedRecent': [],
+                            'console': {'lines': []},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-begin', 'logSeq': 1, 'eventTime': base},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'a.txt',
+                                'pipes': ['a.txt'],
+                                'controlId': '=control/1',
+                                'logSeq': 2,
+                                'eventTime': base + 1,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'enter',
+                                'component': 'n1',
+                                'pipes': ['a.txt', 'n1'],
+                                'controlId': '=control/1',
+                                'logSeq': 3,
+                                'eventTime': base + 2,
+                            },
+                        }
+                    ),
+                    # Interleaved event from a different control on the same slot must be ignored
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'end',
+                                'component': 'other.txt',
+                                'pipes': ['other.txt'],
+                                'controlId': '=control/other',
+                                'logSeq': 4,
+                                'eventTime': base + 2.5,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-end', 'outcome': 'error', 'logSeq': 5, 'eventTime': base + 3},
+                        }
+                    ),
+                ]
+            )
+            + '\n'
+        )
+        seg1 = (
+            '\n'.join(
+                [
+                    _json.dumps(
+                        {
+                            'type': 'keyframe',
+                            'ver': 2,
+                            'status': {},
+                            'openFrames': [],
+                            'closedRecent': [],
+                            'console': {'lines': []},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-begin', 'logSeq': 6, 'eventTime': base + 10},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'b.txt',
+                                'pipes': ['b.txt'],
+                                'controlId': '=control/2',
+                                'logSeq': 7,
+                                'eventTime': base + 11,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'end',
+                                'component': 'b.txt',
+                                'pipes': ['b.txt'],
+                                'controlId': '=control/2',
+                                'logSeq': 8,
+                                'eventTime': base + 12,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-end', 'outcome': 'ok', 'logSeq': 9, 'eventTime': base + 13},
+                        }
+                    ),
+                ]
+            )
+            + '\n'
+        )
+
+        class _FakeReader:
+            async def chapters(self):
+                return {
+                    'chapters': [
+                        {'beginSeq': 1, 'beginTime': base, 'endTime': base + 3, 'outcome': 'error'},
+                        {'beginSeq': 6, 'beginTime': base + 10, 'endTime': base + 13, 'outcome': 'ok'},
+                    ],
+                    'segments': [
+                        {
+                            'id': 0,
+                            'startTime': base,
+                            'endTime': base + 3,
+                            'seq': 1,
+                            'state': 'uploaded',
+                            'bytes': len(seg0),
+                        },
+                        {
+                            'id': 1,
+                            'startTime': base + 10,
+                            'endTime': base + 13,
+                            'seq': 6,
+                            'state': 'uploaded',
+                            'bytes': len(seg1),
+                        },
+                    ],
+                    'horizonSeq': 1,
+                    'completed': True,
+                }
+
+            async def segment_raw(self, seg_id, offset=0, max_bytes=None):
+                raw = (seg0 if seg_id == 0 else seg1).encode('utf-8')
+                return {'data': raw[offset:].decode('utf-8'), 'size': len(raw), 'nextOffset': None, 'final': True}
+
+        session = open_session(_FakeReader())
+        # Mid-run before run-end: trace is still open
+        await session.seek(base + 2)
+        mid = await session.get_traces(50)
+        assert len(mid['open']) == 1 and mid['open'][0]['beginSeq'] == 2
+
+        # At run-end: trace is closed, not open
+        await session.seek(base + 3)
+        after = await session.get_traces(50)
+        assert after['open'] == []
+        assert len(after['closed']) == 1 and after['closed'][0]['beginSeq'] == 2
+        assert after['closed'][0]['open'] is False
+        assert after['closed'][0]['elapsed'] == pytest.approx(2.0)
+
+        # get_trace stops at run-end, ignores other controlId, and never stitches run 2
+        detail = await session.get_trace(2)
+        assert detail['summary']['open'] is False
+        assert detail['summary']['elapsed'] == pytest.approx(2.0)
+        assert [e['body']['logSeq'] for e in detail['events']] == [2, 3]
+        assert {e['body']['controlId'] for e in detail['events']} == {'=control/1'}
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
+    async def test_no_run_end_chapter_fallback_and_recycled_slot_begin(self):
+        """R15-C11-05-b2: server crash without run-end closes via chapter endTime without fetching later chapters; recycled begin stops mid-chapter."""
+        import json as _json
+
+        base = 1700000100.0
+        kf = _json.dumps(
+            {'type': 'keyframe', 'ver': 2, 'status': {}, 'openFrames': [], 'closedRecent': [], 'console': {'lines': []}}
+        )
+        # No run-end in seg0; trace at seq 2 is followed by a recycled begin at seq 4 on the same slot,
+        # and trace at seq 4 is left open when chapter 1 ends abruptly (closed via chapter.endTime).
+        seg0 = (
+            '\n'.join(
+                [
+                    kf,
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_log_lifecycle',
+                            'body': {'action': 'run-begin', 'logSeq': 1, 'eventTime': base},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'first.txt',
+                                'pipes': ['first.txt'],
+                                'logSeq': 2,
+                                'eventTime': base + 1,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'enter',
+                                'component': 'n1',
+                                'pipes': ['first.txt', 'n1'],
+                                'logSeq': 3,
+                                'eventTime': base + 1.5,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'second.txt',
+                                'pipes': ['second.txt'],
+                                'logSeq': 4,
+                                'eventTime': base + 2,
+                            },
+                        }
+                    ),
+                ]
+            )
+            + '\n'
+        )
+        fetched_segs = []
+
+        class _CrashReader:
+            async def chapters(self):
+                return {
+                    'chapters': [
+                        {'beginSeq': 1, 'beginTime': base, 'endTime': base + 5, 'outcome': 'interrupted'},
+                        {'beginSeq': 10, 'beginTime': base + 20, 'endTime': base + 25, 'outcome': 'ok'},
+                    ],
+                    'segments': [
+                        {
+                            'id': 0,
+                            'startTime': base,
+                            'endTime': base + 5,
+                            'seq': 1,
+                            'state': 'uploaded',
+                            'bytes': len(seg0),
+                        },
+                        {
+                            'id': 1,
+                            'startTime': base + 20,
+                            'endTime': base + 25,
+                            'seq': 10,
+                            'state': 'uploaded',
+                            'bytes': 100,
+                        },
+                    ],
+                    'horizonSeq': 1,
+                    'completed': True,
+                }
+
+            async def segment_raw(self, seg_id, offset=0, max_bytes=None):
+                fetched_segs.append(seg_id)
+                raw = seg0.encode('utf-8') if seg_id == 0 else b''
+                return {'data': raw[offset:].decode('utf-8'), 'size': len(raw), 'nextOffset': None, 'final': True}
+
+        session = open_session(_CrashReader())
+        # Recycled begin stops trace 2 before seq 4
+        d1 = await session.get_trace(2)
+        assert d1['summary']['open'] is False
+        assert [e['body']['logSeq'] for e in d1['events']] == [2, 3]
+
+        # Trace 4 has no end and no run-end; closes via chapter endTime without fetching seg 1
+        d2 = await session.get_trace(4)
+        assert d2['summary']['open'] is False
+        assert d2['summary']['elapsed'] == pytest.approx(3.0)
+        assert [e['body']['logSeq'] for e in d2['events']] == [4]
+        assert 1 not in fetched_segs
+
+        # Seeking to chapter 1 endTime closes trace 4 via chapter endTime fallback
+        await session.seek(base + 5)
+        tr = await session.get_traces(50)
+        assert tr['open'] == []
+        assert len(tr['closed']) == 1 and tr['closed'][0]['beginSeq'] == 4
+        assert tr['closed'][0]['elapsed'] == pytest.approx(3.0)
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
+    async def test_keyframe_bare_slot_is_reconciled_when_reused_by_control_begin(self):
+        """A later begin with controlId replaces an unended keyframe entry seeded under the bare slot id."""
+        import json as _json
+
+        base = 2000.0
+        seg0 = (
+            '\n'.join(
+                [
+                    _json.dumps(
+                        {
+                            'type': 'keyframe',
+                            'ver': 2,
+                            'status': {},
+                            'openFrames': [{'id': 0, 'enterSeq': 1, 'doc': 'stale.txt', 'enterTime': base}],
+                            'closedRecent': [],
+                            'console': {'lines': []},
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'begin',
+                                'component': 'fresh.txt',
+                                'pipes': ['fresh.txt'],
+                                'controlId': '=control/1',
+                                'logSeq': 2,
+                                'eventTime': base + 1,
+                            },
+                        }
+                    ),
+                    _json.dumps(
+                        {
+                            'type': 'event',
+                            'event': 'apaevt_flow',
+                            'body': {
+                                'id': 0,
+                                'op': 'end',
+                                'component': 'fresh.txt',
+                                'pipes': ['fresh.txt'],
+                                'controlId': '=control/1',
+                                'logSeq': 3,
+                                'eventTime': base + 2,
+                            },
+                        }
+                    ),
+                ]
+            )
+            + '\n'
+        )
+
+        class _KeyframeReuseReader:
+            async def chapters(self):
+                return {
+                    'chapters': [{'beginSeq': 1, 'beginTime': base, 'endTime': None, 'outcome': None}],
+                    'segments': [
+                        {
+                            'id': 0,
+                            'startTime': base,
+                            'endTime': base + 2,
+                            'seq': 1,
+                            'state': 'uploaded',
+                            'bytes': len(seg0),
+                        }
+                    ],
+                    'horizonSeq': 1,
+                    'completed': False,
+                }
+
+            async def segment_raw(self, seg_id, offset=0, max_bytes=None):
+                raw = seg0.encode('utf-8')
+                return {'data': raw[offset:].decode('utf-8'), 'size': len(raw), 'nextOffset': None, 'final': True}
+
+        session = open_session(_KeyframeReuseReader())
+        await session.seek(base + 2)
+        tr = await session.get_traces(50)
+        assert tr['open'] == []
+        assert len(tr['closed']) == 1 and tr['closed'][0]['beginSeq'] == 2
+        session.close_event_stream()
+
+    @pytest.mark.asyncio
+    async def test_keyframe_seeded_closure_uses_trace_begin_time_or_omits_elapsed(self):
+        """Keyframe-seeded traces compute elapsed from trace beginTime and omit elapsed when only enterTime exists."""
+        import json as _json
+
+        base = 3000.0
+        # Trace 1 has true beginTime=base (entered component at base+10); trace 2 is legacy (only enterTime=base+10).
+        seg_ch_end = (
+            _json.dumps(
+                {
+                    'type': 'keyframe',
+                    'ver': 2,
+                    'status': {},
+                    'openFrames': [
+                        {'id': 1, 'beginSeq': 1, 'beginTime': base, 'enterSeq': 2, 'enterTime': base + 10, 'doc': 'a'},
+                        {'id': 2, 'enterSeq': 3, 'enterTime': base + 10, 'doc': 'b'},
+                    ],
+                    'closedRecent': [],
+                    'console': {'lines': []},
+                }
+            )
+            + '\n'
+        )
+        seg_run_end = seg_ch_end + (
+            _json.dumps(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_log_lifecycle',
+                    'body': {'action': 'run-end', 'logSeq': 4, 'eventTime': base + 20},
+                }
+            )
+            + '\n'
+        )
+
+        class _Reader:
+            def __init__(self, data, ch_end):
+                self._data = data
+                self._ch_end = ch_end
+
+            async def chapters(self):
+                return {
+                    'chapters': [{'beginSeq': 1, 'beginTime': base, 'endTime': self._ch_end, 'outcome': 'ok'}],
+                    'segments': [
+                        {
+                            'id': 0,
+                            'startTime': base,
+                            'endTime': base + 20,
+                            'seq': 1,
+                            'state': 'uploaded',
+                            'bytes': len(self._data),
+                        }
+                    ],
+                    'horizonSeq': 1,
+                    'completed': True,
+                }
+
+            async def segment_raw(self, seg_id, offset=0, max_bytes=None):
+                raw = self._data.encode('utf-8')
+                return {'data': raw[offset:].decode('utf-8'), 'size': len(raw), 'nextOffset': None, 'final': True}
+
+        # Chapter-end closure path (get_traces)
+        s1 = open_session(_Reader(seg_ch_end, base + 20))
+        await s1.seek(base + 20)
+        tr1 = await s1.get_traces(50)
+        by_id_1 = {e['id']: e for e in tr1['closed']}
+        assert tr1['open'] == []
+        assert by_id_1[1]['elapsed'] == pytest.approx(20.0)
+        assert 'elapsed' not in by_id_1[2]
+        s1.close_event_stream()
+
+        # Run-end lifecycle closure path (_fold_traces)
+        s2 = open_session(_Reader(seg_run_end, None))
+        await s2.seek(base + 20)
+        tr2 = await s2.get_traces(50)
+        by_id_2 = {e['id']: e for e in tr2['closed']}
+        assert tr2['open'] == []
+        assert by_id_2[1]['elapsed'] == pytest.approx(20.0)
+        assert 'elapsed' not in by_id_2[2]
+        s2.close_event_stream()
