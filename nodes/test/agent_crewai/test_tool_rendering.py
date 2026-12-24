@@ -53,6 +53,57 @@ def test_rendered_tool_list_preserves_fields_and_shares_the_detail_limit(monkeyp
     assert shown['required'] == ['name']
     assert shown['properties']['room']['enum'] == ['STD', 'DLX']
     # CrewAI can rewrite these valid inputs without raising a rendering error.
-    assert 'including arrays' in shown['properties']['extra']['description']
+    extra = shown['properties']['extra']['anyOf']
+    assert 'including arrays' in extra[0]['description']
+    assert extra[1] == {'const': None}
     assert json.dumps([{'type': 'object'}]) in shown['properties']['choice']['description']
     assert 'room' not in blocks[-1]['properties']['guest'].get('properties', {})
+
+
+@pytest.mark.parametrize('structured', [False, True])
+def test_rendered_constraints_and_required_null_survive_crewai(structured, monkeypatch):
+    pytest.importorskip('crewai')
+    from crewai.utilities.agent_utils import render_text_description_and_args
+    from jsonschema import Draft202012Validator
+
+    alternatives = [{'enum': ['A', 'B']}, {'enum': ['B', 'C']}]
+    props = {
+        'choice': {'oneOf': alternatives},
+        'code': {'enum': ['A', 'B'], 'not': {'const': 'B'}},
+        'options': {'type': 'object', 'patternProperties': {'^x-': {'type': 'string'}}, 'additionalProperties': False},
+        'nullable': {'anyOf': [{'type': 'string'}, {'type': 'null'}]},
+        'nullable_list': {'type': ['string', 'null']},
+    }
+    schema = {'properties': props, 'required': list(props)}
+
+    def render():
+        tool = _tools({'name': 'check', 'inputSchema': schema})[0]
+        prompt = render_text_description_and_args([tool.to_structured_tool() if structured else tool])
+        shown = json.JSONDecoder().raw_decode(prompt.split('Tool Arguments: ')[1])[0]
+        assert set(shown['required']) == set(props)
+        return tool.args_schema, shown['properties']
+
+    model, fields = render()
+    choice = fields['choice']
+    assert 'anyOf' not in choice
+    assert 'exactly one' in choice['description']
+    assert json.dumps(alternatives) in choice['description']
+    for key, values in {
+        'code': ['A', 'B', 'C'],
+        'options': [{'x-code': 'ABC'}, {'other': 'ABC'}, {'x-code': 123}],
+        'nullable': ['text', None, 5],
+        'nullable_list': ['text', None, 5],
+    }.items():
+        expected = Draft202012Validator(props[key])
+        shown = Draft202012Validator(fields[key])
+        for value in values:
+            assert shown.is_valid(value) == expected.is_valid(value), (key, value)
+    args = {'choice': 'A', 'code': 'A', 'options': {'x-code': 'ABC'}, 'nullable': None, 'nullable_list': None}
+    assert model.model_validate(args).model_dump() == args
+    assert model.model_fields['nullable'].is_required()
+
+    # CrewAI 1.14 otherwise turns a flat dictionary into a closed, empty object.
+    monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 0)
+    _, flat = render()
+    assert Draft202012Validator(flat['options']).is_valid(args['options'])
+    assert 'exactly one' not in flat['choice'].get('description', '')

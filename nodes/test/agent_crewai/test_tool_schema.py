@@ -185,7 +185,7 @@ class TestGeneratedTypes:
             ('number', 'number'),
             ('boolean', 'boolean'),
             ('array', 'array'),
-            ('object', 'object'),
+            ('object', ['object']),
         ],
     )
     def test_required_field_carries_its_type(self, json_type, expected):
@@ -380,7 +380,7 @@ class TestNestedSchema:
         schema = {'type': 'object', 'properties': {'filters': filters, 'guest': _GUEST}}
 
         assert 'properties' not in _shown(schema, 'filters')
-        assert _shown(schema, 'filters')['type'] == 'object'
+        assert _shown(schema, 'filters')['type'] == ['object']
         assert 'loyalty_id' in _shown(schema, 'guest')['properties']
         args = {'filters': {name: ['x']}}
         assert _schema_of(schema).model_validate(args).filters == args['filters']
@@ -389,7 +389,11 @@ class TestNestedSchema:
     def test_union_keyword_as_schema_is_shown(self, keyword):
         choice = {keyword: [{'type': 'string'}, {'type': 'integer'}]}
         schema = {'type': 'object', 'properties': {'filters': {'type': 'object', 'properties': {'x': choice}}}}
-        assert _shown(schema, 'filters')['properties']['x'][keyword] == choice[keyword]
+        field = _shown(schema, 'filters')['properties']['x']
+        if keyword == 'oneOf':
+            assert 'exactly one' in field['description'] and json.dumps(choice[keyword]) in field['description']
+        else:
+            assert field[keyword] == choice[keyword]
 
     @pytest.mark.parametrize(
         'key,value',
@@ -486,10 +490,69 @@ class TestNestedSchema:
         choice = {keyword: [unrestricted, {'type': 'null'}]}
         schema = {'properties': {'value': choice}, 'required': ['value'], '$defs': {'Anything': {}}}
         model = _schema_of(schema)
-        branches = model.model_json_schema()['properties']['value'][keyword]
-        assert branches[0] == {'description': 'Any JSON value, including arrays.'}
-        assert branches[1] == {'type': 'null'}
+        field = model.model_json_schema()['properties']['value']
+        branches = [{'description': 'Any JSON value, including arrays.'}, {'const': None}]
+        if keyword == 'oneOf':
+            assert 'exactly one' in field['description'] and json.dumps(branches) in field['description']
+        else:
+            assert field[keyword] == branches
         assert model.model_validate({'value': [1]}).value == [1]
+
+    def test_exclusive_choices_keep_their_rule_and_referenced_alternatives(self):
+        alternatives = [{'enum': ['A', 'B']}, {'enum': ['B', 'C']}]
+        schema = {
+            'properties': {'choice': {'$ref': '#/$defs/Choice', 'description': 'Pick a code.'}},
+            '$defs': {'Choice': {'oneOf': [{'$ref': '#/$defs/Left'}, alternatives[1]]}, 'Left': alternatives[0]},
+        }
+        field = _shown(schema, 'choice')
+        assert 'oneOf' not in field and 'anyOf' not in field
+        assert field['description'].startswith('Optional. Pick a code.')
+        assert 'exactly one' in field['description']
+        assert json.dumps(alternatives) in field['description']
+
+    def test_nested_constraints_expand_references_without_changing_validation(self):
+        item = {'$ref': '#/$defs/Code'}
+        prop = {
+            'type': 'object',
+            'patternProperties': {'^x-': item},
+            'additionalProperties': False,
+            'if': {'required': ['x-a']},
+            'then': {'required': ['x-b']},
+            'else': {'not': {'required': ['x-c']}},
+        }
+        code = {'enum': ['A', 'B'], 'not': {'const': 'B'}}
+        schema = {
+            'properties': {'options': prop, 'codes': {'type': 'array', 'contains': item}},
+            '$defs': {'Code': code},
+        }
+        shown = _shown(schema, 'options')
+        assert shown['patternProperties']['^x-'] == code
+        assert shown['type'] == ['object'] and shown['additionalProperties'] is False
+        for keyword in ('if', 'then', 'else'):
+            assert shown[keyword] == prop[keyword]
+        assert _shown(schema, 'codes')['contains'] == code
+        assert _schema_of(schema).model_validate({'options': {'extra': 1}}).options == {'extra': 1}
+        assert prop['patternProperties']['^x-'] == {'$ref': '#/$defs/Code'}
+
+    def test_unsupported_schema_does_not_leave_misleading_detail(self):
+        prop = {'type': 'string', 'enum': ['A', 'B'], 'unknownKeyword': {'const': 'A'}}
+        schema = {'properties': {'code': prop, 'guest': _GUEST}}
+        assert 'enum' not in _shown(schema, 'code')
+        assert 'loyalty_id' in _shown(schema, 'guest')['properties']
+
+    @pytest.mark.parametrize('keyword', ['if', 'not'])
+    def test_exclusive_predicate_falls_back_instead_of_matching_every_value(self, keyword):
+        prop = {'type': 'object', keyword: {'oneOf': [{'required': ['a']}, {'required': ['b']}]}}
+        field = _shown({'properties': {'value': prop}}, 'value')
+        assert field['type'] == ['object']
+        assert keyword not in field
+
+    def test_required_nullable_reference_keeps_a_null_choice(self):
+        prop = {'anyOf': [{'type': 'string'}, {'$ref': '#/$defs/Null'}]}
+        schema = {'properties': {'x': prop}, 'required': ['x'], '$defs': {'Null': {'type': 'null'}}}
+        field = _schema_of(schema).model_json_schema()['properties']['x']
+        assert field['anyOf'] == [{'type': 'string'}, {'const': None}]
+        assert _schema_of(schema).model_validate({'x': None}).x is None
 
     def test_expansion_stops_before_formatting_an_oversized_referenced_literal(self, monkeypatch):
         monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 256)
@@ -690,7 +753,7 @@ class TestNestedSchema:
     @pytest.mark.parametrize('ref', ['#/$defs/Missing', 'https://example.com/guest.json'])
     def test_a_reference_that_cannot_be_followed_leaves_the_plain_type(self, ref):
         schema = {'type': 'object', 'required': ['guest'], 'properties': {'guest': {'type': 'object', '$ref': ref}}}
-        assert _shown(schema, 'guest')['type'] == 'object'
+        assert _shown(schema, 'guest')['type'] == ['object']
         assert '$ref' not in str(_shown(schema, 'guest'))
 
     def test_a_reference_that_also_declares_fields_leaves_the_plain_type(self):
