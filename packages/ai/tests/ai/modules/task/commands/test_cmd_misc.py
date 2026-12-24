@@ -3315,7 +3315,7 @@ async def test_dashboard_and_list_connections_project_status_view_once_and_dedup
 async def test_on_rrext_validate_surfaces_firestore_emulator_env_warning(monkeypatch):
     """Validate surfaces FIRESTORE_EMULATOR_HOST warnings on db_firestore and tolerates non-list components."""
     monkeypatch.setenv('FIRESTORE_EMULATOR_HOST', '127.0.0.1:59996')
-    fs = {'id': 'fs_1', 'provider': 'rocketride.db_firestore', 'config': {'projectId': 'p'}}
+    fs = {'id': 'fs_1', 'provider': 'rocketride.db_firestore', 'config': {}}
     body = await _validate_body(
         monkeypatch, {'pipeline': {'schema': 2, 'source': 'webhook_1', 'components': [_WEBHOOK, fs]}}
     )
