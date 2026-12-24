@@ -140,7 +140,16 @@ from ai.account.models import (
     resolve_task_permissions,
     run_view,
 )
-from ai.account.pipe_deploy import Pin, listing_of, resolve_pins, team_root, teams_to_probe, version_deploy_failed
+from ai.account.pipe_deploy import (
+    Pin,
+    incomplete_build_of,
+    incomplete_build_refusal,
+    listing_of,
+    resolve_pins,
+    team_root,
+    teams_to_probe,
+    version_deploy_failed,
+)
 from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PUBLIC, KIND_TEAM
 from ai.account.file_store import declared_roots, roots_text
 from ai.account.store import StorageError, Store
@@ -2421,6 +2430,12 @@ class TaskServer(DAPBase):
                 address=target.dotted,
                 rungsTried=[f'@{pin.rung}'],
             )
+        # Nor a seeded version whose files were not all stored: no rung serves it (build_incomplete)
+        refusal = incomplete_build_refusal(
+            deployment.project_id, target.version, incomplete_build_of(entries, target.version)
+        )
+        if refusal:
+            raise TaskError(TaskError.NOT_REGISTERED, refusal, address=target.dotted, rungsTried=[f'@{pin.rung}'])
 
         # Step 3: the caller's control of the version, attached when registered
         attribution = caller_attribution(

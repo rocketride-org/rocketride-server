@@ -90,6 +90,7 @@ from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle,
 from ai.account.file_store import roots_problem, roots_text
 from ai.account.store import StorageError
 from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
+from ai.account.pipe_deploy import build_status_of, incomplete_build_refusal
 from ai.account.pipe_bundle import (
     bundle_readme,
     default_store_block,
@@ -589,14 +590,9 @@ class _DeployBase(DAPConn):
         # A version the platform seeded is born 'ready' and records in its build whether its files were
         # stored (seed_nodes.seed_node): one whose seed stopped or failed has no package for a run to
         # download. A version uploaded through this door records no build, and its state says the same
-        metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
-        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-        build_status = str(build.get('status') or '')
-        if build_status and build_status != 'ok':
-            raise ValueError(
-                f'Version {version} of {project_id} is not complete (build {build_status!r}): '
-                'its files were not all stored, so the store cannot serve it'
-            )
+        refusal = incomplete_build_refusal(project_id, version, build_status_of(entry))
+        if refusal:
+            raise ValueError(refusal)
 
         # A pipeline that declares roots reaches team or org trees of its
         # publisher's org: the store serves callers of every org, so it is
