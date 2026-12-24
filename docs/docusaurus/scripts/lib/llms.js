@@ -21,6 +21,24 @@ const SITE_ABOUT =
 	'MIT licensed. Run the engine free on your own machine with Docker, the VS Code extension or a native ' +
 	'download, or use RocketRide Cloud. Use it from MCP, the CLI, the Python or TypeScript SDK, ' +
 	'or the VS Code extension.';
+// How to connect, near the top of llms.txt: the hosted MCP command, the key
+// format, the client variable and the address, so an agent can connect without
+// opening another page. Keep in step with the coding-agents page.
+const SITE_CONNECT = [
+	'Connect:',
+	'',
+	'- Hosted MCP server: https://api.rocketride.ai/mcp. Send a RocketRide API key (it starts with `rr_`) as ' +
+		'`Authorization: Bearer rr_...`. Create the key on the API Keys page of the RocketRide web app.',
+	'- Claude Code: run `/mcp` first and use the RocketRide claude.ai connector if it is listed. Otherwise ' +
+		'`claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp`, then run `/mcp` to sign in.',
+	'- `ROCKETRIDE_APIKEY` is the client variable: the CLI and the Python and TypeScript SDKs ' +
+		'send it as the API key. ' +
+		'An MCP client sends the key only in the `Authorization` header you configure for it. `ROCKETRIDE_URI` is the engine address: `https://api.rocketride.ai` for RocketRide Cloud ' +
+		'or `ws://localhost:5565` for a local engine.',
+	'- A self-hosted engine reads its own key from `RR_APIKEY`, not from `ROCKETRIDE_APIKEY`. Setup for Cursor, ' +
+		'Codex and a local engine is on the page "RocketRide for coding agents".',
+	'- Agent onboarding skill (connect and check, written for a coding agent): https://docs.rocketride.ai/agent-onboarding/SKILL.md',
+];
 const SITE_WHEN = [
 	'Use RocketRide when:',
 	'',
@@ -60,6 +78,8 @@ const SITE_AGENTS = [
 	'- A smaller bundle of the pages needed to get started: https://docs.rocketride.ai/llms-start.txt. ' +
 		'Every page in one file: https://docs.rocketride.ai/llms-full.txt (large).',
 	'- Pricing for RocketRide Cloud: https://cloud.rocketride.ai/pricing.',
+	'- Agent skills index: https://docs.rocketride.ai/.well-known/agent-skills/index.json.',
+	'- How an agent gets and uses a credential: https://docs.rocketride.ai/auth.md.',
 ];
 // Pages in llms-start.txt: quickstart, coding agents, concepts, connect/MCP,
 // clients overview, the CLI and the agent templates. Ids missing from the
@@ -126,6 +146,8 @@ const OVERVIEW_INTRO = [
 	'',
 	'This page explains how a node is structured on disk and how the runtime loads and',
 	'executes it, then catalogs every node that ships with the toolchain, grouped by type.',
+	'For agents that loop, keep state between runs or wait for a person, see',
+	'[Human approval and review loops](/guides/human-in-the-loop).',
 ].join('\n');
 
 const ANATOMY_PROSE = [
@@ -274,6 +296,8 @@ function llmsIndex(manifest) {
 		'',
 		SITE_ABOUT,
 		'',
+		...SITE_CONNECT,
+		'',
 		...SITE_WHEN,
 		'',
 		...SITE_IDENTITY,
@@ -305,7 +329,18 @@ function llmsIndex(manifest) {
 }
 
 async function llmsFull(manifest, generated, onlyIds) {
-	const parts = [`# ${SITE_TITLE}`, '', `> ${SITE_DESC}`, '', SITE_ABOUT, '', ...SITE_WHEN, ''];
+	const parts = [
+		`# ${SITE_TITLE}`,
+		'',
+		`> ${SITE_DESC}`,
+		'',
+		SITE_ABOUT,
+		'',
+		...SITE_CONNECT,
+		'',
+		...SITE_WHEN,
+		'',
+	];
 	// A curated variant keeps the order of onlyIds, so the start page comes first.
 	let list = ordered(manifest);
 	if (onlyIds) {

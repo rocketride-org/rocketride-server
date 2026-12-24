@@ -1,3 +1,7 @@
+---
+description: "The tool names and result shapes the RocketRide agent skills expect from the RocketRide HTTP MCP server, taken from the server's tool registrations."
+---
+
 # MCP Tool Contract (frozen)
 
 The tool-name/result-shape contract between these skills and the RocketRide HTTP MCP server.

@@ -4,10 +4,6 @@ date: 2026-04-11
 sidebar_position: 4
 ---
 
-<head>
-  <title>CrewAI Subagent - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 Managed [CrewAI](https://docs.crewai.com/) sub-agent. Wired into a `CrewAI Manager` via the `crewai` invoke channel. The Manager fans out `describe` to collect this sub-agent's role, goal, backstory, and task, then builds it into its own hierarchical `Crew`.

@@ -5,10 +5,6 @@ date: 2026-04-13
 sidebar_position: 1
 ---
 
-<head>
-  <title>Deep Agent - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 Agent node built on the [`deepagents`](https://github.com/langchain-ai/deepagents) library (LangChain/LangGraph). Adds strategic planning, persistent state, and long-context management on top of a standard LangChain agent loop.
