@@ -260,6 +260,23 @@ def test_begin_commit_and_rollback_written_as_sql_are_the_doors_own(door):
     assert _call(door, 'execute', sql='COMMIT')['inTransaction'] is False and _names(door) == ['a']
 
 
+@pytest.mark.parametrize('end', ['COMMIT', 'ROLLBACK'])
+def test_a_write_after_an_end_written_as_sql_is_never_answered_as_nothing_committed(door, handles, end):
+    # An SDK transaction handle still sends after its end: the write commits by itself, so the commit after it
+    # must not say nothing was committed (no_transaction carries the code the SDKs read so)
+    _call(door, 'execute', sql='BEGIN')
+    _call(door, 'execute', sql=end)
+    if end == 'ROLLBACK':
+        assert _kind(door, 'commit') == 'no_transaction'
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (1, 'a')")
+    assert _names(handles()) == ['a']
+    assert (_kind(door, 'commit'), _kind(door, 'rollback')) == ('no_transaction_work', 'no_transaction_work')
+    # The next begin clears it
+    _call(door, 'begin')
+    _call(door, 'rollback')
+    assert _kind(door, 'commit') == 'no_transaction'
+
+
 def test_a_failed_statement_leaves_the_transaction_open_and_savepoints_work_inside_it(door):
     _call(door, 'begin')
     _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (1, 'a')")

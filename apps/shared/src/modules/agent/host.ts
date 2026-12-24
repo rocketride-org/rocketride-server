@@ -361,6 +361,9 @@ export interface AgentHost {
 	 * @returns Whether an editor opened.
 	 */
 	openFile?(path: string): Promise<boolean>;
+
+	/** Opens a running upload page (a dropper source) by its address, for a sample the agent asked for. */
+	openUpload?(address: string, node: string): void;
 	/**
 	 * Where the agent's events go: the shell's reporter for the app, read once at the app's root, which
 	 * renders inside the shell's TelemetryProvider (rocket-ui's RocketApp). A component under the sidebar

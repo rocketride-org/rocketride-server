@@ -50,7 +50,7 @@ export function AboutPublisher({ t, entry, reportTo, viewerDeveloperId, isMobile
 				About the publisher
 			</h3>
 			<div style={{ fontSize: 14, fontWeight: 600, color: t.textPri }}>{publisher.name}</div>
-			<div style={{ margin: '2px 0 0', fontSize: 12, color: t.textMuted }}>Developer id {publisher.developerId}</div>
+			{publisher.developerId !== publisher.name && <div style={{ margin: '2px 0 0', fontSize: 12, color: t.textMuted }}>Developer id {publisher.developerId}</div>}
 			{support && (
 				<div style={line}>
 					<a href={support.href} style={link} target={external ? '_blank' : undefined} rel={external ? 'noopener noreferrer' : undefined}>
