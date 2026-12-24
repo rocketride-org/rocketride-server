@@ -1276,9 +1276,10 @@ class TaskMetrics:
         # (_final_sample): its split weighs only what that sample measured
         self._end_unmeasured: bool = False
         # The container's running CPU total: its last reading and when that read began (None: the
-        # next one is the baseline), and what the readings add up to since the gate opened
+        # next one is the baseline), the baseline's own two, and what the readings add up to since the gate opened
         self._odo_prev: Optional[float] = None
         self._odo_at: Optional[float] = None
+        self._odo_base: Tuple[float, float] = (0.0, 0.0)
         self._odo_ms: float = 0.0
         # What the windows measured outside the container add up to, and where the last one ended:
         # a total the task altered never bills less (_note_window)
@@ -1585,7 +1586,7 @@ class TaskMetrics:
             # The time since this read is billed already (a stop's sample, by the percent): not a start to add from
             baseline, odo = False, None
         if baseline:
-            self._odo_prev, self._odo_at = odo, began
+            self._odo_base = self._odo_prev, self._odo_at = odo, began
         if odo is not None and not baseline and self._add_total(odo, began):
             due_ms = self._unbilled_ms()
         elif rate_seconds is not None:
@@ -1609,7 +1610,9 @@ class TaskMetrics:
 
         With a CPU limit from the sampler (a pod's, whose total the task could
         alter), the difference is at most what those cores could do from the
-        start of the last read until now. What is over that stays in the total
+        start of the last read until now, and all of them together at most what
+        they could do since the baseline: the reads' own time, which two
+        differences share, counts once. What is over that stays in the total
         for the next reading; no honest total is over it. Never this machine's
         cores: the container may run on a bigger one.
 
@@ -1625,7 +1628,10 @@ class TaskMetrics:
         cpu_s = odo - self._odo_prev
         cores = getattr(self._sampler, 'cpu_limit', None)
         if cores:
-            cpu_s = min(cpu_s, max(0.0, time.time() - self._odo_at) * cores)
+            now = time.time()
+            base, base_at = self._odo_base
+            most = min((now - self._odo_at) * cores, base + (now - base_at) * cores - self._odo_prev)
+            cpu_s = min(cpu_s, max(0.0, most))
         self._odo_prev, self._odo_at = self._odo_prev + cpu_s, began
         self._odo_ms += cpu_s * 1000.0
         return True
@@ -1667,7 +1673,7 @@ class TaskMetrics:
             odo = await self._read_odometer()
         async with self._metrics_lock:
             if odo is not None and generation == self._open_gen and self._odo_prev is None:
-                self._odo_prev, self._odo_at = odo, began
+                self._odo_base = self._odo_prev, self._odo_at = odo, began
                 self._odo_ms = self._billed_ms
 
     def _ready_seconds(self, start: float, end: float) -> float:
@@ -4303,7 +4309,11 @@ class TaskMetrics:
         self._last_sample_time = None
         if last is None:
             return
-        await self._sample_since(last, final=True)
+        try:
+            await asyncio.wait_for(self._sample_since(last, final=True), CONST_METRICS_CLOSING_TIMEOUT)
+        except asyncio.TimeoutError:
+            # The final report still runs on what was sampled before
+            debug('[TaskMetrics] The final sample did not finish in time: the tail is billed as far as seen')
 
     async def _sample_since(self, last: float, final: bool) -> Optional[float]:
         """

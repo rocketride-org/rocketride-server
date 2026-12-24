@@ -360,7 +360,7 @@ async def drain_killed(process: asyncio.subprocess.Process) -> None:
     Read a killed command's pipes to their end, so that it is reaped, but not for long.
 
     A helper the command started (a credential plugin, ``ssh``) can outlive it with the pipes open:
-    waiting for that one would undo the bound the command was killed at. Its pipes close with it.
+    waiting for that one would undo the bound the command was killed at. This side of them is closed then.
 
     Args:
         process: The killed command.
@@ -368,7 +368,10 @@ async def drain_killed(process: asyncio.subprocess.Process) -> None:
     try:
         await asyncio.wait_for(process.communicate(), CONST_DRAIN_TIMEOUT)
     except asyncio.TimeoutError:
-        pass
+        # asyncio closes a pipe only once it was read to its end, and has no public call for it
+        transport = getattr(process, '_transport', None)
+        if transport is not None:
+            transport.close()
 
 
 class OutputTooLong(Exception):

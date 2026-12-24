@@ -3169,6 +3169,29 @@ async def test_a_killed_cli_whose_helper_holds_its_pipes_is_not_waited_for(monke
     assert killed == [True]
 
 
+async def test_the_pipes_a_killed_clis_helper_holds_are_closed_on_this_side(monkeypatch, tmp_path):
+    """A real helper that outlives its CLI: the server keeps no descriptor for it, however many commands it runs."""
+    monkeypatch.setattr(launcher_base, 'CONST_DRAIN_TIMEOUT', 0.05)
+    alive = tmp_path / 'alive'
+    alive.touch()
+    helper = f'import os, time\nwhile os.path.exists({str(alive)!r}): time.sleep(0.05)'
+    cli = (
+        'import subprocess, sys, time\n'
+        f'subprocess.Popen([sys.executable, "-c", {helper!r}], stdout=sys.stdout, stderr=sys.stderr)\n'
+        'print("started", flush=True)\n'
+        'time.sleep(3600)'
+    )
+    pipe = asyncio.subprocess.PIPE
+    process = await asyncio.create_subprocess_exec(sys.executable, '-c', cli, stdout=pipe, stderr=pipe)
+    try:
+        assert (await process.stdout.readline()).strip() == b'started'
+        process.kill()
+        await launcher_base.drain_killed(process)
+        assert all(process._transport.get_pipe_transport(fd).is_closing() for fd in (1, 2))
+    finally:
+        alive.unlink()
+
+
 async def test_a_kubectl_command_that_prints_without_end_is_killed_at_its_output_limit(monkeypatch):
     """The task can write to the output of an exec in its pod: what the server holds of it is bounded."""
     real_exec = asyncio.create_subprocess_exec

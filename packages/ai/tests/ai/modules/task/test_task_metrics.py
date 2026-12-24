@@ -7281,6 +7281,23 @@ async def test_a_task_that_alters_its_total_is_billed_no_more_than_its_cpu_limit
     assert tm._cpu_seconds == pytest.approx(2.0)
 
 
+@pytest.mark.parametrize(
+    'baseline, first', [(0.0, []), (None, [(15, 0.0, 0.0)])], ids=['at-the-opening', 'in-the-loop']
+)
+async def test_the_time_the_reads_take_is_not_allowed_for_twice(fake_psutil, monkeypatch, baseline, first):
+    """Two differences share the read between them; together a made-up total gets the limit for the run's time, no more."""
+    # From the baseline: reads from 15 to 17, 32 to 34 and 49 to 51
+    tm = await _run_loop(fake_psutil, monkeypatch, baseline, first + [(15, 100.0, (2, 1e6))] * 3, cpu_limit=1.0)
+    assert tm._cpu_seconds == pytest.approx(51.0)
+
+
+async def test_an_idle_hour_is_no_credit_for_a_made_up_total(fake_psutil, monkeypatch):
+    """The limit counts from the last read, not only from the start of the run."""
+    steps = [(3600, 0.0, 0.0), (2, 0.0, 1e6)]
+    tm = await _run_loop(fake_psutil, monkeypatch, 0.0, steps, cpu_limit=1.0)
+    assert tm._cpu_seconds == pytest.approx(2.0)
+
+
 async def test_the_loop_reads_no_total_before_the_gate_opens(fake_psutil, monkeypatch):
     """Nothing is billed then, and a read costs a command: the opening reads its own baseline."""
     clock = [1000.0]
@@ -7358,15 +7375,16 @@ async def test_a_run_shorter_than_the_baseline_read_still_bills_its_total(fake_p
     monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
     sampler = _Odometer([10.0, 13.0])
     sampler.hold = asyncio.Event()
-    # The closing read begins 3 s after the baseline's
-    sampler.on_call = lambda n: clock.__setitem__(0, clock[0] + 3.0) if n == 2 else None
     tm, _ = _make_sampled(fake_psutil, sampler)
     tm.set_service_up(True)
+    await asyncio.sleep(0)
+    assert sampler.odo_calls == 1 and tm._odo_prev is None, 'the baseline is still being read'
+    clock[0] += 3.0
     tm.close_billing()
     await asyncio.sleep(0)
     sampler.hold.set()
     await tm._closing_task
-    assert tm._cpu_seconds == pytest.approx(3.0)
+    assert tm._cpu_seconds == tm._duration_seconds == pytest.approx(3.0)
 
 
 async def test_an_opening_read_that_fails_is_made_once_more(fake_psutil, monkeypatch):
@@ -7401,6 +7419,17 @@ async def test_a_last_reading_that_hangs_ends_at_its_bound(fake_psutil, monkeypa
     await asyncio.wait_for(tm.sample_now(), timeout=5)
 
     assert tm._cpu_seconds == 0.0 and tm._billing_gated is False
+
+
+async def test_a_final_sample_that_hangs_ends_at_the_same_bound(fake_psutil, monkeypatch):
+    """The gate is still open at the engine's end and the runtime does not answer: the final report is not held up."""
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_CLOSING_TIMEOUT', 0.05)
+    tm, _, sampler = await _opened(fake_psutil, monkeypatch, [10.0])
+    sampler.hold = asyncio.Event()
+
+    await asyncio.wait_for(tm.stop_monitoring(), timeout=30)
+
+    tm._report_to_billing_system.assert_called_once()
 
 
 async def test_a_total_read_for_an_earlier_opening_is_no_reading(fake_psutil, monkeypatch):
