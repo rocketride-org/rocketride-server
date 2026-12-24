@@ -524,7 +524,8 @@ export class DeployApi {
 	/**
 	 * A deployment's failure record, newest first, as the standard list
 	 * envelope: why its shared engine failed to start, stopped unexpectedly
-	 * or exited with an error, or why its schedule was refused.
+	 * or exited with an error, why a node of it could not start for a
+	 * request, or why its schedule was refused.
 	 *
 	 * Each row is a history row (action `engine_failed`) with its record in
 	 * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
