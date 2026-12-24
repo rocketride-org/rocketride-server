@@ -133,6 +133,12 @@ and `time_stamp` (seconds from stream start) in its metadata, plus
 `duration`, `sample_rate`, …) and `metadata.name` =
 `<audio-stem>.segment<N>.txt` when the input carried a stream descriptor.
 
+### A file that was cut short
+
+When ffmpeg finds that an MP4, MOV, MKV or WebM file was cut short, what it could
+read is transcribed and the run gets a warning. If nothing could be read, the file
+fails. Other formats give no sign of it.
+
 ### Removed fields
 
 `silence_threshold`, `min_seconds`, `max_seconds` and `vad_level` were
