@@ -133,11 +133,33 @@
 			"description": "Qwen AI model selection",
 			"default": "qwen3.7-plus",
 			"enum": {
+				"qwen-2.5-72b-instruct": {
+					"title": "Qwen2.5 72B Instruct",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32768 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+					]
+				},
+				"qwen-2.5-coder-32b-instruct": {
+					"title": "Qwen2.5 Coder 32B Instruct",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 32768 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 29491 }
+					]
+				},
+				"qwen3.8-max-prime": {
+					"title": "Qwen3.8 Max Prime",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"qwen4-35b-a3b": {
 					"title": "Qwen4-35B-A3B",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
@@ -168,8 +190,8 @@
 				"qwen3.8-27b": {
 					"title": "Qwen3.8-27B",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1024000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 235929 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
@@ -219,7 +241,7 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 262144 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
@@ -273,7 +295,7 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 262144 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 81920 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
@@ -282,7 +304,7 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 262144 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 81920 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
@@ -291,7 +313,7 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 262144 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 81920 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
@@ -416,7 +438,7 @@
 					"title": "Qwen3-30B-A3B",
 					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 40960 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
@@ -434,7 +456,7 @@
 					"title": "Qwen3-14B",
 					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 40960 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]

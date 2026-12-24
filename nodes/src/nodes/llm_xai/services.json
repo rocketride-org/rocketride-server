@@ -118,6 +118,28 @@
 			"description": "LLM model",
 			"default": "grok-4.3",
 			"enum": {
+				"grok-4.20-0309-non-reasoning": {
+					"title": "Grok 4.20 0309 Non Reasoning",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 1000000 }
+					]
+				},
+				"grok-4.20-0309-reasoning": {
+					"title": "Grok 4.20 0309 Reasoning",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 1000000 }
+					]
+				},
+				"grok-4.7": {
+					"title": "Grok 4.7",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 500000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 450000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"grok-4.6": {
 					"title": "Grok 4.6",
 					"properties": [
@@ -144,6 +166,7 @@
 				},
 				"grok-4.20-multi-agent": {
 					"title": "Grok 4.20 Multi-Agent Beta",
+					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },

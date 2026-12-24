@@ -126,6 +126,62 @@
 			"description": "Gemini LLM model",
 			"default": "models/gemini-helium",
 			"enum": {
+				"models/gemini-3.5-transcribe": {
+					"title": "Gemini 3.5 Transcribe",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 98304 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3.8-flash-lite-tts": {
+					"title": "Gemini 3.8 Flash Lite Tts",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 8192 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3.8-flash-tts": {
+					"title": "Gemini 3.8 Flash Tts",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 8192 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-4-argon": {
+					"title": "Gemini 4 Argon",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-4-helium": {
+					"title": "Gemini 4 Helium",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-flash-lite-latest": {
+					"title": "Gemini Flash Lite Latest",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-robotics-er-2-preview": {
+					"title": "Gemini Robotics Er 2 Preview",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-transcribe-1": {
+					"title": "Gemini Transcribe 1",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
 				"models/gemini-helium": {
 					"title": "Gemini Helium",
 					"properties": [

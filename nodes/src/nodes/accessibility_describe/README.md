@@ -42,6 +42,17 @@ Default: **Gemini 3.5 Flash-Lite** (`gemini-3.5-flash-lite`).
 
 | Profile | Model | Output | Status |
 | --- | --- | --- | --- |
+| Gemini 3 Flash Preview | `gemini-3-flash-preview` | 65536 |  |
+| Gemini 3.1 Flash Lite Preview | `gemini-3.1-flash-lite-preview` | 65536 |  |
+| Gemini 3.1 Pro Preview | `gemini-3.1-pro-preview` | 65536 |  |
+| Gemini 3.1 Pro Preview Custom Tools | `gemini-3.1-pro-preview-customtools` | 65536 |  |
+| Gemini 3.5 Flash | `gemini-3.5-flash` | 65536 |  |
+| Gemini 3.7 Flash | `gemini-3.7-flash` | 65536 |  |
+| Gemini 4 Argon | `gemini-4-argon` | 943718 |  |
+| Gemini 4 Helium | `gemini-4-helium` | 1048576 |  |
+| Gemini Flash Latest | `gemini-flash-latest` | 65536 |  |
+| Gemini Flash Lite Latest | `gemini-flash-lite-latest` | 65536 |  |
+| Gemini Pro Latest | `gemini-pro-latest` | 943718 |  |
 | Gemini Helium | `gemini-helium` | 65536 |  |
 | Gemini Neon | `gemini-4-neon` | 65536 |  |
 | Gemini Hydrogen | `gemini-4-hydrogen` | 65536 |  |
