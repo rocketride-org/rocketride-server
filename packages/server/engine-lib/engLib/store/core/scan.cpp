@@ -567,7 +567,8 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     // after a container already did and must not take its place
     if (!ccode) ccode = m_scanError ? m_scanError : m_fatalError;
 
-    if (!m_accumCounts.count) {
+    // A scan the stop cut short found nothing because it stopped
+    if (!m_accumCounts.count && !async::globalCancelFlag()) {
         MONERR(warning, Ec::Warning,
                "Files not found — path(s) may be invalid or empty");
     }
