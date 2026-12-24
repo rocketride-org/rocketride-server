@@ -784,16 +784,11 @@ class MonitorCommands(DAPConn):
                     # Task is running: send current status, under the same
                     # permission as a live status update
                     if self._may_monitor(control):
-                        # The same projection the live status carries (plan 7.5)
+                        # The same view polled status and task lists read (handles moved controls)
                         await self.send_event(
                             event='apaevt_status_update',
                             id=control.id,
-                            body=control.project_status(
-                                control.task.get_status().model_dump(),
-                                control.task.shared,
-                                control.own_tokens(),
-                                control.own_advisory(),
-                            ),
+                            body=control.status_view(),
                         )
                 elif project_id is not None and source is not None:
                     # Task is not running: send empty state so client shows "not running"

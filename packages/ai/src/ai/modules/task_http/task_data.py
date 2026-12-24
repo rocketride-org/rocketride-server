@@ -345,6 +345,9 @@ class RequestProcessing:
                     size = int(content_length)
                 except ValueError:
                     pass
+                # A negative length declares nothing: keep the body until it ends
+                if size is not None and size < 0:
+                    size = None
 
             # Any other body is kept until it ends: the engine takes the object's size at its open,
             # and the parser skips an object of size 0 as empty
@@ -427,12 +430,14 @@ class RequestProcessing:
             # Get MIME type and setup metadata: the part's type, with the charset it declared
             mime_type = self._getDeclaredMimeType(file.content_type or 'application/octet-stream')
 
-            # Create object metadata
-            obj_metadata = {
+            # Create object metadata; omit size when unknown
+            obj_metadata: Dict[str, Any] = {
                 'name': filename,
                 'objectId': obj.objectId,
-                'size': getattr(file, 'size', None),  # Size if available
             }
+            file_size = getattr(file, 'size', None)
+            if file_size is not None:
+                obj_metadata['size'] = file_size
 
             self._client.debug_message(f'Starting streaming upload for {filename} with MIME type: {mime_type}')
 
@@ -441,7 +446,7 @@ class RequestProcessing:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for file {filename}')
 
                 # Stream the file content directly through the pipe (no intermediate storage)
-                total_bytes = await write_body(pipe, pieces_of(file), obj_metadata['size'])
+                total_bytes = await write_body(pipe, pieces_of(file), file_size)
 
                 # Get result before context manager closes
                 results = await pipe.close()

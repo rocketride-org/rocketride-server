@@ -1352,3 +1352,24 @@ async def test_a_stack_index_the_control_has_no_component_at_is_refused(keyring)
     with pytest.raises(RuntimeError, match=r'^credential\.get: not_declared: '):
         await _fetch(engine, 'cid-1', node='store_e2')
     assert keyring.read == []
+
+
+@pytest.mark.asyncio
+async def test_keyring_file_error_in_another_callers_seal_check_returns_unavailable(keyring, monkeypatch):
+    """A CredentialsFileError during another caller's ladder seal check refuses as unavailable, not internal."""
+    from ai.credentials.keyring import CredentialsFileError
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    monkeypatch.setattr(
+        type(keyring),
+        'seal_opens',
+        lambda _self, _row_id: (_ for _ in ()).throw(CredentialsFileError('locked')),
+        raising=False,
+    )
+    control = _control('row-a')
+    engine = _engine(control)
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-b')

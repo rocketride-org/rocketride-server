@@ -4059,6 +4059,34 @@ async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engi
 
 
 @pytest.mark.asyncio
+async def test_two_versions_of_a_seeded_platform_node_run_on_two_engines(catalog, engines, monkeypatch):
+    """Two versions of a seeded platform node (platform_nodes) get distinct engine keys and engines."""
+    versions = iter(['plat-sha-1', 'plat-sha-2', 'plat-sha-1'])
+
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        if not engine_rows:
+            return {}, {}
+        return {}, {'rocketride.prompt': {'sha256': next(versions), 'module': 'prompt'}}
+
+    async def requirement_files(node):
+        return {}
+
+    monkeypatch.setattr(task_server.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server.node_store, 'requirement_files', requirement_files)
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
+    ts = _server()
+    a = await _publish(ts, _pipeline(), user='user-a', org='org-a')
+    b = await _publish(ts, _pipeline(), user='user-b', org='org-b')
+    c = await _publish(ts, _pipeline(), user='user-c', org='org-c')
+
+    assert a.spec_engine_key != b.spec_engine_key
+    assert a.spec_engine_key == c.spec_engine_key
+    assert a.task is not b.task and a.task is c.task
+    assert a.platform_nodes['rocketride.prompt']['sha256'] == 'plat-sha-1'
+    assert b.platform_nodes['rocketride.prompt']['sha256'] == 'plat-sha-2'
+
+
+@pytest.mark.asyncio
 async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refused_on_the_spec_as_built(
     catalog, engines, deployments, monkeypatch
 ):

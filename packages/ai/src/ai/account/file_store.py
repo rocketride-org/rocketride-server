@@ -1442,6 +1442,21 @@ class FileStore:
         """The Store-wide set of physical paths open for writing."""
         return self._owner._shared_write_locks
 
+    @property
+    def _conditional_writes(self) -> 'dict[str, int]':
+        """The Store-wide count of in-flight conditional writes per physical path."""
+        return self._owner._shared_conditional_writes
+
+    def _has_exclusive_conflict(self, full_path: str, *, deletes: bool = False) -> bool:
+        """Whether an exclusive write, delete, or rename conflicts with an in-flight writer on ``full_path``."""
+        if full_path in self._write_locks:
+            return True
+        if full_path not in self._conditional_writes:
+            return False
+        if not self._store.atomic_conditional_writes:
+            return True
+        return deletes and not self._store.atomic_conditional_delete
+
     # =========================================================================
     # Handle-Based Write Operations
     # =========================================================================
@@ -1462,7 +1477,7 @@ class FileStore:
         """
         connection_id = self._ctx.conn_id
         full_path = self._full_path(path)
-        if full_path in self._write_locks:
+        if self._has_exclusive_conflict(full_path):
             raise StorageError(f'File already open for writing: {path}')
         if connection_id and self._count_handles_for(connection_id) >= MAX_HANDLES_PER_CONNECTION:
             raise StorageError(f'Too many open handles for connection {connection_id}')
@@ -1761,7 +1776,7 @@ class FileStore:
             StorageError: If the file is already open for writing, or the write fails.
         """
         full_path = self._full_path(path)
-        if full_path in self._write_locks:
+        if self._has_exclusive_conflict(full_path):
             raise StorageError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
@@ -1856,27 +1871,38 @@ class FileStore:
         # Go through the raw store operation, not self.write(): the handle
         # API spreads the write over several backend calls with a handle
         # open between them, and the conditional writes need one backend
-        # call. The shared write lock is held for the whole backend write.
+        # call. Unconditional writes hold the exclusive write lock. Conditional
+        # writes refuse an exclusive write lock, let concurrent conditional
+        # writes serialize at the backend so losers get VersionMismatchError,
+        # and register in _conditional_writes on every backend: the filesystem's
+        # unconditional writers and S3's non-atomic delete wait on them, and a
+        # rename without overwrite refuses a destination a create may be landing on.
         full_path = self._full_path(path)
-        if full_path in self._write_locks:
-            raise StorageError(f'File already open for writing: {path}')
-        self._write_locks.add(full_path)
-        try:
-            # 3. One backend write, conditional when asked. write_object stores the payload's bytes as given, which
-            #    get_json reads back through the handle API; write_bytes may not (on Azure it re-encodes them as
-            #    UTF-8 text, R447). The payload is ASCII today (json.dumps escapes the rest), so this keeps it right
-            #    whatever the document holds; the conditional writes store the bytes as given too
-            if if_version is UNCONDITIONAL:
+        if if_version is UNCONDITIONAL:
+            if self._has_exclusive_conflict(full_path):
+                raise StorageError(f'File already open for writing: {path}')
+            self._write_locks.add(full_path)
+            try:
+                # 3. One backend write. write_object stores the payload's bytes as given, which
+                #    get_json reads back through the handle API; write_bytes may not (on Azure it re-encodes them as
+                #    UTF-8 text, R447). The payload is ASCII today (json.dumps escapes the rest), so this keeps it right
+                #    whatever the document holds
                 await self._store.write_object(full_path, payload)
                 return len(payload), None
+            finally:
+                self._write_locks.discard(full_path)
+        if if_version is not None and (not isinstance(if_version, str) or not if_version):
+            raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
+        if full_path in self._write_locks:
+            raise StorageError(f'File already open for writing: {path}')
+        self._conditional_writes[full_path] = self._conditional_writes.get(full_path, 0) + 1
+        try:
             if if_version is None:
                 # A refusal is final here: the create is a create-once claim, so of two callers with the same bytes
                 # exactly one succeeds (a backend that retries its own request settles that itself, S3's)
                 if not await self._store.write_bytes_if_absent(full_path, payload):
                     raise VersionMismatchError(path)
                 return len(payload), await self._version_of(full_path, payload)
-            if not isinstance(if_version, str) or not if_version:
-                raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
             try:
                 version = await self._store.write_object_if_version(full_path, payload, if_version)
             except VersionMismatchError:
@@ -1884,7 +1910,11 @@ class FileStore:
                 raise VersionMismatchError(path) from None
             return len(payload), version or None
         finally:
-            self._write_locks.discard(full_path)
+            remaining = self._conditional_writes.get(full_path, 0) - 1
+            if remaining > 0:
+                self._conditional_writes[full_path] = remaining
+            else:
+                self._conditional_writes.pop(full_path, None)
 
     async def _version_of(self, full_path: str, payload: bytes) -> Optional[str]:
         """
@@ -1937,7 +1967,7 @@ class FileStore:
 
         # 2. The single-process write lock, as put_json holds it, then the backend's atomic create
         full_path = self._full_path(path)
-        if full_path in self._write_locks:
+        if self._has_exclusive_conflict(full_path):
             raise StorageError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
@@ -2060,6 +2090,18 @@ class FileStore:
         if if_version is None:
             await self._store.delete_file(full_path)
             return
+        need_lock = not self._store.atomic_conditional_delete
+        # A backend whose delete is atomic against conditional writes only (the filesystem: the compare and the
+        # unlink hold the file lock the unconditional writers skip) counts the delete as a conditional write
+        # while it runs, as put_json_with_version does, so an unconditional writer cannot replace the file
+        # between the compare and the unlink
+        track_conditional = not need_lock and not self._store.atomic_conditional_writes
+        if need_lock:
+            if full_path in self._conditional_writes:
+                raise StorageError(f'Cannot delete file while it is open for writing: {path}')
+            self._write_locks.add(full_path)
+        elif track_conditional:
+            self._conditional_writes[full_path] = self._conditional_writes.get(full_path, 0) + 1
         try:
             await self._store.delete_file(full_path, expected_version=if_version)
         except (VersionMismatchError, StorageNotFoundError):
@@ -2067,6 +2109,15 @@ class FileStore:
             # before they compare). The backend's error names the physical path and the stored version: the
             # caller gets neither
             raise VersionMismatchError(path) from None
+        finally:
+            if need_lock:
+                self._write_locks.discard(full_path)
+            elif track_conditional:
+                remaining = self._conditional_writes.get(full_path, 0) - 1
+                if remaining > 0:
+                    self._conditional_writes[full_path] = remaining
+                else:
+                    self._conditional_writes.pop(full_path, None)
 
     async def list_dir(self, path: str = '', *, with_info: bool = True) -> dict:
         """
@@ -2285,23 +2336,34 @@ class FileStore:
         else:
             # File rename: check both source and destination locks, then
             # check destination existence unless overwrite was requested.
-            if old_full in self._write_locks:
+            if self._has_exclusive_conflict(old_full, deletes=True):
                 raise StorageError(f'Cannot rename file while it is open for writing: {old_path}')
-            if new_full in self._write_locks:
+            if self._has_exclusive_conflict(new_full):
                 raise StorageError(f'Cannot rename onto file that is open for writing: {new_path}')
-            if not overwrite:
-                dest_exists = False
-                try:
-                    info = await self._store.get_file_info(new_full)
-                    dest_exists = bool(info)
-                except StorageError:
-                    # get_file_info raises when the key does not exist — good,
-                    # destination is clear and rename can proceed.
-                    pass
-                if dest_exists:
-                    raise StorageError(f'Destination already exists: {new_path}')
-            # Native move — the destination is untouched until the new content is in place.
-            await self._store.move_file(old_full, new_full)
+            # A conditional write in flight may be creating the destination: the existence check below could pass
+            # before it lands and the move then replace it, so a rename that must not overwrite refuses it
+            if not overwrite and new_full in self._conditional_writes:
+                raise StorageError(f'Cannot rename onto file that is open for writing: {new_path}')
+            locked_paths = (old_full,) if old_full == new_full else (old_full, new_full)
+            for locked in locked_paths:
+                self._write_locks.add(locked)
+            try:
+                if not overwrite:
+                    dest_exists = False
+                    try:
+                        info = await self._store.get_file_info(new_full)
+                        dest_exists = bool(info)
+                    except StorageError:
+                        # get_file_info raises when the key does not exist — good,
+                        # destination is clear and rename can proceed.
+                        pass
+                    if dest_exists:
+                        raise StorageError(f'Destination already exists: {new_path}')
+                # Native move — the destination is untouched until the new content is in place.
+                await self._store.move_file(old_full, new_full)
+            finally:
+                for locked in locked_paths:
+                    self._write_locks.discard(locked)
 
     async def stat(self, path: str) -> dict:
         """
@@ -2393,11 +2455,15 @@ class FileStore:
         rmdir/rename would pull the rug out from under an in-flight handle,
         leading to undefined backend behavior.
         """
+        root = prefix.rstrip('/')
         for locked in self._write_locks:
-            if locked == prefix.rstrip('/') or locked.startswith(prefix):
+            if locked == root or locked.startswith(prefix):
+                raise StorageError(f'Cannot modify: file open for writing under {prefix}')
+        for locked in self._conditional_writes:
+            if locked == root or locked.startswith(prefix):
                 raise StorageError(f'Cannot modify: file open for writing under {prefix}')
         for handle in self._handles.values():
-            if handle.path == prefix.rstrip('/') or handle.path.startswith(prefix):
+            if handle.path == root or handle.path.startswith(prefix):
                 raise StorageError(f'Cannot modify: handle open under {prefix}')
 
     async def _force_close_handle(self, handle_id: str, *, discard: bool = False) -> None:
