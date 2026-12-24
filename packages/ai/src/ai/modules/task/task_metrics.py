@@ -1665,7 +1665,9 @@ class TaskMetrics:
         what they add up to is never more than the task used. A window that
         began before the gate opened holds startup's CPU; one that overlaps the
         last (by more than the second the API's timestamps are rounded to) would
-        count the overlap twice.
+        count the overlap twice. Of one that ends after the pipeline's down
+        report, what the shutdown could have used by the CPU limit does not
+        count: all of it without a limit.
 
         What the container could have used in the window by its CPU limit and
         did not is kept too, for the time since the baseline that no window
@@ -1677,9 +1679,13 @@ class TaskMetrics:
         start, end, cpu_s = window
         if end <= self._window_end:
             return
-        if start >= max(self._billing_opened_at, self._window_end - 1.0):
-            self._floor_ms += cpu_s * 1000.0
         cores = getattr(self._sampler, 'cpu_limit', None)
+        if start >= max(self._billing_opened_at, self._window_end - 1.0):
+            after_s = 0.0 if self._billing_closes_at is None else max(0.0, end - self._billing_closes_at)
+            if after_s:
+                self._floor_ms += max(0.0, cpu_s - after_s * cores) * 1000.0 if cores else 0.0
+            else:
+                self._floor_ms += cpu_s * 1000.0
         if cores and self._odo_prev is not None:
             fresh_s = end - max(start, self._window_end, self._odo_base[1])
             self._unused_s += max(0.0, fresh_s * cores - cpu_s)
@@ -4411,50 +4417,57 @@ class TaskMetrics:
         """
         if self._billing_gated:
             return None
-        look = None
+        look, busy = None, False
         if closing and getattr(self._sampler, 'cpu_limit', None):
             look = asyncio.ensure_future(self._sampler.sample())
         try:
             began = time.time()
             odo = await self._read_odometer()
+            # As in the loop: a request that begins from here on, during a wait, is the next sample's
+            end, busy = time.time(), self._take_busy()
             if odo is not None and self._odo_prev is not None:
-                # As in the loop: a request that begins during the wait is the next sample's
-                end, busy = time.time(), self._take_busy()
                 if look is not None:
                     try:
                         await asyncio.wait({look}, timeout=CONST_METRICS_WINDOW_WAIT)
                     except asyncio.CancelledError:
                         # The time for this sample is over: the total is read, and bills
                         if self._bill_total(last, end, odo, began, busy):
+                            busy = False
                             self._last_sample_time = end
                         raise
                 if self._bill_total(last, end, odo, began, busy):
+                    busy = False
                     return end
             reading = await (self._sampler.sample() if look is None else look)
+            if reading is None:
+                return None
+            self._apply_sampler_reading(reading)
+            if self._has_odometer() and len(reading) > 2:
+                self._note_window()
+                self._sample_cpu_ms = self._unbilled_ms()
+                self._billed_ms += self._sample_cpu_ms
+                if not self._sample_cpu_ms:
+                    # As in the loop: shown and kept in the peaks, not billed
+                    self._track_peaks()
+                    return None
+            elif self._ended_before_ready(reading):
+                self._track_peaks()
+                return None
+            else:
+                # The percent stands for the time up to its arrival, and so does the flag
+                end, busy = time.time(), self._take_busy() or busy
+                if self._has_odometer():
+                    # A total read here is a start to add from: the percent bills the time up to it
+                    self._take_container_cpu(odo, began, self._ready_seconds(last, end if odo is None else began))
+            self._accumulate_sample(self._ready_seconds(last, end), busy)
+            busy = False
+            return end
         finally:
             if look is not None:
                 look.cancel()
-        if reading is None:
-            return None
-        self._apply_sampler_reading(reading)
-        end = time.time()
-        interval = self._ready_seconds(last, end)
-        if self._has_odometer() and len(reading) > 2:
-            self._note_window()
-            self._sample_cpu_ms = self._unbilled_ms()
-            self._billed_ms += self._sample_cpu_ms
-            if not self._sample_cpu_ms:
-                # As in the loop: shown and kept in the peaks, not billed
-                self._track_peaks()
-                return None
-        elif self._ended_before_ready(reading):
-            self._track_peaks()
-            return None
-        elif self._has_odometer():
-            # A total read here is a start to add from: the percent bills the time up to it
-            self._take_container_cpu(odo, began, interval if odo is None else self._ready_seconds(last, began))
-        self._accumulate_sample(interval)
-        return end
+            if busy:
+                # Nothing billed: that a request was in flight stays for the reading that bills this time
+                self._in_flight_seen = True
 
     def _bill_total(self, last: float, end: float, odo: float, began: float, busy: bool) -> bool:
         """
@@ -4468,15 +4481,13 @@ class TaskMetrics:
             busy: Whether the interval was busy (``_take_busy``).
 
         Returns:
-            Whether the total was a reading; when not, nothing is billed and ``busy`` stays for the next one.
+            Whether the total was a reading; when not, nothing is billed.
         """
         self._note_window()
-        if self._take_container_cpu(odo, began, None):
-            self._accumulate_sample(self._ready_seconds(last, end), busy)
-            return True
-        if busy:
-            self._in_flight_seen = True
-        return False
+        if not self._take_container_cpu(odo, began, None):
+            return False
+        self._accumulate_sample(self._ready_seconds(last, end), busy)
+        return True
 
     async def _audit_task_usage(self) -> None:
         """

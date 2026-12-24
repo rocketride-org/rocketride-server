@@ -3482,6 +3482,16 @@ async def test_a_stop_while_the_start_builds_the_environment_ends_the_start(monk
 
 
 @pytest.mark.asyncio
+async def test_a_new_start_forgets_that_the_last_stop_waited_for_no_billing():
+    """A restart stops the task at once and starts it again: a user's stop of the new run waits for its reading."""
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=AsyncMock(side_effect=OSError('no runtime'))))
+    t._signal_at_once = True
+    with pytest.raises(OSError, match='no runtime'):
+        await TaskEngine.start_task(t)
+    assert t._signal_at_once is False
+
+
+@pytest.mark.asyncio
 async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
     """A stop that lands while the runtime starts the task finds no launch
     yet; the start then ends the task it was given and goes through
@@ -4142,6 +4152,36 @@ async def test_a_slow_reading_does_not_hold_a_stop_signal_back(monkeypatch, reas
     answered.set()
     await asyncio.wait_for(t._signal_sample, timeout=30)
     assert calls == ['sample', 'terminate', 'read']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('at', ['drain', 'reading'])
+async def test_a_withdrawn_access_ends_the_wait_of_a_stop_under_way(monkeypatch, at):
+    """A user's stop drains or waits for its reading when the consent is revoked: the signal goes at once."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_METRICS_SIGNAL_WAIT', 3600)
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 3600)
+    t = _stoppable_task()
+    reading = asyncio.Event()
+
+    async def sample():
+        """A reading the runtime never answers."""
+        reading.set()
+        await asyncio.Event().wait()
+
+    t._task_metrics = MagicMock(sample_now=sample)
+    with TaskEngine.request_in_flight(t, 'ctrl-1') if at == 'drain' else contextlib.nullcontext():
+        stop = asyncio.create_task(TaskEngine.stop_task(t, reason='user', graceful=True))
+        if at == 'reading':
+            await asyncio.wait_for(reading.wait(), timeout=10)
+        else:
+            while t._in_flight_zero is None:
+                await asyncio.sleep(0)
+        t._launch.terminate.assert_not_called()
+
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='consent revoked'), timeout=30)
+        await asyncio.wait_for(stop, timeout=30)
+    t._launch.terminate.assert_called_once()
+    t._signal_sample.cancel()
 
 
 @pytest.mark.asyncio

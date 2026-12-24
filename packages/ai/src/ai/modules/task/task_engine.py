@@ -2619,6 +2619,9 @@ class TaskEngine(DAPBase):
         self._in_flight: int = 0
         self._in_flight_zero: Optional[asyncio.Event] = None
         self._drain_aborted: bool = False
+        # A stop that waits for no billing was asked for (stop_task), and what ends such a wait under way
+        self._signal_at_once: bool = False
+        self._signal_wait_over: Optional[asyncio.Future] = None
 
         # Why the engine is unavailable to its holders (an ops stop), or None
         self.unavailable_reason: Optional[str] = None
@@ -7417,6 +7420,7 @@ class TaskEngine(DAPBase):
             self.engine_id = self._server.next_engine_id()
             self._is_terminating = False
             self._drain_aborted = False
+            self._signal_at_once = False
             self._reset_channel_state()
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
@@ -7750,10 +7754,11 @@ class TaskEngine(DAPBase):
 
         The sample is taken while the billing gate is open; one that fails is
         logged, and the signal goes on. The signal waits
-        ``CONST_METRICS_SIGNAL_WAIT`` for it at most, and not at all when the
-        run was taken away from its callers (a consent, a connection or a
-        deployment withdrawn): a sample not through by then goes on beside the
-        signal, and the engine's down report is read as at any end.
+        ``CONST_METRICS_SIGNAL_WAIT`` for it at most when the user or the TTL
+        stops the task. For any other reason (a consent, a connection or a
+        deployment withdrawn) it does not wait, and such a stop ends the wait
+        of one under way (``stop_task``). A sample not through by then goes on
+        beside the signal, and the engine's down report is read as at any end.
 
         Args:
             reason: Why the task is stopped (``stop_task``).
@@ -7775,9 +7780,14 @@ class TaskEngine(DAPBase):
 
         # Kept: the loop holds no strong reference to a task
         self._signal_sample = asyncio.ensure_future(sample())
-        asked_for = reason in ('user', 'ttl')
+        self._signal_wait_over = asyncio.get_running_loop().create_future()
+        waits = reason in ('user', 'ttl') and not getattr(self, '_signal_at_once', False)
         try:
-            await asyncio.wait({self._signal_sample}, timeout=CONST_METRICS_SIGNAL_WAIT if asked_for else 0)
+            await asyncio.wait(
+                {self._signal_sample, self._signal_wait_over},
+                timeout=CONST_METRICS_SIGNAL_WAIT if waits else 0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
         except asyncio.CancelledError as e:
             return e
         return None
@@ -7804,6 +7814,12 @@ class TaskEngine(DAPBase):
             zero = getattr(self, '_in_flight_zero', None)
             if zero is not None:
                 zero.set()
+        if reason not in ('user', 'ttl'):
+            # The stop under way holds the lock: its wait for billing ends now (_sample_before_signal)
+            self._signal_at_once = True
+            over = getattr(self, '_signal_wait_over', None)
+            if over is not None and not over.done():
+                over.set_result(None)
 
         try:
             # Prevent race conditions
