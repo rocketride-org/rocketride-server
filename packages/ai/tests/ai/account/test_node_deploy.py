@@ -345,6 +345,17 @@ async def test_an_upload_may_not_take_the_name_of_a_node_the_platform_seeds(rail
 
 
 @pytest.mark.asyncio
+async def test_an_upload_may_not_take_a_manifest_seeded_node_name_even_without_rows(rail, monkeypatch):
+    """A node listed in seed/nodes.json keeps its name even when no seeded version row exists in the rail."""
+    monkeypatch.setattr('ai.account.seed_nodes.seeded_node_ids', lambda: frozenset({'acme.echo'}))
+
+    with pytest.raises(ValueError, match='acme.echo is a node the platform provides'):
+        await _add(_conn(), _package())
+
+    assert not await _versions()
+
+
+@pytest.mark.asyncio
 async def test_an_upload_may_not_carry_the_comment_the_platform_marks_its_seeds_with(rail):
     """The seed mark is the platform's: an upload that carried it would close its own name to every later upload."""
     from ai.account.seed_apps import SEED_COMMENT
