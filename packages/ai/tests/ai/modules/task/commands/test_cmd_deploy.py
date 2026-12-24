@@ -1368,12 +1368,14 @@ class TestReads:
             trace_level=None,
             debug_out=False,
             listing=None,
+            version=None,
         ):
             dispatched.update(
                 pipeline=pipeline,
                 attribution=attribution,
                 deployment=deployment,
                 trigger=trigger,
+                version=version,
                 ttl=ttl,
                 trace_level=trace_level,
                 debug_out=debug_out,
@@ -1434,6 +1436,9 @@ class TestReads:
         assert dispatched['deployment'] == DeploymentRef(
             org_id='org-1', team_id='=team/team-1', project_id='acme.proj-1'
         )
+        # The run records the version it starts: a call by name after a newer version is published finds it a run of
+        # version 1, never one that serves no version (on @public the caller's own run and the fired one are one run)
+        assert dispatched['version'] == 1
         # The run carries the listing of the version it starts, not another version's
         assert (dispatched['listing'].mode, dispatched['listing'].plan) == ('subscription', 'Pro')
         assert dispatched['pipeline']['source'] == 'webhook_1'

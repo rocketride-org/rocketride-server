@@ -2794,3 +2794,127 @@ async def test_a_move_whose_run_is_removed_while_its_old_engine_stops_is_recorde
     except TaskError:
         pass
     assert log.markers == [_moved_by(mine)] and mine.unlogged_moves == []
+
+
+# =============================================================================
+# A RUN THAT RUN NOW OR A SCHEDULE STARTED RECORDS ITS VERSION
+# =============================================================================
+
+
+def _fired_listener(version):
+    """The place's pipeline whose ``prompt_1`` listener says ``v<version>`` and is marked a source, as Run now needs."""
+    pipeline = _pipeline(instructions=[f'v{version}'])
+    prompt = next(c for c in pipeline['components'] if c['id'] == 'prompt_1')
+    prompt['config'] = {**prompt.get('config', {}), 'mode': 'Source'}
+    return pipeline
+
+
+#: Where a firing's publication lives: the rung Run now is given, the row's slot, and the one user who calls by name
+_AUDIENCES = {
+    '@public': ('@public', 'org-1'),
+    '@me': ('=user/user-a', 'user-a'),
+}
+
+
+def _publish_on(deployments, audience, version):
+    """``acme.docBrain`` version ``version`` published on ``audience``: the row a call reads, the pointer Run now reads."""
+    slot, _ = _AUDIENCES[audience]
+    if audience == '@public':
+        deployments.publish(version=version)
+    deployments.deploy(
+        slot, version=version, billing='' if audience == '@public' else 'team-1', pipeline=_fired_listener(version)
+    )
+
+
+def _one_user(audience):
+    """The caller whose call by name reaches the fired run: on a one-user server the org's id, on ``@me`` its publisher."""
+    caller = _caller(_AUDIENCES[audience][1])
+    if audience == '@public':
+        caller.organization['permissions'] = ['org.admin']  # the one user administers the one org
+    return caller
+
+
+@pytest.fixture(
+    params=[('run now', '@public'), ('schedule', '@public'), ('run now', '@me'), ('schedule', '@me')],
+    ids=lambda p: f'{p[0]} on {p[1]}',
+)
+def fires(request, monkeypatch, deployments):
+    """One firing of ``prompt_1`` through the code of its door, ``deploy.run``'s or the scheduler's own, on a rung."""
+    from unittest.mock import AsyncMock
+
+    from ai.modules.task import task_scheduler
+    from ai.modules.task.commands import cmd_pipe
+
+    from .commands.test_cmd_deploy import _account_info, _make_conn
+
+    door, audience = request.param
+    slot, user = _AUDIENCES[audience]
+    for name in ('deployments_mark_run', 'audit', 'deployments_record'):
+        setattr(deployments, name, AsyncMock())
+    for module in (cmd_pipe, task_scheduler):
+        monkeypatch.setattr(module, 'account', deployments)
+
+    async def fire(ts):
+        ts.broadcast_server_event = AsyncMock()
+        scheduler = task_scheduler.TaskScheduler(ts)
+        deployments.deployments[('org-1', slot, 'acme.docBrain')]['schedules'] = {'prompt_1': {'cron': '* * * * *'}}
+        before = set(ts._task_control)
+        if door == 'run now':
+            caller = _account_info(user_id=user)
+            if audience == '@public':
+                caller.organization['permissions'] = ['org.admin']
+            conn = _make_conn(caller, scheduler=scheduler)
+            conn._server = ts
+            monkeypatch.setattr(type(conn), '_scheduler', scheduler, raising=False)
+            await conn._deploy_run({}, {'projectId': 'acme.docBrain', 'sourceId': 'prompt_1', 'teamId': audience})
+        else:
+            record = {**deployments.deployments[('org-1', slot, 'acme.docBrain')], 'projectId': 'acme.docBrain'}
+            scheduler.sync('org-1', record)
+            await scheduler._start_run(scheduler._entries[(slot, 'acme.docBrain', 'prompt_1')])
+        (started,) = set(ts._task_control) - before
+        return ts._task_control[started]
+
+    fire.audience = audience
+    return fire
+
+
+async def test_a_fired_run_is_of_the_version_it_fired(catalog, engines, deployments, fires):
+    """Run now and a schedule record the version they start: its events, usage rows and status name it."""
+    _publish_on(deployments, fires.audience, 3)
+    control = await fires(_server())
+    assert (control.version, control.pinned, control.trigger in ('manual', 'schedule')) == (3, False, True)
+
+
+async def test_a_newer_version_called_by_name_beside_a_fired_run_never_joins_it(catalog, engines, deployments, fires):
+    """
+    R01-C04-06-b1. On a server with one user that user's id is the org's: their own ``@public`` run and the one Run now
+    or a schedule started are one run, as a publisher's own ``@me`` run and its fired one are. Before, a call by name
+    after version 2 was published joined the version 1 run, and the reply named no version. Now it is refused as the
+    caller's own run of an older version is: a fired run's source drives itself, so it is never moved.
+    """
+    ts = _server()
+    _publish_on(deployments, fires.audience, 1)
+    fired = await fires(ts)
+    _publish_on(deployments, fires.audience, 2)
+
+    if fires.audience == '@me':
+        # On @me the fired run is the publisher's with no caller, and the publisher's own call is keyed by them: two
+        # runs. The call starts version 2 of its own and the fired run goes on, as before this change
+        control = await _resolve(ts, 'acme.docBrain.prompt_1', _one_user('@me'), 'task.data')
+        assert (control.version, _instructions(control)) == (2, ['v2'])
+        assert control is not fired and (fired.version, fired.live) == (1, True)
+        assert fired in ts._task_control.values() and _instructions(fired) == ['v1']
+        return
+
+    with pytest.raises(TaskError) as excinfo:
+        await _resolve(ts, 'acme.docBrain.prompt_1', _one_user(fires.audience), 'task.data')
+
+    assert (excinfo.value.code, excinfo.value.reason, excinfo.value.version) == (
+        TaskError.ENGINE_UNAVAILABLE,
+        'superseded',
+        1,
+    )
+    assert str(excinfo.value).startswith("Version 1 of 'acme.docBrain.prompt_1' still runs on the ")
+    assert str(excinfo.value).endswith('stop it and call it again to run the new version')
+    assert list(ts._task_control.values()) == [fired] and (fired.version, fired.live) == (1, True)
+    assert _instructions(fired) == ['v1']
