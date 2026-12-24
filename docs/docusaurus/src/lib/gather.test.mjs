@@ -343,7 +343,11 @@ describe('pngSize and sizeExampleImages', () => {
 	}
 
 	before(async () => {
-		dir = await mkdtemp(path.join(os.tmpdir(), 'rr-png-'));
+		// Inside the checkout (in the ignored .docusaurus folder), so the path relative to it stays relative:
+		// on Windows os.tmpdir() can be on another drive, where path.relative returns an absolute path
+		const scratch = path.join(repoRoot, 'docs', 'docusaurus', '.docusaurus');
+		await mkdir(scratch, { recursive: true });
+		dir = await mkdtemp(path.join(scratch, 'rr-png-'));
 		nodeRel = path.relative(repoRoot, dir).split(path.sep).join('/');
 		await writeFile(path.join(dir, 'example.png'), tinyPng(640, 480));
 		await writeFile(path.join(dir, 'notpng.png'), Buffer.from('not a png file at all, just text'));
