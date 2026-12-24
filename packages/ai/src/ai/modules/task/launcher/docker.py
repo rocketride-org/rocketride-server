@@ -1153,7 +1153,15 @@ class DockerLaunch(Launch):
                 return
             failed = done.exception()
             if failed is None and done.result().returncode != 0:
-                failed = done.result().stderr.strip() or f'exit {done.result().returncode}'
+                said = done.result().stderr.strip()
+                answer = said.lower()
+                # --rm: the daemon answers that the container already ended or is gone, nothing was left to stop; the
+                # CLI's own "the docker daemon is not running" is no answer of the daemon's and is still a failure
+                if 'error response from daemon:' in answer and (
+                    'no such container' in answer or 'is not running' in answer
+                ):
+                    return
+                failed = said or f'exit {done.result().returncode}'
             if failed is not None:
                 warning(f'[docker] docker {" ".join(args[:-1])} of {self.container_id[:12]} failed: {failed}')
 

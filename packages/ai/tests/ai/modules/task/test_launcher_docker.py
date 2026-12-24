@@ -1279,6 +1279,13 @@ async def test_terminate_and_kill_go_through_the_daemon():
     gate.set()
 
 
+#: What the CLI says when it cannot reach the daemon (Windows, named pipe missing): not an answer of the daemon's
+DAEMON_DOWN = (
+    'Post "http://%2F%2F.%2Fpipe%2Fdocker_engine/v1.47/containers/c0ffee/kill?signal=TERM": open //./pipe/docker_engine: '
+    'The system cannot find the file specified. This error may indicate that the docker daemon is not running.'
+)
+
+
 @pytest.mark.parametrize(
     'kill, line',
     [
@@ -1288,11 +1295,22 @@ async def test_terminate_and_kill_go_through_the_daemon():
         ),
         (CliResult(1, '', '\n'), '[docker] docker kill -s TERM of c0ffee failed: exit 1'),
         (CliResult(0, '', ''), None),
+        (CliResult(1, '', 'Error response from daemon: No such container: c0ffee\n'), None),
+        (
+            CliResult(
+                1, '', 'Error response from daemon: cannot kill container: c0ffee: container c0ffee is not running\n'
+            ),
+            None,
+        ),
+        (
+            CliResult(1, '', f'error during connect: {DAEMON_DOWN}\n'),
+            f'[docker] docker kill -s TERM of c0ffee failed: error during connect: {DAEMON_DOWN}',
+        ),
     ],
-    ids=['refused', 'refused-silently', 'delivered'],
+    ids=['refused', 'refused-silently', 'delivered', 'gone', 'ended', 'daemon-down'],
 )
 async def test_a_signal_is_logged_only_when_the_daemon_refuses_it(monkeypatch, kill, line):
-    """``docker kill`` that fails leaves its reason, or its exit code, in the log; one delivered leaves nothing (#4537)."""
+    """A refused ``docker kill`` logs its reason, or exit code; one delivered, or too late to stop anything, nothing (#4537)."""
     logged = []
     monkeypatch.setattr(dk, 'warning', logged.append)
     cli = FakeCli(wait=CliResult(0, '', ''), kill=kill)
@@ -1303,6 +1321,8 @@ async def test_a_signal_is_logged_only_when_the_daemon_refuses_it(monkeypatch, k
         for _ in range(5):
             await asyncio.sleep(0)
         assert ['kill', '-s', 'TERM', 'c0ffee'] in [call.args for call in cli.calls]
+        # The signal's answer was read: a line left out was left out by the report, not by a report still to come
+        assert not launch._signals
         assert [said for said in logged if 'docker kill' in said] == ([line] if line else [])
     finally:
         gate.set()
