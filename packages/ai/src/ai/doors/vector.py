@@ -29,12 +29,13 @@ the scope's database, named after the collection, with the layout
 ``rocketride_vector`` has always written (C10): the same columns, the same
 HNSW index, and the same setup record (objectId ``schema``, deleted, holding
 the collection's vector size and model name). A collection a node built
-before the door is read by the door unchanged, and the other way round.
+before the door is read by the door unchanged (the node side's limits: :data:`PG_SQL`).
 
 Two dialects, one surface (:class:`VectorBackend`):
 
 - ``postgresql``: pgvector, through psycopg2, connected straight to the
-  target. The statements are ``rocketride_vector``'s (:data:`PG_SQL`).
+  target. The statements are ``store_postgres``'s, ``pgvector_store``'s
+  and the door's own (:data:`PG_SQL`).
 - ``sqlite``: the owner's SQLite file, the one the database door opens. The
   embedding is a little-endian float32 blob, and ``search`` ranks the
   filtered rows with numpy, as pgvector's exact search scores them.
@@ -130,7 +131,7 @@ METRIC_ALIASES = {'inner_product': 'ip'}
 #: The HNSW operator class of each metric: it must match the search operator or Postgres ignores the index.
 OPCLASSES = {'cosine': 'vector_cosine_ops', 'l2': 'vector_l2_ops', 'ip': 'vector_ip_ops'}
 
-#: The width of the chunkId window ``render`` reads (``rocketride_vector``'s ``renderChunkSize``).
+#: The width of the chunkId window ``render`` reads (``store_postgres``'s ``renderChunkSize``).
 RENDER_WINDOW = 32 * 1024 * 1024
 
 #: The most characters one ``render`` page holds: a character is at most 4 bytes of a reply (UTF-8; 12 as two
@@ -271,9 +272,15 @@ _NUMBER_TOO_LARGE = 'a number in the arguments is larger than a 64-bit integer'
 
 # ==== The statements =========================================================
 
-#: The Postgres statements: ``rocketride_vector.py``'s ``SQL_QUERIES`` and ``pgvector_store.py``'s ``SEARCH_SQL``,
-#: but ``search_keyword`` (it gains ``get_documents``'s stable order and an OFFSET) and ``semantic_search_exact``
-#: (its filter and order name pg_catalog's operators). The door's own catalog and lock SQL names every operator,
+#: The Postgres statements: ``store_postgres``'s ``SQL_QUERIES`` and ``pgvector_store.py``'s ``SEARCH_SQL``, but
+#: ``search_keyword`` (it gains ``get_documents``'s stable order and an OFFSET), ``check_collection_exists`` and
+#: ``semantic_search_exact`` (they name pg_catalog's operators, types and tables), and ``render_rows``, the node's
+#: ``render_document`` with each row's id, in id order, so render joins and versions. ``create_collection`` and
+#: :data:`CHUNK_COLUMNS` are the table layout and stay the node's: a collection in the ``public`` schema with a
+#: lower-case name is read unchanged by either, whichever built it. Both look for the table in ``public`` only, and the
+#: node looks for its name as configured, where PostgreSQL and the door fold it to lower case: under a name with
+#: capitals the door reads the collection and the node finds none. The HNSW index, setup-record, drop and
+#: ``SET LOCAL`` statements are the door's own, and so are its catalog and lock SQL, which names every operator,
 #: function and catalog relation in pg_catalog.
 PG_SQL = {
     'check_collection_exists': (
@@ -1628,7 +1635,7 @@ class VectorBackend:
 
     def _where(self, doc_filter: DocFilter) -> Tuple[str, List[Any]]:
         """
-        A ``DocFilter`` as ``('WHERE ...', values)``, or ``('', [])`` (``rocketride_vector``'s ``_convertFilter``).
+        A ``DocFilter`` as ``('WHERE ...', values)``, or ``('', [])`` (``store_postgres``'s ``_convertFilter``).
 
         ``isDeleted`` None or False reads live rows only; True reads both.
         """

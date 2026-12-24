@@ -26,8 +26,9 @@ Tests for ai.doors.vector: the vector door's backend (R7).
 
 The SQLite backend runs for real on a file under ``tmp_path``. The Postgres
 one runs against a live PostgreSQL with pgvector (``RR_TEST_PG_DSN``) and is
-skipped without it; its statements are checked against ``rocketride_vector.py``'s
-own (C10). The SQL cases of the nodes' live suites
+skipped without it; its statements are checked against ``pgvector_store.py``'s
+SEARCH_SQL, and its table layout against store_postgres's in
+``nodes/test/store_postgres/test_table_layout.py``. The SQL cases of the nodes' live suites
 (``test_vector_store_writes_live.py``, ``test_vector_store_listing_live.py``,
 ``test_pgvector_search_live.py``), which no longer run against
 rocketride_vector, are here: their behaviour on both backends.
@@ -1149,6 +1150,28 @@ def test_render_builds_the_text_in_chunk_order(lite):
     assert _call(lite, 'render', collection='none', objectId='a') == empty
     with pytest.raises(ValueError):
         _call(lite, 'render', collection='docs', objectId=None)
+
+
+def _check_rendered_text(backend, collection):
+    """
+    Render answers exactly the document's text: chunkId order, no separator, a missing chunkId skipped.
+
+    store_postgres's render of the same chunks is pinned in nodes/test/test_vector_store_writes_live.py.
+    """
+    texts = [(2, ' three\n'), (0, 'One, '), (5, 'five é😀'), (1, 'two'), (3, '')]
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(
+        backend,
+        'upsert',
+        collection=collection,
+        chunks=[_chunk('a', i, [1, 0], content=text) for i, text in texts] + [_chunk('b', 0, [1, 0], content='other')],
+    )
+    body = _call(backend, 'render', collection=collection, objectId='a')
+    assert (body['text'], body['next']) == ('One, two three\nfive é😀', None)
+
+
+def test_render_joins_the_stored_chunks_in_chunk_order(lite):
+    _check_rendered_text(lite, 'docs')
 
 
 # a 2-byte, a 4-byte (astral, a surrogate pair in JSON's \u escapes), a 3-byte and a 1-byte character
@@ -2693,7 +2716,12 @@ def test_live_pgvector_a_result_over_the_reply_limit_is_refused_as_overflow(live
     assert _call(backend, 'render', collection=collection, objectId='a')['total'] == len(big) * 4
 
 
-# ==== Postgres, live: render's version ========================================
+# ==== Postgres, live: render's text and version ===============================
+
+
+def test_live_pgvector_render_joins_the_stored_chunks_in_chunk_order(live_pgvector):
+    backend, _, collection = live_pgvector
+    _check_rendered_text(backend, collection)
 
 
 def test_live_pgvector_render_version_stays_across_the_pages_of_an_unchanged_object(live_pgvector):
