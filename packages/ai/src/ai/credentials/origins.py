@@ -269,14 +269,24 @@ class KeyGuard:
             row: The row, as the keyring holds it.
 
         Returns:
-            Those fields, in the type's order; none when the update states no destination.
+            Those fields, in the type's order; none when the update states no destination. A field of another
+            credential mode than the row will be in, stated with a value, is one of them: the place it names is
+            not where the key goes (a destination confirmed for the mode the row was in before another write
+            changed it).
         """
         if self.stated is None:
             return ()
         after = self._after(row)
+        mode = after.get(MODE_FIELD)
+        given = dict(self.stated)
         # Stated for the row after the update: read in its mode
-        stated = {**dict(self.stated), MODE_FIELD: after.get(MODE_FIELD)}
-        return tuple(name for name in self.sending if self._compared(stated, name) != self._compared(after, name))
+        stated = {**given, MODE_FIELD: mode}
+        return tuple(
+            name
+            for name in self.sending
+            if self._compared(stated, name) != self._compared(after, name)
+            or (not _blank(given.get(name)) and not in_mode(self.ctype, name, mode))
+        )
 
     def check_destination(self, row: SavedRow) -> None:
         """

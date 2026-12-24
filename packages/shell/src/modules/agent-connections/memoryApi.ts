@@ -247,6 +247,29 @@ function declaredProblem(type: IConnectionType | undefined, kind: string, fields
 }
 
 /**
+ * What a change of credential mode leaves wrong among the secrets the connection would hold, as the server refuses
+ * it: a secret field of another mode still held, or a required key of the new mode not held. A sign-in's grant is
+ * not asked for (a signed-out connection holds none).
+ *
+ * @param type - The connection's type.
+ * @param kind - Its name, for the refusal.
+ * @param fields - The fields after the update, the mode they state among them.
+ * @param secrets - The secret fields the connection would hold after the update.
+ * @returns The refusal, or null when the secrets fit the mode.
+ */
+function modeSecretsProblem(type: IConnectionType | undefined, kind: string, fields: Record<string, unknown>, secrets: Record<string, unknown>): string | null {
+	if (!type?.fields) return null;
+	const leaves = flattenLeaves(type.fields);
+	const selectors = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const chosen = (entry: (typeof leaves)[number]): boolean => entry.under.every(([selector, branch]) => (fields[selector] ?? selectors.get(selector)) === branch);
+	const sealed = leaves.filter((entry) => isFlagged(entry.property, 'secret'));
+	const other = sealed.filter((entry) => !chosen(entry) && !isEmptyValue(secrets[entry.path])).map((entry) => entry.path);
+	if (other.length > 0) return `The ${kind} connection holds ${other.join(', ')}, a field of another credential mode: its own is ${String(fields.credentialMode ?? selectors.get('credentialMode'))}`;
+	const missing = sealed.filter((entry) => chosen(entry) && isFlagged(entry.property, 'required') && isEmptyValue(secrets[entry.path])).map((entry) => entry.path);
+	return missing.length > 0 ? `A ${kind} connection needs ${missing.join(', ')} in secretFields` : null;
+}
+
+/**
  * The names both among the fields and among the secret fields: a secret is never also kept in the clear.
  *
  * @param fields - The non-secret fields.
@@ -430,7 +453,10 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			if (clearRefusal) throw new Error(clearRefusal);
 			const kept = Object.fromEntries(Object.entries(row.secrets).filter(([name]) => !(cleared ?? []).includes(name)));
 			const secretsAfter = changes.secretFields !== undefined || cleared !== undefined ? { ...kept, ...(changes.secretFields ?? {}) } : row.secrets;
-			const refusal = declaredProblem(typeOf(row.connection.type), row.connection.type, changes.fields, changes.secretFields, false) ?? apartProblem(changes.fields ?? row.connection.fields, secretsAfter) ?? (changes.scopes !== undefined ? scopesProblem(typeOf(row.connection.type), row.connection.type, changes.scopes) : null);
+			// A change of credential mode is held to the secrets the connection would then hold, as the server holds it
+			const changesMode = changes.fields !== undefined && changes.fields.credentialMode !== undefined && changes.fields.credentialMode !== row.connection.fields.credentialMode;
+			const modeRefusal = changesMode ? modeSecretsProblem(typeOf(row.connection.type), row.connection.type, changes.fields ?? {}, secretsAfter) : null;
+			const refusal = declaredProblem(typeOf(row.connection.type), row.connection.type, changes.fields, changes.secretFields, false) ?? modeRefusal ?? apartProblem(changes.fields ?? row.connection.fields, secretsAfter) ?? (changes.scopes !== undefined ? scopesProblem(typeOf(row.connection.type), row.connection.type, changes.scopes) : null);
 			if (refusal) throw new Error(refusal);
 			if (changes.name !== undefined) refuseTaken(row.connection.type, row.connection.level, changes.name, row.connection.id);
 			// The revision the editor loaded: a row written since is not written

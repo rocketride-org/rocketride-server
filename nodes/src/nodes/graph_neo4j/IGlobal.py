@@ -76,6 +76,12 @@ _NAME_BEFORE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
+#: How far before a bare ``use`` rule 1 looks, in characters: what makes it a name stands right before it, so the
+#: check reads a bounded window, never the whole statement again for each ``use`` (a statement of thousands of
+#: ``n.use`` would cost the square of its length). A name set further off than this (hundreds of spaces between
+#: ``(`` and ``use``) is read as a clause and refused, the safe direction.
+_NAME_BEFORE_WINDOW = 256
+
 #: After a bare ``use``, what makes it a name: rule 2 of ``_names_a_database``
 _NAME_AFTER = re.compile(r'\s* (?: [:.,)\]};=<>+\-*/%^|\[] | \Z )', re.VERBOSE)
 
@@ -530,6 +536,9 @@ def _names_a_database(query: str) -> bool:
        ``RETURN use``). A ``USE`` clause is followed by its graph: a name, a back-quoted name, a ``(`` or a
        ``$`` parameter.
 
+    Rule 1 reads at most ``_NAME_BEFORE_WINDOW`` characters before the word, so the check stays linear in the
+    statement's length.
+
     Nothing else is read: not where a query part starts, nor the options, ``EXPLAIN``, ``PROFILE``, ``UNION``,
     ``NEXT`` or ``THEN`` before it. So ``USE other``, ``USE(other)``, ``CALL () { USE(other) ...}``,
     ``PROFILE CYPHER 5 USE other``, ``... NEXT USE other`` and ``WITH `n` USE other`` each hold one; and so does a
@@ -544,7 +553,10 @@ def _names_a_database(query: str) -> bool:
     """
     words = _cypher_words(query)
     return any(
-        not (_NAME_BEFORE.search(words, 0, use.start()) or _NAME_AFTER.match(words, use.end()))
+        not (
+            _NAME_BEFORE.search(words, max(0, use.start() - _NAME_BEFORE_WINDOW), use.start())
+            or _NAME_AFTER.match(words, use.end())
+        )
         for use in _BARE_USE.finditer(words)
     )
 

@@ -490,6 +490,43 @@ def test_a_name_use_between_two_words_is_refused_in_doubt_and_back_quoted_it_pas
         node.endGlobal()
 
 
+def test_the_use_check_reads_a_long_statement_in_linear_time(opened):
+    """
+    Thousands of ``n.use`` are checked without reading the statement again for each one.
+
+    Rule 1 looks a bounded window back from each ``use``. Reading from the statement's start each time cost the
+    square of its length: 4,000 expressions took seconds, before any query timeout applies.
+    """
+    import time
+
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes={'neo4j': {'database': ['movies']}})
+    node = _unstarted(ON_CONNECTION, served)
+    node.beginGlobal()
+    try:
+        query = 'MATCH (n) RETURN [' + ', '.join(['n.use'] * 20000) + ']'
+        started = time.perf_counter()
+        node.check_databases(query)
+        assert time.perf_counter() - started < 2.0
+        # A clause after all of them is still found
+        with pytest.raises(CredentialRefused, match='names its database'):
+            node.check_databases(query + ' UNION USE other MATCH (m) RETURN m')
+    finally:
+        node.endGlobal()
+
+
+def test_a_name_set_further_before_use_than_the_check_looks_is_refused_in_doubt(opened):
+    """What makes ``use`` a name stands right before it; past the window the word reads as a clause, the safe way."""
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes={'neo4j': {'database': ['movies']}})
+    node = _unstarted(ON_CONNECTION, served)
+    node.beginGlobal()
+    try:
+        node.check_databases('MATCH (' + ' ' * 200 + 'use other) RETURN 1')
+        with pytest.raises(CredentialRefused, match='names its database'):
+            node.check_databases('MATCH (' + ' ' * 300 + 'use other) RETURN 1')
+    finally:
+        node.endGlobal()
+
+
 def test_a_connection_that_allows_every_database_does_not_check_statements(opened):
     served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes=ALL)
     node = _unstarted(ON_CONNECTION, served)
