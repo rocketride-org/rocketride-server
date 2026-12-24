@@ -37,6 +37,7 @@ from ai.account.server_bus import (
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_PUBLISHER,
     TOPIC_HOLDS_RELEASE_TEAM,
+    TOPIC_HOLDS_RELEASE_VERSION,
     TARGET_KEY_LENGTH,
     TOPICS,
     MemoryServerBus,
@@ -118,6 +119,7 @@ def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
     assert TOPIC_CREDENTIALS_CHANGED == 'credentials.changed'
     assert TOPIC_HOLDS_RELEASE_DEPLOYMENT == 'holds.release_deployment'
     assert TOPIC_HOLDS_RELEASE_TEAM == 'holds.release_team'
+    assert TOPIC_HOLDS_RELEASE_VERSION == 'holds.release_version'
     assert TOPIC_HOLDS_RELEASE_ORG == 'holds.release_org'
     assert TOPIC_HOLDS_RELEASE_PUBLISHER == 'holds.release_publisher'
     assert TOPIC_DOORS_RETIRE_TARGET == 'doors.retire_target'
@@ -135,6 +137,8 @@ def test_the_topics_are_a_closed_set_each_carrying_its_ids_only():
             'subject_key': 64,
         },
         TOPIC_HOLDS_RELEASE_DEPLOYMENT: {'org_id': bound, 'team_id': bound, 'project_id': bound},
+        # A deleted version: its runs end on every process
+        TOPIC_HOLDS_RELEASE_VERSION: {'org_id': bound, 'project_id': bound, 'version': bound},
         TOPIC_HOLDS_RELEASE_TEAM: {'org_id': bound, 'team_id': bound},
         TOPIC_HOLDS_RELEASE_ORG: {'org_id': bound},
         TOPIC_HOLDS_RELEASE_PUBLISHER: {'user_id': bound},
@@ -167,6 +171,9 @@ RELEASES = [
         TOPIC_HOLDS_RELEASE_DEPLOYMENT,
         {'org_id': 'org-1', 'team_id': '=team/team-1', 'project_id': 'docBrain'},
         id='deployment',
+    ),
+    pytest.param(
+        TOPIC_HOLDS_RELEASE_VERSION, {'org_id': 'org-1', 'project_id': 'acme.docBrain', 'version': '2'}, id='version'
     ),
     pytest.param(TOPIC_HOLDS_RELEASE_TEAM, {'org_id': 'org-1', 'team_id': 'team-1'}, id='team'),
     pytest.param(TOPIC_HOLDS_RELEASE_ORG, {'org_id': 'org-1'}, id='org'),

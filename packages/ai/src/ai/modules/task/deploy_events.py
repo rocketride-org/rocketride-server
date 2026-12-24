@@ -67,6 +67,7 @@ from ai.account.server_bus import (
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_PUBLISHER,
     TOPIC_HOLDS_RELEASE_TEAM,
+    TOPIC_HOLDS_RELEASE_VERSION,
     ServerBusError,
     server_bus,
 )
@@ -258,6 +259,47 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
         TOPIC_HOLDS_RELEASE_DEPLOYMENT,
         {'org_id': org_id, 'team_id': team_id, 'project_id': project_id},
         f'{team_id}/{project_id}',
+    )
+
+
+async def release_version_holds(server: Any, org_id: str, project_id: str, version: int) -> None:
+    """After a version of a pipeline was deleted: release the holds of every run of that version, in every server process.
+
+    The delete door calls it once the registry let the version go (never
+    before: a refused delete releases nothing). A run of a deleted version
+    is the kill switch's to end, as a disabled or removed deployment's is
+    (``release_deployment_holds``): a run a call named ``:<version>`` for,
+    a caller's run still on it after a newer version was published, and a
+    run Run now or a schedule started of it, on every rung. Its open
+    requests are cut, their openers told why, and a later request by its id
+    finds no run; a call by name looks the rung up again.
+
+    This process releases first (``TaskServer.release_version_holds``,
+    which stamps the version deleted so a run of it registered meanwhile is
+    refused on its next request); then the release is published on the
+    server bus (``TOPIC_HOLDS_RELEASE_VERSION``) for every other process.
+    A deleted version is never served again and its number is never given
+    out again, so a late or repeated message releases nothing that should
+    stay. Best-effort like every deploy event: a failure is logged and
+    never raised into the delete.
+
+    Args:
+        server: The task server, or None in a process with none (nothing is
+            held here; the other processes are still told).
+        org_id: The pipeline's org.
+        project_id: Its registry name (``developerId.pipeId``).
+        version: The deleted version.
+    """
+    if server is not None:
+        try:
+            await server.release_version_holds(org_id, project_id, version)
+        except Exception as e:
+            error(f'[DEPLOY] {project_id} v{version}: releasing the holds of the deleted version failed: {e}')
+    await _publish_release(
+        server,
+        TOPIC_HOLDS_RELEASE_VERSION,
+        {'org_id': org_id, 'project_id': project_id, 'version': str(version)},
+        f'{project_id} v{version}',
     )
 
 

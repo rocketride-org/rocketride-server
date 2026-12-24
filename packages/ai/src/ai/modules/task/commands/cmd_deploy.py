@@ -105,7 +105,12 @@ from ai.common.list_rows import paginate_rows, split_range_suffix
 from .artifact_check import look_at_rung, require_not_overtaken, require_whole_artifact
 from .. import connection_uses
 from ..address import validate_component_ids, validate_segment
-from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
+from ..deploy_events import (
+    broadcast_deploy_changed,
+    broadcast_review_state,
+    release_deployment_holds,
+    release_version_holds,
+)
 from ..deployment_failures import FAILURE_ACTION
 from ..types import SessionChanged, require_standing, session_standing, standing_holds
 
@@ -1265,6 +1270,14 @@ class DeployCommands(_DeployBase):
         sibling content dir, the registry entry — leaving the history's
         deploy line plus a delete line; the number is never reused.
 
+        Every run of the deleted version then ends, in every server process
+        (``release_version_holds``): one a call named ``:<version>`` for, a
+        caller's run still on it after a newer version was published, one
+        Run now or a schedule started. Nothing pins the version, so no
+        published name stops answering; a call by name looks its rung up
+        again. A delete whose files could not all be removed after the
+        registry let the version go still ends them: the version is gone.
+
         Permission: the deploy permission on the artifact's org, i.e. the
         gate ``add`` applies — ``task.control`` on at least one membership
         team (an org admin holds it on every team). Deleting is destructive
@@ -1284,7 +1297,16 @@ class DeployCommands(_DeployBase):
         # replaced theirs meanwhile, and that session gets no reply
         standing, actor = self._session_snapshot()
 
-        body = await account.deployments_delete_version(org_id, project_id, version, actor)
+        try:
+            body = await account.deployments_delete_version(org_id, project_id, version, actor)
+        except Exception:
+            # Refused (a pin, a review, a build), or its files failed after the registry let the version go: only the
+            # second ended the version, and the registry no longer lists it then
+            if await self._version_gone(org_id, project_id, version):
+                await release_version_holds(self._server, org_id, project_id, version)
+            raise
+        # Its runs end before anyone is told, as a disable's and a remove's do
+        await release_version_holds(self._server, org_id, project_id, version)
         await account.audit(
             actor['userId'],
             'deploy',
@@ -1292,12 +1314,32 @@ class DeployCommands(_DeployBase):
             request_data={'projectId': project_id, 'version': version},
             org_id=org_id,
         )
-        # Registry rails re-fetch on the org-scoped signal (nothing served
-        # the version, so there is no hold to release and no scheduler row)
+        # Registry rails re-fetch on the org-scoped signal (no publication
+        # points at the version, so there is no scheduler row)
         await self._notify_deploy_changed(org_id, '', project_id, 'delete')
         self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         body = {**body, 'orgId': org_id}
         return self.build_response(request, body=body)
+
+    async def _version_gone(self, org_id: str, project_id: str, version: int) -> bool:
+        """
+        Whether the registry no longer lists ``version`` of ``project_id``: a delete that failed after its commit.
+
+        Args:
+            org_id: The pipeline's org.
+            project_id: Its registry name.
+            version: The version a delete failed on.
+
+        Returns:
+            True when the registry's versions were read and ``version`` is not among them; False when it is, or when
+            they could not be read (nothing is ended on a guess).
+        """
+        try:
+            rows = await account.deployments_versions(org_id, project_id)
+        except Exception as e:  # noqa: BLE001 - an unreadable registry ends no run
+            debug(f'[DEPLOY] {project_id} v{version}: the versions could not be read after a failed delete: {e}')
+            return False
+        return version not in {row.get('version') for row in rows or [] if isinstance(row, dict)}
 
     # =========================================================================
     # READS
