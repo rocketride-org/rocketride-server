@@ -372,24 +372,30 @@ def own_definition(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def summary_record(node: Dict[str, Any]) -> Dict[str, Any]:
+def summary_record(node: Dict[str, Any], upload: bool = False) -> Dict[str, Any]:
     """
     The summary and the credential declaration of an uploaded node, for its rail row.
 
     Computed from the row's own ``services`` and ``icons``, as the engine expands the node's own definition
-    (``ai.common.node_summary``). A blocking engine call.
+    (``ai.common.node_summary``). With ``upload``, that same expansion is also held to the rules every validate and
+    start apply (:func:`_check_upload_rules`): the upload door asks for them, a listing of stored rows does not, so
+    a stored row never drops out of the list. A blocking engine call.
 
     Args:
         node: The version's ``metadata.node`` (``inspect_package``'s result).
+        upload: The version is being uploaded: refuse a definition the server would refuse at every validate
+            and start.
 
     Returns:
         ``{summary}``, with ``declaration`` when the definition's credentials block declares a form.
 
     Raises:
-        NodePackageInvalid: The row holds no definition of the node's own protocol, or the engine refuses it.
+        NodePackageInvalid: The row holds no definition of the node's own protocol, the engine refuses it, or
+            (with ``upload``) it breaks one of the upload rules.
     """
-    from ai.common.node_summary import declaration_of, summary_from_definition
+    from ai.common.node_summary import declaration_of, engine_entry, summary_of
 
+    node_id = node.get('nodeId')
     definition = own_definition(node)
     if definition is None:
         raise NodePackageInvalid(f'The package defines no service of protocol {node.get("nodeId")}://')
@@ -397,14 +403,375 @@ def summary_record(node: Dict[str, Any]) -> Dict[str, Any]:
     icon = definition.get('icon')
     icon_svg = icons.get(icon) if isinstance(icon, str) else None
     try:
-        summary = summary_from_definition(definition, icon_svg if isinstance(icon_svg, str) else None)
+        entry = engine_entry({key: value for key, value in definition.items() if key != 'icon'})
+        summary = summary_of(entry, icon_svg if isinstance(icon_svg, str) else None)
     except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal
-        raise NodePackageInvalid(f'The engine refuses the definition of {node.get("nodeId")}: {e}') from None
+        raise NodePackageInvalid(f'The engine refuses the definition of {node_id}: {e}') from None
+    if upload:
+        name = next(key for key, value in node['services'].items() if value is definition)
+        checked = _checked_as(definition, 'upload')
+        if checked is not definition:
+            # The engine lists its own entry for a node it has: the upload's own definition is expanded under its
+            # stand-in name, so the rules read what was uploaded
+            try:
+                entry = engine_entry({key: value for key, value in checked.items() if key != 'icon'})
+            except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal
+                raise NodePackageInvalid(f'The engine refuses the definition of {node_id}: {e}') from None
+        _check_upload_rules(name, str(node_id or ''), checked, entry)
     record: Dict[str, Any] = {'summary': summary}
     declaration = declaration_of(definition)
     if declaration is not None:
         record['declaration'] = declaration
     return record
+
+
+class CredentialFormDiffers(NodePackageInvalid):
+    """The engine refuses a declared credential form: a node the server serves declares its type otherwise."""
+
+
+#: Added to validate's refusal of a type no node the server serves declares, where an audience is pointed at a
+#: version that declares it: how such a type comes in
+NEW_TYPE_HINT = (
+    '. A new credential type comes in only when a version that declares it is pointed at `@public` on the '
+    "platform's organization: upload it with no target, or with deployTo '@public', and point `@public` at it first"
+)
+
+
+async def upload_record(node: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    :func:`summary_record` for an upload, with the platform's declarations read as a validate reads them.
+
+    The rail is read first for a type the server does not hold (:func:`read_credential_types`). A form that differs
+    from the one held is compared again after one more read: another server may have changed the platform's form
+    of the type since this one read it. That read shares the bound of an unknown type's
+    (``node_store.read_again``), so a differing form reads the rail at most once in ``UNKNOWN_TYPE_READ_SECONDS``;
+    a form that matches reads nothing. The engine calls run on a worker thread.
+
+    Args:
+        node: The version's ``metadata.node`` (``inspect_package``'s result).
+
+    Returns:
+        As :func:`summary_record`.
+
+    Raises:
+        NodePackageInvalid: As :func:`summary_record` with ``upload``.
+    """
+    from ai.modules.task import node_store
+
+    await read_credential_types(own_definition(node))
+    try:
+        return await asyncio.to_thread(summary_record, node, True)
+    except CredentialFormDiffers:
+        if not await node_store.read_again(f'an uploaded credential form of {node.get("nodeId")} differs'):
+            raise
+    return await asyncio.to_thread(summary_record, node, True)
+
+
+async def read_credential_types(definition: Optional[Dict[str, Any]]) -> None:
+    """
+    Before a node's credential type is checked, read the platform's declarations again when the type the definition
+    names is not one the server holds.
+
+    A seed or another server may have written a platform node of the type since this server read the rail: a
+    request that resolves such a node reads it again, and so does the upload and the pointing of an audience at a
+    version, the same way (``node_store._learn_types``: requests that meet a type together share one read, at most
+    one in ``UNKNOWN_TYPE_READ_SECONDS``, and none before the server's first read). After a read that failed, the
+    declarations held may be stale, and a form is compared only with ones read since (:func:`_check_credentials`):
+    a definition that declares one reads the rail now, so a check made once the rail answers again is made.
+    Never raises.
+
+    Args:
+        definition: The node's own definition (``own_definition``), or its version's ``declaration``.
+    """
+    from ai.common.node_summary import declaration_of
+    from ai.modules.task import node_store
+
+    if definition is None or 'credentials' not in definition:
+        return
+    if node_store.unavailable() and declaration_of(definition) is not None:
+        await node_store.refresh_declarations()
+        return
+    nodes = [{'definition': definition, 'entry': None}]
+    try:
+        # The server's table may ask the engine: off the event loop, as the upload's other engine calls are
+        unknown = await asyncio.to_thread(node_store._unknown_types, nodes)
+    except Exception:  # noqa: BLE001 - the caller's own check of the type answers for it
+        return
+    if unknown:
+        await node_store._learn_types(nodes)
+
+
+def _checked_as(definition: Dict[str, Any], suffix: str) -> Dict[str, Any]:
+    """
+    The definition as the engine is handed it to check: under ``<provider>.<suffix>`` when the engine has the node
+    itself (one started ``--nodes=<folder>``), which refuses a custom service of a registered provider and lists
+    its own entry for it. Under that name it is held to the registered node's form of its type, as any other node
+    is; otherwise the definition itself.
+    """
+    from rocketlib import getServiceDefinition
+
+    from ai.common.node_summary import provider_of
+
+    provider = provider_of(definition)
+    if not provider or getServiceDefinition(provider) is None:
+        return definition
+    return {**definition, 'protocol': f'{provider}.{suffix}://'}
+
+
+async def check_credential_audience(node: Any, version: Optional[int], public: bool) -> None:
+    """
+    Refuse pointing an audience at a node version whose credential form that audience's validate would not read.
+
+    Validate, start and the connections API serve the credential types the platform's public nodes declare, for
+    every caller (``credential_types``), and a binding to ``@public`` on the platform's org makes the server read
+    them again. So:
+
+    - ``public`` (``@public`` on the platform's org): the version's form is compared with the other platform
+      nodes' of its type, as it will be served beside them; the node's own public form gives way to it, and a type
+      no other node declares comes in.
+    - any other audience: the type is one the server already serves, and the version's form is the one served,
+      the node's own public version's included (``<node>.public`` in the engine's sentence).
+
+    A version whose credentials block declares no form (none, or a reference) is not checked here. The rail is read
+    first for a type the server does not hold, and a form that differs is compared again after one bounded read,
+    as at upload (:func:`upload_record`).
+
+    Args:
+        node: The version's ``metadata.node`` (its ``declaration``).
+        version: The version, or None for one an upload is about to store.
+        public: The audience is ``@public`` on the platform's org.
+
+    Raises:
+        NodePackageInvalid: The audience's validate would refuse the version's type or read another form of it.
+    """
+    from ai.modules.task import node_store
+
+    declaration = node.get('declaration') if isinstance(node, dict) else None
+    if not isinstance(declaration, dict) or not isinstance(declaration.get('credentials'), dict):
+        return
+    node_id = str(node.get('nodeId') or '')
+    label = node_id if version is None else f'{node_id} v{version}'
+    await read_credential_types(declaration)
+    try:
+        await asyncio.to_thread(_check_audience, node_id, label, declaration, public)
+        return
+    except CredentialFormDiffers:
+        if not await node_store.read_again(f'the credential form of {label} differs'):
+            raise
+    await asyncio.to_thread(_check_audience, node_id, label, declaration, public)
+
+
+def _check_audience(node_id: str, label: str, declaration: Dict[str, Any], public: bool) -> None:
+    """:func:`check_credential_audience`'s blocking part, against the declarations as last read."""
+    from rocketlib import getCredentialTypes
+
+    from ai.common.node_summary import provider_of
+    from ai.credentials.credential_types import credential_types
+    from ai.modules.task import node_store
+    from ai.modules.task.task_credentials import credential_decl, declared_wrongly
+
+    known, served = node_store.declarations()
+    if not known or node_store.unavailable():
+        reason = node_store.unavailable() or 'they have not been read yet'
+        raise NodePackageInvalid(
+            f"The credential form of {label} cannot be checked: the server's node credential types are not known "
+            f'({reason}); try again later'
+        )
+    kind = declaration['credentials'].get('type')
+    same = [
+        other
+        for other in served
+        if isinstance(other.get('credentials'), dict) and other['credentials'].get('type') == kind
+    ]
+    own = [other for other in same if provider_of(other) == node_id.lower()]
+    compared = [other for other in same if other not in own]
+    # The node's own public version: the form this one replaces on @public; anywhere else still the form every
+    # validate reads, so compared as another node, under a name of its own
+    named = f'{node_id}.public'
+    if own and not public:
+        compared.append({**own[0], 'protocol': f'{named}://'})
+    try:
+        getCredentialTypes(compared + [_checked_as(declaration, 'version')])
+    except Exception as e:  # noqa: BLE001 - the engine's sentence names both nodes and how they differ
+        public_one = (
+            f' ({named} is its version on `@public`, whose form every validate reads)' if named in str(e) else ''
+        )
+        raise CredentialFormDiffers(f'The engine refuses the credential form of {label}: {e}{public_one}') from None
+    if public:
+        return
+    # Validate's own refusal of a type the server does not serve
+    try:
+        credential_decl({'credentials': {'type': kind}}, None)
+    except ValueError as e:
+        message = declared_wrongly(node_id, e)
+        table = credential_types()
+        # A type no node the server serves declares (not one the engine left out of the table for a reason)
+        if kind not in table and table.refusal(kind) is None:
+            message += NEW_TYPE_HINT
+        raise NodePackageInvalid(message) from None
+
+
+# The longest pattern a refusal may show in place of a sentence, as the node tests hold every shipped node to it
+# (nodes/test/test_schema_patterns.py): past it, a leaf says its form in words with patternDescription
+PATTERN_READABLE_LENGTH = 80
+
+
+def _check_upload_rules(name: str, node_id: str, definition: Dict[str, Any], entry: Dict[str, Any]) -> None:
+    """
+    Refuse an uploaded node whose own definition the server would refuse at every validate and start.
+
+    An uploaded node has no build and runs no node test, so the upload holds its definition to what those hold a
+    shipped node to: each field's ``pattern`` compiles, one over ``PATTERN_READABLE_LENGTH`` characters has a
+    ``patternDescription``, and a field's ``reserved`` rule has its values and its sentence; a credentials block
+    keeps the loader's rules that need the node's schema (``task_credentials.credential_decl``: what ``when``
+    names, the scopes, ``needs``, ``matches``), and a form it declares is the one the platform's other nodes of its
+    type declare, which the engine compares. Which audience may serve its type is checked when one is pointed at
+    the version (:func:`check_credential_audience`).
+
+    Args:
+        name: The services file the definition is in.
+        node_id: The node's id.
+        definition: The definition of the node's own protocol (``own_definition``), under its stand-in name where
+            the engine has the node itself (:func:`_checked_as`).
+        entry: That definition as the engine expanded it, for the rules read against the node's schema.
+
+    Raises:
+        NodePackageInvalid: The definition breaks one of these rules; the message names it.
+    """
+    _check_field_rules(name, entry)
+    if 'credentials' in definition:
+        schema = {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}
+        _check_credentials(node_id, definition, schema)
+
+
+def _check_field_rules(name: str, entry: Dict[str, Any]) -> None:
+    """
+    Refuse a field rule that would check nothing, or answer with a wall of regex (``_check_upload_rules``).
+
+    Each rule is read on the fields as the engine resolved them (``entry``), where every validate reads one
+    (``rocketlib.reserved_problems``, a field's ``pattern``): a field declared in place in ``properties`` has one, a
+    field takes the rules of its ``base`` merged with its own, and the fields of the credential form are fields too.
+    A value that only looks like a rule (a list setting's default, a test case's config) is none.
+    """
+    from rocketlib.config import _reserved_rule
+
+    for key, descriptor in _field_descriptors(entry):
+        pattern = descriptor.get('pattern')
+        if isinstance(pattern, str):
+            try:
+                re.compile(pattern)
+            # Past Python's own limits (a repeat count over its maximum, groups nested past the recursion limit,
+            # flags that exclude each other) the compiler raises other errors than re.error: refused all the same
+            except (re.error, ValueError, OverflowError, RecursionError) as e:
+                raise NodePackageInvalid(
+                    f'{name}: the pattern on "{key}" does not compile ({e}), so it would check nothing'
+                ) from None
+            says = descriptor.get('patternDescription')
+            if len(pattern) > PATTERN_READABLE_LENGTH and not (isinstance(says, str) and says):
+                raise NodePackageInvalid(
+                    f'{name}: the pattern on "{key}" is {len(pattern)} characters, which a refusal would quote '
+                    'whole: give the leaf a patternDescription saying its form in words ("must be ...")'
+                )
+        # With rocketlib's predicate: an enum value may be named "reserved"
+        if 'reserved' in descriptor and _reserved_rule(descriptor) is None:
+            raise NodePackageInvalid(
+                f'{name}: the reserved rule on "{key}" needs "values" (the values it may not take) and "message" '
+                '(the sentence that says so), or it checks nothing'
+            )
+
+
+def _field_descriptors(entry: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+    """
+    Every field of a definition as the engine resolved it, as (key, descriptor): its ``properties`` and its
+    credential form's, and in each the fields of its ``item``/``items``, of its ``properties`` and of its enum's
+    branches. An enum's mapping and its branches are values, not fields, and so is a ``default``; a field with no
+    name of its own is named by the one that holds it.
+    """
+    found: List[Tuple[str, Dict[str, Any]]] = []
+
+    def fields(holder: Any, key: str) -> None:
+        if isinstance(holder, dict):
+            for member, descriptor in holder.items():
+                field(str(member), descriptor)
+        elif isinstance(holder, list):
+            for descriptor in holder:
+                field(key, descriptor)
+
+    def field(key: str, descriptor: Any) -> None:
+        if not isinstance(descriptor, dict):
+            return
+        key = str(descriptor.get('name') or key)
+        found.append((key, descriptor))
+        for member in ('item', 'items'):
+            item = descriptor.get(member)
+            if isinstance(item, dict):
+                field(key, item)
+            else:
+                fields(item, key)
+        fields(descriptor.get('properties'), key)
+        enum = descriptor.get('enum')
+        for branch in enum.values() if isinstance(enum, dict) else ():
+            if isinstance(branch, dict):
+                fields(branch.get('properties'), key)
+
+    fields(entry.get('properties'), '')
+    credentials = entry.get('credentials')
+    if isinstance(credentials, dict):
+        fields(credentials.get('properties'), '')
+    return found
+
+
+def _check_credentials(node_id: str, definition: Dict[str, Any], schema: Dict[str, Any]) -> None:
+    """
+    Refuse a credentials block the server's loader rules or the platform's other forms of its type refuse.
+
+    A form the block declares is compared with the platform's other nodes of its type, as it would be served beside
+    them; the node's own public version is left out, since a version pointed at ``@public`` replaces it, and is
+    compared when another audience is pointed at the version (:func:`check_credential_audience`). The loader's
+    rules then read the type as that comparison resolved it, so a type only this node declares is stored, and is
+    refused only where an audience would not serve it.
+    """
+    from rocketlib import IJson, getCredentialTypes
+
+    from ai.common.node_summary import declaration_of, provider_of
+    from ai.credentials.credential_types import CredentialTypes
+    from ai.modules.task import node_store
+    from ai.modules.task.task_credentials import credential_decl, declared_wrongly
+
+    # A form the block declares: the type's form as the platform's nodes of it declare it, with this one among
+    # them, as a run will read it. The server's engine has none of those nodes, so they are passed to it
+    types: Optional[CredentialTypes] = None
+    schemas: Optional[Dict[str, Any]] = None
+    declaration = declaration_of(definition)
+    if declaration is not None:
+        known, served = node_store.declarations()
+        # Also after a read that failed: the declarations held are those of an earlier read, and a platform node
+        # written since would not be compared. A node that declares no form reads none, and is not held back
+        if not known or node_store.unavailable():
+            reason = node_store.unavailable() or 'they have not been read yet'
+            raise NodePackageInvalid(
+                f"The credential form of {node_id} cannot be checked: the server's node credential types are not "
+                f'known ({reason}); upload it again later'
+            )
+        kind = definition['credentials'].get('type')
+        same = [
+            other
+            for other in served
+            if isinstance(other.get('credentials'), dict)
+            and other['credentials'].get('type') == kind
+            and provider_of(other) != node_id.lower()
+        ]
+        try:
+            found = getCredentialTypes(same + [declaration])
+        except Exception as e:  # noqa: BLE001 - the engine's sentence names both nodes and how they differ
+            raise CredentialFormDiffers(f'The engine refuses the credential form of {node_id}: {e}') from None
+        schemas = IJson.toDict(found)
+        types = CredentialTypes.from_mapping(schemas)
+    # A reference: against the types the server serves, as every validate and start reads them
+    try:
+        credential_decl(definition, schema, types, schemas)
+    except ValueError as e:
+        raise NodePackageInvalid(declared_wrongly(node_id, e)) from None
 
 
 def _text(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> str:

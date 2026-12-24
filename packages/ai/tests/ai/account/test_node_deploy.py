@@ -398,9 +398,9 @@ async def test_an_upload_is_refused_when_the_session_changes_while_the_node_is_c
     if read == 'summary_record':
         real_summary = node_deploy.summary_record
 
-        def replaced_summary(node):
+        def replaced_summary(node, *rules):
             _replace_with_a_member_who_may_not_publish(conn)
-            return real_summary(node)
+            return real_summary(node, *rules)
 
         monkeypatch.setattr(node_deploy, 'summary_record', replaced_summary)
     else:

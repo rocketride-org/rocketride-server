@@ -168,7 +168,9 @@ Each entry is one of:
   itself. **A pattern longer than 80 characters must have one** — the database
   nodes' scope pattern is 737 characters, and a wall of regex is a worse answer
   than none — and `nodes/test/test_schema_patterns.py` fails a leaf that breaks
-  this rule. Write it to follow the field's name, as the message is built that
+  this rule. An uploaded node runs no node test, so the upload refuses it
+  instead, and also refuses a pattern that does not compile (which would check
+  nothing). Write it to follow the field's name, as the message is built that
   way: `"patternDescription": "must be @org (the default), @team, ..."` is read
   as `"scope" must be @org (the default), @team, ...`.
 
@@ -221,7 +223,8 @@ Each entry is one of:
   its own validator and at each call, all through `rocketlib.reserved_problems`.
   So one list and one sentence serve all three. Whole-pipeline validate with no
   source checks it on no node and says so; publish checks the nodes every
-  source of the pipeline reaches.
+  source of the pipeline reaches. A field's declaration without a non-empty
+  `values` list and a `message` checks nothing; a node upload refuses it.
 - **Enum** — `"enum": [["value", "Label"], ...]`.
 - **Enum with property sets** — when different values expose different
   sub-properties, `"enum"` is an object keyed by value instead of an array:
@@ -432,19 +435,34 @@ that go with it: a host, a port, a user) is a field of that type's form:
 The node declares the type's form itself, in the same block. Every node that
 names the same type declares the same form: the same fields, defined the same
 and listed in the same order, and the same label, description and `"oneOf"`
-groups. Nothing is merged: the engine refuses two forms of one type that
-differ in any of these, naming both nodes and how they differ. Write the label
-and description out in each form: a form without a label takes its node's
-title, which differs between nodes. Two such forms among the folders the
-engine walks stop the engine's start, and with it the server's: the message
-names both folders. An operator removes or corrects the folder the message
-names (an unmarked folder left in `nodes/` by an install included). A node the
-server does not carry (one it knows from the node rail) is held to the form of
-the server's own nodes of its type: one whose form differs is refused, and only
-that node is unavailable. A field's short name is what the node reads from the
-fields it is handed. The type is pinned in several tests, and a change that
-misses one fails the gate. Change a type, or convert a node onto a new one, in
-one pass over:
+groups. Nothing is merged: the engine refuses two forms of one type that differ
+in any of these, naming both nodes and how they differ. Write the label and
+description out in each form: a form without a label takes its node's title,
+which differs between nodes. Two such forms among the folders the engine walks
+stop the engine's start, and with it the server's: the message names both
+folders. An operator removes or corrects the folder the message names (an
+unmarked folder left in `nodes/` by an install included). A node the server
+does not carry (one it knows from the node rail) is held to the form of the
+server's own nodes of its type: one whose form differs is refused, and only
+that node is unavailable. A node upload compares the form with those of the
+platform's other nodes of its type and refuses one that differs, with the
+engine's sentence; it also refuses a block that breaks a rule a validation
+reads against the node's own settings (what `when` names, a scope's field). On
+a server started `--nodes=<folder>` that already has the node, the upload is
+checked under the name `<node>.upload`, against the folder's form. Validate,
+start and the connections API serve the types the platform's public nodes
+declare, for every caller, so a type is checked again when a version is pointed
+at an audience (on the upload's `deployTo`, `deploy`, or `enable` of a disabled
+`@public`). Pointing `@public` on the platform's organization at a version
+holds its form to the platform's other nodes of its type and brings in a type
+no other node declares: that binding makes the server read the declarations
+again. Any other audience takes the version only when its type is served
+already, in the form served, which for the node's own type is the form of its
+version on `@public` (named `<node>.public` in the refusal). So a node with a
+new type can be uploaded with no target and published to `@public` later. A
+field's short name is what the node reads from the fields it is handed.
+The type is pinned in several tests, and a change that misses one fails the
+gate. Change a type, or convert a node onto a new one, in one pass over:
 
 1. The node's own `"credentials"` block, and every other node's block that names
    the same type. A type exists only while some node declares its form.
