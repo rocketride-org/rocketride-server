@@ -88,17 +88,21 @@ Blocking happens silently from the pipeline's point of view: downstream nodes si
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `allowed_topics` | `array` | **Allowed topics**<br/>If set, input must contain at least one of these keywords |  |
-| `blocked_topics` | `array` | **Blocked topics**<br/>Keywords for topics that should be rejected |  |
-| `enable_content_safety` | `boolean` | **Enable content safety check**<br/>Detect harmful or unsafe content in output | `true` |
-| `enable_hallucination_check` | `boolean` | **Enable hallucination check**<br/>Verify that output claims are grounded in source documents | `false` |
-| `enable_pii_detection` | `boolean` | **Enable PII detection**<br/>Detect personal identifiable information (emails, phones, SSNs, credit cards) in output | `true` |
-| `enable_prompt_injection` | `boolean` | **Enable prompt injection detection**<br/>Detect and flag prompt injection attempts in input | `true` |
-| `expected_format` | `string` | **Expected output format**<br/>Validate that output matches this format (empty = no check) | `""` |
-| `guardrails.profile` | `string` | **Profile**<br/>Guardrails profile | `"basic"` |
-| `max_input_length` | `number` | **Max input length (chars)**<br/>Maximum character count for input text (0 = no limit) | `0` |
-| `max_tokens_estimate` | `number` | **Max tokens (estimate)**<br/>Maximum estimated token count for input text (0 = no limit) | `0` |
-| `policy_mode` | `string` | **Policy mode**<br/>How to handle violations: block (reject), warn (log + continue), log (silent) | `"warn"` |
+| `profile` | `string (selector)` | **Profile**<br/>Guardrails profile<br/>One of: `basic`, `strict`, `custom` | `"basic"` |
+| `basic.policy_mode` | `string` | **Policy mode**<br/>How to handle violations: block (reject), warn (log + continue), log (silent) | `"warn"` |
+| `strict.policy_mode` | `string` | **Policy mode**<br/>How to handle violations: block (reject), warn (log + continue), log (silent) | `"block"` |
+| `strict.max_tokens_estimate` | `integer` | **Max tokens (estimate)**<br/>Maximum estimated token count for input text (0 = no limit) | `4096` |
+| `strict.expected_format` | `string` | **Expected output format**<br/>Validate that output matches this format (empty = no check) | `""` |
+| `custom.policy_mode` | `string` | **Policy mode**<br/>How to handle violations: block (reject), warn (log + continue), log (silent) | `"warn"` |
+| `custom.enable_prompt_injection` | `boolean` | **Enable prompt injection detection**<br/>Detect and flag prompt injection attempts in input | `true` |
+| `custom.enable_content_safety` | `boolean` | **Enable content safety check**<br/>Detect harmful or unsafe content in output | `true` |
+| `custom.enable_pii_detection` | `boolean` | **Enable PII detection**<br/>Detect personal identifiable information (emails, phones, SSNs, credit cards) in output | `true` |
+| `custom.enable_hallucination_check` | `boolean` | **Enable hallucination check**<br/>Verify that output claims are grounded in source documents | `true` |
+| `custom.max_input_length` | `integer` | **Max input length (chars)**<br/>Maximum character count for input text (0 = no limit) | `0` |
+| `custom.max_tokens_estimate` | `integer` | **Max tokens (estimate)**<br/>Maximum estimated token count for input text (0 = no limit) | `0` |
+| `custom.expected_format` | `string` | **Expected output format**<br/>Validate that output matches this format (empty = no check) | `""` |
+| `custom.blocked_topics` | `array<string>` | **Blocked topics**<br/>Keywords for topics that should be rejected | `[]` |
+| `custom.allowed_topics` | `array<string>` | **Allowed topics**<br/>If set, input must contain at least one of these keywords | `[]` |
 
 ## Source
 

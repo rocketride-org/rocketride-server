@@ -1,3 +1,7 @@
+---
+description: "The five tools the RocketRide HTTP MCP server lists (search, execute_read, execute_write, execute_destructive and upload_file) and the function and result shapes the RocketRide agent skills rely on."
+---
+
 # MCP tool contract
 
 This file lists the names and shapes these skills rely on when they use the RocketRide HTTP MCP

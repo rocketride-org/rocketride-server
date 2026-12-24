@@ -70,15 +70,14 @@ On the `image` lane, for each still it extracts:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `media_inspect.chunk_kb` | `number` | **Stream chunk size (KB)** | `1024` |
-| `media_inspect.event_type` | `string` | **Name of the progress event this pipeline emits** | `"media_inspect"` |
-| `media_inspect.max_input_mb` | `number` | **Maximum cumulative input per object (MiB)**<br/>Total incoming media bytes, including all assets. Clamped to 1–1048576 MiB; enforced even when stream size is undeclared. | `16384` |
-| `media_inspect.peak_ms` | `number` | **Length of one loudness bucket (ms)** | `100` |
-| `media_inspect.profile` | `string` | **Profile** | `"default"` |
-| `media_inspect.request` | `string` | **Operation request (JSON)**<br/>JSON request: probe, levels (range, ranges, scan, scan_scenes) or stills (stills array). Sources arrive as media streams. | `"{}"` |
-| `media_inspect.scene_threshold` | `number` | **Scene score a shot change has to cross** | `0.35` |
-| `media_inspect.silence_db` | `number` | **Silence threshold (dB)** | `-40` |
-| `media_inspect.silence_ms` | `number` | **Shortest silence worth reporting (ms)** | `700` |
+| `request` | `string` | **Operation request (JSON)**<br/>JSON request: probe, levels (range, ranges, scan, scan_scenes) or stills (stills array). Sources arrive as media streams. | `"{}"` |
+| `event_type` | `string` | **Name of the progress event this pipeline emits** | `"media_inspect"` |
+| `chunk_kb` | `integer` | **Stream chunk size (KB)** | `1024` |
+| `max_input_mb` | `integer` | **Maximum cumulative input per object (MiB)**<br/>Total incoming media bytes, including all assets; enforced even when stream size is undeclared. | `16384` |
+| `silence_db` | `number` | **Silence threshold (dB)** | `-40` |
+| `silence_ms` | `integer` | **Shortest silence worth reporting (ms)** | `700` |
+| `peak_ms` | `integer` | **Length of one loudness bucket (ms)** | `100` |
+| `scene_threshold` | `number` | **Scene score a shot change has to cross** | `0.35` |
 
 ## Dependencies
 

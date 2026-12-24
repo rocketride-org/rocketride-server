@@ -32,6 +32,8 @@ mutating tool when the agent should only inspect.
 
 `chat → agent_rocketride → response_answers`
 
+The agent's LLM (`llm_anthropic`), memory (`memory_internal`) and this GitHub tool attach to it on its control channels; the agent needs both the LLM and the memory to run.
+
 <div align="center">
 
 ![The GitHub node on the canvas connected to an agent as a tool](example.png)

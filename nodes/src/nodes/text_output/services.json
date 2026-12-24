@@ -106,10 +106,11 @@
 		{
 			"name": "parameters",
 			"properties": [
-				"storePath",
+				{ "base": "storePath", "description": "The share name, then any folders below it, for example exports/reports. Not rooted (no drive letter, leading slash or \\\\server prefix), no . or .. folders, and none of the characters a share refuses; 3 to 256 characters." },
 				{
 					"base": "anonymize",
-					"hidden": false
+					"hidden": false,
+					"description": "Leave off. Text Output writes text unchanged and refuses this setting at validation and at start. To mask sensitive content, place the Anonymize node before this one."
 				}
 			]
 		},

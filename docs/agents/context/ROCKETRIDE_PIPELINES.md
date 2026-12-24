@@ -1,3 +1,7 @@
+---
+description: "The agent reference for writing RocketRide .pipe files: format and field order, lane wiring, configuration, common patterns and pitfalls."
+---
+
 # RocketRide Pipeline Authoring Guide
 
 The single reference for writing RocketRide `.pipe` files — format, wiring,

@@ -114,6 +114,10 @@ The `metadata` object is **what the producing node said about the stream, as it 
 
 This node filters nothing, so **a caller must not rely on any key being absent**. Identity fields - `objectId`, `chunkId`, `parent`, `permissionId`, `signature`, `nodeId` - reach a caller if a producer sends them. No producer in this repository does, and the end-to-end case asserts that on what reaches the wire, but that is a fact about today's producers rather than a guarantee of this node's: the description contract allows any key, and a filter here would be the fixed key list the contract does without.
 
+### HTTP status codes
+
+The status code comes from the HTTP door the request arrived on, not from this node. See the status table in the [Webhook node's notes](/nodes/webhook#notes). A `200` does not mean every item succeeded: check each entry under `data.objects`, not only the status code.
+
 ---
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
@@ -139,6 +143,12 @@ This node filters nothing, so **a caller must not rely on any key being absent**
 |---|---|---|---|
 | `laneName` | `string` | **Identifier key within result** | `"documents"` |
 
+### Return Fingerprint (`services.hash.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `laneName` | `string` | **Identifier key within result** | `"hash"` |
+
 ### Return Image (`services.image.json`)
 
 | Field | Type | Description | Default |
@@ -149,9 +159,9 @@ This node filters nothing, so **a caller must not rely on any key being absent**
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `laneId` | `string` | **Lane name** |  |
-| `laneName` | `string` | **Result key** |  |
 | `lanes` | `array` | **Lanes**<br/>Each lane maps pipeline data to a custom JSON key in the response. Select the data type (text, documents, answers, etc.) for Lane Name, and enter a custom JSON key name (1-32 characters) for Result Key. |  |
+| `lanes[].laneId` | `string` | **Lane name** |  |
+| `lanes[].laneName` | `string` | **Result key** |  |
 
 ### Return JSON (`services.json.json`)
 

@@ -1,5 +1,6 @@
 ---
 title: Deployment Webview Protocol
+description: "The message protocol between the VS Code extension and the deploy surfaces rendered inside the Project webview."
 date: 2026-07-31
 sidebar_position: 5
 ---

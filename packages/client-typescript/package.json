@@ -6,7 +6,7 @@
 	"engines": {
 		"node": ">=20.0.0"
 	},
-	"description": "RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. TypeScript SDK and CLI.",
+	"description": "RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. TypeScript SDK and CLI for running agents on a RocketRide engine, which coding agents also reach over MCP.",
 	"type": "commonjs",
 	"main": "./dist/cjs/client/index.js",
 	"module": "./dist/esm/client/index.js",
@@ -61,7 +61,7 @@
 		"url": "https://github.com/rocketride-org/rocketride-server.git",
 		"directory": "packages/client-typescript"
 	},
-	"homepage": "https://docs.rocketride.ai/",
+	"homepage": "https://rocketride.ai",
 	"bugs": {
 		"url": "https://github.com/rocketride-org/rocketride-server/issues/"
 	},

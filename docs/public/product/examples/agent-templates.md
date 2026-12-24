@@ -1,11 +1,11 @@
 ---
 title: Agent Templates
-description: "Six runnable agent templates: support triage, a write-and-review loop, research, a nightly report, booking and lead qualification, each run end to end."
+description: "Agent templates: support triage, a draft-review-revise loop, a research assistant, a nightly report, booking with approval between runs, lead scoring."
 ---
 
 # Agent Templates
 
-Six agent templates you can run as they are. Each is one `.pipe` file in
+Seven agent templates you can run as they are. Each is one `.pipe` file in
 [`examples/agent-templates`](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates)
 and uses the `agent_rocketride` node, `llm_anthropic` with the `claude-haiku-5-5`
 model, and `memory_internal`. To use another model, change the `model` value
@@ -18,6 +18,7 @@ to any model listed in the `llm_anthropic` node page.
 | `research-assistant.pipe` | A lead agent splits a question and sends a researcher agent to read pages with the HTTP request tool. |
 | `nightly-report.pipe` | One agent fetches a public JSON feed, computes with the Python tool and writes a five-line status report. |
 | `booking.pipe` | A booking agent checks a requested slot and is told to return a booking record only when the message contains `CONFIRMED: yes`. |
+| `booking-approval.pipe` | Booking with approval between runs: the agent only proposes a booking as JSON, and the `booking_approval.py` script saves it, waits for a person's approval in a later command, checks that the slot is offered and not already booked, and books. |
 | `lead-qualification.pipe` | One agent extracts company, role and team size from a message and scores the lead with the Python tool. |
 
 ## Run a template
@@ -59,7 +60,7 @@ rocketride validate support-triage.pipe
 ```
 
 Every template names the same connection, so one Anthropic connection serves all
-six. A run whose node names a connection it cannot use is refused
+seven. A run whose node names a connection it cannot use is refused
 (`TASK_AUTH_REQUIRED`). Then run the template with the shared runner
 script
 ([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):
@@ -71,6 +72,65 @@ python run.py support-triage.pipe "I was charged twice for my Pro plan this mont
 Expected output starts with `Routed to: billing`, followed by the billing
 specialist's reply. Ask about a 500 error on a CSV export and it starts with
 `Routed to: technical`.
+
+## Booking with approval between runs
+
+RocketRide does not pause a run to wait for a person (see
+[Human approval and review loops](/guides/human-in-the-loop)). This template
+puts the wait between two runs instead, so a decision can take minutes or days
+and survive a restart. Its script,
+[`booking_approval.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/booking_approval.py),
+has three commands:
+
+```bash
+python booking_approval.py request "Book Ana Silva for a check-up on Tue 10:00"
+python booking_approval.py approve <request-id>
+python booking_approval.py reject <request-id>
+```
+
+- `request` runs `booking-approval.pipe` once. When the agent replies with a
+  proposal, the script saves the message and the proposal to
+  `pending/<request-id>.json`, prints the id and exits. Nothing keeps running.
+- `approve` resumes from that file, in the same process or another one later.
+  It checks that the slot is in the offered list and that `bookings.jsonl` has no
+  booking for it yet, and only then appends the booking. A slot already booked is
+  refused. Replace the file with your calendar, which should refuse a double
+  booking in the same way.
+- `reject` deletes the saved request.
+
+The agent never books: the approval and the write are in the script, and only
+the script sends messages to the pipeline. Replace the file writes with your own
+queue and calendar. Its `llm_1` node names the same `Anthropic` connection as
+the other templates, so add that connection before the first `request`.
+
+## Agents and n8n
+
+The [`examples/n8n`](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/n8n)
+folder has pipelines for both directions: `n8n-agent.pipe` gives an
+`agent_rocketride` agent an n8n tool (`tool_n8n`) that lists and triggers
+workflows, and the [n8n guide](/connect/n8n) shows an n8n workflow calling a
+RocketRide pipeline through the community node or an HTTP request, plus
+approvals with n8n's Wait node.
+
+## Run from a coding agent, or deploy
+
+Each template is a plain `.pipe` file, so the same file works everywhere:
+
+- **CLI**: `rocketride validate <file>.pipe`, then run it with `run.py` or your
+  own SDK code as above.
+- **MCP**: a coding agent connected to the [MCP server](/connect/mcp/http) can
+  call `search`, then pass the file's JSON to the `validate` function with
+  `execute_read`, then to the `submit` function with `execute_write` and the
+  message as `data`. Add the `Anthropic` connection first; the `credentials.list`
+  function shows whether your runs find it. The `save_template` function keeps
+  a copy in your account for later.
+- **Deploy**: `rocketride deploy add <file>.pipe` registers the pipe as the
+  next version of its project on your deployment target, the server in
+  `ROCKETRIDE_DEPLOY_URI` (see [CLI Reference](/connect/cli)). Over MCP,
+  the `deploy.add` function (`execute_write`) does the same and needs a `name`
+  in the pipeline. Every template starts from a `chat` source, which is a request source: its callers start it,
+  so a deploy schedule refuses it. Start a deployed template from your app or
+  an external scheduler.
 
 ## Notes on each template
 
@@ -86,9 +146,10 @@ specialist's reply. Ask about a 500 error on a CSV export and it starts with
   outside the run, for example by reading the answer and starting a new run.
 - **Research assistant.** The question has to name the page. The template reads pages
   over HTTP and does not run a web search.
-- **Nightly report.** RocketRide does not schedule runs in this template. Start it from
-  cron, a CI schedule or any scheduler with `python run.py nightly-report.pipe "Write tonight's report."`.
-  Each run starts from scratch and does not resume an earlier one.
+- **Nightly report.** The template's `chat` source is a request source, which a deploy
+  schedule refuses. Start it from cron, a CI schedule or any scheduler with
+  `python run.py nightly-report.pipe "Write tonight's report."`. Each run starts from
+  scratch and does not resume an earlier one.
 - **Booking.** The slot list is in the instructions, and the template only produces a
   booking record. It writes to no calendar. The confirmation is a phrase in the request
   that your calling code adds after your user agrees; the agent does not wait for anyone.

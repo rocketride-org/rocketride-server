@@ -1,3 +1,7 @@
+---
+description: "Messages the pipeline editor webview exchanges with its host, including Cloud setup on the pipeline canvas and the settings command."
+---
+
 # Webview Protocol
 
 ## Pipeline Canvas Cloud Setup

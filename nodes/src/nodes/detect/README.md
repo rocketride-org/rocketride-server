@@ -85,9 +85,9 @@ stream that arrived with no description, or with an empty one, gets no `source` 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `detect.profile` | `string` | **Model** | `"rfdetr"` |
-| `detect.prompt` | `string` | **Detection prompt**<br/>Example: "person . car . dog" (period or comma-separated list) or "red car" / "person in a hat" (described object). Returns all matching regions. Matches objects and attributes — not spatial relationships, so "the car on the left" returns all cars, not just the left one. |  |
-| `detect.threshold` | `number` | **Confidence threshold**<br/>Minimum confidence score (0.0–1.0) to include a detection | `0.3` |
+| `profile` | `string (selector)` | **Model**<br/>One of: `rfdetr`, `mmgdino` | `"rfdetr"` |
+| `threshold` | `number` | **Confidence threshold**<br/>Minimum confidence score (0.0-1.0) to include a detection | `0.3` |
+| `mmgdino.prompt` | `string` | **Detection prompt**<br/>Example: "person . car . dog" (period or comma-separated list) or "red car" / "person in a hat" (described object). Returns all matching regions. Matches objects and attributes, not spatial relationships, so "the car on the left" returns all cars, not just the left one. |  |
 
 ## Source
 

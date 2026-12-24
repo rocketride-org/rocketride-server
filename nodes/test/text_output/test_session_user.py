@@ -434,7 +434,8 @@ def test_the_server_and_login_are_the_smb_share_connections():
     assert password['secret'] is True and password['trim'] is False and password['maxLength'] == 127
     assert not {'text_output.server', 'text_output.username', 'text_output.password'} & set(definitions)
     (parameters,) = [group for group in definition['properties'] if isinstance(group, dict)]
-    assert [name for name in parameters['properties'] if isinstance(name, str)] == ['storePath']
+    names = [p if isinstance(p, str) else p.get('base') for p in parameters['properties']]
+    assert names == ['storePath', 'anonymize']
 
 
 # -----------------------------------------------------------------------------

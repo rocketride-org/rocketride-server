@@ -1,19 +1,16 @@
 ---
-title: Webhook
+title: Webhook source node
+sidebar_label: Webhook
 date: 2026-04-09
 sidebar_position: 1
 description: "Webhook source node: exposes an HTTP POST endpoint so external tools and services can send files or data for a running pipeline to process."
 ---
 
-<head>
-  <title>Webhook - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 Source node that exposes an HTTP POST endpoint. External tools, scripts, or services send files or data to the URL, triggering the pipeline to process the uploaded content.
 
-The Endpoint Info panel shows the webhook URL. Callers authenticate by sending an account API key in the `Authorization` header.
+The Endpoint Info panel shows the webhook URL, `/webhook/{developerId.pipelineId.source}` on the engine. Callers send a key in the header only, `Authorization: Bearer <key>`: an account key or a key scoped to this endpoint, minted from the panel, or on a self-hosted engine the engine's `RR_APIKEY` value. A request without a valid key gets 401. A query string that names `auth`, `token`, `teamId` or `runKind` is refused; other query-string names are per-call parameters.
 
 **Lanes:**
 
@@ -54,6 +51,19 @@ Settings > Agent Connections.
 }
 ```
 
+## Call it
+
+With the pipeline above running, send a question to its address with the API key in the header. Replace `rocketride` with your developer id; the address is `developerId.pipelineId.source`.
+
+```bash
+curl -X POST "http://localhost:5565/webhook/rocketride.webhook-example.source_1" \
+  -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
+  -H "Content-Type: application/rocketride-question" \
+  -d '{"type":"question","questions":[{"text":"What is the capital of France?"}]}'
+```
+
+The status codes, the retry rules and the rest of the request are on [Call it over HTTP](/nodes/webhook#call-it-over-http) and in the [Webhook Pipeline](/examples/webhook-pipeline) walkthrough.
+
 ## Choosing between the webhook sources
 
 | You want | Use |
@@ -65,4 +75,4 @@ Settings > Agent Connections.
 
 ## Configuration
 
-None. The endpoint URL is generated automatically and shown in the Endpoint Info panel. Callers send an account API key.
+None. The endpoint URL is generated automatically and shown in the Endpoint Info panel. Callers send the key as `Authorization: Bearer <key>`: on RocketRide Cloud an `rr_` account key or endpoint key, on a self-hosted engine the engine's `RR_APIKEY` value.

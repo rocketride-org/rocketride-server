@@ -8,6 +8,31 @@ Receives questions on the `questions` lane, uses the required LLM, tool, and mem
 
 It can also act as a specialist for a parent agent through its registered `<nodeId>.run_agent` function. The service is marked experimental in its metadata.
 
+### Maturity and alternatives
+
+This node is experimental. Its service definition lists `experimental` in `capabilities`, and the pipeline canvas shows an Experimental badge on it. The mark alone does not stop it from running: the engine's test-node check refuses a node only when it carries both `internal` and `experimental` (and only outside a development layout), so this node starts like any shipped node. The label stays until a release ships the node without it; check the [changelog](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md) for that change.
+
+| Node | Status mark | Loop | Memory node | Settings beyond instructions |
+| --- | --- | --- | --- | --- |
+| `agent_rocketride` (this node) | Experimental | RocketRide's own wave loop: up to eight tool calls run at once per wave | Required, exactly one | `max_waves`, `require_tool_call`, `verify_tool` and `verify_args`, `tool_timeout` |
+| [`agent_langchain`](/nodes/agent_langchain) | None | LangChain's agent loop, one model and the connected tools | Not used | `require_tool_call` |
+| [`agent_crewai`](/nodes/agent_crewai) | None | CrewAI: a standalone Agent, or a Manager that delegates to CrewAI Subagents | Not used | `require_tool_call`, plus CrewAI's role, goal, backstory and task fields |
+| [`agent_llamaindex`](/nodes/agent_llamaindex) | None | LlamaIndex ReAct loop: text reasoning steps that work with any LLM that follows the format | Not used | `require_tool_call` |
+| [`agent_deepagent`](/nodes/agent_deepagent) | None | Deep Agents (LangChain and LangGraph): planning and persistent state, with optional Deep Agent Subagent nodes | Not used | `system_prompt`, `require_tool_call` |
+
+All five take questions on the `questions` lane, answer on `answers`, need one `llm` connection, take optional `tool` connections, and register `<nodeId>.run_agent` so another agent can call them as a tool. Pick `agent_langchain`, `agent_crewai`, `agent_llamaindex` or `agent_deepagent` when a node without the experimental mark matters more than the wave features in the table.
+
+What each part of this node has behind it today:
+
+| Part | Unit tests in the repository | Known limit |
+| --- | --- | --- |
+| Wave planning, parallel calls and the synthesis fallback | `nodes/test/agent_rocketride` (plan shape, wave failures, fallback) | At most eight calls run at once. At `max_waves` (10 by default, 50 at most) the run ends with a best-effort answer and the stop reason `max_waves`. |
+| Keyed memory and `{{memory.ref:key}}` | `nodes/test/agent_rocketride` (answer refs, memory refs, run state) | Keys last for one run and are cleared when it ends. |
+| Check tool (`verify_tool`, `verify_args`) | `nodes/test/agent_rocketride/test_wave_checks.py` | The check still gives way to `max_waves`. |
+| Tool time limit (`tool_timeout`) | `nodes/test/agent_rocketride/test_wave_timeouts.py` | A call that times out keeps running in the background and holds the run until it returns (see [Wave execution and failure handling](#wave-execution-and-failure-handling)). |
+| Require tool call | `packages/ai/tests/ai/common/agent/test_require_tool_call_integration.py` | Internal reads such as `memory.peek` do not count as a tool call. |
+| Pause for a person | None: not built | A run does not pause or resume. See [Human approval and review loops](/guides/human-in-the-loop). |
+
 ## Connections
 
 | Connection | Required | Description |
@@ -68,6 +93,10 @@ The check is recognized by its tool name. When that tool can also change things 
 
 ## Notes
 
+### Review loops and approval
+
+A review loop runs inside the agent through `verify_tool` and `max_waves` (see [Check tool](#check-tool)), or through one agent calling a writer and a reviewer agent as tools. Approval by a person happens in your own app or in n8n, not inside the run. See [Loops, state and approval](/guides/human-in-the-loop#loops-state-and-approval) for a runnable draft, critique and revise pipeline.
+
 ### Wave execution and failure handling
 
 The LLM returns either a final answer or a list of `{tool, args}` calls. Each reply is checked before the loop acts on it: `done` written as text counts by its meaning (`"false"` is not done), OpenAI-style calls (`name` plus `arguments` as JSON text) are accepted, and a call that cannot be read is skipped and reported to the model in the next prompt. A reply that sets `done` and also asks for calls runs the calls first; its answer stands only if every call succeeds. Regular calls in that list run concurrently, capped at eight worker threads. Each result in the next planning prompt shows the arguments of the call that produced it (its texts share a 600-character budget, wherever they sit in the arguments down to six levels of nesting, past which a value shows as `...`: texts that fit are shown whole, longer ones keep their start and end, at least 80 characters each, and a plain list shows its first three items), and a call identical to an earlier one in the run is marked as a repeat. A tool failure becomes an error result for the next planning step rather than aborting the whole run. If the wave limit is reached, a reply is unusable twice, or planning fails after work was gathered, the node makes a final LLM synthesis request from the accumulated result summaries, `memory.peek` previews and the agent's scratch notes. The trace records why the run stopped (`done`, `max_waves`, `empty_plan` or `error`), and so does the last status event, so a caller can tell a forced answer from a finished one.
@@ -90,13 +119,12 @@ Results are stored under keys such as `wave-0.r0`, and only their structure is c
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `agent_description` | `string` | **Agent description**<br/>What does this agent do? Describe its purpose and capabilities, this helps parent agents select and invoke it correctly. | `""` |
-| `agent_rocketride.profile` | `string` | **Profile** | `"default"` |
-| `instructions` | `array` | **Instructions**<br/>Additional instructions to guide the agent's planning and responses. |  |
+| `instructions` | `array<string>` | **Instructions**<br/>Additional instructions to guide the agent's planning and responses. |  |
 | `max_waves` | `integer` | **Max Waves**<br/>Maximum number of planning iterations before the synthesis fallback fires. | `10` |
 | `require_tool_call` | `boolean` | **Require tool call**<br/>Require the agent to invoke at least one tool before answering. When on, a run that answers without calling any tool fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default. | `false` |
 | `tool_timeout` | `integer` | **Tool time limit (seconds)**<br/>Longest one tool call may run, counted from when it starts. A call that runs longer is reported to the agent as timed out, and the agent goes on without it. Raise it for tools that are meant to run long, such as a Python script with a long timeout or another agent called as a tool. 0 means no limit. | `300` |
-| `verify_args` | `string` | **Check arguments**<br/>The exact arguments of the check, as a JSON object (e.g. {"command": "npm test"}). Set this when the check tool can also change things, such as a command runner: then only this exact call counts as a check, and any other call to that tool counts as a change. Leave empty when the check tool only checks. | `""` |
 | `verify_tool` | `string` | **Check tool**<br/>Name of a connected tool that checks the work, such as a compiler or test runner (e.g. workspace.compile). When set, the agent must call it after its last change and fix what it reports before it may finish. Leave empty when no such tool is connected. | `""` |
+| `verify_args` | `string` | **Check arguments**<br/>The exact arguments of the check, as a JSON object (e.g. {"command": "npm test"}). Set this when the check tool can also change things, such as a command runner: then only this exact call counts as a check, and any other call to that tool counts as a change. Leave empty when the check tool only checks. | `""` |
 
 ## Dependencies
 

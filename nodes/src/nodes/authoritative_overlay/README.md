@@ -59,9 +59,8 @@ Scoping an answer to its filing needs the company's SEC submission index, and so
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `authoritative_overlay.cik` | `string` | **Company CIK**<br/>The SEC Central Index Key for the company. | `"320193"` |
-| `authoritative_overlay.profile` | `string` | **Profile**<br/>Overlay profile | `"basic"` |
-| `authoritative_overlay.regulator_type` | `string` | **Regulator Source**<br/>Which regulator database to cross-check against | `"sec"` |
+| `regulator_type` | `string` | **Regulator Source**<br/>Which regulator database to cross-check against | `"sec"` |
+| `cik` | `string` | **Company CIK**<br/>The SEC Central Index Key for the company. | `"320193"` |
 
 ## Source
 

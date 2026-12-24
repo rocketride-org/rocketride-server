@@ -1,3 +1,7 @@
+---
+description: "How the docs folder is organized: public pages, the docs site, contributor guides and agent docs, and the rules for each folder."
+---
+
 # docs/
 
 Four folders, split by **audience**: `public/` is for people outside the repo,

@@ -4,7 +4,7 @@
   "description": "RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. Five skills that take a plain-language request to a validated, running RocketRide pipeline, plus the hosted RocketRide MCP server, which finds and runs any RocketRide function or published pipe.",
   "author": {
     "name": "RocketRide",
-    "url": "https://rocketride.org/"
+    "url": "https://rocketride.ai/"
   },
   "homepage": "https://docs.rocketride.ai/",
   "repository": "https://github.com/rocketride-org/rocketride-server",

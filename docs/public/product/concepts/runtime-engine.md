@@ -51,6 +51,11 @@ lives does: locally behind the [VS Code extension](/clients/vscode) while you
 build, self-hosted in your own network, or managed on RocketRide Cloud. See
 [Choose How to Run RocketRide](/operate) for the comparison.
 
+## Do I need to run an engine?
+
+Yes, but not inside your app and not necessarily on your machine. See
+[What runs in your app and what runs in the engine](/quickstart/sdk-integration#what-runs-in-your-app-and-what-runs-in-the-engine).
+
 ## Talking to the engine
 
 You never call the engine's internals directly. Clients connect over one of two

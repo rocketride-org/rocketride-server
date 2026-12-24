@@ -162,8 +162,7 @@ Progress streams over the `thinking` SSE lane ("Starting LlamaIndex agent...",
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `agent_description` | `string` | **Agent description**<br/>What does this agent do? Describe its purpose and capabilities, this helps parent agents select and invoke it correctly. | `""` |
-| `agent_llamaindex.profile` | `string` | **Profile** | `"default"` |
-| `instructions` | `array` | **Instructions**<br/>Additional instructions to guide the agent. |  |
+| `instructions` | `array<string>` | **Instructions**<br/>Additional instructions to guide the agent. |  |
 | `require_tool_call` | `boolean` | **Require tool call**<br/>Require the agent to invoke at least one tool before answering. When on, a run that answers without calling any tool fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default. | `false` |
 
 ## Dependencies
