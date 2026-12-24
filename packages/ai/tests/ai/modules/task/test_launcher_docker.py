@@ -1250,19 +1250,25 @@ async def test_wait_survives_a_timeout_around_it():
     assert await launch.wait() == 7
 
 
-async def test_terminate_and_kill_go_through_the_daemon():
-    """SIGTERM and SIGKILL reach the container as docker kill commands."""
-    cli = FakeCli(wait=CliResult(0, '', ''))
+def _held_running(cli):
+    """Hold the fake's docker wait at a gate, so the task runs until the test opens it; return the gate."""
     gate = asyncio.Event()
     original = cli.run
 
     async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI, with docker wait held at the gate so the task keeps running."""
+        """The fake CLI, with docker wait held at the gate."""
         if args[0] == 'wait':
             await gate.wait()
         return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
 
     cli.run = run
+    return gate
+
+
+async def test_terminate_and_kill_go_through_the_daemon():
+    """SIGTERM and SIGKILL reach the container as docker kill commands."""
+    cli = FakeCli(wait=CliResult(0, '', ''))
+    gate = _held_running(cli)
     launch = await _launcher(cli).start(_spec())
     launch.terminate()
     launch.kill()
@@ -1271,6 +1277,232 @@ async def test_terminate_and_kill_go_through_the_daemon():
     kills = [c.args for c in cli.calls if c.args[0] == 'kill']
     assert kills == [['kill', '-s', 'TERM', 'c0ffee'], ['kill', 'c0ffee']]
     gate.set()
+
+
+#: What the CLI says when it cannot reach the daemon (Windows, named pipe missing): not an answer of the daemon's
+DAEMON_DOWN = (
+    'Post "http://%2F%2F.%2Fpipe%2Fdocker_engine/v1.47/containers/c0ffee/kill?signal=TERM": open //./pipe/docker_engine: '
+    'The system cannot find the file specified. This error may indicate that the docker daemon is not running.'
+)
+
+
+@pytest.mark.parametrize(
+    'kill, line',
+    [
+        (
+            CliResult(1, '', 'Error response from daemon: permission denied\n'),
+            '[docker] docker kill -s TERM of c0ffee failed: Error response from daemon: permission denied',
+        ),
+        (CliResult(1, '', '\n'), '[docker] docker kill -s TERM of c0ffee failed: exit 1'),
+        (CliResult(0, '', ''), None),
+        (CliResult(1, '', 'Error response from daemon: No such container: c0ffee\n'), None),
+        (
+            CliResult(
+                1, '', 'Error response from daemon: cannot kill container: c0ffee: container c0ffee is not running\n'
+            ),
+            None,
+        ),
+        (
+            CliResult(1, '', f'error during connect: {DAEMON_DOWN}\n'),
+            f'[docker] docker kill -s TERM of c0ffee failed: error during connect: {DAEMON_DOWN}',
+        ),
+    ],
+    ids=['refused', 'refused-silently', 'delivered', 'gone', 'ended', 'daemon-down'],
+)
+async def test_a_signal_is_logged_only_when_the_daemon_refuses_it(monkeypatch, kill, line):
+    """A refused ``docker kill`` logs its reason, or exit code; one delivered, or too late to stop anything, nothing (#4537)."""
+    logged = []
+    monkeypatch.setattr(dk, 'warning', logged.append)
+    cli = FakeCli(wait=CliResult(0, '', ''), kill=kill)
+    gate = _held_running(cli)
+    try:
+        launch = await _launcher(cli).start(_spec())
+        launch.terminate()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert ['kill', '-s', 'TERM', 'c0ffee'] in [call.args for call in cli.calls]
+        # The signal's answer was read: a line left out was left out by the report, not by a report still to come
+        assert not launch._signals
+        assert [said for said in logged if 'docker kill' in said] == ([line] if line else [])
+    finally:
+        gate.set()
+
+
+def _kill_timed_out(args):
+    """A docker kill with no answer in time: the CLI raises, as DockerCli.run does on its timeout."""
+    raise DockerError('docker kill timed out after 60 s')
+
+
+async def test_a_signal_whose_cli_raises_is_logged(monkeypatch):
+    """A docker kill that raises, its timeout for one, leaves the reason in the log (#4537)."""
+    logged = []
+    monkeypatch.setattr(dk, 'warning', logged.append)
+    cli = FakeCli(wait=CliResult(0, '', ''), kill=_kill_timed_out)
+    gate = _held_running(cli)
+    try:
+        launch = await _launcher(cli).start(_spec())
+        launch.kill()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert '[docker] docker kill of c0ffee failed: docker kill timed out after 60 s' in logged
+    finally:
+        gate.set()
+
+
+async def test_an_inspect_that_fails_is_not_reported_as_a_missing_address(monkeypatch):
+    """The error names why ``docker inspect`` failed, not an IPv4 address (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    answer = cli.responses['inspect']
+
+    def refused(args):
+        """The state reads; the address does not."""
+        if '{{.State.Status}}' in args:
+            return answer(args)
+        return CliResult(1, '', 'Error response from daemon: permission denied\n')
+
+    cli.responses['inspect'] = refused
+    with pytest.raises(DockerError, match='docker inspect failed: Error response from daemon: permission denied'):
+        await _launcher(cli).start(_spec())
+
+
+async def test_an_inspect_refused_once_then_answered_is_reported_by_the_answer(monkeypatch):
+    """A refused address inspect that a later one answers does not stand in for the answer (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    cli.networks = json.dumps({'bridge': {'IPAddress': ''}})
+    answer = cli.responses['inspect']
+    refusals = [CliResult(1, '', 'Error response from daemon: busy\n')]
+
+    def refused_once(args):
+        """The state reads; the first address inspect is refused, the later ones answer."""
+        if '{{.State.Status}}' not in args and refusals:
+            return refusals.pop()
+        return answer(args)
+
+    cli.responses['inspect'] = refused_once
+    with pytest.raises(DockerError, match='no IPv4 address'):
+        await _launcher(cli).start(_spec())
+
+
+@pytest.mark.parametrize('stderr, named', [('refusal {n}\n', 'refusal 40'), ('', 'exit 1')], ids=['said', 'silent'])
+async def test_an_address_error_names_the_last_refusal(monkeypatch, stderr, named):
+    """Of 40 refused address inspects the error names the last; one that says nothing, by its exit code (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    answer = cli.responses['inspect']
+    tries = iter(range(1, 1000))
+
+    def refused(args):
+        """The state reads; each address inspect is refused, in words of its own."""
+        if '{{.State.Status}}' in args:
+            return answer(args)
+        return CliResult(1, '', stderr.format(n=next(tries)))
+
+    cli.responses['inspect'] = refused
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee address could not be read: docker inspect failed: {named}'
+
+
+@pytest.mark.parametrize(
+    'refused, why',
+    [(200, ': docker inspect failed: Error response from daemon: permission denied'), (1, '')],
+    ids=['every-look', 'first-look'],
+)
+async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch, refused, why):
+    """A daemon that refuses every state inspect is named in the error; one refusal a later answer follows is not (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    cli.states = ['created']
+    answer = cli.responses['inspect']
+    looks = iter(range(1, 1000))
+
+    def refused_first(args):
+        """The first ``refused`` state inspects are refused; the later ones find the container still created."""
+        if '{{.State.Status}}' in args and next(looks) <= refused:
+            return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        return answer(args)
+
+    cli.responses['inspect'] = refused_first
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee did not start{why}'
+
+
+@pytest.mark.parametrize('said, detail', [(START_REFUSAL, START_REFUSAL), ('', 'no message')], ids=['said', 'silent'])
+async def test_a_start_the_cli_gave_up_on_names_the_refused_state_inspect_too(monkeypatch, said, detail):
+    """A CLI that exits while the state inspect is refused: the error has what it said, or no message, and why (#4537)."""
+    patch_module_sleep(monkeypatch, dk, instantly())
+    cli = FakeCli()
+    cli.start_cli = {'returncode': 1, 'stderr': f'{said}\n'.encode() if said else b''}
+    answer = cli.responses['inspect']
+
+    def refused(args):
+        """Every state inspect is refused; the address one answers."""
+        if '{{.State.Status}}' in args:
+            return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        return answer(args)
+
+    cli.responses['inspect'] = refused
+    with pytest.raises(DockerError) as raised:
+        await _launcher(cli).start(_spec())
+    why = 'docker inspect failed: Error response from daemon: permission denied'
+    assert str(raised.value) == f'Container c0ffee did not start: {detail}: {why}'
+
+
+@pytest.mark.parametrize('looked', ['state', 'address'])
+async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypatch, looked):
+    """A start that runs out of time still names why its last inspect failed, of the state or of the address (#4537)."""
+    cli = FakeCli()
+    answer = cli.responses['inspect']
+
+    def refused(args):
+        """The inspect the case names is refused; the other one answers."""
+        if ('{{.State.Status}}' in args) == (looked == 'state'):
+            return CliResult(1, '', 'Error response from daemon: permission denied\n')
+        return answer(args)
+
+    cli.responses['inspect'] = refused
+    original = cli.run
+    time_is_up = asyncio.Event()
+    looks = []
+    deadlines = []
+
+    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+        """The fake CLI: the first inspect the case names is refused, and the start's time is up at the second one."""
+        if args[0] == 'inspect' and ('{{.State.Status}}' in args) == (looked == 'state'):
+            looks.append(args)
+            if len(looks) > 1:
+                time_is_up.set()
+                await asyncio.Event().wait()
+        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
+
+    async def wait_for(awaitable, timeout):
+        """The start's deadline, reached when the test says so rather than by a clock."""
+        deadlines.append(timeout)
+        task = asyncio.ensure_future(awaitable)
+        up = asyncio.ensure_future(time_is_up.wait())
+        await asyncio.wait({task, up}, return_when=asyncio.FIRST_COMPLETED)
+        up.cancel()
+        if task.done():
+            return task.result()
+        task.cancel()
+        await asyncio.wait({task})
+        raise asyncio.TimeoutError
+
+    cli.run = run
+    # The module's own view of asyncio, then its wait_for: patched in this order, the real asyncio is never touched
+    patch_module_sleep(monkeypatch, dk, instantly())
+    monkeypatch.setattr(dk.asyncio, 'wait_for', wait_for)
+    with pytest.raises(
+        DockerError,
+        match=f'did not start within {dk.CONST_CLI_TIMEOUT:g} s: docker inspect failed: .*permission denied',
+    ):
+        await _launcher(cli).start(_spec())
+    # Each wait the start reached went through the fake, so no clock decided the outcome
+    assert deadlines == [dk.CONST_CLI_TIMEOUT] * (1 if looked == 'state' else 2)
+    assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
 
 
 # ---------------------------------------------------------------------------
@@ -1342,16 +1574,7 @@ async def test_a_stop_whose_kills_the_daemon_refuses_lets_go_and_a_later_stop_si
     said = []
     monkeypatch.setattr(task_engine, 'warning', said.append)
     cli = FakeCli(kill=CliResult(1, '', 'Error response from daemon: authorization denied by plugin authz'))
-    gate = asyncio.Event()
-    original = cli.run
-
-    async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI, with docker wait held at the gate so the container keeps running."""
-        if args[0] == 'wait':
-            await gate.wait()
-        return await original(args, stdin=stdin, env=env, check=check, timeout=timeout)
-
-    cli.run = run
+    gate = _held_running(cli)
     launch = await _launcher(cli).start(_spec())
     engine = _running_engine(launch)
 
