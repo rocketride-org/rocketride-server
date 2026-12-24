@@ -23,8 +23,8 @@ class AnthropicProvider(CloudProvider):
     """
     Handler for the llm_anthropic node.
 
-    Uses the anthropic SDK. The /v1/models endpoint returns model metadata
-    including context_window for most models.
+    Uses the anthropic SDK. The /v1/models endpoint gives each model's window
+    (max_input_tokens) and completion limit (max_tokens).
     """
 
     provider_name = 'llm_anthropic'
@@ -69,19 +69,25 @@ class AnthropicProvider(CloudProvider):
         """
         Fetch available models from Anthropic.
 
-        The Anthropic models API returns a list with id and context_window.
+        The model object names the window ``max_input_tokens`` and the
+        completion limit ``max_tokens``; it has no ``context_window``.
 
         Args:
             client: anthropic.Anthropic instance
 
         Returns:
-            List of model dicts with {"id": str, "context_window": int (optional)}
+            List of model dicts with {"id": str, "context_window": int (optional),
+            "max_output_tokens": int (optional)}
         """
         response = client.models.list()  # type: ignore[attr-defined]
         result = []
         for m in response.data:
             entry: Dict[str, Any] = {'id': m.id}
-            if hasattr(m, 'context_window') and m.context_window:
-                entry['context_window'] = m.context_window
+            window = getattr(m, 'max_input_tokens', None)
+            if window:
+                entry['context_window'] = window
+            limit = getattr(m, 'max_tokens', None)
+            if limit:
+                entry['max_output_tokens'] = limit
             result.append(entry)
         return result

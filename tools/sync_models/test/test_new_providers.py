@@ -358,6 +358,43 @@ class TestAnthropicHaikuLatest:
 # ---------------------------------------------------------------------------
 
 
+class TestAnthropic:
+    """The window and the completion limit Anthropic's models API gives."""
+
+    # Named as in anthropic.types.ModelInfo, which has no context_window.
+    _MODELS = [
+        types.SimpleNamespace(id='claude-opus-5-6', max_input_tokens=1000000, max_tokens=128000),
+        types.SimpleNamespace(id='claude-haiku-4-5', max_input_tokens=200000, max_tokens=64000),
+        types.SimpleNamespace(id='claude-no-limits', max_input_tokens=None, max_tokens=None),
+    ]
+
+    def test_both_limits_are_read_from_the_model_object(self):
+        """max_input_tokens is the window and max_tokens the completion limit."""
+        assert AnthropicProvider({}).fetch_models(_client(self._MODELS)) == [
+            {'id': 'claude-opus-5-6', 'context_window': 1000000, 'max_output_tokens': 128000},
+            {'id': 'claude-haiku-4-5', 'context_window': 200000, 'max_output_tokens': 64000},
+            {'id': 'claude-no-limits'},
+        ]
+
+    def test_the_api_limits_win_over_litellm(self, monkeypatch):
+        """With both limits from the API, a new branch takes them, not litellm's 128000 for both."""
+        monkeypatch.setattr(merger, '_litellm_info', lambda model_id: (128000, 128000))
+        listed = AnthropicProvider({}).fetch_models(_client(self._MODELS[:1]))
+
+        updated, _ = merger.merge(
+            current_profiles={},
+            api_models=listed,
+            title_mappings={},
+            token_overrides={},
+            output_token_overrides={},
+            model_sources=['provider', 'litellm'],
+            output_limit_below_context=True,
+        )
+
+        assert updated['claude-opus-5-6']['modelTotalTokens'] == 1000000
+        assert updated['claude-opus-5-6']['modelOutputTokens'] == 128000
+
+
 class TestMistral:
     """Mistral's model card and the vision handler."""
 

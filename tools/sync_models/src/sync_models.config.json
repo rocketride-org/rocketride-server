@@ -146,9 +146,12 @@
 		// ----------------------------------------------------------------------
 		// Anthropic — Claude models
 		//
+		// The models API gives each model's window (max_input_tokens) and completion
+		// limit (max_tokens), and those win over litellm and OpenRouter.
+		//
 		// WARNING: litellm swaps max_output_tokens with the context window for
 		// Anthropic models (e.g. reports 64000 for claude-sonnet-4-6 instead of
-		// 1000000). All token_limit_overrides below are intentionally active.
+		// 1000000). The token_limit_overrides below stay commented out.
 		// ----------------------------------------------------------------------
 		"llm_anthropic": {
 			"handler": "cloud",
