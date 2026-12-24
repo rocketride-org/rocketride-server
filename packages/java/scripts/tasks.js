@@ -28,6 +28,7 @@
  * libraries: rocketride-core and rocketride-dbgconn.
  */
 const path = require('path');
+const { withMavenRetry } = require('./maven-retry');
 const {
 	withLock,
 	getState,
@@ -112,15 +113,22 @@ function getJreUrl() {
 }
 
 async function execMaven(args, options = {}) {
-	return execCommand(MAVEN, ['-B', `-Dmaven.repo.local=${M2_DIR}`, ...args], {
-		...options,
-		env: {
-			...process.env,
-			JAVA_HOME: JDK_DIR,
-			PATH: `${path.join(JDK_DIR, 'bin')}${path.delimiter}${process.env.PATH}`,
-			MAVEN_OPTS: `${process.env.MAVEN_OPTS || ''} -Xmx1024m`.trim(),
-		},
-	});
+	return withMavenRetry(
+		(retryArgs, onOutput) => execCommand(MAVEN, ['-B', `-Dmaven.repo.local=${M2_DIR}`, ...retryArgs, ...args], {
+			...options,
+			onOutput: (chunk) => {
+				onOutput(chunk);
+				options.onOutput?.(chunk);
+			},
+			env: {
+				...process.env,
+				JAVA_HOME: JDK_DIR,
+				PATH: `${path.join(JDK_DIR, 'bin')}${path.delimiter}${process.env.PATH}`,
+				MAVEN_OPTS: `${process.env.MAVEN_OPTS || ''} -Xmx1024m`.trim(),
+			},
+		}),
+		{ task: options.task }
+	);
 }
 
 // =============================================================================
