@@ -192,6 +192,31 @@ def test_post_sends_one_shot_form_entries_once(monkeypatch, kind):
         assert bodies[0] == 'field=a&field=b'
 
 
+@pytest.mark.parametrize('retained', [True, False])
+def test_post_retries_only_reusable_form_values(monkeypatch, retained):
+    class Values:
+        def __init__(self):
+            self.values = iter(['a', 'b']) if retained else ['a', 'b']
+
+        def __iter__(self):
+            return iter(self.values)
+
+    bodies = []
+
+    def send(self, request, **kwargs):
+        bodies.append(request.body)
+        return _FakeResp(503 if len(bodies) == 1 else 200)
+
+    monkeypatch.setattr(requests.Session, 'send', send)
+    data = {'field': Values()}
+    if retained:
+        with pytest.raises(requests.exceptions.HTTPError):
+            post_with_retry('https://api.example.com', data=data, base_delay=0)
+    else:
+        post_with_retry('https://api.example.com', data=data, base_delay=0)
+    assert bodies == ['field=a&field=b'] * (1 if retained else 2)
+
+
 def test_post_preserves_the_response_if_rewind_fails(monkeypatch):
     import io
 

@@ -13,7 +13,7 @@ policy, with httpx's error types in place of requests' (see
 
 from __future__ import annotations
 
-from collections.abc import ItemsView, Iterator, Mapping
+from collections.abc import ItemsView, Mapping
 from contextlib import closing
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
@@ -310,6 +310,13 @@ def _send_httpx(
     return _retrying(max_attempts, base_delay, max_delay, _is_retryable_httpx)(_attempt)
 
 
+def _one_shot_form_value(value: Any) -> bool:
+    """An iterable can hand out the same iterator without itself being an iterator."""
+    if isinstance(value, (str, bytes)) or not hasattr(value, '__iter__'):
+        return False
+    return iter(value) is iter(value)
+
+
 def _upload_positions(data: Any, files: Any) -> Optional[list[tuple[Any, int]]]:
     """Save the start of each requests upload, or return None for a one-shot body."""
     streams = []
@@ -318,10 +325,10 @@ def _upload_positions(data: Any, files: Any) -> Optional[list[tuple[Any, int]]]:
     elif isinstance(data, (Mapping, list, tuple)):
         # requests iterates each form value, even when sending files alongside it.
         for entry in data.items() if isinstance(data, Mapping) else data:
-            if isinstance(entry, Iterator):
+            if _one_shot_form_value(entry):
                 return None
             _, value = entry
-            if isinstance(value, Iterator):
+            if _one_shot_form_value(value):
                 return None
     elif data is not None and not isinstance(data, (bytes, bytearray, str)):
         # A streaming iterator cannot be inspected without consuming it.
@@ -331,7 +338,7 @@ def _upload_positions(data: Any, files: Any) -> Optional[list[tuple[Any, int]]]:
             return None
         for entry in files.items() if isinstance(files, Mapping) else files:
             # Unpacking a one-shot pair here would break even the first send.
-            if isinstance(entry, Iterator):
+            if _one_shot_form_value(entry):
                 return None
             _, part = entry
             stream = part[1] if isinstance(part, (tuple, list)) else part
