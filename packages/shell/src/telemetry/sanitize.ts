@@ -810,6 +810,16 @@ function scrubElementsChain(props: Record<string, unknown>): void {
  * @param props - Its properties.
  */
 function scrubProperties(name: unknown, props: Record<string, unknown>): void {
+	// The SDK's own recording event (an app's events carry `app`). The recording was reduced as it was made
+	// (maskReplayAttribute, reduceRecordedRequest); it is not walked here, because it holds compressed text and
+	// the SDK's live config by reference, which scrub would edit in place.
+	if (name === '$snapshot' && props.app === undefined) {
+		const recording = props.$snapshot_data;
+		delete props.$snapshot_data;
+		scrub(props);
+		props.$snapshot_data = recording;
+		return;
+	}
 	scrub(props);
 	scrubWebVitalsEvents(props);
 	if (name === '$$heatmap') {
