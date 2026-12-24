@@ -64,6 +64,8 @@ from datetime import date, datetime, time, timezone
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
+from ai.common.utils.string_utils import LONE_SURROGATE, LONE_SURROGATE_ERROR
+
 from .settings import public_root_apps
 
 # The platform org's developer id: the namespace that makes an app a platform
@@ -300,16 +302,14 @@ def snapshot_error(snapshot: Any) -> Optional[str]:
     return None
 
 
-# A lone surrogate (half a UTF-16 pair: the JSON escape a string cut through an
-# emoji leaves) has no UTF-8 encoding, so any response carrying it fails: no
-# validated text or URL may hold one.
-_SURROGATE = re.compile(r'[\ud800-\udfff]')
-
-
 def _surrogate_error(value: Any) -> Optional[str]:
-    """Why a string value cannot be served as UTF-8 (a lone surrogate), or None."""
-    if isinstance(value, str) and _SURROGATE.search(value):
-        return 'contains a lone surrogate (U+D800 to U+DFFF), which UTF-8 cannot carry; fix the text encoding'
+    """Why a string value cannot be served as UTF-8 (a lone surrogate), or None.
+
+    A response carrying one fails to encode, so no validated text or URL may hold one
+    (``ai.common.utils.string_utils``, the one home of the pattern and the sentence).
+    """
+    if isinstance(value, str) and LONE_SURROGATE.search(value):
+        return LONE_SURROGATE_ERROR
     return None
 
 

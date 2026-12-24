@@ -162,7 +162,7 @@ See [Deployments](/clients/typescript/deploy) for the model.
 | `deploy.get(projectId, teamId)` | One team's deployment, registry-joined. |
 | `deploy.versions(projectId, params?)` | Registry versions (the version strip), newest first. |
 | `deploy.history(projectId, { teamId?, page?, pageSize?, search?, filters?, sort? }?)` | The immutable audit trail, newest first, server-paged. `teamId` restricts to one team's pointer changes (org-wide publish rows always ride along). |
-| `deploy.failures(projectId, { version?, page?, pageSize?, search?, filters?, sort? }?)` | Why a deployment failed (engine failed to start, stopped unexpectedly, exited with an error, or schedule refused), newest first, server-paged. Rows are `DeployFailure`: history rows with their record in `data`; `text` (a failed start the publishing side started, or a schedule refusal) or `startedBy` (a failed start an outside caller started). Readable by an org admin, or, for a caller with `task.monitor` on some team, by the version's publisher or by a caller with `task.monitor` on a team someone else pointed at the deployment; `history` shows the same rows without `data`. |
+| `deploy.failures(projectId, { version?, page?, pageSize?, search?, filters?, sort? }?)` | Why a deployment failed (engine failed to start, stopped unexpectedly, exited with an error, a node failed to start for a request, or schedule refused), newest first, server-paged. Rows are `DeployFailure`: history rows with their record in `data`; `text` (a failed start the publishing side started, or a schedule refusal) or `startedBy` (a failed start an outside caller started). Readable by an org admin, or, for a caller with `task.monitor` on some team, by the version's publisher or by a caller with `task.monitor` on a team someone else pointed at the deployment; `history` shows the same rows without `data`. |
 | `deploy.disable(projectId, teamId)` | The kill switch: nothing runs until enabled again. |
 | `deploy.enable(projectId, teamId)` | Enable a disabled deployment. |
 | `deploy.remove(projectId, teamId)` | Soft remove — history and artifacts survive forever. |
@@ -357,8 +357,8 @@ constructor(options?: {
 | `messages` | field, default `[]` | The conversation, as `UserMessage` / `AssistantMessage` items. Non-empty switches the question to turn mode (native tool calling). See [Chat](/clients/typescript/chat#native-tool-calling). |
 | `tools` | field, default `[]` | `{ name, description?, inputSchema? }` items the model may call. Turn mode only. |
 | `addMessage` | `addMessage(message: Message): void` | Appends a message, such as `answer.message`. Throws if the question uses a field turn mode rejects. |
-| `addToolResult` | `addToolResult(callId: string, content: string, isError?: boolean): void` | Adds a tool result to the user message after the assistant turn that made the call. Throws for an unknown `callId`. |
-| `checkTurn` | `checkTurn(): void` | Checks the turn-mode rules (`fromDict` runs it); throws an `Error` naming the broken rule. |
+| `addToolResult` | `addToolResult(callId: string, content: string, isError?: boolean): void` | Adds a tool result to the user message after the assistant turn that made the call. Throws for an unknown `callId` or a duplicate result for the same `callId`. |
+| `checkTurn` | `checkTurn(): void` | Checks the turn-mode rules, including refusing unmatched or duplicate tool results (`fromDict` runs it); throws an `Error` naming the broken rule. |
 | `cachePrefix` | field, default `false` | Set to `true` when the question will be sent again with only its context, documents, goals or questions changed (an agent loop). A provider with prompt caching (the Anthropic node, and Claude models on the Bedrock node) may then cache the unchanging start of the prompt: role, instructions, examples and history. Other providers ignore it. |
 
 ## Answer

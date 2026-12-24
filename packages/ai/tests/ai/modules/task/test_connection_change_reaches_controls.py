@@ -517,3 +517,97 @@ async def test_use_after_the_name_finds_another_row_restarts_the_control_on_it_i
     c2 = await _start(ts, _pipeline())
     assert c2.control_id == c1.control_id
     assert c2.credentials['prompt_1'].account.row_id == second_row['id']
+
+
+@pytest.mark.asyncio
+async def test_connection_revoked_control_returns_coded_unavailable_to_owner_and_denied_to_foreign(
+    catalog, engines, file_keyring, released
+):
+    """After a revocation stops a control, its owner gets TASK_ENGINE_UNAVAILABLE while a stranger still gets denied."""
+    from ai.account.models import AccountInfo
+    from ai.modules.task.types import TaskError, TaskPermissionDenied
+
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    control.inflight = 1
+
+    await _call(conn, 'update', credentialId=created['id'], status='disabled')
+
+    owner = AccountInfo(userId=control.owner_id)
+    stranger = AccountInfo(userId='stranger')
+    for after_drain in (False, True):
+        if after_drain:
+            await _drain(ts)
+            ts._task_control.pop(control.key, None)
+        with pytest.raises(TaskError) as exc:
+            ts.control_by_id(control.key, owner, 'task.data')
+        assert exc.value.code == TaskError.ENGINE_UNAVAILABLE
+        assert exc.value.reason == 'connection revoked'
+        assert 'connection' in str(exc.value).lower()
+        with pytest.raises(TaskPermissionDenied):
+            ts.control_by_id(control.key, stranger, 'task.data')
+
+
+@pytest.mark.asyncio
+async def test_connection_revoked_control_still_allows_authorized_terminate_retry(
+    catalog, engines, file_keyring, released, monkeypatch
+):
+    """When a revocation stop leaves a control registered, its authorized owner can retry terminate while data stays refused."""
+    from types import MethodType
+    from unittest.mock import MagicMock
+
+    from ai.account.models import AccountInfo
+    from ai.modules.task.commands.cmd_task import TaskCommands
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.types import TaskError, TaskPermissionDenied
+
+    ts = _server()
+    conn = _conn()
+    conn._server = ts
+    created = await _call(conn, 'create', **_create_args())
+    control = await _live_control_on(ts, file_keyring, created['id'])
+    control.inflight = 1
+
+    # First stop triggered by revocation fails to finish teardown, leaving the control registered.
+    stops = []
+
+    async def stop_first_fails(key, reason='user'):
+        stops.append((key, reason))
+        return len(stops) > 1
+
+    monkeypatch.setattr(ts, 'stop_task', stop_first_fails)
+    await _call(conn, 'update', credentialId=created['id'], status='disabled')
+    await _drain(ts)
+
+    assert control.key in ts._task_control
+    assert stops == [(control.key, 'connection revoked')]
+
+    owner_conn = MagicMock()
+    owner_conn._server = ts
+    owner_conn._account_info = AccountInfo(userId=control.owner_id, permissions=['task.control', 'task.data'])
+    owner_conn.get_token_slot = MethodType(TaskConn.get_token_slot, owner_conn)
+    owner_conn.get_control = MethodType(TaskConn.get_control, owner_conn)
+    owner_conn.build_response = lambda req, body=None: {'type': 'response', 'body': body or {}}
+
+    # Data calls remain blocked with TASK_ENGINE_UNAVAILABLE.
+    with pytest.raises(TaskError) as exc:
+        ts.control_by_id(control.key, owner_conn._account_info, 'task.data')
+    assert exc.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert exc.value.reason == 'connection revoked'
+
+    # Stranger still cannot terminate the revoked control.
+    stranger_conn = MagicMock()
+    stranger_conn._server = ts
+    stranger_conn._account_info = AccountInfo(userId='stranger', permissions=['task.control'])
+    stranger_conn.get_token_slot = MethodType(TaskConn.get_token_slot, stranger_conn)
+    stranger_conn.get_control = MethodType(TaskConn.get_control, stranger_conn)
+    with pytest.raises(TaskPermissionDenied):
+        await TaskCommands.on_terminate(stranger_conn, {'arguments': {'token': control.control_id}})
+
+    # Authorized owner can retry terminate and reaches stop_task.
+    response = await TaskCommands.on_terminate(owner_conn, {'arguments': {'token': control.control_id}})
+    assert response['type'] == 'response'
+    assert stops == [(control.key, 'connection revoked'), (control.key, 'user')]

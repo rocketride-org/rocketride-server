@@ -40,7 +40,7 @@ import pytest
 
 from rocketride import EVENT_TYPE, TASK_STATE
 from ai.modules.task.commands.cmd_monitor import MonitorCommands, owner_key
-from ai.modules.task.task_control import RESOLVE_ATTACH
+from ai.modules.task.task_control import RESOLVE_ATTACH, TaskControl
 
 
 # ---------------------------------------------------------------------------
@@ -597,7 +597,7 @@ async def test_send_updates_summary_with_running_control():
     # the projection unchanged
     control = _control()
     control.task = task
-    control.project_status = lambda body, shared, tokens=None, advisory=None: body
+    control.status_view = lambda: dict(status_dict)
 
     conn = _make_conn(account_info=_account_info())
     await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
@@ -620,6 +620,7 @@ async def test_the_current_status_carries_the_controls_own_measured_counts():
     task.shared = False
     control = _control()
     control.task = task
+    control.moved = False
     control.own_advisory = lambda: counts
     projected = []
 
@@ -628,12 +629,33 @@ async def test_the_current_status_carries_the_controls_own_measured_counts():
         return {**body, 'advisoryUsage': dict(advisory or {})}
 
     control.project_status = project
+    control.status_view = lambda: TaskControl.status_view(control)
 
     conn = _make_conn(account_info=_account_info())
     await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
 
     assert projected == [counts]
     assert conn.send_event.await_args.kwargs['body']['advisoryUsage'] == counts
+
+
+@pytest.mark.asyncio
+async def test_send_updates_summary_uses_moved_status_view():
+    """Initial SUMMARY on a moved control sends the stopped awaitingRequestAfterRestart view, not the old engine's."""
+    control = _control()
+    control.moved = True
+    control.display_name = 'Moved pipe'
+    control.task = MagicMock()
+    control.task.get_status.side_effect = AssertionError('moved control must not read old engine status')
+    control.project_status = lambda body, shared, tokens=None, advisory=None: body
+    control.status_view = lambda: TaskControl.status_view(control)
+
+    conn = _make_conn(account_info=_account_info())
+    await MonitorCommands._send_updates(conn, control, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+
+    body = conn.send_event.await_args.kwargs['body']
+    assert body['awaitingRequestAfterRestart'] is True
+    assert body['state'] == TASK_STATE.CANCELLED.value
+    assert body['completed'] is True
 
 
 @pytest.mark.asyncio

@@ -90,6 +90,7 @@ from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle,
 from ai.account.file_store import roots_problem, roots_text
 from ai.account.store import StorageError
 from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
+from ai.account.pipe_deploy import build_status_of, incomplete_build_refusal
 from ai.account.pipe_bundle import (
     bundle_readme,
     default_store_block,
@@ -100,6 +101,7 @@ from ai.account.pipe_bundle import (
     write_pipe_content,
 )
 from ai.common.dap import DAPConn, TransportBase
+from ai.common.utils.string_utils import reject_lone_surrogates
 from ai.common.list_rows import paginate_rows, split_range_suffix
 
 from .artifact_check import look_at_rung, require_not_overtaken, require_whole_artifact
@@ -589,14 +591,9 @@ class _DeployBase(DAPConn):
         # A version the platform seeded is born 'ready' and records in its build whether its files were
         # stored (seed_nodes.seed_node): one whose seed stopped or failed has no package for a run to
         # download. A version uploaded through this door records no build, and its state says the same
-        metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
-        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-        build_status = str(build.get('status') or '')
-        if build_status and build_status != 'ok':
-            raise ValueError(
-                f'Version {version} of {project_id} is not complete (build {build_status!r}): '
-                'its files were not all stored, so the store cannot serve it'
-            )
+        refusal = incomplete_build_refusal(project_id, version, build_status_of(entry))
+        if refusal:
+            raise ValueError(refusal)
 
         # A pipeline that declares roots reaches team or org trees of its
         # publisher's org: the store serves callers of every org, so it is
@@ -722,6 +719,7 @@ class _DeployBase(DAPConn):
             if not subcommand:
                 raise ValueError('Subcommand is required')
             if handler := handlers.get(subcommand):
+                reject_lone_surrogates(args)
                 response = await handler(request, args)
                 # Another principal gets no answer, while a refresh of the same person's session with the
                 # same rights still does. Only a read's refusal may say to send it again: a handler that
@@ -868,6 +866,7 @@ class DeployCommands(_DeployBase):
             pre_bundle_standing = session_standing(getattr(self, '_account_info', None))
             bundle = await asyncio.to_thread(read_pipe_bundle, bytes(data))
             require_standing(self, pre_bundle_standing, _DEPLOY_SESSION_CHANGED)
+            reject_lone_surrogates(bundle.pipeline, root='pipeline')
         pipeline = args.get('pipeline')
         if bundle is not None:
             # The packers fill a missing display name (pipe, then stem) with
@@ -1005,13 +1004,14 @@ class DeployCommands(_DeployBase):
         # versions, and a pipeline that names the node would then run whichever the rail pointed at. On a
         # standalone server every upload is in the platform's namespace, so this is what keeps them apart
         from ai.account.seed_apps import SEED_COMMENT
+        from ai.account.seed_nodes import seeded_node_ids
 
         seeded = await account.deployments_versions(self._org_id(), self._registry_id(node['nodeId']))
         # No await from here to the snapshot _add_version takes: it is the session that passed the check
         require_standing(
             self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
         )
-        if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []):
+        if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []) or node['nodeId'] in seeded_node_ids():
             raise ValueError(
                 f'{node["nodeId"]} is a node the platform provides: an upload may not take its name. '
                 'Choose another name for the node.'

@@ -105,6 +105,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
         next_engine_id=lambda: 1,
         node_id=1,
         trace_owners=TraceOwners(),
+        is_stopping=lambda: False,  # the server runs on
     )
     # The default runtime, spawn: a hosted engine's launch gets a home of its own (_build_subprocess_env)
     t._launcher = SimpleNamespace(isolated=False)

@@ -404,7 +404,25 @@ class TaskCommands(DAPConn):
             # task.control (control_by_id still hides unknown vs foreign ids).
             if getattr(self._account_info, 'endpoints', None) is not None:
                 self.verify_permission('task.control')
-            control = self.get_control(request, 'task.control')
+
+            # The control by its id, re-checked against the caller with task.control.
+            # When a connection-revocation stop left the engine running, let an authorized
+            # caller retry terminate while keeping data and restart calls refused.
+            try:
+                control = self.get_control(request, 'task.control')
+            except TaskError as exc:
+                from ..task_server import CONST_CONNECTION_REVOKED_REASON
+
+                if (
+                    exc.code == TaskError.ENGINE_UNAVAILABLE
+                    and exc.reason == CONST_CONNECTION_REVOKED_REASON
+                    and hasattr(self._server, 'control_by_id')
+                ):
+                    control = self._server.control_by_id(
+                        control_id, self._account_info, 'task.control', allow_connection_revoked=True
+                    )
+                else:
+                    raise
 
             # Log the termination request
             self.debug_message('Terminating task and cleaning up resources')

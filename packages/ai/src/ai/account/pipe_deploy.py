@@ -103,6 +103,7 @@ class PublishRow:
         state: The binding lifecycle state (``enabled``/``disabled``/...).
         artifact_state: The pointed-at deployment's review state.
         billing_team_id: The row's billing stamp ('' when it carries none).
+        artifact_build: The pointed-at version's build status ('' when it records none; ``build_incomplete``).
     """
 
     kind: str
@@ -113,6 +114,7 @@ class PublishRow:
     state: str
     artifact_state: str
     billing_team_id: str = ''
+    artifact_build: str = ''
 
 
 @dataclass(frozen=True)
@@ -209,6 +211,83 @@ def version_deploy_failed(entries: Sequence[Dict[str, Any]], version: int) -> bo
         when it has another state or the registry does not list it.
     """
     return any(int(entry.get('version', 0)) == int(version) and entry.get('state') == 'failed' for entry in entries)
+
+
+def build_status_of(entry: Dict[str, Any]) -> str:
+    """
+    The build status one registry entry records (``metadata.build.status``), '' when it records none.
+
+    A version the platform seeded is born 'ready' and records its build (``seed_nodes.seed_node``):
+    'seeding' while its files are written, 'ok' once all are, 'failed' when a write failed. A version
+    uploaded through the deploy door records none.
+
+    Args:
+        entry: A registry entry (``deployments_versions``).
+
+    Returns:
+        The status, or ''.
+    """
+    metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+    return str(build.get('status') or '')
+
+
+def build_incomplete(build_status: str) -> bool:
+    """
+    Whether a recorded build status says the version's files were not all stored.
+
+    A version whose build did not end 'ok' (a seed that stopped or failed) has no package for a run
+    to download, whatever its review state says. A version that records no build ('') is complete.
+
+    Args:
+        build_status: Its build status (``build_status_of``, or a publish row's ``artifactBuild``).
+
+    Returns:
+        True when a build is recorded and it is not 'ok'.
+    """
+    return bool(build_status) and build_status != 'ok'
+
+
+def incomplete_build_of(entries: Sequence[Dict[str, Any]], version: int) -> str:
+    """
+    The build status of the pipe or node version ``entries`` lists, when it is incomplete (``build_incomplete``).
+
+    What a door, a pinned call, a scheduled firing and a run-now check beside ``version_deploy_failed``: a
+    seeded version whose files were not all stored is served and run by no rung either. An app version is
+    left out: its build is the app door's and its serving gate's.
+
+    Args:
+        entries: The project's registry entries (``deployments_versions``).
+        version: The registry version asked about.
+
+    Returns:
+        Its build status ('seeding', 'failed', ...), or '' when it is complete, an app, or not listed.
+    """
+    entry = next((e for e in entries if int(e.get('version', 0)) == int(version)), None)
+    if entry is None or str(entry.get('kind') or 'pipe') not in ('pipe', 'node'):
+        return ''
+    status = build_status_of(entry)
+    return status if build_incomplete(status) else ''
+
+
+def incomplete_build_refusal(project_id: str, version: int, build_status: str) -> str:
+    """
+    Why a pipe or node version cannot be pointed at for its build (``build_incomplete``), or '' when it can.
+
+    Args:
+        project_id: The registry name.
+        version: The registry version.
+        build_status: Its build status (``build_status_of``, or a publish row's ``artifactBuild``).
+
+    Returns:
+        The refusal, or ''.
+    """
+    if not build_incomplete(build_status):
+        return ''
+    return (
+        f'Version {version} of {project_id} is not complete (build {build_status!r}): '
+        'its files were not all stored, so the store cannot serve it'
+    )
 
 
 # ==== Caller facts =============================================================
@@ -370,6 +449,7 @@ async def publish_rows(
                 state=str(pub.get('state') or ''),
                 artifact_state=str(pub.get('artifactState') or DEFAULT_REVIEW_STATE),
                 billing_team_id=str(pub.get('billingTeamId') or ''),
+                artifact_build=str(pub.get('artifactBuild') or ''),
             )
         )
     return rows
@@ -379,13 +459,19 @@ async def publish_rows(
 
 
 def _serving_pin(rows: Sequence[PublishRow], kind: str, rung: str, slot: str) -> Optional[Pin]:
-    """The first serving row of ``kind`` in ``slot`` as a pin, or None."""
+    """
+    The first serving row of ``kind`` in ``slot`` as a pin, or None.
+
+    A seeded version whose files were not all stored (``build_incomplete``) serves no rung.
+    """
     from ai.modules.task.task_control import DeploymentRef
 
     for row in rows:
         if row.slot != slot or row.kind != kind:
             continue
         if pipe_serving_block_of(row.state, row.artifact_state, public=rung == 'public'):
+            continue
+        if build_incomplete(row.artifact_build):
             continue
         return Pin(
             rung=rung,
@@ -764,9 +850,11 @@ def _in_scope(endpoints: Optional[List[str]], pipe_name: str) -> bool:
 
 
 def _serves(row: Dict[str, Any], public: bool) -> bool:
-    """Whether one publish row serves: an int version past the pipe serving gate."""
+    """Whether one publish row serves: an int version past the pipe serving gate, its files all stored."""
     state = str(row.get('state') or '')
     artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
+    if build_incomplete(str(row.get('artifactBuild') or '')):
+        return False
     return isinstance(row.get('version'), int) and not pipe_serving_block_of(state, artifact_state, public)
 
 

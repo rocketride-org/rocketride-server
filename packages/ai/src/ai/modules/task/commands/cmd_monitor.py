@@ -824,7 +824,7 @@ class MonitorCommands(DAPConn):
                             and self._may_monitor(target)
                             and in_endpoint_scope(endpoints, target.address)
                         ):
-                            # The same projection the live status carries (plan 7.5)
+                            # The same view polled status and task lists read (handles moved controls)
                             await self.send_event(
                                 event='apaevt_status_update',
                                 id=target.id,
