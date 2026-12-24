@@ -543,7 +543,7 @@ class SubmitCommands(DAPConn):
             # In flight from the frame's send to its answer: the engine's CPU
             # meanwhile is billable work (R190), as a streamed pipe's frames
             # are (cmd_data's forward)
-            with task.request_in_flight(control.key):
+            with task.request_in_flight(control.key, correlation_id):
                 return await _round_trip(), connections
         finally:
             task.end_binding(correlation_id)

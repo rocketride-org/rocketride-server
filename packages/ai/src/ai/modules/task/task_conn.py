@@ -146,6 +146,9 @@ node.publish        Allow publishing a node
 # subscription on a scoped socket delivers only task events inside the scope:
 # ``MonitorCommands.send_server_event`` drops every server event (dashboard,
 # deploy, billing) for it, for the same reason the dashboard commands are out.
+#: The longest one expiry timer waits: a key that lasts months is looked at again this often
+CONST_EXPIRY_RECHECK_SECONDS = 3600.0
+
 SCOPED_KEY_COMMANDS = frozenset(
     {
         'auth',
@@ -280,6 +283,12 @@ class TaskConn(
     #: A refused call is written to the server's log (``refusal_log.write``); not on the server's own in-process
     #: connection: its refusal is raised to who asked for the start, and a call that starts work has its line there
     logs_refusals: bool = True
+
+    # Wakes when the session's credential expires, and the sign-out it started (_watch_expiry)
+    _expiry_timer: Optional[asyncio.TimerHandle] = None
+    _expiry_sign_out: Optional['asyncio.Future[bool]'] = None
+    # The socket has stopped: a handler still finishing arms no timer on it (on_closing)
+    _closed_for_good: bool = False
 
     def __init__(
         self,
@@ -578,6 +587,10 @@ class TaskConn(
                         await transport.send_text_raw(text)
                         return
 
+        # An expired key's events stop at once, while its sign-out waits for a new sign-in under way
+        if isinstance(message, dict) and message.get('type') == 'event' and self._credential_expired():
+            return
+
         # No client ever receives a sealed span's token (run_log_seal): every reader serves one as ``***``, and this
         # is the last check, for a path that does not; the message is the same object when it holds none
         message = run_log_seal.backstop(message)
@@ -594,6 +607,8 @@ class TaskConn(
         Falls back to ``send_event()`` whenever debug protocol logging is active,
         the transport lacks ``send_text_raw``, or a test overrode ``send``/``send_event``.
         """
+        if self._credential_expired():
+            return
         transport = getattr(self, '_transport', None)
         debug_on = getattr(transport, '_debug_protocol_on', None)
         if (
@@ -651,6 +666,14 @@ class TaskConn(
             err = self.build_error(message, 'Not authenticated')
             await self.send(err)
             self._transport.disconnect()
+            return
+
+        # An expired key is refused at its next use, as a new connection with it is
+        if self._credential_expired():
+            # Taken before the send: a new sign-in that lands during it is not the one that expired
+            expired = self._account_info
+            await self.send(self.build_error(message, 'The API key has expired'))
+            await self.sign_out_identity(expired)
             return
 
         # A stream frame is an event, so nothing answers it.
@@ -822,6 +845,7 @@ class TaskConn(
             else:
                 self._account_info = result
             self._authenticated = True
+            self._watch_expiry()
             if not replacing:
                 self._server.release_unauthed_slot(self._client_ip)
 
@@ -938,6 +962,8 @@ class TaskConn(
         if not self._authenticated:
             return
 
+        self._stop_expiry_watch()
+
         # Re-acquire an unauthenticated slot for this IP
         if self._client_ip:
             self._server._unauthed_by_ip[self._client_ip] = self._server._unauthed_by_ip.get(self._client_ip, 0) + 1
@@ -972,8 +998,43 @@ class TaskConn(
         self._transport.disconnect()
         return True
 
+    def _credential_expired(self) -> bool:
+        """Whether the credential this session authenticated with has passed its expiry."""
+        ends = getattr(getattr(self, '_account_info', None), 'credentialExpiresAt', None)
+        return ends is not None and time.time() >= ends
+
+    def _watch_expiry(self) -> None:
+        """
+        Sign the connection out when its credential expires, also when it sends nothing (a monitor only listens).
+
+        Called when an identity is installed. The timer reads the identity the
+        connection holds when it fires, so a refreshed expiry is followed.
+        """
+        self._stop_expiry_watch()
+        ends = getattr(self._account_info, 'credentialExpiresAt', None)
+        if self._closed_for_good or not self._authenticated or ends is None:
+            return
+        delay = min(max(0.0, ends - time.time()), CONST_EXPIRY_RECHECK_SECONDS)
+        self._expiry_timer = asyncio.get_running_loop().call_later(delay, self._on_expiry_timer)
+
+    def _stop_expiry_watch(self) -> None:
+        """Forget the timer of ``_watch_expiry``."""
+        if self._expiry_timer is not None:
+            self._expiry_timer.cancel()
+            self._expiry_timer = None
+
+    def _on_expiry_timer(self) -> None:
+        """The timer fired: sign out an expired session, or look again later."""
+        self._expiry_timer = None
+        if not self._credential_expired():
+            self._watch_expiry()
+            return
+        self._expiry_sign_out = asyncio.ensure_future(self.sign_out_identity(self._account_info))
+
     async def on_closing(self) -> None:
         """Close data pipes this connection opened as soon as the socket stops, before handlers drain."""
+        self._closed_for_good = True
+        self._stop_expiry_watch()
         try:
             self._close_session_pipes()
         except Exception as e:

@@ -54,6 +54,7 @@ def test_a_released_hold_ends_the_engine_level_door_handles(monkeypatch):
     engine = TaskEngine.__new__(TaskEngine)
     engine._holds = {'=control/aaaa': True}
     engine._bindings = {}
+    engine._control_notes = {}
     engine._task_metrics = None
     engine.engine_id = 7
     engine._server = SimpleNamespace()
@@ -93,6 +94,7 @@ def test_the_engine_records_the_dispatch_flag_with_the_binding_and_reads_it_back
 
     engine = TaskEngine.__new__(TaskEngine)
     engine._bindings = {}
+    engine._control_notes = {}
     engine._task_metrics = None
     engine.engine_id = 7
     install(None)
@@ -112,10 +114,11 @@ def _admitting_server():
 
     engine = TaskEngine.__new__(TaskEngine)
     engine._bindings = {}
+    engine._control_notes = {}
     engine._task_metrics = None
     engine._holds = {'=control/aaaa': True}
     engine.engine_id = 7
-    control = SimpleNamespace(key='=control/aaaa', task=engine, moved=False, id='aaaa')
+    control = SimpleNamespace(key='=control/aaaa', task=engine, moved=False, id='aaaa', stopping=0)
     server = TaskServer.__new__(TaskServer)
     server._engines_stopping = set()
     server._task_control = {control.key: control}

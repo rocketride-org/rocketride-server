@@ -40,8 +40,11 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import asyncio
+import time
 import pytest
 
+from ai.account.models import AccountInfo
 from ai.modules.task.task_server import TaskServer
 
 from .test_task_conn import _make_conn
@@ -326,3 +329,101 @@ async def test_one_gone_user_does_not_stop_the_push_to_the_others(monkeypatch):
     assert stays._account_info is fresh
     stays._transport.disconnect.assert_not_called()
     assert len(_pushed(stays)) == 1
+
+
+# =============================================================================
+# A CREDENTIAL THAT EXPIRES ON AN OPEN CONNECTION
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_expired_key_is_refused_at_its_next_use_and_signed_out(monkeypatch):
+    server, _service, _store = _server_with(monkeypatch, None)
+    held = _identity()
+    held.credentialExpiresAt = time.time() - 1
+    conn = _connected(server, held)
+
+    await conn.on_receive({'type': 'request', 'seq': 1, 'command': 'rrext_list_tasks', 'arguments': {}})
+
+    [answer] = [call.args[0] for call in conn._transport.send.await_args_list]
+    assert answer['success'] is False and 'expired' in answer['message']
+    assert conn._authenticated is False and conn._account_info is None
+    conn._transport.disconnect.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_only_listens_is_signed_out_when_its_key_expires(monkeypatch):
+    server, _service, _store = _server_with(monkeypatch, None)
+    held = _identity()
+    held.credentialExpiresAt = time.time() + 0.05
+    conn = _connected(server, held)
+    conn._watch_expiry()
+
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if not conn._authenticated:
+            break
+    assert conn._authenticated is False and conn._monitors == {}
+    conn._transport.disconnect.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_an_expired_key_gets_no_event_while_its_sign_out_waits_for_a_sign_in(monkeypatch):
+    """A sign-in under way holds the session lock the sign-out needs; events stop without it, answers do not."""
+    server, _service, _store = _server_with(monkeypatch, None)
+    held = _identity()
+    held.credentialExpiresAt = time.time() + 3600
+    conn = _connected(server, held)
+    prepared = SimpleNamespace(control=None, control_id='', event_name='apaext_task', body={})
+    await conn.send_event('apaext_task', body={})
+    await conn.send_prepared_event(prepared)
+    assert conn._transport.send.await_count == 2
+
+    async with conn._session_lock:
+        held.credentialExpiresAt = time.time() - 1
+        await conn.send_event('apaext_task', body={})
+        await conn.send_prepared_event(prepared)
+        assert conn._transport.send.await_count == 2
+        await conn.send(conn.build_response({'type': 'request', 'seq': 1, 'command': 'auth'}, body={}))
+        assert conn._transport.send.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_a_key_with_no_expiry_or_a_later_one_is_left_alone(monkeypatch):
+    server, _service, _store = _server_with(monkeypatch, None)
+    for ends in (None, time.time() + 3600):
+        held = _identity()
+        held.credentialExpiresAt = ends
+        conn = _connected(server, held)
+        conn._watch_expiry()
+        assert conn._credential_expired() is False
+        assert (conn._expiry_timer is None) == (ends is None)
+        await conn.on_closing()
+        assert conn._expiry_timer is None
+        # A sign-in or a refresh that finishes after the socket stopped arms nothing on it
+        conn._watch_expiry()
+        assert conn._expiry_timer is None
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_lands_during_the_expired_answer_is_kept(monkeypatch):
+    server, _service, _store = _server_with(monkeypatch, None)
+    held = _identity()
+    held.credentialExpiresAt = time.time() - 1
+    conn = _connected(server, held)
+    fresh = _identity()
+
+    async def send(_message):
+        conn._account_info = fresh
+
+    conn._transport.send.side_effect = send
+    await conn.on_receive({'type': 'request', 'seq': 1, 'command': 'rrext_list_tasks', 'arguments': {}})
+
+    assert conn._authenticated is True and conn._account_info is fresh
+    conn._transport.disconnect.assert_not_called()
+
+
+def test_the_expiry_is_never_sent_to_a_client():
+    held = AccountInfo(auth='rr_k', userId='u1', credentialExpiresAt=1.0)
+    assert 'credentialExpiresAt' not in held.to_connect_result()
+    assert 'credentialExpiresAt' not in held.to_push_result()

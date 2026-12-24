@@ -1691,9 +1691,9 @@ def _engine_metrics(fake_psutil, owners, shared=True, start=True, seeded=True):
     tm.usage_sink.post = lambda usage, tokens, requests=0: posts.append((usage.control_key, dict(tokens), requests))
     post_share = tm._post_cpu_share
 
-    def share(control, ms, rate, requests=0):
+    def share(control, ms, rate, requests=0, attribution=None):
         posts.shares.append((control.attribution.control_key, ms * rate))
-        post_share(control, ms, rate, requests)
+        post_share(control, ms, rate, requests, attribution)
 
     tm._post_cpu_share = share
     if start:
@@ -5712,16 +5712,25 @@ def test_a_request_in_flight_is_bracketed_on_the_metrics_it_began_on():
     engine._task_metrics = first
     with pytest.raises(RuntimeError):
         with engine.request_in_flight('c-a'):
-            first.request_began.assert_called_once_with('c-a')
+            first.request_began.assert_called_once_with('c-a', None)
             engine._task_metrics = second  # the engine launched again meanwhile
             raise RuntimeError('send failed')
-    first.request_ended.assert_called_once_with('c-a')
+    first.request_ended.assert_called_once_with('c-a', first.request_began.return_value)
     second.request_began.assert_not_called()
     second.request_ended.assert_not_called()
 
     engine._task_metrics = None
     with engine.request_in_flight('c-a'):
         pass  # no metrics: nothing to tell
+
+    # A frame of a binding is timed under what served the binding when it was admitted
+    from ai.modules.task.task_engine import AdmittedBinding
+
+    served = _usage(1, version=1)
+    engine._bindings = {'cid': AdmittedBinding('c-a', None, usage=served)}
+    engine._task_metrics = second
+    with engine.request_in_flight('c-a', 'cid'):
+        second.request_began.assert_called_once_with('c-a', served)
 
 
 def test_a_released_controls_bindings_end_with_its_hold():
@@ -6627,6 +6636,217 @@ async def test_a_window_that_ended_before_ready_is_not_billed(fake_psutil, monke
     assert status.metrics.cpu_percent == pytest.approx(20.0)
 
 
+# =============================================================================
+# A run moved to a new version, and a run nobody called
+# =============================================================================
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+@pytest.mark.parametrize('reported', [True, False], ids=['after-a-report', 'in-one-window'])
+def test_requests_after_a_version_move_are_posted_under_the_new_version(fake_psutil, monkeypatch, shared, reported):
+    """The control keeps its key and engine across the move; each request counts under the version that answered it."""
+    tm, _, _ = _engine_metrics(fake_psutil, {}, shared=shared)
+    tm.usage_sink = task_metrics.UsageSink(post=None)
+    key = 'team.team-1.acme.docBrain.chat'
+    tm.open_binding(key, _usage(1, version=1))
+    if reported:
+        tm._controls[key] = task_metrics.ControlUsage(attribution=_usage(1, version=1))
+        _report(tm, monkeypatch)
+    tm.open_binding(key, _usage(2, version=2))
+    tm.open_binding(key, _usage(3, version=2))
+    _report(tm, monkeypatch)
+
+    counted = {p['row']['context']['version']: p['request_count'] for p in tm.usage_sink.pending.values()}
+    assert counted == {1: 1, 2: 2}
+
+
+def _moving_metrics(fake_psutil, versions):
+    """A shared engine's metrics whose trees all belong to one control, tree ``t`` on version ``versions[t]``."""
+    key = 'team.team-1.acme.docBrain.chat'
+    tm, _, _ = _engine_metrics(fake_psutil, dict.fromkeys(versions, key))
+    tm._attribute = lambda trace_id: _usage(trace_id, version=versions[trace_id])
+    _unbounded(tm, key)
+    tm.usage_sink = task_metrics.UsageSink(post=None)
+    return tm, key
+
+
+def _by_version(tm):
+    """The tokens and requests waiting to be written, by version."""
+    out = {}
+    for pending in tm.usage_sink.pending.values():
+        version = pending['row']['context']['version']
+        tokens, requests = out.get(version, (0.0, 0))
+        out[version] = (tokens + pending['amount'], requests + pending['request_count'])
+    return out
+
+
+def test_cpu_on_both_sides_of_a_version_move_is_posted_under_the_version_that_used_it(fake_psutil, monkeypatch):
+    """One window, a closed and an open binding of version 1, the move, more CPU of both; then a window after it."""
+    tm, key = _moving_metrics(fake_psutil, {1: 1, 2: 1, 3: 2})
+    tm.open_binding(key, _usage(1, version=1))
+    tm.open_binding(key, _usage(2, version=1))
+    _window(tm, 1000.0, 0.0, t1=(300.0, 0.0, 400.0, True), t2=(200.0, 0.0, 400.0, False))
+    tm.open_binding(key, _usage(3, version=2))
+    _window(tm, 2000.0, 0.0, t2=(600.0, 0.0, 800.0, False), t3=(100.0, 0.0, 200.0, False))
+    _report(tm, monkeypatch)
+    assert _by_version(tm) == {1: (pytest.approx(0.9), 2), 2: (pytest.approx(0.1), 1)}  # 0.001 tokens per ms
+
+    # The binding left open on version 1 ends in the next window: only its rise is posted, still under version 1
+    _window(tm, 3000.0, 0.0, t2=(650.0, 0.0, 900.0, True), t3=(400.0, 0.0, 600.0, True))
+    _report(tm, monkeypatch)
+    assert _by_version(tm) == {1: (pytest.approx(0.95), 2), 2: (pytest.approx(0.4), 1)}
+
+
+def test_a_move_back_to_an_earlier_version_charges_nothing_twice(fake_psutil, monkeypatch):
+    tm, key = _moving_metrics(fake_psutil, {1: 1, 2: 2, 3: 1})
+    tm.open_binding(key, _usage(1, version=1))
+    _window(tm, 1000.0, 0.0, t1=(300.0, 0.0, 400.0, True))
+    _report(tm, monkeypatch)
+    tm.open_binding(key, _usage(2, version=2))
+    _window(tm, 2000.0, 0.0, t2=(200.0, 0.0, 400.0, True))
+    tm.open_binding(key, _usage(3, version=1))
+    _window(tm, 3000.0, 0.0, t3=(50.0, 0.0, 100.0, True))
+    _report(tm, monkeypatch)
+    assert _by_version(tm) == {1: (pytest.approx(0.35), 2), 2: (pytest.approx(0.2), 1)}
+
+
+def _split(tm):
+    """The tokens waiting to be written, by version."""
+    return {version: tokens for version, (tokens, _) in _by_version(tm).items() if tokens}
+
+
+def test_a_share_split_by_in_flight_time_follows_a_version_move(fake_psutil, monkeypatch):
+    """No request measured any CPU: each version pays by its own requests' time, one open across the move included."""
+    tm, key = _moving_metrics(fake_psutil, {})
+    clock = _monotonic(monkeypatch)
+    one, two = _usage(1, version=1), _usage(2, version=2)
+    tm.open_binding(key, one)
+    first = tm.request_began(key, one)
+    clock.now += 0.1
+    tm.open_binding(key, two)
+    clock.now += 0.2  # version 1's frame is still open: its time, though the control serves version 2
+    tm.request_ended(key, first)
+    second = tm.request_began(key, two)
+    clock.now += 0.1
+    tm.request_ended(key, second)
+    _busy_cpu(tm, 400.0)
+    _report(tm, monkeypatch)
+    assert _split(tm) == {1: pytest.approx(0.3), 2: pytest.approx(0.1)}
+
+
+@pytest.mark.parametrize('sampled', [True, False], ids=['sampled', 'unsampled-end'])
+@pytest.mark.parametrize('cpu', [True, False], ids=['measured-cpu', 'in-flight-time'])
+def test_a_version_that_ran_after_the_last_sample_pays_none_of_it(fake_psutil, monkeypatch, sampled, cpu):
+    """Version 1 up to a sample, version 2 after it: an end with no sample of its own charges version 1 alone."""
+    tm, key = _moving_metrics(fake_psutil, {1: 1, 2: 2})
+    clock = _monotonic(monkeypatch)
+    for version in (1, 2):
+        usage = _usage(version, version=version)
+        tm.open_binding(key, usage)
+        served = tm.request_began(key, usage)
+        clock.now += 1.0
+        tm.request_ended(key, served)
+        if version == 1:
+            _busy_cpu(tm, 100.0)
+            tm._accumulate_sample(0.0, busy=False)
+    if cpu:
+        # The engine's last snapshot, taken as it came: the seeding wrapper would add in-flight time of its own
+        traces = {str(t): {'timers': {'cpu_thread': 100.0}, 'counters': {}, 'closed': True} for t in (1, 2)}
+        type(tm).merge_subprocess_metrics(tm, {'timers': {}, 'counters': {}, 'traces': traces})
+    if sampled:
+        tm._accumulate_sample(0.0, busy=False)
+    tm._end_unmeasured = not sampled
+    _report(tm, monkeypatch)
+    assert _split(tm) == ({1: pytest.approx(0.05), 2: pytest.approx(0.05)} if sampled else {1: pytest.approx(0.1)})
+
+
+def test_time_that_passes_while_a_report_works_out_its_charges_stays_for_the_next(fake_psutil, monkeypatch):
+    """The clock moves between the report's read and its commit: control and version keep the same time."""
+    tm, key = _moving_metrics(fake_psutil, {})
+    clock = _monotonic(monkeypatch)
+    one = _usage(1, version=1)
+    tm.open_binding(key, one)
+    first = tm.request_began(key, one)
+    clock.now += 0.1
+    tm.open_binding(key, _usage(2, version=2))
+    bounded = tm._bounded
+
+    def slow(*args, **kwargs):
+        clock.now += 0.2
+        return bounded(*args, **kwargs)
+
+    tm._bounded = slow
+    _busy_cpu(tm, 100.0)
+    _report(tm, monkeypatch)
+    tm._bounded = bounded
+    tm.request_ended(key, first)
+    record = tm._in_flight[key]
+    assert record.window_ms == pytest.approx(200.0)
+    assert record.versions[first].window_ms == pytest.approx(200.0)
+    _busy_cpu(tm, 100.0)
+    _report(tm, monkeypatch)
+    assert set(_split(tm)) == {1}, 'version 2 answered nothing, so it pays nothing'
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_begins_while_a_sample_is_read_is_not_measured_by_it(fake_psutil, monkeypatch):
+    """The final sample's reading is awaited; the time of a frame sent meanwhile is not time it measured."""
+    tm, key = _moving_metrics(fake_psutil, {})
+    clock = _monotonic(monkeypatch)
+    one, two = _usage(1, version=1), _usage(2, version=2)
+    tm.open_binding(key, one)
+    first = tm.request_began(key, one)
+    clock.now += 0.1
+    tm.request_ended(key, first)
+    tm._last_sample_time = 1.0
+
+    async def read_slowly(_read):
+        tm.open_binding(key, two)
+        read_slowly.served = tm.request_began(key, two)
+        clock.now += 0.3
+
+    monkeypatch.setattr(task_metrics.asyncio, 'to_thread', read_slowly)
+    tm._apply_process_tree = lambda tree: True
+    await tm._final_sample()
+    record = tm._in_flight[key]
+    tm._advance(record, clock.now)
+    assert record.versions[first].measured_ms == pytest.approx(100.0)
+    assert record.versions[read_slowly.served].measured_ms == 0.0
+    assert (record.measured_ms, record.window_ms) == (pytest.approx(100.0), pytest.approx(400.0))
+
+
+@pytest.mark.asyncio
+async def test_a_run_removed_before_its_first_report_still_names_its_publication(fake_psutil, mock_billing_rates):
+    """The control is registered when monitoring starts, and gone by the only report."""
+    tm, status = _make_metrics(fake_psutil)
+    tm.org_id = 'org-1'
+    answers = [_usage(1, version=3)]
+    tm._publication = lambda: answers.pop(0) if answers else None
+    tm.start_monitoring()
+    try:
+        status.tokens.cpu_utilization = 1.0
+        assert tm._prepare_report(bill_cpu=False).context['version'] == 3
+    finally:
+        tm._monitoring_task.cancel()
+
+
+def test_an_unattended_runs_debit_names_its_publication_to_the_last_report(fake_psutil, mock_billing_rates):
+    """What a run-now or a schedule cost is the owner's debit alone, so the debit carries the publication."""
+    tm, status = _make_metrics(fake_psutil)
+    tm.org_id = 'org-1'
+    status.tokens.cpu_utilization = 1.0
+    answers = [_usage(1, version=3), None]
+    tm._publication = lambda: answers.pop(0)
+    for _ in range(2):  # the control is gone by the second report
+        context = tm._prepare_report(bill_cpu=False).context
+        assert (context['pipe'], context['rung'], context['team'], context['version']) == (
+            'acme.docBrain',
+            'team',
+            'team-1',
+            3,
+        )
+
+
 def test_unclaimed_open_trace_adopted_with_full_figures_when_claim_lands_while_idle(fake_psutil):
     """An unclaimed open trace omitted from later dirty-trace snapshots is adopted with all timers/counters once claimed."""
     owners = {}
@@ -6748,6 +6968,39 @@ def test_reserved_cpu_stays_retryable_when_early_adoption_rate_lookup_fails(fake
     assert len(posted) == 1
     assert posted[0][0] == 'ctrl-retry'
     assert posted[0][1] == {'tokens': 500.0}
+
+
+@pytest.mark.parametrize('kept', [True, False], ids=['tree-kept', 'tree-forgotten'])
+def test_a_reservation_retried_after_a_version_move_is_charged_to_the_version_that_used_it(
+    fake_psutil, monkeypatch, kept
+):
+    """The rates fail when the claim lands; the control moves on before they answer, and its old version still pays."""
+    from ai.account import account as account_singleton
+
+    key = 'team.team-1.acme.docBrain.chat'
+    tm, _, _ = _engine_metrics(fake_psutil, {1: key})
+    charged = []
+    tm._post_cpu_share = lambda control, ms, rate, requests=0, attribution=None: charged.append(attribution.version)
+    tm._bounded = lambda shares, weights: shares
+    tm.open_binding(key, _usage(1, version=1))
+    control = tm._controls[key] = task_metrics.ControlUsage(attribution=_usage(1, version=1))
+    tm.traces[1] = _usage(1, version=1)
+    tm._reserved[1] = 500.0
+
+    def down():
+        raise RuntimeError('rate store down')
+
+    monkeypatch.setattr(account_singleton, 'get_billing_rates', down)
+    with pytest.raises(RuntimeError):
+        tm._settle_claim(1, control, key)
+    tm.open_binding(key, _usage(2, version=2))
+    assert control.attribution.version == 2
+    if not kept:
+        del tm.traces[1]
+    monkeypatch.setattr(account_singleton, 'get_billing_rates', lambda: {'cpu_compute': 1.0})
+    tm._settle_pending_reservations()
+    assert charged == [1]
+    assert not tm._reserved and not tm._reserved_claims
 
 
 def test_finalize_tree_preserves_advisory_and_reserved_cpu_when_rates_fail(fake_psutil, monkeypatch):

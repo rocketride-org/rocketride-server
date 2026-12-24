@@ -51,6 +51,8 @@ export interface ICallBody {
 	contentType: string;
 	/** The request body's text, as the example prints it. */
 	body: string;
+	/** The file a multipart body uploads: what an SDK call sends as bytes of that type. */
+	file?: { name: string; contentType: string };
 	/** Which body this is and why, in one sentence. */
 	note: string;
 }
@@ -65,6 +67,7 @@ interface ILaneBody {
 	sends: string;
 	contentType: string;
 	body: string;
+	file?: { name: string; contentType: string };
 }
 
 // =============================================================================
@@ -90,10 +93,10 @@ const LANE_BODIES: readonly ILaneBody[] = [
 	{ lane: 'json', kind: 'json', words: 'JSON', sends: 'a JSON body', contentType: 'application/json', body: '{"message": "Hello from RocketRide"}' },
 	{ lane: 'text', kind: 'text', words: 'text', sends: 'a text body', contentType: 'text/plain; charset=utf-8', body: 'Hello from RocketRide' },
 	{ lane: 'questions', kind: 'question', words: 'a question', sends: 'a question', contentType: 'application/rocketride-question', body: '{"questions": [{"text": "What is in this document?"}]}' },
-	{ lane: 'tags', kind: 'file', words: 'files', sends: 'a file upload', contentType: `multipart/form-data; boundary=${BOUNDARY}`, body: fileUpload('document.pdf', 'application/pdf') },
-	{ lane: 'image', kind: 'file', words: 'images', sends: 'an image upload', contentType: `multipart/form-data; boundary=${BOUNDARY}`, body: fileUpload('image.png', 'image/png') },
-	{ lane: 'audio', kind: 'file', words: 'audio', sends: 'an audio upload', contentType: `multipart/form-data; boundary=${BOUNDARY}`, body: fileUpload('audio.mp3', 'audio/mpeg') },
-	{ lane: 'video', kind: 'file', words: 'video', sends: 'a video upload', contentType: `multipart/form-data; boundary=${BOUNDARY}`, body: fileUpload('video.mp4', 'video/mp4') },
+	{ lane: 'tags', kind: 'file', words: 'files', sends: 'a file upload', contentType: `multipart/form-data; boundary=${BOUNDARY}`, body: fileUpload('document.pdf', 'application/pdf'), file: { name: 'document.pdf', contentType: 'application/pdf' } },
+	{ lane: 'image', kind: 'file', words: 'images', sends: 'an image upload', contentType: `multipart/form-data; boundary=${BOUNDARY}`, body: fileUpload('image.png', 'image/png'), file: { name: 'image.png', contentType: 'image/png' } },
+	{ lane: 'audio', kind: 'file', words: 'audio', sends: 'an audio upload', contentType: `multipart/form-data; boundary=${BOUNDARY}`, body: fileUpload('audio.mp3', 'audio/mpeg'), file: { name: 'audio.mp3', contentType: 'audio/mpeg' } },
+	{ lane: 'video', kind: 'file', words: 'video', sends: 'a video upload', contentType: `multipart/form-data; boundary=${BOUNDARY}`, body: fileUpload('video.mp4', 'video/mp4'), file: { name: 'video.mp4', contentType: 'video/mp4' } },
 ];
 
 /** The body of a source whose lanes no body reaches: raw bytes, as before. */
@@ -245,5 +248,5 @@ export function callBodyOf(lanes: readonly string[] | undefined): ICallBody {
 	const [first] = accepted;
 	const words = accepted.map((entry) => entry.words).filter((word, index, all) => all.indexOf(word) === index);
 	const note = words.length === 1 ? `This source accepts ${first.words}, so the example sends ${first.sends}.` : `This source accepts ${listWords(words)}; the example sends ${first.sends}, the first of them.`;
-	return { kind: first.kind, lane: first.lane, contentType: first.contentType, body: first.body, note };
+	return { kind: first.kind, lane: first.lane, contentType: first.contentType, body: first.body, ...(first.file ? { file: first.file } : {}), note };
 }

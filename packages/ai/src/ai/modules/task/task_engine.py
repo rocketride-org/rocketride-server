@@ -353,12 +353,15 @@ class AdmittedBinding(NamedTuple):
         dispatch: It came from the trusted in-process deploy dispatch, the one
             start that holds no credential: what the doors tell the account's
             ``credential_limits`` (``deploy``) when a handle opens (R7 C21).
+        usage: What serves it, as its control was at the admission: its frames
+            stay that version's when the control moves to another.
     """
 
     control_key: str
     caller: Optional['AccountInfo']
     trace_id: Optional[int] = None
     dispatch: bool = False
+    usage: Optional[TraceUsage] = None
 
 
 # Environment the task subprocess inherits from the engine. The engine process
@@ -3853,13 +3856,14 @@ class TaskEngine(DAPBase):
             dispatch: The request came from the trusted in-process deploy
                 dispatch, which holds no credential (``binding_is_dispatch``, R7 C21).
         """
-        self._bindings[correlation_id] = AdmittedBinding(control_key, caller, dispatch=dispatch)
+        usage = self._attribute_control(control_key) if self._task_metrics is not None else None
+        self._bindings[correlation_id] = AdmittedBinding(control_key, caller, dispatch=dispatch, usage=usage)
         # The metrics learn it from the server's own record: it is one request
         # of that control, counted under who the control is now, so the count
         # survives the control being gone by the report. An admitted binding
         # makes no CPU billable: only a frame in flight does (request_in_flight)
         if self._task_metrics is not None:
-            self._task_metrics.open_binding(control_key, self._attribute_control(control_key))
+            self._task_metrics.open_binding(control_key, usage)
 
     def bind_tree(self, correlation_id: str, trace_ref: Any) -> None:
         """
@@ -3957,7 +3961,7 @@ class TaskEngine(DAPBase):
             self.debug_message(f'Error closing the binding file handles: {e}')
 
     @contextlib.contextmanager
-    def request_in_flight(self, control_key: str) -> Iterator[None]:
+    def request_in_flight(self, control_key: str, correlation_id: str = '') -> Iterator[None]:
         """
         Bracket one request the server sends this engine, from the send to the answer: the engine is busy meanwhile.
 
@@ -3973,6 +3977,8 @@ class TaskEngine(DAPBase):
 
         Args:
             control_key: The registry key of the control the request came through.
+            correlation_id: The binding the request belongs to: its time is
+                the version's that serves the binding.
 
         Yields:
             Nothing: the body is the send and its answer.
@@ -3984,7 +3990,8 @@ class TaskEngine(DAPBase):
         in_flight[control_key] = in_flight.get(control_key, 0) + 1
         metrics = self._task_metrics
         if metrics is not None:
-            metrics.request_began(control_key)
+            binding = self._bindings.get(correlation_id) if correlation_id else None
+            served = metrics.request_began(control_key, binding.usage if binding is not None else None)
         self._in_flight = getattr(self, '_in_flight', 0) + 1
         zero = getattr(self, '_in_flight_zero', None)
         if zero is not None:
@@ -4006,7 +4013,7 @@ class TaskEngine(DAPBase):
             if self._in_flight == 0 and zero is not None:
                 zero.set()
             if metrics is not None:
-                metrics.request_ended(control_key)
+                metrics.request_ended(control_key, served)
             self._mark_status_dirty(dirty_key)
 
     def bindings_of(self, control_key: str) -> int:
@@ -4830,6 +4837,29 @@ class TaskEngine(DAPBase):
             version=version,
             app_id=control.app_id,
         )
+
+    def _unattended_publication(self) -> Optional[TraceUsage]:
+        """
+        The publication this private engine runs for with no caller: a schedule, a run-now or a listener.
+
+        Its cost is all on the owner's debit, since no request of a caller
+        carries any of it, so the debit names the publication. A run somebody
+        called is named by its requests' own usage rows.
+
+        Returns:
+            The attribution of the one unattended control on the engine; None on a shared engine, for a sent
+            pipeline and for a called run.
+        """
+        if self.shared:
+            return None
+        for key in sorted(self.holds):
+            try:
+                control = self._server.control_by_key(key)
+            except TaskError:
+                continue
+            if control.deployment is not None and not control.caller_id:
+                return self._attribute_control(key)
+        return None
 
     def control_tokens(self, control_key: str) -> Optional[Dict[str, Any]]:
         """
@@ -7665,6 +7695,7 @@ class TaskEngine(DAPBase):
                     attribute_control=self._attribute_control,
                     own_pipes=bool(self.self_driven),
                     own_source=own_source,
+                    publication=self._unattended_publication,
                     ops=self._emit_ops,
                     **self._metrics_identity(),
                 )

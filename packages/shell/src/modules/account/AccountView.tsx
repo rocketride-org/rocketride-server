@@ -426,8 +426,19 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 	// RENDER — EMBEDDED MODE (one pane, no tab strip)
 	// =========================================================================
 
+	// The team order sits under the profile: on the tabbed view's Profile and on Settings' own
+	const activeWorkspace = workspacesOf(profile, authUser);
+	const activeTeams = activeWorkspace.list.find((w) => w.id === activeWorkspace.currentId)?.teams ?? [];
+	const teamOrder = activeTeams.length > 0 && <TeamOrderCard teams={activeTeams} order={profile?.teamOrder ?? authUser?.teamOrder ?? []} onSetTeamOrder={onSetTeamOrder} />;
+
 	if (embeddedSection) {
-		return <div style={embeddedStyles.root}>{sectionFor(embeddedSection === 'profile' && pane ? PANE_SECTION[pane] : embeddedSection)}</div>;
+		const shown = embeddedSection === 'profile' && pane ? PANE_SECTION[pane] : embeddedSection;
+		return (
+			<div style={embeddedStyles.root} className={shown === 'profile' ? 'rr-set-stack' : undefined}>
+				{sectionFor(shown)}
+				{shown === 'profile' && teamOrder}
+			</div>
+		);
 	}
 
 	// =========================================================================
@@ -435,10 +446,8 @@ const AccountView: React.FC<IAccountViewProps> = (props) => {
 	// =========================================================================
 
 	injectSettingsStyles();
-	const { list, currentId } = workspacesOf(profile, authUser);
-	const activeTeams = list.find((w) => w.id === currentId)?.teams ?? [];
 	const panels: Record<AccountSection, ITabPanelPanel> = {
-		profile: { content: tab('Profile', 'Your identity, sign-in, and defaults for this account.', sectionFor('profile'), activeTeams.length > 0 && <TeamOrderCard teams={activeTeams} order={profile?.teamOrder ?? authUser?.teamOrder ?? []} onSetTeamOrder={onSetTeamOrder} />) },
+		profile: { content: tab('Profile', 'Your identity, sign-in, and defaults for this account.', sectionFor('profile'), teamOrder) },
 		billing: { content: tab('Billing', 'Subscriptions, account balance, and payment methods.', sectionFor('billing')) },
 		'api-keys': { content: tab('API Keys', 'Create and revoke keys for programmatic access.', sectionFor('api-keys')) },
 		organization: { content: tab('Organization', "Your organization's name and settings.", sectionFor('organization')) },

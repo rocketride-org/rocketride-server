@@ -236,7 +236,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	 * every provider on it. Other nodes have no endpoint modal.
 	 */
 	const endpointParams = useMemo(
-		() => (isSourceNode ? pipelineExampleParams(parameters, nodes.map((node) => ({ id: node.id, provider: node.data.provider, config: node.data.config })), (provider) => catalog[provider]?.params) : undefined),
+		() => (isSourceNode ? pipelineExampleParams(parameters, nodes.map((node) => ({ id: node.id, provider: node.data.provider, config: node.data.config })), (provider) => catalog[provider]?.params, (provider) => catalog[provider]?.properties) : undefined),
 		[isSourceNode, parameters, nodes, catalog]
 	);
 

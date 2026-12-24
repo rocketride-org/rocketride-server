@@ -46,7 +46,7 @@
  */
 
 import { CSSProperties, KeyboardEvent, ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ServiceParamDescriptor } from 'rocketride';
+import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
 
 import { AnchoredPopup, Button, commonStyles, deleteAtPath, getAtPath, InputField, publicNameProblem, PUBLIC_NAME_PATTERN, setAtPath } from 'shell';
 
@@ -286,7 +286,7 @@ export interface IParamsPanelProps {
 	/** The pipeline document. */
 	project: IParamsProject;
 	/** The service catalog (summaries; a full definition when the host already fetched one). */
-	servicesJson: Record<string, { title?: string; params?: ServiceParamDescriptor[] } | undefined>;
+	servicesJson: Record<string, { title?: string; params?: ServiceParamDescriptor[]; properties?: ServiceProperty[] } | undefined>;
 	/** Fetches a provider's full definition (its `params` descriptors); absent = summaries only. */
 	getNodeSchema?: (provider: string) => Promise<Record<string, unknown> | undefined>;
 	/** Writes the document with a new `parameters` map; absent = read-only. */
@@ -588,6 +588,8 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 	// an outstanding request must not re-run the effect and cancel it. A
 	// failure is kept apart from an empty list and can be retried.
 	const [fetched, setFetched] = useState<Record<string, FetchedParams>>({});
+	// The same definitions' properties: which selector branch a field is under
+	const [fetchedProperties, setFetchedProperties] = useState<Record<string, ServiceProperty[]>>({});
 	const askedRef = useRef(new Set<string>());
 	const mountedRef = useRef(true);
 	useEffect(() => {
@@ -605,7 +607,8 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 				getNodeSchema(provider)
 					.then((definition) => {
 						if (!mountedRef.current) return;
-						const params = (definition as { params?: ServiceParamDescriptor[] } | undefined)?.params ?? [];
+						const { params = [], properties } = (definition ?? {}) as { params?: ServiceParamDescriptor[]; properties?: ServiceProperty[] };
+						if (properties) setFetchedProperties((prev) => ({ ...prev, [provider]: properties }));
 						setFetched((prev) => ({ ...prev, [provider]: params }));
 					})
 					.catch(() => {
@@ -755,11 +758,16 @@ export default function ParamsPanel({ project, servicesJson, getNodeSchema, onCo
 	// descriptors the table shows (the catalog's, else the ones fetched here)
 	const exampleParams = useMemo(
 		() =>
-			pipelineExampleParams(parameters, components, (provider) => {
-				const known = fetched[provider];
-				return servicesJson?.[provider]?.params ?? (Array.isArray(known) ? known : undefined);
-			}),
-		[parameters, components, servicesJson, fetched]
+			pipelineExampleParams(
+				parameters,
+				components,
+				(provider) => {
+					const known = fetched[provider];
+					return servicesJson?.[provider]?.params ?? (Array.isArray(known) ? known : undefined);
+				},
+				(provider) => servicesJson?.[provider]?.properties ?? fetchedProperties[provider]
+			),
+		[parameters, components, servicesJson, fetched, fetchedProperties]
 	);
 
 	// The HTTP example's body: what the source the pipe address reaches accepts

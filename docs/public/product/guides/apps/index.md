@@ -840,7 +840,7 @@ connectionManager.emit('myapp:dataUpdated', { recordId: '123', timestamp: Date.n
 
 ### Debug logging
 
-All events are automatically captured in a circular buffer (500 entries) visible in the Debug Panel (ALT+D).
+All events are automatically captured in a circular buffer (500 entries) visible in the Debug Panel (ALT+D). Credentials in a payload, such as your `rr_` key, are shown as `[redacted]`, both in the panel and in what `getDebugLog()` and `onAny()` give you.
 
 ```typescript
 import { getDebugLog, clearDebugLog, onAny } from 'rocketride/app-sdk';

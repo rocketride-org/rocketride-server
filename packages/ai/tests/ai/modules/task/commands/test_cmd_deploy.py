@@ -1004,6 +1004,22 @@ class TestTheCheckBeforePublishing:
         conn._server.broadcast_server_event.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_adding_a_pipe_needs_the_publish_permission_and_not_task_control(self, account_stub, ring_of):
+        ring_of(('user', 'user-1'))
+        request = {'arguments': {'subcommand': 'add', 'pipeline': PIPE}}
+
+        def holding(*permissions):
+            return _make_conn(
+                _account_info(teams=[{'id': 'team-1', 'name': 'Development', 'permissions': list(permissions)}])
+            )
+
+        with pytest.raises(PermissionError, match='pipeline.publish'):
+            await holding('task.control', 'task.monitor').on_rrext_deploy(request)
+        account_stub.deployments_publish.assert_not_awaited()
+        await holding('pipeline.publish').on_rrext_deploy(request)
+        account_stub.deployments_publish.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_a_person_who_may_not_publish_there_is_refused_as_the_publish_refuses_them(
         self, account_stub, ring_of
     ):

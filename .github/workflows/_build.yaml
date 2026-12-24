@@ -328,10 +328,11 @@ jobs:
           docker run -d --name rr-age-1-6 -p 55434:5432 \
             -e POSTGRES_USER=rruser -e POSTGRES_PASSWORD=rrpass -e POSTGRES_DB=rrtenant \
             apache/age:release_PG16_1.6.0 -c shared_preload_libraries=age
+          # Ask over TCP: the temporary server an image initializes with answers only on the socket, then shuts down.
           for name in rr-pgvector rr-age rr-age-1-6; do
             ready=
             for i in $(seq 1 30); do
-              if docker exec "$name" pg_isready -U rruser -d rrtenant >/dev/null 2>&1; then ready=1; break; fi
+              if docker exec "$name" pg_isready -h 127.0.0.1 -U rruser -d rrtenant >/dev/null 2>&1; then ready=1; break; fi
               sleep 2
             done
             [ "${ready:-}" = "1" ] || { echo "$name did not become ready"; docker logs "$name" || true; exit 1; }

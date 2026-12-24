@@ -104,7 +104,7 @@ def _stream_began(control_key: str, record: OpenPipe, seq: Any) -> None:
     if isinstance(seq, int) and not isinstance(seq, bool) and seq > record.stream_high:
         record.stream_high = seq
     if record.stream_bracket is None:
-        bracket = record.engine.request_in_flight(control_key)
+        bracket = record.engine.request_in_flight(control_key, record.correlation_id)
         bracket.__enter__()
         record.stream_bracket = bracket
     if record.stream_timer is not None:
@@ -811,7 +811,7 @@ class DataCommands(DAPConn):
             # In flight from the send to the answer, per control and engine:
             # the engine's CPU meanwhile is billable work (R190), and only
             # then; an open pipe between frames is idle
-            with frame.engine.request_in_flight(control.key):
+            with frame.engine.request_in_flight(control.key, frame.correlation_id):
                 # A stream frame goes to the task as the event it came as: nothing answers it,
                 # so the pipe stays in flight on it after the send (_stream_began)
                 if streamed:

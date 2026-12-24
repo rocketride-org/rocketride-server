@@ -25,14 +25,15 @@
  *
  * One pure generator: the pipeline's address and its exposed parameters (with
  * an example value each) become a `submit()` call in JavaScript, TypeScript
- * and Python, and the HTTP door's request (plan §3.5: the dotted address in
+ * and Python, each a whole program that connects first and sends the body the
+ * source accepts, and the HTTP door's request (plan §3.5: the dotted address in
  * one path segment, params on the query string, the account key in the
  * Authorization header). `CallExamplesBlock.tsx` renders them, for the API Params
  * page and for the endpoint dialog of the editors and the Catalog.
  */
 
-import type { ServiceParamDescriptor } from 'rocketride';
-import { getAtPath } from 'shell';
+import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
+import { dottedNames, flattenLeaves, getAtPath, isReachable } from 'shell';
 
 import { callBodyOf } from './callBody';
 import type { ICallBody } from './callBody';
@@ -68,11 +69,11 @@ export interface IBuildCallExamplesParams {
 	address: string;
 	/** The exposed parameters, in table order. */
 	params: ICallExampleParam[];
-	/** The server origin for the HTTP example (`https://api.example.com`); a placeholder when unknown. */
+	/** The server origin the examples call (`https://api.example.com`); a placeholder when unknown. */
 	host?: string;
-	/** The account key the HTTP example's Authorization header shows; `rr_...` when absent. */
+	/** The account key the examples carry; `rr_...` when absent. */
 	apiKey?: string;
-	/** The HTTP example's body, derived from the lanes the source accepts (callBody.ts); raw bytes when absent. */
+	/** The body the examples send, derived from the lanes the source accepts (callBody.ts); raw bytes when absent. */
 	body?: ICallBody;
 }
 
@@ -88,7 +89,7 @@ export const CALL_EXAMPLE_TABS: ReadonlyArray<{ id: CallExampleTabId; label: str
 	{ id: 'http', label: 'HTTP' },
 ];
 
-/** The host the HTTP example shows when the page knows none. */
+/** The host the examples show when the page knows none. */
 const HOST_PLACEHOLDER = 'https://{host}';
 
 // =============================================================================
@@ -119,6 +120,22 @@ export function exampleValue(descriptor: ServiceParamDescriptor, effectiveDefaul
 }
 
 /**
+ * Whether a node's field is one the example call reaches: its selector
+ * branch is the one the config chooses. The examples pass a selector at its
+ * config value too, so what the config chooses is what the call chooses.
+ *
+ * @param properties - The node's resolved properties.
+ * @param config - The node's stored config.
+ * @param field - The field's path.
+ * @returns False for a field of a branch not chosen; true for any other, one the schema does not know included.
+ */
+function isChosenField(properties: ReadonlyArray<ServiceProperty>, config: Record<string, unknown>, field: string): boolean {
+	const byPath = new Map(flattenLeaves([...properties]).map((leaf) => [leaf.path, leaf]));
+	const leaf = byPath.get(field);
+	return !leaf || isReachable(config, leaf, byPath, dottedNames([...properties]));
+}
+
+/**
  * The examples' parameters from a pipeline's own `parameters` map (public
  * name -> `nodeId.configKey`): each public name, in map order, with the value
  * the examples pass ({@link exampleValue} of the target field and its config
@@ -128,10 +145,19 @@ export function exampleValue(descriptor: ServiceParamDescriptor, effectiveDefaul
  * @param components - The pipeline's components (id, provider, config).
  * @param descriptorsOf - A provider's parameter descriptors, or undefined
  *                        while its full definition is not held.
+ * @param propertiesOf - A provider's resolved `properties`, or undefined
+ *                       while its full definition is not held. With them, a
+ *                       parameter under a selector branch the pipeline does
+ *                       not choose is left out: the server refuses it.
  * @returns The parameters; the value is `'value'` for a target whose
  *          descriptor is not known (not read yet, or the node is gone).
  */
-export function pipelineExampleParams(parameters: Record<string, string> | undefined, components: ReadonlyArray<IExampleComponent | null | undefined>, descriptorsOf: (provider: string) => ReadonlyArray<ServiceParamDescriptor> | undefined): ICallExampleParam[] {
+export function pipelineExampleParams(
+	parameters: Record<string, string> | undefined,
+	components: ReadonlyArray<IExampleComponent | null | undefined>,
+	descriptorsOf: (provider: string) => ReadonlyArray<ServiceParamDescriptor> | undefined,
+	propertiesOf?: (provider: string) => ReadonlyArray<ServiceProperty> | undefined
+): ICallExampleParam[] {
 	const out: ICallExampleParam[] = [];
 	for (const [name, target] of Object.entries(parameters ?? {})) {
 		// A target names the node before its first dot and the field after it
@@ -143,8 +169,12 @@ export function pipelineExampleParams(parameters: Record<string, string> | undef
 		const component = components.find((c) => c?.id === nodeId);
 		const descriptor = component?.provider ? descriptorsOf(component.provider)?.find((d) => d.field === field) : undefined;
 
+		// A field of a branch the examples do not choose is no parameter of this call
+		const properties = component?.provider ? propertiesOf?.(component.provider) : undefined;
+		if (properties && !isChosenField(properties, component?.config ?? {}, field)) continue;
+
 		// Its example: the config value, else the node's default, else a sample; a placeholder until the descriptor is known
-		out.push({ name, value: descriptor ? exampleValue(descriptor, getAtPath(component?.config ?? {}, descriptor.field)) : 'value' });
+		out.push({ name, value: descriptor ? exampleValue(descriptor, getAtPath(component?.config ?? {}, descriptor.field, properties && dottedNames([...properties]))) : 'value' });
 	}
 	return out;
 }
@@ -242,6 +272,18 @@ function pyParams(params: ICallExampleParam[]): string {
 	return `{${params.map((p) => `${JSON.stringify(p.name)}: ${pyLiteral(p.value)}`).join(', ')}}`;
 }
 
+/**
+ * A value as the query string carries it: a list is its key repeated, one
+ * item each, which is how the HTTP door reads a list.
+ *
+ * @param value - The example value.
+ * @returns The values, one per repetition of the key.
+ */
+function queryValues(value: unknown): string[] {
+	const text = (item: unknown): string => (item !== null && typeof item === 'object' ? JSON.stringify(item) : String(item));
+	return Array.isArray(value) ? value.map(text) : [text(value)];
+}
+
 // =============================================================================
 // Generator
 // =============================================================================
@@ -253,43 +295,67 @@ function pyParams(params: ICallExampleParam[]): string {
  * @returns One code block per tab.
  */
 export function buildCallExamples({ address, params, host, apiKey, body }: IBuildCallExamplesParams): Record<CallExampleTabId, string> {
-	// The SDK calls, one per language: submit() names the address, passes the
-	// params and sends the input as bytes
-	const js = [
-		`const { RocketRideClient } = require('rocketride');`,
-		`const client = new RocketRideClient({ uri, apiKey });`,
-		`const result = await client.submit({`,
-		`  name: ${jsLiteral(address)},`,
-		`  params: ${jsParams(params)},`,
-		`  data: inputBytes,`,
-		`});`,
-	].join('\n');
-	const ts = [
-		`import { RocketRideClient } from 'rocketride';`,
-		`const client = new RocketRideClient({ uri, apiKey });`,
-		`const result = await client.submit({`,
-		`  name: ${jsLiteral(address)},`,
-		`  params: ${jsParams(params)},`,
-		`  data: inputBytes,`,
-		`});`,
-	].join('\n');
+	const request = body ?? callBodyOf(undefined);
+	const uri = (host || HOST_PLACEHOLDER).replace(/\/+$/, '');
+	const key = apiKey || 'rr_...';
+
+	// The payload of the SDK calls: the text the HTTP example sends, or a file's bytes. Its type is always said,
+	// since bytes with no type reach no text lane and the call would answer nothing
+	const mimetype = (request.file?.contentType ?? request.contentType).split(';')[0];
+	const filename = request.file?.name ?? (request.kind === 'binary' ? 'input.bin' : undefined);
+	const jsData = filename ? `await readFile(${jsLiteral(filename)})` : jsLiteral(request.body);
+	const pyData = filename ? `Path(${pyLiteral(filename)}).read_bytes()` : pyLiteral(request.body);
+
+	// The SDK calls, one per language, each a whole program: connect, submit() by address, disconnect
+	const jsProgram = [
+		``,
+		`async function main() {`,
+		`  const client = new RocketRideClient({ uri: ${jsLiteral(uri)}, auth: ${jsLiteral(key)} });`,
+		`  await client.connect();`,
+		`  try {`,
+		`    const result = await client.submit({`,
+		`      name: ${jsLiteral(address)},`,
+		`      params: ${jsParams(params)},`,
+		`      data: ${jsData},`,
+		`      mimetype: ${jsLiteral(mimetype)},`,
+		`    });`,
+		`    console.log(result);`,
+		`  } finally {`,
+		`    await client.disconnect();`,
+		`  }`,
+		`}`,
+		``,
+		`main();`,
+	];
+	const js = [`const { RocketRideClient } = require('rocketride');`, ...(filename ? [`const { readFile } = require('node:fs/promises');`] : []), ...jsProgram].join('\n');
+	const ts = [`import { RocketRideClient } from 'rocketride';`, ...(filename ? [`import { readFile } from 'node:fs/promises';`] : []), ...jsProgram].join('\n');
 	const py = [
+		`import asyncio`,
+		...(filename ? [`from pathlib import Path`] : []),
+		``,
 		`from rocketride import RocketRideClient`,
-		`client = RocketRideClient(uri=URI, apikey=KEY)`,
-		`result = await client.submit(`,
-		`    name=${pyLiteral(address)},`,
-		`    params=${pyParams(params)},`,
-		`    data=input_bytes,`,
-		`)`,
+		``,
+		``,
+		`async def main():`,
+		`    async with RocketRideClient(uri=${pyLiteral(uri)}, auth=${pyLiteral(key)}) as client:`,
+		`        result = await client.submit(`,
+		`            name=${pyLiteral(address)},`,
+		`            params=${pyParams(params)},`,
+		`            data=${pyData},`,
+		`            mimetype=${pyLiteral(mimetype)},`,
+		`        )`,
+		`        print(result)`,
+		``,
+		``,
+		`asyncio.run(main())`,
 	].join('\n');
 	// The HTTP door: params on the query string, and the body the source
 	// accepts (its Content-Type picks the lane it is delivered on)
-	const query = params.map((p) => `${encodeURIComponent(p.name)}=${encodeURIComponent(String(p.value))}`).join('&');
-	const request = body ?? callBodyOf(undefined);
+	const query = params.flatMap((p) => queryValues(p.value).map((value) => `${encodeURIComponent(p.name)}=${encodeURIComponent(value)}`)).join('&');
 	const http = [
-		`# The HTTP door: the dotted address in one path segment, params on the query string (plan 3.5)`,
-		`POST ${(host || HOST_PLACEHOLDER).replace(/\/+$/, '')}/webhook/${address}${query ? `?${query}` : ''}`,
-		`Authorization: Bearer ${apiKey || 'rr_...'}`,
+		`# The HTTP door: the dotted address in one path segment, params on the query string`,
+		`POST ${uri}/webhook/${address}${query ? `?${query}` : ''}`,
+		`Authorization: Bearer ${key}`,
 		`Content-Type: ${request.contentType}`,
 		``,
 		request.body,

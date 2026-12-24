@@ -28,6 +28,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { ConnectionManager } from '../../connection/connection';
 import type { DebugLogEntry } from '../../connection/connection';
+import { redactPayload } from '../../connection/debugRedact';
 
 // =============================================================================
 // STYLES
@@ -180,7 +181,7 @@ const DebugPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 				const entry: DebugLogEntry = {
 					timestamp: new Date().toISOString(),
 					event: `postMessage:${e.data.type}`,
-					payload: e.data,
+					payload: redactPayload(e.data),
 				};
 				const next = [...prev, entry];
 				if (next.length > 500) next.shift();

@@ -52,7 +52,7 @@ import type { IBillingReads } from './billingReads';
 import { TokenLotsCard } from './TokenLotsCard';
 import { EarningsPanel } from './EarningsPanel';
 import { setSettingsDeep } from '../../../components/settings/settingsDeep';
-import { InvoicesCard, PlanCard, TokensCard } from './BillingCards';
+import { InvoicesCard, PlanCard, TokensCard, useTokensUsed } from './BillingCards';
 import { choosePlatformPlan } from '../../billing/components/PlanTokensCard';
 import { holdsPlatformPlan, isPlatformAppId, shownPlan, type PlatformPlan } from '../../billing/platform';
 
@@ -491,6 +491,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	// A plan the server could not read is not shown: drawn, it would say Free plan and offer a paying org the checkout
 	const plan = shownPlan(platformPlan);
 	const held = holdsPlatformPlan(plan);
+	const spent = useTokensUsed(plan, isConnected && isOrgAdmin ? reads : undefined, creditBalance);
 	// Change plan: the plan's own change dialog where it can run, else the payment portal; with none held, the checkout
 	const platformSub = subscriptions.find((sub) => isPlatformAppId(sub.appId) && ['active', 'trialing', 'past_due'].includes(sub.status));
 	// A past-due plan's payment is fixed in the portal
@@ -630,7 +631,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 
 			{/* The plan and its tokens; a server that sells no plans, or could not read the org's, shows the balance card instead */}
 			{isConnected && plan && <PlanCard plan={plan} admin={isOrgAdmin} workspace={workspaceName ?? ''} onPlan={onPlan} />}
-			{isConnected && plan && <TokensCard plan={plan} tokens={creditBalance?.balances?.tokens ?? 0} onBuy={canBuyTokens ? handleAddCapacity : undefined} />}
+			{isConnected && plan && <TokensCard plan={plan} tokens={creditBalance?.balances?.tokens ?? 0} spent={spent} onBuy={canBuyTokens ? handleAddCapacity : undefined} />}
 			{isConnected && !plan && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={canBuyTokens ? handleAddCapacity : undefined} />}
 
 			{/* A code that adds tokens to the workspace (anyone who sees Billing) */}

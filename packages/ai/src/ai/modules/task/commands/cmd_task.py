@@ -578,7 +578,9 @@ class TaskCommands(DAPConn):
         that frees a GPU). ``sys.admin`` and ``internal`` may stop any engine;
         anyone else may stop an engine whose key carries their owner id (an
         isolated run's engine, or a self-driven shape that serves one owner): their
-        own user id, or a team they hold ``task.control`` on. A shared engine
+        own user id, when the credential they connect with holds
+        ``task.control`` (a key limited to less stops nothing, its owner's
+        engine included), or a team they hold ``task.control`` on. A shared engine
         (a bare key) is nobody's: only an operator stops it, since it serves
         other callers. The engine stops regardless of holds, and every
         holder's control is told ``TASK_ENGINE_UNAVAILABLE`` on its next
@@ -593,7 +595,7 @@ class TaskCommands(DAPConn):
 
         Raises:
             PermissionError: The caller is neither an operator nor the owner
-                the key names.
+                the key names, or their credential lacks ``task.control``.
             ValueError: ``engineKey`` is missing.
             TaskError: No engine has that key.
         """
@@ -613,7 +615,10 @@ class TaskCommands(DAPConn):
                 owner = key_owner(engine_key)
                 if not owner:
                     raise PermissionError('Stopping a shared engine requires sys.admin')
-                if owner != self._account_info.userId:
+                if owner == self._account_info.userId:
+                    # The owner's identity is not enough: a key may carry less than its owner holds
+                    self.verify_permission('task.control')
+                else:
                     self.verify_team_permission(owner, 'task.control')
 
             # Step 3: stop it; its holders learn on their next request
