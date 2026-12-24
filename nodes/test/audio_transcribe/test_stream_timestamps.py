@@ -27,6 +27,8 @@ import types
 
 import pytest
 
+from test.framework.discovery import _parse_service_json
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'audio_transcribe')
 
@@ -182,3 +184,10 @@ def test_timestamp_is_captured_at_buffer_start_not_flush():
         node.feed(ONE_SECOND)
 
     assert emitted[0][0] == 0.5  # not 2.5 or 3.5
+
+
+def test_the_timed_documents_lane_is_declared():
+    """The per-segment documents carry the time stamps; the canvas wires only declared lanes."""
+    services = _parse_service_json(os.path.join(_NODE_DIR, 'services.json'))
+
+    assert services['lanes'] == {'audio': ['text', 'documents'], 'video': ['text', 'documents']}
