@@ -7652,8 +7652,8 @@ async def test_a_window_a_stops_sample_saw_is_not_lost_to_the_next_one(fake_psut
     assert tm._cpu_seconds == pytest.approx(60.0)
 
 
-async def test_a_last_sample_dropped_for_a_pipeline_up_again_leaves_the_window_to_the_loop(fake_psutil, monkeypatch):
-    """No total was ever read, and the window was listed when the pipeline came back: the loop's percent bills it."""
+async def test_a_closing_sample_dropped_for_a_pipeline_up_again_leaves_the_window_to_the_next(fake_psutil, monkeypatch):
+    """No total was ever read, and the window was listed when the pipeline came back: the next closing sample bills it."""
     tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None] * 5, make=_Held)
     sampler.window = (1000.0, 1015.0, 60.0)
     sampler.hold = asyncio.Event()
