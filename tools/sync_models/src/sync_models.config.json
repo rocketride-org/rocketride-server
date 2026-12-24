@@ -235,7 +235,14 @@
 				"models/gemini-2.5-flash": 1048576,
 				"models/gemini-2.5-flash-lite": 1048576,
 				"models/gemini-2.5-flash-image": 65536,
-				"models/gemini-3.1-pro-preview-customtools": 1048576
+				"models/gemini-3.1-pro-preview-customtools": 1048576,
+				// Google's model pages (aistudio.google.com/docs/models/<model>) give these
+				// windows; the models API reports other figures for some of them.
+				"models/gemini-3-pro-image": 65536,
+				"models/gemini-3.1-flash-image": 131072,
+				"models/gemini-nano-banana-2.1": 131072,
+				"models/gemini-nano-banana-3": 131072,
+				"models/gemini-3.1-flash-lite-image": 65536
 			}
 		},
 		// ----------------------------------------------------------------------
@@ -336,12 +343,14 @@
 				// "ministral-3b-2410": 131072,
 				// "ministral-3b-latest": 131072
 				// Mistral's model cards write these windows as "256K" and "128K"
-				// (docs.mistral.ai/models/<model>); the vision node pins the same figures
+				// (docs.mistral.ai/models/<model>); llm_vision_mistral pins the same figures
 				"mistral-large-2512": 256000,
 				"mistral-medium-2508": 128000,
 				"mistral-small-2506": 128000,
+				"mistral-medium-3-5": 256000,
 				"ministral-14b-2512": 256000,
 				"ministral-8b-2512": 256000,
+				"ministral-3b-2512": 256000,
 				"mistral-small-2603": 256000
 			}
 		},
@@ -822,6 +831,24 @@
 				"exclude_prefixes": [],
 				"exclude_patterns": ["embedding", "aqa", "attribution", "tts", "audio", "live", "computer-use", "robotics"],
 				"require_capabilities": ["vision"]
+			},
+			// See llm_gemini: a model id has one window in both nodes.
+			"token_limit_overrides": {
+				"models/gemini-3.1-pro-preview": 1048576,
+				"models/gemini-3.1-flash-image-preview": 131072,
+				"models/gemini-3.1-flash-lite-preview": 1048576,
+				"models/gemini-3-flash-preview": 1048576,
+				"models/gemini-3-pro-image-preview": 65536,
+				"models/gemini-2.5-pro": 1048576,
+				"models/gemini-2.5-flash": 1048576,
+				"models/gemini-2.5-flash-lite": 1048576,
+				"models/gemini-2.5-flash-image": 65536,
+				"models/gemini-3.1-pro-preview-customtools": 1048576,
+				"models/gemini-3-pro-image": 65536,
+				"models/gemini-3.1-flash-image": 131072,
+				"models/gemini-nano-banana-2.1": 131072,
+				"models/gemini-nano-banana-3": 131072,
+				"models/gemini-3.1-flash-lite-image": 65536
 			}
 		},
 		// accessibility_describe describes camera images for blind users with Gemini.
@@ -865,6 +892,17 @@
 				"exclude_prefixes": [],
 				"exclude_patterns": ["latest", "embed", "moderation", "ocr", "voxtral", "realtime", "transcribe", "tts"],
 				"require_capabilities": ["vision"]
+			},
+			// See llm_mistral: a model id has one window in both nodes.
+			"token_limit_overrides": {
+				"mistral-large-2512": 256000,
+				"mistral-medium-2508": 128000,
+				"mistral-small-2506": 128000,
+				"mistral-medium-3-5": 256000,
+				"ministral-14b-2512": 256000,
+				"ministral-8b-2512": 256000,
+				"ministral-3b-2512": 256000,
+				"mistral-small-2603": 256000
 			}
 		}
 	},

@@ -212,6 +212,37 @@ class TestProviderWiring:
         assert held == set()
 
 
+class TestChatAndVisionNodesAgree:
+    """
+    A chat node and its vision node carry the same token_limit_overrides.
+
+    nodes/test/test_model_windows_agree.py checks the written files; this checks
+    the config the sync writes them from, so a window pinned for one node only
+    is caught before a run.
+    """
+
+    _PAIRS = [
+        ('llm_openai', 'llm_vision_openai'),
+        ('llm_gemini', 'llm_vision_gemini'),
+        ('llm_mistral', 'llm_vision_mistral'),
+    ]
+
+    @pytest.mark.parametrize('chat, vision', _PAIRS)
+    def test_both_nodes_pin_the_same_windows(self, config, chat, vision):
+        """The two nodes' token_limit_overrides are the same."""
+        providers = config['providers']
+
+        assert providers[vision].get('token_limit_overrides', {}) == providers[chat].get('token_limit_overrides', {})
+
+    def test_every_vision_node_with_a_text_sibling_is_checked(self, config):
+        """A new llm_vision_<name> beside an llm_<name> must join the pairs above."""
+        providers = config['providers']
+        vision = [name for name in providers if name.startswith('llm_vision_')]
+        pairs = {(name.replace('llm_vision_', 'llm_', 1), name) for name in vision}
+
+        assert {pair for pair in pairs if pair[0] in providers} == set(self._PAIRS)
+
+
 class TestRoutingAliases:
     """
     OpenRouter's routing variants must never become profiles.
