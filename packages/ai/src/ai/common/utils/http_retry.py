@@ -13,13 +13,13 @@ policy, with httpx's error types in place of requests' (see
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import ItemsView, Mapping
 from contextlib import closing
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 import httpx
 import requests
-from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+from tenacity import RetryCallState, Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 
 from .no_env_http import no_cookie_session
 
@@ -310,6 +310,54 @@ def _send_httpx(
     return _retrying(max_attempts, base_delay, max_delay, _is_retryable_httpx)(_attempt)
 
 
+def _one_shot_form_value(value: Any) -> bool:
+    """An iterable can hand out the same iterator without itself being an iterator."""
+    if isinstance(value, (str, bytes)) or not hasattr(value, '__iter__'):
+        return False
+    return iter(value) is iter(value)
+
+
+def _upload_positions(data: Any, files: Any) -> Optional[list[tuple[Any, int]]]:
+    """Save the start of each requests upload, or return None for a one-shot body."""
+    streams = []
+    if hasattr(data, 'read'):
+        streams.append(data)
+    elif isinstance(data, (Mapping, list, tuple)):
+        # requests iterates each form value, even when sending files alongside it.
+        for entry in data.items() if isinstance(data, Mapping) else data:
+            if _one_shot_form_value(entry):
+                return None
+            _, value = entry
+            if _one_shot_form_value(value):
+                return None
+    elif data is not None and not isinstance(data, (bytes, bytearray, str)):
+        # A streaming iterator cannot be inspected without consuming it.
+        return None
+    if files:
+        if not isinstance(files, (Mapping, ItemsView, list, tuple)):
+            return None
+        for entry in files.items() if isinstance(files, Mapping) else files:
+            # Unpacking a one-shot pair here would break even the first send.
+            if _one_shot_form_value(entry):
+                return None
+            _, part = entry
+            stream = part[1] if isinstance(part, (tuple, list)) else part
+            if hasattr(stream, 'read'):
+                streams.append(stream)
+
+    positions = []
+    for stream in streams:
+        try:
+            if not callable(getattr(stream, 'seek', None)):
+                return None
+            if hasattr(stream, 'seekable') and not stream.seekable():
+                return None
+            positions.append((stream, stream.tell()))
+        except (AttributeError, OSError, ValueError):
+            return None
+    return positions
+
+
 def post_with_retry(
     url: str,
     *,
@@ -335,6 +383,10 @@ def post_with_retry(
     attempts are exhausted the last exception is re-raised (``HTTPError`` for a
     final 429/5xx, ``Timeout`` / ``ConnectionError`` for transport failures).
     4xx responses other than 429 are raised immediately without retry.
+
+    Each requests retry reads upload streams from their original positions.
+    One-shot streams and form iterators get only one attempt. If rewinding
+    fails, the last request error is raised without sending another POST.
 
     With ``client`` (an ``httpx.Client``), the POST goes through that client instead, ``url`` being a path
     under its base URL (or an absolute URL), with the same attempts, waits and
@@ -376,6 +428,19 @@ def post_with_retry(
     # No client given: the request goes on a session built here rather than on the one requests
     # builds for a single call, which reads the engine's proxy and .netrc and keeps a cookie
     # through a redirect. One session for the whole retry, closed when the retries are done.
+    positions = _upload_positions(data, files)
+    if positions is None:
+        max_attempts = 1
+
+    def _rewind(state: RetryCallState) -> None:
+        try:
+            for stream, offset in positions or ():
+                stream.seek(offset)
+        except Exception:
+            # Only called before a retry. Keep the request error and its response.
+            assert state.outcome is not None
+            state.outcome.result()
+
     with closing(no_cookie_session()) as session:
 
         def _attempt() -> requests.Response:
@@ -383,7 +448,10 @@ def post_with_retry(
             resp.raise_for_status()
             return resp
 
-        return _retrying(max_attempts, base_delay, max_delay)(_attempt)
+        retrying = _retrying(max_attempts, base_delay, max_delay)
+        if positions:
+            retrying.before_sleep = _rewind
+        return retrying(_attempt)
 
 
 def get_with_retry(
