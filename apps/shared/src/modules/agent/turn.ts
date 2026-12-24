@@ -117,7 +117,9 @@ export interface TurnUsage {
 export interface NeedsInputRequest {
 	/** A short id; the reply that answers a model's request says "(answering request <id>)" to the model. */
 	id: string;
-	kind: 'question' | 'connection' | 'model_key' | 'pasted_key';
+	kind: 'question' | 'connection' | 'model_key' | 'pasted_key' | 'sample';
+	/** For a sample: the running upload page's address; `node` is its source. */
+	address?: string;
 	/** What the user is asked, as the turn's answer shows it. */
 	question: string;
 	/** For a question: the answers offered, each a button that sends it. */
@@ -164,6 +166,13 @@ export function briefAnswer(text: string): string {
 	return line.length > ANSWER_MAX ? `${line.slice(0, ANSWER_MAX - 1)}…` : line;
 }
 
+/** One wired input of a pipeline: `to` receives `lane` from `from`. */
+export interface Wire {
+	to: string;
+	lane: string;
+	from: string;
+}
+
 /**
  * A run this conversation acts on as its own: one a `use` or `submit` of it
  * started, or one the user let it put its pipeline on (RunLedger in
@@ -180,6 +189,12 @@ export interface RunRecord {
 	scopeKey: string;
 	/** The conversation (session id) that started it. */
 	conversationId: string;
+	/** The workspace file it runs, as the file is saved now; unset once the agent saves another version of it, and for a run of no file. */
+	path?: string;
+	/** The pipeline's wired inputs, when the run records a trace of its requests (runTrace.ts). */
+	wires?: Wire[];
+	/** Where in the run log the last traced request was read, so the next account starts there and not at the run's start. */
+	logSeq?: number;
 }
 
 /** How one turn ended. */
@@ -480,6 +495,14 @@ const OPEN_CONNECTION = 'Open connection…';
 /** Its label when the provider refused the key the connection holds: it is opened to put the right key in. */
 const FIX_KEY = 'Fix the key';
 
+/** The button that opens a sample request's upload page. */
+export const OPEN_UPLOAD = 'open-upload';
+
+/** The button for a user who has no sample, and what each of the request's replies sends. */
+export const NO_SAMPLE = 'no-sample';
+export const NO_SAMPLE_TEXT = 'I have no sample. Go on without one.';
+export const SAMPLE_READY_TEXT = 'I uploaded a sample.';
+
 /** The Continue button of a connection request. */
 export const CONTINUE = 'continue';
 
@@ -628,6 +651,8 @@ function requestParts(request: NeedsInputRequest | undefined): Pick<ChatCard, 'l
 	switch (request.kind) {
 		case 'question':
 			return { actions: (request.choices ?? []).map((choice, i) => ({ id: choiceAction(i), label: choice, ...(disabled ? { disabled } : {}) })) };
+		case 'sample':
+			return { actions: [{ id: OPEN_UPLOAD, label: 'Upload a file' }, { id: CONTINUE, label: "I've uploaded it", ...(disabled ? { disabled } : {}) }, { id: NO_SAMPLE, label: 'No sample', ...(disabled ? { disabled } : {}) }] };
 		case 'connection':
 			return {
 				...(request.node && request.text ? { lines: [`${request.title || request.node}: ${request.text}`] } : {}),

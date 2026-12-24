@@ -70,7 +70,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `profiler-ui` | cProfile process profiler | build, clean |
 | `rocket-ui` | Data toolchain interface application | build, clean, dev, test, test-full |
 | `server` | Server distribution, built around the engine: rocketlib, pip, the ai modules, the nodes, the shell and the clients | build, compile, clean, test, build-all, clean-all, configure-cmake, dev, package, run, setup-test-deps |
-| `shared` | RocketRide shared source library | check-gallery-tokens, gen-gallery-tokens, test |
+| `shared` | RocketRide shared source library | check-agent-files, check-gallery-tokens, gen-agent-files, gen-gallery-tokens, test |
 | `shell` | Shell platform (host + frozen API surface) | build, check, clean, dev, freeze, regen, regen-derived, test |
 | `sql-ui` | SQL Explorer application | build, clean, dev |
 | `test-ui` | Test UI application | build, clean, dev |

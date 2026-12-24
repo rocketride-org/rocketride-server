@@ -295,7 +295,11 @@ def test_a_wait_for_the_shared_lock_is_reported_as_queue_wait(monkeypatch):
 
     loader = mod.TransformersLoader
     monkeypatch.setattr(loader, 'load', staticmethod(lambda **kw: (object(), {'device': 'cpu'}, None)))
-    monkeypatch.setattr(loader, 'preprocess', staticmethod(lambda model, inputs, metadata=None: {'inputs': inputs}))
+    monkeypatch.setattr(
+        loader,
+        'preprocess',
+        staticmethod(lambda model, inputs, metadata=None: {'inputs': inputs, 'batch_size': len(inputs)}),
+    )
     monkeypatch.setattr(loader, 'inference', staticmethod(lambda model, pre, metadata=None: [[]] * len(pre['inputs'])))
     monkeypatch.setattr(
         loader,
@@ -361,7 +365,11 @@ def test_a_transformers_pipeline_holds_the_shared_lock_for_the_forward_pass(monk
     held = []
     loader = mod.TransformersLoader
     monkeypatch.setattr(loader, 'load', staticmethod(lambda **kw: (object(), {'device': 'cpu'}, None)))
-    monkeypatch.setattr(loader, 'preprocess', staticmethod(lambda model, inputs, metadata=None: {'inputs': inputs}))
+    monkeypatch.setattr(
+        loader,
+        'preprocess',
+        staticmethod(lambda model, inputs, metadata=None: {'inputs': inputs, 'batch_size': len(inputs)}),
+    )
     monkeypatch.setattr(
         loader,
         'inference',

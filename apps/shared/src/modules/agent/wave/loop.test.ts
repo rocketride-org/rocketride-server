@@ -188,7 +188,7 @@ test('a changed pipeline whose last save failed validate blocks done until a sav
 		return 'saved';
 	});
 	const save = plan(['write_file', { path: 'pipelines/a.pipe' }]);
-	const result = await loop(scripted([save, done('too soon'), save, done('valid')], true), [write], { finish: checks });
+	const result = await loop(scripted([save, done('too soon'), save, done('not run yet'), done('valid')], true), [write], { finish: checks });
 	assert.equal(result.answer, 'valid');
 });
 
@@ -471,6 +471,23 @@ test('a stop ends a wave whose app-folder lookup stalls: no call starts and the 
 	setTimeout(() => controller.abort(), 20);
 	await loop(model, [check], { appFolder: () => new Promise<string | null>(() => undefined), signal: controller.signal });
 	assert.equal(check.seen.length, 0, 'the check never started');
+});
+
+test('deploy_app and publish_node wait for an earlier edit of their folder in the wave, and publish_app waits for the deploy before it', async () => {
+	const events: string[] = [];
+	const edit = loggedEdit(events, () => sleep(20));
+	const held = (name: string): AgentTool =>
+		stub(name, async () => {
+			events.push(`${name} start`);
+			await sleep(20);
+			events.push(`${name} end`);
+			return 'ok';
+		});
+	const wave = plan(['edit_file', { path: 'apps/daybook-ui/src/App.tsx', n: 0 }], ['deploy_app', { app: 'daybook-ui' }], ['publish_app', { app: 'daybook-ui' }], ['edit_file', { path: 'nodes/acme__dict/words.py', n: 1 }], ['publish_node', { folder: 'nodes/acme__dict/.' }]);
+	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [edit, held('deploy_app'), held('publish_app'), held('publish_node')]);
+	assert.ok(at(events, 'write 0') < at(events, 'deploy_app start'), 'the deploy packed the app after the edit');
+	assert.ok(at(events, 'deploy_app end') < at(events, 'publish_app start'), 'the publish picked a version after the deploy');
+	assert.ok(at(events, 'write 1') < at(events, 'publish_node start'), 'the publish packed the node after the edit');
 });
 
 test('two use_app calls on one app run in planned order, even when the first waits on a card, and calls on two apps overlap', async () => {
