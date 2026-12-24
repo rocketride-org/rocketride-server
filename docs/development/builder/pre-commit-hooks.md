@@ -1,3 +1,7 @@
+---
+description: "The Lefthook pre-commit hooks this repo runs before every commit: what they check and how they install with pnpm install."
+---
+
 # Pre-commit Hooks
 
 This repo uses [Lefthook](https://github.com/evilmartians/lefthook) to run lint and format checks before every commit. Hooks run automatically, no manual setup needed beyond `pnpm install`.

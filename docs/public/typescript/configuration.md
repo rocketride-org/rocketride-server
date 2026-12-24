@@ -1,5 +1,7 @@
 ---
-title: Configuration
+title: "Configuration (TypeScript SDK)"
+sidebar_label: Configuration
+description: "Everything RocketRideClientConfig accepts in TypeScript, the environment variables the client reads, and timeout and reconnect behavior."
 sidebar_position: 1
 ---
 

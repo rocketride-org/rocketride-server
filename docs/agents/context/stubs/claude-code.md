@@ -1,5 +1,5 @@
 ---
-description: Use when working with RocketRide pipelines, apps, SDK, components, or configuration
+description: RocketRide rules for Claude Code. Use when working with RocketRide pipelines, apps, SDK, components, or configuration
 globs: ['**/*.pipe', '**/pipeline*.json', '**/*rocketride*', '**/*.rrapp', 'apps/**', 'nodes/**', 'pipelines/**', '.rocketride/**']
 ---
 

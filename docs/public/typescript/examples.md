@@ -1,5 +1,7 @@
 ---
-title: Examples
+title: "Examples (TypeScript SDK)"
+sidebar_label: Examples
+description: "Complete runnable RocketRide TypeScript SDK programs: connect, run a pipeline, upload files, stream with a pipe, chat, and send custom DAP requests."
 sidebar_position: 11
 ---
 

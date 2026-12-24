@@ -1,3 +1,7 @@
+---
+description: "How the engine server runs each pipeline task as a child process, a container or a Kubernetes Job, and how to test all three."
+---
+
 # Testing the task runtimes
 
 The engine server (`ai/eaas.py`) runs every pipeline as a **task**, and

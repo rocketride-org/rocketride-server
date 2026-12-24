@@ -1,5 +1,7 @@
 ---
-title: Running Pipelines
+title: "Run Pipelines (Python SDK)"
+sidebar_label: Running Pipelines
+description: "Start a pipeline from Python with use(), watch its progress and stop it: the workflow behind the pipeline execution methods."
 sidebar_position: 3
 ---
 

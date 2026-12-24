@@ -527,7 +527,7 @@ const redirects: RedirectItem[] = [
 	},
 	{
 		to: '/nodes/webhook/chat',
-		from: ['/nodes/chat'],
+		from: ['/nodes/chat', '/nodes/ai_chat'],
 	},
 	{
 		to: '/nodes/webhook/dropper',

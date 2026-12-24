@@ -138,7 +138,7 @@ does not open. Access is checked when the pipeline runs.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `parameters.account` | `string` | **Account label**<br/>The name this node's object paths start with (/<account>/<container>/...), in a storage account's form: 3 to 24 lowercase letters and digits. A label only: the storage account itself, its endpoint and its key are the Azure Blob Storage connection's. |  |
+| `parameters.account` | `string` | **Account label**<br/>The name this node's object paths start with (/&lt;account&gt;/&lt;container&gt;/...), in a storage account's form: 3 to 24 lowercase letters and digits. A label only: the storage account itself, its endpoint and its key are the Azure Blob Storage connection's. |  |
 | `containers` | `array<string>` | **Containers**<br/>The containers this node reads. Each include path starts with one of them, and the node's Azure Blob Storage connection must allow each. |  |
 | `include` | `array` | Example path: container/path/to/your/blobs/* |  |
 | `exclude` | `array` | Example path: container/path/to/your/blobs/* |  |

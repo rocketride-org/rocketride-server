@@ -4,6 +4,20 @@ Ready-to-use `.pipe` templates for common AI workflows. Open any template in the
 
 ## Templates
 
+### hello-engine.pipe
+
+**The smallest pipeline that runs on a fresh local engine.** A webhook receives text and a text response node returns it, with no model, no provider key and no external service.
+
+```
+webhook -> response_text
+```
+
+Start it with `rocketride start --pipeline examples/hello-engine.pipe --uri ws://localhost:5565 --apikey rr_local`, then post text to `http://localhost:5565/webhook/rocketride.hello-engine.source_1` with `Authorization: Bearer rr_local` and `Content-Type: text/plain`. The text comes back under the `text` key. Walkthrough: [Hello Engine](https://docs.rocketride.ai/examples/hello-engine).
+
+**Required connections:** None
+
+---
+
 ### rag-pipeline.pipe
 
 **Full RAG (Retrieval-Augmented Generation) system** with separate ingestion and query flows.
@@ -125,7 +139,7 @@ chat -> LlamaIndex agent -> response
 
 ### rocketride-vector-agent.pipe
 
-**Knowledge-base agent** on RocketRide Cloud: an agent answers questions about the documents in the team's managed vector store through the store's read tools.
+**Knowledge-base agent** on RocketRide Cloud: an agent answers questions about the documents in a managed vector store through the store's read tools. The store node's Database setting defaults to `@org`, the organization's database, and the template keeps that default; set it to `@team` to use your team's database instead.
 
 ```text
 chat -> RocketRide agent -> response
@@ -140,7 +154,7 @@ chat -> RocketRide agent -> response
 - With tools exposed, `list_documents` and `get` can enumerate and read the whole `knowledge_base` collection through the pipeline, so give the pipeline's chat key only to callers who may read every document in it; otherwise leave the setting off
 - The agent lists the stored documents (`list_documents`, one entry per document with its parent path and chunk count; `objdir` is the older map of parent paths to one object id each), reads one back (`get`, which reports an unknown or trashed object id as a failure), reports the store's statistics (`stats`, with the row count and the number of active documents) and searches by meaning (`search`; the template wires the `embedding_transformer` miniLM profile as the node's Embedding setting so the tool can embed the query)
 - `upsert`, `delete`, `soft_delete` and `restore` are offered to the agent only when the store node's "Allow writes through tools" setting is on; it is off in this template, so asked to delete, the agent reports that it has no delete tool
-- The store is the team's RocketRide cloud database, so the template runs on RocketRide Cloud or on a self-hosted engine with a database broker; on a local engine use `store_postgres` with your own PostgreSQL instead
+- The store is the organization's RocketRide cloud database (`@org`), so the template runs on RocketRide Cloud or on a self-hosted engine with a database broker; on a local engine use `store_postgres` with your own PostgreSQL instead
 - Seed the store first through a pipeline that writes to the node's `documents` lane using the same embedding model as the queries: the template's `miniLM` profile uses `sentence-transformers/multi-qa-MiniLM-L6-cos-v1`. For an existing store, change the template's embedding profile to match the model that produced its stored vectors, then ask the agent about what is there
 
 **Required connection:** the LLM node holds no key and names `Anthropic`: have an Anthropic connection by that name in Settings > Agent Connections.
@@ -214,9 +228,10 @@ The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or 
 
 ### agent-templates/
 
-**Six runnable agent templates** (support-triage, review-loop, research-assistant, nightly-report, booking, lead-qualification) and a shared `run.py` that runs any of them.
+**Seven runnable agent templates** (support-triage, review-loop, research-assistant, nightly-report, booking, booking-approval, lead-qualification) and a shared `run.py` that runs any of them.
 
 - Run a template with `python run.py <template>.pipe "<message>"` from the `agent-templates/` folder
+- `booking-approval.pipe` has its own script, `booking_approval.py`: `request` saves the agent's proposal, and a later `approve` checks that the slot is offered and not already booked, then books
 - See the [agent templates guide](https://docs.rocketride.ai/examples/agent-templates/) for what each template does
 
 The `llm_anthropic` nodes hold no key: each names `"connection": "Anthropic"`. Add an **Anthropic** connection named `Anthropic` in Settings > Agent Connections (VS Code extension or web app) once, then run `rocketride validate <template>.pipe`: it exits 0 when the name finds the connection, and prints `connection: llm_1: no Anthropic connection called "Anthropic" is available to you` when it does not. Every template that names `Anthropic` uses the same connection.

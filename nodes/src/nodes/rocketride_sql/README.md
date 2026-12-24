@@ -69,7 +69,7 @@ columns from the database's catalog, inside the pipe's transaction when one is
 open, so a column added or dropped since is picked up by the next batch.
 
 In what get_schema and refresh_schema return, database is the scope word the
-node reaches (@org, @team, @me or @<team name>), not the name of a database.
+node reaches (@org, @team, @me or `@<team name>`), not the name of a database.
 The node names only a scope; the server picks the database for each run and
 never tells the node its name, so there is no name for these tools to report.
 
@@ -258,9 +258,9 @@ that every caller must share belongs in @org or a named team.
   deployment has no team, and the node refuses with a sentence that says so.
 - **@me**: your own database in this organization. On a team or organization
   deployment run with no caller there is no person, and the node refuses.
-- **@<team name>**: a team of the organization you are a member of, by its name
+- **`@<team name>`**: a team of the organization you are a member of, by its name
   in any case (for example @Development). Membership is checked at each run.
-- **=team/<team id>**: a team of your organization by its id: your own team, or
+- **`=team/<team id>`**: a team of your organization by its id: your own team, or
   another as that team's admin or an organization admin. A person's own run with
   no caller (a schedule, a listener, a scan) may name a team that person is a
   member of (any team of the organization for an organization admin), checked
@@ -530,7 +530,7 @@ integer), as it failed before the doors.
 | `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
 | `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
 | `max_execute_rows` | `integer` | **Max execute rows**<br/>Upper cap on rows one execute call returns. A result over the cap fails rather than being cut; outside a transaction its statement is rolled back, so nothing of it is saved. | `25000` |
-| `scope` | `string` | **Database**<br/>Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @<team name>: a team you are a member of, by name. =team/<team id>: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty. | `"@org"` |
+| `scope` | `string` | **Database**<br/>Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @&lt;team name&gt;: a team you are a member of, by name. =team/&lt;team id&gt;: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty. | `"@org"` |
 
 ## Source
 

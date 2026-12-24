@@ -1,7 +1,7 @@
 ---
 title: Integrate a pipeline with an SDK
 sidebar_label: Integrate with an SDK
-description: Once you have a .pipe file, run it from your own application with the Python or TypeScript SDK against a local engine or RocketRide Cloud.
+description: Run a pipeline from Python or TypeScript with pinned SDK versions, an engine health check, and chat.
 ---
 
 # Integrate a pipeline with an SDK
@@ -14,6 +14,72 @@ running engine, a local server (`ws://localhost:5565`) or RocketRide Cloud
 
 If you do not have a `.pipe` file yet, build one first with the
 [IDE walkthrough](/quickstart/ide-walkthrough).
+
+## Versions on this page
+
+Every command and snippet here was written for these versions. They are the
+upcoming 4.0 release and are not published yet: PyPI and npm have `rocketride`
+1.7.0 and the newest engine image is 3.7.0. Until 4.0 is out, the install
+commands below get those releases. Once it is out, pin the versions in your
+project so a later release does not change what you run.
+
+| Part | Written for | Install |
+| --- | --- | --- |
+| Engine (self-hosted) | 4.0 | `ghcr.io/rocketride-org/rocketride-engine:latest` |
+| Python SDK and CLI | `rocketride` 2.0, Python 3.10 or newer | `python -m pip install rocketride` |
+| TypeScript SDK and CLI | `rocketride` 2.0 | `npm install rocketride` |
+
+## What runs in your app and what runs in the engine
+
+The SDK is a client. It runs inside your app process and sends work to an
+engine over a WebSocket; the pipeline, its agents, model calls and tool calls run
+in the engine, never in your app. There is no in-process mode.
+
+| Part | Runs in | You provide |
+| --- | --- | --- |
+| Your code and the `rocketride` SDK | Your app process (a script, a web server, a worker) | `pip install` or `npm install` |
+| The pipeline: agents, tools, memory, model calls | The engine, a separate process | A self-hosted engine on port 5565, or RocketRide Cloud |
+| Model provider keys | The engine's account, as Agent Connections | An Anthropic or OpenAI connection, added in Settings > Agent Connections |
+| The pipeline definition | Your code (a dict or object) or a `.pipe` file | See [Pipelines in code](/guides/pipelines-in-code) |
+
+Pick the engine by where your app runs:
+
+| Engine | URI | Key the client sends | Good for |
+| --- | --- | --- | --- |
+| Local engine (Docker or native) | `ws://localhost:5565` | The `RR_APIKEY` the engine was started with | Development, CI, a self-hosted backend |
+| RocketRide Cloud | `https://api.rocketride.ai` | Your `rr_` API key | No engine to run; shared and published pipelines |
+
+## Start an engine and check it
+
+Not sure whether you need Cloud or your own engine? See [Operate](/operate), which compares them.
+
+Skip this section on RocketRide Cloud. For a local engine, start the pinned image
+and give it a key (`RR_APIKEY`). The client sends the same value as
+`ROCKETRIDE_APIKEY`:
+
+```bash
+docker run -d --name rocketride-engine --platform linux/amd64 \
+  -p 127.0.0.1:5565:5565 -v rocketride-data:/opt/data \
+  -v rocketride-home:/home/rocketride \
+  -e RR_APIKEY=rr_local \
+  ghcr.io/rocketride-org/rocketride-engine:latest
+
+export ROCKETRIDE_URI=ws://localhost:5565
+export ROCKETRIDE_APIKEY=rr_local
+```
+
+Check that it answers. `/version` needs no key and returns HTTP 200 with a JSON
+body whose `status` is `"OK"` and whose `data` holds the engine's version
+information:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:5565/version   # 200
+```
+
+If the request is refused, the engine is still starting or the container
+stopped: `docker logs rocketride-engine` says why. A native install, Kubernetes
+and production settings are on [Self-hosting](/operate/self-hosting) and
+[Run the Engine in Docker](/operate/self-hosting/docker).
 
 ## Python
 
@@ -37,15 +103,26 @@ python -m pip install rocketride
 import asyncio
 from rocketride import RocketRideClient
 
+
 async def main():
-    async with RocketRideClient(uri='ws://localhost:5565', auth='my-key') as client:
+    async with RocketRideClient(uri='ws://localhost:5565', auth='rr_local') as client:
+        await client.ping()  # raises if the engine does not answer
         result = await client.use(filepath='my-first-pipeline.pipe')
         token = result['token']
         out = await client.send(token, 'Hello, pipeline!', objinfo={'name': 'input.txt'}, mimetype='text/plain')
         print(out)
         await client.terminate(token)
 
+
 asyncio.run(main())
+```
+
+Run against a local 4.0.0 engine on port 5565 with a `my-first-pipeline.pipe`
+that wires a `rocketride.webhook` source to `rocketride.response_text`, the
+script printed output of this shape (an example: the ids differ on every run):
+
+```text
+{'name': 'input.txt', 'path': '', 'result_types': {'text': 'text'}, 'text': ['Hello, pipeline!\n\n'], 'objectId': '8f15c659-483a-5a51-80a0-c334577badd7', 'traceId': '1.8.1', 'controlId': '=control/c87a9b07b38042b5bb12e3da38a4f63c'}
 ```
 
 See the [Python SDK reference](/clients/python) for chat, file uploads, streaming pipes,
@@ -62,6 +139,7 @@ import { RocketRideClient } from 'rocketride';
 
 const client = new RocketRideClient({ uri: 'ws://localhost:5565', auth: process.env.ROCKETRIDE_APIKEY! });
 await client.connect();
+await client.ping(); // throws if the engine does not answer
 const { token } = await client.use({ filepath: './my-first-pipeline.pipe' });
 const result = await client.send(token, 'Hello, pipeline!', { name: 'input.txt' }, 'text/plain');
 console.log(result);
@@ -72,6 +150,21 @@ await client.disconnect();
 See the [TypeScript SDK reference](/clients/typescript) for chat, file uploads, streaming
 pipes, events, and persist-mode reconnection.
 
+`use()` returns `token`, the control id: an opaque handle for this running
+pipeline that `send()`, `chat()` and `terminate()` take. It dies with the
+pipeline, so never store it. Beside it come `address`
+(`developerId.pipelineId.source`, the pipeline's stable name) and `reused`
+(true when `use()` attached to a pipeline that was already running). To run one
+request without keeping the pipeline yourself, `submit()` does `use()` plus one
+`send()` in a single call.
+
+`use()` starts or reuses a running pipeline for your own account. It does not
+create a Cloud deployment: nothing is saved as a version, no team or schedule
+is involved, and the pipeline stops when you terminate it. To keep a pipeline
+running as a versioned deployment, use `deploy.add`, see
+[Deploy from Python](/clients/python/deploy) or
+[Deploy from TypeScript](/clients/typescript/deploy).
+
 ## What send() returns
 
 `send()` returns one result for the data you sent, a dict in Python and a plain
@@ -80,8 +173,8 @@ its result key, as a list with one entry per result: `response_text` under
 `text`, `response_answers` under `answers`, `response_documents` under
 `documents`, and so on (a node's `laneName` setting renames its key). The
 result also carries `result_types`, which maps each result key to its lane
-type, and `name`, `path` and `metadata` when the object has them. `objectId` is
-always set; `tokens` holds token counts when the model reports them (for a
+type, `name`, `path` and `metadata` when the object has them, and, when the data went in one request (up to 1 MiB, on a server that supports it), the run's
+`controlId` and `address`; a larger payload returns without them. `objectId` is always set; `tokens` holds token counts when the model reports them (for a
 turn-mode answer, an object entry with `message`, the counts are in that
 entry's `tokens` instead). For a
 pipeline that ends in `response_text`:
@@ -89,7 +182,7 @@ pipeline that ends in `response_text`:
 ```python
 result = await client.send(token, 'Hello, pipeline!', objinfo={'name': 'input.txt'}, mimetype='text/plain')
 print(result['result_types'])  # {'text': 'text'}
-print(result['text'][0])       # the text the response_text node collected
+print(result['text'][0])  # the text the response_text node collected
 ```
 
 If a node fails while processing the data, `send()` usually still returns the result,
@@ -117,9 +210,12 @@ has it, `validate` prints
 and exits with status 1, and `use()` is refused with `TASK_AUTH_REQUIRED`. Once
 the connection is there, `validate` reports `valid`.
 
-Send a question with `chat()` instead of `send()`. It writes to the
-`questions` lane and returns the same kind of result, with the model's reply in
-`answers`:
+Send a question with `chat()` instead of `send()`. It takes keyword arguments in
+Python (`chat(token=..., question=...)`) and one options object in TypeScript
+(`chat({ token, question })`). `token` is the control id from `use()`, or the
+pipeline's address. `question` is a `Question` object, not a string. It writes to
+the `questions` lane and returns the same kind of result as `send()`, with the
+model's reply in `answers`, a list with one entry per answer:
 
 ```python
 from rocketride.schema import Question
@@ -147,9 +243,14 @@ await client.terminate(token);
 [Build your first agent](/quickstart/first-agent) has the same program with OpenAI
 and a tool-using agent.
 
+## More recipes
+
+A longer recipe, a support agent that delegates to two read-only specialist agents, is on [SDK agent recipes](/examples/sdk-agent-recipes), in Python and TypeScript.
+
 To call a pipeline over HTTP without an SDK, see [Webhook Pipeline](/examples/webhook-pipeline): a webhook call is one request and one answer, RocketRide does not retry it, and an error inside the pipeline comes back in that answer.
 
 ## Next
 
+- [Pipelines in code](/guides/pipelines-in-code): build the pipeline as a dict or object instead of a `.pipe` file.
 - [Pipeline JSON reference](/reference/pipeline-reference): every field of a `.pipe` file.
 - [Troubleshooting](/support/troubleshooting): what to check when a run does not behave.

@@ -1,3 +1,7 @@
+---
+description: "Agent reference for pipeline components: how to read the component catalog and schemas, the .pipe file format, required fields and component structure."
+---
+
 # RocketRide Component Reference
 
 **Last Updated:** August 2026
@@ -90,10 +94,11 @@ Each schema file contains:
 - `credentials`: only on a node that takes a connection. It names the connection `type` and its `label`; the key and server are the connection's, never `config`. The node's config names the connection by name: `"connection": "<name>"`, by convention the type's standard name (the label with characters other than letters, digits, space, `-`, `_` and `.` turned into spaces). A `when` (`{ "authType": ["connection"] }`) means the node takes a connection only while its config matches it; otherwise it takes none and names none. `scopes` (`[{ "field": "model" }]`) names the settings a connection may narrow: the value you write there must be one the person's connection allows
 - `documentation`: link to external documentation (if available)
 
-**Example:** To find what models `llm_openai` supports:
+**Example:** To find what models `llm_openai` or `llm_anthropic` supports:
 
 ```text
 Read .rocketride/schema/rocketride.llm_openai.json → the `enum` of the property named `model`
+Read .rocketride/schema/rocketride.llm_anthropic.json → the `enum` of the property named `model`
 ```
 
 ---
@@ -283,11 +288,19 @@ Some components require control-plane connections: typically an LLM, tools, or m
   "input": [{"lane": "questions", "from": "chat_1"}]
 }
 
-// The LLM declares it is controlled BY the agent:
+// The LLM declares it is controlled BY the agent (OpenAI):
 {
   "id": "llm_openai_1",
   "provider": "rocketride.llm_openai",
   "config": { "model": "gpt-6.2-sol" },
+  "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
+}
+
+// The same LLM node with Anthropic: provider, model and the connection it names change
+{
+  "id": "llm_anthropic_1",
+  "provider": "rocketride.llm_anthropic",
+  "config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
@@ -390,6 +403,14 @@ The `model` field selects the model. Every LLM node for a hosted provider takes 
 ```json
 "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" }
 ```
+
+The same for `llm_anthropic`:
+
+```json
+"config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" }
+```
+
+On RocketRide Cloud, over MCP and on a self-hosted engine alike, the key comes from the connection: add an Anthropic or OpenAI connection by the name the node gives in Settings > Agent Connections (the web app, or the VS Code extension), then validate the pipeline. From code, `client.credentials.create()` adds the connection.
 
 ### Embedding Nodes
 
@@ -657,6 +678,8 @@ text → question → questions → llm → answers
 ```text
 tags → parse → text → preprocessor_langchain → documents → embedding_transformer → documents → qdrant (stored)
 ```
+
+In the flows below, `llm_anthropic` can take the place of `llm_openai` in the model step: both take `questions` and give `answers`. The model node then names an Anthropic connection (`"connection": "Anthropic"`): a name finds only a connection of the node's own type, so add an Anthropic connection by that name and validate the changed pipeline. `embedding_openai` is a separate node with its own OpenAI connection; `embedding_transformer` needs none.
 
 **Question to RAG answer (simple):**
 

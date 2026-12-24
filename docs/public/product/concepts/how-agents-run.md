@@ -1,7 +1,7 @@
 ---
 title: How Agents Run
 sidebar_position: 5
-description: The pipeline wiring is fixed; the agent inside it plans, calls tools, checks its work and hands off to other agents at runtime. What the loop does, how it fails, and what it remembers.
+description: "How a RocketRide agent runs: the pipeline wiring is fixed while the agent plans, calls tools, checks its work and hands off to other agents."
 ---
 
 # How agents run

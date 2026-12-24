@@ -116,9 +116,13 @@ segment: the pipeline's `project_id` (`webhook-example`) and its source
 (`source_1`), under your developer id. On a local engine the developer id is
 `rocketride`, so this pipeline is `rocketride.webhook-example.source_1`; on
 RocketRide Cloud it is your organization's. The request must carry an API key
-as a bearer token, in the header only (a URL never carries a credential): on a
-local engine, the key the engine requires, which is the `ROCKETRIDE_APIKEY` you
-set for the CLI. A request without one is refused with 401. See
+as a bearer token, `Authorization: Bearer rr_...`, in the header only (a URL never
+carries a credential): on RocketRide Cloud, your `rr_` key; on a local engine, the
+key the engine was started with (`RR_APIKEY`), which is also the
+`ROCKETRIDE_APIKEY` you set for the CLI. A request without one is refused with 401.
+A query string that names `auth`, `token`, `teamId` or `runKind` is refused with
+HTTP 400; any other query-string name is passed to the pipeline as a per-call
+parameter. See
 [Endpoint authentication](/operate/security#endpoint-authentication).
 
 The LLM in this pipeline listens on the `questions` lane, so send the question

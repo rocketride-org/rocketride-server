@@ -161,21 +161,21 @@ Some MCP tools take no arguments (their input schema is empty). Strict reasoning
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `endpoint` | `string` | **Endpoint**<br/>Butterbase MCP Streamable HTTP endpoint. Defaults to the production server. It must be on the Butterbase connection's server. | `"https://api.butterbase.ai/mcp"` |
-| `serverName` | `string` | **Server name**<br/>Namespace prefix for the discovered tools: <serverName>.<toolName> (example: butterbase.init_app). | `"butterbase"` |
+| `serverName` | `string` | **Server name**<br/>Namespace prefix for the discovered tools: &lt;serverName&gt;.&lt;toolName&gt; (example: butterbase.init_app). | `"butterbase"` |
 | `sessionKeepMinutes` | `integer` | **Keep session (minutes)**<br/>How long a caller's Butterbase MCP session stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request. | `30` |
 
 ### MCP Client (`services.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `serverName` | `string` | **Server name**<br/>Namespace prefix for tools: <serverName>.<toolName> (example: local.echo) | `"mcp"` |
+| `serverName` | `string` | **Server name**<br/>Namespace prefix for tools: &lt;serverName&gt;.&lt;toolName&gt; (example: local.echo) | `"mcp"` |
 | `transport` | `string (selector)` | **Transport**<br/>How to connect to the MCP server<br/>One of: `stdio`, `streamable-http`, `sse` | `"streamable-http"` |
 | `stdio.commandLine` | `string` | **Command line**<br/>Command line to launch MCP server (stdio transport). Example: python -m rocketride_mcp. An argument that is a URL with a user name or password is refused: a secret goes in the MCP server connection's secret environment variables (Sign in with). | `"python -m rocketride_mcp"` |
 | `stdio.env` | `object` | **Environment variables**<br/>Environment variables for the server process that are not secret, such as a log level or a region. A key or token goes in the MCP server connection's secret environment variables (Sign in with): a variable named as one (its last word key, token, secret, password and the like) or holding a URL with a user name or password is refused here. | `{}` |
 | `streamable-http.endpoint` | `string` | **Endpoint**<br/>MCP Streamable HTTP endpoint URL. Example: http(s)://host:port/mcp. A user name or password in it is refused: a server that needs a secret takes an MCP server connection (Sign in with). |  |
 | `streamable-http.headers` | `object` | **Headers**<br/>Extra HTTP headers for the HTTP transports, for values that are not secret. A key or token goes in the MCP server connection (Sign in with): Authorization, Proxy-Authorization, Cookie, X-API-Key, Api-Key and X-Auth-Token are refused here. | `{}` |
 | `streamable-http.sessionKeepMinutes` | `integer` | **Keep session (minutes)**<br/>How long a caller's MCP session, with whatever the server keeps in it, stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request. | `30` |
-| `sse.sse_endpoint` | `string` | **SSE endpoint (legacy)**<br/>Legacy MCP SSE URL (old transport). Example: http://127.0.0.1:8000/sse. A user name or password in it is refused: a server that needs a secret takes an MCP server connection (Sign in with). |  |
+| `sse.sse_endpoint` | `string` | **SSE endpoint (legacy)**<br/>Legacy MCP SSE URL (old transport). Example: `http://127.0.0.1:8000/sse`. A user name or password in it is refused: a server that needs a secret takes an MCP server connection (Sign in with). |  |
 | `sse.headers` | `object` | **Headers**<br/>Extra HTTP headers for the HTTP transports, for values that are not secret. A key or token goes in the MCP server connection (Sign in with): Authorization, Proxy-Authorization, Cookie, X-API-Key, Api-Key and X-Auth-Token are refused here. | `{}` |
 | `authMode` | `string (selector)` | **Sign in with**<br/>None, for a server that asks for no secret (the default), or an MCP server connection (Settings > Agent Connections). Over HTTP the node sends the connection's token and secret headers only to the connection's server, under its path, and the endpoint must be there. Over STDIO the connection's secret environment variables are given to the server process.<br/>One of: `none`, `connection` | `"none"` |
 | `allowedTools` | `array` | **Allowed tools**<br/>Expose only these tools from the server to the agent. Leave empty to expose every tool. |  |
