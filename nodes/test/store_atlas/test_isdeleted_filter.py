@@ -159,6 +159,12 @@ class TestConvertFilterIsDeleted:
         assert result['meta.objectId'] == {'$in': ['schema']}
         assert 'meta.isDeleted' not in result
 
+    def test_parent_matches_the_folder_exactly(self, store):
+        """A parent is compared for equality in search and listing, never as a case-folded regex."""
+        assert store._convertFilter(DocFilter(parent='/a(1)'))['meta.parent'] == '/a(1)'
+        store.getPaths(parent='/a(1)')
+        assert store.collection.find.call_args.args[0]['meta.parent'] == '/a(1)'
+
 
 # ============================================================================
 # Empty-list guard tests
@@ -273,5 +279,31 @@ def test_trash_round_trip_filters_paths_before_paging(store):
     assert store.getPaths(parent='/a') == {}
     assert store.getPaths(offset=1, limit=1) == {}
     store.markActive(['a'])
-    assert store.getPaths(parent='/A') == {'/a': 'a'}
+    assert store.getPaths(parent='/a') == {'/a': 'a'}
     assert store.getPaths() == {'/a': 'a', '/b': 'b'}
+
+
+# ============================================================================
+# Vector index tests
+# ============================================================================
+
+
+def test_the_vector_index_is_a_vector_search_index_with_every_filter_field(store, monkeypatch):
+    """$vectorSearch reads only a vectorSearch index, and filters only on the fields it declares."""
+    models = []
+    monkeypatch.setattr(atlas_mod, 'SearchIndexModel', lambda **kwargs: models.append(kwargs) or kwargs)
+    store._doesCollectionExist = lambda: True
+    store.collection.list_search_indexes.return_value = []
+
+    store._createCollection(vectorSize=5)
+
+    (model,) = models
+    assert model['type'] == 'vectorSearch'
+    fields = model['definition']['fields']
+    assert {'type': 'vector', 'path': 'embedding', 'numDimensions': 5, 'similarity': store.similarity} in fields
+    filtered = {field['path'] for field in fields if field['type'] == 'filter'}
+    every = DocFilter(
+        nodeId='n', isTable=False, tableIds=[0], parent='/', permissions=[0], objectIds=['o'], chunkIds=[0]
+    )
+    assert set(store._convertFilter(every)) <= filtered
+    store.collection.create_search_index.assert_called_once_with(model)

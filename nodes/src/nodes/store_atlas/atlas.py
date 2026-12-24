@@ -161,17 +161,23 @@ class Store(DocumentStoreBase):
             vector_index_exists = any(idx.get('name') == self.vector_index_name for idx in existing_indexes)
 
             if not vector_index_exists:
-                # Correct vector index definition format for Atlas
+                # $vectorSearch reads only a vectorSearch index, and filters only on
+                # fields it declares: every metadata field _convertFilter can name
                 vector_index_definition = {
-                    'mappings': {
-                        'dynamic': True,
-                        'fields': {
-                            'embedding': {'type': 'knnVector', 'dimensions': vectorSize, 'similarity': self.similarity}
-                        },
-                    }
+                    'fields': [
+                        {
+                            'type': 'vector',
+                            'path': 'embedding',
+                            'numDimensions': vectorSize,
+                            'similarity': self.similarity,
+                        }
+                    ]
+                    + [{'type': 'filter', 'path': field} for field, _ in index_fields]
                 }
 
-                search_index = SearchIndexModel(definition=vector_index_definition, name=self.vector_index_name)
+                search_index = SearchIndexModel(
+                    definition=vector_index_definition, name=self.vector_index_name, type='vectorSearch'
+                )
 
                 # Create the search index directly without SearchIndexModel
                 self.collection.create_search_index(search_index)
@@ -284,7 +290,7 @@ class Store(DocumentStoreBase):
 
         filter_conditions = {'meta.chunkId': 0, 'meta.isDeleted': False}
         if parent is not None:
-            filter_conditions['meta.parent'] = {'$regex': parent, '$options': 'i'}
+            filter_conditions['meta.parent'] = parent
 
         cursor = self.collection.find(filter_conditions).skip(offset).limit(limit)
 
@@ -444,7 +450,7 @@ class Store(DocumentStoreBase):
             filter_conditions['meta.tableId'] = {'$in': docFilter.tableIds}
 
         if docFilter.parent is not None:
-            filter_conditions['meta.parent'] = {'$regex': docFilter.parent, '$options': 'i'}
+            filter_conditions['meta.parent'] = docFilter.parent
 
         if docFilter.permissions is not None:
             filter_conditions['meta.permissionId'] = {'$in': docFilter.permissions}
