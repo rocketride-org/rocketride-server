@@ -73,8 +73,9 @@ contributor guides in the repo:
   `python3 scripts/validate-node-readme.py <node-dir>` for the README.
 
 A node you keep on your own engine stays there. An app published to the
-store can use a custom node once the node is public, which RocketRide reviews
-first; a node of general use can also be built for the catalog (see
+store can use a custom node once the node is public. On RocketRide Cloud,
+RocketRide reviews it first; a self-hosted server has no review step. A node
+of general use can also be built for the catalog (see
 [Adding a pipeline to your app](/guides/apps/app-builder#adding-a-pipeline-to-your-app)).
 
 ## Contribute code

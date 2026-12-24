@@ -154,7 +154,8 @@ async def scaffold_node(
     """Render the files of a local node skeleton that loads on the first try; nothing is written.
 
     A local node runs only on the engine whose nodes/ folder holds it. An app headed for the store
-    needs its custom nodes published and public, which RocketRide reviews first.
+    needs its custom nodes published and public. On RocketRide Cloud a node goes public after a
+    RocketRide review; a self-hosted server has no review step.
 
     Args:
         name: Lowercase identifier, e.g. my_node.
@@ -223,7 +224,8 @@ async def scaffold_node(
         'next_steps': [
             "Write these paths relative to the folder that holds the engine's nodes/ (nodes/src in a source tree).",
             'A node written there runs only on that engine. For an app headed for the store, publish the node '
-            'and make it public, which RocketRide reviews first.',
+            'and make it public. On RocketRide Cloud a node goes public after a RocketRide review; '
+            'a self-hosted server has no review step.',
             f'Reference the node in a .pipe as "provider": "{provider}", since the provider is the protocol.',
             'Restart the engine: node manifests are read once at startup.',
         ],

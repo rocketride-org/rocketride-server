@@ -23,8 +23,8 @@ locally) before wiring it. For
 client SDK usage (`client.use()`, `client.chat()`, `client.send()`), read
 ROCKETRIDE_python_API.md or ROCKETRIDE_typescript_API.md.
 A pipeline bundled in a store app may use built-in nodes and custom nodes that
-are public, which RocketRide reviews first: see 'Custom nodes in a store app'
-in `ROCKETRIDE_APPS.md`.
+are public (on RocketRide Cloud, after a RocketRide review): see 'Custom nodes
+in a store app' in `ROCKETRIDE_APPS.md`.
 
 ---
 

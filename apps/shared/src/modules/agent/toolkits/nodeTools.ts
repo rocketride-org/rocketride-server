@@ -261,7 +261,7 @@ export class NodeToolkit extends AgentToolkit {
 		const { facts, files, advice } = await this.checked(client, module);
 		const data = packNodeFiles(module, files);
 		return {
-			act: { name: PUBLISH_NODE, params: [facts.nodeId, `nodes/${module}`, TARGET, data.byteLength] },
+			act: { name: PUBLISH_NODE, params: [facts.nodeId, `nodes/${module}`, TARGET, data] },
 			run: () => this.publish(client, facts, data, message, advice),
 		};
 	}

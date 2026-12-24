@@ -1250,9 +1250,11 @@ before authoring the `.pipe` content itself, and
 **Custom nodes in a store app.** A store app's pipelines may use the nodes that
 ship with RocketRide and custom nodes that are public. A custom node starts
 private: `--deploy-to @me` serves it to its author alone, and a team can be
-served next. Publishing it to `@public` needs a RocketRide review first, as an
-app does, so submit the node before, or together with, the app that uses it: a
-pipeline that names a node its users are not served is refused. Without
+served next. On RocketRide Cloud, publishing it to `@public` needs a RocketRide
+review first, as an app does, so submit the node before, or together with, the
+app that uses it: a pipeline that names a node its users are not served is
+refused. A self-hosted server has no review step: `--deploy-to @public` serves
+the node to everyone on that server at once. Without
 `--deploy-to` an upload is a version no audience is served. RocketRide Cloud
 also refuses the few built-in nodes marked `nosaas`.
 

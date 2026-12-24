@@ -201,9 +201,10 @@ is the how-to.
 
 Either way, a pipeline in an app you intend to publish to the store may use
 the nodes that ship with the engine, listed in the [node catalog](/nodes), and
-custom nodes that are public. A custom node starts private to its author;
-making it public needs a RocketRide review first, as an app does, so submit
-the node before, or together with, the app. A few catalog nodes are marked
+custom nodes that are public. A custom node starts private to its author. On
+RocketRide Cloud, making it public needs a RocketRide review first, as an app
+does, so submit the node before, or together with, the app. A self-hosted
+server has no review step. A few catalog nodes are marked
 unavailable on RocketRide Cloud. No preflight checks which nodes a pipeline
 names, so read your `.pipe` files before you submit.
 

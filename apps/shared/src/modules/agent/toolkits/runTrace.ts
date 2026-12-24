@@ -41,7 +41,7 @@ import type { RocketRideClient } from 'rocketride';
 import { parseTraceEvent } from '../../../components/trace/parseTraceEvent';
 import type { TraceEvent } from '../../../components/trace/types';
 import type { RunRecord, Wire } from '../turn';
-import { isJsonObject, sleep } from './common';
+import { isJsonObject, redactSecrets, redactText, sleep } from './common';
 
 /** The lanes that open and close a request and carry no data. */
 const CONTROL_LANES = new Set(['open', 'closing', 'close']);
@@ -76,14 +76,15 @@ export function tracedWires(options: unknown): Wire[] | undefined {
 	return wires;
 }
 
-/** How much a lane carried, in the words the trace gives: characters, items, or the value itself, cut. */
-function amountOf(data: unknown): { chars?: number; items?: number; other?: string } {
+/** How much a lane carried, in the words the trace gives: characters, items, or the value itself, secrets stripped and then cut. */
+function amountOf(data: unknown, hide: (text: string) => string): { chars?: number; items?: number; other?: string } {
 	if (data === null || data === undefined) return {};
 	if (isJsonObject(data)) {
 		if (typeof data.length === 'number') return { chars: data.length };
 		if (typeof data.count === 'number') return { items: data.count };
 	}
-	const text = typeof data === 'string' ? data : JSON.stringify(data);
+	// redact before the cut, as clip does: a cut inside a credential leaves a part no pattern matches
+	const text = redactText(hide(typeof data === 'string' ? data : JSON.stringify(redactSecrets(data, hide))));
 	return { other: text.length > 90 ? `${text.slice(0, 90)}…` : text };
 }
 
@@ -92,9 +93,10 @@ function amountOf(data: unknown): { chars?: number; items?: number; other?: stri
  *
  * @param events - The request's flow events, in order.
  * @param wires - The pipeline's wired inputs, to name the ones that carried nothing.
+ * @param hide - Hides the values the run's file tools hid, before an error or a value is cut.
  * @returns The account, led by TRACE_MARK, or '' when there are no events. Without the request's end it is partial and names no empty input.
  */
-function traceSummary(events: readonly TraceEvent[], wires: readonly Wire[] = []): string {
+function traceSummary(events: readonly TraceEvent[], wires: readonly Wire[], hide: (text: string) => string): string {
 	if (events.length === 0) return '';
 	const ended = events.some((e) => e.op === 'end');
 	const got = new Map<string, { to: string; lane: string; from?: string; times: number; chars?: number; items?: number; other?: string }>();
@@ -103,14 +105,14 @@ function traceSummary(events: readonly TraceEvent[], wires: readonly Wire[] = []
 	for (const e of events) {
 		const lane = e.trace.lane;
 		const to = e.component;
-		if (e.trace.error) errors.push(`${to ?? 'a step'} failed: ${String(e.trace.error).slice(0, 220)}`);
+		if (e.trace.error) errors.push(`${to ?? 'a step'} failed: ${redactText(hide(String(e.trace.error))).slice(0, 220)}`);
 		if (!to || !lane || CONTROL_LANES.has(lane)) continue;
-		if (e.op === 'leave' && e.trace.result !== undefined && e.trace.result !== 'continue') odd.push(`${to} answered "${String(e.trace.result).slice(0, 60)}" on ${lane}`);
+		if (e.op === 'leave' && e.trace.result !== undefined && e.trace.result !== 'continue') odd.push(`${to} answered "${redactText(hide(String(e.trace.result))).slice(0, 60)}" on ${lane}`);
 		if (e.op !== 'enter') continue;
 		const from = e.pipes.length > 2 ? e.pipes[e.pipes.length - 2] : undefined;
 		const key = `${to}\n${lane}\n${from ?? ''}`;
 		const row = got.get(key) ?? { to, lane, from, times: 0 };
-		const amount = amountOf(e.trace.data);
+		const amount = amountOf(e.trace.data, hide);
 		row.times += 1;
 		if (amount.chars !== undefined) row.chars = (row.chars ?? 0) + amount.chars;
 		if (amount.items !== undefined) row.items = (row.items ?? 0) + amount.items;
@@ -147,9 +149,10 @@ function traceSummary(events: readonly TraceEvent[], wires: readonly Wire[] = []
  * @param traceId - The request's trace id, from its answer.
  * @param from - The run's log position before the request; without one the log is read from the run's start.
  * @param waitMs - The longest the account may hold the answer up, reads included (tests pass their own).
+ * @param hide - Hides the values the run's file tools hid.
  * @returns The account, partial when the request's end was not read, or '' when the log holds nothing for the request or cannot be read.
  */
-export async function requestTrace(client: Pick<RocketRideClient, 'log'>, run: Pick<RunRecord, 'projectId' | 'source' | 'startTime' | 'wires' | 'logSeq'>, traceId: string, from?: number, waitMs = TRACE_WAIT_MS): Promise<string> {
+export async function requestTrace(client: Pick<RocketRideClient, 'log'>, run: Pick<RunRecord, 'projectId' | 'source' | 'startTime' | 'wires' | 'logSeq'>, traceId: string, from?: number, waitMs = TRACE_WAIT_MS, hide = (text: string): string => text): Promise<string> {
 	const over = new AbortController();
 	const timeUp = sleep(waitMs, over.signal).then(() => over.abort());
 	const passed: TraceEvent[] = [];
@@ -167,7 +170,7 @@ export async function requestTrace(client: Pick<RocketRideClient, 'log'>, run: P
 				cursor = run.logSeq = page.nextSeq;
 			} else await sleep(PAUSE_MS, over.signal);
 		}
-		return traceSummary([...passed, ...last], run.wires);
+		return traceSummary([...passed, ...last], run.wires ?? [], hide);
 	} catch {
 		return '';
 	} finally {

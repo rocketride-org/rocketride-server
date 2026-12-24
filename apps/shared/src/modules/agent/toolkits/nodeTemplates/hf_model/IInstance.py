@@ -3,6 +3,7 @@ import json
 from rocketlib import IInstanceBase, AVI_ACTION
 
 TEXT = ('text-', 'token-', 'summarization', 'translation')
+MAX_BYTES = 32 * 1024 * 1024  # the most of one image or audio file held in memory
 
 
 class IInstance(IInstanceBase):
@@ -10,6 +11,8 @@ class IInstance(IInstanceBase):
 
     def _answer(self, inputs):
         try:
+            if inputs is None:
+                raise ValueError('the file is over 32 MB')
             # raw audio bytes cannot be sent to a model server: only a model the engine loads itself takes them
             if isinstance(inputs, bytes) and hasattr(self.IGlobal.pipe, '_client'):
                 raise ValueError('audio is not supported when a model server runs the model')
@@ -28,9 +31,10 @@ class IInstance(IInstanceBase):
         if action == AVI_ACTION.BEGIN:
             self.buf = bytearray()
         elif action == AVI_ACTION.WRITE:
-            self.buf += buffer
+            if len(self.buf) <= MAX_BYTES:  # past the limit the rest is dropped, and END says so
+                self.buf += buffer
         elif action == AVI_ACTION.END:
-            self._answer(encode(bytes(self.buf)))
+            self._answer(None if len(self.buf) > MAX_BYTES else encode(bytes(self.buf)))
             self.buf = None
             return self.preventDefault()
 

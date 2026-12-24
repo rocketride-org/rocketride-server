@@ -58,9 +58,10 @@ node scripts/build.js docs:check                     # export drift gate (CI-enf
 - **Store apps**: pipelines bundled in an app for the public store use the
   nodes that ship with the engine and custom nodes that are public (see
   'Custom nodes in a store app' in `docs/agents/context/ROCKETRIDE_APPS.md`).
-  A custom node goes public only after a RocketRide review; `scaffold_node`
-  returns the files of a local node and writes nothing: once you write them, the
-  node runs on that one engine until it is published.
+  On RocketRide Cloud a custom node goes public only after a RocketRide
+  review; a self-hosted server has no review step. `scaffold_node` returns the
+  files of a local node and writes nothing: once you write them, the node runs
+  on that one engine until it is published.
 - **VS Code extension only**: log through `getLogger()` from
   `src/shared/util/output.ts` (the Output-channel logger — never
   `console.*`); throw plain `Error` with a user-readable message. Docs-site

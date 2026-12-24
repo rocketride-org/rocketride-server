@@ -4,6 +4,9 @@ import json
 from rocketlib import IInstanceBase, AVI_ACTION
 
 
+MAX_BYTES = 32 * 1024 * 1024  # the most of one image held in memory
+
+
 class IInstance(IInstanceBase):
     buf = None
 
@@ -27,11 +30,13 @@ class IInstance(IInstanceBase):
         if action == AVI_ACTION.BEGIN:
             self.buf = bytearray()  # BEGIN's buffer describes the image; it is not image bytes
         elif action == AVI_ACTION.WRITE:
-            if self.buf is not None:
+            if self.buf is not None and len(self.buf) <= MAX_BYTES:  # past the limit the rest is dropped
                 self.buf += buffer
         elif action == AVI_ACTION.END and self.buf is not None:
             data, self.buf = bytes(self.buf), None
             try:
+                if len(data) > MAX_BYTES:
+                    raise ValueError('the file is over 32 MB')
                 out = self._process(data, mimeType)
             except Exception as e:  # an error that leaves this method fails the whole run
                 out = {'error': f'{type(e).__name__}: {e}'[:300]}

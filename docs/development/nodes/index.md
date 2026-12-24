@@ -1023,8 +1023,9 @@ ships with the engine, and its `IGlobal` installs the node's own
 `requirements.txt`.
 
 A local node exists only on the engine that loads it. An app published to the
-store can depend on a custom node once that node is published and public, which
-RocketRide reviews first (see
+store can depend on a custom node once that node is published and public. On
+RocketRide Cloud, RocketRide reviews it first; a self-hosted server has no
+review step (see
 [Custom Nodes in Apps for the Store](../../../CONTRIBUTING.md#custom-nodes-in-apps-for-the-store)).
 A node of general use can also be contributed to the catalog (below).
 

@@ -397,7 +397,8 @@ export class RocketRideClientToolkit extends AgentToolkit {
 	private async traceNote(run: RunRecord | undefined, from: number | undefined, result: unknown): Promise<string> {
 		const client = this.client();
 		if (!run?.wires || !client || !isJsonObject(result) || typeof result.traceId !== 'string') return '';
-		return this.hide(await requestTrace(client, run, result.traceId, from));
+		// hide goes in with the request: the account cuts its errors and values, and a value is hidden before its cut
+		return this.hide(await requestTrace(client, run, result.traceId, from, undefined, this.hide));
 	}
 
 	/**

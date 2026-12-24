@@ -37,7 +37,7 @@ import type { PipelineConfig, RocketRideClient } from 'rocketride';
 import { AgentTool, AgentToolkit } from '../tools';
 import type { NeedsInputRequest } from '../turn';
 import { getMediaInfo } from '../../../utils/mediaTypes';
-import { requireClient, textArg, type ClientGetter } from './common';
+import { clip, redactSecrets, requireClient, textArg, type ClientGetter } from './common';
 
 // =============================================================================
 // CONSTANTS
@@ -51,6 +51,8 @@ const SAMPLES = 'agent-samples';
 const MAX_BYTES = 32 * 1024 * 1024;
 /** The longest answer the model is shown. */
 const MAX_ANSWER = 6000;
+/** What a cut answer says to do about it. */
+const ANSWER_HINT = 'have the pipeline answer with less to read the rest';
 /** An upload page nobody uses stops by itself after this many seconds. */
 const IDLE_SECONDS = 900;
 
@@ -118,8 +120,9 @@ export class SampleToolkit extends AgentToolkit {
 	 * @param conversationId - The conversation, whose samples are kept apart from any other's.
 	 * @param ask - Ends the turn on the request, as ask_user does; throws when the turn already asked.
 	 * @param owns - Whether a token is a run this conversation started: a sample is sent to no other run.
+	 * @param hide - Hides the values the run's file tools hid, before the answer is cut.
 	 */
-	constructor(private readonly client: ClientGetter, private readonly storage: ClientGetter, private readonly conversationId: string, private readonly ask: (request: NeedsInputRequest) => void, private readonly owns: (token: string) => boolean = () => true) {
+	constructor(private readonly client: ClientGetter, private readonly storage: ClientGetter, private readonly conversationId: string, private readonly ask: (request: NeedsInputRequest) => void, private readonly owns: (token: string) => boolean = () => true, private readonly hide = (text: string): string => text) {
 		super();
 	}
 
@@ -194,7 +197,8 @@ export class SampleToolkit extends AgentToolkit {
 		if (!read?.ok || !read.data) throw new Error(`${file} could not be read: ${read?.error ?? 'no data'}.`);
 		// a type the media table does not know is sent as bytes, never as text
 		const { category, mime } = getMediaInfo(file);
-		const answer = JSON.stringify(await client.send(token, read.data, { name: file }, category === 'text' ? 'application/octet-stream' : mime));
-		return answer.length > MAX_ANSWER ? `${answer.slice(0, MAX_ANSWER)}… (cut)` : answer;
+		const answer = await client.send(token, read.data, { name: file }, category === 'text' ? 'application/octet-stream' : mime);
+		// the order a rocketride_client result takes: secret-named fields, hidden values and key shapes go before the cut, which would leave half a key no pattern matches
+		return clip(this.hide(JSON.stringify(redactSecrets(answer, this.hide)) ?? 'null'), ANSWER_HINT, MAX_ANSWER);
 	}
 }

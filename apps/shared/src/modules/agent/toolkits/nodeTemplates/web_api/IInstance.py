@@ -5,6 +5,8 @@ import urllib.request
 from rocketlib import IInstanceBase
 from ai.common.utils.outbound import urllib_opener
 
+MAX_BYTES = 10 * 1024 * 1024  # the most of an answer read: an API can send any amount
+
 
 class IInstance(IInstanceBase):
     def _call(self, text: str):
@@ -14,7 +16,10 @@ class IInstance(IInstanceBase):
         url = self.settings.url + urllib.parse.quote(text.strip())
         request = urllib.request.Request(url, headers={'accept': 'application/json'})
         with urllib_opener().open(request, timeout=self.settings.timeout) as response:
-            return json.loads(response.read().decode('utf-8'))
+            raw = response.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError('the API answered with more than 10 MB')
+        return json.loads(raw.decode('utf-8'))
 
     def writeText(self, text: str) -> None:
         try:

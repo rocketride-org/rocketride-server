@@ -846,7 +846,7 @@ export async function runAgent(request: string, callback: (type: string, content
 		new NodeToolkit(approvals.client, vfs, { created: (path) => files.tracker.created(path), page: (path) => files.page(path), onScaffold: () => files.undo.unavailable('this turn created a node') }),
 		...(showView ? [new ShowViewToolkit(vfs, showFor(showView))] : []),
 		// step: only where the host can open the upload page
-		...(host.openUpload ? [new SampleToolkit(approvals.client, client, options.conversationId ?? '', (request) => askUser.hold(request), (token) => !!ledger.owned(byToken(token)))] : []),
+		...(host.openUpload ? [new SampleToolkit(approvals.client, client, options.conversationId ?? '', (request) => askUser.hold(request), (token) => !!ledger.owned(byToken(token)), hide)] : []),
 		askUser,
 	]);
 	// step: cards and the answer hold text the loop never saw (a server's names, check_app's summaries),

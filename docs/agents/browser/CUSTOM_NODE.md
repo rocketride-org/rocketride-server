@@ -18,7 +18,7 @@ Other lanes: start from the closest one, then read NODE_LANES.md.
 
 The starter is plumbing, not the answer: write the logic this job needs. Change the method marked CHANGE in IInstance.py, the settings in services.json "properties" ({ "name", "type", "title", "default" }) and requirements.txt.
 
-publish_node publishes to this user alone. A node can also go public, and so can an app that uses it: RocketRide reviews it first. Say so when the user wants to share it; never call it public before that review.
+publish_node publishes to this user alone. A node can also go public, and so can an app that uses it: on RocketRide Cloud, RocketRide reviews it first (a self-hosted server has no review step). Say so when the user wants to share it; never call it public before it is.
 
 ## 2. Rules that break a node
 

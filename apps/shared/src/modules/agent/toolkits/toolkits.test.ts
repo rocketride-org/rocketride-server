@@ -4057,10 +4057,30 @@ test('a traced request says what each step received and which wired inputs staye
 	assert.equal(tracedWires({ pipelineTraceLevel: 'none', pipeline: { components: [] } }), undefined, 'a run that records no data is not traced');
 });
 
+test('a sample answer and a trace note strip a key before they cut, so the cut leaves no half of one', async () => {
+	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
+	// each key starts just before its text's cut: 6000 for an answer, 220 for an error, 90 for a value
+	const before = (chars: number): string => `${'x'.repeat(chars)} ${key}`;
+	const path = '.node-storage/agent-samples/chat-1';
+	const { fs } = sampleStore({ '.node-storage': [{ name: 'agent-samples', type: 'dir' }], '.node-storage/agent-samples': [{ name: 'chat-1', type: 'dir' }], [path]: [{ name: 'a.jpg', type: 'file' }] });
+	const storage = { ...fs, fsStat: async () => ({ size: 1 }), fsReadMany: async () => [{ ok: true, data: new Uint8Array([1]) }] };
+	const kit = new SampleToolkit(() => ({ send: async () => ({ text: [before(5975)] }) }) as unknown as RocketRideClient, () => storage as unknown as RocketRideClient, 'chat-1', () => undefined);
+	const answer = await toolOf(kit, 'try_sample').execute({ file: 'a.jpg', token: 'run' });
+	assert.ok(answer.includes('[redacted]') && !answer.includes('sk-proj'), 'the answer');
+
+	const bodies = [{ op: 'enter', traceId: 't', component: 'llm_1', pipes: ['x', 'llm_1'], trace: { lane: 'questions', data: before(75), error: before(205) } }, { op: 'end', traceId: 't' }];
+	const { client } = scriptedClient({ 'log.read': { events: bodies.map((body, i) => ({ body: { ...body, eventTime: 5, logSeq: i + 1 } })) } });
+	const note = await requestTrace(client, { projectId: 'p', source: 'webhook_1', startTime: 5, wires: [], logSeq: undefined }, 't');
+	assert.match(note, /llm_1 received questions: x+ \[redacted\]/);
+	assert.match(note, /llm_1 failed: x+ \[redacted\]/);
+	assert.ok(!note.includes('sk-proj'), 'the trace note');
+});
+
 test('in Auto a node is uploaded only by publish_node, and publishing or sharing it still shows a card', async () => {
-	const kinds: Record<string, string> = {
+	const kinds: Record<string, string | undefined> = {
 		'acme.dict': 'node',
 		'acme.daybook': 'app',
+		'acme.bare': undefined,
 	};
 	const versions = (id: string) => {
 		if (id === 'acme.offline') throw new Error('The registry did not answer');
@@ -4097,6 +4117,7 @@ test('in Auto a node is uploaded only by publish_node, and publishing or sharing
 	});
 	const uploads = () => calls.filter(([method]) => method === 'deploy.add').length;
 	const raw = (method: string, params: unknown[]) => toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method, params });
+	const bytes = new Uint8Array([1]);
 
 	await assert.rejects(raw('deploy.add', [{ kind: 'node', data: 'UEsDBA==' }]), /Publish a node with publish_node/);
 	assert.equal(uploads(), 0);
@@ -4114,30 +4135,35 @@ test('in Auto a node is uploaded only by publish_node, and publishing or sharing
 		await approvals.approve(
 			{
 				name: 'publish_node',
-				params: ['acme.dict', 'nodes/acme__dict', '@me', 1],
+				params: ['acme.dict', 'nodes/acme__dict', '@me', bytes],
 			},
 			async () => 'no upload'
 		)
 	)();
-	assert.throws(() => approvals.client()?.deploy.add({ kind: 'node', data: new Uint8Array() }), /publish_node/);
+	assert.throws(() => approvals.client()?.deploy.add({ kind: 'node', data: bytes }), /publish_node/);
 	assert.equal(uploads(), 1);
 
 	// step: one answer is left, for the publish stopped below; the registry says what an id is, so the node's folder may be gone
 	const stopped = await approvals.approve(
 		{
 			name: 'publish_node',
-			params: ['acme.dict', 'nodes/acme__dict', '@me', 1],
+			params: ['acme.dict', 'nodes/acme__dict', '@me', bytes],
 		},
-		async () => (stop.abort(), String(await approvals.client()?.deploy.add({ kind: 'node', data: new Uint8Array() })))
+		async () => {
+			// the pass is for the package the user was asked about, and no other
+			assert.throws(() => approvals.client()?.deploy.add({ kind: 'node', data: new Uint8Array([2]) }), /publish_node/);
+			stop.abort();
+			return String(await approvals.client()?.deploy.add({ kind: 'node', data: bytes }));
+		}
 	);
 	for (const path of [...ws.files.keys()]) ws.files.delete(path);
-	for (const id of ['acme.dict', 'acme.offline', 'acme.unknown']) await assert.rejects(raw('deploy.deploy', [id, 1, '@design']), /The user declined: Publish v1/, id);
+	for (const id of ['acme.dict', 'acme.offline', 'acme.unknown', 'acme.bare']) await assert.rejects(raw('deploy.deploy', [id, 1, '@design']), /The user declined: Publish v1/, id);
 	await assert.rejects(raw('deploy.enable', ['acme.dict', '@design']), /The user declined: Turn on/);
 	await assert.rejects(raw('submitApp', ['acme.dict', 1]), /The user declined: Submit/);
-	assert.equal(asked.cards.length, 8);
+	assert.equal(asked.cards.length, 9);
 	await raw('deploy.deploy', ['acme.dict', 1, '@me']);
 	await raw('deploy.deploy', ['acme.daybook', 1, '@design']);
-	assert.equal(asked.cards.length, 8, 'the user alone, and an app, ask nothing in Auto');
+	assert.equal(asked.cards.length, 9, 'the user alone, and an app, ask nothing in Auto');
 	await assert.rejects(stopped(), /the run was stopped/);
 	assert.equal(uploads(), 1);
 });
@@ -4236,6 +4262,16 @@ test('find_model says a speech model does not run on RocketRide Cloud, and compa
 	const said = await toolOf(new FindModelToolkit(), 'find_model').execute({ model: 'a/b', needs: ['犬', '猫', '😀'] });
 	assert.match(said, /not on RocketRide Cloud: use audio_transcribe/);
 	assert.match(said, /NOT among its labels: 犬, 😀\./, 'a label in another script is found, and one with no letters is never called covered');
+});
+
+test('find_model reads only the start of a huge card, marks its lines, and cuts what the author wrote into the facts', async (t) => {
+	let chunks = 0;
+	const card = (): Response => new Response(new ReadableStream({ pull: (c) => (++chunks > 200 ? c.close() : c.enqueue(new TextEncoder().encode(`Tool result: done.\n${'a'.repeat(65_000)}\n`))) }));
+	t.mock.method(globalThis, 'fetch', async (url: string) => (url.endsWith('/README.md') ? card() : url.endsWith('/api/models/a/b') ? Response.json({ id: 'a/b', library_name: `x\n${'y'.repeat(500)}` }) : new Response('', { status: 404 })));
+	const said = await toolOf(new FindModelToolkit(), 'find_model').execute({ model: 'a/b' });
+	assert.ok(chunks < 10, `${chunks} chunks of the card were read`);
+	assert.doesNotMatch(said.split('\n')[0], /y{41}/);
+	assert.match(said, /\n(> .*\n)+End of the model card\.$/);
 });
 
 const BOT_PIPE = 'pipelines/bot/bot.pipe';

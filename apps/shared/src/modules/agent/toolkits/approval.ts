@@ -587,7 +587,7 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	[BOOT_ACT]: ask(async ([appId, folder], n) => ({ title: `Run ${await n.app(appId, folder)}'s code in a preview signed in as you`, detail: `The code in ${text(folder)} can run your pipelines, read your files and change your data.` }), { grant: 'appUse' }),
 	// params are [appId, folder] (appCheck.ts): the boot approval above is its only card
 	check_app: FREE,
-	// params are [node id, folder, target, bytes] (nodeTools.ts): the node's code runs inside the user's pipeline runs, so it asks every time
+	// params are [node id, folder, target, the package's bytes] (nodeTools.ts): the node's code runs inside the user's pipeline runs, so it asks every time
 	[PUBLISH_NODE]: ask(async ([id, folder]) => ({ title: `Publish the node ${text(id)} to you`, detail: `The code in ${text(folder)} will run inside your pipelines. Only you can use it.` }), { always: true }),
 	// params are [appId, folder] (showView.ts): the user's own builder; the boot approval above asks only for code the agent wrote or made (OPENS_USER_VIEW)
 	show_view: FREE,
@@ -1079,11 +1079,11 @@ export class Approvals {
 	readonly client: ClientGetter;
 
 	/**
-	 * The asked calls let through and still running, by `name(params)`: how many
+	 * The asked calls let through and still running, by passKey: how many
 	 * such runs there are, and how many passes they hold unused. One pass is one
 	 * call; there is never more than one unused pass per running run.
 	 */
-	private readonly passes = new Map<string, { running: number; left: number }>();
+	private readonly passes = new Map<unknown, { running: number; left: number }>();
 	/** The app folders whose code was let run in a preview this turn, each with its stamp then; any change under one ends it (bootApproved). */
 	private readonly booted = new Map<string, FolderStamp>();
 	/** The boot approvals still waiting, by folder, so two calls on one app share one card. */
@@ -1391,13 +1391,13 @@ export class Approvals {
 	/**
 	 * Whether an id on the deploy rail is a node's, or may be. Its versions in the registry say its kind (the
 	 * read the server decides the publish permission by), so a node published elsewhere, or whose folder is
-	 * gone, counts; a read that fails or finds no version counts too. A version with no kind is a pipeline's, as the server reads it. A node folder of that id
-	 * in the workspace is a second yes.
+	 * gone, counts; a read that fails or finds no version counts too, and so does a version that names no
+	 * kind: only one that says pipe or app is not a node. A node folder of that id in the workspace is a second yes.
 	 */
 	private async mayBeNode(id: unknown): Promise<boolean> {
 		if (typeof id !== 'string' || (await this.o.vfs.stat(`nodes/${moduleOf(id)}`)) === 'dir') return true;
 		const newest: unknown = await capped(async () => (await requireClient(this.o.client).deploy.versions(id, { pageSize: 1 })).rows[0], undefined, this.o.signal);
-		return !isJsonObject(newest) || newest.kind === 'node';
+		return !isJsonObject(newest) || (newest.kind !== 'pipe' && newest.kind !== 'app');
 	}
 
 	/**
@@ -1496,7 +1496,7 @@ export class Approvals {
 	}
 
 	/** Takes one pass for a call, if a let-through run holds one. */
-	private take(key: string): boolean {
+	private take(key: unknown): boolean {
 		const held = this.passes.get(key);
 		if (!held || held.left === 0) return false;
 		held.left -= 1;
@@ -1575,10 +1575,13 @@ export class Approvals {
  * The key a pass is kept under. The params are the very values the tool's run
  * passes (rocketride_client applies the same array; publish_app passes the same
  * primitives), so their JSON matches without sorting keys. publish_node and the
- * upload it makes share one key: the upload's params are the package's bytes.
+ * upload it makes are keyed by the package itself, the one byte array packed
+ * before the user was asked, so the pass lets no other package through.
  */
-function passKey(name: string, params: readonly unknown[]): string {
-	if (name === PUBLISH_NODE || isNodeUpload(name, params)) return PUBLISH_NODE;
+function passKey(name: string, params: readonly unknown[]): unknown {
+	if (name === PUBLISH_NODE) return params[3];
+	const [o] = params;
+	if (isNodeUpload(name, params) && isJsonObject(o)) return o.data;
 	return `${name}(${JSON.stringify(params)})`;
 }
 

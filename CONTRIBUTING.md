@@ -186,9 +186,11 @@ nodes that ship with the engine (kept under `nodes/src/nodes/` in this
 repository and listed in the node catalog on the docs site) and custom nodes
 that are public. A custom node starts private: published with
 `rocketride deploy add <node>.rrnode --kind node --deploy-to @me` it is
-served to its author alone, and a team can be served next. Publishing it to
-`@public` needs a RocketRide review first, as an app does, so submit the node
-before, or together with, the app that uses it. A node read from the node
+served to its author alone, and a team can be served next. On RocketRide
+Cloud, publishing it to `@public` needs a RocketRide review first, as an app
+does, so submit the node before, or together with, the app that uses it. A
+self-hosted server has no review step: `--deploy-to @public` serves the node
+to everyone on that server at once. A node read from the node
 sources a server is started with (`--nodes=<folder>`) loads only on that
 server. A node folder written by hand into the engine's own `nodes/`
 directory is not a way to add a node: nothing lists it, and the one case it
