@@ -1575,8 +1575,10 @@ class TaskMetrics:
 
         The total bills: what it adds up to since the gate opened, less what was
         billed. A sample without one is billed by the sampler's percent, and the
-        next total adds only what is beyond that, so no CPU is billed twice. The
-        first total after an opening whose baseline could not be read is the
+        next total adds only what is beyond that, so no CPU is billed twice. A
+        percent of a past window (a pod's) may hold CPU a total billed already:
+        that sample is billed what the windows add up to beyond what was billed.
+        The first total after an opening whose baseline could not be read is the
         baseline, and that sample is billed by the percent too.
 
         Args:
@@ -1602,10 +1604,13 @@ class TaskMetrics:
             self._unused_s = 0.0
         if odo is not None and not baseline and self._add_total(odo, began):
             due_ms = self._unbilled_ms()
-        elif rate_seconds is not None:
-            due_ms = self._cpu_percent_raw * rate_seconds * 10.0
-        else:
+        elif rate_seconds is None:
             due_ms = None
+        elif self._odo_prev is not None and not baseline and getattr(self._sampler, 'last_window', None) is not None:
+            # Nothing beyond it yet: no reading, and the next total has this time
+            due_ms = self._unbilled_ms() or None
+        else:
+            due_ms = self._cpu_percent_raw * rate_seconds * 10.0
         if due_ms is not None:
             self._billed_ms += due_ms
             self._sample_cpu_ms = due_ms
@@ -1627,10 +1632,10 @@ class TaskMetrics:
         they could do since the baseline: the reads' own time, which two
         differences share, counts once. Where a window measured outside covers
         the time, it is at most what that window says (``_unused_s``), so an
-        altered total can add only in the time no window covers yet. What is
-        over that stays in the total for the next reading; no honest total is
-        over it. Never this machine's cores: the container may run on a bigger
-        one.
+        altered total can add only in the time no window covers yet, and no more
+        than the task could by really using its cores then. What is over that
+        stays in the total for the next reading; no honest total is over it.
+        Never this machine's cores: the container may run on a bigger one.
 
         Args:
             odo: The container's CPU total in seconds.

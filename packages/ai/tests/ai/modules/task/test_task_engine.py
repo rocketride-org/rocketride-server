@@ -4042,7 +4042,8 @@ async def test_a_stop_reads_what_the_task_used_before_each_signal(monkeypatch):
 @pytest.mark.parametrize('at', ['terminate', 'kill'])
 @pytest.mark.parametrize('gone', [False, True], ids=['running', 'exited-meanwhile'])
 async def test_a_stop_that_is_cancelled_during_the_last_reading_still_signals_the_task(monkeypatch, at, gone):
-    """The server's shutdown cancels a TTL stop: the reading is cut short, the signal still goes, and the cancel goes on."""
+    """The server's shutdown cancels a TTL stop: the wait is cut short, the signal still goes, and the cancel goes on."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_METRICS_SIGNAL_WAIT', 3600)
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
     monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
@@ -4050,9 +4051,15 @@ async def test_a_stop_that_is_cancelled_during_the_last_reading_still_signals_th
     t._termination_lock = asyncio.Lock()
     t._stop_count = 0
     t._gave_up = False
-    readings = [asyncio.CancelledError()] if at == 'terminate' else [None, asyncio.CancelledError()]
-    t._task_metrics = MagicMock(sample_now=AsyncMock(side_effect=readings))
-    calls = []
+    calls, reading = [], asyncio.Event()
+
+    async def sample():
+        """A reading that does not end, before the signal ``at``."""
+        if at == 'terminate' or 'terminate' in calls:
+            reading.set()
+            await asyncio.Event().wait()
+
+    t._task_metrics = MagicMock(sample_now=sample)
 
     def signal(name):
         """Note the signal; a process that ended while the reading was made takes none."""
@@ -4070,10 +4077,71 @@ async def test_a_stop_that_is_cancelled_during_the_last_reading_still_signals_th
 
     t._launch = MagicMock(returncode=None, terminate=signal('terminate'), kill=signal('kill'), wait=never_ends)
 
+    stop = asyncio.ensure_future(TaskEngine.stop_task(t, reason='ttl'))
+    await asyncio.wait_for(reading.wait(), timeout=10)
+    stop.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(TaskEngine.stop_task(t, reason='ttl'), timeout=10)
+        await asyncio.wait_for(stop, timeout=10)
 
     assert calls == (['terminate'] if at == 'terminate' else ['terminate', 'kill'])
+    t._signal_sample.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', ['user', 'ttl'])
+async def test_a_stop_that_was_asked_for_waits_for_its_reading(monkeypatch, reason):
+    """The usual reading takes a fraction of a second: the signal goes once it is through."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_METRICS_SIGNAL_WAIT', 3600)
+    t = _ending_task(None)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+    calls = []
+
+    async def sample():
+        """A reading that gives the loop back before it is through."""
+        for _ in range(50):
+            await asyncio.sleep(0)
+        calls.append('read')
+
+    t._task_metrics = MagicMock(sample_now=sample)
+    t._launch = MagicMock(returncode=None, terminate=lambda: calls.append('terminate'))
+    t._launch.wait = AsyncMock(side_effect=lambda: setattr(t._status, 'state', TASK_STATE.CANCELLED.value))
+
+    await asyncio.wait_for(TaskEngine.stop_task(t, reason=reason), timeout=30)
+
+    assert calls == ['read', 'terminate']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'reason, wait', [('user', 0.01), ('consent revoked', 3600)], ids=['asked-for', 'taken-from-its-callers']
+)
+async def test_a_slow_reading_does_not_hold_a_stop_signal_back(monkeypatch, reason, wait):
+    """A runtime that does not answer: the signal goes after a moment, at once when access was withdrawn; the reading goes on."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_METRICS_SIGNAL_WAIT', wait)
+    t = _ending_task(None)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+    calls, answered = [], asyncio.Event()
+
+    async def sample():
+        """A reading the runtime answers late."""
+        calls.append('sample')
+        await answered.wait()
+        calls.append('read')
+
+    t._task_metrics = MagicMock(sample_now=sample)
+    t._launch = MagicMock(returncode=None, terminate=lambda: calls.append('terminate'))
+    t._launch.wait = AsyncMock(side_effect=lambda: setattr(t._status, 'state', TASK_STATE.CANCELLED.value))
+
+    await asyncio.wait_for(TaskEngine.stop_task(t, reason=reason), timeout=30)
+
+    assert calls == ['sample', 'terminate']
+    answered.set()
+    await asyncio.wait_for(t._signal_sample, timeout=30)
+    assert calls == ['sample', 'terminate', 'read']
 
 
 @pytest.mark.asyncio
@@ -4090,10 +4158,12 @@ async def test_a_last_reading_that_fails_never_holds_the_stop_signal_back(monkey
     terminated = []
     t._launch = MagicMock(returncode=None, terminate=lambda: terminated.append(True), kill=MagicMock())
     t._launch.wait = AsyncMock(side_effect=lambda: setattr(t._launch, 'returncode', 0) or 0)
+    t.debug_message = MagicMock()
 
     await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
 
     assert terminated == [True]
+    assert any('exec failed' in call.args[0] for call in t.debug_message.call_args_list)
 
 
 @pytest.mark.asyncio
@@ -5339,7 +5409,8 @@ async def test_stop_task_rechecks_in_flight_after_drain_wake(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('cancelled_again', [False, True])
 async def test_a_stop_cancelled_while_it_drains_reads_what_the_task_used_then_signals(monkeypatch, cancelled_again):
-    """The drain's own signal is no exception: the reading comes first, and a second cancel cuts it, never the signal."""
+    """The drain's own signal is no exception: the reading comes first, and a second cancel cuts the wait, never the signal."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_METRICS_SIGNAL_WAIT', 3600)
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 10.0)
     t = _stoppable_task()
     calls = []
@@ -5368,6 +5439,8 @@ async def test_a_stop_cancelled_while_it_drains_reads_what_the_task_used_then_si
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(stop, timeout=10)
     assert calls == ['sample', 'terminate']
+    read.set()
+    await asyncio.wait_for(t._signal_sample, timeout=10)
 
 
 @pytest.mark.asyncio

@@ -91,6 +91,7 @@ from ai.constants import (
     CONST_STOP_WAIT_TIMEOUT,
     CONST_STATUS_UPDATE_FREQ,
     CONST_MAX_READY_TIME,
+    CONST_METRICS_SIGNAL_WAIT,
     CONST_READY_POLL_INTERVAL,
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
     CONST_FAILURE_RECORD_TIMEOUT,
@@ -7743,26 +7744,42 @@ class TaskEngine(DAPBase):
         if self._launching is not None and not self._launching.cancelling():
             self._launching.cancel()
 
-    async def _sample_before_signal(self) -> Optional[asyncio.CancelledError]:
+    async def _sample_before_signal(self, reason: str) -> Optional[asyncio.CancelledError]:
         """
         Bill what the task used up to now, before a stop signal may end it.
 
-        The sample is taken while the billing gate is open and leaves it so;
-        one that fails is logged, and the signal goes on.
+        The sample is taken while the billing gate is open; one that fails is
+        logged, and the signal goes on. The signal waits
+        ``CONST_METRICS_SIGNAL_WAIT`` for it at most, and not at all when the
+        run was taken away from its callers (a consent, a connection or a
+        deployment withdrawn): a sample not through by then goes on beside the
+        signal, and the engine's down report is read as at any end.
+
+        Args:
+            reason: Why the task is stopped (``stop_task``).
 
         Returns:
-            The cancel that cut the reading short, which the caller raises once its signal is sent: a
+            The cancel that cut the wait short, which the caller raises once its signal is sent: a
             stop that was cancelled (the server's shutdown does) still signals the task.
         """
         metrics = self._task_metrics
         if metrics is None:
             return None
+
+        async def sample() -> None:
+            """The sample; what it fails of is logged."""
+            try:
+                await metrics.sample_now()
+            except Exception as e:  # noqa: BLE001 - a stop never waits on its billing
+                self.debug_message(f'The last reading before the stop signal failed: {e}')
+
+        # Kept: the loop holds no strong reference to a task
+        self._signal_sample = asyncio.ensure_future(sample())
+        asked_for = reason in ('user', 'ttl')
         try:
-            await metrics.sample_now()
+            await asyncio.wait({self._signal_sample}, timeout=CONST_METRICS_SIGNAL_WAIT if asked_for else 0)
         except asyncio.CancelledError as e:
             return e
-        except Exception as e:  # noqa: BLE001 - a stop never waits on its billing
-            self.debug_message(f'The last reading before the stop signal failed: {e}')
         return None
 
     async def stop_task(self, reason: str = 'user', *, graceful: bool = False) -> None:
@@ -7834,8 +7851,8 @@ class TaskEngine(DAPBase):
                     except asyncio.CancelledError:
                         self._is_terminating = True
                         if engine is not None and engine.returncode is None:
-                            # As below: read first, and a second cancel cuts the reading, never the signal
-                            await self._sample_before_signal()
+                            # As below: read first, and a second cancel cuts the wait, never the signal
+                            await self._sample_before_signal(reason)
                             with contextlib.suppress(ProcessLookupError):
                                 engine.terminate()
                         raise
@@ -7854,7 +7871,7 @@ class TaskEngine(DAPBase):
                         self.debug_message('Sending termination signal to subprocess')
                         # What the task used up to now is read first: once the signal is taken the
                         # process, container or pod may be gone before the next sample
-                        cut = await self._sample_before_signal()
+                        cut = await self._sample_before_signal(reason)
                         try:
                             engine.terminate()
                         finally:
@@ -7867,7 +7884,7 @@ class TaskEngine(DAPBase):
                         except asyncio.TimeoutError:
                             # Phase 2: Force termination
                             self.debug_message('Graceful termination timed out, force-killing subprocess')
-                            cut = await self._sample_before_signal()
+                            cut = await self._sample_before_signal(reason)
                             try:
                                 engine.kill()
                             finally:

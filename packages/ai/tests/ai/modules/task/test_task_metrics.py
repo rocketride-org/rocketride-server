@@ -7281,6 +7281,26 @@ async def test_a_task_that_alters_its_total_is_billed_no_more_than_its_cpu_limit
     assert tm._cpu_seconds == pytest.approx(2.0)
 
 
+@pytest.mark.parametrize(
+    'totals, percents, billed',
+    [
+        # 5 s of CPU just before the first total, and idle since: the window that holds them comes with the miss
+        ((5.0, None, 5.0), (0.0, 100 / 3, 0.0), 5.0),
+        # Busy all the time: the miss bills what the windows have beyond the total, and the next total the rest
+        ((15.0, None, 45.0), (100.0, 100.0, 100.0), 45.0),
+        # No total ever again: what the windows add up to
+        ((15.0, None, None), (100.0, 100.0, 100.0), 40.0),
+    ],
+    ids=['idle-since', 'busy', 'no-more-totals'],
+)
+async def test_a_missed_total_bills_no_cpu_a_total_billed_before(fake_psutil, monkeypatch, totals, percents, billed):
+    """The metrics API's window ends some seconds before its reading: a rate for the interval would bill CPU twice."""
+    windows = [(1000.0, 1010.0), (1010.0, 1025.0), (1025.0, 1040.0)]
+    steps = [(15, percent, total, window) for percent, total, window in zip(percents, totals, windows)]
+    tm = await _run_loop(fake_psutil, monkeypatch, 0.0, steps, cpu_limit=1.0)
+    assert tm._cpu_seconds == pytest.approx(billed)
+
+
 @pytest.mark.parametrize('totals', [(1e6, 1e6, 1e6), (2.5, 4.0, 10.0)], ids=['made-up', 'honest'])
 async def test_a_made_up_total_adds_only_where_no_window_was_measured(fake_psutil, monkeypatch, totals):
     """
@@ -7574,6 +7594,17 @@ async def test_a_last_total_that_is_no_reading_leaves_the_busy_flag(fake_psutil,
     clock[0] += 5.0
     assert tm._bill_total(1000.0, 1005.0, 9.0, 1005.0, tm._take_busy()) is False
     assert tm._in_flight_seen is True
+
+
+async def test_a_missed_total_with_nothing_new_outside_is_no_reading(fake_psutil, monkeypatch):
+    """A window that says no more than what was billed: the time, and whether it was busy, wait for the next reading."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [10.0])
+    clock[0] += 5.0
+    assert tm._take_container_cpu(15.0, 1005.0, None) is True
+    tm._sampler.last_window = (990.0, 1000.0)
+    tm._cpu_percent_raw = 100.0
+    assert tm._take_container_cpu(None, 1010.0, 5.0) is False
+    assert tm._sample_cpu_ms == 0.0
 
 
 async def test_a_total_read_for_an_earlier_opening_is_no_reading(fake_psutil, monkeypatch):
