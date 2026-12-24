@@ -7638,6 +7638,23 @@ async def test_a_stops_sample_leaves_a_window_to_the_loop_that_bills_by_the_perc
     assert tm._cpu_seconds == pytest.approx(60.0)
 
 
+async def test_a_stops_sample_after_the_final_one_adds_nothing(fake_psutil, monkeypatch):
+    """The engine ended with no down report: the final report settles the run, and nothing would report what comes later."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 14.0, 20.0])
+    clock[0] += 4.0
+    sampler.hold = asyncio.Event()
+    ending = asyncio.ensure_future(tm.stop_monitoring())
+    for _ in range(50):
+        await asyncio.sleep(0)
+    assert sampler.odo_calls == 2
+    late = asyncio.ensure_future(tm.sample_now())  # waits for the lock the final sample holds
+    await asyncio.sleep(0)
+    clock[0] += 1.0
+    sampler.hold.set()
+    await asyncio.gather(ending, late)
+    assert (tm._cpu_seconds, sampler.odo_calls, tm._billing_gated) == (pytest.approx(4.0), 2, False)
+
+
 async def test_a_window_a_stops_sample_saw_is_not_lost_to_the_next_one(fake_psutil, monkeypatch):
     """The metrics API keeps the newest window only: the closing sample still bills the one the stop's sample read."""
     tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None] * 5, make=_Held)

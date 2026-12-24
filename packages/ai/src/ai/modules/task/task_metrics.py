@@ -1293,6 +1293,8 @@ class TaskMetrics:
         # The engine's end measured no CPU since the loop's last sample
         # (_final_sample): its split weighs only what that sample measured
         self._end_unmeasured: bool = False
+        # The final sample is taken: the final report settles the run, and no sample adds to it any more
+        self._final_taken: bool = False
         #: What each control's requests had measured at the end of the last sample of a pipeline
         #: that reported down (_close_gate): the time after it takes nothing from that.
         self._closing_weights: Dict[str, float] = {}
@@ -1612,7 +1614,7 @@ class TaskMetrics:
         await self._baseline_read()
         async with self._metrics_lock:
             last = self._sample_start()
-            if last is None or self._billing_gated:
+            if last is None or self._billing_gated or self._final_taken:
                 return
             billed_to = await self._sample_since(last, final=False)
             if billed_to is not None:
@@ -4472,6 +4474,8 @@ class TaskMetrics:
         sample bills nothing, the final split also weighs no request's time
         after the loop's last sample (``_read_window``).
         """
+        # A stop's sample may still wait for the lock: what it read after this would reach no report
+        self._final_taken = True
         last = self._sample_start()
         self._last_sample_time = None
         if last is None:
