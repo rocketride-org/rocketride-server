@@ -3,9 +3,10 @@
 // Copyright (c) 2026 Aparavi Software AG
 // =============================================================================
 
-import React, { Suspense, lazy, useMemo, type CSSProperties } from 'react';
+import React, { useMemo, type CSSProperties } from 'react';
 import { commonStyles } from '../../../themes/styles';
 import type { ChartCanvasProps } from './ChartCanvas';
+import { lazyWithPlain } from './lazyWithPlain';
 
 const S = {
 	container: {
@@ -39,9 +40,9 @@ const S = {
 };
 
 /** The config as text: shown while the chart library loads, and kept if it cannot. */
-const PlainConfig = ({ config }: { config: string }) => <pre style={S.pending}>{config}</pre>;
+const PlainConfig = ({ config }: ChartCanvasProps) => <pre style={S.pending}>{config}</pre>;
 
-const ChartCanvas = lazy<React.ComponentType<ChartCanvasProps>>(() => import('./ChartCanvas').catch(() => ({ default: PlainConfig })));
+const ChartCanvas = lazyWithPlain(() => import('./ChartCanvas'), PlainConfig);
 
 /** Recursively strips stringified function values (LLMs may generate these). Exported for its test. */
 export function stripFunctionStrings(obj: unknown, visited = new Set<unknown>()): unknown {
@@ -94,9 +95,7 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({ config }) => {
 
 	return (
 		<div style={S.container}>
-			<Suspense fallback={<PlainConfig config={config} />}>
-				<ChartCanvas config={config} chart={result.parsed} />
-			</Suspense>
+			<ChartCanvas config={config} chart={result.parsed} />
 		</div>
 	);
 };

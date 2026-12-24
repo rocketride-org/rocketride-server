@@ -423,7 +423,9 @@ test('a withdrawal before the transport chunk is in removes the held events and 
 		assert.ok(tab.data.has(HOLD_STORAGE_KEY));
 		withdrawConsent();
 		assert.deepEqual([...local.data.keys(), ...tab.data.keys()], ['rr_consent_v1']);
-		assert.equal(peekQueuedCaptures().length, 1, 'the event itself still goes out, without storage');
+		assert.equal(peekQueuedCaptures().length, 0, 'nothing captured under the opt-in is sent after it');
+		shellReporter()('cta:click', {});
+		assert.equal(peekQueuedCaptures().length, 1, 'later events still go out, cookieless');
 	});
 	resetTelemetryHostForTests();
 });

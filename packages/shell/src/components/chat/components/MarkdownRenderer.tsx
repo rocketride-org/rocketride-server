@@ -3,13 +3,14 @@
 // Copyright (c) 2026 Aparavi Software AG
 // =============================================================================
 
-import React, { Suspense, lazy, type CSSProperties } from 'react';
+import React, { type CSSProperties } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { ChartRenderer } from './ChartRenderer';
 import type { CodeHighlighterProps } from './CodeHighlighter';
+import { lazyWithPlain } from './lazyWithPlain';
 import { isArtifactUrl, pageOrigin, readmeImageAllowed } from '../../../util/artifactUrl';
 
 // The README image rule lives with the artifact-path check; re-exported here for its callers
@@ -122,7 +123,7 @@ const PlainCode = ({ code, fontSize }: CodeHighlighterProps) => (
 	</div>
 );
 
-const CodeHighlighter = lazy<React.ComponentType<CodeHighlighterProps>>(() => import('./CodeHighlighter').catch(() => ({ default: PlainCode })));
+const CodeHighlighter = lazyWithPlain(() => import('./CodeHighlighter'), PlainCode);
 
 const HTML_WRAPPER = (body: string) => `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;}</style></head><body>${body}</body></html>`;
 
@@ -345,11 +346,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, bas
 
 					if (!inline && lang) {
 						const block = { code, lang, fontSize: inheritText ? 'inherit' : 12 };
-						return (
-							<Suspense fallback={<PlainCode {...block} />}>
-								<CodeHighlighter {...block} />
-							</Suspense>
-						);
+						return <CodeHighlighter {...block} />;
 					}
 
 					return (

@@ -143,7 +143,7 @@ def _client(
     app = FastAPI()
     app.add_api_route('/artifacts/session', shell_mod.artifacts_session, methods=['POST'])
     for prefix in ('apps', 'pipelines'):
-        app.add_api_route(f'/{prefix}/{{file_path:path}}', shell_mod.artifact_static, methods=['GET'])
+        app.add_api_route(f'/{prefix}/{{file_path:path}}', shell_mod.artifact_static, methods=['GET', 'HEAD'])
     return TestClient(app)
 
 
@@ -390,6 +390,63 @@ def test_a_video_carries_a_validator_and_resumes_under_it(monkeypatch):
     resumed = client.get(url, headers={'Range': 'bytes=8-', 'If-Range': etag})
     assert (resumed.status_code, resumed.content, resumed.headers['etag']) == (206, b'89', etag)
     assert client.get(url, headers={'Range': 'bytes=8-', 'If-Range': '"app-v6"'}).status_code == 200
+
+
+def test_an_open_range_is_read_as_it_is_sent_and_head_reads_nothing(monkeypatch):
+    """A public route must not hold a whole video in memory, nor keep its handle when the player goes away."""
+    size = 3 * 4_194_304
+    reads: list = []
+    closed: list = []
+
+    async def open_read(path: str) -> dict:
+        return {'context': {}, 'size': size}
+
+    async def read_chunk(path: str, context: dict, offset: int, length: int = 4_194_304) -> bytes:
+        reads.append((offset, length))
+        return bytes(length)
+
+    async def close_read(path: str, context: dict) -> None:
+        closed.append(path)
+
+    store = SimpleNamespace(open_read=open_read, read_chunk=read_chunk, close_read=close_read)
+    client = _client(monkeypatch, store=store)
+    url = '/apps/rocketride.home/v7/a.mp4'
+
+    head = client.head(url)
+    assert (head.status_code, head.headers['content-length'], reads, len(closed)) == (200, str(size), [], 1)
+
+    whole = client.get(url, headers={'Range': 'bytes=0-'})
+    assert (whole.status_code, len(whole.content), len(reads), len(closed)) == (206, size, 3, 2)
+
+    # The client leaves while the first chunk is being sent
+    reads.clear()
+    gone = asyncio.Event()
+    asked = iter([{'type': 'http.request', 'body': b'', 'more_body': False}])
+
+    async def receive() -> dict:
+        message = next(asked, None)
+        if message is None:
+            await gone.wait()
+            return {'type': 'http.disconnect'}
+        return message
+
+    async def send(message: dict) -> None:
+        if message['type'] == 'http.response.body':
+            gone.set()
+            await asyncio.sleep(60)
+
+    scope = {
+        'type': 'http',
+        'method': 'GET',
+        'path': url,
+        'raw_path': url.encode(),
+        'root_path': '',
+        'scheme': 'http',
+        'query_string': b'',
+        'headers': [(b'range', b'bytes=0-')],
+    }
+    asyncio.run(asyncio.wait_for(client.app(scope, receive, send), 10))
+    assert (len(reads), len(closed)) == (1, 3)
 
 
 def test_a_range_on_a_version_the_caller_may_not_load_is_the_same_404(monkeypatch):

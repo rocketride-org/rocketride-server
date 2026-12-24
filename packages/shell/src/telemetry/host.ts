@@ -168,10 +168,15 @@ export function initTelemetryHost(config: TelemetryConfig): void {
 	} catch { /* never throws */ }
 	installActivationTag();
 	watchConsentStorage();
-	// Without the chunk nothing else follows a withdrawal: remove what is stored right away
+	// Without the chunk nothing else follows a withdrawal: remove what is stored right away.
+	// What waits from before a withdrawal is dropped, not sent without the consent it was captured under.
+	let accepted = getConsentState() === 'accepted';
 	subscribeConsent((state) => {
-		if (state === 'accepted') return;
-		queue.clearMirror();
+		const withdrawn = accepted && state !== 'accepted';
+		accepted = state === 'accepted';
+		if (accepted) return;
+		if (withdrawn) queue.clearHold();
+		else queue.clearMirror();
 		if (!transport) clearSiteStorage();
 	});
 	// Eager chunk fetch, deferred init: shrink the hold's window without paying init before first paint.

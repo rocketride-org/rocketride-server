@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { stripFunctionStrings } from './ChartRenderer';
+import { lazyWithPlain } from './lazyWithPlain';
 import { MarkdownRenderer, readmeImageAllowed } from './MarkdownRenderer';
 
 /** The markup once the parts loaded on demand (the highlighter, the chart drawing) are in. */
@@ -41,6 +42,25 @@ test('code and charts show as plain text until their libraries load, then drawn'
 	const after = await loadedMarkup(element);
 	assert.match(after, /class="token"/);
 	assert.match(after, /<canvas\b/);
+});
+
+test('a library that failed to load is asked for again by the next mount', async () => {
+	let online = false;
+	const Part = lazyWithPlain<object>(async () => {
+		if (!online) throw new Error('offline');
+		return { default: () => <b>drawn</b> };
+	}, () => <i>plain</i>);
+	const mount = async () => {
+		const markup = renderToStaticMarkup(<Part />);
+		await new Promise((resolve) => setImmediate(resolve));
+		return markup;
+	};
+
+	await mount();
+	online = true;
+	// This mount shows the plain version while it asks again
+	assert.match(await mount(), /<i>plain<\/i>/);
+	assert.match(await mount(), /<b>drawn<\/b>/);
 });
 
 test('a relative image source resolves against the base URL directory', () => {

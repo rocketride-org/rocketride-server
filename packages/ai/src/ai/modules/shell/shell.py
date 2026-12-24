@@ -64,12 +64,12 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from ai.web import Request
 from ai.web.middleware import route_path
@@ -770,8 +770,29 @@ def _byte_range(request: Request, etag: str = '') -> Optional[Tuple[Optional[int
     return first, last
 
 
-async def _read_store_range(path: str, first: Optional[int], last: Optional[int]) -> Tuple[bytes, int, int]:
-    """Read one byte range of a store object, without reading the rest of it.
+class _StoreRangeResponse(StreamingResponse):
+    """A 206 read from the store as it is sent; ``close`` runs however the send ends, a client that left included."""
+
+    def __init__(self, chunks: AsyncIterator[bytes], close: Callable[[], Awaitable[None]], **kwargs: Any) -> None:
+        """Send ``chunks``, then run ``close``; ``kwargs`` are StreamingResponse's own."""
+        super().__init__(chunks, **kwargs)
+        self._close = close
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Send the response, then close the store handle."""
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._close()
+
+
+async def _open_store_range(
+    path: str, first: Optional[int], last: Optional[int]
+) -> Tuple[Optional[AsyncIterator[bytes]], Callable[[], Awaitable[None]], int, int, int]:
+    """Open one byte range of a store object; its bytes are read one chunk at a time, as they are sent.
+
+    The first chunk is read here, so an object that cannot be read raises
+    before any header is sent.
 
     Args:
         path: The store path.
@@ -779,33 +800,60 @@ async def _read_store_range(path: str, first: Optional[int], last: Optional[int]
         last: The last byte, inclusive, or None for the end of the object.
 
     Returns:
-        ``(bytes, first byte, object size)``. No bytes: the range lies outside the object.
+        ``(chunks, close, first byte, byte after the last, object size)``. The caller must run ``close``.
+        ``chunks`` is None when the range lies outside the object; nothing is open then.
 
     Raises:
         Exception: the object is missing or gave fewer bytes than its size promises.
     """
-    from ai.account.store import Store
+    from ai.account.store import Store, run_to_end
 
     store = Store.instance()._store
     opened = await store.open_read(path)
     context = opened.get('context')
-    size = opened['size']
-    if first is None:
-        start, stop = max(size - last, 0), size
-    else:
-        start, stop = first, size if last is None else min(last + 1, size)
-    try:
-        chunks: List[bytes] = []
+
+    async def close() -> None:
+        await run_to_end(store.close_read(path, context))
+
+    async def read(offset: int) -> bytes:
+        chunk = await store.read_chunk(path, context, offset, min(stop - offset, 4_194_304))
+        if not chunk:
+            raise EOFError(path)
+        return chunk
+
+    async def chunks(chunk: bytes) -> AsyncIterator[bytes]:
         offset = start
-        while offset < stop:
-            chunk = await store.read_chunk(path, context, offset, min(stop - offset, 4_194_304))
-            if not chunk:
-                raise EOFError(path)
-            chunks.append(chunk)
+        while True:
+            yield chunk
             offset += len(chunk)
-        return b''.join(chunks), start, size
-    finally:
-        await store.close_read(path, context)
+            if offset >= stop:
+                return
+            chunk = await read(offset)
+
+    try:
+        size = opened['size']
+        if first is None:
+            start, stop = max(size - last, 0), size
+        else:
+            start, stop = first, size if last is None else min(last + 1, size)
+        opening = await read(start) if start < stop else b''
+    except BaseException:
+        await close()
+        raise
+    if not opening:
+        await close()
+        return None, close, start, stop, size
+    return chunks(opening), close, start, stop, size
+
+
+async def _store_object_size(path: str) -> int:
+    """The size of a store object, read without its bytes. Raises when it is missing."""
+    from ai.account.store import Store, run_to_end
+
+    store = Store.instance()._store
+    opened = await store.open_read(path)
+    await run_to_end(store.close_read(path, opened.get('context')))
+    return opened['size']
 
 
 async def _serve_versioned(request: Request, kind: str, artifact_id: str, version: int, rest: List[str]) -> Response:
@@ -819,6 +867,7 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
 
     A single byte range is answered 206 (416 when it lies outside the file),
     after the same access check; video players need it to start and to seek.
+    HEAD asks the store for the size only.
     """
     _safe_segments(rest)
     dirs = await _version_dirs_for(
@@ -843,24 +892,23 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     # version names them. Media only: other types are compressed on the way out, which is another representation.
     etag = f'"{kind}-v{version}"' if media_type.startswith(('video/', 'audio/')) else ''
     wanted = _byte_range(request, etag)
-    status, content_range = 200, ''
+    chunks, data = None, b''
     try:
-        if wanted is not None:
-            data, start, size = await _read_store_range(where, *wanted)
-            status, content_range = 206, f'bytes {start}-{start + len(data) - 1}/{size}'
+        if request.method == 'HEAD':
+            size = await _store_object_size(where)
+        elif wanted is not None:
+            chunks, close, start, stop, size = await _open_store_range(where, *wanted)
         elif kind == 'pipe':
             data = await read_store_object(where)
         else:
             data = await Store.instance()._store.read_bytes(where)
     except Exception:
         raise HTTPException(status_code=404, detail='Not found')
-    if status == 206 and not data:
+    if wanted is not None and chunks is None:
         return Response(status_code=416, headers={'Content-Range': f'bytes */{size}', 'Cache-Control': 'no-store'})
     headers = {'Cache-Control': _BUNDLE_CACHE, 'Accept-Ranges': 'bytes'}
     if etag:
         headers['ETag'] = etag
-    if content_range:
-        headers['Content-Range'] = content_range
     if media_type == 'text/html':
         # Pages reach search through the shell; an HTML file of the build (a snapshot's raw template, wherever
         # the manifest put it, .htm or any case included) is never one to index.
@@ -870,7 +918,18 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
         headers['X-Content-Type-Options'] = 'nosniff'
         if encoding is not None or media_type not in _PIPE_INLINE_TYPES:
             headers['Content-Disposition'] = 'attachment'
-    return Response(content=data, status_code=status, media_type=media_type, headers=headers)
+    if chunks is not None:
+        headers['Content-Range'] = f'bytes {start}-{stop - 1}/{size}'
+        headers['Content-Length'] = str(stop - start)
+        return _StoreRangeResponse(chunks, close, status_code=206, media_type=media_type, headers=headers)
+    response = Response(content=data, media_type=media_type, headers=headers)
+    if request.method == 'HEAD':
+        # Media is never compressed, so its size is what a GET sends; for other types the length is left out
+        if etag:
+            response.headers['Content-Length'] = str(size)
+        else:
+            del response.headers['Content-Length']
+    return response
 
 
 async def artifacts_session(request: Request):
