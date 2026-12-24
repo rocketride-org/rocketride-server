@@ -28,7 +28,9 @@
  * stored, the key again on a move, its destination, removed secrets), the
  * delete confirmation and the rename warning; and a type's credential modes
  * (its sign-in field by the mode chosen, what a person must give in that
- * mode, and its fields as "More options" draws them). Run via `./builder shell:test`.
+ * mode, and its fields as "More options" draws them, the held secrets a move
+ * to another mode removes, a connection that states no mode, and where a key
+ * goes read in the mode the fields state). Run via `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
@@ -54,6 +56,7 @@ import {
 	keyAgainNotes,
 	keyAgainRefusal,
 	keyFieldPaths,
+	leftModeSecrets,
 	levelHeading,
 	levelKey,
 	notAdvanced,
@@ -69,6 +72,7 @@ import {
 	signInPathOf,
 	signInPaths,
 	signInTypeOf,
+	statesNoMode,
 	testVerb,
 	withoutFields,
 	withoutTypedSecrets,
@@ -706,4 +710,68 @@ test('advanced is taken off inside every credential mode too, and the chosen mod
 	assert.deepEqual(chosenModeInline(advanced, { credentialMode: 'pat' }).map((field) => field.path), ['region', 'pat.pat', 'credentialMode']);
 	assert.deepEqual(branchesOf(chosenModeInline(advanced, { credentialMode: 'pat' })), { app: ['app.appId'], pat: [] });
 	assert.deepEqual(chosenModeInline(QDRANT.fields!, {}), QDRANT.fields);
+});
+
+// --- A saved connection moved to another credential mode ---
+
+/** A type of two modes holding a key of the same short name, required in one alone, and an API key every mode shares. */
+const TWO_MODES: ServiceProperty[] = [
+	{ name: 'url', path: 'url', title: 'URL', type: 'string', required: true } as ServiceProperty,
+	{ name: 'shared', path: 'shared', title: 'Shared key', type: 'string', secret: true } as ServiceProperty,
+	{
+		name: 'credentialMode',
+		path: 'credentialMode',
+		title: 'Server',
+		type: 'string',
+		default: 'own',
+		enum: {
+			own: {
+				title: 'Your own server',
+				properties: [
+					{ name: 'port', path: 'own.port', title: 'Port', type: 'number', default: 50051 },
+					{ name: 'apikey', path: 'own.apikey', title: 'API key', type: 'string', secret: true },
+				],
+			},
+			cloud: { title: 'Cloud', properties: [{ name: 'apikey', path: 'cloud.apikey', title: 'API key', type: 'string', secret: true, required: true }] },
+		},
+	} as ServiceProperty,
+];
+
+test("a move to another credential mode removes the held secrets the new mode does not reach, never a shared one or the new mode's own", () => {
+	const cloud = heldConnection({ url: 'https://c.example', credentialMode: 'cloud' });
+	// Kept in its mode: nothing
+	assert.deepEqual(leftModeSecrets(cloud, TWO_MODES, { url: 'https://c.example', credentialMode: 'cloud' }, ['cloud.apikey', 'shared']), []);
+	// Moved: the old mode's key, held; the shared key stays
+	assert.deepEqual(leftModeSecrets(cloud, TWO_MODES, { url: 'https://c.example', credentialMode: 'own' }, ['cloud.apikey', 'shared']), ['cloud.apikey']);
+	// One not held is not named
+	assert.deepEqual(leftModeSecrets(cloud, TWO_MODES, { url: 'https://c.example', credentialMode: 'own' }, ['shared']), []);
+	// Back to the cloud from its own server, the cloud key typed: only the old mode's key of the same short name
+	const own = heldConnection({ url: 'https://c.example', credentialMode: 'own' });
+	const moved = { url: 'https://c.example', credentialMode: 'cloud', cloud: { apikey: 'typed-0001' } };
+	assert.deepEqual(leftModeSecrets(own, TWO_MODES, moved, ['own.apikey', 'cloud.apikey']), ['own.apikey']);
+	const update = buildConnectionUpdate(own, 'held', TWO_MODES, moved, ['url', 'own.port'], leftModeSecrets(own, TWO_MODES, moved, ['own.apikey']));
+	assert.deepEqual(update, { fields: { url: 'https://c.example', credentialMode: 'cloud' }, secretFields: { 'cloud.apikey': 'typed-0001' }, clearSecretFields: ['own.apikey'], destination: { url: 'https://c.example' } });
+	// A type without modes: nothing
+	assert.deepEqual(leftModeSecrets(heldConnection({ host: 'h' }), LOGIN_FIELDS, { host: 'h2' }, ['password']), []);
+});
+
+test('a connection that states no mode is saved with the mode shown, and the secrets that mode does not reach are removed', () => {
+	const legacy = heldConnection({ url: 'https://c.example' });
+	assert.equal(statesNoMode(legacy, TWO_MODES), true);
+	assert.equal(statesNoMode(heldConnection({ url: 'https://c.example', credentialMode: 'own' }), TWO_MODES), false);
+	assert.equal(statesNoMode(legacy, LOGIN_FIELDS), false);
+	assert.equal(statesNoMode(legacy, null), false);
+	// Shown in the default mode: its fields go with the mode, and a held key of the other mode is removed
+	assert.deepEqual(leftModeSecrets(legacy, TWO_MODES, configOfConnection(legacy, TWO_MODES), ['cloud.apikey', 'own.apikey']), ['cloud.apikey']);
+	assert.deepEqual(buildConnectionUpdate(legacy, 'held', TWO_MODES, configOfConnection(legacy, TWO_MODES)), { fields: { url: 'https://c.example', credentialMode: 'own', 'own.port': 50051 } });
+});
+
+test("where the key goes counts only the fields of the mode the fields state, another mode's default never", () => {
+	// The cloud states no port: its own server's default is no place its key goes
+	assert.deepEqual(sendingDestination({ url: 'https://c.example', credentialMode: 'cloud' }, TWO_MODES, ['url', 'own.port']), { url: 'https://c.example' });
+	assert.deepEqual(sendingDestination({ url: 'https://c.example', credentialMode: 'own' }, TWO_MODES, ['url', 'own.port']), { url: 'https://c.example', 'own.port': 50051 });
+	// A move from the cloud to its own server at the default port moves where the key goes
+	const cloud = heldConnection({ url: 'https://c.example', credentialMode: 'cloud' });
+	assert.deepEqual(sendingChanges(cloud, TWO_MODES, { url: 'https://c.example', credentialMode: 'own' }, ['url', 'own.port']), ['own.port']);
+	assert.deepEqual(sendingChanges(cloud, TWO_MODES, { url: 'https://c.example', credentialMode: 'cloud' }, ['url', 'own.port']), []);
 });

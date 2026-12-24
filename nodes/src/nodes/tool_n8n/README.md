@@ -112,7 +112,9 @@ header auth, the header's name and value); a connection whose credential is
 blank fails the start naming the field. Basic auth needs the username; its
 password may be empty, and an empty one is sent as it is. One connection has
 one webhook auth: workflows whose Webhook nodes check different credentials
-take a connection each. Keep the connection's TLS
+take a connection each. Changing the webhook auth, the header name or the
+Basic username keeps the API key the connection holds; changing the URL or
+the TLS verification needs the key entered again. Keep the connection's TLS
 verification on unless a self-signed local HTTPS instance requires otherwise: the node verifies
 certificates against the system's certificate store and the bundled public CA
 list, so an instance behind a private CA that the system trusts works with

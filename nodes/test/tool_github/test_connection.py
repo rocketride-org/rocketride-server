@@ -363,6 +363,11 @@ BAD_API_URL = (
         'https://ghe.example.com/api%2Fv3',
         'https://ghe.example.com:port/api/v3',
         'https://ghe example.com/api/v3',
+        # Reads as a host ending in api.github.com; requests ends the host at the backslash and sends to evil.example
+        'https://evil.example\\.api.github.com',
+        # Port 0 names no server; requests drops it and sends to https://ghe/api/v3
+        'https://ghe:0/api/v3',
+        'https://x\x00y/api/v3',
     ],
     ids=[
         'http',
@@ -377,6 +382,9 @@ BAD_API_URL = (
         'encoded',
         'bad-port',
         'space',
+        'backslash',
+        'port-zero',
+        'nul',
     ],
 )
 def test_an_api_url_that_is_not_a_plain_https_base_is_refused_before_anything_is_sent(node, github, api_url):

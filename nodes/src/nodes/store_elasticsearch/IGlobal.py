@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import os
 from typing import Callable, Mapping
+from urllib.parse import urlsplit
 
 from rocketlib import IGlobalBase, debug
 
@@ -156,8 +157,8 @@ class IGlobal(IGlobalBase):
         Open the Elasticsearch store and load the search options.
 
         Raises:
-            ValueError: The Elasticsearch connection's URL is empty or holds a login. Names the field, never its
-                value.
+            ValueError: The Elasticsearch connection's URL is empty, holds a login, or is no http or https URL with
+                a host. Names the field, never its value.
         """
         from .elasticsearch_store import Store
 
@@ -178,7 +179,8 @@ class IGlobal(IGlobalBase):
     @staticmethod
     def _check_elasticsearch_connection(fields: Mapping) -> None:
         """
-        Refuse an Elasticsearch connection the node cannot reach its cluster with: no URL, or a login in its URL.
+        Refuse an Elasticsearch connection the node cannot reach its cluster with: no URL, a login in its URL, or a
+        URL that is no http or https URL with a host.
 
         The client would make a login in the URL its own Basic header, and the URL is no secret field. The API key
         is optional: a connection with none sends no ``Authorization`` header, for a cluster that takes no key.
@@ -193,6 +195,13 @@ class IGlobal(IGlobalBase):
         if not url:
             raise ValueError("Elasticsearch: the Elasticsearch connection's URL is empty")
         refuse_login(url, "Elasticsearch: the Elasticsearch connection's URL")
+        # The client is handed the URL's scheme and host as they split: with no scheme (localhost:9200) urlsplit
+        # reads localhost as the scheme and finds no host, and the client fails with a TypeError naming neither
+        parts = urlsplit(url)
+        if parts.scheme not in ('http', 'https') or not parts.hostname:
+            raise ValueError(
+                "Elasticsearch: the Elasticsearch connection's URL must start with http:// or https:// and name a host"
+            )
 
     def _check_elasticsearch(self, config: Mapping) -> None:
         """Make the store's first call to the server, then load the search options."""

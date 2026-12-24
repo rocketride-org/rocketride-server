@@ -151,7 +151,9 @@
 		"http_request.apiUsername": {
 			"type": "string",
 			"title": "User name",
-			"description": "The user name."
+			"description": "The user name.",
+			// The user travels to the same API URL: changing it keeps the connection's secret headers
+			"sending": false
 		},
 		"http_request.apiPassword": {
 			"type": "string",
@@ -163,7 +165,9 @@
 		"http_request.apiHeaderName": {
 			"type": "string",
 			"title": "API key header",
-			"description": "The header the API key travels in, e.g. X-API-Key. Not Host, and not a connection-level header (Connection, Transfer-Encoding and the like)."
+			"description": "The header the API key travels in, e.g. X-API-Key. Not Host, and not a connection-level header (Connection, Transfer-Encoding and the like).",
+			// The header travels to the same API URL: changing its name keeps the connection's secret headers
+			"sending": false
 		},
 		"http_request.apiKey.apiToken": {
 			"type": "string",

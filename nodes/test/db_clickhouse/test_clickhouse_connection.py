@@ -24,19 +24,17 @@
 ClickHouse on its ClickHouse connection: the node logs in with the host and login the server holds.
 
 The node asks the server for its ``clickhouse`` connection when the control starts, holds it on the IGlobal
-instance, and builds its DSN from the connection's host, port, user, password and TLS, with its own database, or
-the one database the connection allows when it names none. Its own settings hold no host and no login. The config is resolved by the real resolver against the real services.json,
+instance, and builds its DSN from the connection's host, port, user, password, TLS and database. Its own settings
+hold no host, no login and no database. The config is resolved by the real resolver against the real services.json,
 as test_clickhouse_dsn resolves it; the engine is a recording stand-in, so nothing reaches a network.
 """
 
 import contextlib
 import json
-import types
 from pathlib import Path
 
 import pytest
 from rocketlib.config import ConfigError
-from rocketlib.credentials import CredentialRefused
 from rocketlib.testing.credentials import StandInServer
 
 from .test_clickhouse_dsn import _load_node, _resolve
@@ -46,15 +44,18 @@ SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_clickhous
 #: The password every connection in these tests holds: no error may name it
 SECRET = 'conn-secret-placeholder'
 
-#: A ClickHouse Cloud connection: TLS on, its native TLS port given
-CLOUD = {'host': 'abc123.example.clickhouse.cloud', 'port': 9440, 'user': 'reader', 'password': SECRET, 'tls': True}
+#: A ClickHouse Cloud connection: TLS on, its native TLS port given, and the database the node signs in to
+CLOUD = {
+    'host': 'abc123.example.clickhouse.cloud',
+    'port': 9440,
+    'user': 'reader',
+    'password': SECRET,
+    'tls': True,
+    'database': 'analytics',
+}
 
-#: The node's stored config: its own database and table
-STORED = {'database': 'analytics', 'table': 'events'}
-
-#: What the connection allows for the database: every one, or only ``default``, which a node naming none takes
-ALL = {'clickhouse': {'database': ['*']}}
-ONE = {'clickhouse': {'database': ['default']}}
+#: The node's stored config: its own table
+STORED = {'table': 'events'}
 
 
 @pytest.fixture(scope='module')
@@ -68,9 +69,6 @@ class _Engine:
     """An engine that opens a connection to nothing: the start's schema reflection runs on it."""
 
     disposed = False
-
-    #: The dialect ``check_databases`` reads statements by, as clickhouse-sqlalchemy names it
-    dialect = types.SimpleNamespace(name='clickhouse')
 
     def connect(self):
         return contextlib.nullcontext(object())
@@ -127,33 +125,49 @@ def test_the_service_declares_a_clickhouse_connection_the_node_always_takes():
         'clickhouse_connection.user',
         'clickhouse_connection.password',
         'clickhouse_connection.tls',
+        'clickhouse_connection.database',
     ]
-    # The database is a scoped setting with no default: the connection narrows it and gives it when it is empty
-    assert block['scopes'] == [{'field': 'database'}]
     definitions = services['propertyDefinitions']
-    assert 'default' not in definitions['clickhouse.database']
-    assert not definitions['clickhouse.database'].get('required')
+    # ClickHouse's own default database, as the node's setting defaulted before the database moved to the connection
+    assert definitions['clickhouse_connection.database']['default'] == 'default'
     assert definitions['clickhouse_connection.password']['secret'] is True
     assert definitions['clickhouse_connection.password']['trim'] is False
     assert definitions['clickhouse_connection.host']['required'] is True
-    # The node's own settings hold no host, no login and no sign-in choice
-    for gone in ('authMode', 'host', 'user', 'password', 'tls'):
+    # The node's own settings hold no host, no login, no database and no sign-in choice
+    for gone in ('authMode', 'host', 'user', 'password', 'tls', 'database'):
         assert f'clickhouse.{gone}' not in definitions, gone
         assert f'clickhouse.{gone}' not in services['properties'], gone
     assert services['properties'] == [
         'clickhouse.db_description',
-        'clickhouse.database',
         'clickhouse.table',
         'clickhouse.max_attempts',
         'clickhouse.allow_execute',
     ]
 
 
+def test_the_connection_carries_no_database_list():
+    """Red on the connection that listed allowed databases and checked only the one signed in to.
+
+    A statement naming another database (``SELECT 1 FROM other.t``) was sent as written while the connection's
+    form promised a limit. The connection now names the one database the node signs in to and promises no list;
+    the database user's grants decide what a statement may reach.
+    """
+    assert 'scopes' not in _services()['credentials']
+
+
 @pytest.mark.parametrize(
     'stored',
-    [{'authMode': 'settings'}, {'host': 'own.example.com'}, {'password': 'own-pw'}, {'user': 'me'}, {'tls': True}],
+    [
+        {'authMode': 'settings'},
+        {'host': 'own.example.com'},
+        {'password': 'own-pw'},
+        {'user': 'me'},
+        {'tls': True},
+        {'database': 'analytics'},
+    ],
 )
-def test_a_stored_login_of_the_nodes_own_is_refused_by_the_schema(stored):
+def test_a_stored_login_or_database_of_the_nodes_own_is_refused_by_the_schema(stored):
+    """Red for ``database`` on the node that took its own database: the key is the connection's, unknown here."""
     with pytest.raises(ConfigError):
         _resolve(stored)
 
@@ -163,7 +177,7 @@ def test_a_stored_login_of_the_nodes_own_is_refused_by_the_schema(stored):
 
 def test_the_node_fetches_its_connection_once_and_logs_in_with_it(IGlobal, engines):
     """Red on the code that took the connection only on Sign in with "connection": the default made no fetch."""
-    served = StandInServer({'clickhouse': CLOUD}, scopes=ALL)
+    served = StandInServer({'clickhouse': CLOUD})
     node = _node(IGlobal, STORED, served, engines)
 
     node.beginGlobal()
@@ -172,7 +186,7 @@ def test_the_node_fetches_its_connection_once_and_logs_in_with_it(IGlobal, engin
     assert engines == [
         f'clickhouse+native://reader:{SECRET}@abc123.example.clickhouse.cloud:9440/analytics?secure=true'
     ]
-    # The database and the table are still the node's own
+    # The database is the connection's; the table is still the node's own
     assert (node.database, node.table) == ('analytics', 'events')
     assert node.login is not None
 
@@ -180,43 +194,26 @@ def test_the_node_fetches_its_connection_once_and_logs_in_with_it(IGlobal, engin
     assert node.login is None
 
 
-def test_the_started_node_keeps_the_base_connection_free_so_its_statements_are_not_checked(IGlobal, engines):
-    """The Credential never becomes the base's ``connection``, which ``check_databases`` reads for a Credential.
-
-    The connection's database list decides the database the node signs in to; ClickHouse statements are not read
-    for the databases they name (no reader for the dialect), so they are not checked one by one.
-    """
-    node = _node(IGlobal, STORED, StandInServer({'clickhouse': CLOUD}, scopes=ALL), engines)
+def test_the_started_node_keeps_the_base_connection_free_so_its_statements_are_checked(IGlobal, engines):
+    """The login is held apart from the base's ``connection``, which ``check_databases`` reads for a Credential."""
+    node = _node(IGlobal, STORED, StandInServer({'clickhouse': CLOUD}), engines)
     node.beginGlobal()
     try:
         assert node.connection is None
-        # The Credential was held only for the start's database check
-        assert node._database_scope is None
+        # A node with no Credential is not checked: the statement passes
         node.check_databases('SELECT 1')
     finally:
         node.endGlobal()
 
 
-def test_a_connection_that_allows_one_database_runs_statements(IGlobal, engines):
-    """The main case: a connection allowing exactly one database starts the node, and its statements are sent."""
-    served = StandInServer({'clickhouse': CLOUD}, scopes={'clickhouse': {'database': ['analytics']}})
+# ==== The database: the connection's ================================================
+
+
+@pytest.mark.parametrize('database', ['analytics', '  analytics  '])
+def test_the_node_signs_in_to_its_connections_database(IGlobal, engines, database):
+    """Red on the code that signed in to the node's own database: the connection's field was not read."""
+    served = StandInServer({'clickhouse': {**CLOUD, 'database': database}})
     node = _node(IGlobal, STORED, served, engines)
-    node.beginGlobal()
-    try:
-        assert node.database == 'analytics'
-        # Neither statement is refused before it is sent: only the database signed in to is the connection's
-        node.check_databases('SELECT count() FROM events')
-        node.check_databases('SELECT 1 FROM other.t')
-    finally:
-        node.endGlobal()
-
-
-# ==== The database: the node's, or the one its connection allows ===========================
-
-
-def test_a_node_that_names_no_database_opens_the_one_its_connection_allows(IGlobal, engines):
-    served = StandInServer({'clickhouse': CLOUD}, scopes={'clickhouse': {'database': ['analytics']}})
-    node = _node(IGlobal, {'table': 'events'}, served, engines)
     node.beginGlobal()
 
     assert node.database == 'analytics'
@@ -226,31 +223,24 @@ def test_a_node_that_names_no_database_opens_the_one_its_connection_allows(IGlob
     node.endGlobal()
 
 
-@pytest.mark.parametrize(
-    ('stored', 'allowed', 'words'),
-    [
-        pytest.param({}, ['a', 'b'], 'allows more than one database', id='none-named-several-allowed'),
-        pytest.param({}, [], 'does not allow any database', id='none-named-none-allowed'),
-        pytest.param({'database': 'other'}, ['analytics'], 'does not allow other', id='named-not-allowed'),
-    ],
-)
-def test_a_database_the_connection_does_not_give_is_refused_before_any_engine(IGlobal, engines, stored, allowed, words):
-    served = StandInServer(
-        {'clickhouse': CLOUD}, scopes={'clickhouse': {'database': allowed}}, names={'clickhouse': 'Analytics CH'}
-    )
-    node = _node(IGlobal, stored, served, engines)
+@pytest.mark.parametrize('database', [None, '', '   '])
+def test_a_connection_with_no_database_signs_in_to_clickhouses_default(IGlobal, engines, database):
+    """An empty database is ClickHouse's ``default``, as the node's own setting defaulted to before."""
+    fields = {key: value for key, value in CLOUD.items() if key != 'database'}
+    if database is not None:
+        fields['database'] = database
+    served = StandInServer({'clickhouse': fields})
+    node = _node(IGlobal, STORED, served, engines)
+    node.beginGlobal()
 
-    with pytest.raises(CredentialRefused, match=f'^Analytics CH .*{words}') as raised:
-        node.beginGlobal()
-
-    assert raised.value.code == 'not_allowed'
-    assert engines == []
-    assert node.login is None and node.connection is None and node._database_scope is None
+    assert node.database == 'default'
+    assert engines == [f'clickhouse+native://reader:{SECRET}@abc123.example.clickhouse.cloud:9440/default?secure=true']
+    node.endGlobal()
 
 
-def test_the_node_has_no_code_path_for_a_host_or_login_of_its_own(IGlobal, engines):
+def test_the_node_has_no_code_path_for_a_host_login_or_database_of_its_own(IGlobal, engines):
     """Red on the code that logged in with the node's own settings and asked for no connection."""
-    served = StandInServer({'clickhouse': CLOUD}, scopes=ALL)
+    served = StandInServer({'clickhouse': CLOUD})
     # The resolved config written by hand: the schema holds none of these fields, so no resolution could carry them
     resolved = {
         **_resolve(STORED),
@@ -259,6 +249,7 @@ def test_the_node_has_no_code_path_for_a_host_or_login_of_its_own(IGlobal, engin
         'user': 'me',
         'password': 'own-pw',
         'tls': False,
+        'database': 'own_db',
     }
     _node(IGlobal, STORED, served, engines, resolved=resolved).beginGlobal()
 
@@ -269,9 +260,7 @@ def test_the_node_has_no_code_path_for_a_host_or_login_of_its_own(IGlobal, engin
 
 
 def test_a_connection_with_no_port_user_or_password_uses_the_drivers_defaults(IGlobal, engines):
-    served = StandInServer(
-        {'clickhouse': {'host': 'ch.internal', 'user': '', 'password': '', 'tls': False}}, scopes=ONE
-    )
+    served = StandInServer({'clickhouse': {'host': 'ch.internal', 'user': '', 'password': '', 'tls': False}})
     node = _node(IGlobal, {}, served, engines)
 
     node.beginGlobal()
@@ -280,16 +269,14 @@ def test_a_connection_with_no_port_user_or_password_uses_the_drivers_defaults(IG
 
 
 def test_a_connection_with_tls_and_no_port_takes_the_native_tls_port(IGlobal, engines):
-    served = StandInServer(
-        {'clickhouse': {'host': 'ch.example.com', 'user': 'u', 'password': SECRET, 'tls': True}}, scopes=ONE
-    )
+    served = StandInServer({'clickhouse': {'host': 'ch.example.com', 'user': 'u', 'password': SECRET, 'tls': True}})
     _node(IGlobal, {}, served, engines).beginGlobal()
 
     assert engines == [f'clickhouse+native://u:{SECRET}@ch.example.com:9440/default?secure=true']
 
 
 def test_a_bare_ipv6_host_is_bracketed_beside_its_port(IGlobal, engines):
-    served = StandInServer({'clickhouse': {'host': '::1', 'port': 9000, 'user': 'u', 'password': ''}}, scopes=ONE)
+    served = StandInServer({'clickhouse': {'host': '::1', 'port': 9000, 'user': 'u', 'password': ''}})
     _node(IGlobal, {}, served, engines).beginGlobal()
 
     assert engines == ['clickhouse+native://u:@[::1]:9000/default']
@@ -304,9 +291,7 @@ def test_a_bare_ipv6_host_is_bracketed_beside_its_port(IGlobal, engines):
 )
 def test_a_bare_ipv6_host_with_no_port_is_bracketed_too(IGlobal, engines, tls, expected):
     """Red on the code that bracketed only beside a port: the DSN read ``@::1/``, which SQLAlchemy cannot parse."""
-    served = StandInServer(
-        {'clickhouse': {'host': '::1', 'port': None, 'user': 'u', 'password': '', 'tls': tls}}, scopes=ONE
-    )
+    served = StandInServer({'clickhouse': {'host': '::1', 'port': None, 'user': 'u', 'password': '', 'tls': tls}})
     _node(IGlobal, {}, served, engines).beginGlobal()
 
     assert engines == [expected]
@@ -315,9 +300,7 @@ def test_a_bare_ipv6_host_with_no_port_is_bracketed_too(IGlobal, engines, tls, e
 @pytest.mark.parametrize(('tls', 'secure'), [('true', True), (1, True), ('1', True), ('false', False), ('0', False)])
 def test_a_tls_flag_saved_as_a_string_or_a_number_is_read_as_a_flag(IGlobal, engines, tls, secure):
     """Red on the code that read the flag by identity: "true", 1 and "1" connected in plain text."""
-    served = StandInServer(
-        {'clickhouse': {'host': 'ch.example.com', 'user': 'u', 'password': SECRET, 'tls': tls}}, scopes=ONE
-    )
+    served = StandInServer({'clickhouse': {'host': 'ch.example.com', 'user': 'u', 'password': SECRET, 'tls': tls}})
     _node(IGlobal, {}, served, engines).beginGlobal()
 
     expected = (
@@ -330,7 +313,7 @@ def test_a_tls_flag_saved_as_a_string_or_a_number_is_read_as_a_flag(IGlobal, eng
 
 def test_the_save_time_probe_fetches_nothing_and_opens_nothing(IGlobal, engines):
     # The host and login are the connection's, which only a start fetches
-    served = StandInServer({'clickhouse': CLOUD}, scopes=ALL)
+    served = StandInServer({'clickhouse': CLOUD})
     _node(IGlobal, STORED, served, engines).validateConfig()
 
     assert served.fetches == []
@@ -341,7 +324,7 @@ def test_the_save_time_probe_fetches_nothing_and_opens_nothing(IGlobal, engines)
 
 
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_no_engine(IGlobal, engines):
-    served = StandInServer({'clickhouse': CLOUD}, scopes=ALL)
+    served = StandInServer({'clickhouse': CLOUD})
     served.refuse('clickhouse', 'unavailable', 'the connection chosen for this node is inactive')
     node = _node(IGlobal, STORED, served, engines)
 
@@ -367,7 +350,7 @@ def test_no_connection_in_the_run_is_refused_in_the_servers_words(IGlobal, engin
 )
 def test_a_connection_host_written_as_a_url_is_refused_in_words(IGlobal, engines, host):
     """The login goes over ClickHouse's native protocol: an http(s) address there names the wrong interface."""
-    served = StandInServer({'clickhouse': {**CLOUD, 'host': host, 'port': None}}, scopes=ALL)
+    served = StandInServer({'clickhouse': {**CLOUD, 'host': host, 'port': None}})
     node = _node(IGlobal, STORED, served, engines)
 
     with pytest.raises(ValueError, match='native protocol') as raised:
@@ -391,7 +374,7 @@ def test_a_connection_host_written_as_a_url_is_refused_in_words(IGlobal, engines
 )
 def test_a_connection_host_holding_dsn_delimiters_is_refused_before_any_engine(IGlobal, engines, host):
     """Red on the code that refused only '/' and '@': the host's query became the driver's options in the DSN."""
-    served = StandInServer({'clickhouse': {**CLOUD, 'host': host, 'port': None}}, scopes=ALL)
+    served = StandInServer({'clickhouse': {**CLOUD, 'host': host, 'port': None}})
     node = _node(IGlobal, STORED, served, engines)
 
     with pytest.raises(ValueError, match='must be a host name or address') as raised:
@@ -405,9 +388,7 @@ def test_a_connection_host_holding_dsn_delimiters_is_refused_before_any_engine(I
 
 def test_a_plain_native_host_on_this_machine_is_allowed_with_a_password(IGlobal, engines):
     """A native host:port with TLS off is not refused: whether the login is encrypted is the TLS switch."""
-    served = StandInServer(
-        {'clickhouse': {'host': 'localhost', 'port': 9000, 'user': 'u', 'password': SECRET}}, scopes=ONE
-    )
+    served = StandInServer({'clickhouse': {'host': 'localhost', 'port': 9000, 'user': 'u', 'password': SECRET}})
     _node(IGlobal, {}, served, engines).beginGlobal()
 
     assert engines == [f'clickhouse+native://u:{SECRET}@localhost:9000/default']
@@ -415,7 +396,7 @@ def test_a_plain_native_host_on_this_machine_is_allowed_with_a_password(IGlobal,
 
 @pytest.mark.parametrize('host', ['', '   ', 'ch.example.com:9440', '[::1]:9000'])
 def test_an_empty_host_or_a_port_given_twice_is_refused(IGlobal, engines, host):
-    served = StandInServer({'clickhouse': {**CLOUD, 'host': host}}, scopes=ALL)
+    served = StandInServer({'clickhouse': {**CLOUD, 'host': host}})
     node = _node(IGlobal, STORED, served, engines)
 
     with pytest.raises(ValueError, match="ClickHouse connection's host") as raised:
@@ -426,7 +407,7 @@ def test_an_empty_host_or_a_port_given_twice_is_refused(IGlobal, engines, host):
 
 
 def test_a_start_that_fails_after_the_fetch_lets_the_login_go(IGlobal, engines):
-    served = StandInServer({'clickhouse': CLOUD}, scopes=ALL)
+    served = StandInServer({'clickhouse': CLOUD})
     node = _node(IGlobal, STORED, served, engines)
 
     def unreachable(conn):

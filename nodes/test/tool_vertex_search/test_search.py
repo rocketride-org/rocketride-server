@@ -164,7 +164,8 @@ def test_search_failure_is_one_sentence_naming_the_fields_not_the_sdk_text():
     assert results == [
         {
             'error': 'Failed to search Vertex AI: Vertex AI Vector Search: the index endpoint does not exist: '
-            "check the node's Index Endpoint ID and Location, and the project of the connection's service account key"
+            "check the node's Index Endpoint ID and Location, and the connection's project (its Project ID, else the "
+            'one its service account key names)'
         }
     ]
 

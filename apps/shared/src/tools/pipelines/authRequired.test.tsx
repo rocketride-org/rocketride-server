@@ -220,6 +220,38 @@ describe('requiredLinesOf', () => {
 		const every = { llm_gemini: { credentials: { type: 'google' } } };
 		assert.deepEqual(requiredLinesOf(gemini, [], {}, pipeline, every)[0].action?.request, { mode: 'add', type: 'google', name: 'Gemini', service: 'llm_gemini' });
 	});
+
+	it('a name nothing finds offers only the connections in a mode the node takes: a Google sign-in is not offered to a Gemini node', () => {
+		const gemini = [{ node: 'llm_gemini_1', type: 'google', label: 'Google', name: 'Gemini', reason: 'name_not_found', text: 'no Google connection called "Gemini" is available to you' }];
+		const pipeline = { components: [{ id: 'llm_gemini_1', provider: 'llm_gemini', name: 'Ask Gemini', config: { connection: 'Gemini' } }] };
+		const services = { llm_gemini: { credentials: { type: 'google', credentialModes: ['apiKey'] } } };
+		const signIn = connectionOf({ id: 'g-1', type: 'google', name: 'Google', fields: { credentialMode: 'user' } });
+		const serviceAccount = connectionOf({ id: 'g-3', type: 'google', name: 'Google Service account', fields: { credentialMode: 'serviceAccount' } });
+		const key = connectionOf({ id: 'g-2', type: 'google', name: 'Google API key', fields: { credentialMode: 'apiKey' } });
+
+		// The sign-in alone: no choice, the add alone
+		const [alone] = requiredLinesOf(gemini, [signIn], basesOf(gemini, [signIn]), pipeline, services);
+		assert.deepEqual([alone.choices, alone.action], [[], { label: ADD_CONNECTION, request: { mode: 'add', type: 'google', name: 'Gemini', credentialModes: ['apiKey'], service: 'llm_gemini' } }]);
+		// Beside a key and a service account: the key alone
+		const all = [signIn, serviceAccount, key];
+		const [line] = requiredLinesOf(gemini, all, basesOf(gemini, all), pipeline, services);
+		assert.deepEqual(line.choices.map((connection) => connection.name), ['Google API key']);
+	});
+
+	it('a connection in a mode the node does not take offers another in a mode it takes, to choose or add, never to edit or view the one shared with other nodes', () => {
+		const gemini = [{ node: 'llm_gemini_1', type: 'google', label: 'Google', name: 'Google', reason: 'connection_mismatch', level: 'user', credentialId: 'g-1', text: 'Google (yours) is not in a credential mode this node takes (apiKey)' }];
+		const pipeline = { components: [{ id: 'llm_gemini_1', provider: 'llm_gemini', name: 'Ask Gemini', config: { connection: 'Google' } }] };
+		const services = { llm_gemini: { credentials: { type: 'google', credentialModes: ['apiKey'] } } };
+		const signIn = connectionOf({ id: 'g-1', type: 'google', name: 'Google', fields: { credentialMode: 'user' } });
+		const key = connectionOf({ id: 'g-2', type: 'google', name: 'Work key', fields: { credentialMode: 'apiKey' } });
+		// The add offers the standard name of the node's mode, never the sign-in's name, which would override it
+		const add = { label: ADD_CONNECTION, request: { mode: 'add', type: 'google', credentialModes: ['apiKey'], service: 'llm_gemini' } };
+
+		const [line] = requiredLinesOf(gemini, [signIn, key], basesOf(gemini, [signIn, key]), pipeline, services);
+		assert.deepEqual([line.text, line.action, line.choices.map((connection) => connection.name)], ['Google (yours) is not in a credential mode this node takes (apiKey).', add, ['Work key']]);
+		const [team] = requiredLinesOf(gemini, [{ ...signIn, canEdit: false }], basesOf(gemini, [{ ...signIn, canEdit: false }]), pipeline, services);
+		assert.deepEqual([team.action, team.choices], [add, []]);
+	});
 });
 
 describe('AuthRequiredDialog', () => {

@@ -83,6 +83,11 @@
  * fields; opened from a need, the selector and the chosen mode's key on top.
  * An add started from a node that takes only some modes (the request's
  * `credentialModes`) offers those alone, and starts on the one when there is one.
+ * An edit that moves a connection to another mode removes the held secrets the
+ * new mode does not reach (`clearSecretFields`), named in "Removed when you
+ * save" with their mode's title. A connection of such a type that states no
+ * mode (saved before its type had modes) says so above its fields and offers
+ * Save at once, which saves it with the mode shown.
  *
  * A sign-in connection (`google`, `microsoft`: a field of type `oauth2`, at the
  * top level or, for a type with modes, in the mode chosen, `user.grant`) draws no
@@ -135,9 +140,9 @@ import type { CredentialScopes } from 'rocketride';
 import { AllowedEditor } from './AllowedEditor';
 import type { ConnectionPaneRequest, ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionRecord, IConnectionType, LevelRef } from './api';
 import { ConnectionTestView } from './ConnectionTestView';
-import { CREDENTIAL_NAME_HINT, connectionNameFor, credentialNameProblem, credentialTypeLabel, errorMessage, withModes } from './connectionForm';
+import { CREDENTIAL_MODE, CREDENTIAL_NAME_HINT, connectionNameFor, credentialNameProblem, credentialTypeLabel, errorMessage, modeTitle, withModes } from './connectionForm';
 import { nameKey, ownerWords } from './connections';
-import { CHANGED_ELSEWHERE, ONLY_YOURS, addLevels, allValuesQuestion, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, chosenModeInline, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, levelHeading, notAdvanced, levelKey, pointsToWords, providedForLabel, rangeProblem, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInPathOf, signInPaths, signInTypeOf, startingLevel, startingScopes, testVerb, withoutFields, withoutTypedSecrets } from './model';
+import { CHANGED_ELSEWHERE, ONLY_YOURS, addLevels, allValuesQuestion, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, chosenModeInline, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, leftModeSecrets, levelHeading, notAdvanced, levelKey, NO_MODE_SAVED, pointsToWords, providedForLabel, rangeProblem, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInPathOf, signInPaths, signInTypeOf, startingLevel, startingScopes, statesNoMode, testVerb, withoutFields, withoutTypedSecrets } from './model';
 import type { IKeyAgainRefusal, ITestRun } from './model';
 import type { AgentConnectionsStore, IStoreActions } from './store';
 import { TypeTile } from './TypeTile';
@@ -531,15 +536,21 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 
 	const removable = useMemo(() => (current ? removableSecretPaths(fields, config, heldKnown) : []), [current, fields, config, heldKnown]);
 	const removed = useMemo(() => (draftHeld !== null ? requested.filter((path) => !draftHeld.includes(path)) : []), [draftHeld, requested]);
+	// A move to another credential mode removes the held secrets the new mode does not reach (the server refuses a
+	// connection holding a field of another mode)
+	const leaving = useMemo(() => (current ? leftModeSecrets(current, fields, config, baseHeld) : []), [current, fields, config, baseHeld]);
+	const clearing = useMemo(() => [...new Set([...removed, ...leaving])], [removed, leaving]);
 	const sending = useMemo(() => [...(type.sendingFields ?? []), ...(refused?.paths ?? [])], [type, refused]);
 	const removedOnSave = useMemo(() => {
-		if (!current || removed.length === 0) return removed;
+		if (!current || clearing.length === 0) return clearing;
 		try {
-			return buildConnectionUpdate(current, name, fields, config, sending, removed)?.clearSecretFields ?? [];
+			return buildConnectionUpdate(current, name, fields, config, sending, clearing)?.clearSecretFields ?? [];
 		} catch {
-			return removed;
+			return clearing;
 		}
-	}, [current, name, fields, config, sending, removed]);
+	}, [current, name, fields, config, sending, clearing]);
+	// Saved before its type had credential modes: it states none, and is saved again with the one shown
+	const unstated = mode === 'edit' && current !== undefined && statesNoMode(current, fields);
 	const heldForForm = draftHeld ?? baseHeld;
 	// Signed in: a grant got here, or one the mode chosen holds on a connection that is not signed out
 	const signedIn = grant !== undefined || (signInPath !== null && source !== undefined && !adding && source.status !== 'auth_required' && heldForForm.includes(signInPath));
@@ -558,9 +569,16 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 		setDraftHeld(next);
 	};
 	const removedTitles = useMemo(() => {
-		const titles = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, typeof entry.property.title === 'string' ? entry.property.title : entry.path]));
+		// A field of the mode left is named with that mode's title: the new mode may hold one of the same title
+		const titles = new Map(
+			flattenLeaves(fields ?? []).map((entry) => {
+				const title = typeof entry.property.title === 'string' ? entry.property.title : entry.path;
+				const ofMode = leaving.includes(entry.path) ? modeTitle(fields, entry.under.find(([selector]) => selector === CREDENTIAL_MODE)?.[1]) : null;
+				return [entry.path, ofMode ? `${title} (${ofMode})` : title];
+			})
+		);
 		return removedOnSave.map((path) => titles.get(path) ?? path);
-	}, [removedOnSave, fields]);
+	}, [removedOnSave, leaving, fields]);
 	const notes = useMemo(() => (current ? keyAgainNotes(current, fields, config, sending, refused?.sentence) : {}), [current, fields, config, sending, refused]);
 
 	/**
@@ -657,9 +675,10 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 				onClose();
 				return;
 			}
-			// Step 1 (edit): only what changed, the key with a move of where it goes
+			// Step 1 (edit): only what changed, the key with a move of where it goes; a move to another credential mode
+			// removes the held secrets the new mode does not reach
 			if (!current) return;
-			const built = buildConnectionUpdate(current, name, fields, submitted, sending, removed);
+			const built = buildConnectionUpdate(current, name, fields, submitted, sending, [...removed, ...leftModeSecrets(current, fields, submitted, baseHeld)]);
 			// What it allows, the whole map, when it changed or a sign-in brought what the grant covers
 			const withAllowed = allowedChanged || signedInHere ? { ...(built ?? {}), scopes: scopesCopy(allowed) } : built;
 			// Signed in again: the new grant (the server makes a signed-out connection active when it stores one)
@@ -814,7 +833,7 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 	const renamed = mode === 'edit' && current && nameKey(name) !== nameKey(current.name) && name.trim().length > 0 ? renameWarning(current.name) : null;
 	const takenHint = taken ? (taken.level.kind === 'user' ? `You already have a connection named ${taken.name}.` : `${taken.name} (${ownerWords(taken)}) is available to you. A connection of yours named ${taken.name} would be used in its place.`) : null;
 	const nameHint = mode === 'override' ? OVERRIDE_NAME_HINT : CREDENTIAL_NAME_HINT;
-	const primary = adding ? 'Add connection' : dirty ? 'Save' : null;
+	const primary = adding ? 'Add connection' : dirty || unstated ? 'Save' : null;
 	// Its status when not active, as saved: the one edited, else the one viewed; who can enable it for a viewer
 	const shownConnection = adding ? undefined : (current ?? source);
 	const statusWords = shownConnection ? connectionStatusWords(shownConnection) : null;
@@ -1009,22 +1028,32 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 					</div>
 				)}
 
-				{/* Held optional secrets the person removed: removed when the form is saved, until then undone in one step */}
+				{/* Saved before its type had credential modes: it is saved again with the mode shown, Save offered at once */}
+				{unstated && (
+					<div style={styles.block}>
+						<Banner variant="warning">{NO_MODE_SAVED}</Banner>
+					</div>
+				)}
+
+				{/* Held secrets a save removes: the optional ones the person removed, undone in one step, and those of the
+				    credential mode left, undone by choosing that mode again */}
 				{removedOnSave.length > 0 && (
 					<div style={styles.block}>
 						<Banner variant="info">
 							{`Removed when you save: ${removedTitles.join(', ')}. `}
-							<Button
-								variant="ghost"
-								small
-								disabled={locked}
-								onClick={() => {
-									resetDraft();
-									setFormEpoch((epoch) => epoch + 1);
-								}}
-							>
-								Undo
-							</Button>
+							{removedOnSave.some((path) => removed.includes(path)) && (
+								<Button
+									variant="ghost"
+									small
+									disabled={locked}
+									onClick={() => {
+										resetDraft();
+										setFormEpoch((epoch) => epoch + 1);
+									}}
+								>
+									Undo
+								</Button>
+							)}
 						</Banner>
 					</div>
 				)}

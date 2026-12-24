@@ -594,9 +594,11 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     from ai.credentials import signin
     from ai.credentials.credential_types import MODE_FIELD, credential_types, served_fields
 
+    from .task_credentials import NO_MODE_TEXT
+
     ctype = credential_types().get(type_name)
     if ctype is not None and ctype.modes and fields.get(MODE_FIELD) not in ctype.modes:
-        raise _refused('unavailable', 'the connection states no credential mode: save it again with one')
+        raise _refused('unavailable', f'the connection {NO_MODE_TEXT}')
     if decl.credential_modes and fields.get(MODE_FIELD) not in decl.credential_modes:
         raise _refused('connection_mismatch', 'the connection is in a credential mode the node does not take')
 

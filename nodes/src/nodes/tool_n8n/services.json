@@ -29,6 +29,9 @@
 	//		fields, which only the credentials block below uses): its credentialMode
 	//		names the kind of credential the workflows' Webhook nodes check, and each
 	//		mode holds that kind's own fields (header auth its header name and value).
+	//		The header name and the Basic user declare "sending": false: they go to
+	//		the same URL as every other credential, so a change of the webhook auth
+	//		keeps the API key the connection holds.
 	//
 	"propertyDefinitions": {
 		"tool_n8n.workflow": {
@@ -118,7 +121,8 @@
 			"type": "string",
 			"title": "Header name",
 			"required": true,
-			"description": "The name of the header the workflow's Webhook node checks (Header auth)."
+			"description": "The name of the header the workflow's Webhook node checks (Header auth).",
+			"sending": false
 		},
 		"tool_n8n_connection.webhookHeaderValue": {
 			"type": "string",
@@ -131,7 +135,8 @@
 			"type": "string",
 			"title": "Webhook username",
 			"required": true,
-			"description": "The username the node sends to the workflow's Webhook node (Basic auth)."
+			"description": "The username the node sends to the workflow's Webhook node (Basic auth).",
+			"sending": false
 		},
 		"tool_n8n_connection.webhookPassword": {
 			"type": "string",

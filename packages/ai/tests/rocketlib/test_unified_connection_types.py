@@ -104,16 +104,20 @@ def test_every_node_that_takes_an_aws_key_takes_one_aws_connection():
     assert taken == {provider: ('aws', 'AWS') for provider in AWS_NODES}
 
 
-def test_the_google_service_account_mode_is_the_key_its_acting_user_and_cloud_storages_own_endpoint():
-    """The key, the Workspace user it acts for, the optional endpoint Cloud Storage nodes send its token to, that CA."""
+def test_the_google_service_account_mode_is_the_key_its_project_its_acting_user_and_cloud_storages_own_endpoint():
+    """The key, the project the Cloud nodes work in, the Workspace user it acts for, Cloud Storage's endpoint, its CA."""
     fields = _mode('google', 'serviceAccount')
-    assert list(fields) == ['serviceAccountKey', 'actAsUser', 'storageEndpoint', 'storageCaCertificate']
+    assert list(fields) == ['serviceAccountKey', 'projectId', 'actAsUser', 'storageEndpoint', 'storageCaCertificate']
     # Each kept under its mode's path
     assert [field['path'] for field in fields.values()] == [f'serviceAccount.{name}' for name in fields]
     key = fields['serviceAccountKey']
     assert key['secret'] is True and key['required'] is True and key['format'] == 'textarea'
-    for optional in ('actAsUser', 'storageEndpoint'):
+    for optional in ('projectId', 'actAsUser', 'storageEndpoint'):
         assert not fields[optional].get('required') and not fields[optional].get('secret'), optional
+    # The project changes nothing of where the key goes: changing it needs no key again
+    assert fields['projectId']['title'] == 'Project ID (optional)' and fields['projectId'].get('sending') is False
+    for sending in ('actAsUser', 'storageEndpoint'):
+        assert 'sending' not in fields[sending], sending
     assert fields['storageCaCertificate']['role'] == 'ca' and not fields['storageCaCertificate'].get('required')
     # The one field every mode shares is the mode itself
     assert list(_fields('google')) == ['credentialMode']

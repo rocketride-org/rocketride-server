@@ -277,7 +277,7 @@ def acting_user(name: Any) -> str:
     It is the connection's own ``userPrincipalName`` (its app mode's Act as user). One reading for
     the start and every call, so a name can never be checked in one form and sent in another. It is
     stripped (a padded name is the same name), and refused when it holds a character that would
-    leave the ``/users/<name>`` segment.
+    leave the ``/users/<name>`` segment, or is ``.`` or ``..``, which make that segment a dot segment.
 
     Args:
         name: The connection's ``userPrincipalName``, as served (None or empty where it names none).
@@ -286,11 +286,17 @@ def acting_user(name: Any) -> str:
         The name, stripped; an empty string where the connection names none.
 
     Raises:
-        ValueError: The name holds a character no name holds.
+        ValueError: The name is ``.`` or ``..``, or holds a character no name holds.
     """
     upn = str(name or '').strip()
     if not upn:
         return ''
+    # A dot segment holds no refused character, but /users/. and /users/.. name no user
+    if upn in ('.', '..'):
+        raise ValueError(
+            "The Microsoft 365 connection's Act as user (userPrincipalName) is not a user name. "
+            'Give the account its own name, as it is written in the directory.'
+        )
     bad = sorted(
         {
             character

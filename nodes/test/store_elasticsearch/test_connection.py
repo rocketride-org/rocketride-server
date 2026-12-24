@@ -197,7 +197,8 @@ def _begin(monkeypatch, config, error=None, stub=None, fields=None):
         config: The resolved config.
         error: What the store's first call raises, if anything.
         stub: The stand-in store module to start on; a new one when None.
-        fields: The Elasticsearch connection's fields the server hands over; a mock connection when None.
+        fields: The Elasticsearch connection's fields the server hands over; ``http://localhost:9200`` with no key
+            when None.
 
     Returns:
         ``(glb, Store)``: the IGlobal (its ``server`` a mock) and the stand-in store class.
@@ -211,8 +212,9 @@ def _begin(monkeypatch, config, error=None, stub=None, fields=None):
     glb.glb = SimpleNamespace(logicalType='rocketride.elasticsearch', connConfig={})
     glb.IEndpoint = MagicMock()
     glb.server = MagicMock()
-    if fields is not None:
-        glb.server.credentials.return_value = SimpleNamespace(type='elasticsearch', fields=fields)
+    if fields is None:
+        fields = {'url': 'http://localhost:9200'}
+    glb.server.credentials.return_value = SimpleNamespace(type='elasticsearch', fields=fields)
     glb._begin_elasticsearch(config, {'bag': 1})
     return glb, stub.Store
 
@@ -329,6 +331,9 @@ def test_the_client_trusts_the_connections_ca_beside_the_usual_roots_and_is_buil
 #: A password a person wrote into an address, which no error may hold
 TYPED_PASSWORD = 'S3cret-typed-into-host'
 
+#: The refusal of a URL that is no http or https URL with a host
+NOT_HTTP = "Elasticsearch: the Elasticsearch connection's URL must start with http:// or https:// and name a host"
+
 
 @pytest.mark.parametrize(
     'fields, said',
@@ -343,8 +348,11 @@ TYPED_PASSWORD = 'S3cret-typed-into-host'
             {'url': f'http://elastic@{HOSTED}:9200'},
             "Elasticsearch: the Elasticsearch connection's URL holds a login",
         ),
+        # No scheme: urlsplit reads localhost as the scheme and finds no host
+        ({'url': 'localhost:9200', 'apikey': KEY}, NOT_HTTP),
+        ({'url': 'ftp://es:9200', 'apikey': KEY}, NOT_HTTP),
     ],
-    ids=['blank-url', 'no-url', 'login-in-url', 'user-in-url'],
+    ids=['blank-url', 'no-url', 'login-in-url', 'user-in-url', 'no-scheme', 'ftp'],
 )
 def test_a_connection_missing_what_the_node_needs_is_refused_by_name(monkeypatch, fields, said):
     """The client would make a login in the URL its own Basic header: refused at the start, no store opened."""

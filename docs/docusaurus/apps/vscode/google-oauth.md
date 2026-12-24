@@ -14,7 +14,7 @@ credential modes:
 | Credential mode | The connection holds | Nodes that take it |
 |---|---|---|
 | **Sign in as a user** (`user`) | the grant of a person's Google sign-in | Gmail, Drive, Docs, Calendar, Sheets |
-| **Service account** (`serviceAccount`) | a Google Cloud service account's JSON key; optionally **Act as user**, the Google Workspace user it acts for through its domain-wide delegation; optionally a Cloud Storage endpoint and its CA | Gmail, Drive, Docs, Calendar, Sheets; Firestore, Cloud Storage, Vertex AI Vector Search |
+| **Service account** (`serviceAccount`) | a Google Cloud service account's JSON key; optionally a **Project ID**, the Google Cloud project the Cloud nodes work in when it is not the key's; optionally **Act as user**, the Google Workspace user it acts for through its domain-wide delegation; optionally a Cloud Storage endpoint and its CA | Gmail, Drive, Docs, Calendar, Sheets; Firestore, Cloud Storage, Vertex AI Vector Search |
 | **API key** (`apiKey`) | a Gemini API key (Google AI Studio) | Gemini, Gemini Vision, Accessibility Describe |
 
 One node serves each product whichever way its connection signs in: Gmail on a
@@ -23,7 +23,8 @@ the connection's Act as user, for runs with no one signing in (schedules,
 webhooks). Gmail needs an Act as user on a service account (a service account
 has no mailbox); the other Workspace nodes, given none, act as the service
 account itself and reach only what is shared with its email. The Google Cloud
-nodes work in the project the key names. A node refuses, when the run starts, a
+nodes work in the connection's Project ID, or in the project the key names when
+that is empty. A node refuses, when the run starts, a
 connection in a mode it does not take (an API key on Gmail, say).
 
 The rest of this page is the sign-in mode. A person signs in with their Google

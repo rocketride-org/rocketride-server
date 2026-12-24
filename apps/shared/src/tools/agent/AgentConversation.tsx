@@ -258,11 +258,14 @@ const ApprovalModeSwitch: React.FC<{ controls: ApprovalControls }> = ({ controls
 /**
  * Which screen of the connection pane opens for a connection of a type and a name: the one the name finds for
  * the person, to edit when it is theirs to change and to view (and override) otherwise, or a new one of that
- * type with that name offered; on the choices of `service` (a provider's chat node) when one is given.
+ * type with that name offered, in the credential modes the provider's node takes when it takes only some (a
+ * Gemini key opens on the API key, never on "Sign in as a user"); on the choices of `service` (a provider's
+ * chat node) when one is given.
  */
-function paneRequestFor(found: IConnection | undefined, type: string, name: string, service: string | undefined): ConnectionPaneRequest {
+function paneRequestFor(found: IConnection | undefined, type: string, name: string, service: string | undefined, credentialModes: readonly string[] | undefined): ConnectionPaneRequest {
 	const from = service ? { service } : {};
-	if (!found) return { mode: 'add', type, name, ...from };
+	const modes = credentialModes && credentialModes.length > 0 ? { credentialModes: [...credentialModes] } : {};
+	if (!found) return { mode: 'add', type, name, ...modes, ...from };
 	return { mode: found.canEdit ? 'edit' : 'view', connectionId: found.id, ...from };
 }
 
@@ -485,23 +488,9 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		[pulse]
 	);
 
-	// step: a card's connection button, the key card, the model picker's Add… and the start screen open the connection pane over the
-	// conversation, on the connection the name finds for the person; the pane remembers the card row it was opened from (null: the picker
-	// or the first screen) and the provider a key card opened it for, so a save carries that turn on
+	// step: the providers as the model menu reads them, for the key card and the modes an add takes, read again when the person's
+	// connections change
 	const { connections, types } = useConnections();
-	// `chooseService`: a new connection saved on the pane starts the conversation on the provider of that chat node, read when it is saved
-	const [pane, setPane] = useState<{ request: ConnectionPaneRequest; from: number | null; provider: ProviderOffer | null; chooseService?: string } | null>(null);
-	const openFrom = useCallback(
-		(from: number | null, type: string, name: string, service?: string, provider: ProviderOffer | null = null, chooseNew = false) => {
-			const request = paneRequestFor(findConnection(connections, type, name), type, name, service);
-			setPane({ request, from, provider, chooseService: chooseNew && request.mode === 'add' ? service : undefined });
-		},
-		[connections]
-	);
-	const openConnection = useCallback((type: string, name: string, service?: string) => openFrom(null, type, name, service), [openFrom]);
-	const closePane = useCallback(() => setPane(null), []);
-
-	// step: the providers as the model menu reads them, for the key card, read again when the person's connections change
 	const [offers, setOffers] = useState<readonly ProviderOffer[] | null>(null);
 	const newestOffers = useRef(0);
 	useEffect(() => {
@@ -510,6 +499,23 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 			if (newestOffers.current === id) setOffers(next);
 		});
 	}, [connections, isConnected]);
+
+	// step: a card's connection button, the key card, the model picker's Add… and the start screen open the connection pane over the
+	// conversation, on the connection the name finds for the person; an add takes the credential modes of the provider's node (the key
+	// card's provider, else the offer of the service named). The pane remembers the card row it was opened from (null: the picker or the
+	// first screen) and the provider a key card opened it for, so a save carries that turn on
+	// `chooseService`: a new connection saved on the pane starts the conversation on the provider of that chat node, read when it is saved
+	const [pane, setPane] = useState<{ request: ConnectionPaneRequest; from: number | null; provider: ProviderOffer | null; chooseService?: string } | null>(null);
+	const openFrom = useCallback(
+		(from: number | null, type: string, name: string, service?: string, provider: ProviderOffer | null = null, chooseNew = false) => {
+			const modes = (provider ?? offers?.find((offer) => offer.service === service))?.credentialModes;
+			const request = paneRequestFor(findConnection(connections, type, name), type, name, service, modes);
+			setPane({ request, from, provider, chooseService: chooseNew && request.mode === 'add' ? service : undefined });
+		},
+		[connections, offers]
+	);
+	const openConnection = useCallback((type: string, name: string, service?: string) => openFrom(null, type, name, service), [openFrom]);
+	const closePane = useCallback(() => setPane(null), []);
 	// Whether a model connection can serve: until one can, the first screen asks for a key
 	const ready = offers?.some((offer) => offer.connection?.ready) ?? false;
 	const rootRef = useRef<HTMLDivElement>(null);

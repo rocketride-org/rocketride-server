@@ -148,6 +148,17 @@ describe('a saved direct record', () => {
 		for (const absent of ['row-7', 'pw-123', 'db.local', 'connectionId', 'password', 'config']) assert.ok(!bytes.includes(absent), `${absent} is not written`);
 	});
 
+	it('round-trips a record that names no database, whose connection names it (ClickHouse), and reads an empty database as no record', async () => {
+		const { database: _dropped, ...bare } = RECORD;
+		const clickhouse = { ...bare, id: 'r2', provider: 'rocketride.db_clickhouse', connection: { type: 'clickhouse', name: 'Analytics', level: 'user' } };
+		const store = storeClient([clickhouse, { ...RECORD, id: 'r3', name: 'Empty', database: '' }]);
+		await saved.loadSavedDatabases(store.client);
+		assert.deepEqual(saved.getSavedDatabasesSnapshot().databases, [clickhouse]);
+		assert.deepEqual(saved.getOutdatedDatabases(), [{ id: 'r3', name: 'Empty' }]);
+		await saved.upsertSavedDatabase(saved.getSavedDatabase('r2')!);
+		assert.deepEqual(store.writes.at(-1)![0], clickhouse);
+	});
+
 	it('reports a record in an older shape as needing to be set up again, and uses nothing of it', async () => {
 		const store = storeClient([OLD_DIRECT, OLD_PIPELINE, PIPELINE]);
 		await saved.loadSavedDatabases(store.client);

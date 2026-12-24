@@ -61,30 +61,23 @@ from ai.common.utils.outbound import connection_context, roots_pem
 
 DEFAULT_USER = 'neo4j'
 
-#: A ``USE`` clause, read on a statement whose literals, comments and back-quoted names are removed (each is a space
-#: there): it runs the statement, or a part of it, on a database other than the session's. ``USE`` is a clause only
-#: where a query part starts, so only there is it read as one, and a variable, alias or map key named ``use``
-#: (``MATCH (use:Person) RETURN use``, ``RETURN 1 AS use``, ``n {use: 1}``) is not:
-#:
-#: - a statement's start, or after a ``;``, past its ``CYPHER`` options (a version, ``key=value``) and ``EXPLAIN`` or
-#:   ``PROFILE``;
-#: - a union part's start, after ``UNION``, ``UNION ALL`` or ``UNION DISTINCT``;
-#: - a subquery body's start, after ``{`` (``CALL { ... }``, ``CALL (x) { ... }``), past an importing
-#:   ``WITH a, b`` or ``WITH *``.
-#:
-#: The word after it is the graph (``other``, ``graph.byName('x')``, a back-quoted name); a ``use`` followed by ``:``,
-#: ``,`` or ``}`` right after a ``{`` is a map key or a map projection's variable, not a clause.
-_USE_CLAUSE = re.compile(
+#: A bare word ``use``, in any case: no letter, digit or ``_`` touches it on either side (``_names_a_database``)
+_BARE_USE = re.compile(r'(?<!\w)USE(?!\w)', re.IGNORECASE)
+
+#: Before a bare ``use``, what makes it a name: rule 1 of ``_names_a_database``
+_NAME_BEFORE = re.compile(
     r"""
     (?:
-        (?:^|;) \s* (?:CYPHER (?:\s+ (?:\d+(?:\.\d+)? | \w+ \s*=\s* \w+))* \s+)? (?:(?:EXPLAIN|PROFILE) \s+)?
-      | \bUNION (?:\s+ (?:ALL|DISTINCT))? \s+
-      | \{ \s* (?:WITH \s+ (?:\* | [^\W\d]\w* (?:\s*,\s*[^\W\d]\w*)*) \s+)?
+        [.$:(]
+      | (?: [)\]}] | (?<!\w) (?!(?:WITH|AS)(?!\w)) \w+ ) \s* (?<!\w) AS
     )
-    USE (?=\s|$) (?!\s*[:,}])
+    \s* \Z
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+
+#: After a bare ``use``, what makes it a name: rule 2 of ``_names_a_database``
+_NAME_AFTER = re.compile(r'\s* (?: [:.,)\]};=<>+\-*/%^|\[] | \Z )', re.VERBOSE)
 
 #: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'neo4j'
@@ -360,22 +353,23 @@ class IGlobal(GraphGlobalBase):
 
         The session runs on the node's database, but a ``USE`` clause runs the statement, or a part of it, on
         another one the login may read. A connection that allows every database is not checked; while its list is
-        limited, a statement holding a ``USE`` clause is refused before it is sent, whatever database it names.
-        The database user's own grants remain the wall; this keeps the node to what its connection says.
+        limited, a statement holding a bare word ``use`` that is not clearly a name (``_names_a_database``) is
+        refused before it is sent, whatever database it names: a missed ``USE`` would say nothing, a false refusal
+        says this. The database user's own grants remain the wall; this keeps the node to what its connection says.
 
         Args:
             query: The statement about to be sent.
 
         Raises:
             CredentialRefused: Code ``not_allowed``: ``<connection> (<whose>) does not allow a statement that names
-                its database (USE)``.
+                its database (USE); write a variable named use as `use```.
         """
         credential = self.credential
         held = credential.scopes.get('database') if credential is not None else ALL
         if held == ALL or (isinstance(held, (list, tuple)) and ALL in held):
             return
-        if _USE_CLAUSE.search(strip_cypher_literals(query)):
-            raise credential.refusal('a statement that names its database (USE)')
+        if _names_a_database(query):
+            raise credential.refusal('a statement that names its database (USE); write a variable named use as `use`')
 
     @staticmethod
     def _read_execute_result(result: neo4j.Result, max_rows: int) -> Dict[str, Any]:
@@ -495,6 +489,64 @@ class IGlobal(GraphGlobalBase):
 # ---------------------------------------------------------------------------
 # Module-level helpers
 # ---------------------------------------------------------------------------
+
+
+def _cypher_words(query: str) -> str:
+    """
+    The statement as the ``USE`` check reads it: a comment is a space (Cypher reads it as one), a string or a
+    back-quoted name is the word ``_``.
+
+    A string or a back-quoted name stays a word, so it still stands between the words around it:
+    ``WITH `n` USE other`` reads ``WITH _ USE other``, never ``WITH USE other``, and ``USE `a`.`b` MATCH`` reads
+    ``USE _ . _ MATCH``, never ``USE . MATCH`` (a ``use`` before a ``.``, which rule 2 reads as a name). The spans
+    are the ones ``strip_cypher_literals`` removes, in its one left-to-right pass.
+
+    Args:
+        query: The statement.
+
+    Returns:
+        The statement, its literals so replaced.
+    """
+    return strip_cypher_literals(query, ' _ ')
+
+
+def _names_a_database(query: str) -> bool:
+    """
+    Whether a statement may hold a ``USE`` clause: refuse when in doubt.
+
+    The statement is read as ``_cypher_words`` gives it (a comment is a space; a string or a back-quoted name is
+    the word ``_``). Every bare word ``use`` in it, in any case, with no letter, digit or ``_`` touching it, is a
+    ``USE`` clause unless one of these says it is a name:
+
+    1. Before it, past whitespace, stands a ``.`` (a property key: ``n.use``), a ``$`` (a parameter: ``$use``), a
+       ``:`` (a label or relationship type: ``(n:use)``, ``[:use]``; a map value: ``{k: use}``), a ``(`` (a
+       variable or an argument: ``(use:Person)``, ``count(use)``, ``CALL (use) {``), or the keyword ``AS`` (an
+       alias: ``RETURN 1 AS use``). ``AS`` counts only where it ends an expression: when what stands before it,
+       past whitespace, is a ``)``, ``]``, ``}`` or a word other than ``WITH`` and ``AS``. In
+       ``CALL { WITH as USE other ...}`` and ``WITH a, as USE other`` the word ``as`` is an imported variable, and
+       the ``USE`` after it a clause.
+    2. After it, past whitespace, comes the end of the statement or a sign no graph starts with: one of
+       ``: . , ) ] } ; = < > + - * / % ^ | [`` (``use:Person``, ``{use: 1}``, ``use.age``, ``n {use}``,
+       ``RETURN use``). A ``USE`` clause is followed by its graph: a name, a back-quoted name, a ``(`` or a
+       ``$`` parameter.
+
+    Nothing else is read: not where a query part starts, nor the options, ``EXPLAIN``, ``PROFILE``, ``UNION``,
+    ``NEXT`` or ``THEN`` before it. So ``USE other``, ``USE(other)``, ``CALL () { USE(other) ...}``,
+    ``PROFILE CYPHER 5 USE other``, ``... NEXT USE other`` and ``WITH `n` USE other`` each hold one; and so does a
+    variable named ``use`` between two words (``RETURN use ORDER BY use``), a rare false refusal, which back-quoting
+    the name (`` `use` ``) avoids.
+
+    Args:
+        query: The statement about to be sent.
+
+    Returns:
+        True when some bare ``use`` is not a name by rule 1 or rule 2.
+    """
+    words = _cypher_words(query)
+    return any(
+        not (_NAME_BEFORE.search(words, 0, use.start()) or _NAME_AFTER.match(words, use.end()))
+        for use in _BARE_USE.finditer(words)
+    )
 
 
 def _needs_auto_commit(query: str) -> bool:

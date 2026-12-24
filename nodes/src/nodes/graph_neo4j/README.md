@@ -84,8 +84,13 @@ reach: a database the node names must be one of them, and a node that names
 none on a connection that allows several, a pattern, or none is refused at
 startup naming the connection. One published pipeline so reaches each caller's
 own database through that caller's connection. While the connection allows
-only some databases, a statement holding a `USE` clause (which runs it on
-another database) is refused before it is sent. At startup, the driver
+only some databases, a statement that may hold a `USE` clause (which runs it on
+another database) is refused before it is sent: every bare word `use` outside
+strings, comments and back-quoted names counts as one, wherever it stands,
+unless it is clearly a name: right after `.`, `$`, `:`, `(` or an alias's `AS`,
+or right before the end or a sign such as `:`, `.`, `,`, `)` or `}`. So
+`MATCH (use:Person) RETURN use` runs, while `RETURN use ORDER BY use` is
+refused; write such a variable back-quoted, `` `use` ``. At startup, the driver
 verifies connectivity and runs `RETURN 1` against that specific database, so a
 wrong database name or missing access surfaces before the first question.
 

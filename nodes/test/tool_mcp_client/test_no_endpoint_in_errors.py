@@ -517,6 +517,83 @@ def test_the_instances_warnings_log_a_librarys_error_sanitized(monkeypatch):
         _assert_clean(line)
 
 
+# ---------------------------------------------------------------------------
+# A redirect off the connection's origin: the refusal names neither the key nor the endpoint's path
+# ---------------------------------------------------------------------------
+
+#: A hosted MCP server's endpoint as its provider gives it: the key is a segment of the path
+_KEY_IN_PATH = f'https://mcp.zapier.example/api/mcp/s/{_SECRET}/mcp'
+
+
+def _assert_names_no_endpoint(text):
+    """``text`` names neither the key nor the endpoint's path or host."""
+    assert _SECRET not in text
+    assert '/api/mcp' not in text
+    assert 'mcp.zapier.example' not in text
+
+
+def _redirecting_client(monkeypatch, target):
+    """
+    A Streamable HTTP client on the node's own pooled client for :data:`_KEY_IN_PATH`, on the real httpx.
+
+    The origin is the one the node makes from the connection's URL; every request to the endpoint is answered with
+    a 307 to ``target``, and anything else with 200.
+
+    Returns:
+        The client (not started) and the pooled HTTP client to close.
+    """
+    import httpx
+
+    iglobal = _module('IGlobal')
+    streamable = _module('mcp_streamable_http_client')
+    connection = iglobal._http_connection({'credentialMode': 'streamableHttp', 'url': _KEY_IN_PATH})
+    real = httpx.Client
+
+    def handler(request):
+        if str(request.url) == _KEY_IN_PATH:
+            return httpx.Response(307, headers={'Location': target})
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    headers = iglobal._headers(connection.headers, 'conn-token-5678')
+    http = iglobal._open_http(connection.endpoint, headers, connection_origin=connection.origin)
+    return streamable.McpStreamableHttpClient(endpoint=connection.endpoint, headers=headers, http_client=http), http
+
+
+@pytest.mark.parametrize(
+    'target',
+    ['https://mcp.zapier.example/admin', 'https://elsewhere.example/steal'],
+    ids=['same-host-off-the-path', 'another-host'],
+)
+@pytest.mark.parametrize('call', ['tools/call', 'tools/list', 'session open'])
+def test_a_redirect_off_the_origin_names_neither_the_key_nor_the_path(monkeypatch, target, call):
+    """
+    A tool call, a tool list or a session (re)open redirected off the connection's origin is refused, naming no URL.
+
+    The agents hand ``str(error)`` of a tool call to the model, and a session the server ended is opened again inside
+    the call, so none of the three goes through the start's sanitizer.
+    """
+    from ai.common.utils import ConnectionOriginError
+
+    client, http = _redirecting_client(monkeypatch, target)
+    try:
+        with pytest.raises(ConnectionOriginError) as raised:
+            if call == 'session open':
+                client.start()
+            elif call == 'tools/call':
+                client.attach('s-1')
+                client.call_tool(name='echo', arguments={})
+            else:
+                client.attach('s-1')
+                client.list_tools()
+    finally:
+        http.close()
+    _assert_names_no_endpoint(str(raised.value))
+    _assert_names_no_endpoint(repr(raised.value))
+    assert "off the connection's server or path; the key is not sent" in str(raised.value)
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__ is True
+
+
 def test_a_header_value_with_a_control_character_is_refused_by_name_never_quoted():
     """A connection's header (or its bearer) holding a line break is refused naming the header, never its value."""
     iglobal = _module('IGlobal')

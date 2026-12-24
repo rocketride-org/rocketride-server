@@ -27,7 +27,8 @@ The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no Google service: a
 collection is recommended. Nothing here leaves the process. The node holds no
 key and no project: it fetches its Google connection's service account key
-when the pipeline starts and works in the project the key names, and a run
+when the pipeline starts and works in the connection's project (its Project
+ID, else the one its key names), and a run
 whose node has no connection is refused at start, naming the node.
 """
 
@@ -53,6 +54,6 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        # The project is the connection's key's, read at start: nothing of it is the node's to check here
+        # The project is the connection's, read at start: nothing of it is the node's to check here
         if not str(config.get('collection') or '').strip():
             warning('collection is recommended')

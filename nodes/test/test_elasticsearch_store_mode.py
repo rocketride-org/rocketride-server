@@ -58,12 +58,13 @@ def _begin_elasticsearch(monkeypatch, conn_config):
     Run _begin_elasticsearch on the resolved config with the store stood in; return the IGlobal.
 
     Every start asks the server for the node's Elasticsearch connection, so
-    ``server`` is a stand-in too.
+    ``server`` is a stand-in too, serving a connection to a local cluster.
     """
     glb = _Global.__new__(_Global)
     glb.glb = SimpleNamespace(logicalType='rocketride.elasticsearch', connConfig={})
     glb.IEndpoint = MagicMock()
     glb.server = MagicMock()
+    glb.server.credentials.return_value = SimpleNamespace(type='elasticsearch', fields={'url': 'http://localhost:9200'})
     stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
     stub.Store = MagicMock()
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)

@@ -201,12 +201,11 @@ def _fields(data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 #: The nodes whose scoped setting is configuration the node checks once, at its start (``beginGlobal``): the
-#: database a ClickHouse, ArangoDB or Neo4j node opens, its own or, left empty, the one its connection allows. Each
+#: database an ArangoDB or Neo4j node opens, its own or, left empty, the one its connection allows. Each
 #: with the connection fields its start needs to reach that check: a placeholder for every field would fail the
 #: start before it (a port that is no number, a password and a token at once). The ArangoDB endpoint is no URL, so
 #: the start the connection allows fails at once past its check, rather than retrying a refused connection.
 CHECKED_AT_START: Dict[str, Dict[str, Any]] = {
-    'db_clickhouse': {'host': 'clickhouse.example', 'port': 9000, 'user': 'scope-check', 'password': 'scope-check'},
     'graph_arango': {'endpoint': 'scope-check-endpoint', 'user': 'scope-check', 'password': 'scope-check'},
     'graph_neo4j': {'uri': 'neo4j+s://neo4j.example:7687', 'user': 'scope-check', 'password': 'scope-check'},
 }
@@ -510,7 +509,7 @@ def _is_database(glb: Any) -> bool:
 EXERCISES: List[Tuple[str, Callable[[Any], bool], Callable[[Any, ScopedSetting, str], None]]] = [
     ('chat', lambda glb: _chat_of(glb) is not None, _use_chat),
     ('store', _is_store, _use_store),
-    # Before the database base: ClickHouse is one, and opens its engine on the database its start checked
+    # Before the database base: a node built on it that checks its database at the start is exercised there
     ('start', lambda glb: getattr(type(glb), 'scope_check_node', None) in CHECKED_AT_START, _use_start),
     ('database', _is_database, _use_database),
     ('embedding', lambda glb: hasattr(glb.__dict__.get('embedding'), 'getVectorSize'), _use_embedding),

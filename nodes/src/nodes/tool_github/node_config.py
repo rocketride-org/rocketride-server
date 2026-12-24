@@ -42,7 +42,7 @@ import re
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
-from ai.common.utils import decode_data_url
+from ai.common.utils import ConnectionOrigin, ConnectionOriginError, decode_data_url
 
 from . import credentials, github_client
 
@@ -172,13 +172,16 @@ def read_api_url(value) -> str:
         value: The connection's ``apiUrl`` field.
 
     Returns:
-        The URL as ``https://<host>[:port][/path]``, no trailing slash.
+        The URL as ``https://<host>[:port][/path]``, no trailing slash, built
+        by the shared rule (``ConnectionOrigin``): the host lower-cased (a
+        non-ASCII host IDNA-encoded) and port 443 dropped, the path as written.
 
     Raises:
-        ValueError: The URL is empty, holds ``<REDACTED>``, a space or line
-            break, is not https, names no host, carries a login, a query or a
-            fragment, or has a ``.``, ``..`` or empty path segment. The message
-            never repeats the URL: one written with a login in it would show it.
+        ValueError: The URL is empty, holds ``<REDACTED>``, a space, line
+            break, backslash or control character, is not https, names no host
+            or port 0, carries a login, a query or a fragment, or has a ``.``,
+            ``..`` or empty path segment. The message never repeats the URL: one
+            written with a login in it would show it.
     """
     url = _text(value)
     _check_filled('API URL', url)
@@ -206,7 +209,12 @@ def read_api_url(value) -> str:
     path = parts.path.rstrip('/')
     if any(segment in ('', '.', '..') or '%' in segment for segment in path.split('/')[1:]):
         raise ValueError(wrong)
-    return f'https://{parts.netloc}{path}'
+    # The shared rule builds the result: the host urlsplit reads is not always the host requests sends the token
+    # to (a backslash, port 0 or a control character), and it refuses each of those
+    try:
+        return ConnectionOrigin.of(f'https://{parts.netloc}{path}').url
+    except ConnectionOriginError:
+        raise ValueError(wrong) from None
 
 
 def _read_app(app_id, private_key, installation_id) -> dict:

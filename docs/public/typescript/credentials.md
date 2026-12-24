@@ -272,8 +272,9 @@ await client.credentials.update(connectionId, { scopes: { model: '*' } });
   the one way to rename a connection, enable or disable it, or change what it
   allows. `scopes` replaces the map; it is never inside `fields` (that is refused
   as `fields.scopes`). `secretFields` sets the secret fields it names and keeps
-  the others; `clearSecretFields` removes optional ones. `status` is `'active'`
-  or `'disabled'`.
+  the others; `clearSecretFields` removes optional ones and, on a change of
+  credential mode, the old mode's held ones, a required one included. `status`
+  is `'active'` or `'disabled'`.
 - `delete(id)`: deletes the connection. A node that names it then finds the next
   one of that name: your home team's after your own, then the workspace's.
 - `test(id)`: no connection type has a test today. The call checks that the
@@ -570,8 +571,10 @@ status becomes `auth_required` and runs that name it are refused
 
 Their other modes hold a key of their own, which no one signs in for: a Google
 connection's `serviceAccount` mode holds a Google Cloud service account's key
-(`serviceAccount.serviceAccountKey`) and, for the Google Workspace nodes, the
-user it acts for (`serviceAccount.actAsUser`), and its `apiKey` mode a Gemini
+(`serviceAccount.serviceAccountKey`), optionally the Google Cloud project the
+Cloud nodes work in when it is not the key's (`serviceAccount.projectId`), and,
+for the Google Workspace nodes, the user it acts for
+(`serviceAccount.actAsUser`), and its `apiKey` mode a Gemini
 API key (`apiKey.apikey`); a Microsoft 365 connection's `app` mode holds an
 Entra app's tenant, client ID and secret (`app.tenantId`, `app.clientId`,
 `app.clientSecret`) and the one user it acts for (`app.userPrincipalName`).

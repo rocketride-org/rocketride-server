@@ -2,7 +2,8 @@
 Unit tests for the shared GCP credential resolver (core/gcp_auth.py).
 
 A node's credentials are always its connection's service account key, and its
-project the one the key names; the engine host's own identity is never used.
+project the connection's Project ID, else the one the key names; the engine
+host's own identity is never used.
 Pure logic, no server or live API needed:
 
     pytest nodes/test/core/test_gcp_auth.py -v
@@ -23,7 +24,7 @@ import pytest
 # core/ is a flat dir of engine-loaded modules (no __init__.py) and nodes/src is
 # not on pytest's pythonpath, so import the module by adding its dir to sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'core'))
-from gcp_auth import GCPAuthError, _DEFAULT_SCOPES, get_gcp_credentials  # noqa: E402
+from gcp_auth import GCPAuthError, _DEFAULT_SCOPES, connection_project, get_gcp_credentials  # noqa: E402
 
 _MISSING = object()
 
@@ -238,6 +239,57 @@ def test_the_project_is_the_one_the_key_names_or_none(mock_from_info, key, proje
     _creds, project_id = get_gcp_credentials(key)
 
     assert project_id == project
+
+
+@pytest.mark.parametrize(
+    ('fields', 'project'),
+    [
+        ({'projectId': '  project-b  '}, 'project-b'),
+        ({'projectId': ''}, 'project-a'),
+        ({'projectId': '   '}, 'project-a'),
+        ({'projectId': None}, 'project-a'),
+        ({}, 'project-a'),
+        ({'projectId': 'abcdef'}, 'abcdef'),
+        ({'projectId': 'a' * 30}, 'a' * 30),
+    ],
+    ids=['the connections, trimmed', 'empty', 'blank', 'null', 'absent', 'six characters', 'thirty characters'],
+)
+def test_the_project_is_the_connections_project_id_else_the_keys(fields, project):
+    assert connection_project(fields, 'project-a', 'Node') == project
+
+
+def test_with_no_project_id_and_none_in_the_key_there_is_no_project():
+    assert connection_project({'projectId': ''}, None, 'Node') is None
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        '..',
+        '.',
+        'project/b',
+        'projects/project-b',
+        '../project-b',
+        'Project-b',
+        '1project',
+        'project-',
+        'abcde',
+        'a' * 31,
+        'project b',
+        'project\nb',
+        'project_b',
+        'project.b',
+        'projéct-b',
+    ],
+)
+def test_a_project_id_that_is_not_a_google_project_id_is_refused_naming_the_field_not_the_value(value):
+    with pytest.raises(ValueError) as refused:
+        connection_project({'projectId': value}, 'project-a', 'Node')
+
+    assert str(refused.value).startswith(
+        "Node: the Google connection's Project ID (projectId) is not a Google Cloud project ID: "
+    )
+    assert value.strip() not in str(refused.value)
 
 
 def test_key_errors_do_not_require_google_auth():

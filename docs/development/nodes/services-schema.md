@@ -594,6 +594,9 @@ of one type may list different modes while they declare the identical form.
 The engine checks its shape when the service loads; the server checks that
 each name is a mode of the type, and refuses a connection in a mode the node
 does not list at validate, at start and when the node fetches the credential.
+A connection that states none of its type's modes (one saved before the type
+had modes) is refused for every node of the type, whether or not the node lists
+`credentialModes`: its owner saves it again with one.
 
 The forms lint (`scripts/lint-node-forms.py`) holds every form to these rules
 before a build does: `credential-mode`, `group`, `mode-field`, `mode-shadow`

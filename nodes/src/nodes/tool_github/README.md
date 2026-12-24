@@ -559,8 +559,10 @@ Enterprise Server. Every request starts there: the tools, the App's installation
 token mints, and the `graphql` tool, whose endpoint is found from it
 (`https://api.github.com/graphql`, or a GitHub Enterprise Server's
 `https://<host>/api/graphql`). The node takes an https URL with a host and an optional base
-path only: one that is not https, or carries a login, a query or a fragment, stops the
-pipeline at start, before anything is sent, with a message that never repeats the URL.
+path only: one that is not https, carries a login, a query or a fragment, or that the HTTP
+client could read as another host than it shows (a backslash, a control character, port 0),
+stops the pipeline at start, before anything is sent, with a message that never repeats the
+URL. The check is the shared connection-URL rule the MCP, HTTP request and Git nodes use.
 
 The API URL is where requests start, not a promise that request data stays on that host.
 The node follows a redirect the server answers with, but only to an `https` URL: a redirect

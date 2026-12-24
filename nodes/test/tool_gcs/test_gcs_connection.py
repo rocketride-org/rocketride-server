@@ -32,6 +32,9 @@ NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_gcs'
 #: The service account key of the node's connection, as the stand-in server serves it
 KEY = {'type': 'service_account', 'project_id': 'acme', 'client_email': 'reader@acme.example'}  # gitleaks:allow
 
+#: A key that names no project
+NO_PROJECT_KEY = {'type': 'service_account', 'client_email': 'reader@acme.example'}  # gitleaks:allow
+
 #: The buckets the connection lists: one by name, the rest by pattern
 BUCKETS = ('docs', 'team-*')
 
@@ -147,6 +150,53 @@ def test_the_client_is_built_on_the_project_the_key_names_or_on_none(gcs, monkey
         assert client.project == project
     finally:
         iglobal.endGlobal()
+
+
+def _project_server(key=KEY, **fields):
+    """The connection in its service account mode, ``fields`` (its Project ID) beside its key."""
+    return StandInServer(
+        {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(key), **fields}},
+        scopes={'google': {'bucketName': list(BUCKETS)}},
+    )
+
+
+@pytest.mark.parametrize(
+    ('key', 'project_id', 'project'),
+    [
+        (KEY, ' globex-data ', 'globex-data'),
+        (NO_PROJECT_KEY, 'globex-data', 'globex-data'),
+        (KEY, '', 'acme'),
+        (KEY, '  ', 'acme'),
+        (KEY, None, 'acme'),
+    ],
+    ids=['the connections over the keys', 'the connections when the key names none', 'empty', 'blank', 'null'],
+)
+def test_the_client_is_built_on_the_connections_project_id_else_the_keys(gcs, monkeypatch, key, project_id, project):
+    """A key of project A on a connection whose Project ID is B builds the client on B; empty, on A."""
+    iglobal = _iglobal(gcs, monkeypatch, _project_server(key, projectId=project_id))
+    iglobal.beginGlobal()
+    try:
+        [client] = _Client.built
+        assert client.project == project
+    finally:
+        iglobal.endGlobal()
+
+
+@pytest.mark.parametrize('value', ['..', 'globex/data', 'projects/globex-data', 'Globex', '9globex', 'globex-'])
+def test_a_project_id_that_is_not_a_google_project_id_is_refused_before_any_session(gcs, monkeypatch, value):
+    iglobal = _iglobal(gcs, monkeypatch, _project_server(projectId=value))
+    sessions = []
+    monkeypatch.setattr(gcs.IGlobal, 'own_session', lambda *args: sessions.append(args))
+
+    with pytest.raises(ValueError) as refused:
+        iglobal.beginGlobal()
+
+    assert str(refused.value) == (
+        "Google Cloud Storage: the Google connection's Project ID (projectId) is not a Google Cloud project ID: give "
+        '6 to 30 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen, or leave '
+        'it empty to use the project of the key'
+    )
+    assert (sessions, _Client.built) == ([], []), 'no session and no client is built'
 
 
 class _Recorder(requests.adapters.BaseAdapter):

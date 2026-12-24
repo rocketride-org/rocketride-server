@@ -217,19 +217,26 @@ class TestTheActingUserInThePath:
         assert urllib.parse.unquote(base) == f'/users/{guest}'
 
     def test_a_name_no_directory_writes_is_refused_before_anything_is_sent(self):
-        """A character that would leave the segment, or whitespace: the name is wrong, not the encoding."""
-        for name in (
-            'other@example.com/../admin@example.com',
-            'user@example.com?$select=id',
-            'user@example.com\\x',
-            'user @example.com',
-            'user@exa\nmple.com',
-            'user@example.com\x01',
+        """A character that would leave the segment, whitespace, or a dot segment: the name is wrong, not the encoding.
+
+        ``.`` and ``..`` hold no refused character, but as the whole segment they make ``/users/.`` and
+        ``/users/..``, which name no user.
+        """
+        for name, said in (
+            ('other@example.com/../admin@example.com', 'cannot hold'),
+            ('user@example.com?$select=id', 'cannot hold'),
+            ('user@example.com\\x', 'cannot hold'),
+            ('user @example.com', 'cannot hold'),
+            ('user@exa\nmple.com', 'cannot hold'),
+            ('user@example.com\x01', 'cannot hold'),
+            ('.', 'is not a user name'),
+            ('..', 'is not a user name'),
+            (' .. ', 'is not a user name'),
         ):
             try:
                 gc.acting_user(name)
             except ValueError as refusal:
-                assert 'cannot hold' in str(refusal), name
+                assert said in str(refusal), name
             else:
                 raise AssertionError(f'{name!r} was not refused')
 

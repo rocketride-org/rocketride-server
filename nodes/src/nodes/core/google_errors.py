@@ -88,8 +88,9 @@ _SEE_THE_LOG = 'the run log holds its message'
 #: Where the service account key is: the node's connection, never a setting of its own.
 _KEY_PLACE = 'the connection chosen for this node in Agent Connections'
 
-#: The project a call works in: the one the connection's service account key names, never a node setting.
-_KEY_PROJECT = "the project of the connection's service account key"
+#: The project a call works in: the connection's (its Project ID, else the one its service account key names), never
+#: a node setting.
+_KEY_PROJECT = "the connection's project (its Project ID, else the one its service account key names)"
 
 #: Google's answers that a retry cannot change: beneath a RetryError, one of these is the reason, not the timeout.
 _REFUSALS = ('key refused', 'sign-in refused', 'no credentials', 'permission denied', 'not found')

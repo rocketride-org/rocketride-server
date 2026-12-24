@@ -140,8 +140,13 @@ usual roots and the server's outbound CA, never instead of them. It is used only
 with a Cloud Storage endpoint. Other nodes on the connection ignore both.
 
 **The project** is not a node setting: the storage client is built on the
-project the connection's key names (its `project_id`), or on none when the key
-names none. None of the node's calls needs it, since a bucket's name is global.
+connection's project, its **Project ID** when it names one, else the one the
+key names (its `project_id`), or on none when neither names one. None of the
+node's calls needs it, since a bucket's name is global. A Project ID that is not
+a Google Cloud project ID (6 to 30 lowercase letters, digits and hyphens,
+starting with a letter and not ending with a hyphen) fails the start with
+"Google Cloud Storage: the Google connection's Project ID (projectId) is not a
+Google Cloud project ID: ...".
 
 ## Limitations
 

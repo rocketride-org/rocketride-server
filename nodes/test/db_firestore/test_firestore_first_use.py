@@ -11,8 +11,8 @@ database that does not exist. Each sentence names the cause and where to fix
 it, never a host, key or the SDK's text, which goes to the debug log only (its
 type and its text as the egress sanitizer leaves it, never raw) and stays on
 the raised error's cause. The node holds no key and no project (it reaches
-Firestore on a Google connection's service account, in the project its key
-names), so a refused key points to the connection chosen for it in Agent
+Firestore on a Google connection's service account, in the connection's
+project), so a refused key points to the connection chosen for it in Agent
 Connections, and so do the shared module's own words, which tool_vertex_search
 says too and which are tested here as the module's.
 
@@ -162,7 +162,8 @@ def errors():
 
 
 _NOT_FOUND = (
-    "the database does not exist: check the node's Database ID and the project of the connection's service account key"
+    "the database does not exist: check the node's Database ID and the connection's project (its Project ID, else "
+    'the one its service account key names)'
 )
 _REACH = "could not reach Google ({}): check this server's network access to Google Cloud"
 _SIGN_IN = (
@@ -235,9 +236,9 @@ _NO_CREDENTIALS = (
         (TransportError(_SECRET), _REACH.format('unreachable')),
         (
             PermissionDenied('Cloud Firestore API has not been used in project acme or it is disabled.'),
-            "Google refused access (permission denied): check the project of the connection's service account key "
-            "and the service account's roles in Google Cloud (Cloud Firestore API has not been used in project acme or it "
-            'is disabled.)',
+            "Google refused access (permission denied): check the connection's project (its Project ID, else the one "
+            "its service account key names) and the service account's roles in Google Cloud (Cloud Firestore API has "
+            'not been used in project acme or it is disabled.)',
         ),
         (NotFound(_SECRET), _NOT_FOUND),
         (
@@ -528,8 +529,8 @@ def test_a_key_that_names_no_project_is_refused_before_any_client(node_module, m
     with pytest.raises(RuntimeError) as raised:
         _start(monkeypatch, glb, _CONFIG, opened=opened, key=key)
     assert str(raised.value) == (
-        "Firestore: the connection's service account key names no Google Cloud project (its project_id): use the "
-        'key file Google Cloud gave for the service account'
+        'Firestore: the Google connection names no Google Cloud project: set its Project ID, or use the key file '
+        'Google Cloud gave for the service account, which names its project (project_id)'
     )
     assert opened == []
 

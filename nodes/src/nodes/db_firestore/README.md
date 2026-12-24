@@ -12,7 +12,7 @@ user-facing data.
 
 ## What it does
 
-The node opens a Firestore client against one database, in the project its connection's service account key names, when the pipeline starts and keeps it open for the run. It holds no key and no project: it fetches its Google connection's key when the pipeline starts (see Authentication). It has no data lanes and no invoke connections: its whole surface is two document operations offered to a connected agent. Reach for it when the work is document-at-a-time reads and writes against Firestore; it does not expose collection queries, listing, or deletes.
+The node opens a Firestore client against one database, in its connection's project, when the pipeline starts and keeps it open for the run. It holds no key and no project: it fetches its Google connection when the pipeline starts (see Authentication). It has no data lanes and no invoke connections: its whole surface is two document operations offered to a connected agent. Reach for it when the work is document-at-a-time reads and writes against Firestore; it does not expose collection queries, listing, or deletes.
 
 Configuration names a default collection, so an agent can be pointed at one collection and then call the tools without repeating it.
 
@@ -25,7 +25,7 @@ The registered tool names are the bare method names below; an agent catalog name
 | `get_document` | Fetch a single document by ID and return its fields. |
 | `set_document` | Create or merge a document from a JSON object. |
 
-`get_document` requires `document_id` and accepts an optional `collection`. It returns the document's fields as an object. A document that does not exist, an unconnected client, or a Firestore failure comes back as an object with a single `error` key rather than as a raised exception. A Firestore failure is one fixed sentence that names the cause and where to fix it ("Failed to get document: Firestore: the database does not exist: check the node's Database ID and the project of the connection's service account key"; a refused key or sign-in, which points to the connection chosen for the node in Agent Connections; permission denied, with Google's words; could not reach Google), never the SDK's text; a 4xx that is none of those carries Google's own message, one line with no URL or key.
+`get_document` requires `document_id` and accepts an optional `collection`. It returns the document's fields as an object. A document that does not exist, an unconnected client, or a Firestore failure comes back as an object with a single `error` key rather than as a raised exception. A Firestore failure is one fixed sentence that names the cause and where to fix it ("Failed to get document: Firestore: the database does not exist: check the node's Database ID and the connection's project (its Project ID, else the one its service account key names)"; a refused key or sign-in, which points to the connection chosen for the node in Agent Connections; permission denied, with Google's words; could not reach Google), never the SDK's text; a 4xx that is none of those carries Google's own message, one line with no URL or key.
 
 `set_document` requires `data`, a JSON object to store, and accepts optional `collection` and `document_id`. With a `document_id` it writes with merge semantics, so listed fields are updated and unlisted fields on an existing document are left alone. With no `document_id` Firestore generates one and the returned message names it. Both success and failure are returned as a plain sentence, so an agent should read the returned text to confirm the write.
 
@@ -33,7 +33,7 @@ For both functions, omitting `collection` falls back to the collection configure
 
 ## Configuration
 
-Choose the node's Google connection (see Authentication), then name the collection the agent should work in; the database ID only matters for projects with more than one Firestore database. Nothing else needs to be set for a single-database project. The project is not a node setting: it is the one the connection's service account key names.
+Choose the node's Google connection (see Authentication), then name the collection the agent should work in; the database ID only matters for projects with more than one Firestore database. Nothing else needs to be set for a single-database project. The project is not a node setting: it is the connection's (see Authentication).
 
 ### Collection
 
@@ -47,7 +47,7 @@ The Firestore database this node connects to, defaulting to `(default)`, which i
 
 ### Account variables
 
-No field names an account variable any more. Before the node moved to a connection, the Database ID and the Project ID (since removed: the project is the connection's key's) carried hints to `ROCKETRIDE_DB_FIRESTORE_DATABASE` and `ROCKETRIDE_DB_FIRESTORE_PROJECTID`: the node's settings showed each as its field's environment variable, and the integrations catalog an agent reads listed the node by the two variables, counted it ready when both were set, and offered a pipe `${...}` references to them. Both hints are gone: the catalog lists the node by its Firestore connection, and nothing suggests or wires the variables. The engine never read them unasked: a field took a variable's value only when the pipe held its `${...}` reference, and nothing fills one now: the Database ID is written in its field.
+No field names an account variable any more. Before the node moved to a connection, the Database ID and the Project ID (since removed: the project is the connection's) carried hints to `ROCKETRIDE_DB_FIRESTORE_DATABASE` and `ROCKETRIDE_DB_FIRESTORE_PROJECTID`: the node's settings showed each as its field's environment variable, and the integrations catalog an agent reads listed the node by the two variables, counted it ready when both were set, and offered a pipe `${...}` references to them. Both hints are gone: the catalog lists the node by its Firestore connection, and nothing suggests or wires the variables. The engine never read them unasked: a field took a variable's value only when the pipe held its `${...}` reference, and nothing fills one now: the Database ID is written in its field.
 
 ## Authentication
 
@@ -61,12 +61,20 @@ the pipeline starts and signs in with it, with the
 `https://www.googleapis.com/auth/datastore` scope. A connection that signs in as
 a person or holds a Gemini API key is refused for this node by the server.
 
-The project is the one the key names (its `project_id`), which Google Cloud
-writes into every key file it gives: the node reads and writes the Firestore
-database of that project, so each caller's own connection decides it. A start
-whose key names no project fails with "Firestore: the connection's service
-account key names no Google Cloud project (its project_id): use the key file
-Google Cloud gave for the service account". A pipeline started while the node names no connection is refused by the server before the engine
+The project is the connection's, so each caller's own connection decides it:
+the node reads and writes the Firestore database of that project. It is the
+connection's **Project ID** when it names one, else the one the key names (its
+`project_id`), which Google Cloud writes into every key file it gives. Leave the
+Project ID empty when the database is in the key's own project; set it when the
+service account works in another project, for example a key made in project A
+whose account holds its Firestore roles in project B: set the Project ID to B.
+A Project ID that is not a Google Cloud project ID (6 to 30 lowercase letters,
+digits and hyphens, starting with a letter and not ending with a hyphen) fails
+the start with "Firestore: the Google connection's Project ID (projectId) is
+not a Google Cloud project ID: ...", and a connection that names no project
+either way fails with "Firestore: the Google connection names no Google Cloud
+project: set its Project ID, or use the key file Google Cloud gave for the
+service account, which names its project (project_id)". A pipeline started while the node names no connection is refused by the server before the engine
 starts (`TASK_AUTH_REQUIRED`, "has no connection yet: pick one in its settings, or add one"), naming the node.
 
 The node makes only these calls: the start's collection listing, a document
@@ -94,8 +102,8 @@ own Google identity is not a connection, and a node no longer holds
 credentials: create a Google connection with a service account key instead.
 A run while the node names no connection is refused by the server before
 the engine starts, naming the node: choose a Google connection for it. Once
-one is chosen, the node's own start fetches the connection and takes the
-project its key names before it opens a client.
+one is chosen, the node's own start fetches the connection and takes its
+project before it opens a client.
 
 **The Firestore emulator is not reachable through a connection yet.** A
 Firestore node on a Google connection reaches `firestore.googleapis.com` only, and
@@ -107,7 +115,7 @@ plan row R483.
 
 Saving the node never contacts Google, opens a connection or reads a key; it
 checks the configuration's shape, warns when the collection is blank, and
-leaves the rest to the start (the key's project included).
+leaves the rest to the start (the connection's project included).
 
 ## Limitations
 
@@ -121,7 +129,7 @@ Firestore node on a Google connection reaches `firestore.googleapis.com` only.
 
 ### Startup probe
 
-After connecting, the node tries to read one entry from the project's collection listing as a connectivity check. Listing collections needs broader IAM than document reads and writes, so a refusal of access (or an unreachable service) here is logged as a warning and startup continues — a narrowly scoped service account that can only touch documents is a supported setup. A warning from this probe is therefore not by itself proof that the tools will fail. What no IAM role explains fails startup in one sentence: a key or a sign-in Google refuses (see Authentication), or a database that does not exist ("Firestore: the database does not exist: check the node's Database ID and the project of the connection's service account key").
+After connecting, the node tries to read one entry from the project's collection listing as a connectivity check. Listing collections needs broader IAM than document reads and writes, so a refusal of access (or an unreachable service) here is logged as a warning and startup continues — a narrowly scoped service account that can only touch documents is a supported setup. A warning from this probe is therefore not by itself proof that the tools will fail. What no IAM role explains fails startup in one sentence: a key or a sign-in Google refuses (see Authentication), or a database that does not exist ("Firestore: the database does not exist: check the node's Database ID and the connection's project (its Project ID, else the one its service account key names)").
 
 ### Missing dependency
 

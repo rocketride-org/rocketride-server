@@ -21,12 +21,20 @@
 		//	  sheetsAccess, docsAccess, calendarAccess), and the sign-in asks
 		//	  Google for exactly that.
 		//	- serviceAccount: a Google Cloud service account's JSON key, the
-		//	  Google Workspace user it acts for through its domain-wide
-		//	  delegation (the Workspace nodes only), and Cloud Storage's
-		//	  endpoint and its CA (the Cloud Storage node only). The endpoint
-		//	  and the user decide where the key's token is sent and whose data
-		//	  it reaches, so they are the connection owner's, never a node
-		//	  setting; a node that does not use one leaves it unused.
+		//	  Google Cloud project the Google Cloud nodes work in when it is
+		//	  not the key's own (Firestore, Cloud Storage and Vertex AI Vector
+		//	  Search), the Google Workspace user it acts for through its
+		//	  domain-wide delegation (the Workspace nodes only), and Cloud
+		//	  Storage's endpoint and its CA (the Cloud Storage node only). The
+		//	  endpoint and the user decide where the key's token is sent and
+		//	  whose data it reaches, so they are the connection owner's, never
+		//	  a node setting; a node that does not use one leaves it unused.
+		//	  The project is a fact of the account, so it is the connection's
+		//	  too, but it changes nothing of where the key or its token goes
+		//	  (Google's token endpoint and Google's own APIs, whatever the
+		//	  project), and the account's roles in Google Cloud bound what it
+		//	  reaches: it is no sending field ("sending": false), so changing
+		//	  it needs no key again.
 		//	- apiKey: a Gemini API key (Google AI Studio), for the Gemini
 		//	  model nodes.
 		//
@@ -43,7 +51,7 @@
 				},
 				"serviceAccount": {
 					"title": "Service account",
-					"properties": ["google.serviceAccountKey", "google.actAsUser", "google.storageEndpoint", "google.storageCaCertificate"]
+					"properties": ["google.serviceAccountKey", "google.projectId", "google.actAsUser", "google.storageEndpoint", "google.storageCaCertificate"]
 				},
 				"apiKey": {
 					"title": "API key",
@@ -61,10 +69,16 @@
 		"google.serviceAccountKey": {
 			"type": "string",
 			"title": "Service account key",
-			"description": "The JSON key file of a Google Cloud service account: its whole text, as Google downloads it. Nodes using this connection sign in with it for short-lived tokens when the pipeline starts, in the project the key names.",
+			"description": "The JSON key file of a Google Cloud service account: its whole text, as Google downloads it. Nodes using this connection sign in with it for short-lived tokens when the pipeline starts, in the project the key names unless the Project ID below names another.",
 			"format": "textarea",
 			"secret": true,
 			"required": true
+		},
+		"google.projectId": {
+			"type": "string",
+			"title": "Project ID (optional)",
+			"description": "Google Cloud nodes only (Firestore, Cloud Storage, Vertex AI Vector Search): the Google Cloud project they work in, such as my-data-project. Leave it empty to use the project of the key. Set it when the service account works in another project: one made in project A that holds its roles in project B. Other nodes ignore it.",
+			"sending": false
 		},
 		"google.actAsUser": {
 			"type": "string",

@@ -384,6 +384,26 @@ def test_a_database_the_connection_does_not_give_is_refused_before_any_driver(op
         'MATCH (n) CALL (n) { USE other MATCH (m) RETURN m } RETURN m',
         'UNWIND [1] AS x CALL { WITH x USE other MATCH (m) RETURN m } RETURN m',
         'UNWIND [1] AS x CALL {\n  WITH *\n  USE other MATCH (m) RETURN m\n} RETURN m',
+        # Valid Cypher a list of the clause's places missed: a graph in parentheses, options in any order, NEXT
+        # (Cypher 25), and a back-quoted name that the removal of literals turned into a space
+        'USE(other) MATCH (n) RETURN n',
+        'CALL () { USE(other) MATCH (n) RETURN n } RETURN n',
+        'PROFILE CYPHER 5 USE other MATCH (n) RETURN n',
+        'RETURN 1 AS x NEXT USE other MATCH (n) RETURN n',
+        'CALL { WITH `n` USE other MATCH (m) RETURN m } RETURN m',
+        # Other places, none of them listed by the rule: it reads only what touches the word
+        'WHEN true THEN USE other MATCH (n) RETURN n',
+        'MATCH (n) RETURN n UNION USE(other) MATCH (n) RETURN n',
+        'USE/* the archive */other MATCH (n) RETURN n',
+        'USE\tother MATCH (n) RETURN n',
+        'USE $db MATCH (n) RETURN n',
+        'USE ((other)) MATCH (n) RETURN n',
+        'USE `composite`.`other` MATCH (n) RETURN n',
+        "USE 'other' MATCH (n) RETURN n",
+        # A word as before the USE is an imported variable, not the keyword AS
+        'UNWIND [1] AS as CALL { WITH as USE other MATCH (m) RETURN m } RETURN m',
+        'UNWIND [1] AS as WITH 1 AS a, as CALL { WITH a, as USE other MATCH (m) RETURN m } RETURN m',
+        'UNWIND [1] AS x CALL { WITH x AS as USE other MATCH (m) RETURN m } RETURN m',
     ],
 )
 def test_a_statement_naming_its_database_is_refused_on_a_limited_connection(opened, query):
@@ -403,18 +423,39 @@ def test_a_statement_naming_its_database_is_refused_on_a_limited_connection(open
 @pytest.mark.parametrize(
     'query',
     [
+        # Data: a string, a comment, a back-quoted name
         'MATCH (n {use: "USE other"}) RETURN n.use',
+        "RETURN 'USE other' AS x",
+        'MATCH (n) // USE other\nRETURN n',
+        'MATCH (n) /* USE other */ RETURN n',
+        'MATCH (`use`:Person) RETURN `use` ORDER BY `use`',
+        # A name by what comes before it: . $ : ( or AS after an expression (each with a word after it, which
+        # alone would be refused)
+        'MATCH (n) RETURN n.use AS x',
+        'MATCH (n) WHERE n.name = $use RETURN n',
+        'MATCH (n) WHERE n:use RETURN n',
+        'MATCH ()-[r:use]->() RETURN r',
+        'MATCH (n) RETURN {k: use IS NULL}',
         'MATCH (use:Person) RETURN 1',
-        # A variable, alias or map key named use, where no query part starts
-        'MATCH (use:Person) RETURN use',
+        'WITH 1 AS x RETURN (use IS NULL)',
+        'MATCH (use) CALL (use) { RETURN 1 AS x } RETURN x',
         'MATCH (n) RETURN 1 AS use',
+        'MATCH (n) RETURN n.name AS use ORDER BY use',
+        'MATCH (n) RETURN count(*) AS use ORDER BY use',
+        'UNWIND [1] AS use RETURN 1',
+        'MATCH (n) RETURN {a: 1} AS use ORDER BY 1',
+        "RETURN 'x' AS use ORDER BY 1",
+        'RETURN 1 AS /* the alias */ use ORDER BY 1',
+        # A name by what comes after it: the end, or a sign no graph starts with
+        'MATCH (use:Person) RETURN use',
         'WITH 1 AS use RETURN use',
-        'MATCH (use:Person) WHERE use.age > 1 RETURN use ORDER BY use',
         'MATCH (n) RETURN n {use: n.name}',
         'MATCH (n) RETURN n { use : n.name }',
         'WITH 1 AS use MATCH (n) RETURN n { use }',
         'UNWIND [1] AS x CALL { WITH x UNWIND [x] AS use RETURN use } RETURN use',
-        'MATCH (use) RETURN use UNION MATCH (use) RETURN use',
+        'MATCH (use:Person) WHERE use.age > 1 RETURN use.name',
+        'WITH [1] AS use RETURN use[0], use + 1, use = [1]',
+        'MATCH (use) RETURN use; ',
     ],
 )
 def test_a_statement_with_use_only_as_data_or_a_name_is_not_refused(opened, query):
@@ -423,6 +464,28 @@ def test_a_statement_with_use_only_as_data_or_a_name_is_not_refused(opened, quer
     node.beginGlobal()
     try:
         node.check_databases(query)
+    finally:
+        node.endGlobal()
+
+
+@pytest.mark.parametrize(
+    'query',
+    [
+        'MATCH (use:Person) WHERE use.age > 1 RETURN use ORDER BY use',
+        'MATCH (use) RETURN use UNION MATCH (use) RETURN use',
+        'WITH 1 AS use WHERE use IS NOT NULL RETURN 1',
+        'WITH 1 AS as WITH as AS use RETURN use',
+    ],
+)
+def test_a_name_use_between_two_words_is_refused_in_doubt_and_back_quoted_it_passes(opened, query):
+    """Refuse when in doubt: ``use`` between two words reads as a clause; the message says to back-quote it."""
+    served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes={'neo4j': {'database': ['movies']}})
+    node = _unstarted(ON_CONNECTION, served)
+    node.beginGlobal()
+    try:
+        with pytest.raises(CredentialRefused, match='write a variable named use as `use`'):
+            node.check_databases(query)
+        node.check_databases(query.replace('use', '`use`'))
     finally:
         node.endGlobal()
 

@@ -652,28 +652,28 @@ A version without `uses` was made before the record existed: "not recorded", nev
 
 ### Sign-in connections
 
-Google (`google`, standard name `Google`) and Microsoft 365 (`microsoft`, standard name
-`Microsoft 365`) are sign-in connections. Their owner signs in on the connection screen; the grant
-is a secret field of the connection, and the accesses it covers are what the connection allows
-(the node's `gmailAccess`, `driveAccess`, `excelAccess`, ...). The grant is never in a pipeline
-file or a node setting. The server refreshes it; when the provider refuses it, the connection
-needs signing in again and runs naming it are refused `sign_in_needed`. Each signs in in its
-`user` credential mode (the grant is `user.grant`); a Microsoft 365 connection's other mode,
+A Google (`google`, standard name `Google`) or Microsoft 365 (`microsoft`, standard name
+`Microsoft 365`) connection in its `user` credential mode is a sign-in connection. Its owner
+signs in on the connection screen; the grant is a secret field of the connection, and the
+accesses it covers are what the connection allows (the node's `gmailAccess`, `driveAccess`,
+`excelAccess`, ...). The grant is never in a pipeline file or a node setting. The server
+refreshes it; when the provider refuses it, the connection needs signing in again and runs
+naming it are refused `sign_in_needed`. Each signs in in its `user` credential mode (the grant is `user.grant`); a Microsoft 365 connection's other mode,
 `app`, is an app registration (`tenantId`, `clientId`, `clientSecret` and the one user it acts
 for, `userPrincipalName`): OneDrive, Outlook Mail, Outlook Calendar and Word take either mode,
 Excel `user` alone. SharePoint's app registration stays its own type: `sharepoint` (`SharePoint app`).
 
 One kind of key is one type, whichever nodes use it, so a key is entered once. `google` is one
 type with three credential modes, which the connection states (`credentialMode`): `user` (a
-person's sign-in, above), `serviceAccount` (a service account's JSON key, and optionally the
-Google Workspace user it acts for through its domain-wide delegation, `actAsUser`, a field of the
+person's sign-in, above), `serviceAccount` (a service account's JSON key, optionally the Google
+Cloud project, `projectId`, which left empty is the key's own, and optionally the Google
+Workspace user it acts for through its domain-wide delegation, `actAsUser`, each a field of the
 connection) and `apiKey` (a Gemini API key). Each node takes the modes its block lists
 (`credentialModes`): Gmail, Google Drive, Docs, Calendar and Sheets take `user` and
 `serviceAccount` (one node per service, for runs with or without a person behind them);
 Firestore, Google Cloud Storage and Vertex AI Vector Search take `serviceAccount` (their project
-is the key's); the Gemini nodes take `apiKey`. A node that takes exactly one mode, other than the
-type's default mode, names its
-connection, by default, the standard name then that mode's title (`Google API key` for the Gemini
+is the connection's: its `projectId`, else the key's); the Gemini nodes take `apiKey`. A node
+that takes exactly one mode, other than the type's default mode, names its connection, by default, the standard name then that mode's title (`Google API key` for the Gemini
 nodes, `Google Service account` for Firestore, Cloud Storage and Vertex AI Vector Search); every
 other node names the bare standard name. `aws` (standard name `AWS`: `accessKeyId`,
 `secretAccessKey`, optional `sessionToken`, and the `region`) serves Amazon Bedrock. The C++ S3 sources (`aws`, `objstore`) keep their own `s3` type.
@@ -1158,8 +1158,9 @@ All three share the shape: `questions` in; `table`, `text`, `answers` out; an `l
 connection is REQUIRED (it crafts Cypher from the question). The database server's address
 and login are the node's connection's (`"connection": "FalkorDB"`, `"connection": "Neo4j"`):
 `graph_falkordb` takes `graph` and a `db_description`
-(describe the schema so the LLM writes good Cypher); `graph_neo4j` defaults
-`database: "neo4j"`; `rocketride_graph` takes no connection, only a `scope`
+(describe the schema so the LLM writes good Cypher); `graph_neo4j` takes a `database` with
+no default, one the connection allows (left empty, the one database the connection allows);
+`rocketride_graph` takes no connection, only a `scope`
 naming whose managed database it queries (ROCKETRIDE_COMPONENT_REFERENCE.md, "RocketRide Cloud
 Database Nodes"). It needs PostgreSQL with Apache AGE: RocketRide Cloud, or a self-hosted
 server with `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` set; without them every call is

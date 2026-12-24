@@ -27,19 +27,59 @@
 Google Cloud credentials for a node: the service account key its Google connection holds.
 
 The key is never a node setting: the node fetches its connection and hands the key's text here, and the project
-is the one the key names. The engine host's own identity (Application Default Credentials) is never used: a node
-always signs in with its connection's key.
+is the connection's (:func:`connection_project`): its Project ID when it names one, else the one the key names.
+The engine host's own identity (Application Default Credentials) is never used: a node always signs in with its
+connection's key.
 """
 
 import importlib.util
 import json
-from typing import Any, Optional, Tuple
+import re
+from typing import Any, Mapping, Optional, Tuple
 
 #: Why a service-account key that is not a JSON object is refused. Fixed, it names no value.
 SERVICE_ACCOUNT_KEY_NOT_AN_OBJECT = (
     "The connection's service account key is not a JSON object: paste the key file Google Cloud gave for the "
     'service account, its whole text.'
 )
+
+#: A Google Cloud project ID as Google forms one: 6 to 30 lowercase letters, digits and hyphens, starting with a
+#: letter and not ending with a hyphen. The nodes write it into a resource path or a URL (projects/<id>/...), so
+#: nothing else ("..", a slash) may reach them.
+PROJECT_ID = re.compile(r'[a-z][a-z0-9-]{4,28}[a-z0-9]')
+
+
+def connection_project(fields: Mapping[str, Any], key_project: Optional[str], title: str) -> Optional[str]:
+    """
+    The project a Google Cloud node works in: the connection's Project ID when it names one, else the key's.
+
+    A service account made in one project often holds its roles in another, so the connection may name the
+    project the nodes work in (``projectId``, a field of its ``serviceAccount`` mode); left empty, it is the one
+    the key names. It is the connection's, never a node setting.
+
+    Args:
+        fields: The connection's fields, flat by short name (``projectId`` among them).
+        key_project: The project the connection's key names (its ``project_id``, trimmed), or None.
+        title: The node's title, which starts the refusal.
+
+    Returns:
+        The connection's Project ID, trimmed, when it names one; else ``key_project``.
+
+    Raises:
+        ValueError: The connection's Project ID is not a Google Cloud project ID (:data:`PROJECT_ID`); the
+            refusal names the field, never the value.
+    """
+    own = str(fields.get('projectId') or '').strip()
+    if not own:
+        return key_project
+    if not PROJECT_ID.fullmatch(own):
+        raise ValueError(
+            f"{title}: the Google connection's Project ID (projectId) is not a Google Cloud project ID: give 6 to 30 "
+            'lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen, or leave it '
+            'empty to use the project of the key'
+        )
+    return own
+
 
 # Default scope when callers omit one. Service-account credentials require an
 # explicit scope set; without it google-auth leaves requires_scopes=True and

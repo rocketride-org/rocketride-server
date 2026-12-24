@@ -477,7 +477,7 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 					<React.Fragment key={db.id}>
 						{renderRow(db, {
 							active: endpointKeyForDatabase(db) === activeKey,
-							title: db.mode === 'pipeline' ? `${db.name} — pipeline: ${db.pipelineName}` : `${db.name} — ${db.connection.name} · ${db.database}`,
+							title: db.mode === 'pipeline' ? `${db.name} — pipeline: ${db.pipelineName}` : `${db.name} — ${db.connection.name}${db.database ? ` · ${db.database}` : ''}`,
 							onOpen: () => openDatabase(db),
 							actions: renderRowActions(
 								db,

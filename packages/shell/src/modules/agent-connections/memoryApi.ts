@@ -167,17 +167,23 @@ function secretsProblem(secrets: Record<string, unknown>): string | null {
 
 /**
  * What is wrong with the secret fields an update removes, by the server's rule:
- * each is a secret field the type declares, and none is required.
+ * each is a secret field the type declares, and none is required. A field of a
+ * credential mode is required only of a connection in that mode: one that
+ * moves to another mode removes the old mode's key.
  *
  * @param type - The type, or undefined when the server serves none of that name.
  * @param kind - The type's name.
  * @param cleared - The names removed.
+ * @param fields - The non-secret fields the connection will hold: the mode it will state (else the selector's default).
  * @returns The refusal, or null.
  */
-function clearedProblem(type: IConnectionType | undefined, kind: string, cleared: readonly string[]): string | null {
+function clearedProblem(type: IConnectionType | undefined, kind: string, cleared: readonly string[], fields: Record<string, unknown> = {}): string | null {
 	if (!type?.fields) return `${kind} is no credential type this server serves`;
 	const sealed = new Map<string, boolean>();
-	for (const entry of flattenLeaves(type.fields)) if (isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2') sealed.set(entry.path, isFlagged(entry.property, 'required'));
+	const leaves = flattenLeaves(type.fields);
+	const selectors = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const chosen = (entry: (typeof leaves)[number]): boolean => entry.under.every(([selector, branch]) => (fields[selector] ?? selectors.get(selector)) === branch);
+	for (const entry of leaves) if (isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2') sealed.set(entry.path, isFlagged(entry.property, 'required') && chosen(entry));
 	const unknown = cleared.filter((name) => !sealed.has(name)).sort();
 	if (unknown.length > 0) return `clearSecretFields names ${unknown.join(', ')}: no secret field of a ${kind} connection, which takes ${[...sealed.keys()].join(', ') || 'none'}`;
 	const required = cleared.filter((name) => sealed.get(name)).sort();
@@ -420,7 +426,7 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 
 			// Step 2: only a connection the caller may change; the fields sent are the type's
 			const row = writable(connectionId);
-			const clearRefusal = cleared !== undefined ? clearedProblem(typeOf(row.connection.type), row.connection.type, cleared) : null;
+			const clearRefusal = cleared !== undefined ? clearedProblem(typeOf(row.connection.type), row.connection.type, cleared, changes.fields ?? row.connection.fields) : null;
 			if (clearRefusal) throw new Error(clearRefusal);
 			const kept = Object.fromEntries(Object.entries(row.secrets).filter(([name]) => !(cleared ?? []).includes(name)));
 			const secretsAfter = changes.secretFields !== undefined || cleared !== undefined ? { ...kept, ...(changes.secretFields ?? {}) } : row.secrets;

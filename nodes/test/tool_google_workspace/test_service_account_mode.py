@@ -117,6 +117,7 @@ def test_the_google_form_holds_the_user_to_act_for_in_its_service_account_mode()
     assert modes['user']['properties'] == ['google.grant']
     assert modes['serviceAccount']['properties'] == [
         'google.serviceAccountKey',
+        'google.projectId',
         'google.actAsUser',
         'google.storageEndpoint',
         'google.storageCaCertificate',

@@ -25,7 +25,9 @@ connection has a default name (``keyring.default_connection_name``): the
 standard name, or for a node that takes exactly one of its type's credential
 modes the standard name then that mode's title (``Google API key``). A node is
 ready when the caller's lookup of that name finds an active connection of
-its type in a credential mode the node takes. That is read from one unfiltered
+its type in a credential mode the node takes (any of its type's for a node that
+lists none, so a connection stating none of them, one saved before its type had
+modes, makes no node ready). That is read from one unfiltered
 `client.credentials.list`, whose ``used`` says which rows the caller's own
 lookup of their name finds:
 
@@ -456,6 +458,23 @@ def default_name(spec: Integration, connections: Optional[Connections] = None) -
         return None
 
 
+def _type_modes(fields: Any) -> tuple:
+    """
+    A type's credential modes, read from its fields as the ``types`` answer gives them: its selector's branches.
+
+    Args:
+        fields: The type's resolved fields; None when the answer gave none.
+
+    Returns:
+        The modes in declaration order; none for a type with no selector, or fields that were not read.
+    """
+    for prop in fields or ():
+        if isinstance(prop, Mapping) and MODE_FIELD in (prop.get('path'), prop.get('name')):
+            branches = prop.get('enum')
+            return tuple(str(mode) for mode in branches) if isinstance(branches, Mapping) else ()
+    return ()
+
+
 def _evaluate_connection(spec: Integration, connections: Optional[Connections]) -> dict:
     """The readiness of a node that runs on a keyring connection, by its default connection name."""
     rows: tuple = ()
@@ -468,12 +487,13 @@ def _evaluate_connection(spec: Integration, connections: Optional[Connections]) 
         status = UNCONFIRMED
     else:
         wanted = None if name is None else name_key(name)
-        # The connection the name finds counts only in a credential mode the node takes: a run refuses another
+        # The connection the name finds counts only in a credential mode the node takes, every mode of its type when
+        # it lists none: a run refuses another, and one stating none of its type's (saved before the type had modes)
+        taken = spec.credential_modes or _type_modes(connections.fields.get(spec.connection))
         rows = tuple(
             row
             for row in connections.found[spec.connection]
-            if name_key(row['name']) == wanted
-            and (not spec.credential_modes or connections.modes.get(row['id']) in spec.credential_modes)
+            if name_key(row['name']) == wanted and (not taken or connections.modes.get(row['id']) in taken)
         )
         if not rows:
             status = AVAILABLE

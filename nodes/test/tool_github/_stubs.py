@@ -15,7 +15,8 @@ imported earlier, so file order does not matter.
 ``ai.common.utils.decode_data_url`` and the tool-argument validators the node uses
 (``normalize_tool_input``, ``require_str``, ``require_int``, ``optional_str``,
 ``optional_int``, ``optional_bool``, ``int_arg``) are the real helpers loaded from source: the node's PEM handling and input validation must match
-what the engine does, not a copy of it.
+what the engine does, not a copy of it. So are ``no_cookie_session`` and ``ConnectionOrigin`` (with its error),
+the rule the connection's API URL is checked by.
 """
 
 from __future__ import annotations
@@ -273,6 +274,11 @@ def install_stubs(node_config: dict | None = None) -> None:
     # returning a plain session would read the environment and carry a cookie through a redirect,
     # which is what the node moved off, so the tests of that would pass on the old behaviour
     mod_ai_common_utils.no_cookie_session = _load_real_no_env_http().no_cookie_session
+    # The REAL connection-URL rule: the API URL check builds its result with it, so a stand-in would
+    # decide which addresses the token may go to
+    connection_origin = real_utils('connection_origin')
+    mod_ai_common_utils.ConnectionOrigin = connection_origin.ConnectionOrigin
+    mod_ai_common_utils.ConnectionOriginError = connection_origin.ConnectionOriginError
     sys.modules['ai.common.utils'] = mod_ai_common_utils
 
 

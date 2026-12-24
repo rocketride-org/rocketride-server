@@ -168,8 +168,8 @@ CONNECTION_DISABLED = 'connection_disabled'
 SIGN_IN_NEEDED = 'sign_in_needed'
 #: The connection the name finds does not allow the value the node stores for a scoped setting
 NOT_ALLOWED = 'not_allowed'
-#: The connection the name finds is for another value than the node's own (``matches``), or is in a credential
-#: mode the node does not take (``credentialModes``)
+#: The connection the name finds is for another value than the node's own (``matches``), is in a credential
+#: mode the node does not take (``credentialModes``), or states none of its type's modes
 CONNECTION_MISMATCH = 'connection_mismatch'
 #: The server has no keyring, its keyring is switched off (``KeyringOff``), or it did not answer
 NO_KEYRING = 'no_keyring'
@@ -205,6 +205,10 @@ UNAVAILABLE_TEXT = 'the node has no connection of this type in this run'
 
 #: What a refusal says when the server has no keyring
 NO_KEYRING_TEXT = 'no keyring on this server'
+
+#: What a start and a credential fetch say of a connection of a type with credential modes that states none of
+#: them (one saved before the type had modes), after the words naming it: its owner saves it again
+NO_MODE_TEXT = 'states no credential mode: save it again with one'
 
 #: Whose a connection is, as a sentence names it, by the level that owns it.
 _WHOSE = {'user': 'yours', 'team': "your team's", 'org': "the organization's"}
@@ -648,14 +652,30 @@ class Mismatch:
     wanted: str
 
 
+def _type_modes(kind: str) -> Tuple[str, ...]:
+    """
+    A credential type's credential modes, as the engine declares them.
+
+    Args:
+        kind: The type's name.
+
+    Returns:
+        Its modes in declaration order; none for a type with no modes, or one this process does not know.
+    """
+    return tuple(getattr(credential_types().get(kind), 'modes', None) or ())
+
+
 def match_problem(decl: CredentialDecl, account: AccountRef, config: Mapping[str, Any]) -> Optional[Mismatch]:
     """
     How the connection a node's name finds differs from the value its config names (``matches``), or None.
 
     A connection whose credential mode is none of those the node takes
-    (``credentialModes``) differs first: its field is the mode, its wanted
-    value the connection's mode and its held value the modes the node takes.
-    Each pair compares the connection's field with the node config's value at
+    (``credentialModes``; a node that lists none takes every mode of its
+    type) differs first: its field is the mode, its wanted value the
+    connection's mode and its held value the modes the node takes. So a
+    connection of a type with modes that states none of them (one saved
+    before the type had modes) differs for every node of the type, as its
+    fetch refuses it. Each pair compares the connection's field with the node config's value at
     its path. A side that holds no text is not compared: the node refuses a
     missing value itself, and a connection saved before its type had the
     field is the type's to require. A mismatch refuses the node; the lookup
@@ -669,11 +689,13 @@ def match_problem(decl: CredentialDecl, account: AccountRef, config: Mapping[str
     Returns:
         The first pair that differs, or None when every pair agrees.
     """
-    # A connection in a credential mode the node does not take: the node's own value is the modes it takes
-    if decl.credential_modes:
+    # A connection in a credential mode the node does not take: the node's own value is the modes it takes, every
+    # mode of its type when it lists none
+    taken = decl.credential_modes or _type_modes(decl.type)
+    if taken:
         mode = (account.fields or {}).get(MODE_FIELD)
-        if mode not in decl.credential_modes:
-            return Mismatch(MODE_FIELD, '', ' or '.join(decl.credential_modes), str(mode or ''))
+        if mode not in taken:
+            return Mismatch(MODE_FIELD, '', ' or '.join(taken), str(mode or ''))
     for field_name, path in decl.matches:
         wanted = (account.fields or {}).get(field_name)
         held = _config_value(config, path)
@@ -1219,6 +1241,24 @@ def _lacking(lacks: Sequence[Mapping[str, Any]]) -> str:
     return ', '.join(words)
 
 
+def _no_mode(decl: CredentialDecl, mismatch: Mismatch) -> bool:
+    """
+    Whether a connection that differs by its credential mode states none of its type's: none, or one the type lacks.
+
+    Args:
+        decl: The node's declaration.
+        mismatch: How the connection differs: by its mode (``MODE_FIELD``), its wanted value the mode it states.
+
+    Returns:
+        True when its owner must save it again with a mode, rather than pick a connection in a mode the node takes;
+        a mode stated where the type's modes are not known here is read as one of them.
+    """
+    if not mismatch.wanted:
+        return True
+    modes = _type_modes(decl.type)
+    return bool(modes) and mismatch.wanted not in modes
+
+
 def missing_text(
     decl: CredentialDecl,
     reason: str,
@@ -1263,7 +1303,11 @@ def missing_text(
         what = _lacking(lacks) if shown else 'everything the node needs'
         sentence = f'{name} ({whose}) does not allow {what}'
     elif reason == CONNECTION_MISMATCH and mismatch is not None and mismatch.field == MODE_FIELD:
-        sentence = f'{name} ({whose}) is not in a credential mode this node takes ({mismatch.held})'
+        # A connection stating none of its type's modes is saved again with one; one in another mode is replaced
+        if _no_mode(decl, mismatch):
+            sentence = f'{name} ({whose}) {NO_MODE_TEXT}'
+        else:
+            sentence = f'{name} ({whose}) is not in a credential mode this node takes ({mismatch.held})'
     elif reason == CONNECTION_MISMATCH and mismatch is not None and shown:
         sentence = f'{name} ({whose}) is for the {mismatch.field} "{mismatch.wanted}", not "{mismatch.held}"'
     elif reason == CONNECTION_MISMATCH and mismatch is not None:

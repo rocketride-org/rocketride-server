@@ -91,7 +91,8 @@ def test_the_service_always_takes_an_arangodb_connection():
     # A "oneOf" cannot say "neither": a server with no password is the No password switch, set on purpose
     assert 'oneOf' not in block
     # The database is a scoped setting with no default: the connection narrows it and gives it when it is empty
-    assert block['scopes'] == [{'field': 'database'}]
+    # The name goes unquoted into the URL path (/_db/<name>/): one segment, so no pattern admits a "/"
+    assert block['scopes'] == [{'field': 'database', 'segment': True}]
     definitions = services['propertyDefinitions']
     assert 'default' not in definitions['arangodb.database']
     assert not definitions['arangodb.database'].get('required')
@@ -369,6 +370,54 @@ def test_a_database_the_connection_does_not_give_is_refused_before_anything_is_s
 
     assert refused.value.code == 'not_allowed'
     assert wire.sent == [] and glb.client is None and glb.connection is None
+
+
+def _segments() -> dict:
+    """The scoped settings the service declares one URL path segment, as the server names them to the node."""
+    scopes = _services()['credentials']['scopes']
+    return {'arangodb': [scope['field'] for scope in scopes if scope.get('segment') is True]}
+
+
+def test_a_database_a_pattern_allows_only_by_leaving_its_segment_is_refused_before_anything_is_sent(
+    node,  # noqa: F811
+    wire,  # noqa: F811
+    monkeypatch,
+):
+    """Red on the scope without ``"segment": true``: ``tenant-*`` took ``tenant-a/../secret``.
+
+    python-arango puts the name into the URL path unquoted, so the request went to ``/_db/secret/`` with the
+    connection's login.
+    """
+    served = StandInServer(
+        {'arangodb': {'endpoint': REMOTE, 'password': PASSWORD}},
+        scopes={'arangodb': {'database': ['tenant-*']}},
+        segments=_segments(),
+        names={'arangodb': 'Arango prod'},
+    )
+    glb = _unstarted(node, monkeypatch, served, database='tenant-a/../secret')
+
+    with pytest.raises(CredentialRefused, match='^Arango prod .*does not allow') as refused:
+        glb.beginGlobal()
+
+    assert refused.value.code == 'not_allowed'
+    assert wire.sent == [] and glb.client is None and glb.connection is None
+
+
+def test_a_database_the_pattern_allows_is_opened(node, wire, monkeypatch):  # noqa: F811
+    served = StandInServer(
+        {'arangodb': {'endpoint': REMOTE, 'password': PASSWORD}},
+        scopes={'arangodb': {'database': ['tenant-*']}},
+        segments=_segments(),
+    )
+    glb = _unstarted(node, monkeypatch, served, database='tenant-a')
+    glb.beginGlobal()
+    try:
+        assert glb.database == 'tenant-a'
+        assert wire.sent and all(
+            '/_db/tenant-a/' in sent.request.url for sent in wire.sent if '/_db/' in sent.request.url
+        )
+    finally:
+        glb.endGlobal()
 
 
 # ==== Plain http ==========================================================================

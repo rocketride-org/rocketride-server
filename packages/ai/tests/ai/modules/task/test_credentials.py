@@ -2030,6 +2030,83 @@ async def test_a_lookup_finding_a_connection_in_a_mode_the_node_does_not_take_re
     assert found.row_id == JWT_ROW.row_id
 
 
+#: The sentence a connection of a type with modes that states none of them is refused with, at a start and a fetch.
+NO_MODE = 'work (yours) states no credential mode: save it again with one'
+
+
+@pytest.fixture
+def shipped_types(monkeypatch):
+    """The start reads the shipped types (GitHub's pat or app, Google's user, serviceAccount or apiKey)."""
+    from ai.modules.task import task_credentials
+
+    from ...credentials.types_fixture import fixture_types
+
+    table = fixture_types()
+    monkeypatch.setattr(task_credentials, 'credential_types', lambda: table)
+    return table
+
+
+#: GitHub connections saved before the type had modes (no mode), with one the type does not have, and in its pat mode.
+GITHUB_NO_MODE = AccountRef('row-g', 'user', 'github', WORK, '', {'apiUrl': 'https://api.github.com'}, {})
+GITHUB_ODD_MODE = dataclasses.replace(GITHUB_NO_MODE, fields={**GITHUB_NO_MODE.fields, 'credentialMode': 'oauth'})
+GITHUB_PAT = dataclasses.replace(GITHUB_NO_MODE, fields={**GITHUB_NO_MODE.fields, 'credentialMode': 'pat'})
+
+#: A Google connection saved before the type had modes: it states none.
+GOOGLE_NO_MODE = AccountRef('row-o', 'user', 'google', WORK, '', {}, {})
+
+
+def test_a_node_listing_no_modes_takes_every_mode_of_its_type_and_no_connection_stating_none(shipped_types):
+    """A node with no ``credentialModes`` is compared with every mode of its type: a connection in none differs."""
+    github = CredentialDecl('github')
+    every = ' or '.join(shipped_types.get('github').modes)
+
+    assert match_problem(github, GITHUB_NO_MODE, {}) == Mismatch('credentialMode', '', every, '')
+    assert match_problem(github, GITHUB_ODD_MODE, {}) == Mismatch('credentialMode', '', every, 'oauth')
+    assert match_problem(github, GITHUB_PAT, {}) is None
+    # A type with no modes asks no mode of its connection
+    assert match_problem(CredentialDecl('qdrant'), ROW, {}) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'decl, row',
+    [
+        (CredentialDecl('github'), GITHUB_NO_MODE),
+        (CredentialDecl('github'), GITHUB_ODD_MODE),
+        (CredentialDecl('google', credential_modes=('user', 'serviceAccount')), GOOGLE_NO_MODE),
+    ],
+    ids=['a node listing no modes', 'a mode the type does not have', 'a node listing modes'],
+)
+async def test_a_lookup_finding_a_connection_that_states_no_mode_refuses_it_saying_to_save_it_again(
+    keyring, shipped_types, decl, row
+):
+    """``connection_mismatch``, in the fetch's own words: the owner saves the connection again with a mode."""
+    keyring.rows = {row.row_id: row}
+
+    with pytest.raises(CredentialMissing) as refused:
+        await look_up('node_1', decl, {'connection': WORK}, None, org_id=ORG, levels=(('user', USER),))
+
+    assert (refused.value.code, refused.value.entry['reason']) == (CONNECTION_MISMATCH, CONNECTION_MISMATCH)
+    assert refused.value.entry['text'] == NO_MODE
+    # One text, the fetch's (node_credentials) and the start's
+    from ai.modules.task.task_credentials import NO_MODE_TEXT
+
+    assert NO_MODE == f'work (yours) {NO_MODE_TEXT}'
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_finding_a_connection_in_a_mode_of_its_type_hands_it_to_a_node_listing_none(
+    keyring, shipped_types
+):
+    keyring.rows = {GITHUB_PAT.row_id: GITHUB_PAT}
+
+    found = await look_up(
+        'node_1', CredentialDecl('github'), {'connection': WORK}, None, org_id=ORG, levels=(('user', USER),)
+    )
+
+    assert found.row_id == GITHUB_PAT.row_id
+
+
 @pytest.fixture
 def matched(stores, monkeypatch):
     """STORE's block names its collection as the connection's url (any non-secret field serves the test)."""

@@ -94,7 +94,9 @@ them), and is refused when the connection will send it elsewhere, checked
 again inside the keyring's write: a member who moved the connection after the
 form loaded never receives its owner's next key (plant and wait). An update
 carrying a key answers where it goes (``sendingTo``), and one moving a sending
-field is recorded by field name.
+field is recorded by field name. A sending field of a credential mode other
+than the connection's, its default included, is no place its key goes: a
+change of mode compares the row in its old mode with the new fields in theirs.
 
 A saved connection whose fields ask for something its node will not do
 answers ``warnings`` beside it, one sentence each; the save stands and
@@ -1043,12 +1045,14 @@ def _key_guard(
     ``key_guard``), on the row it holds then. Its sending fields are its
     type's ``credential_types.sending_fields`` (every non-secret field but
     one declaring ``"sending": false``), with their declared defaults, so a form that sends a
-    default the row never stored moves nothing.
+    default the row never stored moves nothing. A field's value or default counts only in the
+    connection's own credential mode (``KeyGuard``): the row's in the mode it states, the update's
+    in the mode its fields state.
 
     Args:
         kind: The credential type.
-        stored: The fields the update writes, trimmed as it keeps them
-            (``{}`` for none, to read where a row's key goes).
+        stored: The fields the update writes, trimmed as it keeps them, the credential mode they
+            state among them (``{}`` for none, to read where a row's key goes).
         writes_fields: Whether the update writes fields.
 
     Returns:
@@ -1069,6 +1073,7 @@ def _key_guard(
         sending=names,
         defaults=tuple((name, defaults.get(name)) for name in names),
         stored=tuple((name, stored.get(name)) for name in names),
+        mode=stored.get(MODE_FIELD),
         writes_fields=writes_fields,
     )
 
@@ -2216,7 +2221,8 @@ class CredentialsCommands(DAPConn):
             The credential as it is now, as ``list`` shows it; for an
             update carrying a new key, also ``sendingTo``: where that key
             goes, each plain sending field's value as a node reads it
-            (``{"url": "https://..."}``), never a secret.
+            (``{"url": "https://..."}``), those of its own credential mode
+            alone, never a secret.
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not

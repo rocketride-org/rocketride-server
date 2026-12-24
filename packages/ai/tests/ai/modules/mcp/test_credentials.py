@@ -751,6 +751,18 @@ async def test_a_node_taking_several_modes_or_every_one_is_ready_on_the_bare_sta
         assert (state['status'], state['connectionName']) == (creds.CONNECTED, 'Google'), spec.credential_modes
 
 
+@pytest.mark.parametrize('mode', [None, '', 'oauth'], ids=['no mode', 'an empty mode', 'a mode the type does not have'])
+async def test_a_connection_stating_none_of_its_types_modes_makes_no_node_ready(mode):
+    # One saved before its type had modes: a run refuses it until its owner saves it again with one, so it is not
+    # connected, for a node listing no modes (every one of the type's) as for one listing some
+    keyring = _ModedKeyring(records=[_google('Google', mode)])
+    connections = await creds.fetch_connections(keyring, ['google'])
+
+    for spec in (_gemini(()), _gemini(('user', 'apiKey'))):
+        state = creds.evaluate(spec, connections)
+        assert (state['status'], state['connections']) == (creds.AVAILABLE, []), spec.credential_modes
+
+
 def test_a_node_taking_one_mode_has_no_default_name_until_its_types_form_is_read():
     # The mode's title is read from the type's form, so none is named rather than the wrong one
     spec = _gemini()

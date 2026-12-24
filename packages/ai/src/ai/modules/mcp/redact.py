@@ -11,7 +11,9 @@ reaches database, connection and probe functions whose failures can echo a conne
   ``"name": "value"`` in JSON or a dict. ``name: value`` counts when the name or the value is
   quoted, or the name is ``Authorization``, so prose such as "send needs a token: call use
   first" is left alone. Names that are also ordinary words in errors (``code``, ``state``,
-  ``key``, ``auth``, ...) count only as a URL query parameter (after ``?`` or ``&``);
+  ``key``, ``auth``, ...) count only as a URL query parameter (after ``?`` or ``&``). A dotted
+  name counts when its part after the last dot does, so a connection's stored name of a
+  credential mode's field (``user.grant``, ``stdio.env``) counts as its short name does;
 * the ``user:password@`` part of a URL, and the token of a ``/task/fetch/<token>`` path;
 * ``Bearer <token>``, a JWT, a PEM private key, and keys by their shape: RocketRide ``rr_`` and
   ``rrr_``, OpenAI and Anthropic ``sk-``, AWS ``AKIA``/``ASIA``, GitHub, Slack and Google.
@@ -85,6 +87,16 @@ _SHAPES = re.compile(
 
 
 def _sensitive(name: str, before: str) -> bool:
+    """Whether ``name`` names a credential; ``before`` is the character in front of it ('' at the start).
+
+    A connection stores a credential mode's field as ``<mode>.<name>`` (``user.grant``,
+    ``streamableHttp.headers``), so a dotted name is also read by its part after the last dot.
+    """
+    return _sensitive_name(name, before) or ('.' in name and _sensitive_name(name.rsplit('.', 1)[-1], before))
+
+
+def _sensitive_name(name: str, before: str) -> bool:
+    """Whether ``name``, read whole, is one of the credential names or ends in one of their endings."""
     canonical = re.sub(r'[^a-z0-9]', '', name.lower())
     if canonical in _PROSE_NAMES:
         return before in '?&' and before != ''

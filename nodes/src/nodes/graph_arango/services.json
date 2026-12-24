@@ -183,13 +183,15 @@
 	//		the login only to the connection's endpoint; the Database name stays
 	//		the node's. The connection says which databases it may reach
 	//		(scopes): the node's database must be one of them, and a node that
-	//		names none takes the one database the connection allows.
+	//		names none takes the one database the connection allows. The name
+	//		goes unquoted into the URL path (/_db/<name>/), so it is one path
+	//		segment ("segment": true): no pattern admits a name holding /.
 	//
 	"credentials": {
 		"type": "arangodb",
 		"label": "ArangoDB",
 		"description": "An ArangoDB server (self-hosted or ArangoGraph cloud) at its HTTP(S) endpoint, with a user's password, a JWT bearer token, or No password for a server with authentication off. The node sends the login only to that endpoint.",
 		"properties": ["arangodb_connection.endpoint", "arangodb_connection.user", "arangodb_connection.password", "arangodb_connection.token", "arangodb_connection.noLogin"],
-		"scopes": [{ "field": "database" }]
+		"scopes": [{ "field": "database", "segment": true }]
 	}
 }

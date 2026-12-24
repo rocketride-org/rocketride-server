@@ -4113,6 +4113,68 @@ async def test_where_a_key_goes_is_each_sending_field_as_the_row_holds_it(keyrin
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'kind, held, secret',
+    [
+        (
+            'mcp',
+            {'credentialMode': 'streamableHttp', 'streamableHttp.url': 'https://mcp.example.com/mcp'},
+            'streamableHttp.bearer',
+        ),
+        ('pinecone', {'credentialMode': 'serverlessAws', 'serverlessAws.region': 'us-west-2'}, 'apikey'),
+    ],
+    ids=['an MCP HTTP connection', 'a Pinecone connection on AWS'],
+)
+async def test_where_a_key_goes_is_its_own_credential_modes_places_alone(keyring, monkeypatch, kind, held, secret):
+    # Another mode's field is no place this connection sends its key, its default neither: an MCP HTTP connection
+    # names no stdio.commandLine, a Pinecone one on AWS no Azure or Google Cloud region and no pod environment
+    _all_fixture_types(monkeypatch)
+    _held(keyring, 'own-moded', kind, held)
+    keyring.secrets['own-moded'] = json.dumps({secret: APIKEY})
+    where = {name: value for name, value in held.items() if name != 'credentialMode'}
+
+    body = await _call(_conn(), 'update', credentialId='own-moded', secretFields={secret: ROTATED}, destination=where)
+
+    assert body['sendingTo'] == where
+
+
+#: A Pinecone connection on Google Cloud at its default region, and the same moved to Azure at its own default.
+_PINECONE_GCP = {'credentialMode': 'serverlessGcp', 'serverlessGcp.region': 'us-central1'}
+_PINECONE_AZURE = {'credentialMode': 'serverlessAzure', 'serverlessAzure.region': 'eastus2'}
+
+
+@pytest.mark.asyncio
+async def test_a_change_of_credential_mode_from_one_default_to_another_needs_the_key_again(keyring, monkeypatch):
+    # The old row is read in its old mode, the new fields in the new: Google Cloud's region is no longer where the
+    # key goes and Azure's now is, defaults or not
+    _all_fixture_types(monkeypatch)
+    _held(keyring, 'own-pc', 'pinecone', _PINECONE_GCP)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own-pc', fields=_PINECONE_AZURE)
+
+    assert refused.value.wire_fields() == {
+        'field': 'fields.serverlessAzure.region',
+        'fields': ['fields.serverlessAzure.region', 'fields.serverlessGcp.region'],
+        'requires': 'secretFields',
+    }
+    assert keyring.updated == [] and keyring.rows['own-pc'].fields == _PINECONE_GCP
+
+    # The same mode at the same region moves nothing; the move with the key entered again is kept
+    await _call(_conn(), 'update', credentialId='own-pc', fields=_PINECONE_GCP)
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId='own-pc',
+        fields=_PINECONE_AZURE,
+        secretFields={'apikey': ROTATED},
+        destination={'serverlessAzure.region': 'eastus2'},
+    )
+    assert keyring.rows['own-pc'].fields == _PINECONE_AZURE
+    assert body['sendingTo'] == {'serverlessAzure.region': 'eastus2'}
+
+
+@pytest.mark.asyncio
 async def test_a_move_is_recorded_by_field_name_with_who_made_it_and_never_a_value(keyring, monkeypatch):
     entries: List[Dict[str, Any]] = []
 

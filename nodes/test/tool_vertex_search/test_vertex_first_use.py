@@ -94,7 +94,8 @@ def test_an_endpoint_that_does_not_exist_names_its_fields(node, monkeypatch):
         _start(monkeypatch, module, endpoint=_raising(failure))
     assert str(raised.value) == (
         'Vertex AI Vector Search: the index endpoint does not exist: '
-        "check the node's Index Endpoint ID and Location, and the project of the connection's service account key"
+        "check the node's Index Endpoint ID and Location, and the connection's project (its Project ID, else the "
+        'one its service account key names)'
     )
     assert raised.value.__cause__ is failure
     assert any(_SECRET in line for line in logged)

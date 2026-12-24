@@ -257,10 +257,22 @@ def _endpoint_origin(url: str) -> Any:  # noqa: ANN401 - ai.common.utils.Connect
 
 
 def _refuse_off_origin(origin: Any) -> Callable[[httpx.Request], None]:
-    """A request hook that refuses, before it is sent, any request off the connection's origin (redirects included)."""
+    """
+    A request hook that refuses, before it is sent, any request off the connection's origin (redirects included).
+
+    The refusal names no URL: the origin's own text is the endpoint's path, which can hold the key (a hosted server's
+    ``/s/<key>/mcp``), and this error reaches the caller of a tool call, a tool list or a session reopened inside one
+    unsanitized, where an agent hands its text to the model.
+    """
+    from ai.common.utils import ConnectionOriginError
 
     def refuse(request: httpx.Request) -> None:
-        origin.require(str(request.url), 'An MCP request URL')
+        try:
+            origin.require(str(request.url), 'An MCP request URL')
+        except ConnectionOriginError:
+            raise ConnectionOriginError(
+                "An MCP request URL is off the connection's server or path; the key is not sent"
+            ) from None
 
     return refuse
 

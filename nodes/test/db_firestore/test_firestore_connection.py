@@ -3,7 +3,11 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""db_firestore fetches its Google connection when the pipeline starts and signs in with its key, in the key's project."""
+"""
+db_firestore fetches its Google connection when the pipeline starts and signs in with its key.
+
+The project is the connection's: its Project ID when it names one, else the one its key names.
+"""
 
 import importlib
 import json
@@ -20,9 +24,17 @@ NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_firestore'
 KEY = {'type': 'service_account', 'project_id': 'acme', 'private_key': 'test-key'}  # gitleaks:allow
 
 
-def _grant(key=KEY):
+def _grant(key=KEY, **fields):
     """The Google connection in its service account mode, as the node reads it: flat fields by short name."""
-    return {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(key)}}
+    return {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': json.dumps(key), **fields}}
+
+
+#: The refusal of a connection Project ID that is not a Google Cloud project ID; it never repeats the value
+NOT_A_PROJECT_ID = (
+    "Firestore: the Google connection's Project ID (projectId) is not a Google Cloud project ID: give 6 to 30 "
+    'lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen, or leave it empty '
+    'to use the project of the key'
+)
 
 
 #: Every Firestore client the start built
@@ -158,10 +170,78 @@ def test_a_key_that_names_no_project_fails_the_start_before_any_client(glb, monk
         node.beginGlobal()
 
     assert str(refused.value) == (
-        "Firestore: the connection's service account key names no Google Cloud project (its project_id): use the "
-        'key file Google Cloud gave for the service account'
+        'Firestore: the Google connection names no Google Cloud project: set its Project ID, or use the key file '
+        'Google Cloud gave for the service account, which names its project (project_id)'
     )
     assert BUILT == [], 'no client is built'
+
+
+def test_the_connections_project_id_opens_its_project_in_place_of_the_keys(glb, monkeypatch):
+    """A key made in project A whose account holds its roles in project B: the connection's Project ID opens B."""
+    node = _node(glb, monkeypatch, StandInServer(_grant(projectId='  globex-data  ')))
+
+    node.beginGlobal()
+
+    [client] = BUILT
+    assert client.kwargs['project'] == 'globex-data', "the connection's Project ID, trimmed, not the key's acme"
+
+
+@pytest.mark.parametrize('empty', ['', '   ', None], ids=['empty', 'blank', 'null'])
+def test_an_empty_project_id_opens_the_keys_project(glb, monkeypatch, empty):
+    node = _node(glb, monkeypatch, StandInServer(_grant(projectId=empty)))
+
+    node.beginGlobal()
+
+    [client] = BUILT
+    assert client.kwargs['project'] == 'acme'
+
+
+def test_a_project_id_opens_its_project_when_the_key_names_none(glb, monkeypatch):
+    key = {'type': 'service_account', 'private_key': 'test-key'}  # gitleaks:allow
+    node = _node(glb, monkeypatch, StandInServer(_grant(key, projectId='globex-data')))
+
+    node.beginGlobal()
+
+    [client] = BUILT
+    assert client.kwargs['project'] == 'globex-data'
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        '..',
+        'globex/data',
+        'projects/globex-data',
+        '../globex-data',
+        'Globex-data',
+        '1globex',
+        'globex-',
+        'abcde',
+        'a' * 31,
+        'globex data',
+        'globex\ndata',
+        'globex_data',
+        'globex.data',
+    ],
+)
+def test_a_project_id_that_is_not_a_google_project_id_is_refused_before_any_client(glb, monkeypatch, value):
+    node = _node(glb, monkeypatch, StandInServer(_grant(projectId=value)))
+
+    with pytest.raises(ValueError) as refused:
+        node.beginGlobal()
+
+    assert str(refused.value) == NOT_A_PROJECT_ID
+    assert BUILT == [], 'no client is built'
+
+
+@pytest.mark.parametrize('value', ['abcdef', 'a' * 30, 'globex-data-2'])
+def test_a_project_id_of_googles_form_is_taken_at_either_length_bound(glb, monkeypatch, value):
+    node = _node(glb, monkeypatch, StandInServer(_grant(projectId=value)))
+
+    node.beginGlobal()
+
+    [client] = BUILT
+    assert client.kwargs['project'] == value
 
 
 def test_a_project_stored_on_the_node_is_not_read(glb, monkeypatch):

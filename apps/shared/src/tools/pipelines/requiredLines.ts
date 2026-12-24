@@ -7,8 +7,9 @@
  * The lines of "Connections required" (`components/AuthRequiredDialog`): each
  * node a `TASK_AUTH_REQUIRED` refusal names that still cannot run, with its
  * title, its type's label, the reason in the server's words and the one
- * action that opens the connection pane for it; a name nothing finds also
- * offers the connections of its type to pick in its place.
+ * action that opens the connection pane for it; a name nothing finds, or a
+ * connection in a credential mode the node does not take, also offers the
+ * connections of its type in a mode it takes to pick in its place.
  *
  * Whether a line is left is decided by the one check the canvas gear and the
  * node panel use (`nodeConnectionProblem`), against the pipeline as it
@@ -29,7 +30,7 @@ import type { IConnection } from 'shell';
 
 import { isConsentReason, sentenceOf } from './authRequired';
 import type { MissingEntry } from './authRequired';
-import { connectionActionOf, connectionNameOf, connectionsBasis, credentialsOf, nodeConnectionProblem, serverWordOf, withConnectionName } from './connectionCheck';
+import { connectionActionOf, connectionNameOf, connectionsBasis, credentialsOf, inOtherMode, nodeConnectionProblem, serverWordOf, withConnectionName } from './connectionCheck';
 import type { IConnectionAction } from './connectionCheck';
 
 // =============================================================================
@@ -67,10 +68,11 @@ export interface IRequiredLine {
 	/** Why, in the server's words (a sentence). */
 	text: string;
 	/**
-	 * For a name nothing finds: the connections of the node's type the person
-	 * can see, to pick one in its place ("Choose another…", with the action as
-	 * its last row); empty for any other line, and when there are none (the
-	 * action alone is offered).
+	 * For a name nothing finds, or a connection in a credential mode the node
+	 * does not take: the connections of the node's type the person can see,
+	 * in a mode the node takes, to pick one in its place ("Choose another…",
+	 * with the action as its last row); empty for any other line, and when
+	 * there are none (the action alone is offered).
 	 */
 	choices: IConnection[];
 	/** The one action that fixes it, or none. */
@@ -135,8 +137,9 @@ export function requiredLinesOf(missing: readonly MissingCredential[], connectio
 		const problem = nodeConnectionProblem(service, config, connections, held);
 		if (!problem) continue;
 
-		// Step 4: a name nothing finds offers the connections of its type to pick from
-		const choices = problem.reason === 'name_not_found' ? availableOfType(connections, entry.type) : [];
+		// Step 4: a name nothing finds, or a connection in a mode the node does not take, offers the connections
+		// of its type in a mode it takes to pick from
+		const choices = problem.reason === 'name_not_found' || inOtherMode(problem, modes) ? availableOfType(connections, entry.type, modes) : [];
 		// The button opens the connection screen on this node's service
 		lines.push({ node: entry.node, title, label: entry.label, after, text: sentenceOf(problem.text), choices, action: connectionActionOf(problem, entry.type, connectionNameOf(config), component?.provider, modes) });
 	}
