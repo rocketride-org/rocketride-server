@@ -553,6 +553,10 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     if ((ccode = scanService()))
         MONERR(error, ccode, "Failed to scan the service");
 
+    // Whether a stop came while the scan ran, read as its work ends: one
+    // that comes after it does not explain what it found
+    const bool stopped = async::globalCancelFlag();
+
     // Now we're done submitting things, flush to complete them all
     LOGT("Stopping queues");
 
@@ -568,7 +572,7 @@ Error Scanner::scan(ServiceEndpoint endpoint) noexcept {
     if (!ccode) ccode = m_scanError ? m_scanError : m_fatalError;
 
     // A scan the stop cut short found nothing because it stopped
-    if (!m_accumCounts.count && !async::globalCancelFlag()) {
+    if (!m_accumCounts.count && !stopped) {
         MONERR(warning, Ec::Warning,
                "Files not found — path(s) may be invalid or empty");
     }
