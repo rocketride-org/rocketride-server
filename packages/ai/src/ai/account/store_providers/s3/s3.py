@@ -79,6 +79,11 @@ class S3Store(IStore):
     Uses in-memory buffering since S3 doesn't support true append operations.
     """
 
+    atomic_conditional_writes = True
+    # The DeleteObject carries If-Match, but an S3-compatible endpoint may ignore it (delete_file's
+    # docstring), so FileStore still coordinates a conditional delete against conditional writes
+    atomic_conditional_delete = False
+
     # =========================================================================
     # Nested Classes
     # =========================================================================

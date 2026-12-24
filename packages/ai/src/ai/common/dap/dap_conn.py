@@ -2,6 +2,8 @@ from typing import Dict, Any, Optional
 
 from rocketride.core.redaction import traced
 
+from ai.common.utils.string_utils import LONE_SURROGATE
+
 from . import DAPBase
 
 
@@ -82,6 +84,14 @@ class DAPConn(DAPBase):
             if response is not None:
                 try:
                     await self.send(response)
+                except UnicodeEncodeError as exc:
+                    self.debug_message(f'Failed to encode response for {command!r}: {exc}')
+                    safe_request = (
+                        {**message, 'command': LONE_SURROGATE.sub('\ufffd', command)}
+                        if isinstance(command, str) and LONE_SURROGATE.search(command)
+                        else message
+                    )
+                    await self.send(self.build_error(safe_request, f'Response could not be encoded as UTF-8: {exc}'))
                 except (RecursionError, TypeError, ValueError) as e:
                     # Serialization failure (e.g., an echoed deeply nested payload hitting Python's
                     # recursion limit in send_json): send a flat DAP error response so the client
