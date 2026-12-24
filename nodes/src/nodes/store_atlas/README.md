@@ -64,7 +64,7 @@ The configured score should be tuned for relevance, but it is not the only safeg
 
 ### First ingest and index readiness
 
-The first ingest both stores documents and attempts the Atlas setup: ordinary metadata indexes, a `content` text index, and the vector search index. For an established collection, make sure the configured vector-index name and metric describe the index you already operate. The node checks whether that named search index exists; it does not assume that a different existing index is usable.
+The first ingest both stores documents and attempts the Atlas setup: ordinary metadata indexes, a `content` text index, and the vector search index. For an established collection, make sure the configured vector-index name and metric describe the index you already operate. The node checks whether that named search index exists; it does not assume that a different existing index is usable. The first ingest also stores a setup record naming the embedding model and vector size, which every later batch reads back to refuse chunks from another model or size. A collection an earlier build created holds a setup record without them and is refused: write to a new collection.
 
 Atlas may reject creation of the vector index while leaving the collection available. The implementation logs that condition and continues, which can make keyword search appear healthy while semantic search is unavailable. Treat that split result as an index-readiness issue, and create or repair the Atlas vector index before tuning retrieval settings.
 
