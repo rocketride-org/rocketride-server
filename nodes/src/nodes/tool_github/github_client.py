@@ -48,6 +48,7 @@ import time
 
 import jwt
 import requests
+from requests.utils import requote_uri
 from tenacity import RetryCallState, Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from ai.common.utils import no_cookie_session
@@ -324,8 +325,9 @@ def _refuse_insecure_redirect(response: requests.Response, *args, **kwargs) -> r
     ``requests`` runs a request's response hooks on every response, a redirect's included, before it
     resolves that redirect, so raising here sends nothing to the redirect's target. A 307 or 308 would
     resend the method and the body (a file's content, GraphQL variables) as they are; ``requests`` drops
-    the Authorization header on that hop, but not the body. A relative or scheme-relative ``Location``
-    is read against the request's own URL, as ``requests`` reads it. A redirect from a plain http
+    the Authorization header on that hop, but not the body. The ``Location`` is read as ``requests``
+    reads it: requoted first (``requote_uri``, which turns ``%68ttp://`` into ``http://``), then, when
+    relative or scheme-relative, joined to the request's own URL. A redirect from a plain http
     request is left alone: the connection's API URL is https only (``node_config.read_api_url``), so
     every chain starts on https and each hop this lets through is https too.
 
@@ -333,7 +335,7 @@ def _refuse_insecure_redirect(response: requests.Response, *args, **kwargs) -> r
         RedirectRefused: The redirect leaves https; the response is closed, and nothing is sent.
     """
     if response.is_redirect and urlsplit(response.url).scheme.lower() == 'https':
-        target = urljoin(response.url, response.headers.get('Location') or '')
+        target = urljoin(response.url, requote_uri(response.headers.get('Location') or ''))
         if urlsplit(target).scheme.lower() != 'https':
             response.close()
             raise RedirectRefused(

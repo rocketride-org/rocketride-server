@@ -120,6 +120,8 @@ def _session_answering(https_answers):
     [
         'http://ghe.example.com/api/v3/repos/acme/app/contents/a.txt?token=redirect-secret',
         'http://elsewhere.example/upload?sig=redirect-secret',
+        # requests requotes a Location before it follows it, which makes this scheme http: read the same way
+        '%68ttp://elsewhere.example/upload?sig=redirect-secret',
     ],
 )
 @pytest.mark.parametrize('own_session', [False, True])

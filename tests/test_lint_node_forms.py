@@ -495,6 +495,20 @@ def test_a_mode_that_lists_its_own_selector_is_reported_and_the_other_modes_stil
     assert found == ['url', 'credentialMode', 'personal.token', 'app.appId', 'app.privateKey']
 
 
+def test_a_mode_that_lists_its_own_selector_inside_an_array_item_is_reported_too(tmp_path):
+    """The cycle is found through an array's item as well: it is recorded, never dropped with the item resolved."""
+    service = moded()
+    modes(service)['app']['properties'].append('thing.credentialMode')
+    problems: list = []
+    LINT.resolve_field(
+        {'name': 'arr', 'type': 'array', 'item': 'thing.credentialMode'},
+        service['propertyDefinitions'],
+        {},
+        problems=problems,
+    )
+    assert [(mode, type(error).__name__) for _selector, mode, _name, error in problems] == [('app', 'SelfReference')]
+
+
 def test_a_modes_field_the_committed_list_holds_secret_must_say_so(tmp_path):
     """A mode's field is a field of the connection: the secret rule reads it as a top-level one."""
     service = moded()

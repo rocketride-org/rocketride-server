@@ -565,7 +565,9 @@ def resolve_field(
     field.pop('tool', None)
     around = chain + tuple(followed)
     if 'item' in field:
-        field['item'] = resolve_field(field['item'], local, shared, f'{field.get("path", "")}[]', chain=around)
+        field['item'] = resolve_field(
+            field['item'], local, shared, f'{field.get("path", "")}[]', problems=problems, chain=around
+        )
     if isinstance(field.get('enum'), dict):
         field['enum'] = _resolve_branches(
             str(field.get('name', '')), field['enum'], local, shared, prefix, problems, around

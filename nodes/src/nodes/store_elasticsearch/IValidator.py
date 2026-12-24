@@ -70,6 +70,8 @@ def check_elasticsearch(config: Mapping) -> None:
         warning('Index name must be text')
     elif not INDEX_NAME_RE.fullmatch(index.strip()):
         warning("Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces")
+    elif index.strip() in ('.', '..'):
+        warning("Index name is invalid: Elasticsearch refuses the names '.' and '..'")
     elif index.strip()[0] in '_-':
         warning(
             "Index name must start with a lowercase letter or a digit: Elasticsearch refuses a name starting with '_' "

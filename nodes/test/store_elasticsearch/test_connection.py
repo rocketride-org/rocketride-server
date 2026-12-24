@@ -463,6 +463,14 @@ def test_a_dotted_index_is_discouraged_with_no_claim_it_is_hidden_or_system(warn
     assert 'must start' not in warnings[0] and 'system' not in warnings[0]
 
 
+@pytest.mark.parametrize('index', ['.', '..'])
+def test_the_two_names_elasticsearch_refuses_outright_are_called_invalid_not_discouraged(warnings, index):
+    """Elasticsearch refuses '.' and '..' whatever else is set: they are not merely deprecated dotted names."""
+    search_validator.check_elasticsearch({'index': index})
+
+    assert warnings == ["Index name is invalid: Elasticsearch refuses the names '.' and '..'"]
+
+
 def test_the_node_reads_its_key_from_the_connection_alone():
     """The key comes from the fetched connection: never from the node's config or the environment."""
     source = '\n'.join(path.read_text(encoding='utf-8') for path in sorted(NODE.glob('*.py')))
