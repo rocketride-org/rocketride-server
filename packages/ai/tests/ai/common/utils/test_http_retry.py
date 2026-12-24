@@ -119,6 +119,54 @@ def test_post_forwards_files_for_multipart(monkeypatch):
     assert seen['json'] is None  # json and files are independent passthroughs
 
 
+@pytest.mark.parametrize('multipart', [False, True])
+def test_post_retries_from_the_original_upload_offset(monkeypatch, multipart):
+    import io
+
+    stream = io.BytesIO(b'skip-payload')
+    stream.seek(5)
+    bodies = []
+
+    def send(self, request, **kwargs):
+        body = request.body
+        bodies.append(body if multipart else body.read())
+        return _FakeResp(503 if len(bodies) < 3 else 200)
+
+    monkeypatch.setattr(requests.Session, 'send', send)
+    upload = {'files': [('doc', ('file.txt', stream, 'text/plain'))]} if multipart else {'data': stream}
+    post_with_retry('https://api.example.com', base_delay=0, **upload)
+
+    assert len(bodies) == 3
+    for body in bodies:
+        assert b'payload' in body
+        assert b'skip-' not in body
+
+
+@pytest.mark.parametrize('multipart', [False, True])
+def test_post_does_not_retry_a_one_shot_upload(monkeypatch, multipart):
+    import io
+
+    class Pipe(io.BytesIO):
+        def tell(self):
+            raise io.UnsupportedOperation('not seekable')
+
+    stream = Pipe(b'payload')
+    attempts = []
+
+    def send(self, request, **kwargs):
+        body = request.body
+        attempts.append(body if multipart else body.read())
+        return _FakeResp(429)
+
+    monkeypatch.setattr(requests.Session, 'send', send)
+    upload = {'files': {'doc': stream}} if multipart else {'data': stream}
+    with pytest.raises(requests.exceptions.HTTPError) as exc:
+        post_with_retry('https://api.example.com', base_delay=0, **upload)
+    assert exc.value.response.status_code == 429
+    assert len(attempts) == 1
+    assert b'payload' in attempts[0]
+
+
 def test_reraises_after_exhausting_attempts(monkeypatch):
     calls = {'n': 0}
 

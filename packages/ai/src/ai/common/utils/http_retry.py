@@ -310,6 +310,36 @@ def _send_httpx(
     return _retrying(max_attempts, base_delay, max_delay, _is_retryable_httpx)(_attempt)
 
 
+def _upload_positions(data: Any, files: Any) -> Optional[list[tuple[Any, int]]]:
+    """Save the start of each requests upload, or return None for a one-shot body."""
+    streams = []
+    if hasattr(data, 'read'):
+        streams.append(data)
+    elif data is not None and not isinstance(data, (Mapping, list, tuple, bytes, bytearray, str)):
+        # A streaming iterator cannot be inspected without consuming it.
+        return None
+    if files:
+        if not isinstance(files, (Mapping, list, tuple)):
+            return None
+        parts = files.values() if isinstance(files, Mapping) else (part for _, part in files)
+        for part in parts:
+            stream = part[1] if isinstance(part, (tuple, list)) else part
+            if hasattr(stream, 'read'):
+                streams.append(stream)
+
+    positions = []
+    for stream in streams:
+        try:
+            if not callable(getattr(stream, 'seek', None)):
+                return None
+            if hasattr(stream, 'seekable') and not stream.seekable():
+                return None
+            positions.append((stream, stream.tell()))
+        except (AttributeError, OSError, ValueError):
+            return None
+    return positions
+
+
 def post_with_retry(
     url: str,
     *,
@@ -335,6 +365,9 @@ def post_with_retry(
     attempts are exhausted the last exception is re-raised (``HTTPError`` for a
     final 429/5xx, ``Timeout`` / ``ConnectionError`` for transport failures).
     4xx responses other than 429 are raised immediately without retry.
+
+    Each requests retry reads upload streams from their original positions.
+    A stream that cannot be rewound gets only one attempt.
 
     With ``client`` (an ``httpx.Client``), the POST goes through that client instead, ``url`` being a path
     under its base URL (or an absolute URL), with the same attempts, waits and
@@ -376,9 +409,18 @@ def post_with_retry(
     # No client given: the request goes on a session built here rather than on the one requests
     # builds for a single call, which reads the engine's proxy and .netrc and keeps a cookie
     # through a redirect. One session for the whole retry, closed when the retries are done.
+    positions = _upload_positions(data, files)
+    if positions is None:
+        max_attempts = 1
     with closing(no_cookie_session()) as session:
+        sent = False
 
         def _attempt() -> requests.Response:
+            nonlocal sent
+            if sent and positions:
+                for stream, offset in positions:
+                    stream.seek(offset)
+            sent = True
             resp = session.post(url, headers=headers, json=json, data=data, files=files, timeout=timeout)
             resp.raise_for_status()
             return resp
