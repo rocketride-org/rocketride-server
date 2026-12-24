@@ -441,15 +441,26 @@ def test_a_save_checks_no_host_or_port(warnings):
     assert warnings == []
 
 
-@pytest.mark.parametrize('index', ['.hidden', '_internal', '-dash'])
+@pytest.mark.parametrize('index', ['_internal', '-dash'])
 def test_an_index_must_start_with_a_letter_or_digit(warnings, index):
     search_validator.check_elasticsearch({'index': index})
 
     assert warnings == [
-        'Index name must start with a lowercase letter or a digit: '
-        "Elasticsearch refuses a name starting with '_' or '-', and reserves a leading '.' for "
-        'its own hidden and system indices'
+        "Index name must start with a lowercase letter or a digit: Elasticsearch refuses a name starting with '_' "
+        "or '-'"
     ]
+
+
+@pytest.mark.parametrize('index', ['.my_index', '.hidden'])
+def test_a_dotted_index_is_discouraged_with_no_claim_it_is_hidden_or_system(warnings, index):
+    """Elasticsearch deprecates a leading '.', and a user's dotted index is neither hidden nor system by its name."""
+    search_validator.check_elasticsearch({'index': index})
+
+    assert warnings == [
+        "Index name should not start with '.': Elasticsearch deprecates names starting with '.', except for "
+        'hidden indices and internal indices managed by plugins; start it with a lowercase letter or a digit'
+    ]
+    assert 'must start' not in warnings[0] and 'system' not in warnings[0]
 
 
 def test_the_node_reads_its_key_from_the_connection_alone():

@@ -396,6 +396,12 @@ def test_a_connection_with_no_ca_trusts_the_store(monkeypatch):
         ('mcp.example.com/mcp', 'http or https'),
         ('https://mcp.example.com/v1/../admin/mcp', 'dot segment'),
         ('https://mcp.example.com/ v1/mcp', 'space'),
+        # Read on the URL as written, before httpx would encode any of them away; a non-ASCII path changes nothing
+        ('https://mcp.example.com/équipe /mcp', 'space'),
+        ('https://mcp.example.com/équipe\\mcp', 'backslash'),
+        ('https://mcp.example.com/v1\\mcp', 'backslash'),
+        ('https://mcp.example.com/équipe\x01/mcp', 'control character'),
+        ('https://mcp.example.com/v1/mcp\x7f', 'control character'),
     ],
 )
 def test_an_unusable_url_fails_the_start_without_quoting_the_token(monkeypatch, url, why):
@@ -403,6 +409,42 @@ def test_an_unusable_url_fails_the_start_without_quoting_the_token(monkeypatch, 
         _started(monkeypatch, _server({**CONNECTION, 'url': url}))
     assert 'conn-token-5678' not in str(refused.value)
     assert _Client.built == []
+
+
+@pytest.mark.parametrize(
+    'url',
+    ['https://mcp.example.com/équipe/mcp', 'https://mcp.example.com/%C3%A9quipe/mcp'],
+    ids=['as-written', 'percent-encoded'],
+)
+def test_an_endpoint_whose_path_is_not_ascii_reaches_its_own_server(monkeypatch, url):
+    """Red on the origin kept raw (``/équipe``) while httpx sends ``/%C3%A9quipe``: the hook refused its own endpoint.
+
+    The origin is the parent path's wire form, so the endpoint as written and its percent-encoded form are the same
+    origin, and the request hook lets the endpoint through, while a sibling path is still refused.
+    """
+    import httpx
+
+    from ai.common.utils import ConnectionOriginError
+
+    glb, _http = _started(monkeypatch, _server({**CONNECTION, 'url': url}))
+    assert glb.connection.origin.url == 'https://mcp.example.com/%C3%A9quipe'
+    assert glb._client_args['endpoint'] == url
+    monkeypatch.setattr(_modules(), 'httpx', httpx)
+    seen: list = []
+
+    def handler(request):
+        seen.append(request.url.raw_path)
+        return httpx.Response(200, json={})
+
+    http = _real_client(monkeypatch, handler, glb.connection.origin, endpoint=url)
+    try:
+        http.post(url, content=b'{}', headers=_TOKEN_HEADER)
+        http.post('https://mcp.example.com/équipe/messages?session=1', content=b'{}', headers=_TOKEN_HEADER)
+        with pytest.raises(ConnectionOriginError):
+            http.post('https://mcp.example.com/autre/mcp', content=b'{}', headers=_TOKEN_HEADER)
+    finally:
+        http.close()
+    assert seen == [b'/%C3%A9quipe/mcp', b'/%C3%A9quipe/messages?session=1']
 
 
 def test_an_http_connections_token_stays_on_its_http_origin(monkeypatch):

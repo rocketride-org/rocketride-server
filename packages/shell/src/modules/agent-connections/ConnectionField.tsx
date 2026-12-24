@@ -194,9 +194,11 @@ export function ConnectionFieldOver({ store, type, credentialModes, value, onCha
 		if (offered) change.current(offered);
 	}, [offered]);
 
-	// A connection the name finds that cannot serve any node (turned off, signed out): said under the field in the
-	// words every screen uses, with the one verb that fixes it when it is the person's to fix
-	const problem = found ? (statusProblem(found) ?? modeProblem(found, credentialModes)) : null;
+	// A connection the name finds that cannot serve this node: said under the field in the words every screen uses.
+	// The mode comes first: turning on or signing in again a connection in a mode the node does not take cannot make
+	// it serve. One in a mode the node takes that cannot serve any node (turned off, signed out) gets the one verb
+	// that fixes it when it is the person's to fix
+	const problem = found ? (modeProblem(found, credentialModes) ?? statusProblem(found)) : null;
 	// A connection in a mode the node does not take has no verb here: another connection is picked from the list
 	const fix =
 		problem && found?.canEdit && !readOnly

@@ -582,9 +582,12 @@ node is handed the mode, the shared fields and its mode's fields by their short
 names. A save that states no mode, lacks a field its mode requires or holds a
 field of another mode is refused. A node that takes only some modes of its type
 lists them in its `credentials` block's `credentialModes`, and a connection in
-another mode is refused for it (`connection_mismatch`). Such a node names its
-connection, by default, the type's standard name then its one mode's title
-(`Google API key`).
+another mode is refused for it (`connection_mismatch`). A node that takes
+exactly one mode, and not the type's default mode (its `credentialMode`
+field's `default`), names its connection, by default, the type's standard name
+then that mode's title (`Google API key`). Every other node names it the bare
+standard name (`Google`): a node that takes only the type's default mode, one
+that takes several modes or lists none, and any node of a type without modes.
 
 The types `google` (label `Google`) and `microsoft` (label `Microsoft 365`) are
 sign-in connections in their `user` mode: a person signs in on the connection

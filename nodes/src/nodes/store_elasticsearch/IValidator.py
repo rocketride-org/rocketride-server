@@ -53,13 +53,13 @@ def check_elasticsearch(config: Mapping) -> None:
     editing the node. An index name that is not text is reported as such.
     The node holds no host or port: its cluster's URL is the connection's.
 
-    The index name must also start with a letter or a digit, and the warning
+    The index name should also start with a letter or a digit, and the warning
     gives the reason for each prefix it can be: Elasticsearch refuses a name
-    starting with ``_`` or ``-`` outright, and reserves a leading ``.`` for
-    its own hidden and system indices, where a pipeline's documents have no
-    business. What Elasticsearch does with another dotted name has changed
-    between versions, so the warning says what the dot is for and leaves it
-    there. This warning is where that is said: the node sends to the index its
+    starting with ``_`` or ``-`` outright, and deprecates a name starting with
+    ``.`` (except for hidden indices and internal indices managed by plugins,
+    in its own index-name rules), so a dotted name is discouraged, not refused:
+    the warning says only that, and makes no claim about what such an index
+    is. This warning is where that is said: the node sends to the index its
     config names, and nothing between it and the cluster filters one.
 
     Args:
@@ -70,11 +70,15 @@ def check_elasticsearch(config: Mapping) -> None:
         warning('Index name must be text')
     elif not INDEX_NAME_RE.fullmatch(index.strip()):
         warning("Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces")
-    elif not index.strip()[0].isalnum():
+    elif index.strip()[0] in '_-':
         warning(
-            'Index name must start with a lowercase letter or a digit: '
-            "Elasticsearch refuses a name starting with '_' or '-', and reserves a leading '.' for "
-            'its own hidden and system indices'
+            "Index name must start with a lowercase letter or a digit: Elasticsearch refuses a name starting with '_' "
+            "or '-'"
+        )
+    elif index.strip()[0] == '.':
+        warning(
+            "Index name should not start with '.': Elasticsearch deprecates names starting with '.', except for "
+            'hidden indices and internal indices managed by plugins; start it with a lowercase letter or a digit'
         )
 
 

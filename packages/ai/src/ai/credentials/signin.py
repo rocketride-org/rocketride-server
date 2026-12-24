@@ -411,9 +411,16 @@ def _renewed(backend: Any, row_id: str, org_id: str, path: str) -> Dict[str, Any
 
     Raises:
         SignInNeeded: The row holds no grant, or the provider refused it; the row is now ``auth_required``.
-        SignInUnavailable: The provider could not renew it now, or the row kept changing while it was renewed.
+        SignInUnavailable: The provider could not renew it now, the row kept changing while it was renewed, or
+            the row is gone, inactive or no longer in the credential mode that holds this grant.
     """
     for _attempt in range(_ATTEMPTS):
+        # The row as it is now: its owner may have moved it to a credential mode that signs in to nothing (a
+        # service account's key) since the fetch read it. Such a row holds no grant because it needs none, so it
+        # is never marked signed out: this fetch read an older row, and is refused for now
+        row = backend.get(row_id)
+        if row is None or grant_path(row.provider, row.fields) != path:
+            raise SignInUnavailable(UNREACHABLE)
         held_text = _held(backend, row_id, path)
         held = _parse(held_text)
         if held is not None and is_fresh(held):
@@ -424,12 +431,13 @@ def _renewed(backend: Any, row_id: str, org_id: str, path: str) -> Dict[str, Any
                     raise SignInNeeded('the connection holds no sign-in')
                 renewed = refreshed(held)
             except SignInNeeded:
-                _mark_signed_out(backend, row_id, org_id, path, held_text)
+                # Held to the row just read: a write since (a move to another mode among them) leaves it unmarked
+                _mark_signed_out(backend, row_id, org_id, path, held_text, row.revision or None)
                 raise
             backend.update(row_id, org_id=org_id, secret_edit=_while_held(path, held_text, json.dumps(renewed)))
-        except SecretChanged:
-            # A sign-in, a Disconnect or another process's refresh was stored while the provider answered: what was
-            # renewed or refused is that older grant, so the row is read again
+        except (SecretChanged, RevisionStale):
+            # A sign-in, a Disconnect, another process's refresh or any other write of the row was stored while
+            # the provider answered: what was renewed or refused is that older row's grant, so it is read again
             continue
         return renewed
     raise SignInUnavailable(UNREACHABLE)

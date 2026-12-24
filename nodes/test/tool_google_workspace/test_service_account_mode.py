@@ -25,6 +25,7 @@ import contextlib
 import importlib
 import json
 import sys
+import time
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -320,8 +321,15 @@ def test_a_connection_in_neither_mode_is_refused(stand_ins, mode):
 
 
 def test_a_user_connection_still_takes_its_google_sign_in(stand_ins):
-    server = _server({'credentialMode': 'user'})
-    with contextlib.suppress(Exception):
-        _begin('docs', {}, server)
+    grant = {
+        'access_token': 'signed-in-token',
+        'expiry_date': int((time.time() + 3600) * 1000),
+        'scope': 'https://www.googleapis.com/auth/documents',
+        'token_type': 'Bearer',
+    }
+    server = _server({'credentialMode': 'user', 'grant': json.dumps(grant)})
+    glb = _begin('docs', {}, server)
     assert server.fetches == ['google']
+    # The start succeeded on the sign-in: the node holds its token, and no service account credential was built
+    assert glb.credential.token() == 'signed-in-token'
     assert stand_ins.built == []

@@ -552,7 +552,7 @@ async def test_a_connection_in_a_mode_the_node_does_not_take_is_refused(keyring,
         await _fetch(_bound(control), 'cid-1', type_name='arangoish')
 
     assert str(refused.value) == (
-        'credential.get: unavailable: the connection is in a credential mode the node does not take'
+        'credential.get: connection_mismatch: the connection is in a credential mode the node does not take'
     )
     # A node that takes the mode is served
     _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, {'jwt.token': 'tk'}, modes=('basic', 'jwt'))
@@ -578,7 +578,7 @@ async def test_a_sign_in_in_a_mode_the_node_does_not_take_is_refused_before_its_
         modes=('serviceAccount',),
     )
 
-    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: .*credential mode'):
+    with pytest.raises(RuntimeError, match=r'^credential\.get: connection_mismatch: .*credential mode'):
         await _fetch(_bound(control), 'cid-1', type_name='googleish')
 
     assert served == []

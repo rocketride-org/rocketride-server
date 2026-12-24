@@ -555,12 +555,23 @@ carries one.
 Every GitHub connection holds its **API URL** (`apiUrl`): the REST API of the GitHub it
 reaches, `https://api.github.com` (the default) for GitHub.com, `https://api.<name>.ghe.com`
 for GitHub Enterprise Cloud with data residency, or `https://<host>/api/v3` for a GitHub
-Enterprise Server. Every request goes there: the tools, the App's installation lookups and
+Enterprise Server. Every request starts there: the tools, the App's installation lookups and
 token mints, and the `graphql` tool, whose endpoint is found from it
 (`https://api.github.com/graphql`, or a GitHub Enterprise Server's
 `https://<host>/api/graphql`). The node takes an https URL with a host and an optional base
 path only: one that is not https, or carries a login, a query or a fragment, stops the
 pipeline at start, before anything is sent, with a message that never repeats the URL.
+
+The API URL is where requests start, not a promise that request data stays on that host.
+The node follows a redirect the server answers with, but only to an `https` URL: a redirect
+to any other scheme is refused before it is followed, so nothing is sent there, and the call
+fails as a transport failure whose message never repeats the URL. On a redirect to another
+host, or to another port, the HTTP client (`requests`) drops the `Authorization` header, so
+the credential stays with the API URL's host; no cookie travels with a redirect either. A
+`307` or `308` redirect, though, resends the method and the body as they are, so a write's
+body (a file's content, GraphQL variables) can still reach another `https` host when the
+configured server redirects there. Point the API URL only at a server you trust with that
+data.
 
 A GitHub connection states its **credential mode** (`credentialMode`), one of two:
 

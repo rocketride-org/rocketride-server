@@ -32,6 +32,7 @@ checks.
 """
 
 import contextlib
+import dataclasses
 import io
 import json
 import time
@@ -42,7 +43,7 @@ from types import SimpleNamespace
 import pytest
 
 from ai.credentials import credential_types, signin
-from ai.credentials.keyring import RUN_LOG_KEY_TYPE, AccountRef, set_keyring_backend
+from ai.credentials.keyring import RUN_LOG_KEY_TYPE, AccountRef, RevisionStale, set_keyring_backend
 from ai.common.utils import outbound
 from ai.modules.task import task_credentials
 from ai.modules.task.task_channel import ChannelStreams, handle
@@ -451,12 +452,12 @@ async def test_the_operators_own_broker_host_is_trusted(broker, monkeypatch):
 # ==== A write that lands while the broker is asked ===============================================
 
 
-def _file_keyring(tmp_path, secret):
-    """The OSS file keyring holding one ``google`` connection with these secret fields: ``(backend, row id)``."""
+def _file_keyring(tmp_path, secret, fields=None):
+    """The OSS file keyring holding one ``google`` connection with these secret and plain fields: ``(backend, row id)``."""
     from ai.credentials.credentials_file import FileKeyringBackend
 
     backend = FileKeyringBackend(str(tmp_path / 'credentials.json'))
-    row = backend.create(ORG, 'user', 'user-a', 'google', 'Google', json.dumps(secret))
+    row = backend.create(ORG, 'user', 'user-a', 'google', 'Google', json.dumps(secret), fields=fields or {})
     return backend, row.id
 
 
@@ -641,7 +642,7 @@ async def test_a_row_of_a_moded_type_stating_no_mode_never_hands_its_grant_unref
 def test_a_refresh_of_a_mode_grant_is_stored_at_its_path_in_the_file_keyring(broker, tmp_path, monkeypatch):
     _serve_types(monkeypatch, GOOGLE_MODES)
     stale = _grant(expires_in=-60)
-    backend, row_id = _file_keyring(tmp_path, {'user.grant': json.dumps(stale)})
+    backend, row_id = _file_keyring(tmp_path, {'user.grant': json.dumps(stale)}, {'credentialMode': 'user'})
     with _backend(backend):
         served = signin.serve_grant(
             row_id, ORG, {'credentialMode': 'user', 'user.grant': json.dumps(stale)}, 'user.grant'
@@ -652,3 +653,88 @@ def test_a_refresh_of_a_mode_grant_is_stored_at_its_path_in_the_file_keyring(bro
     status, held = _held_after(backend, row_id)
     assert (status, set(held)) == ('active', {'user.grant'})
     assert json.loads(held['user.grant'])['refresh_token'] == 'refresh-1'
+
+
+# ==== A fetch that read the row before its owner moved it to another mode ========================
+
+
+def _serve_mode_grant(row_id, stale):
+    """``serve_grant`` for a fetch that read a ``user``-mode row holding ``stale``, answered as :func:`_serve` is."""
+    try:
+        fields = {'credentialMode': 'user', 'user.grant': json.dumps(stale)}
+        return 'served', json.loads(signin.serve_grant(row_id, ORG, fields, 'user.grant')['user.grant'])
+    except (signin.SignInNeeded, signin.SignInUnavailable) as refused:
+        return type(refused).__name__, None
+
+
+def test_a_fetch_of_a_sign_in_moved_to_a_service_account_since_is_refused_for_now_and_marks_nothing(
+    broker, tmp_path, monkeypatch
+):
+    """
+    The fetch read the row in its ``user`` mode; its owner then moved it to a service account, whose key it holds.
+
+    The row holds no grant because it needs none: it is never marked signed out, its key is kept, no broker asked.
+    """
+    _serve_types(monkeypatch, GOOGLE_MODES)
+    key = '{"type": "service_account", "private_key": "pk-1"}'
+    secret = {'serviceAccount.serviceAccountKey': key}
+    backend, row_id = _file_keyring(tmp_path, secret, {'credentialMode': 'serviceAccount'})
+    with _backend(backend):
+        outcome, _served = _serve_mode_grant(row_id, _grant(expires_in=-60))
+
+    assert outcome == 'SignInUnavailable'
+    assert _held_after(backend, row_id) == ('active', secret)
+    assert broker.requests == []
+
+
+def test_a_user_mode_row_whose_grant_is_gone_still_needs_a_sign_in(broker, tmp_path, monkeypatch):
+    """The fetch read a grant, then the person disconnected: the row, still in its ``user`` mode, is signed out."""
+    _serve_types(monkeypatch, GOOGLE_MODES)
+    backend, row_id = _file_keyring(tmp_path, {}, {'credentialMode': 'user'})
+    with _backend(backend):
+        outcome, _served = _serve_mode_grant(row_id, _grant(expires_in=-60))
+
+    assert (broker.requests, _held_after(backend, row_id), outcome) == ([], ('auth_required', {}), 'SignInNeeded')
+
+
+class _MovedAtTheMark(_Keyring):
+    """
+    A ``user``-mode row, revision 7, whose first marking write meets a write that landed before it.
+
+    That write moved the row to a service account (revision 8), so the mark is refused as stale, as both keyrings
+    refuse a write held to a revision the row no longer has; every read of the row is counted.
+    """
+
+    def __init__(self, grant):
+        super().__init__(grant, fields={'credentialMode': 'user'}, path='user.grant')
+        self.ref = dataclasses.replace(self.ref, revision='7')
+        self.reads = 0
+        self.held_to = []
+
+    def get(self, row_id):
+        self.reads += 1
+        return super().get(row_id)
+
+    def update(self, row_id, *, org_id, revision=None, **kwargs):
+        self.held_to.append(revision)
+        if len(self.held_to) == 1:
+            # The owner's move lands between the read and the mark
+            self.ref = dataclasses.replace(self.ref, fields={'credentialMode': 'serviceAccount'}, revision='8')
+            raise RevisionStale('The account was written since this revision')
+        return super().update(row_id, org_id=org_id, **kwargs)
+
+
+def test_a_mark_refused_as_stale_reads_the_row_again_and_a_row_moved_meanwhile_is_left_unmarked(broker, monkeypatch):
+    """The provider refuses the grant; the mark is held to the row just read, and a write since sends it back to read."""
+    _serve_types(monkeypatch, GOOGLE_MODES)
+    broker.answer = {'error': 'invalid_grant'}
+    keyring = _MovedAtTheMark(_grant(expires_in=-60))
+    held = keyring.sealed
+    with _backend(keyring):
+        outcome, _served = _serve_mode_grant('row-g', _grant(expires_in=-60))
+
+    assert outcome == 'SignInUnavailable'
+    # Held to the revision read; the row read again (the grant service's own read, then one per attempt)
+    assert (keyring.held_to, keyring.reads) == (['7'], 3)
+    assert (keyring.updates, keyring.sealed, keyring.ref.status) == ([], held, 'active')
+    assert len(broker.requests) == 1

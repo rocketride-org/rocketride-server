@@ -1880,15 +1880,59 @@ test("opened from a need, a type with modes shows the selector and the chosen mo
 	formOf(tree()).onChange({ credentialMode: 'serviceAccount' });
 	// On top: the selector and the service account's key; every other field of any mode drawn elsewhere
 	assert.deepEqual([...(formOf(tree()).drawnElsewhere ?? [])].sort(), ['apiKey.apikey', 'serviceAccount.projectId']);
-	// Under More options: the mode's other field by its own path, never the selector (drawn on top)
+	// Under More options: the mode's other field by its own path, never the selector (drawn on top: there it only
+	// declares the other modes' fields)
 	moreOf(tree())!.onToggle(true);
 	const more = findAll(tree(), (element) => element.type === NodeConfigForm)[1].props as INodeConfigFormProps;
-	assert.deepEqual((more.schema.properties ?? []).map((field) => field.path), ['serviceAccount.serviceKey', 'serviceAccount.projectId']);
+	assert.deepEqual(
+		(more.schema.properties ?? []).map((field) => field.path),
+		['serviceAccount.serviceKey', 'serviceAccount.projectId', 'credentialMode']
+	);
 	assert.deepEqual([...(more.drawnElsewhere ?? [])].sort(), ['credentialMode', 'serviceAccount.serviceKey']);
 
 	// The API key mode: its key on top, nothing of it left for More options
 	formOf(tree()).onChange({ credentialMode: 'apiKey' });
 	assert.deepEqual([...(formOf(tree()).drawnElsewhere ?? [])].sort(), ['serviceAccount.projectId', 'serviceAccount.serviceKey']);
+});
+
+test('opened from a need, a key typed in one mode before switching to another is kept, never an unknown setting under More options, and never sent', async () => {
+	const created: ICreateConnectionInput[] = [];
+	const { store } = await loadedOver(sampleWithModes('member'), (base) => ({
+		createConnection: async (input: ICreateConnectionInput) => {
+			created.push(input);
+			return base.createConnection(input);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'add', type: 'google', name: 'Robot' });
+	// An API key typed, then the service account chosen and its key typed: the draft keeps the API key
+	formOf(tree()).onChange({ credentialMode: 'apiKey', apiKey: { apikey: 'typed-first' } });
+	formOf(tree()).onChange({ credentialMode: 'serviceAccount', apiKey: { apikey: 'typed-first' }, serviceAccount: { serviceKey: 'the-service-key' } });
+	moreOf(tree())!.onToggle(true);
+	const more = findAll(tree(), (element) => element.type === NodeConfigForm)[1].props as INodeConfigFormProps;
+	assert.deepEqual(more.config, { credentialMode: 'serviceAccount', apiKey: { apikey: 'typed-first' }, serviceAccount: { serviceKey: 'the-service-key' } });
+
+	// The More options form, drawn: the chosen mode's other field, and no banner calling the API key unknown
+	const renderForm = (NodeConfigForm as unknown as { render: (props: INodeConfigFormProps, ref: React.Ref<unknown>) => React.ReactElement }).render;
+	const drawn = shallow((given: INodeConfigFormProps) => renderForm(given, { current: null }), more).render();
+	assert.equal(
+		find(drawn, (element) => element.type === Banner),
+		undefined,
+		'no "cannot be saved" banner'
+	);
+	const ids = new Set(findAll(drawn, (element) => typeof (element.props as AnyProps).id === 'string').map((element) => String((element.props as AnyProps).id)));
+	assert.deepEqual(
+		[...ids].filter((id) => /apiKey|serviceAccount|credentialMode/.test(id)),
+		['rr-cfg-connection-google-serviceAccount-projectId']
+	);
+
+	// Added, it holds the chosen mode alone
+	formOf(tree()).onSubmit(formOf(tree()).config);
+	await settle();
+	await settle();
+	assert.deepEqual(
+		created.map((input) => [input.fields, input.secretFields]),
+		[[{ credentialMode: 'serviceAccount' }, { 'serviceAccount.serviceKey': 'the-service-key' }]]
+	);
 });
 
 test("an add started from a node of one credential mode offers the standard name and that mode's title, beside a sign-in holding the bare name", async () => {

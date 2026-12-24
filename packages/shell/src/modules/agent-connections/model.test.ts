@@ -698,8 +698,12 @@ test('advanced is taken off inside every credential mode too, and the chosen mod
 	// The type's own fields keep the flag
 	assert.equal((advanced[1].enum as Record<string, { properties: ServiceProperty[] }>).app.properties[0].advanced, true);
 
-	// The selector replaced by the chosen mode's fields (its default when none is chosen); every other field kept
-	assert.deepEqual(chosenModeInline(advanced, {}).map((field) => field.path), ['region', 'app.appId']);
-	assert.deepEqual(chosenModeInline(advanced, { credentialMode: 'pat' }).map((field) => field.path), ['region', 'pat.pat']);
+	// The chosen mode's fields (its default when none is chosen) in the selector's place, then the selector holding
+	// only the other modes' fields; every other field kept
+	const branchesOf = (fields: ServiceProperty[]) => Object.fromEntries(Object.entries(fields[fields.length - 1].enum as Record<string, { properties: ServiceProperty[] }>).map(([mode, branch]) => [mode, branch.properties.map((field) => field.path)]));
+	assert.deepEqual(chosenModeInline(advanced, {}).map((field) => field.path), ['region', 'app.appId', 'credentialMode']);
+	assert.deepEqual(branchesOf(chosenModeInline(advanced, {})), { app: [], pat: ['pat.pat'] });
+	assert.deepEqual(chosenModeInline(advanced, { credentialMode: 'pat' }).map((field) => field.path), ['region', 'pat.pat', 'credentialMode']);
+	assert.deepEqual(branchesOf(chosenModeInline(advanced, { credentialMode: 'pat' })), { app: ['app.appId'], pat: [] });
 	assert.deepEqual(chosenModeInline(QDRANT.fields!, {}), QDRANT.fields);
 });

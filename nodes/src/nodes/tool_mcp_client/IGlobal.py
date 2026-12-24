@@ -62,6 +62,9 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import httpx
 
+# httpx's own URL, by a name of its own: what an endpoint's path is on the wire (``_endpoint_origin``)
+from httpx import URL as _WireUrl, InvalidURL
+
 from rocketlib import IGlobalBase, warning
 
 from ai.common.egress_chat import sanitize_provider_message
@@ -227,6 +230,11 @@ def _endpoint_origin(url: str) -> Any:  # noqa: ANN401 - ai.common.utils.Connect
     (``https://mcp.example.com/v1``): a legacy server's message URL beside its SSE URL (``/messages`` beside
     ``/sse``) is on it, and the endpoint always is. The URL's query, if any, is no part of the origin.
 
+    The URL is checked as written (a space, a backslash or a control character anywhere is refused), but the
+    origin returned is the parent path's wire form: httpx sends a path's non-ASCII characters percent-encoded
+    (``/équipe`` as ``/%C3%A9quipe``), and the request hook compares what it sends, segment by segment, so a
+    prefix kept raw would refuse the connection's own endpoint.
+
     Raises:
         ConnectionOriginError: The URL names no http or https origin, or a path that could climb out of itself.
     """
@@ -236,10 +244,16 @@ def _endpoint_origin(url: str) -> Any:  # noqa: ANN401 - ai.common.utils.Connect
         parts = urlsplit(url)
     except ValueError:
         raise ConnectionOriginError("The connection's URL is not a valid URL") from None
-    origin = ConnectionOrigin.of(urlunsplit((parts.scheme, parts.netloc, parts.path.rpartition('/')[0], '', '')))
-    # The URL itself, read raw: a space, a backslash or a control character anywhere is refused here
-    origin.require(url, "The connection's URL")
-    return origin
+    parent = urlunsplit((parts.scheme, parts.netloc, parts.path.rpartition('/')[0], '', ''))
+    # The URL itself, read raw against its raw parent: a space, a backslash or a control character anywhere is
+    # refused here, before httpx would encode it away
+    ConnectionOrigin.of(parent).require(url, "The connection's URL")
+    # The same parent as httpx puts it on the wire, which is what the request hook reads
+    try:
+        wire = str(_WireUrl(parent))
+    except InvalidURL:
+        raise ConnectionOriginError("The connection's URL is not a valid URL") from None
+    return ConnectionOrigin.of(wire)
 
 
 def _refuse_off_origin(origin: Any) -> Callable[[httpx.Request], None]:

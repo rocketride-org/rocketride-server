@@ -115,6 +115,8 @@ export function requiredLinesOf(missing: readonly MissingCredential[], connectio
 		const component = pipeline?.components?.find((candidate) => candidate.id === entry.node);
 		const declared = component?.provider ? credentialsOf(services?.[component.provider]) : undefined;
 		const service = declared?.credentials ? declared : { credentials: { type: entry.type, label: entry.label } };
+		// The modes the node takes, so an add offers only those (as the node's Save does)
+		const modes = declared?.credentials?.credentialModes;
 		const config = component ? (component.config ?? {}) : withConnectionName({}, entry.name);
 		const title = component?.name?.trim() || (entry as MissingEntry).title || serviceTitleOf(component?.provider ? services?.[component.provider] : undefined) || entry.node;
 		const { after } = connectionWithType(title, entry.label);
@@ -122,7 +124,7 @@ export function requiredLinesOf(missing: readonly MissingCredential[], connectio
 		// Step 2: before the connections are known, the line stands as the server worded it
 		if (!connections) {
 			const connection = entry.credentialId ? { id: entry.credentialId, canEdit: false } : undefined;
-			lines.push({ node: entry.node, title, label: entry.label, after, text: sentenceOf(entry.text), choices: [], action: connectionActionOf({ reason: entry.reason, connection }, entry.type, entry.name, component?.provider) });
+			lines.push({ node: entry.node, title, label: entry.label, after, text: sentenceOf(entry.text), choices: [], action: connectionActionOf({ reason: entry.reason, connection }, entry.type, entry.name, component?.provider, modes) });
 			continue;
 		}
 
@@ -136,7 +138,7 @@ export function requiredLinesOf(missing: readonly MissingCredential[], connectio
 		// Step 4: a name nothing finds offers the connections of its type to pick from
 		const choices = problem.reason === 'name_not_found' ? availableOfType(connections, entry.type) : [];
 		// The button opens the connection screen on this node's service
-		lines.push({ node: entry.node, title, label: entry.label, after, text: sentenceOf(problem.text), choices, action: connectionActionOf(problem, entry.type, connectionNameOf(config), component?.provider) });
+		lines.push({ node: entry.node, title, label: entry.label, after, text: sentenceOf(problem.text), choices, action: connectionActionOf(problem, entry.type, connectionNameOf(config), component?.provider, modes) });
 	}
 	return lines;
 }

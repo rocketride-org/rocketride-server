@@ -33,6 +33,11 @@ The control holds one session now, and these read it where the difference shows:
 
 from __future__ import annotations
 
+import io
+
+import pytest
+import requests
+
 from .._redirect import redirect_server
 from ._stubs import scoped_stubs
 
@@ -72,6 +77,118 @@ def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
             seen.clear()
             github_client._send('ghs_token_for_this_test', 'GET', '/login', None, api=api, timeout=5)
             assert seen == [('/login', None), ('/home', None)], 'the session built for one call'
+
+
+class _Answers(requests.adapters.BaseAdapter):
+    """A transport that records every request it is handed and answers each from a list: ``(status, Location)``."""
+
+    def __init__(self, answers):
+        super().__init__()
+        self.answers = list(answers)
+        self.sent = []
+
+    def send(self, request, **kwargs):
+        """Record the request, then answer with the next status and Location, or a bare 200."""
+        self.sent.append((request.method, request.url, request.body))
+        status, location = self.answers.pop(0) if self.answers else (200, None)
+        response = requests.Response()
+        response.status_code = status
+        response.reason = 'stand-in'
+        if location is not None:
+            response.headers['Location'] = location
+        response.url = request.url
+        response.request = request
+        response.raw = io.BytesIO(b'{}')
+        return response
+
+    def close(self):
+        """Nothing to close."""
+
+
+def _session_answering(https_answers):
+    """A plain session whose https transport answers from ``https_answers`` and whose http one records only."""
+    session = requests.Session()
+    secure, plain = _Answers(https_answers), _Answers([])
+    session.mount('https://', secure)
+    session.mount('http://', plain)
+    return session, secure, plain
+
+
+@pytest.mark.parametrize('status', [301, 302, 307, 308])
+@pytest.mark.parametrize(
+    'location',
+    [
+        'http://ghe.example.com/api/v3/repos/acme/app/contents/a.txt?token=redirect-secret',
+        'http://elsewhere.example/upload?sig=redirect-secret',
+    ],
+)
+@pytest.mark.parametrize('own_session', [False, True])
+def test_a_redirect_off_https_is_refused_before_it_is_followed(monkeypatch, status, location, own_session):
+    """A 307 or 308 to http would resend the method and body in plain text: refused before anything goes there.
+
+    Both request paths are read: the caller's own session, and the one ``_send`` builds where there is none.
+    The refusal names neither the URL nor its query.
+    """
+    with scoped_stubs():
+        from tool_github import github_client
+
+        session, secure, plain = _session_answering([(status, location)])
+        if own_session:
+            monkeypatch.setattr(github_client, 'no_cookie_session', lambda: session)
+        api = github_client.Api.of('https://ghe.example.com/api/v3')
+        with pytest.raises(github_client.RedirectRefused) as refused:
+            github_client._send(
+                'ghs_token_for_this_test',
+                'PUT',
+                '/repos/acme/app/contents/a.txt',
+                None if own_session else session,
+                api=api,
+                json={'content': 'file-content'},
+                timeout=5,
+            )
+
+    assert plain.sent == [], 'the request was sent to the http target'
+    assert [method for method, _url, _body in secure.sent] == ['PUT']
+    message = str(refused.value)
+    assert 'redirect-secret' not in message and 'http://' not in message and 'ghs_token' not in message
+    assert isinstance(refused.value, requests.RequestException), 'callers report it as the transport failure'
+
+
+def test_a_redirect_from_https_to_https_is_still_followed():
+    """A relative, a scheme-relative and an absolute https Location are all https: followed as before."""
+    with scoped_stubs():
+        from tool_github import github_client
+
+        session, secure, plain = _session_answering(
+            [(307, '/api/v3/moved'), (308, '//ghe.example.com/api/v3/again'), (307, 'https://ghe.example.com/api/v3/x')]
+        )
+        api = github_client.Api.of('https://ghe.example.com/api/v3')
+        response = github_client._send('ghs_token', 'POST', '/repos/acme/app/issues', session, api=api, json={'a': 1})
+
+    assert response.status_code == 200
+    assert [url for _method, url, _body in secure.sent] == [
+        'https://ghe.example.com/api/v3/repos/acme/app/issues',
+        'https://ghe.example.com/api/v3/moved',
+        'https://ghe.example.com/api/v3/again',
+        'https://ghe.example.com/api/v3/x',
+    ]
+    assert plain.sent == []
+
+
+def test_a_refused_redirect_is_the_fixed_transport_failure_of_a_write():
+    """Through ``call``, the refusal is the write's fixed message: the outcome is unknown, and no URL is quoted."""
+    with scoped_stubs():
+        from tool_github import github_client
+
+        session, _secure, plain = _session_answering([(307, 'http://ghe.example.com/api/v3/x?token=redirect-secret')])
+        api = github_client.Api.of('https://ghe.example.com/api/v3')
+        with pytest.raises(ValueError) as failed:
+            github_client.call(
+                'ghs_token', 'PUT', '/repos/acme/app/contents/a.txt', body={'a': 1}, session=session, api=api
+            )
+
+        assert str(failed.value) == github_client._WRITE_TRANSPORT_FAILURE
+    assert plain.sent == []
 
 
 def test_the_control_session_is_the_one_every_request_rides():

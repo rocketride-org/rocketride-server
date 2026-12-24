@@ -139,6 +139,20 @@ def test_a_key_that_names_no_project_fails_the_start_before_any_endpoint(glb, mo
     assert built == [], 'no endpoint is opened'
 
 
+def test_an_index_endpoint_given_as_a_resource_name_is_refused_before_any_endpoint(glb, monkeypatch):
+    """A full resource name carries a project of its own, which the SDK would open in place of the key's."""
+    module, built = glb
+    name = 'projects/other/locations/us-central1/indexEndpoints/123'
+
+    failed = _start(
+        _node(module, monkeypatch, _server(allowed={**ALLOWED, 'indexEndpointId': '*'}), indexEndpointId=name)
+    )
+
+    assert isinstance(failed, RuntimeError) and 'give the Index Endpoint ID alone' in str(failed)
+    assert 'other' not in str(failed), 'the refusal does not repeat the value'
+    assert built == [], 'no endpoint is opened'
+
+
 def test_a_project_stored_on_the_node_is_not_read(glb, monkeypatch):
     """The node's own Project ID is gone: a value left in its config never picks the project."""
     module, built = glb

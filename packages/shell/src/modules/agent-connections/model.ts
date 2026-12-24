@@ -389,11 +389,14 @@ export function notAdvanced(fields: readonly ServiceProperty[]): ServiceProperty
 }
 
 /**
- * A type's fields with its credential-mode selector replaced by the fields
- * of the mode chosen, each at its own path (`app.privateKey`): what the
- * pane's "More options" draws while the selector itself is drawn above it
- * (a form draws a selector's fields only under the selector). Every other
- * field as it is.
+ * A type's fields with the fields of the credential mode chosen moved out of
+ * its selector, each at its own path (`app.privateKey`), in the selector's
+ * place: what the pane's "More options" draws while the selector itself is
+ * drawn above it (a form draws a selector's fields only under the selector).
+ * The selector stays after them, its other modes' fields kept, so the form
+ * knows a value the draft still holds for a mode not chosen (typed before the
+ * mode was switched) and neither draws it nor calls it an unknown setting.
+ * Every other field as it is.
  *
  * @param fields - The type's fields.
  * @param config - The values now (which mode is chosen; none chosen is the selector's default).
@@ -404,7 +407,11 @@ export function chosenModeInline(fields: readonly ServiceProperty[], config: ICo
 	return fields.flatMap((field) => {
 		if (field.path !== CREDENTIAL_MODE || !isSelector(field)) return [field];
 		const chosen = effectiveValue(config, field, dotted);
-		return selectorBranches(field).find(([value]) => value === chosen)?.[1]?.properties ?? [];
+		const branches = selectorBranches(field);
+		const inline = branches.find(([value]) => value === chosen)?.[1]?.properties ?? [];
+		// The selector without the chosen mode's fields (drawn inline above), every other mode's kept
+		const rest = Object.fromEntries(branches.map(([value, branch]): [string, ISelectorBranch] => [value, value === chosen && branch ? { ...branch, properties: [] } : branch]));
+		return [...inline, { ...field, enum: rest } as ServiceProperty];
 	});
 }
 

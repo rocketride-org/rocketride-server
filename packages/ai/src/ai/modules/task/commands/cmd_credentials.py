@@ -2294,8 +2294,15 @@ class CredentialsCommands(DAPConn):
             raise SessionChanged(NOT_YOURS_TO_CHANGE)
 
         # A sign-in connection that is signed out is made active by a new grant alone (Step 4e), never by status
-        # A sign-in connection is one whose credential mode holds a grant: read from the fields it will hold
-        grant_path = signin.grant_path(row.provider, changes['fields'] if 'fields' in changes else row.fields)
+        # A sign-in connection is one whose credential mode holds a grant: read from the fields it will hold,
+        # the mode its selector defaults to filled in as the save fills it (fields that state no mode and fields
+        # that state the default one are the same connection)
+        grant_path = signin.grant_path(
+            row.provider,
+            _shown_defaults(credential_types().get(row.provider), changes['fields'], switches=False)
+            if 'fields' in changes
+            else row.fields,
+        )
         granted = grant_path is not None and isinstance(secrets, dict) and bool(secrets.get(grant_path))
         if (
             changes.get('status') == 'active'

@@ -61,7 +61,8 @@ rule:
                        takes, is a non-empty list of distinct names, each a
                        mode of its form's ``credentialMode`` selector.
   base-cycle           a listed field, or a mode's field, whose ``base`` leads
-                       back to itself.
+                       back to itself, or that leads back to a field it sits
+                       in (a mode listing its own selector): neither resolves.
   duplicate-field      two listed names that resolve to the same field; two of
                        one mode's fields that do; a field every mode lists
                        that is also listed beside the selector.
@@ -72,7 +73,9 @@ rule:
                        first differs between installs), and each field the same once resolved, compared whole,
                        its description included, as the engine compares two
                        forms of one type. The ``credentialMode`` selector is
-                       compared with each mode's fields resolved.
+                       compared with each mode's fields resolved, its modes
+                       taken in the engine's order (by key) rather than as
+                       written; each mode's fields keep their own order.
   secret               a field the committed list (lint-node-forms-secrets.json)
                        holds secret for its type is ``"secret": true`` in the
                        form, at the top level or in any credential mode, with
@@ -396,7 +399,23 @@ def merged(under, over):
 
 
 class SelfReference(LookupError):
-    """A ``base`` that leads back to a name already followed: the field never resolves."""
+    """
+    A ``base`` that leads back to a name already followed, or a field that lists one it sits in: it never resolves.
+
+    Attributes:
+        held: True when the name is a field this one sits in (a selector a mode of it lists, an array its item
+            names), not a ``base`` of its own.
+    """
+
+    def __init__(self, name: str, held: bool = False) -> None:
+        super().__init__(name)
+        self.held = held
+
+    def said(self) -> str:
+        """What the report says of the field: where its resolution leads back to."""
+        if self.held:
+            return f'which leads back to {self}, a field it sits in'
+        return f'whose base {self} leads back to itself'
 
 
 def _lookup(name: str, local: dict, shared: dict):
@@ -426,7 +445,9 @@ def _spec_name(spec) -> str:
     return repr(spec)
 
 
-def _resolve_branches(selector: str, branches: dict, local: dict, shared: dict, prefix: str, problems) -> dict:
+def _resolve_branches(
+    selector: str, branches: dict, local: dict, shared: dict, prefix: str, problems, chain: tuple = ()
+) -> dict:
     """
     A selector's branches resolved as the engine expands them (services.cpp, expandBranches).
 
@@ -443,6 +464,8 @@ def _resolve_branches(selector: str, branches: dict, local: dict, shared: dict, 
         prefix: The path the selector sits under.
         problems: Collects ``(selector, branch, specifier, error)`` for a branch's specifier that does not
             resolve, or None to leave it out unsaid.
+        chain: The names being resolved around the branches, the selector's own among them, so a
+            branch that lists one of them is a cycle (:func:`resolve_field`).
 
     Returns:
         The branches, each one's ``properties`` resolved; a specifier that does not resolve is left out.
@@ -461,7 +484,7 @@ def _resolve_branches(selector: str, branches: dict, local: dict, shared: dict, 
         for spec in branch['properties']:
             under = prefix if spec in hoisted else (f'{prefix}.{mode}' if prefix else str(mode))
             try:
-                children.append(resolve_field(spec, local, shared, under, problems))
+                children.append(resolve_field(spec, local, shared, under, problems, chain))
             except LookupError as error:
                 if problems is not None:
                     problems.append((selector, mode, spec, error))
@@ -469,7 +492,9 @@ def _resolve_branches(selector: str, branches: dict, local: dict, shared: dict, 
     return out
 
 
-def resolve_field(spec, local: dict, shared: dict, prefix: str = '', problems: list | None = None) -> dict:
+def resolve_field(
+    spec, local: dict, shared: dict, prefix: str = '', problems: list | None = None, chain: tuple = ()
+) -> dict:
     """
     One property specifier resolved as the engine resolves a form's field (services.cpp, expandProperty).
 
@@ -487,22 +512,30 @@ def resolve_field(spec, local: dict, shared: dict, prefix: str = '', problems: l
         prefix: The path the field sits under (an array item's, a selector branch's).
         problems: Collects what in a selector's branches does not resolve (:func:`_resolve_branches`),
             or None to leave it out unsaid.
+        chain: The names of the fields being resolved around this one (a selector one of whose modes lists
+            it, an array whose item it is), each with the names its base led through. One of them met
+            again is a field that holds itself, which never resolves.
 
     Returns:
         The resolved field.
 
     Raises:
         LookupError: A name, or a base, that nothing defines.
-        SelfReference: A base that leads back to itself.
+        SelfReference: A base that leads back to itself, or a name that leads back to a field it sits in.
     """
     original = None
     if isinstance(spec, str):
         original = spec
+    elif isinstance(spec, dict) and isinstance(spec.get('base'), str):
+        original = spec['base']
+    if original in chain:
+        raise SelfReference(original, held=True)
+
+    if isinstance(spec, str):
         field = _lookup(spec, local, shared)
     elif not isinstance(spec, dict):
         raise LookupError(repr(spec))
-    elif isinstance(spec.get('base'), str):
-        original = spec['base']
+    elif original is not None:
         field = merged(_lookup(original, local, shared), {k: v for k, v in spec.items() if k != 'base'})
     else:
         field = copy.deepcopy(spec)
@@ -514,6 +547,8 @@ def resolve_field(spec, local: dict, shared: dict, prefix: str = '', problems: l
         alias = field['base']
         if alias in followed:
             raise SelfReference(alias)
+        if alias in chain:
+            raise SelfReference(alias, held=True)
         followed.append(alias)
         field = merged(_lookup(alias, local, shared), {k: v for k, v in field.items() if k != 'base'})
 
@@ -528,10 +563,13 @@ def resolve_field(spec, local: dict, shared: dict, prefix: str = '', problems: l
         field['path'] = f'{prefix}.{field["name"]}' if prefix else field['name']
     field.pop('param', None)
     field.pop('tool', None)
+    around = chain + tuple(followed)
     if 'item' in field:
-        field['item'] = resolve_field(field['item'], local, shared, f'{field.get("path", "")}[]')
+        field['item'] = resolve_field(field['item'], local, shared, f'{field.get("path", "")}[]', chain=around)
     if isinstance(field.get('enum'), dict):
-        field['enum'] = _resolve_branches(str(field.get('name', '')), field['enum'], local, shared, prefix, problems)
+        field['enum'] = _resolve_branches(
+            str(field.get('name', '')), field['enum'], local, shared, prefix, problems, around
+        )
     return field
 
 
@@ -543,7 +581,18 @@ def holds_fields(field: dict) -> bool:
     )
 
 
-def every_field(fields) -> list[tuple[dict, str | None]]:
+def _engine_order(mode) -> str:
+    """
+    A credential mode's name as the engine orders a selector's modes.
+
+    The engine holds an object's members in a map ordered by key, compared with A-Z lowered and nothing
+    else (jsonCpp.cpp, CZString::operator<; apLib NoCase), and expands the branches in that order
+    (services.cpp, expandBranches), whatever order the file writes them in.
+    """
+    return ''.join(chr(ord(char) + 32) if 'A' <= char <= 'Z' else char for char in str(mode))
+
+
+def every_field(fields, engine_order: bool = False) -> list[tuple[dict, str | None]]:
     """
     Every field of a resolved form with the credential mode it is the own field of.
 
@@ -553,6 +602,9 @@ def every_field(fields) -> list[tuple[dict, str | None]]:
 
     Args:
         fields: The form's top-level fields, resolved.
+        engine_order: Take the modes in the order the engine holds them (:func:`_engine_order`) rather
+            than as written, so two forms that differ only in the order their modes are written in are
+            one; each mode's fields keep their own order, which the engine keeps.
 
     Returns:
         ``(field, mode)`` pairs in the form's order, ``mode`` None for a field every mode shares.
@@ -570,7 +622,8 @@ def every_field(fields) -> list[tuple[dict, str | None]]:
         add(field, None)
         if field.get('name') != MODE_FIELD or not isinstance(field.get('enum'), dict):
             continue
-        for mode, branch in field['enum'].items():
+        branches = field['enum'].items()
+        for mode, branch in sorted(branches, key=lambda one: _engine_order(one[0])) if engine_order else branches:
             children = branch.get('properties') if isinstance(branch, dict) else None
             for child in children if isinstance(children, list) else []:
                 if isinstance(child, dict):
@@ -584,7 +637,8 @@ def _flat(fields: dict) -> dict:
     A resolved form as two forms of one type are compared: every field by its key, in the form's order.
 
     The ``credentialMode`` selector keeps its modes, each listing its fields' keys, so a mode's field
-    is compared once, on its own, rather than again inside the selector.
+    is compared once, on its own, rather than again inside the selector. The modes are taken in the
+    engine's order, not as written: the engine does not tell two orders apart.
 
     Args:
         fields: The form's top-level fields, resolved, by key.
@@ -593,7 +647,7 @@ def _flat(fields: dict) -> dict:
         ``{key: field}``, the shared fields and every mode's own.
     """
     out: dict = {}
-    for field, _mode in every_field(fields.values()):
+    for field, _mode in every_field(fields.values(), engine_order=True):
         if field.get('name') == MODE_FIELD and isinstance(field.get('enum'), dict):
             field = dict(field)
             field['enum'] = {
@@ -986,7 +1040,7 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
         try:
             definition = resolve_field(one, own, context.survives, problems=unresolved)
         except SelfReference as error:
-            out.append(Finding('base-cycle', name, f'lists {one}, whose base {error} leads back to itself'))
+            out.append(Finding('base-cycle', name, f'lists {one}, {error.said()}'))
             continue
         except LookupError:
             continue  # a name nothing defines: the rule above and unresolved-property report it
@@ -1021,13 +1075,7 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
             continue  # another selector holding fields is refused whole, above
         said = _spec_name(spec)
         if isinstance(error, SelfReference):
-            out.append(
-                Finding(
-                    'base-cycle',
-                    name,
-                    f'its credential mode {mode} lists {said}, whose base {error} leads back to itself',
-                )
-            )
+            out.append(Finding('base-cycle', name, f'its credential mode {mode} lists {said}, {error.said()}'))
         else:
             out.append(
                 Finding(

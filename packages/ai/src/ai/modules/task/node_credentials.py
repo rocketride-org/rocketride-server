@@ -597,7 +597,7 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     if ctype is not None and ctype.modes and fields.get(MODE_FIELD) not in ctype.modes:
         raise _refused('unavailable', 'the connection states no credential mode: save it again with one')
     if decl.credential_modes and fields.get(MODE_FIELD) not in decl.credential_modes:
-        raise _refused('unavailable', 'the connection is in a credential mode the node does not take')
+        raise _refused('connection_mismatch', 'the connection is in a credential mode the node does not take')
 
     # Step 4a1: a sign-in connection, one whose credential mode holds a grant (signin.grant_path): its grant
     # refreshed when its token nears its expiry, and served as its access part alone. A grant the provider refuses

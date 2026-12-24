@@ -81,10 +81,13 @@ values it allows. A connection in the keyring:
 
 A node whose access the connection does not allow is refused when the run
 starts (`not_allowed`), whether the connection signs in as a user or as a
-service account (for a service account, the accesses must also be authorized
-for its client ID in the Google Workspace Admin console's domain-wide
-delegation, or Google refuses the first call). The node screen offers only the accesses the
-connection allows. The per-service tiers are the `AccessSpec`s in
+service account. A service account that acts for a Workspace user (the
+connection has an Act as user) does so through domain-wide delegation, so the
+accesses must also be authorized for its client ID in the Google Workspace
+Admin console's domain-wide delegation, or Google refuses the first call. A
+service account with no Act as user acts as itself and needs no delegation; it
+reaches only what is shared with its email. The node screen offers only the
+accesses the connection allows. The per-service tiers are the `AccessSpec`s in
 `nodes/src/nodes/core/google_access.py`; `https://mail.google.com/` covers
 every Gmail scope and `gmail.modify` covers `gmail.readonly`
 (`missing_scopes`).

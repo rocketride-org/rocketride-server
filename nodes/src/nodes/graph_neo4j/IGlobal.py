@@ -61,9 +61,30 @@ from ai.common.utils.outbound import connection_context, roots_pem
 
 DEFAULT_USER = 'neo4j'
 
-#: A ``USE`` clause, read on a statement whose literals, comments and back-quoted names are removed: it runs the
-#: statement, or a part of it, on a database other than the session's
-_USE_CLAUSE = re.compile(r'(?<![\w.$:])USE(?=\s|$)', re.IGNORECASE)
+#: A ``USE`` clause, read on a statement whose literals, comments and back-quoted names are removed (each is a space
+#: there): it runs the statement, or a part of it, on a database other than the session's. ``USE`` is a clause only
+#: where a query part starts, so only there is it read as one, and a variable, alias or map key named ``use``
+#: (``MATCH (use:Person) RETURN use``, ``RETURN 1 AS use``, ``n {use: 1}``) is not:
+#:
+#: - a statement's start, or after a ``;``, past its ``CYPHER`` options (a version, ``key=value``) and ``EXPLAIN`` or
+#:   ``PROFILE``;
+#: - a union part's start, after ``UNION``, ``UNION ALL`` or ``UNION DISTINCT``;
+#: - a subquery body's start, after ``{`` (``CALL { ... }``, ``CALL (x) { ... }``), past an importing
+#:   ``WITH a, b`` or ``WITH *``.
+#:
+#: The word after it is the graph (``other``, ``graph.byName('x')``, a back-quoted name); a ``use`` followed by ``:``,
+#: ``,`` or ``}`` right after a ``{`` is a map key or a map projection's variable, not a clause.
+_USE_CLAUSE = re.compile(
+    r"""
+    (?:
+        (?:^|;) \s* (?:CYPHER (?:\s+ (?:\d+(?:\.\d+)? | \w+ \s*=\s* \w+))* \s+)? (?:(?:EXPLAIN|PROFILE) \s+)?
+      | \bUNION (?:\s+ (?:ALL|DISTINCT))? \s+
+      | \{ \s* (?:WITH \s+ (?:\* | [^\W\d]\w* (?:\s*,\s*[^\W\d]\w*)*) \s+)?
+    )
+    USE (?=\s|$) (?!\s*[:,}])
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 
 #: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'neo4j'

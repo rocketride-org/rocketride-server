@@ -37,7 +37,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from typing import Any, Callable
 from email.utils import parsedate_to_datetime
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
 import datetime
 import functools
 import json
@@ -186,6 +186,26 @@ GITHUB_COM_API_URL = 'https://api.github.com'
 GRAPHQL_PATH = '/graphql'
 #: The path a GitHub Enterprise Server REST base ends with; its GraphQL endpoint is ``/api/graphql`` beside it.
 _ENTERPRISE_REST_SUFFIX = '/api/v3'
+#: The port each scheme is reached on when a URL writes none
+_DEFAULT_PORTS = {'https': 443, 'http': 80}
+
+
+def _normal_url(url: str) -> str:
+    """``url`` with its scheme and host lower-cased and its scheme's own port dropped; the path kept as written.
+
+    ``https://API.GITHUB.COM:443/x`` and ``https://api.github.com/x`` name the same place, and this writes both
+    the second way. A URL whose port does not parse is returned as given.
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return url
+    scheme = parts.scheme.lower()
+    host = parts.hostname or ''
+    host = f'[{host}]' if ':' in host else host
+    netloc = host if port is None or port == _DEFAULT_PORTS.get(scheme) else f'{host}:{port}'
+    return urlunsplit((scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 @dataclass(frozen=True)
@@ -195,7 +215,8 @@ class Api:
 
     Built from the connection's API URL (``Api.of``) and held by the control for
     the run, so every request it sends -- a tool call, a token mint, an
-    installation lookup -- goes to that GitHub and no other: GitHub.com
+    installation lookup -- starts at that GitHub (a redirect is followed only to
+    an https URL, ``_refuse_insecure_redirect``): GitHub.com
     (``https://api.github.com``, GraphQL at ``https://api.github.com/graphql``),
     GitHub Enterprise Cloud with data residency (``https://api.<name>.ghe.com``,
     the same shape), or GitHub Enterprise Server (``https://<host>/api/v3``,
@@ -223,9 +244,11 @@ class Api:
             api_url: The REST API's base URL.
 
         Returns:
-            The API, its REST base without a trailing slash.
+            The API, its REST base without a trailing slash, in one normal form (``_normal_url``): scheme and
+            host lower-cased, the scheme's own port dropped, the path (an Enterprise Server's ``/api/v3``) as
+            written.
         """
-        rest = api_url.rstrip('/')
+        rest = _normal_url(api_url.rstrip('/'))
         if rest.endswith(_ENTERPRISE_REST_SUFFIX):
             return cls(rest, rest[: -len('/v3')] + GRAPHQL_PATH)
         return cls(rest, rest + GRAPHQL_PATH)
@@ -233,6 +256,23 @@ class Api:
     def url(self, path: str) -> str:
         """The URL of ``path``: the GraphQL endpoint for ``GRAPHQL_PATH``, else ``path`` under the REST base."""
         return self.graphql if path == GRAPHQL_PATH else self.rest + path
+
+    def repository(self, repository_url: str) -> str:
+        """
+        The ``owner/repo`` of a repository's REST URL under this API, as GitHub names one (``repository_url``).
+
+        Both sides are compared in the normal form (``_normal_url``), so a base written ``https://API.GITHUB.COM``
+        or with ``:443`` still matches GitHub's ``https://api.github.com/repos/acme/app``.
+
+        Args:
+            repository_url: The URL GitHub gave.
+
+        Returns:
+            ``owner/repo``, or the URL as given when it is not under this API's ``/repos/``.
+        """
+        prefix = f'{self.rest}/repos/'
+        normal = _normal_url(repository_url)
+        return normal[len(prefix) :] if normal.startswith(prefix) else repository_url
 
 
 _CALL_TRANSPORT_FAILURE = 'GitHub request failed before an answer arrived. Check connectivity and retry.'
@@ -270,6 +310,51 @@ def _auth_headers(token: str) -> dict:
     return {'Authorization': f'Bearer {token}', **_API_HEADERS}
 
 
+class RedirectRefused(requests.RequestException):
+    """GitHub answered an https request with a redirect to a URL that is not https; it was not followed.
+
+    A ``requests`` error, so every caller reports it as the transport failure it already reports, with its
+    own fixed words. The message names neither the URL nor anything in it (a query can hold a credential).
+    """
+
+
+def _refuse_insecure_redirect(response: requests.Response, *args, **kwargs) -> requests.Response:
+    """A response hook: refuse a redirect off https before ``requests`` follows it.
+
+    ``requests`` runs a request's response hooks on every response, a redirect's included, before it
+    resolves that redirect, so raising here sends nothing to the redirect's target. A 307 or 308 would
+    resend the method and the body (a file's content, GraphQL variables) as they are; ``requests`` drops
+    the Authorization header on that hop, but not the body. A relative or scheme-relative ``Location``
+    is read against the request's own URL, as ``requests`` reads it. A redirect from a plain http
+    request is left alone: the connection's API URL is https only (``node_config.read_api_url``), so
+    every chain starts on https and each hop this lets through is https too.
+
+    Raises:
+        RedirectRefused: The redirect leaves https; the response is closed, and nothing is sent.
+    """
+    if response.is_redirect and urlsplit(response.url).scheme.lower() == 'https':
+        target = urljoin(response.url, response.headers.get('Location') or '')
+        if urlsplit(target).scheme.lower() != 'https':
+            response.close()
+            raise RedirectRefused(
+                'GitHub answered with a redirect to a URL that is not https; it was not followed, and nothing '
+                'was sent there'
+            )
+    return response
+
+
+def _guarded(session):
+    """``session`` with ``_refuse_insecure_redirect`` among its response hooks, added once; returned for the send.
+
+    On the session rather than on each request, so every request it sends carries the hook -- the redirect's
+    own included, which ``requests`` sends with the session's hooks -- and no request's arguments change.
+    """
+    hooks = session.hooks.setdefault('response', [])
+    if _refuse_insecure_redirect not in hooks:
+        hooks.append(_refuse_insecure_redirect)
+    return session
+
+
 def _send(token: str, method: str, path: str, session=None, *, api: Api, **kwargs) -> requests.Response:
     """Send one request to the connection's GitHub with ``token`` as its bearer, through ``session``.
 
@@ -290,10 +375,11 @@ def _send(token: str, method: str, path: str, session=None, *, api: Api, **kwarg
     if not isinstance(api, Api):
         raise TypeError("tool_github: a GitHub request must name the connection's API; nothing was sent")
     url = api.url(path)
+    # Both paths carry the hook that refuses a redirect off https before it is followed
     if session is not None:
-        return session.request(method, url, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
+        return _guarded(session).request(method, url, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
     with closing(no_cookie_session()) as own:
-        return own.request(method, url, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
+        return _guarded(own).request(method, url, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
 
 
 def load_app_private_key(pem_text: str):

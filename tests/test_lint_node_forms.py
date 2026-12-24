@@ -481,6 +481,20 @@ def test_a_modes_field_whose_base_leads_back_to_itself_is_reported(tmp_path):
     assert 'credential mode app' in found[0].detail
 
 
+def test_a_mode_that_lists_its_own_selector_is_reported_and_the_other_modes_still_resolve(tmp_path):
+    """The selector would hold itself without end: the lint reports the cycle instead of following it."""
+    service = moded()
+    modes(service)['app']['properties'].append('thing.credentialMode')
+
+    found = lint_one(tmp_path, service)
+    assert [finding.rule for finding in found] == ['base-cycle']
+    assert 'credential mode app' in found[0].detail and 'thing.credentialMode' in found[0].detail
+
+    fields = LINT.resolve_form(service['credentials']['properties'], service['propertyDefinitions'], {})
+    found = [field['path'] for field, _mode in LINT.every_field(fields.values())]
+    assert found == ['url', 'credentialMode', 'personal.token', 'app.appId', 'app.privateKey']
+
+
 def test_a_modes_field_the_committed_list_holds_secret_must_say_so(tmp_path):
     """A mode's field is a field of the connection: the secret rule reads it as a top-level one."""
     service = moded()
@@ -518,6 +532,27 @@ def test_two_files_of_one_type_whose_modes_differ_are_refused(tmp_path):
     root = write_tree(tmp_path, {'a_node/services.json': moded(), 'b_node/services.json': other})
 
     assert rules(root) == ['type-agrees']
+
+
+def test_two_files_of_one_type_that_write_its_modes_in_another_order_agree(tmp_path):
+    """The engine holds a selector's modes in an object map ordered by key, so the order they are written in is no difference."""
+    other = moded()
+    other['propertyDefinitions']['thing.credentialMode']['enum'] = dict(reversed(list(modes(other).items())))
+    root = write_tree(tmp_path, {'a_node/services.json': moded(), 'b_node/services.json': other})
+
+    assert list(modes(other)) == ['app', 'personal']
+    assert rules(root) == []
+
+
+def test_two_files_of_one_type_whose_mode_lists_its_fields_in_another_order_are_refused(tmp_path):
+    """A mode's fields are a list, and the engine keeps their order as it keeps the top-level fields'."""
+    other = moded()
+    modes(other)['app']['properties'].reverse()
+    root = write_tree(tmp_path, {'a_node/services.json': moded(), 'b_node/services.json': other})
+
+    assert rules(root) == ['type-agrees']
+    (finding,) = LINT.lint(root, secrets={})
+    assert 'the order of its fields' in finding.detail
 
 
 @pytest.mark.parametrize(

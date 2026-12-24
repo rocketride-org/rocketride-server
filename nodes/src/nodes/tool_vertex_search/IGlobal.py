@@ -76,6 +76,13 @@ NO_PROJECT = (
     'file Google Cloud gave for the service account'
 )
 
+#: The start's refusal of an index endpoint given as a full resource name: its ID alone is taken, so the project
+#: is always the key's.
+ENDPOINT_ID_ONLY = (
+    f'{TITLE}: give the Index Endpoint ID alone (the number), not its full resource name: the endpoint is opened '
+    "in the project of the connection's service account key"
+)
+
 #: The settings the connection scopes, in the order the start settles them: each the node's, else the connection's.
 SCOPED = ('location', 'indexEndpointId', 'deployedIndexId')
 
@@ -123,7 +130,8 @@ class IGlobal(IGlobalBase):
             ImportError: google-cloud-aiplatform is not installed.
             CredentialRefused: The server refused the node's connection, or the
                 connection does not allow a value the node would use.
-            RuntimeError: The credentials could not be built, the key names no
+            RuntimeError: The index endpoint is given as a resource name, not
+                its ID; the credentials could not be built, the key names no
                 project, the endpoint could not be opened, or the deployed
                 index is not on it.
         """
@@ -147,6 +155,10 @@ class IGlobal(IGlobalBase):
             settled[name] = str(value)
         self.location = settled['location']
         index_endpoint_id = settled['indexEndpointId']
+        # The endpoint is named by its ID alone: a full resource name (projects/<p>/locations/<l>/indexEndpoints/<id>)
+        # carries a project of its own, which the SDK would open in place of the key's
+        if '/' in index_endpoint_id:
+            raise RuntimeError(ENDPOINT_ID_ONLY)
         self.deployed_index_id = settled['deployedIndexId']
 
         # Step 3: the credentials, and the project the key names

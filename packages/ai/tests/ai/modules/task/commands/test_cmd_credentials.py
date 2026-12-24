@@ -3243,11 +3243,17 @@ _SA_MODE = {'credentialMode': 'serviceAccount'}
 _SA_KEY = '{"type": "service_account", "private_key": "sa-THIS-IS-SECRET"}'  # gitleaks:allow (a fixture)
 
 
-def _serve_moded_sign_in(keyring, monkeypatch, row_id: str, fields: Dict[str, Any], status: str, held=None) -> None:
-    """Serve googleish, and make the row one of it holding ``fields`` at ``status``, its secret ``held`` when given."""
+def _serve_moded_sign_in(
+    keyring, monkeypatch, row_id: str, fields: Dict[str, Any], status: str, held=None, default=None
+) -> None:
+    """
+    Serve googleish, and make the row one of it holding ``fields`` at ``status``, its secret ``held`` when given.
+
+    ``default`` is the mode its selector defaults to; None declares none.
+    """
     from ....credentials.types_fixture import googleish
 
-    _serve_types(monkeypatch, {'googleish': {**googleish(), 'type': 'googleish'}})
+    _serve_types(monkeypatch, {'googleish': {**googleish(default=default), 'type': 'googleish'}})
     keyring.rows[row_id] = dataclasses.replace(
         keyring.rows[row_id], provider='googleish', fields=dict(fields), status=status
     )
@@ -3358,6 +3364,36 @@ async def test_a_signed_out_sign_in_switched_to_a_service_account_with_its_key_i
     assert keyring.rows['own-google'].fields == _SA_MODE
     assert secret_fields(keyring.secrets['own-google']) == {'serviceAccount.serviceAccountKey': _SA_KEY}
     assert body['status'] == 'active'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fields', [{}, _USER_MODE], ids=['mode left to its default', 'mode stated'])
+async def test_a_signed_out_sign_in_saved_in_its_default_mode_with_the_other_modes_key_cleared_still_needs_a_sign_in(
+    keyring, monkeypatch, fields
+):
+    """
+    Fields that state no mode are the selector's default one, as the save stores them: ``user`` here.
+
+    The connection stays a sign-in holding its signed-out grant, so it still waits for a sign-in, as when the
+    fields state ``user``; clearing the service account's key, which it never held, signs nothing in.
+    """
+    signed_out = json.dumps({**json.loads(_GRANT), 'signedOut': True})
+    held = {'user.grant': signed_out}
+    _serve_moded_sign_in(keyring, monkeypatch, 'own-google', _USER_MODE, 'auth_required', held, default='user')
+
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId='own-google',
+        fields=fields,
+        clearSecretFields=['serviceAccount.serviceAccountKey'],
+    )
+
+    [updated] = keyring.updated
+    assert updated.get('status') is None
+    assert (keyring.rows['own-google'].status, body['status']) == ('auth_required', 'auth_required')
+    assert keyring.rows['own-google'].fields == _USER_MODE
+    assert secret_fields(keyring.secrets['own-google']) == held
 
 
 def test_the_credential_mode_decides_no_place_a_key_goes_so_only_a_real_sending_field_needs_a_destination(

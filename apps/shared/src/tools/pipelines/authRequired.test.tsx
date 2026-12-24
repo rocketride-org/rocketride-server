@@ -207,6 +207,19 @@ describe('requiredLinesOf', () => {
 		assert.equal((mistral as { after?: unknown }).after, ' connection');
 		assert.equal((requiredLinesOf(MISSING, BEFORE, basesOf(MISSING, BEFORE), PIPELINE)[1] as { after?: unknown }).after, ' · MySQL');
 	});
+
+	it("an add names the credential modes the node takes, before and after the connections are known, as the node's Save does", () => {
+		const gemini = [{ node: 'llm_gemini_1', type: 'google', label: 'Google', name: 'Gemini', reason: 'name_not_found', text: 'no Google connection called "Gemini" is available to you' }];
+		const pipeline = { components: [{ id: 'llm_gemini_1', provider: 'llm_gemini', name: 'Ask Gemini', config: { connection: 'Gemini' } }] };
+		const services = { llm_gemini: { credentials: { type: 'google', credentialModes: ['apiKey'] } } };
+		const request = { mode: 'add', type: 'google', name: 'Gemini', credentialModes: ['apiKey'], service: 'llm_gemini' };
+
+		assert.deepEqual(requiredLinesOf(gemini, null, {}, pipeline, services)[0].action, { label: ADD_CONNECTION, request });
+		assert.deepEqual(requiredLinesOf(gemini, [], {}, pipeline, services)[0].action, { label: ADD_CONNECTION, request });
+		// A node that takes every mode names none
+		const every = { llm_gemini: { credentials: { type: 'google' } } };
+		assert.deepEqual(requiredLinesOf(gemini, [], {}, pipeline, every)[0].action?.request, { mode: 'add', type: 'google', name: 'Gemini', service: 'llm_gemini' });
+	});
 });
 
 describe('AuthRequiredDialog', () => {

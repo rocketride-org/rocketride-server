@@ -374,6 +374,16 @@ def test_a_database_the_connection_does_not_give_is_refused_before_any_driver(op
         'USE other MATCH (n) RETURN n',
         'use `other` MATCH (n) RETURN n',
         'MATCH (n) CALL { USE other MATCH (m) RETURN m } RETURN n',
+        "USE graph.byName('other') MATCH (n) RETURN n",
+        'USE `composite`.`other` MATCH (n) RETURN n',
+        '/* the archive */ USE other MATCH (n) RETURN n',
+        'MATCH (n) RETURN n; USE other MATCH (m) RETURN m',
+        'CYPHER 5 runtime=slotted PROFILE USE other MATCH (n) RETURN n',
+        'EXPLAIN USE other MATCH (n) RETURN n',
+        'MATCH (n) RETURN n UNION ALL USE other MATCH (n) RETURN n',
+        'MATCH (n) CALL (n) { USE other MATCH (m) RETURN m } RETURN m',
+        'UNWIND [1] AS x CALL { WITH x USE other MATCH (m) RETURN m } RETURN m',
+        'UNWIND [1] AS x CALL {\n  WITH *\n  USE other MATCH (m) RETURN m\n} RETURN m',
     ],
 )
 def test_a_statement_naming_its_database_is_refused_on_a_limited_connection(opened, query):
@@ -390,7 +400,23 @@ def test_a_statement_naming_its_database_is_refused_on_a_limited_connection(open
         node.endGlobal()
 
 
-@pytest.mark.parametrize('query', ['MATCH (n {use: "USE other"}) RETURN n.use', 'MATCH (use:Person) RETURN 1'])
+@pytest.mark.parametrize(
+    'query',
+    [
+        'MATCH (n {use: "USE other"}) RETURN n.use',
+        'MATCH (use:Person) RETURN 1',
+        # A variable, alias or map key named use, where no query part starts
+        'MATCH (use:Person) RETURN use',
+        'MATCH (n) RETURN 1 AS use',
+        'WITH 1 AS use RETURN use',
+        'MATCH (use:Person) WHERE use.age > 1 RETURN use ORDER BY use',
+        'MATCH (n) RETURN n {use: n.name}',
+        'MATCH (n) RETURN n { use : n.name }',
+        'WITH 1 AS use MATCH (n) RETURN n { use }',
+        'UNWIND [1] AS x CALL { WITH x UNWIND [x] AS use RETURN use } RETURN use',
+        'MATCH (use) RETURN use UNION MATCH (use) RETURN use',
+    ],
+)
 def test_a_statement_with_use_only_as_data_or_a_name_is_not_refused(opened, query):
     served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes={'neo4j': {'database': ['movies']}})
     node = _unstarted(ON_CONNECTION, served)

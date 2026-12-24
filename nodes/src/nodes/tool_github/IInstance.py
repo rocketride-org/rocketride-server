@@ -2097,11 +2097,12 @@ class IInstance(IInstanceBase):
                 params['q'] = relaxed
                 data = self._call(self._token(repo, ctx), 'GET', '/search/issues', params=params)
         results = []
-        # GitHub names each item's repository by its REST URL, under the connection's API base
-        repos_prefix = f'{self.IGlobal.api.rest}/repos/'
+        # GitHub names each item's repository by its REST URL, under the connection's API base; compared in one
+        # normal form, so a base written with upper case or its default port still matches
+        api = self.IGlobal.api
         for i in data.get('items') or []:
             cleaned = clean_issue(i)
-            cleaned['repository'] = i.get('repository_url', '').removeprefix(repos_prefix)
+            cleaned['repository'] = api.repository(i.get('repository_url') or '')
             cleaned['is_pull_request'] = 'pull_request' in i
             results.append(cleaned)
         return results

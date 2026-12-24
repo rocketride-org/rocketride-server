@@ -356,3 +356,23 @@ test("a name that finds a connection in a mode the node does not take reads as w
 	assert.ok(find(line, (element) => (element.props as { children?: unknown }).children === 'Gemini (yours) is not in a credential mode this node takes (user).'));
 	assert.equal(find(line, (element) => element.type === Button), undefined, 'no Turn it on or Sign in again for a mode');
 });
+
+test('a connection in a mode the node does not take that is also signed out or turned off reads as the mode, with no verb; one in a mode it takes keeps its verb', async () => {
+	// The person's Google sign-in (user mode) is signed out in the sample; an API key node naming it
+	const signedOut = modesField(await modesStore(), 'Google', ['apiKey']);
+	assert.equal(wordsLike(signedOut.tree, /credential mode/), 'Google (yours) is not in a credential mode this node takes (apiKey).');
+	assert.equal(buttonOf(signedOut.tree), undefined, 'Sign in again cannot make it serve this node');
+
+	// The same sign-in turned off
+	const seeded = sampleWithModes('member');
+	const api = createMemoryAgentConnectionsApi({ ...seeded, connections: seeded.connections!.map((row) => (row.id === 'c4' ? { ...row, status: 'disabled' as const } : row)) });
+	const off = createAgentConnectionsStore({ getApi: () => api });
+	await off.reload();
+	const turnedOff = modesField(off, 'Google', ['apiKey']);
+	assert.equal(wordsLike(turnedOff.tree, /credential mode/), 'Google (yours) is not in a credential mode this node takes (apiKey).');
+	assert.equal(buttonOf(turnedOff.tree), undefined, 'Turn it on cannot make it serve this node');
+
+	// A node that signs in takes its mode: the repair stays
+	assert.ok(buttonOf(modesField(await modesStore(), 'Google', ['user']).tree, 'Sign in again'));
+	assert.ok(buttonOf(modesField(off, 'Google', ['user']).tree, 'Turn it on'));
+});
