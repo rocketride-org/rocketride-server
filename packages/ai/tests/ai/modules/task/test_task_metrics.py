@@ -7655,6 +7655,19 @@ async def test_a_stops_sample_after_the_final_one_adds_nothing(fake_psutil, monk
     assert (tm._cpu_seconds, sampler.odo_calls, tm._billing_gated) == (pytest.approx(4.0), 2, False)
 
 
+async def test_a_session_started_again_takes_a_stops_sample(fake_psutil, monkeypatch):
+    """The final sample ends its own session's samples only."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [10.0, 14.0, 20.0])
+    clock[0] += 4.0
+    await tm.stop_monitoring()
+    assert tm._cpu_seconds == pytest.approx(4.0)
+    monkeypatch.setattr(tm, '_monitoring_loop', lambda: asyncio.sleep(0))
+    tm.start_monitoring()
+    clock[0] += 6.0
+    await tm.sample_now()
+    assert tm._cpu_seconds == pytest.approx(10.0)
+
+
 async def test_a_window_a_stops_sample_saw_is_not_lost_to_the_next_one(fake_psutil, monkeypatch):
     """The metrics API keeps the newest window only: the closing sample still bills the one the stop's sample read."""
     tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None] * 5, make=_Held)

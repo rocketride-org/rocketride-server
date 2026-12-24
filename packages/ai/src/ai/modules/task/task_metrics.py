@@ -4340,6 +4340,7 @@ class TaskMetrics:
             self._posted_fields = {}
             self._posted_custom = {}
             self._exact_tokens = {}
+            self._final_taken = False
 
             # Reset subprocess metrics
             self._subprocess_counters = {}
