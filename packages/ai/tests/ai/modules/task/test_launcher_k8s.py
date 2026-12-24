@@ -3193,6 +3193,11 @@ class HungKubectl:
         self.reaped = True
         return b'', b''
 
+    async def wait(self):
+        """Its exit, once killed."""
+        await self._killed.wait()
+        return self.returncode
+
 
 async def test_a_kubectl_command_that_does_not_end_is_killed(monkeypatch):
     """An unreachable API server keeps kubectl waiting without end: the run gives up, kills it and reaps it."""

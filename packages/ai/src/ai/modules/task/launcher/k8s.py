@@ -67,7 +67,16 @@ from rocketlib import debug, warning
 from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
-from .base import CONST_ENV_DIR_ENV, Launch, Launcher, LaunchSpec, check_launch_line, finish_through_cancels
+from .base import (
+    CONST_ENV_DIR_ENV,
+    Launch,
+    Launcher,
+    LaunchSpec,
+    check_launch_line,
+    finish_through_cancels,
+    reap,
+    reap_said,
+)
 from .docker import (
     CONST_CLI_TIMEOUT,
     CONST_CONTAINER_DATA_PATH,
@@ -595,7 +604,7 @@ async def _stop(process: Optional[asyncio.subprocess.Process]) -> None:
             process.kill()
         except ProcessLookupError:
             pass
-    await process.wait()
+    await reap(process)
     _helpers.discard(process)
 
 
@@ -710,14 +719,13 @@ class KubectlCli:
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout)
         except BaseException as e:
-            # A timeout or a cancel: the command does not go on alone, and its pipes are read to
-            # their end, or it is never reaped
+            # A timeout or a cancel: the command does not go on alone, and it is reaped
             if process.returncode is None:
                 try:
                     process.kill()
                 except ProcessLookupError:
                     pass
-            await process.communicate()
+            await reap_said(process)
             if isinstance(e, asyncio.TimeoutError):
                 # No exit code is coming: the caller learns it from the error, whatever check says
                 raise K8sError(f'kubectl {args[0]} timed out after {timeout:g} s') from None

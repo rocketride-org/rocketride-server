@@ -34,8 +34,9 @@ from __future__ import annotations
 import abc
 import asyncio
 import json
+import time
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, TypeVar
 
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from hosting import (
@@ -311,6 +312,119 @@ def task_argv(
         args.append(CONST_LAUNCH_LINE_FLAG)
     args.extend(spec.args)
     return args
+
+
+#: Seconds the output of a child that exited gets to end, before this side of its pipes is closed
+CONST_PIPE_GRACE = 2.0
+
+
+async def reap(process: asyncio.subprocess.Process, pipes: Sequence[int] = (1, 2)) -> None:
+    """
+    Wait for a child that was killed or is ending, without waiting for whoever else holds its pipes.
+
+    On Python 3.12 ``wait()`` and ``communicate()`` return only once every pipe
+    has closed, and a process the child left behind (a helper of ``kubectl`` or
+    ``docker``) can hold one open for as long as it lives. So this waits for the
+    exit itself, gives the output ``CONST_PIPE_GRACE`` seconds to end, then
+    closes this side of the pipes still open: their readers get what had
+    arrived.
+
+    Args:
+        process: The child, killed or ending.
+        pipes: The output descriptors to close if they are still open.
+    """
+    # asyncio has no public way to close a child's pipes; a test's stand-in has no transport
+    transport = getattr(process, '_transport', None)
+    if transport is not None:
+        output = [pipe for pipe in map(transport.get_pipe_transport, pipes) if pipe is not None]
+        try:
+            while process.returncode is None:
+                await asyncio.sleep(0.01)
+            stdin = transport.get_pipe_transport(0)
+            # Nobody will take what is left to write, and close() would wait for it to be taken
+            if stdin is not None and (not stdin.is_closing() or stdin.get_write_buffer_size()):
+                stdin.abort()
+            deadline = time.monotonic() + CONST_PIPE_GRACE
+            while any(not pipe.is_closing() for pipe in output) and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+        finally:
+            # On a cancel too. A paused one too: what had arrived stays readable, and wait() needs it closed
+            for pipe in output:
+                pipe.close()
+    await process.wait()
+
+
+def keep_reads(stream: Optional[asyncio.StreamReader]) -> bytearray:
+    """
+    Make ``stream.read()`` keep what it takes, and return where it is kept.
+
+    A cancelled read to the end drops the chunks it had already taken, and a
+    roll-back reads the same stream again. Until the caller clears what is
+    returned, every read to the end starts with it.
+
+    Args:
+        stream: The child's output, or None when it has no pipe.
+
+    Returns:
+        What was taken and not yet cleared.
+    """
+    if stream is None:
+        return bytearray()
+    kept = getattr(stream, '_kept', None)
+    if kept is None:
+        kept = stream._kept = bytearray()
+        read = stream.read
+
+        async def keeping(n: int = -1) -> bytes:
+            if n >= 0:
+                return await read(n)
+            while chunk := await read(65536):
+                kept.extend(chunk)
+            return bytes(kept)
+
+        stream.read = keeping
+    return kept
+
+
+async def reap_reading(process: asyncio.subprocess.Process, read: Awaitable[Any], pipes: Sequence[int] = (1, 2)) -> Any:
+    """
+    ``reap`` while ``read`` takes the child's output, and return what it read.
+
+    A cancel of the caller ends the read too, before it is raised: a stream
+    takes one reader at a time, and a roll-back reads the same one again.
+
+    Args:
+        process: The child, killed or ending.
+        read: The read of its output.
+        pipes: As for ``reap``.
+
+    Returns:
+        What ``read`` returned.
+    """
+    reading = asyncio.ensure_future(read)
+    try:
+        await reap(process, pipes)
+        return await reading
+    finally:
+        if not reading.done():
+            reading.cancel()
+            await asyncio.wait([reading])
+
+
+async def reap_said(process: asyncio.subprocess.Process) -> bytes:
+    """
+    ``reap``, keeping what the child wrote on its stderr.
+
+    Args:
+        process: The child, killed or ending, whose output nobody else reads.
+
+    Returns:
+        Its stderr, as far as it arrived.
+    """
+    kept = keep_reads(getattr(process, 'stderr', None))
+    _, said = await reap_reading(process, process.communicate())
+    kept.clear()
+    return said
 
 
 async def wait_through_cancels(future: asyncio.Future[Any]) -> None:
