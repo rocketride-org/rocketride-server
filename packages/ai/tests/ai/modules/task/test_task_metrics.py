@@ -7626,15 +7626,88 @@ async def test_a_last_sample_that_bills_nothing_leaves_the_busy_flag(fake_psutil
     assert tm._in_flight_seen is True
 
 
-@pytest.mark.parametrize('closes_at, counts', [(1013.0, False), (1015.0, True)], ids=['ends-after-it', 'ends-with-it'])
-async def test_the_loops_percent_bills_no_window_with_the_shutdown_in_it(fake_psutil, monkeypatch, closes_at, counts):
-    """The loop's reading came as the pipeline reported down: a window that ends after it is the closing sample's to bill."""
+@pytest.mark.parametrize('closes_at, billed_s', [(1013.0, 7.0), (1015.0, 13.0)], ids=['ends-after-it', 'ends-with-it'])
+async def test_the_loops_percent_bills_no_window_with_the_shutdown_in_it(fake_psutil, monkeypatch, closes_at, billed_s):
+    """The loop's reading came as the pipeline reported down: of a window that ends after it, what is surely the run's."""
     tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None, None], make=_Held)
     sampler.last_window = (1000.0, 1015.0, 15.0)
     tm._cpu_percent_raw = 100.0
     tm._billing_closes_at = closes_at
-    assert tm._take_container_cpu(None, 1016.0, 13.0) is counts
-    assert tm._sample_cpu_ms == (13000.0 if counts else 0.0)
+    tm._note_window()
+    outside = tm._ends_outside_run((100.0, 0, 1015.0))
+    assert outside is (closes_at < 1015.0)
+    assert tm._take_container_cpu(None, 1016.0, None if outside else 13.0) is True
+    assert tm._sample_cpu_ms == pytest.approx(billed_s * 1000.0)
+
+
+async def test_the_loop_bills_no_percent_that_ends_after_the_down_report(fake_psutil, monkeypatch):
+    """The metrics API said when the average ended and not when it began: nothing says how much of it is the shutdown's."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+
+    class Down(_Script):
+        """The pipeline reports down at 1010, while the loop's reading is out."""
+
+        async def sample(self):
+            """As the script, with the average's end and no window."""
+            reading = await super().sample()
+            if reading is None:
+                return None
+            tm._billing_closes_at = 1010.0
+            return (*reading, self.clock[0])
+
+    sampler = Down(clock, None, [(15, 100.0, None)])
+    sampler.min_interval = 0.001
+    tm, _ = _make_sampled(fake_psutil, sampler, sample_interval=0.001)
+    tm.set_service_up(True)
+    await tm._baseline_task
+    tm.start_monitoring()
+    await asyncio.wait_for(sampler.done.wait(), timeout=30)
+    assert tm._cpu_seconds == 0.0
+    await tm.stop_monitoring()
+
+
+@pytest.mark.parametrize(
+    'total, window, billed',
+    [
+        # What four cores could do in the 5 s up to the read, and nothing for the second of the wait
+        (1e6, (985.0, 1000.0, 0.0), 20.0),
+        # Four cores up to the read and idle in the wait: the window's idle second is not taken from the 5 s
+        (30.0, (1000.0, 1006.0, 20.0), 20.0),
+    ],
+    ids=['made-up', 'honest'],
+)
+async def test_the_wait_for_the_window_is_no_time_of_the_total(fake_psutil, monkeypatch, total, window, billed):
+    """The last total is held to what the container could use until it was read, however long the window takes to come."""
+    tm, clock, sampler, sample = await _waiting_for_the_window(fake_psutil, monkeypatch, [10.0, total])
+    sampler.window = window
+    clock[0] += 1.0
+    sampler.listed.set()
+    await sample
+    assert tm._cpu_seconds == pytest.approx(billed)
+
+
+async def test_the_wait_for_the_window_weighs_for_no_caller(fake_psutil, monkeypatch):
+    """Two callers in flight up to the total, one answered in the wait: the last sample weighs both the same."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0], make=_Held)
+    sampler.window = (985.0, 1000.0, 0.0)
+    sampler.listed.clear()
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_WINDOW_WAIT', 3600)
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_CLOSING_TIMEOUT', 3600)
+    tm.request_began('a')
+    tm.request_began('b')
+    clock[0] += 5.0
+    tm._billing_closes_at = clock[0]
+    sample = asyncio.ensure_future(tm.sample_now())
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert sampler.odo_calls == 2 and not sample.done()
+    tm.request_ended('a')
+    clock[0] += 1.0
+    sampler.listed.set()
+    await sample
+    tm._end_unmeasured = True  # the engine's end, with the gate closed: no sample of its own
+    assert tm._read_window()[0] == {'a': pytest.approx(5000.0), 'b': pytest.approx(5000.0)}
 
 
 @pytest.mark.parametrize('listed', [True, False], ids=['listed', 'failed'])
