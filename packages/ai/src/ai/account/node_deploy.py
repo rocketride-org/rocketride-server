@@ -1021,7 +1021,7 @@ async def _read_served_row(account_info: Any, node_id: str) -> Optional[Dict[str
     ``teams_to_probe`` order and ``@org``, all rows of the caller's own org and only for an id in the
     caller's own developer namespace; then ``@public``, the row of the org that owns the id's namespace. A
     row serves when ``pipe_serving_block_of`` finds nothing in its way (a public one needs its version
-    ``ready``).
+    ``ready``) and its version's build, when it records one, is 'ok' (``build_incomplete``).
 
     The node's rows are read ONCE (``publish_of_app``: every binding of the node, each carrying its
     version's node record), and once more only when another org publishes the node. Nothing else is read:
@@ -1037,15 +1037,19 @@ async def _read_served_row(account_info: Any, node_id: str) -> Optional[Dict[str
     from ai.account import account
 
     from .audience import PUBLIC_AUDIENCE, audience_of_fields, org_audience, team_audience, user_audience
-    from .pipe_deploy import _org_of, pipe_serving_block_of, teams_to_probe
+    from .pipe_deploy import _org_of, build_incomplete, pipe_serving_block_of, teams_to_probe
 
     def serving(rows: List[Dict[str, Any]], slot: str, public: bool) -> Optional[Dict[str, Any]]:
         for row in rows:
             if audience_of_fields(row.get('audience') or {}) != slot or not isinstance(row.get('version'), int):
                 continue
             artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
-            if not pipe_serving_block_of(str(row.get('state') or ''), artifact_state, public):
-                return row
+            if pipe_serving_block_of(str(row.get('state') or ''), artifact_state, public):
+                continue
+            # A version whose seed did not store all its files has no package to serve: the next rung serves
+            if build_incomplete(str(row.get('artifactBuild') or '')):
+                continue
+            return row
         return None
 
     namespace = node_id.partition('.')[0]
@@ -1205,8 +1209,9 @@ async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
     teams in ``teams_to_probe`` order (the first team with a serving row answers), and ``@org`` are the
     caller's own org's rows, for ids in the caller's own developer namespace; ``@public`` is the row of the
     org that owns the id's namespace. A row serves when ``pipe_serving_block_of`` finds nothing in its way
-    (a public one needs its version ``ready``). Per id the first rung in that order answers. No definition
-    file is read: each row carries its version's ``metadata.node`` (``publish_list``).
+    (a public one needs its version ``ready``) and its version's build, when it records one, is 'ok'. Per id
+    the first rung in that order answers. No definition file is read: each row carries its version's
+    ``metadata.node`` (``publish_list``).
 
     Args:
         account_info: The caller, or None for no caller: the platform org's public rows only.
@@ -1270,12 +1275,15 @@ async def _list_nodes_uncached(
 ) -> Dict[str, Dict[str, Any]]:
     from .audience import PUBLIC_AUDIENCE, audience_fields, audience_of_fields, org_audience, team_audience
     from .audience import user_audience
-    from .pipe_deploy import pipe_serving_block_of
+    from .pipe_deploy import build_incomplete, pipe_serving_block_of
 
     def serves(row: Dict[str, Any], public: bool) -> bool:
         state = str(row.get('state') or '')
         artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
-        return isinstance(row.get('version'), int) and not pipe_serving_block_of(state, artifact_state, public)
+        if not isinstance(row.get('version'), int) or pipe_serving_block_of(state, artifact_state, public):
+            return False
+        # As a run reads it (_read_served_row): a seed that did not store all its files serves nothing
+        return not build_incomplete(str(row.get('artifactBuild') or ''))
 
     # node id (lower case) -> (rung, row): the first rung that serves it
     picked: Dict[str, Tuple[str, Dict[str, Any]]] = {}

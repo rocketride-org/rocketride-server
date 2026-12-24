@@ -140,7 +140,16 @@ from ai.account.models import (
     resolve_task_permissions,
     run_view,
 )
-from ai.account.pipe_deploy import Pin, listing_of, resolve_pins, team_root, teams_to_probe, version_deploy_failed
+from ai.account.pipe_deploy import (
+    Pin,
+    incomplete_build_of,
+    incomplete_build_refusal,
+    listing_of,
+    resolve_pins,
+    team_root,
+    teams_to_probe,
+    version_deploy_failed,
+)
 from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PUBLIC, KIND_TEAM
 from ai.account.file_store import declared_roots, roots_text
 from ai.account.store import StorageError, Store
@@ -1796,6 +1805,22 @@ class TaskServer(DAPBase):
         task.add_done_callback(self._ttl_stops.discard)
         await asyncio.wait({task}, timeout=0)
 
+    def is_stopping(self) -> bool:
+        """
+        Whether the server's stop has begun: the web server was told to exit (a signal, ``WebServer.stop``), which comes
+        before the lifespan's end, or that end began (:meth:`stop_listener_restarts`).
+
+        Returns:
+            True once the stop has begun.
+        """
+        if getattr(self, '_restarts_stopped', False) is True:
+            return True
+        uvicorn_server = getattr(getattr(self, '_server', None), 'server', None)
+        return (
+            getattr(uvicorn_server, 'should_exit', False) is True
+            or getattr(uvicorn_server, 'force_exit', False) is True
+        )
+
     def stop_listener_restarts(self) -> None:
         """
         Schedule no more automatic listener restarts, and cancel the pending ones (the stop begins).
@@ -2405,6 +2430,12 @@ class TaskServer(DAPBase):
                 address=target.dotted,
                 rungsTried=[f'@{pin.rung}'],
             )
+        # Nor a seeded version whose files were not all stored: no rung serves it (build_incomplete)
+        refusal = incomplete_build_refusal(
+            deployment.project_id, target.version, incomplete_build_of(entries, target.version)
+        )
+        if refusal:
+            raise TaskError(TaskError.NOT_REGISTERED, refusal, address=target.dotted, rungsTried=[f'@{pin.rung}'])
 
         # Step 3: the caller's control of the version, attached when registered
         attribution = caller_attribution(

@@ -221,10 +221,12 @@ def node_summary_of(entry: Dict[str, Any], files: Dict[str, bytes]) -> Dict[str,
         ``{summary}``, with ``declaration`` when the definition's credentials block declares a form.
 
     Raises:
-        ValueError: The definition file is missing from the folder or is not a JSON object.
+        ValueError: The definition file is missing from the folder or is not a JSON object, or the server's
+            credentials block parser, which every validate and start runs, refuses its credentials block
+            (``node_summary.refuse_bad_credentials``).
         Exception: The engine refuses the definition.
     """
-    from ai.common.node_summary import declaration_of, summary_from_definition
+    from ai.common.node_summary import declaration_of, entry_of, refuse_bad_credentials, summary_of
 
     name = str(entry.get('services') or '')
     if name not in files:
@@ -245,7 +247,11 @@ def node_summary_of(entry: Dict[str, Any], files: Dict[str, bytes]) -> Dict[str,
             icon_svg = files[icon].decode('utf-8-sig')
         except UnicodeDecodeError as exc:
             warning(f'[seed_nodes] {entry.get("moduleId")}/{icon} is not UTF-8 text and is not carried: {exc}')
-    record: Dict[str, Any] = {'summary': summary_from_definition(definition, icon_svg)}
+    listed = entry_of(definition)
+    record: Dict[str, Any] = {'summary': summary_of(listed, icon_svg)}
+    # A credentials block every validate and start refuses fails the seed as one the engine refuses does, so the
+    # version before stays bound
+    refuse_bad_credentials(definition, listed)
     declaration = declaration_of(definition)
     if declaration is not None:
         record['declaration'] = declaration
