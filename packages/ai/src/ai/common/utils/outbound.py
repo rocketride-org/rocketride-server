@@ -899,6 +899,59 @@ def requests_kwargs() -> Dict[str, Any]:
     return kwargs
 
 
+def botocore_kwargs() -> Dict[str, Any]:
+    """
+    What a node's boto3/botocore client takes for the same settings: a ``Config`` for the proxy and ``verify``
+    for the server's roots, when set; nothing when unset.
+
+    botocore carries a proxy on its ``Config`` (``proxies``, and, for an https proxy whose own certificate the
+    operator's CA signs, ``proxies_config={'proxy_ca_bundle': ...}`` to check that one hop, as
+    :func:`_httpx_proxy` checks the same proxy's certificate for httpx) but has no field for the server's own
+    roots: that is ``verify``, a client-creation keyword of its own (a bundle path, as :func:`requests_kwargs`
+    gives ``requests``), not part of ``Config``.
+
+    Returns:
+        ``config`` (a ``botocore.config.Config`` to merge into the client's own) when the operator names a
+        proxy, and ``verify`` when the operator names certificates.
+    """
+    outbound = current()
+    if outbound is None:
+        return {}
+    kwargs: Dict[str, Any] = {}
+    if outbound.proxy:
+        from botocore.config import Config
+
+        url = outbound.proxy_url()
+        config_kwargs: Dict[str, Any] = {'proxies': {'http': url, 'https': url}}
+        if outbound.proxy.startswith('https://') and outbound.ca_pem:
+            config_kwargs['proxies_config'] = {'proxy_ca_bundle': _bundle_path()}
+        kwargs['config'] = Config(**config_kwargs)
+    if outbound.ca_pem:
+        kwargs['verify'] = _bundle_path()
+    return kwargs
+
+
+def pinecone_kwargs() -> Dict[str, Any]:
+    """
+    What a node's ``Pinecone`` client takes for the same settings: the operator's proxy and roots when set.
+
+    The Pinecone SDK takes both on its constructor directly (``proxy_url``, a single URL string rather than a
+    per-scheme mapping; ``ssl_ca_certs``, a bundle path, as :func:`requests_kwargs` gives ``requests``).
+
+    Returns:
+        ``proxy_url`` and ``ssl_ca_certs`` when set, for the ``Pinecone(...)`` call.
+    """
+    outbound = current()
+    if outbound is None:
+        return {}
+    kwargs: Dict[str, Any] = {}
+    if outbound.proxy:
+        kwargs['proxy_url'] = outbound.proxy_url()
+    if outbound.ca_pem:
+        kwargs['ssl_ca_certs'] = _bundle_path()
+    return kwargs
+
+
 def outbound_session(session: Any, ca_file: str = '') -> Any:
     """
     Give a ``requests`` session another library built the outbound setting a node's own session has.
