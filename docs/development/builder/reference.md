@@ -1,3 +1,7 @@
+---
+description: "How to run builds with ./builder: commands, modules, output layout, command-line flags and the C++ compiler toolchain."
+---
+
 # Build System Reference
 
 How to **run** builds: commands, modules, output layout, CLI flags, and the C++

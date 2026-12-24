@@ -10,8 +10,9 @@ import { LuPlay } from 'react-icons/lu';
 # Build a pipeline in your IDE
 
 The visual canvas in the VS Code extension is the fastest way to author a `.pipe` file.
-This walkthrough starts from zero and finishes with a running `Chat → LLM` pipeline you
-can talk to.
+This walkthrough starts from zero and finishes with a running `Chat → LLM → Return Answers` pipeline you
+can talk to. A [video of the same steps](https://www.youtube.com/watch?v=bpoNvb8oOxY) is
+there if you want to compare as you go.
 
 ## 1. Install the extension
 
@@ -22,7 +23,7 @@ extension also works in VS Code forks (Cursor, Windsurf, VSCodium) via the
 ## 2. Deploy a server
 
 Click the RocketRide
-(<ThemedImage alt="RocketRide" className="rr-inline-icon" sources={{ light: '/img/rocketride-icon-colored.svg', dark: '/img/rocketride-icon-white.svg' }} />)
+(<ThemedImage alt="RocketRide" className="rr-inline-icon" width={16} height={16} sources={{ light: '/img/rocketride-icon-colored.svg', dark: '/img/rocketride-icon-white.svg' }} />)
 icon in your IDE sidebar, then choose how to run the runtime. **Local** is the
 right choice here — it pulls the server straight into your IDE with no extra
 setup. (The other options are covered in
@@ -40,10 +41,13 @@ Every pipeline starts with a **source node**:
 
 1. Add a **Chat** source node: an interactive conversational interface.
 2. Add an **LLM** node: pick a provider (OpenAI, Anthropic, Google, …) and set your API key.
-3. Connect the Chat source's output lane to the LLM's input lane.
+3. Add a **Return Answers** node and connect the LLM's `answers` output to it. The LLM's reply
+   does not go back to the chat on its own: without this node the chat shows no answer.
+4. Connect the Chat source's output lane to the LLM's input lane.
 
-The result is a `Chat → LLM` pipeline; the LLM's response routes back to the chat interface
-automatically.
+The result is a `Chat → LLM → Return Answers` pipeline. If yours does not answer, compare it
+with the ready-to-run pipeline in [Build your first agent](/quickstart/first-agent), which ends
+in the same `response_answers` node.
 
 ## 5. Run it
 

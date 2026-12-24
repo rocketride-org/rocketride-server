@@ -5,7 +5,7 @@
      stages assets/, so a relative image link here would 404 on the
      published page. Keep this one banner absolute. -->
 <p align="center">
-  <img src="https://raw.githubusercontent.com/rocketride-org/rocketride-server/main/docs/public/mcp/stdio/assets/banner-mcp.png" alt="RocketRide MCP Server" width="900" />
+  <img src="https://raw.githubusercontent.com/rocketride-org/rocketride-server/main/docs/public/mcp/stdio/assets/banner-mcp.png" alt="RocketRide MCP Server" width="900" height="352" />
 </p>
 
 <p align="center">
@@ -13,14 +13,14 @@
 </p>
 
 <p align="center">
-  <a href="https://glama.ai/mcp/servers/rocketride-org/rocketride-server"><img src="https://glama.ai/mcp/servers/rocketride-org/rocketride-server/badges/score.svg" alt="Glama MCP Score" /></a>
+  <a href="https://glama.ai/mcp/servers/rocketride-org/rocketride-server"><img src="https://glama.ai/mcp/servers/rocketride-org/rocketride-server/badges/score.svg" alt="Glama MCP Score" width="110" height="20" /></a>
 </p>
 
 <p align="center">
   <a href="https://pypi.org/project/rocketride-mcp/"><img src="https://img.shields.io/pypi/v/rocketride-mcp?color=222223&label=PyPI" alt="PyPI" /></a>
   <a href="https://github.com/rocketride-org/rocketride-server"><img src="https://img.shields.io/github/stars/rocketride-org/rocketride-server?style=flat&color=238636&label=GitHub&logo=github&logoColor=white" alt="GitHub" /></a>
-  <a href="https://discord.gg/PMXrtenMsY"><img src="https://img.shields.io/badge/Discord-Join-370b7a?logo=discord&logoColor=white" alt="Discord" /></a>
-  <a href="https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE"><img src="https://img.shields.io/badge/License-MIT-41b6e6" alt="MIT License" /></a>
+  <a href="https://discord.gg/PMXrtenMsY"><img src="https://img.shields.io/badge/Discord-Join-370b7a?logo=discord&logoColor=white" alt="Discord" width="99" height="20" /></a>
+  <a href="https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE"><img src="https://img.shields.io/badge/License-MIT-41b6e6" alt="MIT License" width="82" height="20" /></a>
 </p>
 
 > [!WARNING]
@@ -231,6 +231,8 @@ result = await session.get_prompt(
 
 These are the install and config commands for the deprecated `rocketride-mcp` package. New setups should use the built-in server above.
 
+There is no `rocketride mcp --transport stdio` command: the `rocketride` CLI does not start an MCP server. The stdio server is the separate `rocketride-mcp` package, and its command is `rocketride-mcp`.
+
 ### Installation
 
 ```bash
@@ -300,7 +302,11 @@ Add to `.cursor/mcp.json` in your workspace:
 claude mcp add rocketride -- rocketride-mcp
 ```
 
-Set `ROCKETRIDE_URI` and `ROCKETRIDE_AUTH` in your environment before running.
+Set `ROCKETRIDE_URI` and `ROCKETRIDE_AUTH` in your environment before running, or pass them to the server with `-e`:
+
+```bash
+claude mcp add rocketride -e ROCKETRIDE_URI=ws://localhost:5565 -e ROCKETRIDE_AUTH=your-api-key -- rocketride-mcp
+```
 
 #### Command line
 

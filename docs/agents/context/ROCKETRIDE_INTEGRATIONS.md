@@ -1,3 +1,7 @@
+---
+description: "Agent guide to integrations: how MCP clients, webhooks, n8n and other systems reach a running RocketRide pipeline, and how pipelines call out."
+---
+
 # RocketRide Integrations Guide
 
 How the outside world reaches RocketRide pipelines — and how pipelines reach out.

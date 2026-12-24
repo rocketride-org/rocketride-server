@@ -21,6 +21,80 @@ For high-throughput workloads, run the vector store and embedding service on the
 same network as the engine to minimise round-trip latency on the embedding and
 upsert steps.
 
+## Run agents with Docker Compose
+
+This runs RocketRide agents on a machine you control: one engine container, two volumes, your connections and your clients. Kubernetes has its [own page](/operate/self-hosting/kubernetes).
+
+Save this as `compose.yaml` next to an `.env` file that holds `RR_APIKEY`, the engine's key (a long random value that starts with `rr_`). Do not put the engine's key in `.env` as `ROCKETRIDE_APIKEY`: that name belongs to clients, and an engine that has it without `RR_APIKEY` refuses to start. Pin the version tag you run instead of `latest`:
+
+```yaml
+services:
+  engine:
+    image: ghcr.io/rocketride-org/rocketride-engine:<version>
+    platform: linux/amd64
+    stdin_open: true
+    ports:
+      - '127.0.0.1:5565:5565'
+    volumes:
+      - rocketride-data:/opt/data
+      - rocketride-home:/home/rocketride
+    env_file: .env
+    restart: unless-stopped
+
+volumes:
+  rocketride-data:
+  rocketride-home:
+```
+
+```bash
+docker compose up -d
+docker compose ps
+curl http://localhost:5565/version
+```
+
+`/version` needs no key and answers `{"status":"OK","data":{"version":"<version>","hash":"...","stamp":"..."}}`. The image is `linux/amd64` only and runs as a non-root user (uid 1000); see [Run the Engine in Docker](/operate/self-hosting/docker) for the image details.
+
+### Volumes and backups
+
+- `/opt/data` holds the engine's runtime data. The engine checks at start that uid 1000 can write to it and refuses to start if it cannot.
+- `/home/rocketride` holds `.rocketlib`: the file store (`store/`: deploy versions, their history, schedules and run logs) and the saved connections (`credentials.json` and `credentials.key`, the key that opens them). Without this volume all of it is lost when the container is recreated.
+
+Back up both volumes and your `.pipe` files, and restore both volumes together. Back up `credentials.key` with `credentials.json`: without the key the connections and sealed run-log values cannot be opened. If `.env` sets `RR_STORE_URL`, the file store is in that store, not on the home volume: back it up as well. `docker compose down` followed by `docker compose up -d` keeps named volumes; `docker compose down -v` deletes them and everything in them.
+
+### Keys and exposure
+
+- **Engine key.** Clients send the `RR_APIKEY` value as their own `ROCKETRIDE_APIKEY`. The built-in MCP server at `/mcp` accepts only keys that start with `rr_`. An engine without `RR_APIKEY` starts only when it listens on `127.0.0.1` or `localhost`, and then accepts any non-empty key; the image listens on all interfaces, so the container needs `RR_APIKEY`.
+- **Model and database keys** are connections. Each node names its connection in its config (`"connection": "Anthropic"`); add a connection by that name in Settings > Agent Connections. A pipeline file holds no key, so keep every `.pipe` file in git. Nothing fills a `${...}` in a pipeline, and no `ROCKETRIDE_*` variable from the engine's environment reaches a pipeline. See [Security](/operate/security).
+- **Models.** Hosted providers take their key from a connection. `llm_ollama` reaches an Ollama server by its address and needs no key; [Run agents on local models](/guides/local-models) covers Ollama and llama.cpp.
+- **Exposure.** The `127.0.0.1:` prefix keeps the port on the host. To reach the engine from other machines, put TLS and authentication in front of it first. [Security](/operate/security) covers ports and TLS, and [MCP self-hosting](/connect/mcp/http/self-hosting) covers MCP clients on other machines.
+
+### Run and call an agent
+
+With the engine up, start the [example agent](/guides/agent-to-production#the-agent) on the engine host. From another machine, set `ROCKETRIDE_URI` to the engine's address behind your TLS proxy (for example `wss://engine.example.com`):
+
+```bash
+export ROCKETRIDE_URI=ws://localhost:5565   # on the engine host; from another machine, your wss:// address
+export ROCKETRIDE_APIKEY=rr_your_key   # the RR_APIKEY value from .env
+rocketride validate agent.pipe
+rocketride start --pipeline ./agent.pipe
+```
+
+`start` prints `Pipeline started.` and the run's control id after `Token:`. It sends no question. To ask the run a question, call `chat()` from an SDK, as [Take an Agent to Production](/guides/agent-to-production#3-call-it-from-code) does, or send data over HTTP as [Run RocketRide with curl](/connect/curl) shows. That guide also has the deploy commands.
+
+A run that crashes is not resumed: the work it was doing is lost. The engine of a listener or a scheduled run restarts by itself with backoff, at most 5 times an hour; any other engine starts again on its next request.
+
+### Upgrade the engine
+
+Change the `image` tag in `compose.yaml` to the new version, then pull it and replace the container. The volumes stay:
+
+```bash
+docker compose pull
+docker compose up -d
+curl http://localhost:5565/version
+```
+
+Read the [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md) first and re-validate your pipelines afterwards. [Upgrade from 3.6](/operate/self-hosting/upgrade-from-3-6) lists the 4.0 changes and the SDK and CLI steps.
+
 ## Public pages
 
 An engine that serves a public site builds its page map from the
@@ -97,3 +171,4 @@ The message never repeats the value. The proxy's password is never written to a 
 - [Self-hosting overview](/operate/self-hosting): install and run the engine.
 - [Security](/operate/security): credentials, ports, and TLS before you expose anything.
 - [Performance](/guides/performance): tuning levers inside the pipeline.
+- [Take an Agent to Production](/guides/agent-to-production): deploy, roll back and observe an agent.

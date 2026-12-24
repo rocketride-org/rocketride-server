@@ -1,5 +1,7 @@
 ---
-title: Connections
+title: "Connections (TypeScript SDK)"
+sidebar_label: Connections
+description: "Manage the keyring connections that pipeline nodes use to reach outside services from TypeScript, and pick the one each node runs on."
 sidebar_position: 15
 ---
 

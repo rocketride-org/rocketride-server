@@ -79,6 +79,7 @@ const SITE_AGENTS = [
 		'Every page in one file: https://docs.rocketride.ai/llms-full.txt (large).',
 	'- Pricing for RocketRide Cloud: https://cloud.rocketride.ai/pricing.',
 	'- Agent skills index: https://docs.rocketride.ai/.well-known/agent-skills/index.json.',
+	'- How an agent gets and uses a credential: https://docs.rocketride.ai/auth.md.',
 ];
 // Pages in llms-start.txt: quickstart, coding agents, concepts, connect/MCP,
 // clients overview, the CLI and the agent templates. Ids missing from the

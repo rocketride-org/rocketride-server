@@ -62,6 +62,41 @@ To check the connection, ask the agent "Which RocketRide components can I use?" 
 
 Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from a connection: the model node names it in its config (`"connection": "Anthropic"`), and you add a connection by that name in Settings > Agent Connections, as in [Build your first agent](/quickstart/first-agent). `list_integrations` gives each node's standard connection name (`connectionName`) and whether it finds a connection for you.
 
+## Give a pipeline a model key
+
+A pipeline that calls a model provider holds no provider key, and neither does
+your shell. The key is a field of a connection in Settings > Agent Connections,
+stored encrypted. The model node names the connection in its config, and a run
+looks that name up as your own connection, then your home team's, then the
+workspace's. The steps are the same for Anthropic and OpenAI; only the model
+node differs:
+
+```json
+{ "id": "llm", "provider": "rocketride.llm_anthropic", "config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" } }
+```
+
+```json
+{ "id": "llm", "provider": "rocketride.llm_openai", "config": { "connection": "OpenAI", "model": "gpt-6.1-terra" } }
+```
+
+- **RocketRide Cloud**: open Settings > Agent Connections in the web app at
+  `cloud.rocketride.ai` and add an Anthropic or OpenAI connection. Keep the
+  name the screen offers (`Anthropic` or `OpenAI`), so it matches the name the
+  node gives.
+- **Over MCP** (hosted or local): keys never travel over MCP. You add the
+  connection in Settings > Agent Connections, and the agent calls
+  `validate_pipeline` before `run_pipeline`. `list_integrations` gives each
+  node's standard connection name and whether it finds a connection for you.
+- **From code**: `client.credentials.create()` in the Python SDK adds a
+  connection, as the Settings screen does (see
+  [Connections](/clients/python/credentials)).
+
+A node that takes a connection and names none is refused. When no level has a
+connection by the name the node gives, `validate` prints
+`connection: llm: no Anthropic connection called "Anthropic" is available to you`
+and a run is refused with `TASK_AUTH_REQUIRED`. The full walk-through, with both
+providers side by side, is [Build your first agent](/quickstart/first-agent).
+
 ## What RocketRide is
 
 RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. Designed for professional software developers and technical builders, whether solo or teams or organizations, to enable them to easily build, stage, test, publish and maintain agents and AI-enabled applications that scale in production. Leverage directly from an IDE with the VS Code extension, from the terminal with the CLI, from code with the Python or TypeScript SDK, or dynamically using the MCP server.
@@ -254,11 +289,71 @@ claude mcp add --transport http rocketride-local http://localhost:5565/mcp --hea
 
 On engine image 3.6.0 and earlier, when neither `ROCKETRIDE_URI` (the name those images read; it is `RR_MCP_ENGINE_URI` from 4.0) nor `MCP_RESOURCE_IDENTIFIER` is set on a Docker engine (or any engine not bound to localhost), `initialize` and `tools/list` still work, but every tool call connects to RocketRide Cloud and fails with `Invalid or revoked API key`. Start the engine with the command above to avoid this. A local Docker engine offers 32 tools (`send_files` needs a loopback bind).
 
+## Build an agent with Claude Code
+
+Claude Code can write an agent as a `.pipe` file, validate it against the engine and run it. This section uses the local engine, the virtual environment and the `rocketride-local` MCP server from the sections above, with the key `rr_local`.
+
+### Give Claude Code the docs
+
+In your project folder, with the virtual environment active:
+
+```bash
+rocketride init --uri ws://localhost:5565 --apikey rr_local --no-deploy
+```
+
+`init` signs in and saves `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`, syncs the component catalog, installs the RocketRide agent docs into `.rocketride/docs/`, writes a `CLAUDE.md` stub that points Claude Code at them, and adds its entries to `.gitignore`. See the [CLI reference](/connect/cli#init-and-login).
+
+### Ask for an agent, then check it
+
+A prompt such as this is enough:
+
+> Create `agent.pipe`: a chat source that feeds a RocketRide agent with an Anthropic model on the connection called Anthropic and in-run memory, answering in one short sentence. Validate it with the rocketride MCP server.
+
+Claude Code looks up the components, writes the file and calls `validate_pipeline`. The file it should produce is like the [example agent](/guides/agent-to-production#the-agent), with `"schema": 2` at its root and `"connection": "Anthropic"` in the model node's config. To see the verdict on its own, first add `mcp.json` to `.gitignore` (`echo mcp.json >> .gitignore`), because the file holds the engine key, then save the server definition as `mcp.json` (`{"mcpServers":{"rocketride-local":{"type":"http","url":"http://localhost:5565/mcp","headers":{"Authorization":"Bearer rr_local"}}}}`) and run:
+
+```bash
+claude -p "Use the rocketride-local MCP server's validate_pipeline tool on agent.pipe (read the file and pass its contents). Reply with only the verdict." \
+  --mcp-config mcp.json --strict-mcp-config \
+  --allowedTools "mcp__rocketride-local__validate_pipeline,Read"
+```
+
+`validate_pipeline` returns `{ok, errors, warnings}`, with `ok` false when there are errors. Until you, your home team or your workspace has an Anthropic connection called `Anthropic`, it reports that `llm_1` finds no connection: add one by that name in Settings > Agent Connections. That page is in the [VS Code extension](/clients/vscode): to use this Docker engine from it, choose Direct Connect, set Host URL to `http://localhost:5565` and API Key to `rr_local`. Without Claude Code, `rocketride validate agent.pipe` gives the same verdict.
+
+### Run the agent
+
+The model's API key is not in the file or your shell: it is the `Anthropic` connection that `llm_1` names.
+
+```python
+import asyncio
+from rocketride import RocketRideClient
+from rocketride.schema import Question
+
+
+async def main():
+    async with RocketRideClient() as client:
+        result = await client.use(filepath='agent.pipe')
+        token = result['token']
+        question = Question()
+        question.addQuestion('What does an agent runtime do, in one sentence?')
+        try:
+            response = await client.chat(token=token, question=question)
+        finally:
+            await client.terminate(token)
+    print(response['answers'][0])
+
+
+asyncio.run(main())
+```
+
+Save it as `run.py` and run `python run.py` in the shell where you exported `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`. It prints the model's one-sentence answer. Claude Code can write and run this script for you.
+
+The same `agent.pipe` runs on RocketRide Cloud by changing `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`. Your local connection stays on the local engine, so on Cloud add an Anthropic connection called `Anthropic` in Settings > Agent Connections (unless your team or workspace has one) and validate the file before you run it; without one the run is refused with `TASK_AUTH_REQUIRED`, naming the node. When you change the file later, `rocketride diff --git HEAD agent.pipe` shows what changed; see [Upgrade from 3.6](/operate/self-hosting/upgrade-from-3-6#6-review-what-changed-with-rocketride-diff). To take the agent further (deploy, roll back, read its runs), follow [Take an Agent to Production](/guides/agent-to-production).
+
 ## Use the CLI with RocketRide Cloud
 
 The hosted MCP server is covered in [Connect to the hosted MCP server](#connect-to-the-hosted-mcp-server) at the top of this page. For the CLI against RocketRide Cloud, `rocketride login --uri https://api.rocketride.ai` signs in through the browser and saves `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` (and the `ROCKETRIDE_DEPLOY_*` pair) to `.env`. Without a browser, create a key in the web app and run `rocketride login --uri https://api.rocketride.ai --apikey <key>`. Run `unset ROCKETRIDE_URI ROCKETRIDE_APIKEY` first if you exported them in the steps above: a value exported in the shell wins over the one `login` saves to `.env`, so the CLI would keep talking to the local engine.
 
-More: [Connect a Client](/connect/mcp/http/connect) and [HTTP MCP Server](/connect/mcp/http).
+More: [Connect a Client](/connect/mcp/http/connect) and [HTTP MCP Server](/connect/mcp/http). For a walkthrough that builds, validates and runs an agent from Claude Code, see [Build an agent with Claude Code](#build-an-agent-with-claude-code).
 
 ## Environment variables
 
