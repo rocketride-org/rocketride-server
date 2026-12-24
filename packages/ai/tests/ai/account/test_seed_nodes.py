@@ -736,27 +736,37 @@ def test_damaged_package_repair_preserves_binding_disabled_between_read_and_writ
     assert (bound['version'], bound['state']) == (2, 'disabled')
 
 
-def test_seed_nodes_from_manifest_checks_packages_concurrently_within_bound(env, monkeypatch):
+def test_seed_nodes_from_manifest_checks_packages_concurrently_within_bound(env, monkeypatch, capsys):
     """Current-seed package verification runs concurrently under the semaphore bound."""
     from ai.account.seed_apps import SYSTEM_ACTOR
 
     _store_dir, _seed = env
+    # The boot seeds under real wall-clock leases: a runner stalled past the 60 s lease (CI once took ~100 s
+    # for this test) loses them all, and the walk below then mints instead of checking. Nothing here is about
+    # leases, so the boot gets a lease no stall outlasts, and a boot that still failed says so here
+    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 3600.0)
     account = _boot()
+    assert 'seed FAILED' not in capsys.readouterr().err
 
     real_read = node_deploy.read_package
     in_flight = 0
     max_in_flight = 0
-    started = asyncio.Event()
+    reads = 0
+    two_in_flight = asyncio.Event()
 
     async def tracked_read(node):
-        nonlocal in_flight, max_in_flight
+        nonlocal in_flight, max_in_flight, reads
+        reads += 1
         in_flight += 1
         max_in_flight = max(max_in_flight, in_flight)
-        if max_in_flight >= 2:
-            started.set()
+        if in_flight >= 2:
+            two_in_flight.set()
         try:
+            # Each read holds its slot until a second one is in flight beside it: concurrent checks meet
+            # here at once, however slow the runner; sequential ones never do, and run out this generous
+            # wait to leave max_in_flight at 1
             try:
-                await asyncio.wait_for(started.wait(), timeout=0.2)
+                await asyncio.wait_for(two_in_flight.wait(), timeout=30.0)
             except asyncio.TimeoutError:
                 pass
             return await real_read(node)
@@ -768,6 +778,8 @@ def test_seed_nodes_from_manifest_checks_packages_concurrently_within_bound(env,
     summary = asyncio.run(account.seed_nodes_from_manifest('local', SYSTEM_ACTOR))
 
     assert (summary['seeded'], summary['failed'], summary['skipped']) == (0, 0, summary['total'])
+    # Every package was checked, two at once and never more than the bound of 2
+    assert reads == summary['total'] == 3
     assert max_in_flight == 2
 
 
