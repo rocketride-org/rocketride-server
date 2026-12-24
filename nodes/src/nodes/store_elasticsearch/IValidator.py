@@ -55,7 +55,8 @@ def check_elasticsearch(config: Mapping) -> None:
 
     The index name should also start with a letter or a digit, and the warning
     gives the reason for each prefix it can be: Elasticsearch refuses a name
-    starting with ``_`` or ``-`` outright, and deprecates a name starting with
+    starting with ``_`` or ``-`` outright, refuses the two dot-only names ``.``
+    and ``..`` outright too (they are called invalid), and deprecates a name starting with
     ``.`` (except for hidden indices and internal indices managed by plugins,
     in its own index-name rules), so a dotted name is discouraged, not refused:
     the warning says only that, and makes no claim about what such an index
