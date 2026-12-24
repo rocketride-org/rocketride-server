@@ -3069,6 +3069,24 @@ class TestSessionReplacedMidHandler:
     """
 
     @pytest.mark.asyncio
+    async def test_a_delete_deletes_nothing_when_the_versions_read_awaits_a_replacement(
+        self, account_stub, monkeypatch
+    ):
+        from ai.modules.task.types import SessionChanged
+
+        released = AsyncMock()
+        monkeypatch.setattr('ai.modules.task.commands.cmd_deploy.release_version_holds', released)
+        account_stub.deployments_delete_version = AsyncMock()
+        conn = _session_conn()
+        account_stub.deployments_versions = _replacing(conn, [{'version': 2}])
+        with pytest.raises(SessionChanged, match='session changed'):
+            await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
+        account_stub.deployments_delete_version.assert_not_awaited()
+        released.assert_not_awaited()
+        account_stub.audit.assert_not_awaited()
+        conn.build_response.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_deploy_to_the_store_points_nothing_when_the_gate_awaits_a_replacement(self, account_stub):
         from ai.modules.task.types import SessionChanged
 

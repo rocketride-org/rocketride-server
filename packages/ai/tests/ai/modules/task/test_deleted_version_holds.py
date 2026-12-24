@@ -229,6 +229,29 @@ async def test_a_run_of_the_version_whose_start_read_it_before_the_delete_is_ref
     assert other.live and ts._revoked_after(other, stamp - 1) is None
 
 
+async def test_a_run_the_delete_is_ending_is_never_moved_to_another_version(catalog, engines):
+    """
+    Marked stopping before the removal's first await: a repoint of the run to the published version, waiting meanwhile,
+    is refused (``_refuse_stopping``), so the removal never ends a run that moved on to a version still published.
+    """
+    ts = _server()
+    run = await _run(ts, TEAM, 1)
+    seen: List[Any] = []
+    announce = ts._announce_ended
+
+    async def announce_then_try_a_repoint(control, reason):
+        try:
+            ts._refuse_stopping(control)
+        except TaskError as refused:
+            seen.append(refused.code)
+        return await announce(control, reason)
+
+    ts._announce_ended = announce_then_try_a_repoint
+    assert await ts.release_version_holds('org-1', NAME, 1) == 1
+    assert seen == [TaskError.STOPPED]
+    assert run.key not in ts._task_control and run.stopping == 0
+
+
 async def test_a_run_the_release_could_not_end_is_refused_on_its_next_request(catalog, engines):
     """One removal fails: the others still go, the release says so, and the one left is refused on its next request."""
     ts = _server()

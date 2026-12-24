@@ -1303,6 +1303,8 @@ class DeployCommands(_DeployBase):
         # The versions before the delete: a failed delete ended the version only when the registry listed it before
         # and no longer does (a version that was never there is refused, and ends no run)
         before = await self._listed_versions(org_id, project_id, version)
+        # The read awaited: a session replaced meanwhile deletes nothing
+        self._require_same_session(standing)
         try:
             body = await account.deployments_delete_version(org_id, project_id, version, actor)
         except Exception:

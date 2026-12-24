@@ -2894,9 +2894,9 @@ async def test_a_newer_version_called_by_name_beside_a_fired_run_never_joins_it(
 async def test_a_deleted_versions_fired_run_ends_with_the_delete(catalog, engines, deployments, fires):
     """R02-C01-01-b1: a run Run now or a schedule started of a version, deleted once a newer one is published, ends."""
     ts = _server()
-    _publish_on_public(deployments, 1)
+    _publish_on(deployments, fires.audience, 1)
     fired = await fires(ts)
-    _publish_on_public(deployments, 2)
+    _publish_on(deployments, fires.audience, 2)
 
     assert await ts.release_version_holds('org-1', 'acme.docBrain', 1) == 1
     assert fired.key not in ts._task_control
@@ -2907,7 +2907,7 @@ async def test_a_firing_whose_version_is_deleted_while_it_loads_starts_no_run(
 ):
     """R02-C01-01-b1: the delete lands after the firing read its version, before its run registered: nothing runs."""
     ts = _server()
-    _publish_on_public(deployments, 1)
+    _publish_on(deployments, fires.audience, 1)
     loaded = deployments.deployments_artifact
 
     async def artifact_then_delete(org_id, project_id, version):

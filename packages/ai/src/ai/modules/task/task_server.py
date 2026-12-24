@@ -5839,6 +5839,10 @@ class TaskServer(DAPBase):
             for control in self._task_control.for_deployment(deployment):
                 if control.version != version:
                     continue
+                # Marked stopping before the first await, as a stop marks it: a repoint waiting to move the run to
+                # the published version (_repoint_superseded) is refused, so the removal never ends a run of another
+                # version
+                control.stopping += 1
                 try:
                     await self.remove_task(control.key, reason=VERSION_DELETED_REASON)
                     released += 1
@@ -5848,6 +5852,8 @@ class TaskServer(DAPBase):
                         failures.append(f'{control.key}: {exc!r}')
                 except Exception as exc:  # noqa: BLE001 - every remaining control is still released
                     failures.append(f'{control.key}: {exc!r}')
+                finally:
+                    control.stopping -= 1
         if released:
             self.debug_message(f'Released {released} hold(s) of {project_id} v{version} (version deleted)')
         if failures:

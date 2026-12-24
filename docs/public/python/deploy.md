@@ -143,8 +143,9 @@ process, as runs do when their publication is disabled: a run started for a
 call that named the version (`name:2`), a caller's run left on it after a newer
 version was published, and one Run now or a schedule started. Its open requests
 are cut with the reason, a later request by its run id finds no run, and a call
-by name runs the published version. An app's run of a pipe its version ships
-goes on, as on a disable. The CLI form is `rocketride deploy delete <project> <version>`, confirmed on
+by name looks its rung up again. A server process that missed the delete while
+its server bus was away ends them once the bus is back. An app's run of a pipe
+its version ships goes on, as on a disable. The CLI form is `rocketride deploy delete <project> <version>`, confirmed on
 a terminal and `--yes` in scripts.
 
 ## Permissions
