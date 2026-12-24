@@ -1298,6 +1298,49 @@ def _overlay_error(problems: Dict[str, str]) -> ConfigError:
     return ConfigError('parameters: ' + '; '.join(parts), problems=problems)
 
 
+# ==== Bounds named by another setting ========================================
+
+#: The leaf member that bounds a number by another setting's value: ``"exclusiveMaximumOf": "chunk_size"``
+#: means "less than the value of the reachable setting whose short name is chunk_size".
+BOUND_OF_KEY = 'exclusiveMaximumOf'
+
+
+def _is_number(value: Any) -> bool:
+    """Whether a value is a finite JSON number (a bool is not one; an int of any size is, compared exactly)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        # math.isfinite would convert it to a float, which raises OverflowError past 1e308
+        return True
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def _bound_problems(
+    values: Mapping[str, Any], descriptors: Mapping[str, Any], paths: Mapping[str, str]
+) -> Dict[str, str]:
+    """
+    Check every reachable leaf's ``exclusiveMaximumOf`` against the value of the setting it names.
+
+    A rule across two settings, so it runs on the resolved values (short name -> value), after each leaf's
+    own checks. The other setting is found by its short name among the REACHABLE leaves,
+    which are unique by that name, so a selector's branch bounds by its own sibling. A rule whose other
+    setting is not reached, or either value not a number (unset, a placeholder, refused by its own
+    check), is not judged here. Both settings are named, never a value, as the fixed bounds are.
+
+    Returns:
+        Short name of the bounded leaf -> the problem, which opens with its quoted path.
+    """
+    found: Dict[str, str] = {}
+    for name, descriptor in descriptors.items():
+        other = descriptor.get(BOUND_OF_KEY) if isinstance(descriptor, Mapping) else None
+        if not isinstance(other, str) or other not in values or other == name:
+            continue
+        value, limit = values.get(name), values[other]
+        if _is_number(value) and _is_number(limit) and value >= limit:
+            found[name] = f'"{paths[name]}" must be < the value of "{paths[other]}"'
+    return found
+
+
 # ==== ConfigView =============================================================
 
 
@@ -1626,6 +1669,13 @@ class ConfigView(Mapping):
                 problems[target_of[path]] = 'is under a branch this call does not select'
                 continue
             values[short] = value
+        if problems:
+            raise _overlay_error(problems)
+        # Step 4: a bound one setting takes from another holds on the call's values too. Each problem is keyed by
+        # the parameter the caller supplied, as the checks above key theirs: the bounded one, else the bound
+        for name, reason in _bound_problems(values, base._descriptors, base._paths).items():
+            path, other = base._paths[name], base._paths.get(base._descriptors[name].get(BOUND_OF_KEY))
+            problems[target_of.get(path) or target_of.get(other) or path] = reason
         if problems:
             raise _overlay_error(problems)
         return base._with_values(values)
@@ -2078,6 +2128,11 @@ def resolveConfig(
         values[name] = value
         descriptors[name] = leaf.descriptor
         paths[name] = path
+
+    # Step 7: the bounds one setting takes from another, on the values every leaf above resolved to
+    # (append, not extend: extend would bypass _BoundedProblems' cap)
+    for problem in _bound_problems(values, descriptors, paths).values():
+        problems.append(problem)
 
     if problems:
         raise ConfigError(problems.format())
