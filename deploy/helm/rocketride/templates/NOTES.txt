@@ -37,8 +37,8 @@ Components deployed:
 {{- end }}
 
 NOTE: This chart does not bundle databases or vector stores.
-  Configure external services via engine.env and engine.secrets.
-  See deploy/helm/examples/ for configuration examples.
+  Configure external databases and vector stores in Settings > Agent Connections
+  (or each node's pipeline settings), not via engine.env or engine.secrets.
 
 Verify the deployment:
   helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}

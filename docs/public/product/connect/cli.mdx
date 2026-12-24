@@ -789,6 +789,17 @@ Sub-commands:
 | `source-config <project> <source>` | Set a source's run settings, such as `--trace-level`. TypeScript CLI only. |
 | `log <appId> <version>` | Print an app version's server build log. |
 
+**Calling a published pipeline:** A published request-source pipeline
+(webhook, chat, dropper, tools) starts automatically on the first call to its
+address, `<developerId>.<project_id>.<source>` (for example
+`POST <server>/webhook/<developerId>.<project_id>.<source>` with
+`Authorization: Bearer <key>`). Each node finds the connection it names
+(`"connection": "<name>"`) as it does in development: a person's run looks for
+their own, then their home team's, then the workspace's. A run with no person
+behind it (a schedule, a webhook) starts at the level the pipeline was published
+on, so a pipeline published to a team needs a team or workspace connection of
+that name.
+
 ## Related
 
 - [Run from the CLI](/quickstart/cli): the five-step tutorial.

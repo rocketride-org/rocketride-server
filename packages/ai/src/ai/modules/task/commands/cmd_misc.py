@@ -83,6 +83,7 @@ from ..pipeline import (
     without_notes,
 )
 from .. import node_store, services_catalog
+from ..task_control import STATUS_AWAITING_REQUEST_AFTER_RESTART
 from .cmd_monitor import control_key, owner_key, owner_wildcard_key
 
 # Only import for type checking to avoid circular import errors
@@ -873,8 +874,12 @@ class MiscCommands(DAPConn):
             tasks = self._build_task_rows(task_controls, current_time, status_by_control=status_by_control)
 
             # Build overview — derive from sanitized tasks list to avoid
-            # re-calling get_status() on potentially torn-down controls
-            active_count = sum(1 for task in tasks if not task['completed'])
+            # re-calling get_status() on potentially torn-down controls.
+            # Controls awaiting a request after restart are live and still
+            # serve requests even though their status carries completed=True.
+            active_count = sum(
+                1 for task in tasks if not task['completed'] or task.get(STATUS_AWAITING_REQUEST_AFTER_RESTART)
+            )
             start_time = getattr(self._server._server, '_startTime', None) or current_time
             overview = {
                 'totalConnections': len(conn_items),
@@ -995,13 +1000,16 @@ class MiscCommands(DAPConn):
                 rows,
                 args,
                 # Name-ish/text fields of a task row
-                searchable_keys=('id', 'name', 'source', 'provider', 'projectId'),
+                searchable_keys=('id', 'controlId', 'name', 'source', 'provider', 'projectId'),
+                # Sparse row markers omitted from ordinary rows stay filterable/sortable regardless of row order.
+                extra_fields=(STATUS_AWAITING_REQUEST_AFTER_RESTART,),
                 # Default sort mirrors the dashboard's display order: the
                 # task registry iterates in creation order (oldest first),
                 # i.e. ascending 'startTime' (the row's launch timestamp);
-                # the 'id' row key is the deterministic tiebreak.
+                # 'controlId' is unique per control even when two controls
+                # share an address, so it gives a deterministic tiebreak.
                 default_sort=('startTime', 'asc'),
-                tiebreak_key='id',
+                tiebreak_key='controlId',
             )
             return self.build_response(request, body=body)
 
@@ -1281,43 +1289,46 @@ class MiscCommands(DAPConn):
                 else:
                     elapsed = 0
 
-                tasks.append(
-                    {
-                        'id': control.id,
-                        'name': task_status.get('name', control.source),
-                        # The control's address: what a front end hands to
-                        # tool()/interfaces to reach this run (plan 3.6)
-                        'address': control.address,
-                        'projectId': control.project_id,
-                        'source': control.source,
-                        # Run classification stamp: dashboards and sidebars
-                        # filter deploy runs out of dev views by this field.
-                        'runKind': control.run_kind,
-                        'provider': control.provider,
-                        'launchType': control.launch_type.value,
-                        'startTime': start,
-                        'elapsedTime': elapsed,
-                        'completed': completed,
-                        'status': task_status.get('status') if not completed else None,
-                        'exitCode': task_status.get('exitCode') if completed else None,
-                        'endTime': end if completed else None,
-                        'state': task_status.get('state', 0),
-                        # The CONTROL's idle time: each holder ages on its own
-                        'idleTime': int(control.idle_seconds()),
-                        # Its engine: 'running', 'starting' or 'stopped' (a
-                        # dormant control reads 'stopped'), the same value the
-                        # status body carries as engine.availability (plan 7.5)
-                        'engineState': control.engine_state,
-                        'ttl': getattr(control, 'ttl', 0),
-                        'metrics': task_status.get('metrics'),
-                        'totalCount': task_status.get('totalCount', 0),
-                        'completedCount': task_status.get('completedCount', 0),
-                        'rateCount': task_status.get('rateCount', 0),
-                        'rateSize': task_status.get('rateSize', 0),
-                        # The requests not answered yet (this control's own on a shared engine)
-                        'requestsInFlight': task_status.get('requestsInFlight', 0),
-                    }
-                )
+                control_id = getattr(control, 'control_id', None) or getattr(control, 'key', None) or control.id
+                row: Dict[str, Any] = {
+                    'id': control.id,
+                    'controlId': control_id,
+                    'name': task_status.get('name', control.source),
+                    # The control's address: what a front end hands to
+                    # tool()/interfaces to reach this run (plan 3.6)
+                    'address': control.address,
+                    'projectId': control.project_id,
+                    'source': control.source,
+                    # Run classification stamp: dashboards and sidebars
+                    # filter deploy runs out of dev views by this field.
+                    'runKind': control.run_kind,
+                    'provider': control.provider,
+                    'launchType': control.launch_type.value,
+                    'startTime': start,
+                    'elapsedTime': elapsed,
+                    'completed': completed,
+                    'status': task_status.get('status') if not completed else None,
+                    'exitCode': task_status.get('exitCode') if completed else None,
+                    'endTime': end if completed else None,
+                    'state': task_status.get('state', 0),
+                    # The CONTROL's idle time: each holder ages on its own
+                    'idleTime': int(control.idle_seconds()),
+                    # Its engine: 'running', 'starting' or 'stopped' (a
+                    # dormant control reads 'stopped'), the same value the
+                    # status body carries as engine.availability (plan 7.5)
+                    'engineState': control.engine_state,
+                    'ttl': getattr(control, 'ttl', 0),
+                    'metrics': task_status.get('metrics'),
+                    'totalCount': task_status.get('totalCount', 0),
+                    'completedCount': task_status.get('completedCount', 0),
+                    'rateCount': task_status.get('rateCount', 0),
+                    'rateSize': task_status.get('rateSize', 0),
+                    # The requests not answered yet (this control's own on a shared engine)
+                    'requestsInFlight': task_status.get('requestsInFlight', 0),
+                }
+                if task_status.get(STATUS_AWAITING_REQUEST_AFTER_RESTART):
+                    row[STATUS_AWAITING_REQUEST_AFTER_RESTART] = True
+                tasks.append(row)
             except Exception as e:
                 self.debug_message(f'Error building task info for "{control.id}": {e}')
                 continue

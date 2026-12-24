@@ -305,6 +305,24 @@ class TestAppendAndMarkers:
         assert events.count('output') == 1
 
     @pytest.mark.asyncio
+    async def test_append_never_samples_away_state_transition(self, istore, spool_root):
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+        now = time.time()
+        writer.append(stamp(status_event(state=1, serviceUp=False, status=''), event_time=now))
+        # State change inside the 5s window must land immediately.
+        writer.append(stamp(status_event(state=3, serviceUp=True, status='Ready'), event_time=now + 0.5))
+        # Same state inside the 5s window is still sampled away.
+        writer.append(stamp(status_event(state=3, serviceUp=True, status='Still ready'), event_time=now + 1.0))
+        await writer.end_run('ok')
+
+        statuses = [
+            ln['body'] for ln in await read_stream_lines(istore, spool_root) if ln['event'] == 'apaevt_status_update'
+        ]
+        assert [(s['state'], s['serviceUp']) for s in statuses] == [(1, False), (3, True)]
+
+    @pytest.mark.asyncio
     async def test_seq_strictly_monotonic_within_run(self, istore, spool_root):
         stamp, raise_floor, _ = make_stamp()
         writer = await open_writer(istore, spool_root, stamp, raise_floor)
@@ -3217,6 +3235,50 @@ async def test_segment_bytes_releases_lease_when_cancelled(istore, spool_root, m
 
 
 @pytest.mark.asyncio
+async def test_a_keyframe_bounds_folded_status_and_aligns_delta_base(istore, spool_root, monkeypatch):
+    """Accumulated status delta events folded into a keyframe stay bounded and match the next segment's delta base."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0.0)
+    monkeypatch.setattr(run_log, 'CONST_LOG_EVENT_PAYLOAD_BYTES', 4096)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+    writer.append(stamp(status_event(errors=[], warnings=[], completedCount=1, failedCount=0, state=3)))
+    for i in range(25):
+        writer.append(
+            stamp({'type': 'event', 'event': 'apaevt_status_error', 'body': {'message': f'err-{i:02d}-' + 'x' * 500}})
+        )
+
+    # Roll into a new segment: its keyframe status must be bounded and equal _kf_prev_status
+    writer._seal_active()
+    writer.append(stamp(status_event(errors=['after-rollover'], warnings=[], completedCount=2, failedCount=1, state=3)))
+
+    keyframes = [line for line in read_spool_lines(spool_root, keep_keyframes=True) if line.get('type') == 'keyframe']
+    kf_status = keyframes[-1]['status']
+    assert len(json.dumps(kf_status, separators=(',', ':'))) <= run_log.CONST_LOG_EVENT_PAYLOAD_BYTES
+    assert kf_status.get('__truncatedCount', {}).get('errors', 0) > 0
+    assert kf_status['errors'][-1].startswith('err-24-')
+
+    # Decoding the new segment from its own keyframe reproduces the post-rollover status exactly
+    seg_lines = []
+    for name in sorted(os.listdir(spool_root)):
+        if name.endswith('.jsonl'):
+            with open(os.path.join(spool_root, name), encoding='utf-8') as f:
+                seg_lines.append([json.loads(line) for line in f if line.strip()])
+    decoder = run_log.SegmentDecoder()
+    decoded_statuses = []
+    for rec in seg_lines[-1]:
+        if rec.get('type') == 'keyframe':
+            decoder.seed(rec)
+            continue
+        dec = decoder.decode(rec)
+        if dec.get('event') == 'apaevt_status_update':
+            decoded_statuses.append(dec['body'])
+    assert decoded_statuses[-1]['errors'] == ['after-rollover']
+    assert decoded_statuses[-1]['completedCount'] == 2
+    await writer.end_run('ok')
+
+
 async def test_recover_spool_root_preserves_stale_folder_when_salvage_fails(tmp_path, monkeypatch):
     """A stale spool folder whose salvage returned False is kept instead of swept by the 24h rmtree."""
     monkeypatch.setattr(run_log, '_PROCESS_SPOOL_DIRS', {})

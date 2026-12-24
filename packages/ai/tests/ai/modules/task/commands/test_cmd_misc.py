@@ -3426,6 +3426,206 @@ async def test_dashboard_and_list_connections_project_status_view_once_and_dedup
 
 
 @pytest.mark.asyncio
+async def test_dashboard_and_list_tasks_carry_awaiting_request_after_restart(monkeypatch):
+    """A control moved by restart() keeps awaitingRequestAfterRestart on wire rows and counts as active."""
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+
+    caller = SimpleNamespace(
+        userId='user-1',
+        auth='ak_caller',
+        userToken='ak_caller_secret_token',
+        organization={'id': 'org-1', 'permissions': ['task.monitor'], 'teams': []},
+    )
+
+    def _make_ctrl(cid, status_dict, engine_state='running'):
+        return SimpleNamespace(
+            id=cid,
+            key=f'dev.user-1.{cid}',
+            address=cid,
+            userId='user-1',
+            teamId=None,
+            source='webhook_1',
+            project_id=cid.split('.')[1],
+            run_kind='dev',
+            owner_kind='user',
+            owner_id='user-1',
+            pinned_version=None,
+            provider='rocketride.webhook',
+            ttl=600,
+            idle_seconds=lambda: 5.0,
+            engine_state=engine_state,
+            status_view=lambda d=status_dict: dict(d),
+            task=SimpleNamespace(get_status=lambda: SimpleNamespace()),
+            launch_type=SimpleNamespace(value='EXECUTE'),
+        )
+
+    moved = _make_ctrl(
+        'acme.moved.webhook_1',
+        {
+            'name': 'moved',
+            'completed': True,
+            'exitCode': 0,
+            'state': 6,
+            'status': 'Stopped',
+            'awaitingRequestAfterRestart': True,
+        },
+        engine_state='stopped',
+    )
+    done = _make_ctrl(
+        'acme.done.webhook_1',
+        {'name': 'done', 'completed': True, 'exitCode': 0, 'state': 5, 'status': 'Completed'},
+        engine_state='stopped',
+    )
+    running = _make_ctrl(
+        'acme.run.webhook_1',
+        {'name': 'run', 'completed': False, 'state': 3, 'status': 'Running', 'startTime': 950.0},
+        engine_state='running',
+    )
+
+    server = MagicMock()
+    server._task_control = {c.key: c for c in (moved, done, running)}
+    server._connections = {}
+    server._server = SimpleNamespace(_startTime=900.0)
+
+    conn = _make_conn(account_info=caller, server=server)
+    dash = (await MiscCommands.on_rrext_dashboard(conn, {}))['body']
+    by_id = {t['id']: t for t in dash['tasks']}
+
+    assert by_id['acme.moved.webhook_1']['awaitingRequestAfterRestart'] is True
+    assert 'awaitingRequestAfterRestart' not in by_id['acme.done.webhook_1']
+    assert 'awaitingRequestAfterRestart' not in by_id['acme.run.webhook_1']
+    assert dash['overview']['activeTasks'] == 2
+
+    listed = (await MiscCommands.on_rrext_list_tasks(conn, {}))['body']
+    listed_by_id = {t['id']: t for t in listed['rows']}
+    assert listed_by_id['acme.moved.webhook_1']['awaitingRequestAfterRestart'] is True
+    assert 'awaitingRequestAfterRestart' not in listed_by_id['acme.done.webhook_1']
+
+
+@pytest.mark.asyncio
+async def test_dashboard_and_list_tasks_distinguish_sibling_controls_by_control_id(monkeypatch):
+    """Two live controls under one project_id/address carry distinct controlId values on dashboard and list_tasks."""
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+
+    caller = SimpleNamespace(
+        userId='user-1',
+        auth='ak_caller',
+        userToken='ak_caller_secret_token',
+        organization={'id': 'org-1', 'permissions': ['task.monitor'], 'teams': []},
+    )
+
+    def _make_sibling(control_id, name):
+        return SimpleNamespace(
+            id='rocketride.same-proj.webhook_1',
+            key=control_id,
+            control_id=control_id,
+            address='rocketride.same-proj.webhook_1',
+            userId='user-1',
+            teamId=None,
+            source='webhook_1',
+            project_id='same-proj',
+            run_kind='dev',
+            owner_kind='user',
+            owner_id='user-1',
+            pinned_version=None,
+            provider='rocketride.webhook',
+            ttl=600,
+            idle_seconds=lambda: 1.0,
+            engine_state='running',
+            status_view=lambda n=name: {
+                'name': n,
+                'completed': False,
+                'state': 3,
+                'status': 'Running',
+                'startTime': 950.0,
+            },
+            task=SimpleNamespace(get_status=lambda: SimpleNamespace()),
+            launch_type=SimpleNamespace(value='EXECUTE'),
+        )
+
+    c_b = _make_sibling('=control/' + 'b' * 32, 'qa run two')
+    c_a = _make_sibling('=control/' + 'a' * 32, 'qa run one')
+
+    server = MagicMock()
+    server._task_control = {c_b.key: c_b, c_a.key: c_a}
+    server._connections = {}
+    server._server = SimpleNamespace(_startTime=900.0)
+
+    conn = _make_conn(account_info=caller, server=server)
+    dash = (await MiscCommands.on_rrext_dashboard(conn, {}))['body']
+    assert len(dash['tasks']) == 2
+    assert {t['controlId'] for t in dash['tasks']} == {c_a.control_id, c_b.control_id}
+    assert all(t['id'] == 'rocketride.same-proj.webhook_1' for t in dash['tasks'])
+
+    listed = (await MiscCommands.on_rrext_list_tasks(conn, {}))['body']
+    assert [t['controlId'] for t in listed['rows']] == [c_a.control_id, c_b.control_id]
+
+    filtered = (await MiscCommands.on_rrext_list_tasks(conn, {'arguments': {'search': 'b' * 16}}))['body']
+    assert [t['controlId'] for t in filtered['rows']] == [c_b.control_id]
+
+
+@pytest.mark.asyncio
+async def test_list_tasks_filters_awaiting_request_after_restart_regardless_of_row_order(monkeypatch):
+    """Filtering by awaitingRequestAfterRestart works even when an ordinary running row precedes the moved row."""
+    monkeypatch.setattr(cmd_misc.time, 'time', lambda: 1000.0)
+
+    caller = SimpleNamespace(
+        userId='user-1',
+        auth='ak_caller',
+        userToken='ak_caller_secret_token',
+        organization={'id': 'org-1', 'permissions': ['task.monitor'], 'teams': []},
+    )
+
+    def _make_ctrl(control_id, name, *, moved: bool):
+        status = {'name': name, 'completed': False, 'state': 3, 'status': 'Running', 'startTime': 950.0}
+        if moved:
+            status['awaitingRequestAfterRestart'] = True
+        return SimpleNamespace(
+            key=f'dev.user-1.rocketride.proj.{control_id}',
+            control_id=control_id,
+            id='rocketride.proj.webhook_1',
+            address='rocketride.proj.webhook_1',
+            userId='user-1',
+            teamId=None,
+            source='webhook_1',
+            project_id='proj',
+            run_kind='dev',
+            owner_kind='user',
+            owner_id='user-1',
+            pinned_version=None,
+            provider='rocketride.webhook',
+            ttl=600,
+            idle_seconds=lambda: 1.0,
+            engine_state='stopped' if moved else 'running',
+            status_view=lambda s=status: dict(s),
+            task=SimpleNamespace(get_status=lambda: SimpleNamespace()),
+            launch_type=SimpleNamespace(value='EXECUTE'),
+        )
+
+    ordinary = _make_ctrl('=control/' + '1' * 32, 'ordinary', moved=False)
+    moved = _make_ctrl('=control/' + '2' * 32, 'moved', moved=True)
+
+    server = MagicMock()
+    # Ordinary row intentionally precedes the moved row
+    server._task_control = {ordinary.key: ordinary, moved.key: moved}
+    server._connections = {}
+    server._server = SimpleNamespace(_startTime=900.0)
+
+    conn = _make_conn(account_info=caller, server=server)
+    unfiltered = (await MiscCommands.on_rrext_list_tasks(conn, {}))['body']
+    assert 'awaitingRequestAfterRestart' not in unfiltered['rows'][0]
+    assert unfiltered['rows'][1]['awaitingRequestAfterRestart'] is True
+
+    filtered = (
+        await MiscCommands.on_rrext_list_tasks(
+            conn,
+            {'arguments': {'filters': {'awaitingRequestAfterRestart': 'true'}}},
+        )
+    )['body']
+    assert [r['controlId'] for r in filtered['rows']] == [moved.control_id]
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_surfaces_firestore_emulator_env_warning(monkeypatch):
     """Validate surfaces FIRESTORE_EMULATOR_HOST warnings on db_firestore and tolerates non-list components."""
     monkeypatch.setenv('FIRESTORE_EMULATOR_HOST', '127.0.0.1:59996')

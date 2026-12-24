@@ -857,7 +857,7 @@ if (org) {
 
 - `client.log.streams({ projectId, source }): Promise<LogStreamsResult>` — the continua of that source in each scope you may read (own `dev` for pipelines you sent, own `@me` deploy, each team deploy you can monitor, the org's for an org admin), each tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner` and carrying the chapters body. In each scope the published version's continuum comes first, then each pinned version's, ascending, with its `version` (pass it back on the stream reference to open that one).
 - `client.log.chapters(stream): Promise<LogChaptersResult>` — the whole timeline in one small read: per-run chapters (`beginTime`, `beginSeq`, `endTime`, `outcome`), segment activity spans, the retained window, the retention horizon (`horizonSeq`), and `completed` (false while a run is writing)
-- `client.log.read(stream, params?): Promise<LogReadResult>` — read a seq/time range of events, paged. Range forms: `fromSeq`/`toSeq`, `fromTime`/`toTime` (omit the upper bound for "to now"), or `fromTime` → `toSegment`. Optional `types` filters server-side (e.g. `['output']`); `maxEvents`/`maxBytes` bound the page. When the response carries `nextSeq`, pass it back as `cursor` to continue; `truncatedAtSeq` means the request reached below the retention horizon
+- `client.log.read(stream, params?): Promise<LogReadResult>` — read a seq/time range of events, paged. Range forms: `fromSeq`/`toSeq`, `fromTime`/`toTime` (omit the upper bound for "to now"), or `fromTime` → `toSegment`. Optional `types` filters server-side (e.g. `['output']`); `maxEvents`/`maxBytes` bound the page. When the response carries `nextSeq`, pass it back as `cursor` to continue; `truncatedAtSeq` means the request reached below the retention horizon, and `corruptLines` counts lines of the segment that could not be decoded and were skipped
 - `client.log.segment(stream, segment, params?): Promise<LogSegmentResult>` — one segment's raw JSONL bytes, chunked by byte offset (the bulk replay path). Every chunk ends on a line boundary, so each parses standalone; repeat with the returned `nextOffset` until `final`. The segment table (ids + time extents) comes from `chapters()`
 - `client.log.delete(stream, options): Promise<LogDeleteResult>` — destructive: `{ beforeTime }` drops segments wholly older than the cutoff; `{ all: true }` removes sealed segments, clears the chapter list, and deletes the control file (when no live writer is active, the next fresh run may restart `logSeq` from `1`, while an engine kept idle from before the delete goes on above the old numbers; during a live run it deletes historical sealed segments while the active writer retains `lastSeq`, keeps writing its live log without a chapter entry, and recreates the control file so later runs continue above that sequence — terminate the live run before deletion to let `logSeq` restart from `1`)
 - `client.log.openEventStream(stream): LogEventStream` — open a DVR session (below); dispose with `closeEventStream()`
@@ -947,7 +947,7 @@ type MonitorKey =
 
 ##### `addMonitor(key: MonitorKey, types: string[]): Promise<void>`
 
-Add a subscription. If the key already exists, the new types are merged via reference counting and the merged set is sent to the server. On server failure the local counts roll back and the error propagates.
+Add a subscription. If the key already exists, the new types are merged via reference counting and the merged set is sent to the server. On server failure the local counts roll back and the error propagates. Passing a bare string instead of an array throws `TypeError`, and unknown event names are refused by the server with `TASK_INVALID_ARGUMENT`.
 
 ```typescript
 await client.addMonitor({ token }, ['summary', 'flow']);
@@ -1400,16 +1400,16 @@ A transaction opened without `nodeId` is pinned to the node that answered its `b
 
 ## 14. `rocketride/app-sdk` — Shell App Development
 
-The subpath export for building apps that run inside the RocketRide shell (the document-model host API). At build time it provides full type declarations; at runtime Module Federation substitutes the shell host's real implementations — apps never bundle them. **For app development** — see ROCKETRIDE_APPS.md for the app model, descriptors, and publish flow.
+The type-only subpath export for building apps that run inside the RocketRide shell (the document-model host API). It provides TypeScript declarations only (`import type { ... } from 'rocketride/app-sdk'`); runtime hooks and classes are imported from `'shell'`, which the shell host supplies via Module Federation (`'shell'` and `'rocketride'` shared singletons with `import: false`). **For app development** — see ROCKETRIDE_APPS.md for the app model, descriptors, and publish flow.
 
 ```typescript
 import type { AppDescriptor, ShellAppProps } from 'rocketride/app-sdk';
-import { useShellConnection, useWorkspace, connectionManager } from 'rocketride/app-sdk';
+import { useShellConnection, useWorkspace, ConnectionManager, Documents } from 'shell';
 ```
 
-**Type exports:** `ShellAppProps`, `ConnectResult`, `AppDescriptor`, `AppManifestEntry`, `SettingValue`, `SettingSchema`, `AppConfiguration`, `ShellBrandingConfig`, `WorkspacePrefs`, `IWorkspaceContext`, `ShellApiConfig`, `ShellThemeConfig`, `ShellThemeOption`, `IVirtualFileSystem`, `Document`, `Editor`, `EditorGroup`, `SplitOrientation`, `DocumentsState`, `ShellEventMap`.
+**Type exports:** `ShellAppProps`, `ConnectResult`, `DevToolProps`, `ToolChannel`, `AppDescriptor`, `AppManifestEntry`, `SettingValue`, `SettingSchema`, `AppConfiguration`, `ShellBrandingConfig`, `WorkspacePrefs`, `IWorkspaceContext`, `ShellApiConfig`, `ShellThemeConfig`, `ShellThemeOption`, `IVirtualFileSystem`, `Document`, `Editor`, `EditorGroup`, `SplitOrientation`, `DocumentsState`, `ShellEventMap`.
 
-**Hooks:**
+**Hooks (from `'shell'`):**
 
 - `useShellConnection(): { client: RocketRideClient | null; isConnected: boolean; statusMessage: string | null }` — the active shell connection; the shell owns auth and the client, apps consume it
 - `useShellApiConfig(): ShellApiConfig` — shell-level config keys (server-forwarded environment plus user settings)
@@ -1418,7 +1418,7 @@ import { useShellConnection, useWorkspace, connectionManager } from 'rocketride/
 - `useSubscriptions(): { desktopApps, isOnDesktop(appId), getStatus(appId) }` — desktop apps and subscription state
 - `useAppComponent(appId, componentName): React.ComponentType | null` — load a React component from another app's catalog (lazy-loads the descriptor; `null` while loading)
 
-**Documents class** — VS Code-style document model, app-owned:
+**Documents class (from `'shell'`)** — VS Code-style document model, app-owned:
 
 ```typescript
 const docs = new Documents(vfs);
@@ -1429,9 +1429,9 @@ docs.destroy();
 
 Methods: `getState()`, `getDocument(uri)`, `useStore()`, `openDocument(uri, groupId?)`, `createDocument(groupId?, initialContent?)`, `closeEditor(editorId)`, `updateContent(uri, content)`, `saveDocument(uri)`, `revertDocument(uri)`, `splitGroup(groupId, orientation)`, `moveEditor(editorId, targetGroupId)`, `closeGroup(groupId)`, `setActiveEditor(groupId, editorIndex)`, `setActiveGroup(groupId)`, `updateEditorViewport(editorId, patch)`, `destroy()`.
 
-**Connection manager (non-React):** `connectionManager.emit(event, payload)` / `connectionManager.on(event, handler)` (typed `ShellEventMap` events; `on` returns an unsubscribe function) · `connectionManager.getClient()` / `connectionManager.isConnected()` · module-level `getClient(): RocketRideClient | null`
+**Connection manager (non-React, from `'shell'`):** `const cm = ConnectionManager.getInstance()` — `cm.emit(event, payload)` / `cm.on(event, handler)` (typed `ShellEventMap` events; `on` returns an unsubscribe function) · `cm.getClient()` / `cm.isConnected()` · module-level `getClient(): RocketRideClient | null`
 
-**Debug helpers:** `getDebugLog()` (last 500 events), `clearDebugLog()`, `onAny(handler)` (wildcard listener; returns unsubscribe).
+**Debug helpers (on `ConnectionManager.getInstance()`):** `cm.getDebugLog()` (last 500 events), `cm.clearDebugLog()`, `cm.onAny(handler)` (wildcard listener; returns unsubscribe).
 
 ---
 

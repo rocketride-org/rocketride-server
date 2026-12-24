@@ -206,18 +206,18 @@ test('a failed re-mint whose rollback also fails still restores, and leaves the 
 	}
 });
 
-test('v4 exports unshadowed SDK billing types and ClientAppManifestEntry alongside aligned AppManifestEntry', () => {
+test('v5 exports unshadowed SDK billing types and ClientAppManifestEntry alongside aligned AppManifestEntry', () => {
 	const shellRoot = path.resolve(__dirname, '..');
-	const v4Path = path.join(shellRoot, 'contract', 'versions', 'v4.d.ts');
-	const v4Text = fs.readFileSync(v4Path, 'utf8');
+	const v5Path = path.join(shellRoot, 'contract', 'versions', 'v5.d.ts');
+	const v5Text = fs.readFileSync(v5Path, 'utf8');
 
-	// PlanAction, PromoValidation, and PromoRedemption must have no shadowed $1 duplicates in v4,
-	// the version that first froze them unshadowed (v1 to v3 hold them shadowed)
-	assert.doesNotMatch(v4Text, /\b(?:PlanAction|PromoValidation|PromoRedemption)\$1\b/);
-	assert.match(v4Text, /\bpromotionCodeId\?:\s*string\b/);
-	assert.match(v4Text, /\bAppManifestEntry as ClientAppManifestEntry\b/);
+	// PlanAction, PromoValidation, and PromoRedemption must have no shadowed $1 duplicates in v5,
+	// the version that first froze them unshadowed (v1 to v4 hold them shadowed)
+	assert.doesNotMatch(v5Text, /\b(?:PlanAction|PromoValidation|PromoRedemption)\$1\b/);
+	assert.match(v5Text, /\bpromotionCodeId\?:\s*string\b/);
+	assert.match(v5Text, /\bAppManifestEntry as ClientAppManifestEntry\b/);
 
-	// Type-check an external consumer against both live src/index.ts and frozen v4.d.ts
+	// Type-check an external consumer against both live src/index.ts and frozen v5.d.ts
 	const consumerSrc = [
 		'import type { AppManifestEntry, ClientAppManifestEntry, ConnectResult, PlanAction, ' +
 			'PromoRedemption, PromoValidation, ServerInfoResult, useSubscriptions } from ' +
@@ -253,7 +253,7 @@ test('v4 exports unshadowed SDK billing types and ClientAppManifestEntry alongsi
 
 		for (const [label, shellTarget] of [
 			['src/index.ts', path.join(shellRoot, 'src', 'index.ts')],
-			['contract/versions/v4.d.ts', v4Path],
+			['contract/versions/v5.d.ts', v5Path],
 		]) {
 			const program = ts.createProgram([consumerPath], {
 				target: ts.ScriptTarget.ES2022,

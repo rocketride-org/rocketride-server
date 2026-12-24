@@ -64,6 +64,23 @@ bool getShowExitCode() noexcept { return g_showExitCode; }
 
 //-------------------------------------------------------------------------
 /// @details
+///		Whether an error is taken for the stop of the process: a cancel
+///		while the global cancel is set (SIGTERM, SIGINT, SIGQUIT, Ctrl+C,
+///		Ctrl+Break). Every thread that waits then ends with Ec::Cancelled;
+///		that is no error, and a job that ends with it reports Cancelled in
+///		>EXIT. A cancel raised for another reason at that moment cannot be
+///		told apart, and is taken for the stop too. The monitors keep it,
+///		since a task can report the errors it kept as its result, but do
+///		not write it
+///	@param[in]	ccode
+///		The error to check
+//-------------------------------------------------------------------------
+bool isStopCancel(const Error &ccode) noexcept {
+    return ccode == Ec::Cancelled && async::globalCancelFlag();
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Starts and initializes the appropriate monitor
 //-------------------------------------------------------------------------
 Error init() noexcept {
