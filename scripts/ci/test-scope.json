@@ -88,7 +88,7 @@
 		{
 			"name": "no-suite",
 			"$comment": "No suite of `builder test` tests these (a file a test reads, such as `.config`, still runs that suite through `reads`): editor and agent settings, other workflows' inputs (n8n-nodes, sync_models, the MCP registry), apps with no tests.",
-			"paths": [".github/**", ".agents/**", ".claude/**", ".claude-plugin/**", ".devcontainer/**", ".vscode/**", ".coderabbit.yaml", ".config", ".cursorrules", ".editorconfig", ".git-blame-ignore-revs", ".gitleaks.toml", ".gitleaksignore", ".prettierignore", ".prettierrc", "glama.json", "lefthook.yml", "LICENSE", "NOTICE", "renovate.json", "server.json", "user.template.json", "deploy/**", "test/**", "tools/dependabot-smoke/**", "tools/sync_models/**", "packages/client-init/**", "packages/n8n-nodes/**", "nodes/AGENTS.md", "nodes/ruff.toml", "apps/aparavi-ui/**", "apps/events-ui/**", "apps/hello-ui/**", "apps/monitor-ui/**", "apps/profiler-ui/**", "apps/test-ui/**", "apps/world-ui/**"]
+			"paths": [".github/**", ".agents/**", ".claude/**", ".claude-plugin/**", ".devcontainer/**", ".vscode/**", ".coderabbit.yaml", ".config", ".cursorrules", ".editorconfig", ".git-blame-ignore-revs", ".gitleaks.toml", ".gitleaksignore", ".prettierignore", ".prettierrc", "glama.json", "lefthook.yml", "LICENSE", "llms.txt", "NOTICE", "renovate.json", "server.json", "user.template.json", "deploy/**", "test/**", "tools/dependabot-smoke/**", "tools/sync_models/**", "packages/client-init/**", "packages/n8n-nodes/**", "nodes/AGENTS.md", "nodes/ruff.toml", "apps/aparavi-ui/**", "apps/events-ui/**", "apps/hello-ui/**", "apps/monitor-ui/**", "apps/profiler-ui/**", "apps/test-ui/**", "apps/world-ui/**"]
 		},
 		{
 			"name": "engine-tests",
