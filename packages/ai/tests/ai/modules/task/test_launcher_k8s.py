@@ -943,6 +943,20 @@ async def test_another_engine_does_not_blame_the_metrics_for_a_kubectl_that_cann
     assert said == []
 
 
+async def test_a_refusal_the_metrics_look_warned_of_is_not_warned_of_again_by_a_reading(monkeypatch):
+    """One cause, one warning: a reading that fails as the look did says nothing more (#4537)."""
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    launcher = _launcher(FakeKubectl(metrics=NO_METRICS_API))
+    await launcher.prepare()
+    await asyncio.wait_for(launcher._metrics_look, timeout=5)
+    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc').sample() is None
+    assert said == [
+        '[k8s] Tasks read zero CPU and memory: ' + _unread(f'kubectl get failed (exit 1): {NO_METRICS_API.stderr}')
+    ]
+
+
 async def test_a_hosted_engine_starts_tasks_once_the_cluster_has_its_metrics():
     """No restart: the next start looks again, and finds the metrics server installed meanwhile."""
     cli = FakeKubectl(metrics=NO_METRICS_API)
@@ -952,6 +966,24 @@ async def test_a_hosted_engine_starts_tasks_once_the_cluster_has_its_metrics():
     cli.responses['get --raw'] = CliResult(0, '{"kind": "PodMetricsList", "items": []}', '')
     await launcher.start(_spec())
     assert cli.log[:6] == ['delete', 'get', 'delete', 'get', 'watch', 'create']
+
+
+async def test_a_reading_that_fails_after_a_check_was_answered_is_warned_of(monkeypatch):
+    """The refusal of a start that failed is gone once a later start's check is answered: a reading's failure is new."""
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    cli = FakeKubectl(metrics=NO_METRICS_API)
+    launcher = _launcher(cli)
+    with pytest.raises(K8sError, match=r'metrics\.k8s\.io'):
+        await launcher.start(_spec())
+    cli.responses['get --raw'] = CliResult(0, '{"kind": "PodMetricsList", "items": []}', '')
+    await launcher.start(_spec())
+    cli.responses['get --raw'] = NO_METRICS_API
+    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc').sample() is None
+    assert [line for line in said if 'cannot be listed' in line] == [
+        f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: kubectl get failed (exit 1): '
+        f'{NO_METRICS_API.stderr}'
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -2398,7 +2430,7 @@ async def test_a_job_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypat
 async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
     """A stop's delete runs in the background, and nobody waits for its answer: the log must say it was refused."""
     said = []
-    monkeypatch.setattr(k8, 'debug', said.append)
+    monkeypatch.setattr(k8, 'warning', said.append)
     cli = FakeKubectl(**{'delete pod': FORBIDDEN})
     launch = await _launcher(cli).start(_spec())
     launch.terminate()
@@ -2982,6 +3014,153 @@ async def test_a_listing_that_fails_is_taken_again_by_the_next_task(monkeypatch)
         await sampler.sample()
     cli.run = answer
     assert await sampler.sample() == (pytest.approx(100.0), 2**20, None)
+
+
+@pytest.mark.parametrize(
+    'error',
+    [OSError('no kubectl binary'), ValueError('no time in the answer'), AttributeError('no items in the answer')],
+    ids=['os-error', 'value-error', 'attribute-error'],
+)
+async def test_a_listing_that_cannot_run_is_logged_once(monkeypatch, error):
+    """A list that fails for a reason other than K8sError says why, once (#4537)."""
+    monkeypatch.setattr(PodMetrics, 'min_interval', 0.0)
+    logged = []
+    monkeypatch.setattr(k8, 'warning', logged.append)
+    cli = FakeKubectl()
+
+    async def failing(args, *, stdin=None, check=True, timeout=None):
+        raise error
+
+    cli.run = failing
+    sampler = _sampler(cli)
+    assert await sampler.sample() is None
+    assert await sampler.sample() is None
+    assert [line for line in logged if 'cannot be listed' in line] == [
+        f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {error}'
+    ]
+
+
+def _forward_fails_after_the_attach(cli, said, ended):
+    """The port-forward fails; before it does, the attach writes ``said``, then exits, or only closes its stderr."""
+    cli.forward_says = ['error: unable to forward port\n', '']
+    spawn_forward = cli.spawn
+
+    async def spawn(args):
+        """The attach's turn comes just before the port-forward's."""
+        if args[0] == 'port-forward':
+            if said:
+                cli.attach_process.stderr.feed(said)
+            if ended:
+                cli.attach_process.exit(1)
+            else:
+                # Still running, its stderr at an end: a read would find the words at once, with no clock to wait for
+                cli.attach_process.stderr.close()
+        return await spawn_forward(args)
+
+    cli.spawn = spawn
+
+
+@pytest.mark.parametrize(
+    'said, ended, carried',
+    [
+        ('Error from server (Forbidden): pods/attach\n', True, True),
+        ('', True, False),
+        ('Error from server (Forbidden): pods/attach\n', False, False),
+    ],
+    ids=['attach-ended', 'attach-ended-silently', 'attach-running'],
+)
+async def test_a_later_step_that_fails_carries_what_an_ended_attach_said(said, ended, carried):
+    """An attach refused after the start stream was taken names itself in the error; running or silent, adds nothing (#4537)."""
+    cli = FakeKubectl()
+    _forward_fails_after_the_attach(cli, said, ended)
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec())
+    assert 'port-forward to pod' in str(raised.value)
+    assert ('kubectl attach had ended' in str(raised.value)) is carried
+    ended_said = str(raised.value).endswith('; kubectl attach had ended: Error from server (Forbidden): pods/attach')
+    assert ended_said is carried
+
+
+@pytest.mark.parametrize('ended', [True, False], ids=['attach-ended', 'attach-running'])
+@pytest.mark.parametrize(
+    'step, error',
+    [('port-pool', RuntimeError), ('forward-spawn', OSError)],
+    ids=['port-pool-used-up', 'port-forward-cannot-run'],
+)
+async def test_a_later_step_that_fails_with_another_error_carries_what_an_ended_attach_said(step, error, ended):
+    """The port pool used up or a port-forward that cannot run, after a refused attach, names the attach too (#4537)."""
+    cli = FakeKubectl()
+    server = _server()
+    failure = error('no port is left' if step == 'port-pool' else 'too many open files')
+
+    def attach_refused_then_fail(*args):
+        """The attach writes its refusal and exits, or only closes its stderr; then the step fails."""
+        cli.attach_process.stderr.feed('Error from server (Forbidden): pods/attach\n')
+        if ended:
+            cli.attach_process.exit(1)
+        else:
+            cli.attach_process.stderr.close()
+        raise failure
+
+    if step == 'port-pool':
+        server.assign_port.side_effect = attach_refused_then_fail
+    else:
+        spawn = cli.spawn
+
+        async def spawn_or_fail(args):
+            """The port-forward cannot run; the watch can."""
+            if args[0] == 'port-forward':
+                attach_refused_then_fail()
+            return await spawn(args)
+
+        cli.spawn = spawn_or_fail
+    with pytest.raises((RuntimeError, OSError)) as raised:
+        await _launcher(cli, server=server).start(_spec())
+    if ended:
+        assert type(raised.value) is K8sError
+        assert str(raised.value) == f'{failure}; kubectl attach had ended: Error from server (Forbidden): pods/attach'
+    else:
+        assert raised.value is failure
+
+
+@pytest.mark.parametrize('reach', ['forward', 'pod'])
+async def test_a_removed_pods_error_carries_what_an_ended_attach_said(reach):
+    """A pod removed after a refused attach names the attach too; dialled by its IP, no later step can fail (#4537)."""
+    cli = FakeKubectl()
+    original = cli.attach
+
+    async def attach_then_lose_the_pod(args):
+        """While the stream is sent, the attach writes its refusal and exits, and the pod is deleted."""
+        process = await original(args)
+
+        async def drain():
+            process.stderr.feed('Error from server (Forbidden): pods/attach\n')
+            process.exit(1)
+            cli.emit('Running', event='DELETED')
+            await _settle()
+
+        process.stdin.drain = drain
+        return process
+
+    cli.attach = attach_then_lose_the_pod
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli, reach=reach).start(_spec())
+    assert str(raised.value) == (
+        f'Pod {cli.pod} was removed before it took the task; '
+        'kubectl attach had ended: Error from server (Forbidden): pods/attach'
+    )
+
+
+@pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
+async def test_what_an_ended_attach_said_in_a_later_steps_error_is_masked(cut):
+    """The attach's words in a later step's error are masked before they are cut, as #4555's are (#4537)."""
+    said = _cut_through_the_secret() if cut else f'{ATTACH_REFUSAL} {TASK_SECRET}'
+    cli = FakeKubectl()
+    _forward_fails_after_the_attach(cli, f'{said}\n', ended=True)
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    assert TASK_SECRET[-10:] not in str(raised.value)
+    assert str(raised.value).endswith(f'; kubectl attach had ended: {_masked(said)[-4000:]}')
 
 
 async def test_metrics_sampler_returns_none_when_kubectl_times_out():

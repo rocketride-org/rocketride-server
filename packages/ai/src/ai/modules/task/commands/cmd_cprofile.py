@@ -82,6 +82,23 @@ PROFILE_REQUIRED = 'private engine or sys.admin'
 # =============================================================================
 
 
+def _refused_on_session(response: Optional[Dict[str, Any]]) -> bool:
+    """
+    Whether the engine refused a stop because another session is active.
+
+    The engine names the session that runs on (``session``) only when the stop
+    asked for a different one; a stop with nothing to end names none.
+
+    Args:
+        response: The engine's answer, or None when the stop failed on the way.
+
+    Returns:
+        True when the engine's session keeps running after the stop.
+    """
+    body = response.get('body') if isinstance(response, dict) else None
+    return isinstance(body, dict) and body.get('status') == 'error' and bool(body.get('session'))
+
+
 class CProfileCommands(DAPConn):
     """
     DAP command handler for cProfile process profiling.
@@ -176,8 +193,9 @@ class CProfileCommands(DAPConn):
         The engine records who profiles it (``TaskEngine.profiling``): a start
         the engine answered ``started`` records the requesting user, and a
         stop through any connection, answered or not, clears the record, since
-        the engine holds one session and any stop ends it. The connection's
-        close leaves the session open.
+        the engine holds one session and any stop ends it; except a stop the
+        engine refused because it named a session other than the active one,
+        which keeps running. The connection's close leaves the session open.
 
         Args:
             request: The original inbound DAP request from the client.
@@ -215,20 +233,29 @@ class CProfileCommands(DAPConn):
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
         control.begin_request()
+        subprocess_response: Optional[Dict[str, Any]] = None
         try:
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
 
             # Forward the command — _send_data builds a fresh DAP envelope
             # with its own seq for the eaas→subprocess hop
-            subprocess_response = await task._send_data(request)
+            # Forward without the server-to-engine control keys: a client may
+            # not name the engine-side owner or ask for a release, so every
+            # engine session belongs to the data link and any stop ends it
+            proxied_args = dict(request.get('arguments') or {})
+            for private_key in ('_owner', '_release', 'detached'):
+                proxied_args.pop(private_key, None)
+            subprocess_response = await task._send_data({**request, 'arguments': proxied_args})
         finally:
             control.end_request()
 
             # A stop ends the engine's one session, whoever opened it (the
             # engine's profiler belongs to its data channel): nobody profiles
-            # it any more, also when the stop failed on the way
-            if stops:
+            # it any more, also when the stop failed on the way. Not when the
+            # engine refused it for naming another session: that one runs on,
+            # and the engine must not stop on its inactivity timer mid-profile
+            if stops and not _refused_on_session(subprocess_response):
                 task.profiling = None
 
             # The request may have been the last one open on a control its
@@ -284,7 +311,8 @@ class CProfileCommands(DAPConn):
 
         If target is None, stops profiling on the local process.
         If target is a control id, proxies to the engine subprocess.
-        Only the connection that started the session can stop it.
+        A local session stops only for the connection that started it; an
+        engine session stops for any authorized caller.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -297,7 +325,7 @@ class CProfileCommands(DAPConn):
         { "command": "rrext_cprofile_stop" }
         """
         self.verify_permission('task.control')
-        args = request.get('arguments', {})
+        args = request.get('arguments') or {}
         target = args.get('target', None)
 
         # Proxy mode
@@ -306,7 +334,8 @@ class CProfileCommands(DAPConn):
 
         # Direct mode
         self._check_profile_access(None, True)
-        result = profiler.stop(self._owner_id())
+        expected_session = args.get('session') or None
+        result = profiler.stop(self._owner_id(), expected_session=expected_session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -321,23 +350,35 @@ class CProfileCommands(DAPConn):
                 - arguments.target (str, optional): Control id, or None for local
 
         Returns:
-            Dict[str, Any]: DAP response with active, owner, session, runtime
+            Dict[str, Any]: DAP response with active, owner, session, runtime,
+            and owned: whether this caller can stop the session. A local
+            session stops only for the connection that started it; an
+            engine's stops for any authorized caller, so there owned is active.
 
         Usage Example:
         { "command": "rrext_cprofile_status" }
         """
         self.verify_permission('task.control')
-        args = request.get('arguments', {})
+        args = request.get('arguments') or {}
         target = args.get('target', None)
 
         # Proxy mode
         if target:
-            return await self._proxy_to_task(request, target)
+            response = await self._proxy_to_task(request, target)
+            body = response.get('body')
+            if isinstance(body, dict):
+                # An engine's session stops for any authorized caller: owned (can stop) is active
+                response = {
+                    **response,
+                    'body': {**body, 'owned': bool(body.get('active'))},
+                }
+            return response
 
         # Direct mode
         self._check_profile_access(None, True)
         result = profiler.status()
-        return self.build_response(request, body=result)
+        body = {**result, 'owned': bool(result.get('active') and result.get('owner') == self._owner_id())}
+        return self.build_response(request, body=body)
 
     async def on_rrext_cprofile_report(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

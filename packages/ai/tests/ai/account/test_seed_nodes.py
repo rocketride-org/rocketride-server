@@ -28,9 +28,12 @@ writes them under ``seed/nodes`` with ``seed/nodes.json`` beside them.
 """
 
 import asyncio
+import contextlib
 import glob
+import io
 import json
 import os
+import sys
 import time
 import types
 
@@ -128,13 +131,50 @@ def env(tmp_path, monkeypatch):
     Store.reset()
 
 
-def _boot():
-    """One server start: new store singleton, new account, the real boot seed of the nodes."""
+class _Tee(io.StringIO):
+    """Keeps what is written to it and passes it on, so a test's own capsys still sees it."""
+
+    def __init__(self, passthrough):
+        super().__init__()
+        self._passthrough = passthrough
+
+    def write(self, text):
+        self._passthrough.write(text)
+        return super().write(text)
+
+
+def _boot(*, may_fail=False):
+    """
+    One server start: new store singleton, new account, the real boot seed of the nodes.
+
+    The boot seeds under real wall-clock leases: a runner stalled past the 60 s lease (CI once took ~100 s for
+    one test) loses them all and every node fails its seed. No boot here is about leases, so each gets one no
+    stall outlasts, and a boot that still failed a node says so here unless the test means it to (``may_fail``).
+    """
     Store.reset()
     account = Account.__new__(Account)
     account._deployments_backend = None
-    asyncio.run(account._seed_nodes())
+    ttl = seed_nodes._SEED_LOCK_TTL
+    seed_nodes._SEED_LOCK_TTL = 3600.0
+    err = _Tee(sys.stderr)
+    try:
+        with contextlib.redirect_stderr(err):
+            asyncio.run(account._seed_nodes())
+    finally:
+        seed_nodes._SEED_LOCK_TTL = ttl
+    if not may_fail:
+        assert 'seed FAILED' not in err.getvalue()
     return account
+
+
+def _expire_seed_locks(store_dir):
+    """Age out the seed locks a stopped start left behind, as a dead process's lease runs out, for the next start to reclaim."""
+    for path in glob.glob(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments', '.seed-*.lock')):
+        with open(path, encoding='utf-8') as handle:
+            lock = json.load(handle)
+        lock['expiresAt'] = 0
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(lock, handle)
 
 
 def _project_dir(store_dir, node_id):
@@ -339,7 +379,7 @@ def test_a_binding_left_on_an_older_seed_version_is_moved_to_the_current_one_wit
     # The start that mints v2 fails to move the binding: v2 is complete, v1 stays bound
     with monkeypatch.context() as patched:
         patched.setattr(Account, 'publish_set', refused)
-        _boot()
+        _boot(may_fail=True)
     _raw, meta = _meta(store_dir, ECHO)
     assert [v['version'] for v in meta['versions']] == [1, 2]
     assert meta['publishes']['@public']['version'] == 1
@@ -399,6 +439,8 @@ def test_a_start_stopped_before_a_versions_files_are_stored_never_binds_that_ver
         with pytest.raises(Stopped):
             _boot()
     assert [v['version'] for v in _meta(store_dir, CAL)[1]['versions']] == [1]
+    # The stop can leave a node's seed lock held; _boot()'s long lease would outlast the next start's wait
+    _expire_seed_locks(store_dir)
 
     account = _boot()
 
@@ -418,13 +460,44 @@ def test_an_entry_whose_folder_is_missing_is_left_out_and_the_rest_are_seeded(en
     assert [v['version'] for v in _meta(store_dir, ECHO)[1]['versions']] == [1]
 
 
-def test_a_build_without_a_manifest_seeds_nothing(env):
+def test_a_build_without_a_manifest_seeds_nothing(env, monkeypatch):
     store_dir, seed = env
     os.remove(seed / 'nodes.json')
+    warnings = []
+    monkeypatch.setattr(seed_nodes, 'warning', warnings.append)
 
     _boot()
 
     assert not os.path.exists(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+    assert any('nodes.json' in msg and 'not found' in msg for msg in warnings)
+
+
+@pytest.mark.parametrize(
+    ('raw_text', 'expected_hint'),
+    [
+        ('{', 'Expecting'),
+        ('[]', 'malformed'),
+        ('{"nodes": {}}', 'malformed'),
+    ],
+)
+def test_a_truncated_or_malformed_manifest_logs_warning_and_returns_error(env, monkeypatch, raw_text, expected_hint):
+    """A truncated or malformed seed/nodes.json emits a warning visible at default log level."""
+    from ai.account.seed_apps import SYSTEM_ACTOR
+
+    store_dir, seed = env
+    (seed / 'nodes.json').write_text(raw_text, encoding='utf-8')
+    warnings = []
+    monkeypatch.setattr(seed_nodes, 'warning', warnings.append)
+
+    Store.reset()
+    account = Account.__new__(Account)
+    account._deployments_backend = None
+    summary = asyncio.run(account.seed_nodes_from_manifest('local', SYSTEM_ACTOR))
+
+    assert summary.get('error')
+    assert summary['seeded'] == 0
+    assert not os.path.exists(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments'))
+    assert any('nodes.json' in msg and expected_hint in msg and summary['error'] in msg for msg in warnings), warnings
 
 
 # =============================================================================
@@ -483,7 +556,7 @@ def test_a_definition_the_engine_refuses_fails_that_nodes_seed_and_the_rest_are_
     # The old node format: no "properties"; the engine refuses it, naming why
     (seed / 'nodes' / 'echo' / 'services.json').write_text('{"title": "Echo", "protocol": "echo://", "shape": []}')
 
-    _boot()
+    _boot(may_fail=True)
 
     assert not os.path.exists(_project_dir(store_dir, ECHO))
     for node_id in (MAIL, CAL):
@@ -523,7 +596,7 @@ def test_a_block_that_breaks_a_server_rule_fails_that_nodes_seed_and_the_rest_ar
     store_dir, seed = env
     (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with(block))
 
-    _boot()
+    _boot(may_fail=True)
 
     assert not os.path.exists(_project_dir(store_dir, ECHO))
     for node_id in (MAIL, CAL):
@@ -542,7 +615,7 @@ def test_a_block_broken_after_a_good_seed_keeps_the_good_version_bound(env, bloc
     assert [v['version'] for v in meta['versions']] == [1] and meta['publishes']['@public']['version'] == 1
 
     (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with(block))
-    _boot()
+    _boot(may_fail=True)
 
     _raw, meta = _meta(store_dir, ECHO)
     assert [v['version'] for v in meta['versions']] == [1]
@@ -736,17 +809,14 @@ def test_damaged_package_repair_preserves_binding_disabled_between_read_and_writ
     assert (bound['version'], bound['state']) == (2, 'disabled')
 
 
-def test_seed_nodes_from_manifest_checks_packages_concurrently_within_bound(env, monkeypatch, capsys):
+def test_seed_nodes_from_manifest_checks_packages_concurrently_within_bound(env, monkeypatch):
     """Current-seed package verification runs concurrently under the semaphore bound."""
     from ai.account.seed_apps import SYSTEM_ACTOR
 
     _store_dir, _seed = env
-    # The boot seeds under real wall-clock leases: a runner stalled past the 60 s lease (CI once took ~100 s
-    # for this test) loses them all, and the walk below then mints instead of checking. Nothing here is about
-    # leases, so the boot gets a lease no stall outlasts, and a boot that still failed says so here
-    monkeypatch.setattr(seed_nodes, '_SEED_LOCK_TTL', 3600.0)
+    # _boot() seeds under a lease no stall outlasts and fails on a seed FAILED, so the walk below checks
+    # every package instead of minting the ones a stalled boot lost
     account = _boot()
-    assert 'seed FAILED' not in capsys.readouterr().err
 
     real_read = node_deploy.read_package
     in_flight = 0

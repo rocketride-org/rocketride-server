@@ -98,7 +98,7 @@ const styles: Record<string, CSSProperties> = {
 		color: 'var(--rr-text-primary)',
 	},
 	fieldError: {
-		margin: '-4px 0 10px',
+		margin: '4px 0 10px',
 		fontSize: 12,
 		color: 'var(--rr-color-error)',
 	},
@@ -155,12 +155,13 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 	const { canRegister, organizationId, organizationName } = gate;
 	const nameId = useId();
 
-	// ── Admin: the public name, per organization (the problem line shows once typed in) ──
+	// ── Admin: the public name, per organization (an empty one shows no problem until typed in) ──
 
 	const [nameEdit, setNameEdit] = useState<{ organizationId: string | undefined; value: string } | null>(null);
 	const edited = nameEdit !== null && nameEdit.organizationId === organizationId;
 	const publicName = edited ? nameEdit.value : publicNameDefault(organizationName, personName());
 	const nameProblem = publicNameProblem(publicName);
+	const nameError = edited || publicName ? nameProblem : '';
 
 	// ── Admin: the claim ──────────────────────────────────────────────────
 
@@ -222,14 +223,14 @@ export const DeveloperIdGatePage: React.FC<IDeveloperIdGatePageProps> = ({ gate,
 								id={`${nameId}-name`}
 								value={publicName}
 								maxLength={PUBLIC_NAME_MAX}
-								aria-describedby={`${nameId}-note`}
+								aria-describedby={nameError ? `${nameId}-error ${nameId}-note` : `${nameId}-note`}
 								onChange={(e) => setNameEdit({ organizationId, value: e.target.value })}
 								disabled={registration.busy}
 								autoFocus
 							/>
-							{edited && nameProblem ? (
-								<div role="alert" style={styles.fieldError}>
-									{nameProblem}
+							{nameError ? (
+								<div id={`${nameId}-error`} role="alert" style={styles.fieldError}>
+									{nameError}
 								</div>
 							) : null}
 							<p id={`${nameId}-note`} style={styles.note}>

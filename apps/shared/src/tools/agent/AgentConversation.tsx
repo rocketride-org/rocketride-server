@@ -570,6 +570,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 					void findAgentHost()?.openFile?.(path);
 				},
 				openConnection: (type, name, service) => openFrom(messageId, type, name, service),
+				openUpload: (address, node) => findAgentHost()?.openUpload?.(address, node),
 				send: handleSend,
 				note: addSystemMessage,
 				saveKey,

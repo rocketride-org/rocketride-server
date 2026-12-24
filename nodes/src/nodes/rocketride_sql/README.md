@@ -318,15 +318,19 @@ one call may do. These differ from the node before the doors:
   default, and the undeclared `tx_idle_timeout` and `tx_max_sessions` keys
   changed that and the number of sessions; a pipeline that still sets them
   is refused at validate, start and publish, naming each: remove them.
-- **Statements the door refuses**, in words that name the rule: transaction
-  control inside a call (`COMMIT`, `ROLLBACK`, `BEGIN` ...; use the begin,
-  commit and rollback tools), `SET` or `RESET` of a setting that bounds the
-  door (the statement timeout among them), `SET ROLE` and `SET SESSION
+- **Statements the door refuses**, in words that name the rule: `COMMIT`
+  or `ROLLBACK` with an option (`AND CHAIN`), `BEGIN IMMEDIATE` and `PREPARE
+  TRANSACTION`, `SET` or `RESET` of a setting that bounds the door (the statement timeout among them), `SET ROLE` and `SET SESSION
   AUTHORIZATION`, `DISCARD`, session-level advisory locks (`pg_advisory_lock`
   and its forms; the transaction-level `pg_advisory_xact_lock` stays allowed),
   `dblink` and the other calls that reach outside the database, and `EXECUTE`
   of a prepared statement (also behind `EXPLAIN` and as `CREATE TABLE ... AS
   EXECUTE`). On the read path also `CALL` and `DO`.
+- **A transaction sent as SQL needs an open pipe too.** On one, `BEGIN` (with
+  or without PostgreSQL's modes), `COMMIT` and `ROLLBACK` sent with execute do
+  what the begin, commit and rollback tools do. In a call with no open pipe
+  the node refuses them as it refuses the tools: the transaction would end
+  with the call.
 - **30 seconds per call at most**, a write through execute included, whatever
   the node's own setting (the 300 seconds the node sends with execute is cut to
   it), and **16 MiB per result**: the reply the node receives, its JSON. A

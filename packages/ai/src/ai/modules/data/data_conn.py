@@ -69,6 +69,11 @@ STREAM_PENDING_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 # its last frame): the same limit, as an unstreamed write of the value has
 STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 
+# The owner of the engine's profile session, the same for every data link: the server strips any owner a
+# client names, so the session is the engine's, and a stop through any link ends it, also through the link
+# a reconnect of the data channel brings (a per-link owner would refuse every stop after one)
+PROFILE_OWNER = 'data:engine'
+
 # The engine's own references, taken at import: rebinding a public name of
 # this module or of ai.web.metrics redirects nothing data_conn books (R389)
 from ai.web.metrics import metrics as _metrics
@@ -91,6 +96,7 @@ from rocketlib import (
     monitorFailed,
     monitorMetrics as _monitor,
     releaseGlobals,
+    error as monitorError,
     warning,
 )
 from ai.common.avi.descriptor import description_to_payload
@@ -505,9 +511,10 @@ class ToolCall:
     """One tool call: the tool, the node it targets, its input, and its name in the trace."""
 
     name: str  # The @tool_function to invoke
-    node_id: str  # The node that owns it, or '' for the first node of the chain that does
+    node_id: str  # The node that owns it, or '' for the first node of the pipeline that does
     input: Dict[str, Any]  # The arguments forwarded to the tool
     label: str  # 'node.tool()' or 'tool()': the document name of the call's BEGIN/END
+    tool_order: Tuple[str, ...] = ()  # Pipeline component ids in author order for broadcast calls
 
 
 def declared_charset(mime_type: Optional[str]) -> Optional[str]:
@@ -1116,8 +1123,8 @@ class DataConn(DAPConn):
         nobody is left to close it, so no node's close hook may commit what
         it holds and no node's flush may produce output for it.
         """
-        # Release any cProfile session owned by this connection
-        profiler.release(f'data:{id(self)}')
+        # Release the engine's cProfile session
+        profiler.release(PROFILE_OWNER)
 
         # Signal shutdown to monitoring task
         self._shutdown_event.set()
@@ -1961,6 +1968,9 @@ class DataConn(DAPConn):
         hold_started = None
         frame = None  # the thread's frame of the binding's request tree, once it works for it (_THREADS)
         step = None  # the step's mark on this thread (_metrics._begin_step)
+        entry = None
+        open_started = False
+        open_completed = False
 
         try:
             # Create an entry object from the provided object metadata
@@ -2006,7 +2016,9 @@ class DataConn(DAPConn):
             self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
 
             # Open the object for processing
+            open_started = True
             pipe_instance.open(entry)
+            open_completed = True
 
             # Create and store the DataConnPipe instance
             current_time = time.time()
@@ -2045,13 +2057,44 @@ class DataConn(DAPConn):
 
             return conn_pipe
 
-        except BaseException:
+        except BaseException as exc:
             # Clean up pipe if allocated. The pipe was HELD from getPipe
             # to here, so the failed open books its hold like any other
             # (plan 8.1); a failure before the pipe was taken bills nothing.
             # BaseException: a cancellation (or SystemExit) from node code
             # must not leak the pipe and leave the held-pipe count up (R106)
             if pipe_instance:
+                # Count the failed request and close any trace opened by pipe.open()
+                # before putPipe clears the pipe's binding/traceId (R15-C11-01-b2).
+                try:
+                    size = entry.size if entry is not None and getattr(entry, 'hasSize', False) else 0
+                    monitorFailed(size)
+                except Exception:
+                    pass
+                if open_started:
+                    if not open_completed:
+                        try:
+                            file_name = getattr(entry, 'fileName', None)
+                            obj_name = obj.get('name') if isinstance(obj, dict) else None
+                            entry_name = getattr(entry, 'name', None)
+                            doc_name = (
+                                (file_name if isinstance(file_name, str) and file_name else None)
+                                or (obj_name if isinstance(obj_name, str) and obj_name else None)
+                                or (entry_name if isinstance(entry_name, str) and entry_name else None)
+                                or 'request'
+                            )
+                            pipe_instance.emitTrace(
+                                'END',
+                                _traceComponent(doc_name),
+                                {'result': 'error', 'error': str(exc)},
+                            )
+                        except Exception:
+                            pass
+                    if isinstance(exc, Exception):
+                        try:
+                            monitorError(str(exc))
+                        except Exception:
+                            pass
                 # Read before putPipe: the slot may be re-stamped by
                 # another binding the moment it is back in the pool
                 try:
@@ -3193,7 +3236,11 @@ class DataConn(DAPConn):
         # 'tool()' reads naturally in the trace tree, and the DBG wire cannot
         # carry '*' in this field (it is the format's delimiter).
         call_label = f'{node_id}.{tool_name}()' if node_id else f'{tool_name}()'
-        call = ToolCall(name=tool_name, node_id=node_id, input=tool_input, label=call_label)
+        raw_order = caller.get('toolOrder') if not node_id and isinstance(caller, dict) else None
+        tool_order = (
+            tuple(cid for cid in raw_order if isinstance(cid, str) and cid) if isinstance(raw_order, list) else ()
+        )
+        call = ToolCall(name=tool_name, node_id=node_id, input=tool_input, label=call_label, tool_order=tool_order)
 
         # Execute in thread, marking pipe as in-use so the zombie detector skips it,
         # and recorded on the caller's pipe so a close that arrives meanwhile waits for it
@@ -3312,7 +3359,7 @@ class DataConn(DAPConn):
         payloads = getattr(pipe, 'traceLevel', None) == 'full'
         try:
             # Invoke the tool on the first node that handles it
-            for node in self._tool_candidates(pipe, call.node_id):
+            for node in self._tool_candidates(pipe, call.node_id, call.tool_order):
                 # A cancel that arrived while the previous candidate ran
                 # stops the dispatch here: tool functions are invoked
                 # directly, so the binder's own check never runs for them
@@ -3370,16 +3417,21 @@ class DataConn(DAPConn):
             self._emit_tool_trace('END', pipe, call.label, {})
 
     @staticmethod
-    def _tool_candidates(pipe: Any, node_id: str) -> List[Any]:
+    def _tool_candidates(pipe: Any, node_id: str, tool_order: Tuple[str, ...] = ()) -> List[Any]:
         """
         The nodes of the pipe's chain that may own a tool: the one named, or every node (first handler wins).
+
+        When ``node_id`` is empty and ``tool_order`` lists the pipeline's component ids in author
+        order, candidates are sorted to follow that pipeline order (with any unranked chain nodes
+        trailing in chain order) rather than the engine's canonical id-sorted chain order.
 
         Args:
             pipe: The head of the chain.
             node_id: The node to match exactly, or '' for every node.
+            tool_order: Pipeline component ids in author order, or empty for chain order.
 
         Returns:
-            The candidates, in chain order.
+            The candidates, in pipeline order when ``tool_order`` is provided, else chain order.
 
         Raises:
             ValueError: ``node_id`` names no node of the chain.
@@ -3396,6 +3448,9 @@ class DataConn(DAPConn):
         while node is not None:
             candidates.append(node)
             node = node.next
+        if tool_order:
+            rank = {cid: idx for idx, cid in enumerate(tool_order)}
+            candidates.sort(key=lambda candidate: rank.get(candidate.pipeType.id, len(rank)))
         return candidates
 
     # =========================================================================
@@ -3413,24 +3468,29 @@ class DataConn(DAPConn):
         Returns:
             Dict[str, Any]: DAP response with status, session, owner, start_time
         """
-        args = request.get('arguments', {})
+        # The session is the engine's (PROFILE_OWNER): any stop any data link carries ends it
+        args = request.get('arguments') or {}
         session = args.get('session', None)
-        result = profiler.start(f'data:{id(self)}', session)
+        result = profiler.start(PROFILE_OWNER, session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Stop the active cProfile session on this engine subprocess.
 
-        Only the connection that started the session can stop it.
+        A stop through any data link ends it, also after the data channel reconnected (``PROFILE_OWNER``).
 
         Args:
-            request (Dict[str, Any]): DAP request (no arguments required)
+            request (Dict[str, Any]): DAP request containing:
+                - arguments.session (str, optional): The session the stop
+                  must end; a different active session is refused
 
         Returns:
             Dict[str, Any]: DAP response with status, session, runtime
         """
-        result = profiler.stop(f'data:{id(self)}')
+        args = request.get('arguments') or {}
+        expected_session = args.get('session') or None
+        result = profiler.stop(PROFILE_OWNER, expected_session=expected_session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:

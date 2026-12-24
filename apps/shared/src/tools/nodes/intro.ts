@@ -86,8 +86,9 @@ ${introHeader('nodes', 'Nodes', 'A node is one step of a pipeline. The catalog c
     file format, a rule specific to your business.
   </p>
   <p>
-    A pipeline in an app for the store may use catalog nodes only, so a custom
-    node does not belong there.
+    A custom node starts private to you. A pipeline in an app for the store may
+    use it once it is public. On RocketRide Cloud, RocketRide reviews it first;
+    a self-hosted server has no review step.
   </p>
 
   <h2>What is in the folder</h2>

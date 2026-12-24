@@ -287,7 +287,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 {
   "id": "llm_openai_1",
   "provider": "rocketride.llm_openai",
-  "config": { "model": "gpt-6.2-sol" },
+  "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
