@@ -192,7 +192,7 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 		return privacySignalOn();
 	});
 	const [isReady, setIsReady] = useState(false);         // after the page settled
-	const [isOpen, setIsOpen] = useState(false);           // reopened from the footer link
+	const [isOpen, setIsOpen] = useState(false);           // opened from the footer link
 	const [state, setState] = useState<ConsentState>(() => {
 		return getConsentState();
 	});
@@ -384,7 +384,6 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 	const isPhone = variant === 'phone';
 	// the phone bar and a toast narrower than COMPACT_BELOW carry the short phone copy
 	const isCompact = isPhone || (placement !== null && placement.variant === 'toast' && compactCopy('toast', placement.width));
-	const isReopened = isOpen && !isPrompting;
 	const isAnimated = !prefersReducedMotion();
 	const position = positionFor(placement, isPhone);
 
@@ -414,9 +413,9 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 	if (isAnimated) {
 		transition = 'opacity 200ms ease-out, transform 200ms ease-out';
 	}
-	// room for the close button, shown only when reopened
+	// room for the close button, shown only when opened from "Privacy settings"
 	let closeRoom = 0;
-	if (isReopened) {
+	if (isOpen) {
 		closeRoom = 28;
 	}
 	// both copies are rendered; the one not in use is display: none (not seen, not read, not focusable)
@@ -442,7 +441,7 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 	const declinePressed: { 'aria-pressed'?: boolean } = {};
 	const acceptPressed: { 'aria-pressed'?: boolean } = {};
 	let onAccept = accept;
-	if (isReopened) {
+	if (isOpen) {
 		declinePressed['aria-pressed'] = state === 'rejected';
 		if (!isPrivacySignalOn) {
 			acceptPressed['aria-pressed'] = state === 'accepted';
@@ -461,8 +460,8 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 			data-rr-no-view=""
 			data-rr-placement={placementLabel(placement)}
 			tabIndex={-1}
-			// Escape closes a reopened banner and leaves the choice as it is; it never answers the prompt.
-			onKeyDown={isReopened ? (e) => { if (e.key === 'Escape') close(); } : undefined}
+			// Escape closes a banner opened from "Privacy settings", even over the prompt, and leaves the choice as it is.
+			onKeyDown={isOpen ? (e) => { if (e.key === 'Escape') close(); } : undefined}
 			style={{
 				outline: 'none',
 				position: 'fixed', zIndex: 40, ...position,
@@ -475,7 +474,7 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 				transition,
 			}}
 		>
-			{isReopened && (
+			{isOpen && (
 				<button
 					type="button"
 					onClick={close}
@@ -494,10 +493,10 @@ export const ConsentBanner: React.FC<Props> = ({ signedOut, theme = 'light' }) =
 					<span data-rr-consent-body="">{COPY.body}</span>{' '}{link}
 				</p>
 			</div>
-			{isReopened && isPrivacySignalOn && (
+			{isOpen && isPrivacySignalOn && (
 				<p data-rr-consent-status="signal" style={{ margin: '0 0 10px', fontSize: 13, lineHeight: '19px', fontWeight: 600, color: t.textSec }}>{SIGNAL_STATUS}</p>
 			)}
-			{isReopened && !isPrivacySignalOn && state !== 'undecided' && (
+			{isOpen && !isPrivacySignalOn && state !== 'undecided' && (
 				<p data-rr-consent-status={state} style={{ margin: '0 0 10px', fontSize: 13, lineHeight: '19px', fontWeight: 600, color: t.textSec }}>{STATUS[state]}</p>
 			)}
 			<div style={{ display: 'flex', gap: 8 }}>

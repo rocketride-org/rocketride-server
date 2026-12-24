@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from ai.account import account as live_account
 from ai.modules.shell import data_sources, public_pages
 from ai.modules.task.commands import cmd_public
 from ai.modules.task.commands.cmd_public import PublicCommands
@@ -149,6 +150,33 @@ async def test_probe_keeps_neither_a_failed_nor_an_empty_app_list(monkeypatch):
         await probe()
     assert await probe() == []
     assert await probe() == [{'id': 'a'}]
+
+
+@pytest.mark.asyncio
+async def test_probe_does_not_keep_a_list_missing_an_app_it_could_not_read(monkeypatch):
+    """One failed artifact read leaves its app out of that answer only: the next probe reads again."""
+    rows = [
+        {
+            'appId': app_id,
+            'version': 1,
+            'orgId': 'local',
+            'state': 'enabled',
+            'audience': {'type': 'public', 'id': ''},
+            'artifactState': 'ready',
+            'artifactBuild': 'ok',
+        }
+        for app_id in ('acme.site', 'acme.other')
+    ]
+    artifact = {'kind': 'app', 'appVersion': '1.0.0'}
+    reads = AsyncMock(side_effect=[RuntimeError('storage blip'), artifact, artifact, artifact])
+    monkeypatch.setattr(live_account, 'publish_list', AsyncMock(return_value=rows), raising=False)
+    monkeypatch.setattr(live_account, 'deployments_artifact', reads, raising=False)
+    probe, _ = _probe_over(live_account.get_public_apps, monkeypatch)
+
+    assert [app['id'] for app in await probe()] == ['acme.other']
+    assert [app['id'] for app in await probe()] == ['acme.site', 'acme.other']
+    await probe()
+    assert reads.await_count == 4, 'a complete list is held'
 
 
 @pytest.mark.asyncio

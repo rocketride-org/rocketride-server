@@ -1587,7 +1587,7 @@ const FRAME_CSS = /* @__PURE__ */ [
 	`.${FC.rrFrLink}:hover { opacity: 0.75; }`,
 	// Connect your agent
 	`.${FC.rrFrAgLead} { margin: 0; max-width: 60ch; color: var(--rr-text-secondary); }`,
-	`.${FC.rrFrSeg} { display: flex; padding: 2px; border-radius: 8px; background: var(--rr-bg-rail-active); }`,
+	`.${FC.rrFrSeg} { display: flex; padding: 2px; border-radius: 8px; background: var(--rr-bg-rail-active, var(--rr-bg-toolbar-hover)); }`,
 	`.${FC.rrFrAgTabs} { position: relative; width: 100%; margin-top: 16px; }`,
 	`.${FC.rrFrAgInd} { position: absolute; top: 2px; bottom: 2px; left: 0; border-radius: 6px; pointer-events: none; background: var(--rr-bg-card); box-shadow: 0 1px 2px var(--rr-shadow-widget); }`,
 	`.${FC.rrFrAgTabs}.${FC.isLive} .${FC.rrFrAgInd} { transition: transform 320ms cubic-bezier(0.2, 0.8, 0.2, 1), width 320ms cubic-bezier(0.2, 0.8, 0.2, 1); }`,

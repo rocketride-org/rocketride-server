@@ -65,7 +65,7 @@ export const CATALOG_CSS = [
 	// The switch and the search, on one row
 	`.rr-dk-ct .rr-dk-ct-bar{display:flex;align-items:center;justify-content:space-between;margin-bottom:32px}`,
 	`.rr-dk-ct .rr-dk-ct-bar>*+*{margin-left:16px}`,
-	`.rr-dk-ct .rr-dk-ct-seg{display:inline-flex;height:36px;padding:2px;border-radius:12px;background:var(--rr-bg-rail-active)}`,
+	`.rr-dk-ct .rr-dk-ct-seg{display:inline-flex;height:36px;padding:2px;border-radius:12px;background:var(--rr-bg-rail-active, var(--rr-bg-toolbar-hover))}`,
 	`.rr-dk-ct .rr-dk-ct-seg>button{height:32px;padding:0 16px;border-radius:10px;font:600 13px/1 var(--rr-font-family);color:${SEC};white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s}`,
 	`.rr-dk-ct .rr-dk-ct-seg>button:hover{color:${INK}}`,
 	`.rr-dk-ct .rr-dk-ct-seg>button.is-on{background:${TILE};color:${INK};box-shadow:0 1px 2px ${SHADOW}}`,
