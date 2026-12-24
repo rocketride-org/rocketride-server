@@ -7567,16 +7567,37 @@ async def test_a_request_that_begins_while_the_window_is_awaited_is_the_next_sam
 
 
 async def test_a_total_that_was_read_bills_when_the_time_for_the_sample_runs_out(fake_psutil, monkeypatch):
-    """Cut short while it waits for the window: the total counts, and its time is not billed again by the next sample."""
+    """Cut short while it waits for the window: the total counts, and as it was read after the down report, it is the last."""
     tm, clock, sampler, sample = await _waiting_for_the_window(fake_psutil, monkeypatch, [10.0, 13.0, 14.0])
     sample.cancel()
     with pytest.raises(asyncio.CancelledError):
         await sample
     assert (tm._cpu_seconds, tm._duration_seconds) == (pytest.approx(3.0), pytest.approx(5.0))
+    assert tm._billing_gated is True
     sampler.listed.set()
     clock[0] += 1.0
     await tm.sample_now()
-    assert (tm._cpu_seconds, tm._duration_seconds) == (pytest.approx(4.0), pytest.approx(5.0))
+    assert (tm._cpu_seconds, tm._duration_seconds) == (pytest.approx(3.0), pytest.approx(5.0))
+
+
+async def test_a_pipeline_up_again_during_the_wait_for_the_window_stays_billed(fake_psutil, monkeypatch):
+    """The last sample is dropped after its total was read: the total counts, and the gate stays open."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0, 15.0], make=_Held)
+    sampler.listed.clear()
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_WINDOW_WAIT', 3600)
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_CLOSING_TIMEOUT', 3600)
+    clock[0] += 5.0
+    tm.close_billing()
+    closing = tm._closing_task
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert sampler.odo_calls == 2 and not closing.done()
+    tm.set_service_up(True)
+    await asyncio.wait({closing})
+    assert (tm._cpu_seconds, tm._billing_gated) == (pytest.approx(3.0), False)
+    clock[0] += 2.0
+    await tm.sample_now()
+    assert tm._cpu_seconds == pytest.approx(5.0)
 
 
 async def test_one_reading_after_the_down_report_closes_the_bill(fake_psutil, monkeypatch):
@@ -7763,6 +7784,84 @@ async def test_a_pipeline_up_again_starts_new_weights(fake_psutil, monkeypatch):
         pytest.approx(4000.0),
         pytest.approx(1000.0),
     )
+
+
+@pytest.mark.parametrize('reported', [True, False], ids=['reported', 'not-reported'])
+async def test_a_pipeline_up_again_leaves_its_last_run_to_the_callers_of_that_run(fake_psutil, monkeypatch, reported):
+    """B's request ran before the pipeline went down and ended after; C's runs once it is up again: each pays its own run."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [10.0, 14.0, 20.0, 20.5])
+    tm.debit_remainder = False
+    tm.open_binding('b', _owned_by('b'))
+    tm.request_began('b')
+    clock[0] += 5.0
+    tm.close_billing()
+    await tm._closing_task
+    clock[0] += 1.0
+    tm.request_ended('b')
+    if reported:
+        tm._bill_cpu()
+
+    tm.set_service_up(True)
+    await tm._baseline_task
+    tm.open_binding('c', _owned_by('c'))
+    tm.request_began('c')
+    clock[0] += 1.0
+    await tm.sample_now()
+    tm._bill_cpu()
+    assert [tm._in_flight[key].charged_ms for key in 'bc'] == [pytest.approx(4000.0), pytest.approx(500.0)]
+
+
+async def test_a_split_that_fails_as_the_pipeline_comes_up_again_is_left_to_the_next_report(fake_psutil, monkeypatch):
+    """The gate opens all the same, and the CPU of the last run is still there to split."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [10.0, 14.0, 20.0])
+    tm.debit_remainder = False
+    tm.open_binding('b', _owned_by('b'))
+    tm.request_began('b')
+    clock[0] += 5.0
+    tm.close_billing()
+    await tm._closing_task
+    errors = []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    with monkeypatch.context() as broken:
+        broken.setattr(tm, '_bill_cpu', MagicMock(side_effect=RuntimeError('no rates')))
+        tm.set_service_up(True)
+    await tm._baseline_task
+    assert len(errors) == 1 and 'no rates' in errors[0]
+    assert not tm._billing_gated
+    tm._bill_cpu()
+    assert tm._in_flight['b'].charged_ms == pytest.approx(4000.0)
+
+
+async def test_a_last_sample_out_of_time_after_its_total_keeps_the_weights(fake_psutil, monkeypatch):
+    """The total is billed though the window never came: A and B, who measured the same up to it, pay the same."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 14.0], make=_Held)
+    tm.debit_remainder = False
+    tm._attribute = lambda trace_id: _owned_by({1: 'a', 2: 'b'}[trace_id])
+    sampler.listed.clear()
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_WINDOW_WAIT', 3600)
+    tm.request_began('a')
+    tm.request_began('b')
+    clock[0] += 5.0
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(2000.0, 0.0, 0.0, False), t2=(2000.0, 0.0, 0.0, False)))
+
+    async def out_of_time():
+        """``sample_now`` when its time runs out in the wait for the window."""
+        sample = asyncio.ensure_future(tm._sample_now())
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert sampler.odo_calls == 2 and not sample.done()
+        tm.request_ended('a')
+        clock[0] += 1.0
+        sample.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sample
+
+    tm.sample_now = out_of_time
+    tm.close_billing()
+    await tm._closing_task
+    clock[0] += 2.0
+    tm._bill_cpu()
+    assert [tm._in_flight[key].charged_ms for key in 'ab'] == [pytest.approx(2000.0), pytest.approx(2000.0)]
 
 
 async def test_a_last_sample_that_fails_leaves_the_split_to_the_one_before(fake_psutil, monkeypatch):

@@ -1460,6 +1460,8 @@ class TaskMetrics:
         averages) are tracked regardless of this flag. A report after the
         pipeline went down still charges what the engine used while it was up.
         """
+        if value and self._closed:
+            self._settle_closed()
         self._billing_closes_at = None
         if value:
             # Up again before the last reading of a down report was through: the gate stays open
@@ -1479,6 +1481,24 @@ class TaskMetrics:
         elif not value:
             self._billing_opened_at = None
         self._billing_gated = not value
+
+    def _settle_closed(self) -> None:
+        """
+        The pipeline is coming up again: split the CPU it used before it went down among those it ran for then.
+
+        Left to the next report, it would be split among the callers of both
+        runs. No CPU was measured after that run's last sample, so the
+        in-flight time since then is dropped. A split that fails leaves the CPU
+        to the next report, as a report that fails does.
+        """
+        try:
+            self._bill_cpu()
+        except Exception as e:  # noqa: BLE001 - the pipeline is up whatever the split did
+            error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
+        now = time.monotonic()
+        for record in self._in_flight.values():
+            self._advance(record, now)
+            record.window_ms = min(record.window_ms, record.measured_ms)
 
     def _cancel_closing(self) -> None:
         """Drop a last reading that was to close the gate: the pipeline came back."""
@@ -1529,6 +1549,18 @@ class TaskMetrics:
         self._billing_opened_at = None
         self._closing_weights = self._control_weights() if measured else {}
 
+    def _close_after(self, closes_at: Optional[float]) -> None:
+        """
+        Close the gate after a sample that was billed, when it began after the down report.
+
+        Another one queued behind it would bill the shutdown.
+
+        Args:
+            closes_at: The down report's time as the sample began (``_billing_closes_at``), None without one.
+        """
+        if closes_at is not None and closes_at == self._billing_closes_at:
+            self._close_gate(measured=True)
+
     def _control_weights(self) -> Dict[str, float]:
         """What each control's requests measured since the last report, up to now: its split weight (ms) by control key."""
         opened = self._open_totals()
@@ -1576,9 +1608,7 @@ class TaskMetrics:
             billed_to = await self._sample_since(last, final=False)
             if billed_to is not None:
                 self._last_sample_time = billed_to
-                if closes_at is not None and closes_at == self._billing_closes_at:
-                    # Read after the down report: another one queued behind it would bill the shutdown
-                    self._close_gate(measured=True)
+                self._close_after(closes_at)
 
     async def _baseline_read(self) -> None:
         """Wait for a baseline still being read: it is the opening's, and no sample's total may take its place."""
@@ -4508,6 +4538,7 @@ class TaskMetrics:
         if self._billing_gated:
             return None
         look, odo, end, billed = None, None, None, False
+        closes_at = self._billing_closes_at
         if closing and getattr(self._sampler, 'cpu_limit', None):
             look = asyncio.ensure_future(self._sampler.sample())
         began = time.time()
@@ -4552,6 +4583,7 @@ class TaskMetrics:
                 billed = self._bill_windows(last, end)
             if billed:
                 self._last_sample_time = end.at
+                self._close_after(closes_at)
             raise
         finally:
             if look is not None:
