@@ -503,6 +503,10 @@ def test_the_ready_note_shows_no_part_of_the_bot_token(monkeypatch):
     async def nothing(*args, **kwargs):
         return None
 
+    async def accepted():
+        return ''
+
+    monkeypatch.setattr(ep, '_check_token', accepted)
     monkeypatch.setattr(ep, '_clear_webhook', nothing)
     monkeypatch.setattr(ep, '_poll_loop', nothing)
     notes = []
