@@ -1056,11 +1056,12 @@ Its `services.json` uses `"path": "nodes.<node>"`, the same as every node that
 ships with the engine, and its `IGlobal` installs the node's own
 `requirements.txt`.
 
-A local node exists only on the engine that loads it. RocketRide Cloud loads
-none, so an app published to the store cannot depend on one, and store
-reviewers reject a pipeline that references a node outside the catalog (see
-[Apps for the Store Use Catalog Nodes Only](../../../CONTRIBUTING.md#apps-for-the-store-use-catalog-nodes-only)).
-Keep that step in the app, or contribute the node to the catalog (below).
+A local node exists only on the engine that loads it. An app published to the
+store can depend on a custom node once that node is published and public. On
+RocketRide Cloud, RocketRide reviews it first; a self-hosted server has no
+review step (see
+[Custom Nodes in Apps for the Store](../../../CONTRIBUTING.md#custom-nodes-in-apps-for-the-store)).
+A node of general use can also be contributed to the catalog (below).
 
 ```text
 nodes/src/nodes/my_node/

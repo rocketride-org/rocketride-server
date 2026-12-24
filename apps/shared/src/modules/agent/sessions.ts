@@ -49,6 +49,7 @@ import { emitFsChange } from '../../utils/fsNotify';
 import { updateStoredJson } from '../../utils/updateStoredJson';
 import { provenAbsent } from '../vfs/staging';
 import type { ModelChoice } from './model';
+import { deleteSamples } from './toolkits/sample';
 import type { RunRecord, TurnRecord } from './turn';
 
 // =============================================================================
@@ -415,6 +416,8 @@ function deleteSessionFile(sessionId: string): Promise<void> {
 export async function deleteSession(sessionId: string): Promise<void> {
 	await deleteSessionFile(sessionId);
 	await updateCatalog((rows) => rows.filter((r) => r.sessionId !== sessionId));
+	// step: the samples uploaded for this chat go with it; a failure leaves them in the user's own storage
+	await deleteSamples(requireClient(), sessionId).catch(() => undefined);
 }
 
 /**

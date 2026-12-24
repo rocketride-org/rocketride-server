@@ -963,7 +963,7 @@ Four places hold per-app state. Pick by who changes the value and what it is:
 
 | You want… | Use | Where the user sees it |
 |---|---|---|
-| A value the **user** chooses (time format, API key, result limit) | A **setting**: declare it in the manifest under `contributes.configuration`, read it with `useWorkspace().settings` — see [Declaring settings](#declaring-settings-contributesconfiguration) | The shell's **Settings page**, under your app's group. Your app renders no control for it. |
+| A value the **user** chooses (time format, result limit) | A **setting**: declare it in the manifest under `contributes.configuration`, read it with `useWorkspace().settings` — see [Declaring settings](#declaring-settings-contributesconfiguration) | The shell's **Settings page**, under your app's group. Your app renders no control for it. |
 | UI state your **app** remembers (selected tab, collapsed section, zoom) | **Prefs**: `usePrefs()` — [below](#prefs--small-ui-preferences) | Nowhere; it just comes back on reload. |
 | Anything else your app wants persisted (open documents, layout, drafts) | **App state**: `updateAppState()` — [below](#app-state--your-opaque-blob) | Nowhere; opaque to the shell. |
 | Data | The server: pipelines, the file store (`client.fs*`) | — |
@@ -1118,7 +1118,11 @@ pipe (`"connection": "OpenAI"`), and the run finds that name for the person
 running the app: their own, else their home team's, else their workspace's.
 An app published by another organization asks the person (or their admin)
 for consent before its first run. See "Running an app's own pipe by
-reference" in `ROCKETRIDE_typescript_API.md`:
+reference" in `ROCKETRIDE_typescript_API.md`. This form works only once the app
+is deployed: a dev preview refuses it unless `app.version` names a deployed
+version. While building, import the pipe
+(`import pipe from '../pipelines/summarizer.pipe'`) and run
+`use({ pipeline: pipe })`. The example below is the deployed form:
 
 ```typescript
 import { useEffect, useState } from 'react';
@@ -1243,34 +1247,16 @@ by reference passes `app:` instead, as above. Read
 before authoring the `.pipe` content itself, and
 `ROCKETRIDE_typescript_API.md` for the full client reference.
 
-**Catalog nodes only.** A store app's pipelines may use only catalog nodes:
-the nodes that ship with the engine (`nodes/src/nodes` in the server repo;
-the node catalog on the docs site). A custom node (published to one
-server with `rocketride deploy add <node>.rrnode --kind node --deploy-to @me`,
-or read from the node sources a server is started with, `--nodes=<folder>`)
-exists only on that server. Without `--deploy-to` the upload is a version
-no audience is served: a pipeline that names the node is refused until
-the version is published to one (`@me`, a team, `@public`). A node folder
-written by hand into the engine's own `nodes/` directory is not a way to
-add a node: that directory holds the nodes runs download from the server,
-and a hand-written folder there is read only by a task on the engine's host
-that is served a node of the same name, in place of the served version.
-RocketRide
-Cloud loads none, and also refuses the few catalog nodes marked `nosaas`,
-so being in the catalog is necessary, not sufficient. Store reviewers
-reject a submission whose pipelines reference a provider outside the
-catalog, and nothing before review checks it: the Package and Store
-preflights do not read `.pipe` providers, and
-`.rocketride/services-catalog.json` mirrors whichever engine the workspace
-last synced from, local nodes included, so on a self-hosted engine with
-custom nodes that file is not the catalog. Decide this before building.
-If the catalog has no node for a step, keep that logic in the app (the app
-already sends documents, controls pipes and makes decisions), or give an
-agent step bounded Python through `tool_python` (sandboxed: allowlisted
-imports only, no network, filesystem or subprocess access). Only a step
-that must run inside the engine is a candidate for a catalog node, and
-that goes through an issue in the server repo, not into the app. Never
-scaffold a custom node for a store app.
+**Custom nodes in a store app.** A store app's pipelines may use the nodes that
+ship with RocketRide and custom nodes that are public. A custom node starts
+private: `--deploy-to @me` serves it to its author alone, and a team can be
+served next. On RocketRide Cloud, publishing it to `@public` needs a RocketRide
+review first, as an app does, so submit the node before, or together with, the
+app that uses it: a pipeline that names a node its users are not served is
+refused. A self-hosted server has no review step: `--deploy-to @public` serves
+the node to everyone on that server at once. Without
+`--deploy-to` an upload is a version no audience is served. RocketRide Cloud
+also refuses the few built-in nodes marked `nosaas`.
 
 ### Secrets and configuration
 
@@ -2112,10 +2098,10 @@ that audience again revives it.
   (review always tracks your current work — to ship older code, deploy it
   again as a new version). Submitting flips the version `private → submit`.
 - **Withdraw** cancels your own submission (`submit → private`).
-- Reviewers reject a submission whose bundled `.pipe` files reference a
-  node outside the catalog (see 'Catalog nodes only' under Embedding
-  Pipelines). No preflight checks this for you: read the providers in your
-  `.pipe` files before you submit.
+- Every custom node the bundled `.pipe` files name must be public, or the
+  app's users cannot run it (see 'Custom nodes in a store app' under
+  Embedding Pipelines). No preflight checks this for you: read the
+  providers in your `.pipe` files before you submit.
 - The verdict lands as `ready` (approved — publishable to `@public`) or
   `rejected`, pushed live to your App Builder (`app:statusChanged`), with
   reviewer notes on rejection.

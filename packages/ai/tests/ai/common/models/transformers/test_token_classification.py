@@ -21,14 +21,14 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Preserve complete HF token-classification entities across the batch boundary."""
+"""Keep complete HF pipeline results: every task's own fields, one result per input."""
 
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from ai.common.models.transformers.transformers import TransformersLoader
+from ai.common.models.transformers.transformers import TransformersLoader, _get_output_fields_for_task
 
 
 @pytest.mark.parametrize('task', ['ner', 'token-classification'])
@@ -73,3 +73,29 @@ def test_individual_fields_without_entities_keep_their_output_shape():
     raw = [{'word': 'Alice', 'score': 0.99}, {'word': 'Bob', 'score': 0.98}]
     result = TransformersLoader.postprocess(SimpleNamespace(task='ner'), raw, 1, ['word', 'score'])
     assert result == raw
+
+
+@pytest.mark.parametrize(
+    'task, raw, kept',
+    [
+        ('audio-classification', [{'label': 'siren', 'score': 0.9}], [{'label': 'siren', 'score': 0.9}]),
+        (
+            'depth-estimation',
+            {'predicted_depth': np.array([[1.0, 2.0]]), 'depth': object()},
+            [{'predicted_depth': [[1.0, 2.0]]}],
+        ),
+    ],
+)
+def test_a_tasks_default_fields_carry_its_result(task, raw, kept):
+    """A task missing from the field table came back as {'output': None}."""
+    fields = _get_output_fields_for_task(task)
+    assert TransformersLoader.postprocess(SimpleNamespace(task=task), raw, 1, fields) == kept
+
+
+def test_one_recording_gives_one_transcript():
+    """A recording is one input; its transcript was repeated once per byte."""
+    pipe = type('Pipe', (), {'task': 'automatic-speech-recognition', '__call__': lambda self, _: {'text': 'hi'}})()
+    ready = TransformersLoader.preprocess(pipe, b'RIFF....')
+    assert TransformersLoader.postprocess(pipe, pipe(ready['inputs']), ready['batch_size'], ['text']) == [
+        {'text': 'hi'}
+    ]

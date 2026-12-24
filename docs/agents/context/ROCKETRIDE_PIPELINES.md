@@ -22,9 +22,9 @@ and its `invoke` requirements in the catalog (`getServices()`, or `.rocketride/s
 locally) before wiring it. For
 client SDK usage (`client.use()`, `client.chat()`, `client.send()`), read
 ROCKETRIDE_python_API.md or ROCKETRIDE_typescript_API.md.
-On RocketRide Cloud there are no custom nodes (it runs only the catalog's),
-and a pipeline bundled in a store app may use catalog nodes only: see 'Catalog nodes only'
-in `ROCKETRIDE_APPS.md`.
+A pipeline bundled in a store app may use built-in nodes and custom nodes that
+are public (on RocketRide Cloud, after a RocketRide review): see 'Custom nodes
+in a store app' in `ROCKETRIDE_APPS.md`.
 
 ---
 
@@ -302,7 +302,7 @@ your source lane and produces the target lane (e.g. `frame_grabber`: video → i
 | `questions` | `qdrant` (search mode) | `documents`, `answers`, `questions` |
 | `questions` | `llm_openai` | `answers` |
 | `image` | `ocr` | `text`, `table` |
-| `audio` | `audio_transcribe` | `text` |
+| `audio` | `audio_transcribe` | `text`, `documents` |
 | `tags` | `llamaparse` / `landing_ai_parse` / `reducto` | `text`, `table` (Pattern 16) |
 | `text`, `answers` | `audio_tts` / `tts_openai` / `tts_elevenlabs` | `audio` (Pattern 17) |
 | `video` | `twelvelabs` | `text` (Pattern 19) |
@@ -831,7 +831,7 @@ LLM/tool/memory node declares which component invokes it — `from` points at th
   "input": [{ "lane": "questions", "from": "chat_1" }] },
 // The LLM declares it is controlled BY the agent:
 { "id": "llm_openai_1", "provider": "rocketride.llm_openai",
-  "config": { "model": "gpt-5" },
+  "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" },
   "control": [{ "classType": "llm", "from": "agent_rocketride_1" }] },
 // So do the tool and the memory (classType "tool" / "memory"):
 { "id": "tool_http_request_1", "provider": "rocketride.tool_http_request",
@@ -1656,7 +1656,7 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 			{ "lane": "questions", "from": "qdrant_1" }
 		  ] },
 		{ "id": "llm_openai_1", "provider": "rocketride.llm_openai",
-		  "config": { "connection": "OpenAI", "model": "gpt-5" },
+		  "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" },
 		  "input": [{ "lane": "questions", "from": "prompt_1" }] },
 		{ "id": "response_answers_1", "provider": "rocketride.response_answers", "config": { "laneName": "answers" },
 		  "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
@@ -1672,7 +1672,7 @@ The Qdrant server and its key are not in the file, and neither is the OpenAI key
 two connections, `Qdrant` and `OpenAI`. Set them up in two steps:
 
 1. In Settings > Agent Connections, add a Qdrant connection named `Qdrant` that allows the
-   collection `documents`, and an OpenAI connection named `OpenAI` that allows `gpt-5` (a new
+   collection `documents`, and an OpenAI connection named `OpenAI` that allows `gpt-6.2-sol` (a new
    one allows every model). A team admin or workspace admin may add them for a team or the
    workspace instead; a run finds yours first, then your home team's, then the workspace's.
 2. Validate the pipeline: each entry of `credentials[]` must be `bound`.

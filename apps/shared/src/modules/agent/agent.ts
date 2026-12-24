@@ -45,12 +45,12 @@ import { findAgentHost, getAgentHost } from './host';
 import { modelAmong, parseModelChoice, type ModelChoice, type Provider, type ProviderId, type ProviderOffer } from './model';
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
-import { runAgent } from './run';
+import { runAgent, type CarriedWork } from './run';
 import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta, updateSession } from './sessions';
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { messageOf, pastedKey, redactDeep, redactText, type PastedKey } from './toolkits/common';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
-import { askedTurn, briefAnswer, choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY, OPEN_CONNECTIONS, SAVE_KEY, thinkMs, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type NeedsInputRequest, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
+import { askedTurn, briefAnswer, choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY, NO_SAMPLE, NO_SAMPLE_TEXT, OPEN_CONNECTIONS, OPEN_UPLOAD, SAMPLE_READY_TEXT, SAVE_KEY, thinkMs, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type NeedsInputRequest, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
 import { STEP_CHUNK } from './wave/stepLabel';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
@@ -172,6 +172,8 @@ export interface CardActionHandlers {
 	 * finds for the person, or a new one; on the choices of `service` (a provider's chat node) when one is given.
 	 */
 	openConnection(type: string, name: string, service?: string): void;
+	/** Opens a running upload page by its address. */
+	openUpload?(address: string, node: string): void;
 	/** Sends a message as the user, as the composer does. */
 	send(text: string): void;
 	/** Adds a note row to the chat (what an Undo did). */
@@ -203,6 +205,8 @@ export class AgentSession {
 	readonly turns: TurnRecord[];
 	/** The pipeline runs this conversation started, which Auto may stop or restart. */
 	readonly runsStarted: RunRecord[];
+	/** What the conversation's turns leave for its next one. In memory only, like the Undo record. */
+	private readonly carried: CarriedWork = { files: new Map(), left: new Map() };
 	/** The id of the error row the conversation was loaded ending on, if it was: seen before, so it does not make the agent 'stuck'. */
 	readonly restoredError: number | undefined;
 	/** Whether the conversation has a session file (loaded from one, or saved since). */
@@ -719,7 +723,7 @@ export class AgentSession {
 		const ended = await runAgent(
 			message,
 			callback,
-			{ history: [...turn.history], prompts: BUILDER_PROMPTS, chatModel: openChatModel(choice, getClient), signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), allow: (question) => this.askConsent(question, turn.signal), turnId, conversationId: this.sessionId, runs: this.runsStarted, undo, report },
+			{ history: [...turn.history], prompts: BUILDER_PROMPTS, chatModel: openChatModel(choice, getClient), signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), allow: (question) => this.askConsent(question, turn.signal), turnId, conversationId: this.sessionId, runs: this.runsStarted, carried: this.carried, undo, report },
 			{ host, client: getClient }
 		);
 		return { results, turn: ended };
@@ -1026,10 +1030,15 @@ export class AgentSession {
 			handlers.openConnection(request.type, request.name, request.service);
 			return true;
 		}
+		if (action.id === OPEN_UPLOAD) {
+			if (!request?.address || !request.node || !handlers.openUpload) return false;
+			handlers.openUpload(request.address, request.node);
+			return true;
+		}
 		if (action.id === SAVE_KEY) return this.saveKey(request, handlers);
 		if (!request || request.answeredBy !== undefined || this.claimed === request.id) return false;
 		const carryOn = request.kind === 'model_key' ? request.message : request.kind === 'connection' ? CONTINUE_TEXT : undefined;
-		const reply = request.kind === 'question' ? request.choices?.find((_, i) => choiceAction(i) === action.id) : action.id === CONTINUE ? CONTINUE_TEXT : action.id === KEY_ADDED ? carryOn : undefined;
+		const reply = request.kind === 'question' ? request.choices?.find((_, i) => choiceAction(i) === action.id) : action.id === NO_SAMPLE ? NO_SAMPLE_TEXT : action.id === CONTINUE ? (request.kind === 'sample' ? SAMPLE_READY_TEXT : CONTINUE_TEXT) : action.id === KEY_ADDED ? carryOn : undefined;
 		if (reply === undefined) return false;
 		this.claimed = request.id;
 		handlers.send(reply);
