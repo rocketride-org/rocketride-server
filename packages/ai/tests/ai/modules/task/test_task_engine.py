@@ -5504,6 +5504,10 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
     assert (got_kind, got_sentence) == (kind, sentence)
     assert controls == [starter, other] and got_starter is starter
     assert text == t._status.exitMessage
+    if kind == 'stopped_unexpectedly':
+        assert recorded.await_args.kwargs.get('signal') == t._crash
+    else:
+        assert 'signal' not in recorded.await_args.kwargs
 
 
 @pytest.mark.asyncio
@@ -7127,3 +7131,192 @@ async def test_resolve_run_logs_prefetches_key_when_stamped_field_holds_secret(m
         assert prefetched == ['org-prefetch']
     finally:
         credential_scrub.release_control(key)
+
+
+@pytest.mark.asyncio
+async def test_masking_failed_records_status_error_run_log_and_warning(monkeypatch):
+    """R14-C11-03-b3: refusing an answer with masking_failed surfaces in status, run log, and server log."""
+    from unittest.mock import AsyncMock
+
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import TaskError
+
+    control_key = 'dev.user-1.acme.proj-mask.webhook_1'
+    secret = 'fake-mask-test-' + '0' * 12
+    credential_scrub.register_values(control_key, [secret])
+    try:
+        t = _task(status=_make_status_for_update())
+        t._is_terminating = False
+        t._channel_signalled = False
+        t._data_lock = asyncio.Lock()
+        t._provider = 'rocketride.webhook'
+        t._holds = {control_key: True}
+        t.shared = False
+        t._launch = object()
+        t._data_token = 'tok'
+
+        # An answer the masking walk cannot finish (a container that holds itself) must be refused, never sent
+        cyclic_body = {'text': f'key={secret}'}
+        cyclic_body['self'] = cyclic_body
+        data_client = MagicMock()
+        data_client.dap_request = AsyncMock(return_value={'success': True, 'body': cyclic_body})
+        data_client.did_fail = MagicMock(return_value=False)
+        t._data_client = data_client
+
+        forwarded = []
+        warnings_logged = []
+
+        async def _fake_forward(event_type, message, **kwargs):
+            forwarded.append((event_type, message))
+
+        t._forward_task_event = _fake_forward
+        monkeypatch.setattr(te_mod, 'warning', lambda msg: warnings_logged.append(msg))
+
+        with pytest.raises(TaskError) as exc_info:
+            await TaskEngine._send_data(
+                t,
+                {
+                    'command': 'rrext_process',
+                    'arguments': {'subcommand': 'process', '_caller': {'controlId': control_key}},
+                },
+            )
+
+        assert exc_info.value.code == credential_scrub.MASKING_FAILED
+        assert 'masking_failed' in str(exc_info.value)
+        assert secret not in str(exc_info.value)
+
+        # Status records the refusal error
+        assert len(t._status.errors) == 1
+        assert 'masking_failed' in t._status.errors[0]
+        assert secret not in t._status.errors[0]
+
+        # Run log / watcher event is forwarded
+        assert len(forwarded) == 1
+        assert forwarded[0][1]['event'] == 'apaevt_status_error'
+        assert 'could not be masked' in forwarded[0][1]['body']['message']
+
+        # Server log records a warning without the secret
+        assert len(warnings_logged) == 1
+        assert 'masking_failed' in warnings_logged[0]
+        assert secret not in warnings_logged[0]
+    finally:
+        credential_scrub.release_control(control_key)
+
+
+@pytest.mark.asyncio
+async def test_masking_failed_on_shared_engine_emits_ops_without_touching_shared_status(monkeypatch):
+    """R14-C11-03-b3: on a shared engine, masking_failed logs warning + ops and does not pollute shared status."""
+    from unittest.mock import AsyncMock
+
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import TaskError
+
+    control_key = 'deploy.team-1.acme.proj-shared.webhook_1'
+    secret = 'fake-shared-test-' + '0' * 12
+    credential_scrub.register_values(control_key, [secret])
+    try:
+        t = _task(status=_make_status_for_update())
+        t._is_terminating = False
+        t._channel_signalled = False
+        t._data_lock = asyncio.Lock()
+        t._provider = 'rocketride.webhook'
+        t._holds = {control_key: True}
+        t.shared = True
+        t._launch = object()
+        t._data_token = 'tok'
+
+        # An answer the masking walk cannot finish (a container that holds itself) must be refused, never sent
+        cyclic_body = {'text': f'key={secret}'}
+        cyclic_body['self'] = cyclic_body
+        data_client = MagicMock()
+        data_client.dap_request = AsyncMock(return_value={'success': True, 'body': cyclic_body})
+        data_client.did_fail = MagicMock(return_value=False)
+        t._data_client = data_client
+
+        ops_emitted = []
+        warnings_logged = []
+        t._emit_ops = AsyncMock(side_effect=lambda name, body: ops_emitted.append((name, body)))
+        monkeypatch.setattr(te_mod, 'warning', lambda msg: warnings_logged.append(msg))
+
+        with pytest.raises(TaskError) as exc_info:
+            await TaskEngine._send_data(
+                t,
+                {
+                    'command': 'rrext_process',
+                    'arguments': {'subcommand': 'process', '_caller': {'controlId': control_key}},
+                },
+            )
+
+        assert exc_info.value.code == credential_scrub.MASKING_FAILED
+        assert t._status.errors == []
+        assert len(ops_emitted) == 1
+        assert ops_emitted[0][0] == credential_scrub.MASKING_FAILED
+        assert ops_emitted[0][1]['controlId'] == control_key
+        assert len(warnings_logged) == 1 and secret not in warnings_logged[0]
+    finally:
+        credential_scrub.release_control(control_key)
+
+
+@pytest.mark.asyncio
+async def test_start_task_wraps_os_launch_error_as_engine_start_failed_without_host_path(monkeypatch):
+    """R14-C11-06-b1: an OSError from launcher.start logs full details and raises TASK_ENGINE_START_FAILED without host path."""
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task.types import TaskError
+
+    t, _launches = _startable_task(monkeypatch)
+    secret_path = '/srv/internal/host/server/engine'
+    t._launcher.start = AsyncMock(side_effect=PermissionError(13, 'Permission denied', secret_path))
+    warnings_logged = []
+    monkeypatch.setattr(te_mod, 'warning', lambda msg: warnings_logged.append(msg))
+
+    with pytest.raises(TaskError) as exc_info:
+        await TaskEngine.start_task(t)
+
+    assert exc_info.value.code == TaskError.ENGINE_START_FAILED
+    assert exc_info.value.engineKey == t.engine_key
+    assert 'Permission denied' in str(exc_info.value)
+    assert secret_path not in str(exc_info.value)
+    assert 'Errno' not in str(exc_info.value)
+    assert len(warnings_logged) == 1
+    assert secret_path in warnings_logged[0]
+
+
+@pytest.mark.asyncio
+async def test_start_task_masks_holder_value_in_os_launch_error_warning(monkeypatch):
+    """R14-C11-06-b1: the launch-failure warning is masked, before the teardown lets go of the holder's values."""
+    import ai.modules.task.task_engine as te_mod
+    from ai.modules.task import credential_scrub
+    from ai.modules.task.types import TaskError
+
+    control_key = 'dev.user-1.acme.proj-launch.webhook_1'
+    secret = 'fake-launch-test-' + '0' * 12
+    secret_path = '/srv/internal/host/server/engine'
+    credential_scrub.register_values(control_key, [secret])
+    try:
+        t, _launches = _startable_task(monkeypatch)
+        t._holds = {control_key: True}
+        t._lingering = {}
+
+        async def _teardown():
+            # The teardown ends the output, which lets go of the controls that left meanwhile
+            t._holds = {}
+            credential_scrub.release_control(control_key)
+
+        t._terminated = AsyncMock(side_effect=_teardown)
+        t._launcher.start = AsyncMock(side_effect=ConnectionError(13, f'Stdio connect failed: {secret}', secret_path))
+        warnings_logged = []
+        monkeypatch.setattr(te_mod, 'warning', lambda msg: warnings_logged.append(msg))
+
+        with pytest.raises(TaskError) as exc_info:
+            await TaskEngine.start_task(t)
+
+        assert exc_info.value.code == TaskError.ENGINE_START_FAILED
+        t._terminated.assert_awaited_once()
+        assert len(warnings_logged) == 1
+        assert secret not in warnings_logged[0]
+        assert credential_scrub.MASK in warnings_logged[0]
+        assert secret_path in warnings_logged[0]
+    finally:
+        credential_scrub.release_control(control_key)

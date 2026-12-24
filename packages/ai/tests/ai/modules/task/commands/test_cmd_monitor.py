@@ -1029,18 +1029,37 @@ async def test_on_rrext_monitor_with_int_types():
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_monitor_with_unknown_string_in_list_is_ignored():
-    """An unknown name in the string list is silently skipped (warning printed)."""
+async def test_on_rrext_monitor_rejects_unknown_string_in_list_and_preserves_subscription():
+    """An unknown name in types raises TASK_INVALID_ARGUMENT and leaves any existing monitor untouched."""
+    from ai.modules.task.types import TaskError
+
     server = MagicMock()
     server.resolve_target = AsyncMock(return_value=SimpleNamespace(control=_control()))
     server.broadcast_server_event = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
     conn.get_token_slot = MagicMock(return_value=ADDRESS)
+    key = BY_TOKEN
+    conn._monitors[key] = EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY
 
-    request = {'arguments': {'types': ['SUMMARY', 'NOPE_NOT_AN_EVENT']}}
-    await MonitorCommands.on_rrext_monitor(conn, request)
-    monitor_value = conn._monitors.get(BY_TOKEN)
-    assert monitor_value & EVENT_TYPE.SUMMARY
+    for bad_types in (
+        ['SUMMARY', 'NOPE_NOT_AN_EVENT'],
+        ['apaevt_status_upload', 'apaevt_status_error'],
+        'TASK',
+        '²',
+        True,
+        [123],
+        4096,
+        -1,
+    ):
+        with pytest.raises(TaskError) as raised:
+            await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': bad_types}})
+        assert raised.value.code == TaskError.INVALID_ARGUMENT
+        assert raised.value.field == 'types'
+        assert conn._monitors[key] == (EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY)
+
+    # Explicit empty list still unsubscribes cleanly
+    await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': []}})
+    assert key not in conn._monitors
 
 
 @pytest.mark.asyncio
@@ -1566,3 +1585,28 @@ async def test_prepared_broadcast_event_serializes_once_across_many_subscribers(
         EVENT_TYPE.FLOW, key=KEY, event=event, prepared=PreparedBroadcastEvent.for_task(control, event)
     )
     assert sent_raw == []
+
+
+@pytest.mark.asyncio
+async def test_pipe_scoped_monitor_delivers_flow_and_sse_for_matching_pipe_only():
+    """Pipe-scoped subscriptions match SSE via body.pipeId and FLOW via body.id (including slot 0)."""
+    control = _control(project_id='proj-1', source='src-1')
+    server = MagicMock()
+    server.control_by_key = MagicMock(return_value=control)
+
+    conn = _make_conn(account_info=_account_info(), server=server)
+    pipe_key_0 = owner_key('dev', 'user-1', 'proj-1', 'src-1') + '.0'
+    conn._monitors = {pipe_key_0: EVENT_TYPE.FLOW | EVENT_TYPE.SSE | EVENT_TYPE.TASK}
+
+    flow_0 = {'event': 'apaevt_flow', 'body': {'id': 0, 'op': 'enter', 'pipes': ['a'], 'component': 'a'}}
+    flow_1 = {'event': 'apaevt_flow', 'body': {'id': 1, 'op': 'enter', 'pipes': ['a'], 'component': 'a'}}
+    sse_0 = {'event': 'apaevt_sse', 'body': {'pipeId': 0, 'type': 'x', 'data': {}}}
+    task_with_id = {'event': 'apaevt_task', 'body': {'id': 0, 'action': 'begin'}}
+
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.FLOW, KEY, flow_0)
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.FLOW, KEY, flow_1)
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.SSE, KEY, sse_0)
+    await MonitorCommands._deliver_task_event(conn, EVENT_TYPE.TASK, KEY, task_with_id)
+
+    delivered = [call.args[0] for call in conn.send_event.await_args_list]
+    assert delivered == ['apaevt_flow', 'apaevt_sse']

@@ -210,7 +210,7 @@ async def test_a_launchs_folder_is_removed_once_its_process_has_ended_and_never_
     # its path and says so, and the next cleanup tries again
     launch.process.returncode = 0
     said = []
-    monkeypatch.setattr(spawn, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'warning', said.append)
     real_rmtree = spawn.shutil.rmtree
     monkeypatch.setattr(spawn.shutil, 'rmtree', lambda *args, **kwargs: None)
     await launch.cleanup()
@@ -267,7 +267,7 @@ async def test_the_server_start_removes_the_launch_folders_no_live_server_owns(m
     # The folder under the engine executable's, as the runtime itself names it
     monkeypatch.undo()
     monkeypatch.setattr(spawn.sys, 'executable', str(engine))
-    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path / 'tmp'))
+    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
     monkeypatch.setattr(psutil, 'pid_exists', lambda pid: pid == int(alive))
     assert spawn.envs_root() == str(envs / own)
 
@@ -283,29 +283,133 @@ async def test_the_server_start_removes_the_launch_folders_no_live_server_owns(m
     await SubprocessLauncher(_server()).prepare()
 
 
-async def test_the_server_start_removes_task_files_no_live_server_owns(monkeypatch, tmp_path):
-    """Startup sweeps task files of dead servers and earlier uses of this pid, sparing live servers and unrelated files."""
+async def test_failed_task_file_and_sweep_removals_log_warnings(monkeypatch, tmp_path):
+    """A task file or swept launch folder that cannot be removed is named via warning(), not debug()."""
+    warned: list[str] = []
+    monkeypatch.setattr(spawn, 'warning', warned.append)
+
+    # _release logs warning naming the task file when os.remove fails
+    tf = tmp_path / 'task-locked.json'
+    tf.write_text('{}')
+    monkeypatch.setattr(spawn.os, 'remove', lambda _p: (_ for _ in ()).throw(PermissionError('locked')))
+    spawn._release(_server(), str(tf), None)
+    assert any(str(tf) in msg for msg in warned)
+
+    # _sweep_envs logs warning naming the leftover folder when rmtree leaves it behind
+    warned.clear()
+    engine = tmp_path / 'engine' / 'engine.exe'
+    leftover = engine.parent / 'envs' / '999999'
+    leftover.mkdir(parents=True)
+    monkeypatch.setattr(spawn.sys, 'executable', str(engine))
     import psutil
 
-    tmp = tmp_path / 'tmp'
-    tmp.mkdir()
-    own, alive, gone = str(os.getpid()), '424242', '434343'
-    f_own = tmp / f'task-p{own}-t1-aaaa.json'
-    f_alive = tmp / f'task-p{alive}-t2-bbbb.json'
-    f_gone = tmp / f'task-p{gone}-t3-cccc.json'
-    f_other = tmp / 'other.json'
-    for f in (f_own, f_alive, f_gone, f_other):
+    monkeypatch.setattr(psutil, 'pid_exists', lambda _pid: False)
+    monkeypatch.setattr(spawn.shutil, 'rmtree', lambda *args, **kwargs: None)
+    spawn._sweep_envs()
+    assert warned == [f'The launch folder {leftover} could not be removed completely']
+
+
+async def test_failed_task_file_removal_is_retried_and_swept_on_start(monkeypatch, launches, tmp_path):
+    """A task file whose first removal fails stays queued for retry (cleanup + launcher) and startup sweep."""
+    import psutil
+
+    server = _server()
+    launcher = SubprocessLauncher(server)
+    launch = await launcher.start(_spec())
+    taskpath = launches[0][0][2]
+    assert os.path.exists(taskpath)
+
+    # First cleanup fails to remove the file: port is released once, path stays on launch + launcher
+    real_remove = os.remove
+    monkeypatch.setattr(spawn.os, 'remove', _refuse)
+    await launch.cleanup()
+    assert os.path.exists(taskpath)
+    assert launch._taskpath == taskpath
+    assert taskpath in launcher._leftover_taskfiles
+    server.release_port.assert_called_once_with(20007)
+
+    # A second launch.cleanup() retries removal without double-releasing the port
+    monkeypatch.setattr(spawn.os, 'remove', real_remove)
+    await launch.cleanup()
+    assert not os.path.exists(taskpath)
+    assert launch._taskpath is None
+    assert taskpath not in launcher._leftover_taskfiles
+    server.release_port.assert_called_once_with(20007)
+
+    # launcher.start() automatically retries leftover task files queued on the launcher
+    stale = tmp_path / 'task-stale-p1-aaa111.json'
+    stale.write_text('{}')
+    launcher._leftover_taskfiles.add(str(stale))
+    launch2 = await launcher.start(_spec())
+    try:
+        assert not stale.exists()
+        assert str(stale) not in launcher._leftover_taskfiles
+    finally:
+        await launch2.cleanup()
+
+    # Startup sweep removes task files from dead servers or own PID, never another live server's,
+    # skips directories, survives out-of-range PIDs, and queues failed sweep removals for retry
+    own = os.getpid()
+    alive_pid, dead_pid = own + 11111, own + 22222
+    own_file = tmp_path / f'task-proj.src-p{own}-abc123.json'
+    dead_file = tmp_path / f'task-proj.src-p{dead_pid}-def456.json'
+    alive_file = tmp_path / f'task-proj.src-p{alive_pid}-ghi789.json'
+    huge_pid_file = tmp_path / 'task-proj.src-p99999999999999999999-jkl012.json'
+    dir_entry = tmp_path / f'task-proj.src-p{dead_pid}-dir123.json'
+    other_file = tmp_path / 'unrelated.json'
+    for f in (own_file, dead_file, alive_file, huge_pid_file, other_file):
         f.write_text('{}')
-    monkeypatch.setattr(spawn, '_all_envs_root', lambda: str(tmp_path / 'envs'))
-    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp))
-    monkeypatch.setattr(psutil, 'pid_exists', lambda pid: pid == int(alive))
+    dir_entry.mkdir()
 
-    await SubprocessLauncher(_server()).prepare()
+    def fake_pid_exists(pid):
+        if pid > 2**31 - 1:
+            raise OverflowError('pid too large')
+        return pid == alive_pid
 
-    assert not f_own.exists()
-    assert not f_gone.exists()
-    assert f_alive.exists()
-    assert f_other.exists()
+    monkeypatch.setattr(psutil, 'pid_exists', fake_pid_exists)
+    monkeypatch.setattr(spawn, '_sweep_envs', lambda: None)
+
+    await launcher.prepare()
+
+    assert not own_file.exists()
+    assert not dead_file.exists()
+    assert alive_file.exists()
+    assert huge_pid_file.exists()
+    assert dir_entry.is_dir()
+    assert other_file.exists()
+
+    # Failed removal during startup sweep is queued into _leftover_taskfiles for later retry
+    locked_dead = tmp_path / f'task-proj.src-p{dead_pid}-lck123.json'
+    locked_dead.write_text('{}')
+    monkeypatch.setattr(spawn.os, 'remove', _refuse)
+    await launcher.prepare()
+    assert str(locked_dead) in launcher._leftover_taskfiles
+    monkeypatch.setattr(spawn.os, 'remove', real_remove)
+    launcher.cleanup_leftovers()
+    assert not locked_dead.exists()
+
+
+@pytest.mark.asyncio
+async def test_startup_sweep_skips_taskfile_symlinks(tmp_path, launches, monkeypatch):
+    """Startup sweep leaves symlink entries untouched; skips on hosts without symlink privileges."""
+    import psutil
+
+    launcher = SubprocessLauncher(_server())
+    dead_pid = os.getpid() + 22222
+    symlink_target = tmp_path / 'target.txt'
+    symlink_target.write_text('{}')
+    symlink_entry = tmp_path / f'task-proj.src-p{dead_pid}-sym123.json'
+    try:
+        symlink_entry.symlink_to(symlink_target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f'symlinks unavailable on this system: {exc}')
+
+    monkeypatch.setattr(psutil, 'pid_exists', lambda _pid: False)
+    monkeypatch.setattr(spawn, '_sweep_envs', lambda: None)
+
+    await launcher.prepare()
+
+    assert symlink_entry.is_symlink() and symlink_target.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -447,7 +551,7 @@ def _refuse(path):
 async def test_a_task_file_left_on_disk_is_named_in_the_log(monkeypatch, launches, refused):
     """It holds the run's resolved secrets: a refused removal is logged, a file already gone is not; the port goes back."""
     said = []
-    monkeypatch.setattr(spawn, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'warning', said.append)
     server = _server()
     launch = await SubprocessLauncher(server).start(_spec())
     taskpath = launches[0][0][2]
@@ -473,7 +577,7 @@ def _gone(path):
 async def test_a_half_written_task_file_left_on_disk_is_named_in_the_log(monkeypatch, tmp_path, remove):
     """The write fails: a refused removal names the file in the log, one already gone does not; the write's error is raised."""
     said = []
-    monkeypatch.setattr(spawn, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'warning', said.append)
 
     async def full_disk(func, *args):
         """The write fails as on a full disk."""

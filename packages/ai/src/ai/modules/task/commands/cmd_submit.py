@@ -536,7 +536,19 @@ class SubmitCommands(DAPConn):
                     if session is not None:
                         require_session(self, epoch, _SESSION_CHANGED)
                     raise stopped_error(control, self._server)
+                if not succeeded:
+                    from .cmd_data import _object_error_text, record_object_error
+
+                    err_text = _object_error_text(closed_body)
+                    if err_text:
+                        await record_object_error(self._server, control, task, err_text, trace_id)
                 return closed_body
+            except RuntimeError as exc:
+                from .cmd_data import is_object_runtime_error, record_object_error
+
+                if is_object_runtime_error(exc):
+                    await record_object_error(self._server, control, task, str(exc), trace_id)
+                raise
             finally:
                 if succeeded:
                     control.stats.completedCount += 1

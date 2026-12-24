@@ -963,7 +963,38 @@ the first has stopped.
   `IInstance.py` or `IInstance/__init__.py`, `IEndpoint.py` and
   `IValidator.py` (the server compiles each one and runs none). One of these
   over 1 MiB is refused without being compiled. Any other `.py` file (a
-  helper, a fixture, a template) is not compiled or size-limited.
+  helper, a fixture, a template) is not compiled and may pass 1 MiB; it is
+  read for its imports (below). A module the engine imports may hold a line
+  of at most 16 KiB (the longest in the repo is under 1 KiB) and at most
+  2,000 braces inside f-strings (each replacement field `{...}` opens one, as
+  does a dict or set written in a field; the most in any file of the build's
+  nodes is 108), limits that bound the time the compile check takes. The upload
+  is also refused when the node's name (after `<developerId>.`) is empty,
+  does not start with a lowercase letter, or holds any character other than a
+  lowercase letter, a digit or `_`; when it takes the name of a node the
+  platform provides, seeded or not (a node of the build, a type the engine
+  defines itself such as `rocketride.null`, `rocketride.filesys` or
+  `rocketride.zip`, a test node, and `rocketride.core`; a server whose seed
+  manifest is there but cannot be read refuses every `rocketride.` name, since
+  which names the build reserves is unknown). A Python node of the folder a
+  server is started `--nodes` with, in a folder of its own, may be uploaded
+  under its name, to run it in a task container. The upload is refused when
+  the node's folder name is over 242 bytes (a run installs the node beside a
+  lock file named `.rrnode-lock-<folder>`), when a file or folder name in it
+  is over 255 bytes, which no file system takes, or a path over 512 bytes, which
+  leaves room under the path limits (1,024 bytes on macOS) for the folder a run
+  unpacks into;
+  and when a `.py` file imports another node (`nodes.<other>`, or a relative
+  import that climbs out of the node's folder): a run holds only the nodes its
+  pipeline names, so a node imports only its own folder and `nodes.core`.
+  This check is an early warning, not a guarantee: an import made at run time
+  (`importlib`) is not seen, and the upload reads a helper only while it can
+  do so in bounded time. It reads the modules the engine imports first, then
+  the other `.py` files up to 4 MiB of Python in all (the largest node the
+  build ships holds under 0.4 MiB), each read as UTF-8 whatever its coding
+  cookie; a helper past that, with a line over 16 KiB, or that Python cannot
+  tokenize (an unclosed bracket or string) is not read for imports, and is
+  not refused.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
   `rocketride deploy` later, points a rung at a version, as for a pipe.
   `@public` takes a version only once its review is approved (on a server
@@ -1024,11 +1055,12 @@ Its `services.json` uses `"path": "nodes.<node>"`, the same as every node that
 ships with the engine, and its `IGlobal` installs the node's own
 `requirements.txt`.
 
-A local node exists only on the engine that loads it. RocketRide Cloud loads
-none, so an app published to the store cannot depend on one, and store
-reviewers reject a pipeline that references a node outside the catalog (see
-[Apps for the Store Use Catalog Nodes Only](../../../CONTRIBUTING.md#apps-for-the-store-use-catalog-nodes-only)).
-Keep that step in the app, or contribute the node to the catalog (below).
+A local node exists only on the engine that loads it. An app published to the
+store can depend on a custom node once that node is published and public. On
+RocketRide Cloud, RocketRide reviews it first; a self-hosted server has no
+review step (see
+[Custom Nodes in Apps for the Store](../../../CONTRIBUTING.md#custom-nodes-in-apps-for-the-store)).
+A node of general use can also be contributed to the catalog (below).
 
 ```text
 nodes/src/nodes/my_node/

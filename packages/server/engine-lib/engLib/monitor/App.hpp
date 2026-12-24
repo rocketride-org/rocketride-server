@@ -81,6 +81,10 @@ public:
         auto mon = ccode;
         Monitor::warning(_mv(mon));
 
+        // A stop's cancel stays in the task's result but is not written
+        if (isStopCancel(ccode))
+            return _mv(ccode);
+
         return outputWarningOrError(WarningTag, _mv(ccode));
     }
 
@@ -93,6 +97,10 @@ public:
     virtual Error error(Error &&ccode) noexcept override {
         auto mon = ccode;
         Monitor::error(_mv(mon));
+
+        // A stop's cancel stays in the task's result but is not written
+        if (isStopCancel(ccode))
+            return _mv(ccode);
 
         return outputWarningOrError(ErrorTag, _mv(ccode));
     }

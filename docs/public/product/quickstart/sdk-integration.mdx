@@ -108,7 +108,10 @@ and change its `project_id` to `chat`.
 The model key is not in it: the `llm` node names an Anthropic connection called
 `Anthropic` (`"connection": "Anthropic"` in its config), and you, your home team
 or your workspace must have an Anthropic connection by that name. Add one in
-Settings > Agent Connections if none is there.
+Settings > Agent Connections (open Settings from the sidebar footer in the
+RocketRide web app — a local engine serves it at its own address, such as
+`http://localhost:5565/` — or in the RocketRide VS Code extension) if none is
+there.
 
 Validate it with `rocketride validate chat.pipe`. A run of `llm` looks the name
 up as your own connection, else your home team's, else the workspace's. When none

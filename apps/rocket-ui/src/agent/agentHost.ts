@@ -30,13 +30,14 @@
  */
 
 import { appSlugOf } from 'rocketride';
-import { scopedPrefs, type Documents, type PrefsStore, type RocketRideClient } from 'shell';
+import { scopedPrefs, toolDocUri, type Documents, type PrefsStore, type RocketRideClient } from 'shell';
 import { modelSetting, parseModelChoice, type ModelChoice } from 'shared/modules/agent/model';
 import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings, type PreviewApp } from 'shared/modules/agent/host';
 import { messageOf } from 'shared/modules/agent/toolkits/common';
 import type { AgentReport } from 'shared/modules/agent/turn';
 import type { AppBuilderStage, FrameOptions } from 'shared/tools/appdev';
 import { STAGE_PREF_KEY } from 'shared/tools/appdev/views/builder/AppBuilderScreen';
+import { openToolDocKey, openToolDocument } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSettings';
 import { getDocs } from '../docs';
 import { appPrefsStore } from '../surfaces/devtools/devToolPins';
@@ -383,6 +384,11 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		// step: a file link on a turn's card opens the file the way the Explorer does, in this host's team only
 		// an app's .rrapp opens the builder of exactly its folder, which the agent may have given another app's id
 		openFile: async (path) => current() && openWorkspaceFile(path, { appByFolder: true }),
+		// step: the Playground bound to the running upload page, as the canvas opens a dropper's own button
+		openUpload: (address, node) => {
+			const docs = getDocs();
+			if (current() && docs) openToolDocument(docs, toolDocUri('rocketride.playground', openToolDocKey(address, node)), 'Upload a sample', () => undefined);
+		},
 		report,
 	};
 }

@@ -64,8 +64,8 @@
 	//		and what it produces
 	//
 	"lanes": {
-		"audio": ["text"],
-		"video": ["text"]
+		"audio": ["text", "documents"],
+		"video": ["text", "documents"]
 	},
 	//
 	// Optional:

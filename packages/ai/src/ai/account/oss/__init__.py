@@ -55,7 +55,7 @@ _depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 import ipaddress
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from rocketlib import debug
+from rocketlib import debug, warning
 
 from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE, server_api_key
 
@@ -373,19 +373,19 @@ class Account(AccountBase):
         try:
             await self._seed_builtin_apps()
         except Exception as exc:
-            debug(f'[oss] built-in app seeding failed: {exc}')
+            warning(f'[oss] built-in app seeding failed: {exc}')
 
         # Step 5: the seeded nodes
         try:
             await self._seed_nodes()
         except Exception as exc:
-            debug(f'[oss] seeded node seeding failed: {exc}')
+            warning(f'[oss] seeded node seeding failed: {exc}')
 
         # Step 6: the platform's pipelines, checked against the nodes just seeded
         try:
             await self._seed_pipes()
         except Exception as exc:
-            debug(f'[oss] platform pipeline seeding failed: {exc}')
+            warning(f'[oss] platform pipeline seeding failed: {exc}')
 
     async def _recover_incomplete_deploys(self) -> None:
         """Fail pipe/node/app versions left ``'private'`` by a killed deploy (OSS promotes every finished one to ``'ready'``)."""
@@ -489,8 +489,8 @@ class Account(AccountBase):
 
         try:
             entries = load_manifest_entries()
-        except FileNotFoundError as exc:
-            debug(f'[oss] app seed skipped: {exc}')
+        except (OSError, ValueError) as exc:
+            warning(f'[oss] app seed skipped: {exc}')
             return
         seeded = 0
         for entry in entries:

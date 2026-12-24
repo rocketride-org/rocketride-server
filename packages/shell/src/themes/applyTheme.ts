@@ -14,8 +14,12 @@ let _cachedTokens: ThemeTokens = {} as ThemeTokens;
  * Works in any document context (main app, iframe, webview).
  */
 export function applyTheme(tokens: ThemeTokens): void {
-	_cachedTokens = { ...tokens };
 	const root = document.documentElement;
+	// A token only the previous theme sets would otherwise carry over into this one
+	for (const key of Object.keys(_cachedTokens)) {
+		if (!(key in tokens)) root.style.removeProperty(key);
+	}
+	_cachedTokens = { ...tokens };
 	for (const [key, value] of Object.entries(tokens)) {
 		root.style.setProperty(key, value);
 	}
