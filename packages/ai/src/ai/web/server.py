@@ -80,7 +80,7 @@ from ai.common.retired_tokens import RETIRED_TASK_TOKEN_AUTH_MESSAGE, is_retired
 from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE
 from ai.modules import ALL as ALLOWED_MODULES
 from .access_log import install_access_log_redaction
-from .middleware import AuthMiddleware
+from .middleware import AuthMiddleware, PUBLIC_BY_PREDICATE
 from .endpoints import use, ping, version, shutdown, status, auth_callback, vscode_oauth_bounce
 from .denied import (
     CONST_ACCESS_DENIED_HTML,
@@ -457,6 +457,16 @@ class WebServer:
 
         # Create a new FastAPI app instance with the specified title and version
         self.app = FastAPI(title=title, version=webversion, lifespan=_lifespan)
+
+        # Every route the app router builds refuses a request a public-path
+        # predicate let through (see _refuse_public_by_predicate). The guard is
+        # in the route's class, so a route has it before it joins the route
+        # table; add_route builds a public route with a class of its own, which
+        # tells it from a route put straight into the table.
+        base = self.app.router.route_class
+        self._public_route_class = type('PublicRoute', (base,), {})
+        self._private_route_class = self._guarded_route_class(base)
+        self.app.router.route_class = self._private_route_class
 
         # See if we need standard endpoints added
         register_standard_endpoints = kwargs.get('standardEndpoints', True)
@@ -1216,6 +1226,20 @@ class WebServer:
         Returns:
             bool: True if the path is a public endpoint, False otherwise.
         """
+        return self.public_route_kind(path) is not None
+
+    def public_route_kind(self, path: str) -> Optional[str]:
+        """
+        Say whether a path needs no authorization, and why.
+
+        Args:
+            path (str): The URL path to check (e.g., "/process").
+
+        Returns:
+            Optional[str]: ``'route'`` when a public pattern (a route registered
+            ``public=True``) matches the path, ``'predicate'`` when only a
+            public-path predicate claims it, ``None`` when it is private.
+        """
         # Pre-compile public routes for efficiency
         if self._compiled_public_paths is None:
             self._compiled_public_paths = []
@@ -1244,12 +1268,12 @@ class WebServer:
         # See if it specifically matches a private route; private overrides public
         for regex in self._compiled_private_paths:
             if regex.match(path):
-                return False
+                return None
 
         # Now, find out if this is public or not
         for regex in self._compiled_public_paths:
             if regex.match(path):
-                return True
+                return 'route'
 
         # Data-driven public paths (e.g. the shell's public pages). A predicate
         # that raises fails closed: the path stays private.
@@ -1263,10 +1287,10 @@ class WebServer:
                 continue
             self._failed_predicates.discard(predicate)
             if public:
-                return True
+                return 'predicate'
 
         # Path did not match any public pattern — treat as private by default
-        return False
+        return None
 
     def add_public_predicate(self, predicate: Callable[[str], bool]) -> None:
         """
@@ -1354,8 +1378,16 @@ class WebServer:
                 raise ValueError(f'Route already registered: {method.upper()} {path}')
             pending_routes.add(route_key)
 
-        # Add the route to the FastAPI application's router
-        self.app.router.add_api_route(path, routeHandler, methods=methods, deprecated=deprecated)
+        # Add the route to the FastAPI application's router. The router's route
+        # class refuses a request a public-path predicate let through; a public
+        # route is built with the public class, as it answers anyone.
+        self.app.router.add_api_route(
+            path,
+            routeHandler,
+            methods=methods,
+            deprecated=deprecated,
+            route_class_override=self._public_route_class if public else None,
+        )
         self._keep_catch_all_last()
 
         # Record the pairs only once the router has accepted them, so a
@@ -1411,7 +1443,10 @@ class WebServer:
     def add_catch_all(self, route: BaseRoute) -> None:
         """Register ``route`` to match after every other route, including routes ``add_route`` and ``add_raw_route`` add later.
 
-        A route appended to ``app.router.routes`` directly is not moved ahead of it.
+        A route put straight into the table (``app.add_route``, ``app.mount``,
+        ``app.include_router``, ``app.router.routes.append``) stays behind it
+        until the next ``add_route`` or ``add_raw_route``, which guards it
+        and moves it ahead.
 
         Args:
             route: The catch-all route (the public-page handler), registered
@@ -1419,6 +1454,7 @@ class WebServer:
         """
         self._catch_all = route
         self.app.router.routes.append(route)
+        self._keep_catch_all_last()
 
     def add_raw_route(self, route: BaseRoute) -> None:
         """Register a prebuilt Starlette route (a ``Mount``, an ASGI ``Route``) ahead of the catch-all.
@@ -1430,25 +1466,93 @@ class WebServer:
         Args:
             route: The route to match before the catch-all.
         """
+        # Guarded before it joins the route table, so no request finds it unguarded
+        self._refuse_public_by_predicate(route)
         self.app.router.routes.append(route)
         self._keep_catch_all_last()
 
+    # A request let through by a public-path predicate is meant for the
+    # catch-all. The auth middleware judges its path on the route table as it
+    # is, and the router matches it a few awaits later: a route added in
+    # between (a module loaded through /use, in a worker thread) that matches
+    # the path would get an unauthenticated request. Every route that is not
+    # public refuses such a request, whatever the route table looks like when
+    # it is routed (rocketride-org/rocketride-server#3166). A route the app
+    # router builds has the guard in its class; any other is wrapped before it
+    # matches ahead of the catch-all.
+
+    async def _refuse(self, scope, receive, send) -> None:
+        """Answer 401, as authentication does, to a request a public-path predicate let through."""
+        request = Request(scope, receive)
+        response = self._format_request_error(request, 'Authentication required')
+        # The same challenge authenticate_request sends, so a client refused
+        # here can still discover the authorization server. No credential was
+        # checked, so it carries no error code (RFC 6750 3.1).
+        if oauth_resource.covers_request_path(request.url.path):
+            response.headers['WWW-Authenticate'] = oauth_resource.www_authenticate_value()
+        await response(scope, receive, send)
+
+    def _guarded_route_class(self, base: type) -> type:
+        """A subclass of the router's route class whose routes refuse a request a public-path predicate let through.
+
+        Args:
+            base: The route class to extend (FastAPI's ``APIRoute``, or the
+                class the app router was given).
+
+        Returns:
+            The guarded route class.
+        """
+        server = self
+
+        class GuardedRoute(base):
+            async def handle(self, scope, receive, send):
+                if scope.get(PUBLIC_BY_PREDICATE):
+                    await server._refuse(scope, receive, send)
+                    return
+                await super().handle(scope, receive, send)
+
+        return GuardedRoute
+
+    def _refuse_public_by_predicate(self, route: BaseRoute) -> None:
+        """Make a ``route`` the app router did not build refuse a request a public-path predicate let through.
+
+        A route that is registered public, already refuses such a request or
+        was wrapped before is left as it is.
+
+        Args:
+            route: A prebuilt route, or one put straight into the route table.
+        """
+        if isinstance(route, (self._public_route_class, self._private_route_class)):
+            return
+        if getattr(route, '_refuses_public_by_predicate', False):
+            return
+        inner = route.handle
+
+        async def guarded(scope, receive, send):
+            if scope.get(PUBLIC_BY_PREDICATE):
+                await self._refuse(scope, receive, send)
+                return
+            await inner(scope, receive, send)
+
+        route.handle = guarded
+        route._refuses_public_by_predicate = True
+
     def _keep_catch_all_last(self) -> None:
-        """Move the catch-all back behind a route just appended after it."""
+        """Move the catch-all back behind the routes appended after it, each guarded first."""
         if self._catch_all is None:
             return
         # Keep the catch-all last, or a route added after it (a module
         # loaded through /use, in a worker thread) would never match. One
         # slice assignment, so no request sees a table without it.
-        # Known gap (tracked in rocketride-org/rocketride-server#3166):
-        # a request already judged public on the old table (an unrouted path)
-        # is routed on the new one, so for that instant a new private route
-        # can answer it unauthenticated. /use checks no role, but it exists
-        # only on a server built with standardEndpoints, which no production
-        # server is (eaas.py and node.py pass False); guard private routes
-        # before modules are loaded at runtime in production.
+        # A request judged public on the old table (an unrouted path) can be
+        # routed on the new one, so every route that is not public refuses it.
+        # A route put straight into the table gets that guard here, before
+        # the assignment moves it ahead of the catch-all.
         routes = self.app.router.routes
-        routes[:] = [route for route in routes if route is not self._catch_all] + [self._catch_all]
+        ahead = [route for route in routes if route is not self._catch_all]
+        for route in ahead:
+            self._refuse_public_by_predicate(route)
+        routes[:] = ahead + [self._catch_all]
 
     def add_socket(
         self,
