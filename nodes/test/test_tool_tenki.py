@@ -875,6 +875,13 @@ def test_nothing_is_said_about_a_websocket_gateway(monkeypatch, logs, gateway):
     assert logs == []
 
 
+def _no_control_plane(monkeypatch):
+    """Record each control-plane connection the node would build (the one that carries the key)."""
+    opened = []
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: opened.append(kwargs) or _ControlPlane(**kwargs))
+    return opened
+
+
 @pytest.mark.parametrize(
     ('connection', 'retired'),
     [
