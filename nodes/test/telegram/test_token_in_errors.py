@@ -403,6 +403,10 @@ def test_a_start_that_completes_in_the_same_pass_as_the_cancel_leaves_nothing_ru
     async def poll_forever():
         await asyncio.sleep(3600)
 
+    async def accepted():
+        return ''
+
+    ep._check_token = accepted
     ep._clear_webhook = clear_webhook_holding_the_loop
     ep._poll_loop = poll_forever
 
@@ -503,6 +507,10 @@ def test_the_ready_note_shows_no_part_of_the_bot_token(monkeypatch):
     async def nothing(*args, **kwargs):
         return None
 
+    async def accepted():
+        return ''
+
+    monkeypatch.setattr(ep, '_check_token', accepted)
     monkeypatch.setattr(ep, '_clear_webhook', nothing)
     monkeypatch.setattr(ep, '_poll_loop', nothing)
     notes = []
