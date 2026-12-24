@@ -193,7 +193,7 @@ async def main():
 asyncio.run(main())
 ```
 
-A run the script ends with `terminate()` shows as `cancelled`. A deployed run's log is read the same way, on the deployment engine: when it is not your development engine, open the client with `RocketRideClient(uri=os.environ['ROCKETRIDE_DEPLOY_URI'], auth=os.environ['ROCKETRIDE_DEPLOY_APIKEY'])`. Pass `team_id` for a team's deployment, or `run_kind='deploy'` for a `--team @me` deployment such as the one above. The [run log guide](/clients/python/logs) lists every call, and [Observability](/guides/observability) maps the live and recorded views. Over MCP, the `monitor`, `log_chapters`, `log_read` and `log_traces` tools read the same data.
+A run the script ends with `terminate()` shows as `cancelled`. A deployed run's log is read the same way, on the deployment engine: when it is not your development engine, open the client with `RocketRideClient(uri=os.environ['ROCKETRIDE_DEPLOY_URI'], auth=os.environ['ROCKETRIDE_DEPLOY_APIKEY'])`. Pass `team_id` for a team's deployment, or `run_kind='deploy'` for a `--team @me` deployment such as the one above. The [run log guide](/clients/python/logs) lists every call, and [Observability](/guides/observability) maps the live and recorded views. Over MCP, call `search`, then `execute_read` with the `monitor`, `log.chapters`, `log.read` or `log_traces` function to read the same data.
 
 ## What to plan for
 
