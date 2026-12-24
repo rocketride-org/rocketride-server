@@ -22,16 +22,17 @@
 // =============================================================================
 // SESSION — the database tool surface of one endpoint, by address (plan 3.6)
 //
-// Every call is a standalone tool borrow on the endpoint's ADDRESS: the
-// server resolves the publication (or the caller's own run) that answers it,
-// starts a dormant engine, runs the one call on the node and releases. There
-// is no token to resolve and nothing to keep alive; a direct database's
-// temp pipeline is the one thing that can vanish (its idle ttl, or the server
-// ending it when its connection is deleted, disabled or signed out). It is
-// started again, and the call retried once when that is safe.
+// The calls are the shared explorer session's: a standalone tool borrow on
+// the endpoint's address. This wrapper names the database tools and passes
+// the resolver's hooks — a direct database's temp pipeline is the one
+// thing that can vanish (its idle ttl, or the server ending it when its
+// connection is deleted, disabled or signed out). It is started again, and
+// the call retried once when that is safe (shared/explorer/session.ts).
 // =============================================================================
 
 import type { RocketRideClient } from 'rocketride';
+import { createExplorerSession } from 'shared/explorer';
+import type { ExplorerSession } from 'shared/explorer';
 import { directAddressFor, revivalFor } from './resolver';
 import type {
 	SqlEndpoint,
@@ -46,26 +47,11 @@ import type {
 // CONSTANTS
 // =============================================================================
 
-/** The server's code for a call whose run no longer exists: it never reached a node. */
-const TASK_NOT_REGISTERED = 'TASK_NOT_REGISTERED';
-
-/** The server's code for a call whose run was stopped: it may have been under way. */
-const TASK_STOPPED = 'TASK_STOPPED';
-
-/**
- * Whether a failed call was refused because its run is gone (the server ends
- * a run whose connection was deleted, disabled or signed out), and how.
- *
- * @param err - What the call threw.
- * @returns The code, or null for any other failure.
- */
-function goneRunOf(err: unknown): typeof TASK_NOT_REGISTERED | typeof TASK_STOPPED | null {
-	const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
-	return code === TASK_NOT_REGISTERED || code === TASK_STOPPED ? code : null;
-}
-
 /** Dialects the editor knows; anything else is `unknown`. */
 const KNOWN_DIALECTS: ReadonlySet<string> = new Set(['mysql', 'postgres', 'clickhouse', 'neo4j']);
+
+/** The read tools, safe to re-run after a revival; `execute` decides per statement. */
+const IDEMPOTENT_TOOLS = ['get_schema', 'refresh_schema', 'dialect'];
 
 /**
  * Normalise a `dialect` tool answer.
@@ -82,74 +68,34 @@ function toDialect(value: unknown): SqlDialect {
 // =============================================================================
 
 /**
- * The tool surface of one endpoint over the SDK's standalone tool call.
+ * The database tool surface of one endpoint over the shared explorer session.
  */
 class SqlToolSession implements SqlSession {
 	readonly endpoint: SqlEndpoint;
-	private readonly client: RocketRideClient;
+	private readonly tools: ExplorerSession;
 
 	constructor(client: RocketRideClient, endpoint: SqlEndpoint) {
-		this.client = client;
 		this.endpoint = endpoint;
-	}
-
-	/**
-	 * One tool borrow on the endpoint's address.
-	 *
-	 * A failed idempotent call on a direct database revives its temp
-	 * pipeline once and retries: the 15-minute idle ttl can have ended it
-	 * between two statements. A call refused because its run is gone (the
-	 * server ends a run whose connection was deleted, disabled or signed
-	 * out) revives it too, whatever the call: the fresh start looks the
-	 * connection's name up again. Such a call is sent once more only when its
-	 * run was gone before it reached the node (`TASK_NOT_REGISTERED`); one
-	 * stopped under it is not sent twice. Anything else surfaces as thrown.
-	 *
-	 * A direct endpoint's address is a control id, and a revival mints a
-	 * new one, so every call reads the resolver's CURRENT id for the key
-	 * rather than the one this session was created with; a pipeline-bound
-	 * endpoint has no entry there and keeps its pipe address.
-	 *
-	 * @param tool - Tool name (execute / get_schema / refresh_schema / dialect).
-	 * @param input - Tool arguments.
-	 * @param retryAfterRevival - Whether a revival retry is safe for this call.
-	 * @returns The tool's answer.
-	 */
-	private async invoke<T>(tool: string, input: Record<string, unknown>, retryAfterRevival: boolean): Promise<T> {
-		const call = (): Promise<T> => {
-			const address = directAddressFor(this.endpoint.key) ?? this.endpoint.address;
-			return this.client.tool<T>({ address, tool, nodeId: this.endpoint.nodeId, input });
-		};
-		try {
-			return await call();
-		} catch (err) {
-			// Step 1: a pipeline-bound endpoint, or no revival: the failure stands
-			const revive = revivalFor(this.endpoint.key);
-			const gone = goneRunOf(err);
-			if (!revive || (!retryAfterRevival && !gone)) throw err;
-
-			// Step 2: the run started again (a fresh start looks the connection's name up again, and says when it
-			// now finds another owner's); an idempotent call, or one whose run was gone before it reached the node,
-			// is sent once more; one whose run was stopped under it is not sent twice
-			await revive();
-			if (!retryAfterRevival && gone !== TASK_NOT_REGISTERED) throw err;
-			return await call();
-		}
+		this.tools = createExplorerSession(client, endpoint, {
+			addressFor: directAddressFor,
+			reviveFor: revivalFor,
+			idempotentTools: IDEMPOTENT_TOOLS,
+		});
 	}
 
 	async execute(sql: string, opts?: { params?: unknown[]; idempotent?: boolean }): Promise<SqlExecuteResult> {
 		const params = opts?.params;
 		const input = params && params.length > 0 ? { sql, params } : { sql };
-		return this.invoke<SqlExecuteResult>('execute', input, opts?.idempotent === true);
+		return this.tools.invoke<SqlExecuteResult>('execute', input, { idempotent: opts?.idempotent === true });
 	}
 
 	async getSchema(table?: string): Promise<SqlSchemaResponse> {
-		return this.invoke<SqlSchemaResponse>('get_schema', table ? { table } : {}, true);
+		return this.tools.invoke<SqlSchemaResponse>('get_schema', table ? { table } : {});
 	}
 
 	async refreshSchema(): Promise<SqlSchemaResponse> {
 		try {
-			return await this.invoke<SqlSchemaResponse>('refresh_schema', {}, true);
+			return await this.tools.invoke<SqlSchemaResponse>('refresh_schema', {});
 		} catch {
 			// Older nodes without refresh_schema: the cached schema, marked stale
 			const schema = await this.getSchema();
@@ -158,7 +104,7 @@ class SqlToolSession implements SqlSession {
 	}
 
 	async dialect(): Promise<SqlDialect> {
-		const result = await this.invoke<{ dialect?: string }>('dialect', {}, true);
+		const result = await this.tools.invoke<{ dialect?: string }>('dialect', {});
 		return toDialect(result?.dialect);
 	}
 }

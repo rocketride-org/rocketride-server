@@ -29,59 +29,27 @@
 // =============================================================================
 
 import { useSyncExternalStore } from 'react';
+import { createActiveKeyStore } from 'shared/explorer';
 
 // =============================================================================
 // ACTIVE DATABASE (which workbench document currently has focus)
 // =============================================================================
 
-let activeDatabaseKey: string | null = null;
-const activeListeners = new Set<() => void>();
-
 /**
- * Record which database document is active (null = none). Called by SqlApp
- * whenever the active editor changes; read by the sidebar to decide whose
- * schema tree to show.
- *
- * @param key - The active database's endpoint key, or null.
+ * The app's active-key store. SqlApp sets it whenever the active editor
+ * changes; the sidebar reads it to decide whose schema tree to show, and the
+ * bridge pushes it to the sidebar mount.
  */
-export function setActiveDatabase(key: string | null): void {
-	if (activeDatabaseKey !== key) {
-		activeDatabaseKey = key;
-		activeListeners.forEach((fn) => fn());
-	}
-}
+export const activeDatabase = createActiveKeyStore();
 
-/**
- * Plain subscription to the active database key (for non-React consumers —
- * the peer host pushes it to the sidebar mount). Returns unsubscribe.
- *
- * @param cb - Called on every change (not with the current value).
- */
-export function subscribeActiveDatabase(cb: () => void): () => void {
-	activeListeners.add(cb);
-	return () => { activeListeners.delete(cb); };
-}
-
-/**
- * The current active database key (pairs with subscribeActiveDatabase).
- *
- * @returns The active database's endpoint key, or null.
- */
-export function getActiveDatabase(): string | null {
-	return activeDatabaseKey;
-}
-
-/**
- * React hook that subscribes to the active database key.
- *
- * @returns The active database's endpoint key, or null.
- */
-export function useActiveDatabase(): string | null {
-	return useSyncExternalStore(
-		(cb) => { activeListeners.add(cb); return () => activeListeners.delete(cb); },
-		() => activeDatabaseKey,
-	);
-}
+/** Record which database document is active (null = none). */
+export const setActiveDatabase = activeDatabase.set;
+/** The current active database key (pairs with subscribeActiveDatabase). */
+export const getActiveDatabase = activeDatabase.get;
+/** Plain subscription to the active database key (called on every change, not with the value); returns unsubscribe. */
+export const subscribeActiveDatabase = activeDatabase.subscribe;
+/** React hook that subscribes to the active database key. */
+export const useActiveDatabase = activeDatabase.useActiveKey;
 
 // =============================================================================
 // TABLE RECORD REQUESTS (sidebar tree click -> overview record drawer)

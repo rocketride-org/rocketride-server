@@ -26,9 +26,11 @@
  *
  * Exposes:
  *   shared:test — builds the TS client SDK (client-typescript:build), then
- *                    runs node:test against script helpers and TSX component
- *                    smoke tests (shared:test-run). Test files are co-located
- *                    with their subject and discovered recursively.
+ *                    typechecks the explorer library's suites
+ *                    (tsconfig.test.json) and runs node:test against script
+ *                    helpers and TSX component smoke tests (shared:test-run).
+ *                    Test files are co-located with their subject and
+ *                    discovered recursively.
  *
  * Builds run shared:check-gallery-tokens and shared:check-agent-files, which are
  * SELF-HEALING locally: a stale file is regenerated in place and the build continues — a
@@ -40,7 +42,7 @@
  */
 const path = require('path');
 const { readdir } = require('node:fs/promises');
-const { execCommand, NODE_TEST_CONCURRENCY_ARGS } = require('../../../scripts/lib');
+const { execCommand, execLocalBin, NODE_TEST_CONCURRENCY_ARGS } = require('../../../scripts/lib');
 
 // apps/shared (one level up from this file)
 const APP_ROOT = path.join(__dirname, '..');
@@ -65,6 +67,13 @@ function makeTestAction() {
 				task.output = 'No shared test files found';
 				return;
 			}
+
+			// tsx erases types rather than checking them, and the package
+			// program (tsconfig.json) excludes every *.test.ts(x), so the
+			// explorer suites would run under no typechecker at all.
+			// tsconfig.test.json is the second program that covers them, as
+			// apps/sql-ui/tsconfig.test.json does for sql-ui:test.
+			await execLocalBin('tsc', ['-p', 'tsconfig.test.json', '--noEmit'], { task, cwd: APP_ROOT });
 
 			// stub-css: no-op loader for stylesheet imports the shell barrel
 			// side-effect-pulls (Tabulator CSS) — node cannot execute CSS.

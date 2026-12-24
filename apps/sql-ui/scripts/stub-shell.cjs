@@ -18,17 +18,47 @@
  * Keep the stub inert on purpose: any named import resolving to `undefined`
  * fails loudly the moment a test actually depends on shell behaviour, which is
  * the signal to test that module differently (or not at all). `commonStyles`
- * is the one real export, because module-scope spreads like
- * `...commonStyles.columnFill` would throw during import.
+ * is real, because module-scope spreads like `...commonStyles.columnFill`
+ * would throw during import. The tool-channel plumbing the bridge suites
+ * drive is real too: `typedToolChannel` is the shell's own identity cast,
+ * the op client and server are the shell's pure toolOps module loaded from
+ * source, and `ConnectionManager` is a realm with no connected client.
  *
  * Loaded via `--require` before tsx starts resolving test files.
  */
 
 const Module = require('module');
+const path = require('path');
+
+/** The shell's op client and server source: pure, so the stub serves the real one. */
+const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/toolOps.ts');
 
 const stub = {
 	// Any style-fragment lookup yields an empty, spreadable object.
 	commonStyles: new Proxy({}, { get: () => ({}) }),
+	// The shell's typed channel view is a cast: the same channel object.
+	typedToolChannel: (channel) => channel,
+	// A realm with no connected client.
+	ConnectionManager: {
+		getInstance: () => ({ getClient: () => null, isConnected: () => false }),
+	},
+	/**
+	 * The shell's op server, read from its source on first use.
+	 *
+	 * @returns The real createToolOpServer.
+	 */
+	get createToolOpServer() {
+		// Loaded lazily: this preload runs before tsx registers, and tsx is what compiles the .ts source
+		return require(TOOL_OPS_SOURCE).createToolOpServer;
+	},
+	/**
+	 * The shell's op client, read from its source on first use.
+	 *
+	 * @returns The real createToolOpClient.
+	 */
+	get createToolOpClient() {
+		return require(TOOL_OPS_SOURCE).createToolOpClient;
+	},
 };
 
 // step: intercept CJS loads of the platform specifiers before tsx resolves them

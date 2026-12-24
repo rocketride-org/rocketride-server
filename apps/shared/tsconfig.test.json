@@ -1,0 +1,30 @@
+{
+	// Typechecks the explorer library's suites alongside the source they
+	// exercise.
+	//
+	// The package program (tsconfig.json) excludes **/*.test.ts(x), and tsx
+	// erases types rather than checking them, so without this program the
+	// suites under src/explorer/ were checked by nothing. shared:test runs it
+	// before the suites, the way sql-ui:test runs apps/sql-ui/tsconfig.test.json.
+	//
+	// Scoped to src/explorer/: those suites moved here from apps/sql-ui/tests/,
+	// where they were typechecked. The package's other suites are not in this
+	// program.
+	//
+	// `types` names node because the base program sets `types: []` and the
+	// suites need node:test and node:assert. @types/node is a root
+	// devDependency, found through the automatic node_modules/@types walk.
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"types": [
+			"node"
+		]
+	},
+	"include": [
+		"src/explorer/**/*.ts",
+		"src/explorer/**/*.tsx"
+	],
+	"exclude": [
+		"node_modules"
+	]
+}
