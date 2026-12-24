@@ -59,9 +59,22 @@ _USABLE_CONTEXT_RATIO = 0.85
 # One agent sends its entire tool list with each call. Limit the extra detail across that list.
 _MAX_TOOL_DETAIL_CHARS = 32_768
 _MAX_SHOWN_SCHEMAS = 500
-_DETAILED_KEYWORDS = frozenset(
-    ('$ref', 'additionalProperties', 'allOf', 'anyOf', 'const', 'enum', 'items', 'oneOf', 'prefixItems', 'properties')
-)
+_SCHEMA_KEYS = {
+    'additionalItems',
+    'additionalProperties',
+    'contains',
+    'else',
+    'if',
+    'items',
+    'not',
+    'propertyNames',
+    'then',
+    'unevaluatedItems',
+    'unevaluatedProperties',
+}
+_SCHEMA_MAPS = {'properties', 'patternProperties', 'dependentSchemas'}
+_SCHEMA_LISTS = {'allOf', 'anyOf', 'oneOf', 'prefixItems'}
+_DETAILED_KEYWORDS = _SCHEMA_KEYS | _SCHEMA_MAPS | _SCHEMA_LISTS | {'$ref', 'const', 'enum', 'dependentRequired'}
 
 
 class _ExpansionBudget:
@@ -74,6 +87,7 @@ class _ExpansionBudget:
     def start_argument(self) -> None:
         self.allowance = min(self.remaining, _MAX_TOOL_DETAIL_CHARS)
         self.shown = 0
+        self.text_constraints = 0
 
     def charge(self, value: Any) -> None:
         """Count references and literals before copying or formatting them."""
@@ -147,9 +161,27 @@ def _combine_ref(target: dict, local: dict) -> dict:
     return {**metadata, 'allOf': [{k: v for k, v in part.items() if k not in annotations} for part in (target, local)]}
 
 
+def _preserve_display_type(schema: dict) -> dict:
+    """Prevent CrewAI from stripping nulls, closing open maps or requiring optional fields."""
+    kind = schema.get('type')
+    if kind == 'null' or (isinstance(kind, list) and 'null' in kind):
+        del schema['type']
+        others = [t for t in kind if t != 'null'] if isinstance(kind, list) else []
+        nullable = {'anyOf': [{'type': others}, {'const': None}]} if others else {'const': None}
+        return _combine_ref(schema, nullable)
+    if kind == 'object' and (
+        schema.get('additionalProperties') is not False
+        or 'patternProperties' in schema
+        or set(schema.get('properties', ())) - set(schema.get('required', ()))
+    ):
+        schema['type'] = ['object']
+    return schema
+
+
 def _shown_schema(prop: dict, root: dict, budget: _ExpansionBudget) -> Optional[dict]:
     """Inline local references for the prompt only. Keep runtime validation shallow."""
-    if not _DETAILED_KEYWORDS.intersection(prop):
+    kind = prop.get('type')
+    if not _DETAILED_KEYWORDS.intersection(prop) and not (isinstance(kind, list) and 'null' in kind):
         return None
 
     def expand(node: Any, refs: frozenset = frozenset(), ref_hints: Optional[List[str]] = None) -> dict:
@@ -177,40 +209,52 @@ def _shown_schema(prop: dict, root: dict, budget: _ExpansionBudget) -> Optional[
 
         out = {}
         for key, value in node.items():
-            if key == '$ref':
+            if key in ('$ref', '$defs', 'definitions'):
                 continue
-            if key == 'properties' and isinstance(value, dict):
+            if key in _SCHEMA_MAPS and isinstance(value, dict):
                 if 'anyOf' in value or 'oneOf' in value:
                     raise ValueError('CrewAI treats this field name as a union')
-                required = set(node.get('required', ()))
                 out[key] = {name: expand(child, refs) for name, child in value.items()}
+                if key != 'properties':
+                    continue
+                required = set(node.get('required', ()))
                 for name, field in out[key].items():
                     if name not in required and field.get('not') != {}:
                         field['description'] = _optional_description(field.get('description', ''))
-            elif key in ('items', 'additionalProperties') and isinstance(value, dict):
+            elif key in _SCHEMA_KEYS and isinstance(value, dict):
+                before = budget.text_constraints
                 out[key] = expand(value, refs)
-            elif key in ('allOf', 'anyOf', 'oneOf', 'prefixItems') and isinstance(value, list):
+                if key in ('not', 'if') and budget.text_constraints != before:
+                    # A description alone matches everything, which reverses the meaning under negation.
+                    raise ValueError('predicate requires a structural constraint')
+            elif key in _SCHEMA_LISTS and isinstance(value, list):
                 # CrewAI otherwise silently removes arrays from an unrestricted union branch.
                 empty = {'description': 'Any JSON value, including arrays.'} if key in ('anyOf', 'oneOf') else {}
-                out[key] = [expand(child, refs) or empty.copy() for child in value]
+                branches = [expand(child, refs) or empty.copy() for child in value]
+                if key == 'oneOf':
+                    # CrewAI rewrites oneOf to anyOf. Keep the exclusive rule and its alternatives together.
+                    text = f'The value must match exactly one alternative in {json.dumps(branches)}.'
+                    budget.charge(text)
+                    hints.append(text)
+                else:
+                    out[key] = branches
             elif key in ('const', 'default', 'enum', 'examples'):
                 if not _conflicts_with_renderer(value):
                     out[key] = value
                 elif key in ('enum', 'const'):
                     label = 'Allowed values are' if key == 'enum' else 'The value must equal'
                     hints.append(f'{label} {json.dumps(value)}.')
-            elif key in ('required', 'type') or not isinstance(value, (dict, list)):
+            elif key in ('required', 'type', 'dependentRequired') or not isinstance(value, (dict, list)):
                 out[key] = value
+            else:
+                # A partial schema can advertise invalid choices or forbid valid keys.
+                raise ValueError('unsupported schema keyword')
 
-        # The equivalent type array prevents CrewAI from closing maps or requiring optional fields.
-        if out.get('type') == 'object' and (
-            out.get('additionalProperties') is not False
-            or set(out.get('properties', ())) - set(out.get('required', ()))
-        ):
-            out['type'] = ['object']
+        out = _preserve_display_type(out)
         if target:
             out = _combine_ref(target, out)
         if ref_hints is None and hints:
+            budget.text_constraints += 1
             out['description'] = ' '.join([out.get('description') or '', *hints]).strip()
         return out
 
@@ -587,6 +631,9 @@ class CrewBase(AgentBase):
                     # CrewAI folds the optional wrapper into this branch. Its description wins.
                     shown['description'] = _optional_description(desc)
                 annotation = Annotated[annotation, WithJsonSchema(shown)]
+            elif prop.get('type') == 'object':
+                # CrewAI 1.14 closes a flat dictionary, excluding every key when detail is unavailable.
+                annotation = Annotated[annotation, WithJsonSchema({'type': ['object']})]
             if required:
                 return annotation, Field(..., description=desc)
             # Models routinely send null for an optional argument that does not apply.
