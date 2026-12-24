@@ -26,8 +26,13 @@
  *
  * Handles downloading JDK, JRE, and Maven, and builds the engine's java
  * libraries: rocketride-core and rocketride-dbgconn.
+ *
+ * The JDK and JRE are the one Eclipse Temurin release the root package.json
+ * pins (`java.jdkVersion`), downloaded from its GitHub release (./temurin.js).
  */
 const path = require('path');
+const { readFile } = require('fs/promises');
+const { requireRelease, temurinUrl, installedRelease } = require('./temurin');
 const {
 	withLock,
 	getState,
@@ -74,14 +79,15 @@ const EXCLUDE = ['target'];
 
 // Read versions from package.json (loaded async in tasks)
 let MAVEN_VERSION = '3.9.6';
-let JDK_VERSION = '17';
+let JDK_VERSION = null;
 let packageJsonLoaded = false;
 
 async function loadPackageJson() {
 	if (!packageJsonLoaded) {
 		const packageJson = await readJson(path.join(PROJECT_ROOT, 'package.json'));
 		MAVEN_VERSION = packageJson.java?.mavenVersion || '3.9.6';
-		JDK_VERSION = packageJson.java?.jdkVersion || '17';
+		// One release in full, never a default: the download is that release's own archive
+		JDK_VERSION = requireRelease(packageJson.java?.jdkVersion);
 		packageJsonLoaded = true;
 	}
 	return { mavenVersion: MAVEN_VERSION, jdkVersion: JDK_VERSION };
@@ -102,13 +108,27 @@ function getMavenUrls() {
 }
 
 function getJdkUrl() {
-	const { os: osName, arch } = getPlatform();
-	return `https://api.adoptium.net/v3/binary/latest/${JDK_VERSION}/ga/${osName}/${arch}/jdk/hotspot/normal/eclipse`;
+	return temurinUrl('jdk', JDK_VERSION, getPlatform());
 }
 
 function getJreUrl() {
-	const { os: osName, arch } = getPlatform();
-	return `https://api.adoptium.net/v3/binary/latest/${JDK_VERSION}/ga/${osName}/${arch}/jre/hotspot/normal/eclipse`;
+	return temurinUrl('jre', JDK_VERSION, getPlatform());
+}
+
+/**
+ * Whether a JDK or JRE folder holds the pinned release: read from its own
+ * `release` file, so a tree installed before a pin changed installs again
+ * and one already on the pinned release downloads nothing.
+ *
+ * @param {string} dir - The JDK or JRE folder.
+ * @returns {Promise<boolean>} True when its release is the pinned one.
+ */
+async function holdsPinnedRelease(dir) {
+	try {
+		return installedRelease(await readFile(path.join(dir, 'release'), 'utf8')) === JDK_VERSION;
+	} catch {
+		return false;
+	}
 }
 
 async function execMaven(args, options = {}) {
@@ -134,8 +154,8 @@ function makeSetupJdkAction(options = {}) {
 		run: async (ctx, task) => {
 			const { jdkVersion } = await loadPackageJson();
 
-			// Skip if already installed
-			if (!options.force && (await getState('java.jdk')) === 'installed' && (await exists(JDK_DIR))) {
+			// Skip if already installed, at the pinned release
+			if (!options.force && (await getState('java.jdk')) === 'installed' && (await holdsPinnedRelease(JDK_DIR))) {
 				task.output = `JDK ${jdkVersion} already installed`;
 				return;
 			}
@@ -148,7 +168,7 @@ function makeSetupJdkAction(options = {}) {
 				const archivePath = await downloadFile(getJdkUrl(), `jdk-${jdkVersion}.${ext}`, task);
 				const stripLevels = os === 'mac' ? 3 : 1;
 				task.output = 'Extracting...';
-				await extractArchive(archivePath, JDK_DIR, { stripLevels: stripLevels });
+				await extractArchive(archivePath, JDK_DIR, { stripLevels: stripLevels, resetDestDir: true });
 				await setState('java.jdk', 'installed');
 			});
 
@@ -191,8 +211,8 @@ function makeSetupJreAction(options = {}) {
 		run: async (ctx, task) => {
 			const { jdkVersion } = await loadPackageJson();
 
-			// Skip if already installed
-			if (!options.force && (await getState('java.jre')) === 'installed' && (await exists(JRE_DIR))) {
+			// Skip if already installed, at the pinned release
+			if (!options.force && (await getState('java.jre')) === 'installed' && (await holdsPinnedRelease(JRE_DIR))) {
 				task.output = `JRE ${jdkVersion} already installed`;
 				return;
 			}
@@ -204,7 +224,7 @@ function makeSetupJreAction(options = {}) {
 				const archivePath = await downloadFile(getJreUrl(), `jre-${jdkVersion}.${ext}`, task);
 				const stripLevels = os === 'mac' ? 3 : 1;
 				task.output = 'Extracting...';
-				await extractArchive(archivePath, JRE_DIR, { stripLevels: stripLevels });
+				await extractArchive(archivePath, JRE_DIR, { stripLevels: stripLevels, resetDestDir: true });
 				await setState('java.jre', 'installed');
 			});
 
