@@ -54,8 +54,18 @@ def stopped_in_flight(server: 'TaskServer', control: 'TaskControl') -> Callable[
     return lambda: was_registered and registry.get(control.key) is not control
 
 
-def stopped_error(control: 'TaskControl') -> TaskError:
-    """The TASK_STOPPED error a request in flight gets when its control was stopped."""
+def stopped_error(control: 'TaskControl', server: Optional['TaskServer'] = None) -> TaskError:
+    """
+    The error a request in flight gets when its control was stopped: TASK_STOPPED.
+
+    A stop for a revoked connection keeps its own coded refusal
+    (``TASK_ENGINE_UNAVAILABLE`` with reason ``connection revoked``), the one
+    every later call on the control reads, so the request in flight learns why.
+    """
+    revoked_map = getattr(server, '_connection_revoked_controls', None) if server is not None else None
+    revoked = revoked_map.get(control.key) if isinstance(revoked_map, dict) else None
+    if revoked is not None:
+        return server._connection_revoked_error(revoked)
     return TaskError(
         TaskError.STOPPED,
         f'Task "{control.id}" was stopped while this request was in flight',

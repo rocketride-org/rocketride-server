@@ -503,7 +503,7 @@ class SubmitCommands(DAPConn):
                     if not is_stop_pass_through(exc) and stopped():
                         if session is not None:
                             require_session(self, epoch, _SESSION_CHANGED)
-                        raise stopped_error(control) from None
+                        raise stopped_error(control, self._server) from None
                     raise
                 closed_body = dict(answered.get('body') or {})
                 # The tree ran under another id than the one claimed (the
@@ -535,7 +535,7 @@ class SubmitCommands(DAPConn):
                 if not succeeded and stopped():
                     if session is not None:
                         require_session(self, epoch, _SESSION_CHANGED)
-                    raise stopped_error(control)
+                    raise stopped_error(control, self._server)
                 return closed_body
             finally:
                 if succeeded:
