@@ -252,6 +252,51 @@ def with_when(entry: Dict[str, Any], definition: Any) -> Dict[str, Any]:
     return {**entry, 'credentials': {**resolved, 'when': copy.deepcopy(block['when'])}}
 
 
+def entry_of(definition: Dict[str, Any]) -> Dict[str, Any]:
+    """The entry the engine lists for an authored definition, its icon left out (:func:`engine_entry`)."""
+    return engine_entry({key: value for key, value in definition.items() if key != 'icon'})
+
+
+def refuse_bad_credentials(definition: Dict[str, Any], entry: Dict[str, Any]) -> None:
+    """
+    Refuse a credentials block the engine takes but every validate and start of a pipeline naming the node refuses.
+
+    The engine checks the block's shape. The rest is the server's block parser (``task_credentials.credential_decl``),
+    which a validation and a start run for every node with a block (``node_credential``), with the node's schema.
+    It is called here as they call it, on what they would read for this node once it is on the rail:
+
+    - the schema: the ``properties``, ``params`` and ``capabilities`` of the entry the engine lists for the
+      definition (``node_store._expand`` keeps the same members as the node's schema);
+    - the credential types: the engine's, settled with this definition's own declaration (:func:`declaration_of`),
+      as the server settles the rail's declarations (``credential_types.load_credential_types``). A node the engine
+      has itself declares its type in the engine, and the server reads no declaration of it either.
+
+    Args:
+        definition: The definition as authored.
+        entry: The entry the engine lists for it (:func:`entry_of`).
+
+    Raises:
+        ValueError: The parser refuses the block, in the words a validation gives
+            (``task_credentials.declared_wrongly``).
+    """
+    if 'credentials' not in definition:
+        return
+    # Imported here: the credentials modules import the egress types, which this module's importers need not load
+    from rocketlib import getServiceDefinition
+
+    from ai.credentials.credential_types import CredentialTypes, _ask_engine
+    from ai.modules.task.task_credentials import credential_decl, declared_wrongly
+
+    provider = provider_of(definition)
+    declaration = declaration_of(definition)
+    answer = _ask_engine([] if declaration is None or getServiceDefinition(provider) is not None else [declaration])
+    schema = {name: entry[name] for name in ('properties', 'params', 'capabilities') if name in entry}
+    try:
+        credential_decl(definition, schema, CredentialTypes.from_mapping(answer), answer)
+    except ValueError as exc:
+        raise ValueError(declared_wrongly(provider, exc)) from None
+
+
 class NotOffered(ValueError):
     """The engine accepted a definition and lists no service for it: this engine does not offer the node."""
 
