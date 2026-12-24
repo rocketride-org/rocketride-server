@@ -267,7 +267,14 @@
 				// own API accepts both. Protect so the OpenRouter fallback path can't
 				// deprecate them.
 				["devstral-medium-2507", "2026-10-09"],
-				["devstral-small-2507", "2026-10-09"]
+				["devstral-small-2507", "2026-10-09"],
+				// On docs.mistral.ai/models (Large 4 generally available, 5 Flash and 5 Nano in
+				// public preview) but absent from the /v1/models listing our key sees (it gets
+				// 402 for other paid models), so a run would deprecate them.
+				// mistral-large-4-0 is the node's default.
+				["mistral-large-4-0", "2027-06-24"],
+				["mistral-5-flash", "2027-06-24"],
+				["mistral-5-nano", "2027-06-24"]
 			],
 			"model_filter": {
 				// All Mistral model families — needed for OpenRouter fallback mode where the
@@ -843,6 +850,13 @@
 			"auth_prefix": "Bearer",
 			"smoke_test": "vision",
 			"require_api_key": true,
+			// See llm_mistral: absent from the listing our key sees.
+			"protected_profiles": [
+				["custom", "2126-04-09"],
+				["mistral-large-4-0", "2027-06-24"],
+				["mistral-5-flash", "2027-06-24"],
+				["mistral-5-nano", "2027-06-24"]
+			],
 			"model_filter": {
 				// Mistral reports capabilities.vision itself; the prefixes only keep
 				// the chat families, and "latest" drops the moving aliases of the
