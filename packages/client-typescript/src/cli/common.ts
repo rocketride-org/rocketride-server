@@ -376,9 +376,10 @@ export function loadPipelineConfig(pipelineFile: string): PipelineConfig {
 	if (!fs.existsSync(pipelineFile) || !fs.statSync(pipelineFile).isFile()) {
 		throw new Error(`Pipeline file not found: ${pipelineFile}`);
 	}
-	const content = fs.readFileSync(pipelineFile, 'utf-8');
+	const raw = fs.readFileSync(pipelineFile);
 	let parsed: PipelineConfig & { pipeline?: PipelineConfig };
 	try {
+		const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
 		parsed = JSON.parse(content);
 		// A number JSON.parse cannot read back as written is refused, as in validate (loadPipelineFile)
 		refuseUnsafeIntegers(content, 'the file');

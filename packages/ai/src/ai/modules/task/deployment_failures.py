@@ -21,7 +21,8 @@
 # SOFTWARE.
 
 """
-A deployment's failure record: why a published pipe's shared engine ended, or why its schedule was refused.
+A deployment's failure record: why a published pipe's shared engine ended, why one of its nodes could not start for a
+request, or why its schedule was refused.
 
 A shared engine runs a published pipe for callers who do not own it, so its holders read a fixed sentence for how it
 ended and its real text goes to the operations stream (``TaskEngine.holder_exit_text``). The team that publishes the
@@ -30,19 +31,20 @@ append-only stream both backends keep: OSS meta files, the saas ``deployment_his
 ``engine_failed`` and the record in ``data``:
 
     kind:      failed_to_start, stopped_unexpectedly, exited_with_error or schedule_refused
-    sentence:  the fixed sentence for the kind
+    sentence:  the fixed sentence for the kind, or ``NODE_START_SENTENCE``
     text:      the real text, only where it is the publisher side's to read (``publisher_side``), at most 2 KB
     startedBy: set instead of ``text`` when a caller outside the publishing team started the engine
     audience:  the audience the run resolved through
     source:    the schedule's source, for a schedule refusal
-    repeated:  how many rows of the same version and kind this process held back since the last one
+    repeated:  how many rows like it (same version, kind and sentence, and both with or both without text) this process
+               held back since the last one
 
 Who reads it: the deploy door's ``failures`` read, under the rule that guards a version's artifact; the generic
 history read shows the row without its ``data``.
 """
 
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from rocketlib import debug, error
 
@@ -58,8 +60,11 @@ KIND_SCHEDULE_REFUSED = 'schedule_refused'
 #: The fixed sentence for a schedule that was refused; an engine's end uses the engine's own sentences
 SCHEDULE_REFUSED_SENTENCE = 'The scheduled run was refused'
 
-#: At most one row of one version and kind in this many seconds: a crash loop, or a schedule refused at every tick,
-#: writes one row, not one per end
+#: The fixed sentence for a node of a running engine that could not start for a request (its ``beginGlobal`` raised)
+NODE_START_SENTENCE = 'A node failed to start for a request'
+
+#: At most one row of one version, kind and sentence, with or without text, in this many seconds: a crash loop, or a
+#: schedule refused at every tick, writes one row, not one per end
 REPEAT_WINDOW_S = 600
 
 #: The most of a failed start's text a row keeps, in characters, cut at a line where one falls inside it
@@ -81,10 +86,13 @@ STARTED_BY_OUTSIDE = 'a caller outside the publishing team'
 #: The writer of every failure row: no user, a name the audit shows
 SYSTEM_ACTOR: Dict[str, Any] = {'userId': None, 'display': 'RocketRide engine', 'email': ''}
 
-#: The rows held back, by (org, project, version, kind), counted into the next row written for that key.
+#: The rows held back, by (org, project, version, kind, sentence, has text), counted into the next row of that key.
 #: PER PROCESS: with several server processes each counts its own, so ``repeated`` is a floor, never the total; and a
 #: process that ends loses its count (a count, never a first failure: the first row is always written)
-_held_back: Dict[Tuple[str, str, Optional[int], str], int] = {}
+_held_back: Dict[Tuple[str, str, Optional[int], str, str, bool], int] = {}
+
+#: The keys being recorded now: many failures at once (every call failing at a node's start) write one row
+_recording: Set[Tuple[str, str, Optional[int], str, str, bool]] = set()
 
 
 def clip_text(text: Any) -> str:
@@ -112,8 +120,10 @@ async def publisher_side(account: Any, control: Any) -> bool:
     Whether a control's run is the publishing side's own, so a failed start it caused may be read by the publisher.
 
     It is when the run has no caller (a schedule, a run-now, a listener), when its caller published the version it
-    runs, or when its caller is a member of the team the deployment is published to. Anything that cannot be proven
-    reads as outside.
+    runs, or when its caller is a member of the team the deployment is published to, and in each case only when the
+    run belongs to the deployment's own org: on ``@public`` a control takes its caller's org, so the publisher acting
+    in a second org runs on that org's connections, which are not the deployment's to read. Anything that cannot be
+    proven reads as outside.
 
     Args:
         account: The account module.
@@ -127,6 +137,9 @@ async def publisher_side(account: Any, control: Any) -> bool:
         return True
     deployment = getattr(control, 'deployment', None)
     if deployment is None:
+        return False
+    # A run of another org than the deployment's (the publisher calling their own @public pipe from a second org)
+    if str(getattr(control, 'orgId', '') or '') != str(deployment.org_id or ''):
         return False
     try:
         # The publisher of the version it runs
@@ -158,7 +171,10 @@ async def record(
     **fields: Any,
 ) -> bool:
     """
-    Write one failure row to a deployment's history, unless a row of the same version and kind is under 10 minutes old.
+    Write one failure row to a deployment's history, unless one like it is under 10 minutes old.
+
+    Like it: the same version, kind and sentence, and both with or both without text. One being written now in this
+    process holds this one back too.
 
     The last rows are read from the store (one query: this action, this version, newer than the window), so several
     server processes, or the bus, do not multiply rows. A row held back is counted (per process, see ``_held_back``)
@@ -170,15 +186,19 @@ async def record(
         project_id: The deployment's registry name.
         version: The version that failed.
         kind: One of the ``KIND_`` values.
-        sentence: The fixed sentence for the kind.
+        sentence: The fixed sentence.
         **fields: More members of the row's ``data`` (``text``, ``startedBy``, ``audience``, ``source``).
 
     Returns:
         True when a row was written.
     """
-    key = (org_id, project_id, version, kind)
+    key = (org_id, project_id, version, kind, sentence, bool(fields.get('text')))
+    if key in _recording:
+        _held_back[key] = _held_back.get(key, 0) + 1
+        return False
+    _recording.add(key)
     try:
-        # Step 1: a row of this version and kind inside the window holds this one back
+        # Step 1: a row like this one inside the window holds this one back
         since = time.time() - REPEAT_WINDOW_S
         filters: Dict[str, Any] = {'action': FAILURE_ACTION, 'at__gte': since}
         if version is not None:
@@ -188,7 +208,9 @@ async def record(
         )
         for row in (recent or {}).get('rows') or []:
             data = row.get('data') if isinstance(row, dict) else None
-            if isinstance(data, dict) and data.get('kind') == kind and row.get('version') == version:
+            if not isinstance(data, dict) or row.get('version') != version or data.get('kind') != kind:
+                continue
+            if data.get('sentence', sentence) == sentence and bool(data.get('text')) == key[5]:
                 _held_back[key] = _held_back.get(key, 0) + 1
                 return False
 
@@ -209,6 +231,76 @@ async def record(
     except Exception as e:
         error(f'deployment_failures: {project_id} v{version} {kind}: not recorded: {e}')
         return False
+    finally:
+        _recording.discard(key)
+
+
+def _requester_is_control_caller(control: Any, requester: Optional[Dict[str, Any]]) -> bool:
+    """
+    Whether the request's caller is the control's own caller in the control's org.
+
+    The node started on the request's caller's connection, which is the control's only when they are the same person
+    in the same org (``node_credentials._speaks_for_control``): the same person acting in another org, or anyone
+    sending data to a run with no caller (a schedule, a run-now), is another caller. A frame the server sent itself
+    (no stamp, or one with no user) is the control's own.
+
+    Args:
+        control: The control the request came through.
+        requester: The frame's ``_caller`` stamp (``{userId, orgId, ...}``), or None.
+
+    Returns:
+        True when the request's caller is the control's own.
+    """
+    if not isinstance(requester, dict):
+        return True
+    user_id = str(requester.get('userId') or '')
+    if not user_id:
+        return True
+    org_id = str(requester.get('orgId') or '')
+    return user_id == str(getattr(control, 'caller_id', '') or '') and org_id == str(
+        getattr(control, 'orgId', '') or ''
+    )
+
+
+async def record_node_start(account: Any, control: Any, text: str, requester: Optional[Dict[str, Any]] = None) -> bool:
+    """
+    Record that a node of a published pipe could not start for a request, while its engine runs on.
+
+    The text goes as a failed start's does (``record_engine_end``): only for the publishing side's own run
+    (``publisher_side``), or when ``TEXT_WHEN_AN_OUTSIDE_CALLER_STARTED`` is on; else ``startedBy``. The node started
+    on the request's caller's connection, so the text also needs that caller to be the control's own caller in its org
+    (``_requester_is_control_caller``): the text can name that connection's host and user. A control with no
+    deployment (a development run) records nothing.
+
+    Args:
+        account: The account module.
+        control: The control the request came through.
+        text: The node's error, every handed-out credential masked.
+        requester: The frame's ``_caller`` stamp, or None for a frame the server sent itself.
+
+    Returns:
+        True when a row was written.
+    """
+    deployment = getattr(control, 'deployment', None)
+    if deployment is None:
+        return False
+    fields: Dict[str, Any] = {}
+    if TEXT_WHEN_AN_OUTSIDE_CALLER_STARTED or (
+        _requester_is_control_caller(control, requester) and await publisher_side(account, control)
+    ):
+        fields['text'] = clip_text(text)
+    else:
+        fields['startedBy'] = STARTED_BY_OUTSIDE
+    return await record(
+        account,
+        deployment.org_id,
+        deployment.project_id,
+        getattr(control, 'version', None),
+        KIND_FAILED_TO_START,
+        NODE_START_SENTENCE,
+        audience=deployment.team_id,
+        **fields,
+    )
 
 
 async def record_engine_end(

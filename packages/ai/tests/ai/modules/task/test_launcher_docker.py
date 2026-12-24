@@ -1804,12 +1804,13 @@ async def test_a_variable_named_in_mounts_is_mounted_and_points_at_the_mount(mon
 
 
 async def test_a_variable_not_named_in_mounts_is_not_mounted(tmp_path):
-    """A variable outside docker.mounts is not mounted, whatever directory it names."""
+    """A variable outside docker.mounts is not mounted, and unmounted RR_MOCK does not leak its host path."""
     spec = _spec()
     spec.env['RR_MOCK'] = str(tmp_path)
     cli = FakeCli()
     await _launcher(cli).start(spec)
     assert '-v' not in cli.call('create').args
+    assert 'RR_MOCK' not in cli.call('create').env
 
 
 async def test_a_mount_whose_directory_is_missing_stops_the_task(tmp_path):
@@ -2140,6 +2141,12 @@ def test_parse_size_and_percent_reject_junk():
         'CUDA_PATH',
         'CUDA_PATH_V12_4',
         'CUDA_CACHE_PATH',
+        'UV_PYTHON',
+        'HF_EVALUATE_CACHE',
+        'HF_METRICS_CACHE',
+        'HF_FUTURE_CACHE',
+        'PIP_BUILD',
+        'PIP_BUILD_DIR',
     ],
 )
 def test_host_only_names(name):

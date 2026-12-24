@@ -63,7 +63,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, List, Optional
 
 from rocketlib import debug, warning
 
@@ -115,6 +115,15 @@ def load_manifest_entries() -> List[Dict[str, Any]]:
         FileNotFoundError: If nodes.json cannot be found (broken build).
     """
     return seed_manifest_entries(os.path.join(seed_root(), 'nodes.json'), 'nodes')
+
+
+def seeded_node_ids() -> FrozenSet[str]:
+    """Return the node ids declared in ``seed/nodes.json``, or empty when no manifest is present."""
+    try:
+        entries = load_manifest_entries()
+    except FileNotFoundError:
+        return frozenset()
+    return frozenset(str(entry['id']) for entry in entries if entry.get('id'))
 
 
 # =============================================================================
@@ -221,10 +230,12 @@ def node_summary_of(entry: Dict[str, Any], files: Dict[str, bytes]) -> Dict[str,
         ``{summary}``, with ``declaration`` when the definition's credentials block declares a form.
 
     Raises:
-        ValueError: The definition file is missing from the folder or is not a JSON object.
+        ValueError: The definition file is missing from the folder or is not a JSON object, or the server's
+            credentials block parser, which every validate and start runs, refuses its credentials block
+            (``node_summary.refuse_bad_credentials``).
         Exception: The engine refuses the definition.
     """
-    from ai.common.node_summary import declaration_of, summary_from_definition
+    from ai.common.node_summary import declaration_of, entry_of, refuse_bad_credentials, summary_of
 
     name = str(entry.get('services') or '')
     if name not in files:
@@ -245,7 +256,11 @@ def node_summary_of(entry: Dict[str, Any], files: Dict[str, bytes]) -> Dict[str,
             icon_svg = files[icon].decode('utf-8-sig')
         except UnicodeDecodeError as exc:
             warning(f'[seed_nodes] {entry.get("moduleId")}/{icon} is not UTF-8 text and is not carried: {exc}')
-    record: Dict[str, Any] = {'summary': summary_from_definition(definition, icon_svg)}
+    listed = entry_of(definition)
+    record: Dict[str, Any] = {'summary': summary_of(listed, icon_svg)}
+    # A credentials block every validate and start refuses fails the seed as one the engine refuses does, so the
+    # version before stays bound
+    refuse_bad_credentials(definition, listed)
     declaration = declaration_of(definition)
     if declaration is not None:
         record['declaration'] = declaration
@@ -734,10 +749,14 @@ async def bind_seed_public(
         """The state to bind with, or None to leave the binding; fenced on the lease at the write itself."""
         if active_lease is not None:
             await active_lease.ensure_held()
-        if public is not None and (
-            int(public.get('version') or 0) >= version or public_serves_user_deploy(rows or [], public)
-        ):
-            return None
+        if public is not None:
+            if int(public.get('version') or 0) >= version:
+                return None
+            if public_serves_user_deploy(rows or [], public):
+                warning(
+                    f'[seed_{kind}s] {name}: @public serves a non-seed deployment; platform seed v{version} left unbound'
+                )
+                return None
         return 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
 
     guarded_set = getattr(account, 'publish_set_guarded', None)
@@ -827,8 +846,7 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
         # Step 4: bind the public audience, unless it serves a deliberate deploy. The binding is read at the
         # write: the mint expanded the definition and stored the files, and a binding disabled meanwhile stays so
         snapshot = manifest_snapshot(registered, artifact)
-        if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor, lease=lease):
-            debug(f'[seed_nodes] {node_id}: the public binding serves a direct deploy and is left alone')
+        await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor, lease=lease)
         return True
 
 

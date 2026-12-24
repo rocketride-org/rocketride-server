@@ -51,7 +51,8 @@
 			"title": "Chunk overlap",
 			"description": "Number of characters or tokens to overlap between consecutive chunks; must be less than chunk size.",
 			"default": 200,
-			"minimum": 0
+			"minimum": 0,
+			"exclusiveMaximumOf": "chunk_size"
 		},
 		"chunker.token.chunk_size": {
 			"base": "chunker.chunk_size",

@@ -188,6 +188,7 @@ from ai.credentials.credential_types import (
 )
 from ai.credentials.keyring import (
     AccountRef,
+    CredentialsFileError,
     KeyringAdmin,
     KeyringBackend,
     RevisionStale,
@@ -238,6 +239,10 @@ SESSION_CHANGED = 'The session changed while the request ran, so nothing was add
 
 #: The refusal of an update whose editor loaded the connection before another write of it.
 REVISION_STALE = 'This connection was changed by someone else since it was opened: reload it and make the change again'
+
+#: The refusal of any credentials command the server's keyring file or key file cannot serve. The fault's own
+#: words name host paths, so they go to the server log only.
+KEYRING_FAULT_TEXT = 'The server keyring cannot be read; the server log says why'
 
 #: The longest revision taken from a request.
 _MAX_REVISION = 128
@@ -1643,6 +1648,8 @@ class CredentialsCommands(DAPConn):
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` (``field`` ``subcommand``) for
                 a missing or unknown subcommand, naming the valid ones.
+            RuntimeError: :data:`KEYRING_FAULT_TEXT` when the keyring file or
+                its key file cannot be read; the fault itself is logged.
         """
         args = request.get('arguments') or {}
         subcommand = args.get('subcommand')
@@ -1651,7 +1658,13 @@ class CredentialsCommands(DAPConn):
             raise _refuse(
                 'subcommand', f'rrext_credentials takes a subcommand: {", ".join(self._credentials_subcommands)}'
             )
-        return await handler(request, args)
+        try:
+            return await handler(request, args)
+        except CredentialsFileError as exc:
+            # The fault's own words name the keyring's files by their host paths: the server log has them, and
+            # the caller is told only that the keyring cannot be read, as a start is (R05-C05-01-b1)
+            warning(f'Server keyring fault during credentials.{subcommand}: {exc}')
+            raise RuntimeError(KEYRING_FAULT_TEXT) from None
 
     # =========================================================================
     # THE CALLER AND WHAT THEY MAY CHANGE

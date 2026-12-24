@@ -198,9 +198,10 @@ def test_the_pattern_is_anchored_at_both_ends_and_the_judge_matches_it_whole():
     so the anchors are what make the two agree. One difference is left and it is Python's: `$`
     matches before a final newline here and only at the very end in the panel's engine. It shows on
     the branches that have no trailing whitespace of their own -- an empty value and `=team/<id>`,
-    whose id may hold no control character -- so a search in THIS engine takes `=team/t1` with a
-    newline after it and the panel does not. The judge full-matches, which refuses it: the scope
-    setting has no hole, and the panel is the stricter of the two either way.
+    whose id may hold no control character -- so a plain Python search (``SCOPE_WORD``) takes
+    `=team/t1` with a newline after it and the panel does not. The judge full-matches, which refuses
+    it, and the resolver compiles `$` as the end of the value (``rocketlib.config._schema_pattern``),
+    which refuses it too: the scope setting has no hole.
 
     A trailing newline after `@<name>` is a different thing and not a divergence: a newline is
     whitespace by _SPACE, so both engines read it as whitespace around the name and the server

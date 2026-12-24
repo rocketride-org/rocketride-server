@@ -521,6 +521,65 @@ def test_a_definition_the_engine_refuses_fails_that_nodes_seed_and_the_rest_are_
         assert [v['version'] for v in _meta(store_dir, node_id)[1]['versions']] == [1]
 
 
+def _echo_with(block):
+    """Echo with a root mode setting, its credentials block given the members of ``block``."""
+    definition = json.loads(json.dumps(ECHO_DEFINITION))
+    definition['propertyDefinitions']['echo.authMode'] = {
+        'type': 'string',
+        'title': 'Sign in with',
+        'default': 'key',
+        'enum': [['key', 'A key'], ['connection', 'A connection']],
+    }
+    definition['properties'] = ['echo.authMode']
+    definition['credentials'].update(block)
+    return json.dumps(definition)
+
+
+#: Blocks the engine takes and every validation refuses (``task_credentials.credential_decl``), with what it says.
+BAD_BLOCKS = [
+    pytest.param({'when': {'noSuchSetting': ['connection']}}, 'no setting of the node', id='when_on_no_setting'),
+    pytest.param({'when': {'authMode': ['bogusMode']}}, 'not one of its values', id='when_outside_the_enum'),
+    pytest.param({'scopes': [{'field': 'noSuchField'}]}, 'which is no setting of the node', id='scope_on_no_setting'),
+    pytest.param(
+        {'scopes': [{'field': 'authMode', 'perCall': True}]}, 'has the unknown member "perCall"', id='scope_per_call'
+    ),
+    pytest.param(
+        {'matches': {'apikey': 'authMode'}}, 'a secret field of the seedecho type', id='matches_a_secret_field'
+    ),
+]
+
+
+@pytest.mark.parametrize('block, says', BAD_BLOCKS)
+def test_a_block_that_breaks_a_server_rule_fails_that_nodes_seed_and_the_rest_are_seeded(env, capsys, block, says):
+    store_dir, seed = env
+    (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with(block))
+
+    _boot()
+
+    assert not os.path.exists(_project_dir(store_dir, ECHO))
+    for node_id in (MAIL, CAL):
+        assert [v['version'] for v in _meta(store_dir, node_id)[1]['versions']] == [1]
+    # The start says which node and why, in the words a run would use
+    failed = [line for line in capsys.readouterr().err.splitlines() if 'seed FAILED' in line and ECHO in line]
+    assert len(failed) == 1 and 'declares its credential wrongly' in failed[0] and says in failed[0]
+
+
+@pytest.mark.parametrize('block, says', BAD_BLOCKS)
+def test_a_block_broken_after_a_good_seed_keeps_the_good_version_bound(env, block, says):
+    store_dir, seed = env
+    (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with({'when': {'authMode': ['connection']}}))
+    _boot()
+    _raw, meta = _meta(store_dir, ECHO)
+    assert [v['version'] for v in meta['versions']] == [1] and meta['publishes']['@public']['version'] == 1
+
+    (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with(block))
+    _boot()
+
+    _raw, meta = _meta(store_dir, ECHO)
+    assert [v['version'] for v in meta['versions']] == [1]
+    assert meta['publishes']['@public']['version'] == 1
+
+
 def test_a_node_this_engine_does_not_offer_is_left_out_and_is_no_failure_of_the_seed(env):
     from ai.account.seed_apps import SYSTEM_ACTOR
 

@@ -28,6 +28,7 @@ never reaches a row), one row per deployment and version, and at most one row of
 the store, with the rows held back counted into the next one.
 """
 
+import asyncio
 import shutil
 import tempfile
 import time
@@ -92,10 +93,11 @@ def _no_held_back_counts():
     failures._held_back.clear()
 
 
-def _control(caller='', *, project=NAME, version=1, audience=f'=team/{TEAM}'):
-    """A control that resolved through a deployment, for ``caller`` ('' for a run with no caller)."""
+def _control(caller='', *, project=NAME, version=1, audience=f'=team/{TEAM}', org='org-1'):
+    """A control that resolved through a deployment, for ``caller`` ('' for a run with no caller), in ``org``."""
     return SimpleNamespace(
         caller_id=caller,
+        orgId=org,
         version=version,
         deployment=DeploymentRef(org_id='org-1', team_id=audience, project_id=project),
     )
@@ -340,7 +342,7 @@ async def test_a_write_that_fails_keeps_the_held_back_count_for_the_next_row(bac
     # nothing of the four failures held back before it
     await _published(backend)
     account = _Account(backend, {})
-    key = ('org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY)
+    key = ('org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY, 'crashed', False)
     failures._held_back[key] = 4
     real_append = account.deployments_history_append
     calls = []
@@ -385,3 +387,129 @@ async def test_a_store_that_fails_loses_the_row_and_raises_nothing():
             raise OSError('store down')
 
     assert await failures.record(Broken(), 'org-1', NAME, 1, failures.KIND_STOPPED_UNEXPECTEDLY, 'x') is False
+
+
+# ============================================================================
+# A node that cannot start for a request, while its engine runs on (R01-C11-04-b2)
+# ============================================================================
+
+
+def _record_node_start():
+    record = getattr(failures, 'record_node_start', None)
+    assert record is not None, 'nothing records a node that could not start for a request'
+    return record
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'caller, teams, fields',
+    [
+        ('', {}, {'text': START_TEXT}),  # a run with no caller
+        ('user-pub', {}, {'text': START_TEXT}),  # the version's publisher
+        ('user-mate', {'user-mate': [TEAM]}, {'text': START_TEXT}),  # a member of the team it is published to
+        ('user-out', {}, {'startedBy': failures.STARTED_BY_OUTSIDE}),  # anyone else: never the text
+    ],
+)
+async def test_a_node_that_cannot_start_for_a_request_is_recorded_for_its_publisher(backend, caller, teams, fields):
+    """Before: every call failed and the deployment's failures stayed empty."""
+    await _published(backend)
+    assert await _record_node_start()(_Account(backend, teams), _control(caller), START_TEXT) is True
+    assert [row['data'] for row in await _rows(backend)] == [
+        {
+            'kind': 'failed_to_start',
+            'sentence': 'A node failed to start for a request',
+            'audience': f'=team/{TEAM}',
+            **fields,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'caller, requester, fields',
+    [
+        # the control's own caller in its org: the node started on the connection the control's start found
+        ('user-pub', {'userId': 'user-pub', 'orgId': 'org-1'}, {'text': START_TEXT}),
+        # the publisher calling their own pipe while acting in a second org: their connection there, not the run's
+        ('user-pub', {'userId': 'user-pub', 'orgId': 'org-2'}, {'startedBy': failures.STARTED_BY_OUTSIDE}),
+        # an org admin sending data to a scheduled or run-now run (no caller): the admin's connection
+        ('', {'userId': 'user-admin', 'orgId': 'org-1'}, {'startedBy': failures.STARTED_BY_OUTSIDE}),
+        # a frame the server sent itself: the control's own
+        ('', {'userId': '', 'orgId': 'org-1'}, {'text': START_TEXT}),
+    ],
+)
+async def test_the_text_is_kept_only_when_the_requests_caller_is_the_controls_own(backend, caller, requester, fields):
+    """The node starts on the request's caller's connection: its text can name that connection's host and user."""
+    await _published(backend)
+    assert await _record_node_start()(_Account(backend, {}), _control(caller), START_TEXT, requester) is True
+    assert [row['data'] for row in await _rows(backend)] == [
+        {
+            'kind': 'failed_to_start',
+            'sentence': 'A node failed to start for a request',
+            'audience': f'=team/{TEAM}',
+            **fields,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_publisher_calling_their_public_pipe_from_a_second_org_gets_no_text(backend):
+    """On @public the control takes the caller's org: stamp and control both say org-2, the deployment is org-1's."""
+    await _published(backend)
+    control = _control('user-pub', org='org-2')
+    requester = {'userId': 'user-pub', 'orgId': 'org-2'}
+    assert await _record_node_start()(_Account(backend, {}), control, START_TEXT, requester) is True
+    assert [row['data'] for row in await _rows(backend)] == [
+        {
+            'kind': 'failed_to_start',
+            'sentence': 'A node failed to start for a request',
+            'audience': f'=team/{TEAM}',
+            'startedBy': failures.STARTED_BY_OUTSIDE,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_development_run_records_no_node_start():
+    control = SimpleNamespace(caller_id='', version=None, deployment=None)
+    assert await _record_node_start()(None, control, START_TEXT) is False
+
+
+@pytest.mark.asyncio
+async def test_requests_that_fail_at_once_write_one_row_that_counts_the_rest(backend):
+    """Every call fails at once, as each builds the node: one row, not one per call that read no row yet."""
+    await _published(backend)
+    account = _Account(backend, {})
+    read = account.deployments_history
+
+    async def slow_read(*args, **kwargs):
+        for _ in range(5):  # the other calls get as far as they can meanwhile
+            await asyncio.sleep(0)
+        return await read(*args, **kwargs)
+
+    account.deployments_history = slow_read
+    written = await asyncio.gather(*(_record_node_start()(account, _control(), START_TEXT) for _ in range(3)))
+    assert sorted(written) == [False, False, True]
+    assert [row['data'].get('repeated') for row in await _rows(backend)] == [2]
+
+
+@pytest.mark.asyncio
+async def test_a_node_start_row_hides_no_engine_start_row_and_no_row_with_text(backend, monkeypatch):
+    """A row held back is one like it: the same sentence, and both with or both without text."""
+    await _published(backend)
+    account = _Account(backend, {})
+    assert await _record_node_start()(account, _control('user-out'), START_TEXT) is True  # without text
+    assert await _record_node_start()(account, _control(''), START_TEXT) is True  # with text
+    assert await _record_node_start()(account, _control(''), START_TEXT) is False  # like the last
+    starter = _control('')
+    assert (
+        await failures.record_engine_end(
+            account, [starter], failures.KIND_FAILED_TO_START, 'The shared engine could not start', START_TEXT, starter
+        )
+        == 1
+    )
+    assert [(row['data']['sentence'], 'text' in row['data']) for row in await _rows(backend)] == [
+        ('A node failed to start for a request', False),
+        ('A node failed to start for a request', True),
+        ('The shared engine could not start', True),
+    ]

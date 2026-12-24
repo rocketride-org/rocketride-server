@@ -441,8 +441,10 @@ async def _prepare_server(
     # the nodes it needs from the rail. A server started --nodes=<folder> (a developer's, a test suite's)
     # also reads that folder of node sources, so a node that exists only there, a test node or one being
     # written, can be run: such a node is the engine's own
+    from ai import ensure_nodes_namespace
     from rocketlib import loadInstalledNodes
 
+    ensure_nodes_namespace()
     loadInstalledNodes([])
     if is_engine_cancelled():
         return None

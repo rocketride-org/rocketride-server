@@ -1070,6 +1070,82 @@ async def test_a_request_that_completed_while_the_engine_ends_keeps_its_answer(m
 
 
 # ---------------------------------------------------------------------------
+# A node that cannot start for a request: the server is told which (R01-C11-04-b2)
+# ---------------------------------------------------------------------------
+
+_START_TEXT = 'QA_FAIL_BEGIN marker: this node refuses to start'
+
+
+def _node_that_cannot_start():
+    """A node global, as the engine builds it for request ``req-1``, whose start raises."""
+    from rocketlib.filters import IGlobalBase
+
+    class Refuses(IGlobalBase):
+        def beginGlobal(self):
+            raise RuntimeError(_START_TEXT)
+
+    node_global = Refuses()
+    node_global._rr_binding = 'req-1'
+    node_global._rr_node = 'f_1'
+    return node_global
+
+
+def _request_of(subcommand):
+    return {
+        'seq': 3,
+        'command': 'rrext_process',
+        'arguments': {'subcommand': subcommand, 'pipeId': 1, '_caller': {'correlationId': 'req-1'}},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['process', 'open', 'write', 'close'])
+async def test_a_request_a_node_could_not_start_for_names_it_to_the_server(monkeypatch, subcommand):
+    """Before: the caller's error alone, and the server could not tell its publisher."""
+    _ending(monkeypatch, ending=False)
+    node_global = _node_that_cannot_start()
+
+    async def starts_the_node(*_args, **_kwargs):
+        node_global.beginGlobal()
+
+    conn = _make_conn()
+    conn._next_seq = MagicMock(return_value=9)
+    monkeypatch.setattr(conn, f'_{subcommand}', starts_the_node)
+    response = await conn.on_rrext_process(_request_of(subcommand))
+
+    # The caller's answer is the error it was: the server takes the mark off before it goes on
+    assert (response['success'], response['message']) == (False, _START_TEXT)
+    assert response.get('failedStart') == {'node': 'f_1', 'text': _START_TEXT}
+
+
+@pytest.mark.asyncio
+async def test_a_result_whose_error_is_a_node_that_could_not_start_names_it_too(monkeypatch):
+    _ending(monkeypatch, ending=False)
+    node_global = _node_that_cannot_start()
+
+    async def answers_the_failure(*_args, **_kwargs):
+        try:
+            node_global.beginGlobal()
+        except RuntimeError as error:
+            return {'body': {'error': {'message': str(error)}}}
+
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_close', answers_the_failure)
+    response = await conn.on_rrext_process(_request_of('close'))
+    assert response['body'] == {'error': {'message': _START_TEXT}}
+    assert response.get('failedStart') == {'node': 'f_1', 'text': _START_TEXT}
+
+
+@pytest.mark.asyncio
+async def test_any_other_failure_goes_as_it_did(monkeypatch):
+    _ending(monkeypatch, ending=False)
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_process', AsyncMock(side_effect=RuntimeError('the model answered 500')))
+    with pytest.raises(RuntimeError, match='the model answered 500'):
+        await conn.on_rrext_process(_request_of('process'))
+
+
+# ---------------------------------------------------------------------------
 # _open / _tool / _cleanup_pipe — the caller rides the PIPE and the hold is booked
 # ---------------------------------------------------------------------------
 

@@ -3628,6 +3628,12 @@ class TaskEngine(DAPBase):
         frame_control = stamp.get('controlId') if isinstance(stamp, dict) else None
         keys = [frame_control] if isinstance(frame_control, str) and frame_control else self.masking_keys()
 
+        # A node that could not start for this request: its publisher reads why (deployment_failures); the caller's
+        # answer is as it was, and waits for nothing
+        failed_start = response.pop('failedStart', None) if isinstance(response, dict) else None
+        if isinstance(failed_start, dict):
+            self._record_node_start(frame_control, failed_start, keys, stamp)
+
         # Propagate subprocess failures so callers don't silently
         # receive success for a failed operation.
         if client.did_fail(response):
@@ -5989,14 +5995,15 @@ class TaskEngine(DAPBase):
         Write a shared engine's failure to the deployment history of each control that held it (deployment_failures).
 
         The kind follows the end's own classification (``holder_exit_text``): a crash, a start that never confirmed
-        running, or a non-zero exit after running. A requested stop or a ttl end is no failure and writes nothing.
-        Best-effort: nothing here stops the teardown.
+        running, or a non-zero exit after running. A requested stop or a ttl end is no failure and writes nothing, nor
+        does an end while the server stops: it cannot be told from one the stop caused. Best-effort: nothing here stops
+        the teardown.
 
         Args:
             stop_reason: Why a stop was requested, or None for an end nobody asked for.
             start_failed: The engine never confirmed running.
         """
-        if stop_reason is not None:
+        if stop_reason is not None or self._server.is_stopping() is True:
             return
         if self._crash:
             kind, sentence = deployment_failures.KIND_STOPPED_UNEXPECTEDLY, SHARED_EXIT_CRASHED
@@ -6034,6 +6041,32 @@ class TaskEngine(DAPBase):
             )
         except Exception as e:
             self.debug_message(f'Failure record not written: {e}')
+
+    def _record_node_start(
+        self, control_key: Any, failed: Dict[str, Any], keys: List[str], stamp: Optional[Dict[str, Any]] = None
+    ) -> None:
+        """
+        Record, in the background, that a node of a published pipe could not start for a request (best effort).
+
+        Args:
+            control_key: The control the request came through, as the server stamped it.
+            failed: The engine's mark of the start: ``{node, text}``.
+            keys: The controls whose handed-out credentials are masked in the text.
+            stamp: The frame's ``_caller`` stamp: whose connection the node started on.
+        """
+        try:
+            control = self._server.control_by_key(control_key)
+        except Exception:
+            return
+        if getattr(control, 'deployment', None) is None:
+            return
+        from ai.account import account
+
+        text = self._said_to_people(credential_scrub.mask(str(failed.get('text') or ''), keys))
+        self._server._in_background(
+            deployment_failures.record_node_start(account, control, text, stamp if isinstance(stamp, dict) else None),
+            'record of a node that could not start',
+        )
 
     def holder_exit_text(self, default: str = '') -> str:
         """

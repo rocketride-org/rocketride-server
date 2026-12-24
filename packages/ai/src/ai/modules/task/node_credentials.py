@@ -291,6 +291,7 @@ async def _callers_account(
             same text for each, so the refusal says nothing about what the caller holds.
     """
     from ai.account.models import home_team
+    from ai.credentials.keyring import CredentialsError
 
     from .task_credentials import CredentialMissing, look_up, person_levels
 
@@ -303,7 +304,7 @@ async def _callers_account(
         return await look_up(
             node_id, decl, stored, scopes, org_id=org_id, levels=person_levels(user_id, home_team(caller), org_id)
         )
-    except CredentialMissing:
+    except (CredentialMissing, CredentialsError):
         raise _refused(*_NO_CONNECTION) from None
 
 
