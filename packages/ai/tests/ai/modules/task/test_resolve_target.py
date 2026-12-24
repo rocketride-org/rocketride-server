@@ -2871,3 +2871,24 @@ async def test_a_deleted_versions_fired_run_ends_with_the_delete(catalog, engine
 
     assert await ts.release_version_holds('org-1', 'acme.docBrain', 1) == 1
     assert fired.key not in ts._task_control
+
+
+async def test_a_firing_whose_version_is_deleted_while_it_loads_starts_no_run(
+    catalog, engines, deployments, fires, monkeypatch
+):
+    """R02-C01-01-b1: the delete lands after the firing read its version, before its run registered: nothing runs."""
+    ts = _server()
+    _publish_on_public(deployments, 1)
+    loaded = deployments.deployments_artifact
+
+    async def artifact_then_delete(org_id, project_id, version):
+        pipeline = await loaded(org_id, project_id, version)
+        await ts.release_version_holds(org_id, project_id, version)  # the delete, while the firing loads
+        return pipeline
+
+    monkeypatch.setattr(deployments, 'deployments_artifact', artifact_then_delete)
+    try:
+        await fires(ts)
+    except (TaskError, ValueError):  # Run now's caller is told; the scheduler logs its own refusal
+        pass
+    assert not [c for c in ts._task_control.values() if c.version == 1]

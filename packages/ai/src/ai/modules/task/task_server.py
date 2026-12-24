@@ -653,7 +653,14 @@ CONNECTION_UNREACHABLE_REASON = 'connection no longer reachable'
 #: The reasons a run is taken away from its callers (``_revoked_cause`` says each): an open pipe of the run is told
 #: why on its later frames (``TaskServer.refuse_cut_pipe``)
 WITHDRAWN_REASONS = frozenset(
-    {'unpublished', CONST_DELETED_REASON, CONSENT_REVOKED_REASON, PUBLISHER_LEFT, CONNECTION_UNREACHABLE_REASON}
+    {
+        'unpublished',
+        CONST_DELETED_REASON,
+        CONSENT_REVOKED_REASON,
+        PUBLISHER_LEFT,
+        CONNECTION_UNREACHABLE_REASON,
+        VERSION_DELETED_REASON,
+    }
 )
 
 
@@ -6499,7 +6506,7 @@ class TaskServer(DAPBase):
             )
         elif topic == TOPIC_HOLDS_RELEASE_VERSION:
             # A delete is final: no state is read again, a late or repeated message releases nothing that should stay
-            if not payload['version'].isdigit():
+            if not (payload['version'].isascii() and payload['version'].isdecimal()):
                 return
             what = f'{payload["project_id"]} v{payload["version"]}'
             work = self.release_version_holds(payload['org_id'], payload['project_id'], int(payload['version']))

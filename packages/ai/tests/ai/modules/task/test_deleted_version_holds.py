@@ -108,7 +108,9 @@ async def _settle(*servers: TaskServer) -> None:
             await asyncio.gather(*pending, return_exceptions=True)
 
 
-async def _run(ts, deployment: DeploymentRef, version: int, *, pinned=False, user='user-a', instructions='v'):
+async def _run(
+    ts, deployment: DeploymentRef, version: int, *, pinned=False, user='user-a', instructions='v', deployment_epoch=None
+):
     """A run of ``version`` of ``deployment``'s pipeline, as a call by name (or by ``:<version>``) starts one."""
     owner_kind = 'user' if deployment.team_id.startswith('=user/') else 'team'
     pipeline = _pipeline(project_id=deployment.project_id.split('.', 1)[1], instructions=[f'{instructions}{version}'])
@@ -125,6 +127,7 @@ async def _run(ts, deployment: DeploymentRef, version: int, *, pinned=False, use
         rung={'user': 'me', 'team': 'team'}[owner_kind],
         version=version,
         pinned=pinned,
+        deployment_epoch=deployment_epoch,
     )
     control = ts._task_control[result['token']]
     assert (control.version, control.deployment) == (version, deployment)
@@ -209,21 +212,21 @@ async def test_a_second_delete_message_releases_nothing_more_and_raises_nothing(
 
 
 async def test_a_run_of_the_version_whose_start_read_it_before_the_delete_is_refused_at_registration(catalog, engines):
-    """Its start read the version before the delete: it registers after it, and is refused, saying why."""
+    """Its start read the version before the delete and registers after it: refused there, saying why; nothing runs."""
     ts = _server()
     await ts.release_version_holds('org-1', NAME, 1)
     stamp = ts._version_deleted[('org-1', NAME, 1)]
-    late = await _run(ts, TEAM, 1)
-    late_after = await _run(ts, TEAM2, 2, user='user-b')
 
-    # Read before the stamp: refused; read after it: a start of the deleted version is not this check's to refuse
-    assert ts._revoked_after(late, stamp - 1) == VERSION_DELETED_REASON
-    assert ts._revoked_after(late, stamp) is None
-    assert ts._revoked_after(late_after, stamp - 1) is None
     with pytest.raises(TaskError) as refused:
-        ts._refuse_if_revoked(late, stamp - 1)
+        await _run(ts, TEAM, 1, deployment_epoch=stamp - 1)
     assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, VERSION_DELETED_REASON)
-    assert str(refused.value) == (f'The version of {late.address!r} the run started from was deleted while it started')
+    assert str(refused.value).startswith("The version of 'acme.docBrain")
+    assert str(refused.value).endswith('the run started from was deleted while it started')
+    assert not list(ts._task_control.values())
+
+    # Another version read at the same moment registers: the delete was of version 1 alone
+    other = await _run(ts, TEAM, 2, deployment_epoch=stamp - 1)
+    assert other.live and ts._revoked_after(other, stamp - 1) is None
 
 
 async def test_a_run_the_release_could_not_end_is_refused_on_its_next_request(catalog, engines):
@@ -289,7 +292,7 @@ async def test_the_processs_own_message_does_not_release_twice(catalog, engines)
     assert calls == [('org-1', NAME, 1)]
 
 
-@pytest.mark.parametrize('version', ['1x', '-1', ' 1'])
+@pytest.mark.parametrize('version', ['1x', '-1', ' 1', '\u00b2'])
 async def test_a_message_whose_version_is_no_number_releases_nothing(catalog, engines, bus, version):
     """The bus checks the fields are strings; the version must also be a number, or the message is dropped."""
     b = await _process()
@@ -300,6 +303,10 @@ async def test_a_message_whose_version_is_no_number_releases_nothing(catalog, en
     await _settle(b)
     assert b._task_control[run.key] is run
     assert not b._version_deleted
+    # Dropped where it is read, before anything turns it into a number
+    b._apply_bus_release(TOPIC_HOLDS_RELEASE_VERSION, {'org_id': 'org-1', 'project_id': NAME, 'version': version})
+    await _settle(b)
+    assert b._task_control[run.key] is run
 
 
 async def test_a_release_with_no_task_server_is_still_published(bus):

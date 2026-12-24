@@ -62,7 +62,7 @@
 import asyncio
 import json
 import sys
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from rocketlib import debug
 
@@ -1270,20 +1270,23 @@ class DeployCommands(_DeployBase):
         sibling content dir, the registry entry — leaving the history's
         deploy line plus a delete line; the number is never reused.
 
-        Every run of the deleted version then ends, in every server process
-        (``release_version_holds``): one a call named ``:<version>`` for, a
-        caller's run still on it after a newer version was published, one
-        Run now or a schedule started. Nothing pins the version, so no
-        published name stops answering; a call by name looks its rung up
-        again. A delete whose files could not all be removed after the
-        registry let the version go still ends them: the version is gone.
-
         Permission: the deploy permission on the artifact's org, i.e. the
         gate ``add`` applies — ``task.control`` on at least one membership
         team (an org admin holds it on every team). Deleting is destructive
         for every rung that could later be pointed at the version, so the
         org-open posture the app add verb takes is deliberately NOT enough
         here.
+
+        Every pipe run of the deleted version then ends, in every server
+        process (``release_version_holds``), as a disable ends a
+        publication's: one a call named ``:<version>`` for, a caller's run
+        still on it after a newer version was published, one Run now or a
+        schedule started. A run an app started of a pipe its version ships
+        (by reference) is the app's, as on a disable, and goes on. Nothing
+        pins the version, so no published name stops answering; a call by
+        name looks its rung up again. A delete whose files could not all be
+        removed after the registry let the version go still ends them: the
+        version is gone.
         """
         project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
@@ -1292,18 +1295,23 @@ class DeployCommands(_DeployBase):
         if not self._teams_with('task.control'):
             raise PermissionError("Permission 'task.control' denied")
         org_id = self._org_id()
-        # The org and the actor of one session: the delete is the first
-        # await, so the audit row names who deleted, never a session that
-        # replaced theirs meanwhile, and that session gets no reply
+        # The org and the actor of one session, before the first await, so
+        # the audit row names who deleted, never a session that replaced
+        # theirs meanwhile, and that session gets no reply
         standing, actor = self._session_snapshot()
 
+        # The versions before the delete: a failed delete ended the version only when the registry listed it before
+        # and no longer does (a version that was never there is refused, and ends no run)
+        before = await self._listed_versions(org_id, project_id, version)
         try:
             body = await account.deployments_delete_version(org_id, project_id, version, actor)
         except Exception:
             # Refused (a pin, a review, a build), or its files failed after the registry let the version go: only the
-            # second ended the version, and the registry no longer lists it then
-            if await self._version_gone(org_id, project_id, version):
-                await release_version_holds(self._server, org_id, project_id, version)
+            # second ended the version
+            if before is not None and version in before:
+                after = await self._listed_versions(org_id, project_id, version)
+                if after is not None and version not in after:
+                    await release_version_holds(self._server, org_id, project_id, version)
             raise
         # Its runs end before anyone is told, as a disable's and a remove's do
         await release_version_holds(self._server, org_id, project_id, version)
@@ -1321,25 +1329,25 @@ class DeployCommands(_DeployBase):
         body = {**body, 'orgId': org_id}
         return self.build_response(request, body=body)
 
-    async def _version_gone(self, org_id: str, project_id: str, version: int) -> bool:
+    async def _listed_versions(self, org_id: str, project_id: str, version: int) -> Optional[Set[Any]]:
         """
-        Whether the registry no longer lists ``version`` of ``project_id``: a delete that failed after its commit.
+        The versions the registry lists of ``project_id``, around a delete of ``version``.
 
         Args:
             org_id: The pipeline's org.
             project_id: Its registry name.
-            version: The version a delete failed on.
+            version: The version being deleted (for the log line).
 
         Returns:
-            True when the registry's versions were read and ``version`` is not among them; False when it is, or when
-            they could not be read (nothing is ended on a guess).
+            The listed version numbers, or None when they could not be read (a failed delete then ends nothing on a
+            guess).
         """
         try:
             rows = await account.deployments_versions(org_id, project_id)
         except Exception as e:  # noqa: BLE001 - an unreadable registry ends no run
-            debug(f'[DEPLOY] {project_id} v{version}: the versions could not be read after a failed delete: {e}')
-            return False
-        return version not in {row.get('version') for row in rows or [] if isinstance(row, dict)}
+            debug(f'[DEPLOY] {project_id} v{version}: the versions could not be read around a delete: {e}')
+            return None
+        return {row.get('version') for row in rows or [] if isinstance(row, dict)}
 
     # =========================================================================
     # READS

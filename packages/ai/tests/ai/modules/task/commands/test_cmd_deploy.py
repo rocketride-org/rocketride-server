@@ -1369,6 +1369,7 @@ class TestReads:
             debug_out=False,
             listing=None,
             version=None,
+            deployment_epoch=None,
         ):
             dispatched.update(
                 pipeline=pipeline,
@@ -1376,6 +1377,7 @@ class TestReads:
                 deployment=deployment,
                 trigger=trigger,
                 version=version,
+                deployment_epoch=deployment_epoch,
                 ttl=ttl,
                 trace_level=trace_level,
                 debug_out=debug_out,
@@ -1439,6 +1441,8 @@ class TestReads:
         # The run records the version it starts: a call by name after a newer version is published finds it a run of
         # version 1, never one that serves no version (on @public the caller's own run and the fired one are one run)
         assert dispatched['version'] == 1
+        # When it read the deployment, as the scheduler passes it: a disable or delete after the read refuses the run
+        assert isinstance(dispatched['deployment_epoch'], float)
         # The run carries the listing of the version it starts, not another version's
         assert (dispatched['listing'].mode, dispatched['listing'].plan) == ('subscription', 'Pro')
         assert dispatched['pipeline']['source'] == 'webhook_1'
@@ -2587,27 +2591,37 @@ class TestDelete:
         released = AsyncMock()
         monkeypatch.setattr('ai.modules.task.commands.cmd_deploy.release_version_holds', released)
         account_stub.deployments_delete_version = AsyncMock(side_effect=StorageError('files left behind'))
-        account_stub.deployments_versions = AsyncMock(return_value=[{'version': 1}, {'version': 3}])
+        account_stub.deployments_versions = AsyncMock(
+            side_effect=[[{'version': 1}, {'version': 2}, {'version': 3}], [{'version': 1}, {'version': 3}]]
+        )
         conn = _make_conn(_account_info())
         with pytest.raises(StorageError, match='files left behind'):
             await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
         assert released.await_args.args == (conn._server, 'org-1', 'acme.proj-1', 2)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('listed', ['still listed', 'unreadable'])
+    @pytest.mark.parametrize(
+        'listed',
+        [
+            pytest.param(([2], [2]), id='still listed'),
+            pytest.param(([1, 3], [1, 3]), id='never listed'),
+            pytest.param((ConnectionError('away'), [1, 3]), id='unreadable before'),
+            pytest.param(([2], ConnectionError('away')), id='unreadable after'),
+        ],
+    )
     async def test_a_refused_delete_ends_no_run(self, account_stub, monkeypatch, listed):
-        # Refused (a pin, a review, a build), the version stays and so do its runs; a registry that cannot be read
-        # ends nothing on a guess
+        # Refused (a pin, a review, a build, a version that was never there), the version's runs stay; a registry that
+        # cannot be read ends nothing on a guess
+        from ai.account.store import StorageError
+
         released = AsyncMock()
         monkeypatch.setattr('ai.modules.task.commands.cmd_deploy.release_version_holds', released)
-        account_stub.deployments_delete_version = AsyncMock(side_effect=ValueError('acme.proj-1 v2 is in review'))
-        account_stub.deployments_versions = (
-            AsyncMock(return_value=[{'version': 2}])
-            if listed == 'still listed'
-            else AsyncMock(side_effect=ConnectionError('away'))
+        account_stub.deployments_delete_version = AsyncMock(side_effect=StorageError('acme.proj-1 v2 is refused'))
+        account_stub.deployments_versions = AsyncMock(
+            side_effect=[r if isinstance(r, Exception) else [{'version': v} for v in r] for r in listed]
         )
         conn = _make_conn(_account_info())
-        with pytest.raises(ValueError, match='is in review'):
+        with pytest.raises(StorageError, match='is refused'):
             await conn._deploy_delete({}, {'projectId': 'proj-1', 'version': 2})
         released.assert_not_awaited()
 

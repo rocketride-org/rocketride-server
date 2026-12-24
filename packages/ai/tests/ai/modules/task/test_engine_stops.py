@@ -35,12 +35,14 @@ import pytest
 
 from ai.modules.task import task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
+from ai.modules.task.task_control import DeploymentRef
 from ai.modules.task.task_engine import SHARED_EXIT_CRASHED, TaskEngine
 from ai.modules.task.task_server import (
     CONNECTION_UNREACHABLE_REASON,
     CONSENT_REVOKED_REASON,
     CONST_DELETED_REASON,
     PUBLISHER_LEFT,
+    VERSION_DELETED_REASON,
     _revoked_cause,
 )
 from ai.modules.task.types import TaskError, TaskPermissionDenied
@@ -269,7 +271,14 @@ def _not_yours(error):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'reason',
-    ['unpublished', CONST_DELETED_REASON, CONSENT_REVOKED_REASON, PUBLISHER_LEFT, CONNECTION_UNREACHABLE_REASON],
+    [
+        'unpublished',
+        CONST_DELETED_REASON,
+        CONSENT_REVOKED_REASON,
+        PUBLISHER_LEFT,
+        CONNECTION_UNREACHABLE_REASON,
+        VERSION_DELETED_REASON,
+    ],
 )
 @pytest.mark.parametrize('subcommand', ['write', 'close'])
 async def test_every_later_frame_of_a_pipe_whose_run_was_withdrawn_is_told_why(
@@ -288,6 +297,35 @@ async def test_every_later_frame_of_a_pipe_whose_run_was_withdrawn_is_told_why(
         assert (told.reason, told.address) == (reason, control.address)
         assert str(told).startswith(_revoked_cause(reason, control.address))
         assert told.wire_fields() == {'mayHaveRun': True}
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_open_on_a_run_of_a_deleted_version_is_told_the_version_was_deleted(catalog, engines, answering):
+    """Before: the delete's pass ended the run, and the pipe's next frame was told it was not the caller's."""
+    ts = _server()
+    pipeline = _pipeline()
+    result = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        owner_kind='user',
+        rung='me',
+        developer_id='acme',
+        deployment=DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id=pipeline['project_id']),
+        caller_id='user-a',
+        version=1,
+    )
+    control = ts._task_control[result['token']]
+    conn = await _opened(ts, control)
+
+    assert await ts.release_version_holds('org-1', pipeline['project_id'], 1) == 1
+
+    told = await _frame(conn, control)
+    assert (told.code, told.reason) == (TaskError.ENGINE_UNAVAILABLE, VERSION_DELETED_REASON)
+    assert told.wire_fields() == {'mayHaveRun': True}
 
 
 @pytest.mark.asyncio
