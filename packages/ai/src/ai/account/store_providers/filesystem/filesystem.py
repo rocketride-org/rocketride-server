@@ -3,6 +3,8 @@
 import aiofiles
 import aiofiles.os
 import asyncio
+import contextlib
+import contextvars
 import errno
 import hashlib
 import os
@@ -61,6 +63,12 @@ _STALE_TEMPORARY_SECONDS = 60 * 60
 #: or deleted through the file API.
 _LOCK_DIR = '.rr-locks'
 
+# Bounded lock-stripe count under ``_LOCK_DIR``: mapping every store path onto a
+# fixed pool of lock files prevents unbounded inode/directory growth across file
+# deletions while preserving cross-process mutual exclusion without ever
+# unlinking an active lock file under a waiter.
+_LOCK_STRIPES = 128
+
 
 def _read_umask() -> int:
     """The process's umask, read once at import (os.umask can only be read by setting it)."""
@@ -86,6 +94,14 @@ _REPLACE_RETRY_SECONDS = 0.025
 #: reader, so a refusal (a sticky directory over another user's file) is the
 #: write's failure, and the target keeps its old content.
 _A_READER_REFUSES_A_REPLACE = os.name == 'nt'
+
+#: The Windows refusals of a removal that pass on their own (``WinError``): access denied (5) for an entry another
+#: delete of the same tree is removing (delete pending), a sharing violation (32) while a scanner holds it open,
+#: and a folder not empty (145) while a file in it is still pending. ``delete_tree`` tries such an entry again,
+#: ``_DELETE_RETRIES`` times ``_DELETE_RETRY_SECONDS`` apart, and an entry gone meanwhile counts as removed
+_PASSING_DELETE_REFUSALS = frozenset({5, 32, 145})
+_DELETE_RETRIES = 20
+_DELETE_RETRY_SECONDS = 0.025
 
 
 def _is_temporary(path: Path) -> bool:
@@ -162,6 +178,22 @@ def _is_within(folder: str, real_root: str) -> bool:
         return False
 
 
+# Context flag allowing the server boot path (_require_store) to defer launching
+# FilesystemStore's background temporary sweep until after Uvicorn binds its sockets,
+# avoiding GIL contention during startup without changing Store.instance()'s signature.
+_DEFER_SWEEP: contextvars.ContextVar[bool] = contextvars.ContextVar('fs_store_defer_sweep', default=False)
+
+
+@contextlib.contextmanager
+def defer_startup_sweep():
+    """Defer FilesystemStore's start-up sweep thread until ``start_sweep()`` is called."""
+    token = _DEFER_SWEEP.set(True)
+    try:
+        yield
+    finally:
+        _DEFER_SWEEP.reset(token)
+
+
 def _sweep_stale_temporaries(root: Path) -> int:
     """
     Remove the temporaries a crash left under the store's root: the start-up sweep, run once on a worker thread.
@@ -171,9 +203,9 @@ def _sweep_stale_temporaries(root: Path) -> int:
     the only whole copy of a write's new content. The lock folder (``_LOCK_DIR``) is not walked. A file that cannot
     be removed is logged and left; nothing here raises.
 
-    The sweep stays inside the root's own tree: it never descends a symlink or a Windows junction
-    (``_is_link_or_junction``; ``os.walk`` follows junctions before Python 3.12), and before removing a temporary
-    it checks that the temporary's folder, its links resolved, is under the root (``_is_within``).
+    The sweep stays inside the root's own tree: it walks with ``os.scandir`` and never descends a symlink or a
+    Windows junction (``entry.is_symlink``, ``entry.is_junction`` / ``_is_link_or_junction``), and before removing
+    a temporary it checks that the temporary's folder, its links resolved, is under the root (``_is_within``).
 
     Args:
         root: The store's root (its canonical spelling).
@@ -188,37 +220,60 @@ def _sweep_stale_temporaries(root: Path) -> int:
         cutoff = time.time() - _STALE_TEMPORARY_SECONDS
         top = str(root)
         real_root = os.path.realpath(top)
-        for folder, folders, names in os.walk(top, followlinks=False):
-            # The lock folder holds only lock files, and is not the store's to sweep; a link or junction can lead
-            # out of the root, so it is never descended
-            folders[:] = [
-                name
-                for name in folders
-                if not (folder == top and name == _LOCK_DIR) and not _is_link_or_junction(os.path.join(folder, name))
-            ]
+        is_windows = os.name == 'nt'
+        min_tmp_len = len(_CREATE_PREFIX) + len(_CREATE_SUFFIX)
+        stack = [top]
+        while stack:
+            folder = stack.pop()
             inside = None
-            for name in names:
-                if not _is_temporary(Path(name)) or _is_kept(name):
-                    continue
-                path = os.path.join(folder, name)
-                relative = Path(path).relative_to(root).as_posix()
-                try:
-                    if os.stat(path, follow_symlinks=False).st_mtime > cutoff:
-                        continue
-                    # Checked once per folder, and only when it holds a stale temporary
-                    if inside is None:
-                        inside = _is_within(folder, real_root)
-                    if not inside:
-                        continue
-                    os.unlink(path)
-                except FileNotFoundError:
-                    # Finished or removed meanwhile: nothing to sweep
-                    continue
-                except OSError as e:
-                    warning(f'FilesystemStore: could not remove the stale temporary {relative}: {e}')
-                    continue
-                removed += 1
-                warning(f'FilesystemStore: removed the stale temporary {relative} (a write a crash left unfinished)')
+            try:
+                with os.scandir(folder) as it:
+                    for entry in it:
+                        name = entry.name
+                        try:
+                            if entry.is_symlink() or (is_windows and getattr(entry, 'is_junction', lambda: False)()):
+                                continue
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if is_dir:
+                            # The lock folder holds only lock files; on Windows reparse points must not be descended
+                            if folder == top and name == _LOCK_DIR:
+                                continue
+                            if is_windows and _is_link_or_junction(entry.path):
+                                continue
+                            stack.append(entry.path)
+                            continue
+                        if (
+                            not name.startswith(_CREATE_PREFIX)
+                            or not name.endswith(_CREATE_SUFFIX)
+                            or len(name) <= min_tmp_len
+                            or name.startswith(_KEPT_PREFIX)
+                        ):
+                            continue
+                        path = entry.path
+                        relative = Path(path).relative_to(root).as_posix()
+                        try:
+                            if entry.stat(follow_symlinks=False).st_mtime > cutoff:
+                                continue
+                            # Checked once per folder, and only when it holds a stale temporary
+                            if inside is None:
+                                inside = _is_within(folder, real_root)
+                            if not inside:
+                                continue
+                            os.unlink(path)
+                        except FileNotFoundError:
+                            # Finished or removed meanwhile: nothing to sweep
+                            continue
+                        except OSError as e:
+                            warning(f'FilesystemStore: could not remove the stale temporary {relative}: {e}')
+                            continue
+                        removed += 1
+                        warning(
+                            f'FilesystemStore: removed the stale temporary {relative} (a write a crash left unfinished)'
+                        )
+            except OSError:
+                continue
     except Exception as e:
         warning(f'FilesystemStore: the sweep of stale temporaries under {root} stopped: {e}')
     return removed
@@ -847,6 +902,25 @@ def _os_path(path: Path) -> Path:
     return Path('\\\\?\\' + text)
 
 
+def _run_with_lock(lock_path: Path, shared: bool, fn, filename: str = ''):
+    """Acquire ``lock_path``, run ``fn()``, and release/close in one blocking unit.
+
+    Keeping acquire, I/O, and release on the same worker thread prevents
+    ThreadPoolExecutor starvation deadlocks when concurrent tasks share a
+    lock stripe. The wait is bounded (``_lock_blocking``: ``_LOCK_WAIT_SECONDS``);
+    ``filename`` is named in the timeout warning.
+    """
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        _lock_blocking(lock_fd, shared=shared, filename=filename)
+        try:
+            return fn()
+        finally:
+            _unlock_blocking(lock_fd)
+    finally:
+        os.close(lock_fd)
+
+
 class FilesystemStore(IStore):
     """
     Filesystem storage implementation.
@@ -863,21 +937,29 @@ class FilesystemStore(IStore):
     # rules, ``_get_full_path``): ``report.`` opens ``report`` there, while Linux and macOS open ``report.`` itself
     drops_trailing_dots = os.name == 'nt'
 
+    # Non-conditional writers (write_object, close_write, move_file) bypass the file lock used by
+    # write_object_if_version; delete_file takes that same exclusive lock.
+    atomic_conditional_writes = False
+    atomic_conditional_delete = True
+
     # =========================================================================
     # Initialization
     # =========================================================================
 
-    def __init__(self, url: str, secret_key: str = None):
+    def __init__(self, url: str, secret_key: str = None, *, defer_sweep: Optional[bool] = None):
         """
         Initialize filesystem storage, and start the sweep of the temporaries a crash left under its root.
 
         The sweep (``_sweep_stale_temporaries``) runs on a daemon thread of its own, so a large store does not hold
         up the start; it removes only temporaries ``_STALE_TEMPORARY_SECONDS`` old or more, never a kept one, and
-        logs what it removes or fails to remove. ``_sweeper`` is that thread.
+        logs what it removes or fails to remove. ``_sweeper`` is that thread. When ``defer_sweep`` is true (or
+        inside :func:`defer_startup_sweep`), the thread is created but not started until :meth:`start_sweep` is
+        called (e.g. once the server has bound its listening sockets).
 
         Args:
             url: ``filesystem://<root>``.
             secret_key: Passed to the base store.
+            defer_sweep: Whether to defer starting ``_sweeper`` until :meth:`start_sweep`.
 
         Raises:
             ValueError: If the URL is not a filesystem URL.
@@ -900,13 +982,25 @@ class FilesystemStore(IStore):
         self._root_missing_logged = False
 
         # The start-up sweep of stale temporaries, off the caller's thread
+        self._sweep_lock = threading.Lock()
+        self._sweep_started = False
         self._sweeper = threading.Thread(
             target=_sweep_stale_temporaries,
             args=(self._root_path,),
             name='FilesystemStore-sweep',
             daemon=True,
         )
-        self._sweeper.start()
+        should_defer = _DEFER_SWEEP.get() if defer_sweep is None else defer_sweep
+        if not should_defer:
+            self.start_sweep()
+
+    def start_sweep(self) -> None:
+        """Start the background stale-temporary sweep if it has not been started yet."""
+        with self._sweep_lock:
+            if self._sweep_started:
+                return
+            self._sweeper.start()
+            self._sweep_started = True
 
     # =========================================================================
     # Public Methods (IStore Interface Implementation)
@@ -1067,6 +1161,34 @@ class FilesystemStore(IStore):
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 
+    async def append_file(self, filename: str, data: str) -> None:
+        """Append UTF-8 text to a file under its exclusive lock without rewriting existing bytes."""
+        try:
+            self._ensure_root(create=True)
+            full_path = self._get_full_path(filename)
+            lock_path = self._lock_path(full_path)
+            payload = data.encode('utf-8')
+
+            def _append() -> None:
+                _mkdir_under_root(self._root_path, full_path.parent)
+                with open(full_path, 'ab') as f:
+                    start_pos = f.tell()
+                    try:
+                        f.write(payload)
+                        f.flush()
+                    except Exception:
+                        try:
+                            f.truncate(start_pos)
+                        except OSError:
+                            pass
+                        raise
+
+            await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _append, filename))
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to append file {filename}: {e}') from e
+
     async def read_file(self, filename: str) -> str:
         """
         Read data from file.
@@ -1079,7 +1201,6 @@ class FilesystemStore(IStore):
         try:
             self._ensure_root()
             full_path = self._get_full_path(filename)
-
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
 
@@ -1091,27 +1212,19 @@ class FilesystemStore(IStore):
                     self._ensure_root()
                     raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            # Create lock file for this resource
+            # Windows: a conditional write can fall back to an in-place copy past a reader, so read under the
+            # path's shared lock
             lock_path = self._lock_path(full_path)
 
-            # Ensure parent directory exists
-            _mkdir_under_root(self._root_path, full_path.parent)
+            def _read() -> str:
+                try:
+                    with open(full_path, 'r', encoding='utf-8', opener=_READ_OPENER) as f:
+                        return f.read()
+                except FileNotFoundError:
+                    self._ensure_root()
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
-            try:
-                # Acquire shared lock (allows multiple concurrent reads)
-                await self._acquire_lock(lock_fd, shared=True, filename=filename)
-
-                # Read file while holding shared lock (on Windows sharing delete, so a replace is not held off)
-                async with _open_shared(full_path, 'r', encoding='utf-8') as f:
-                    return await f.read()
-
-            finally:
-                # Release lock
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read, filename)
 
         except StorageError:
             raise
@@ -1127,36 +1240,21 @@ class FilesystemStore(IStore):
         try:
             self._ensure_root()
             full_path = self._get_full_path(filename)
-
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
-
-            # Create lock file for this resource
             lock_path = self._lock_path(full_path)
 
-            # Ensure parent directory exists
-            _mkdir_under_root(self._root_path, full_path.parent)
+            def _read_meta() -> tuple:
+                try:
+                    with open(full_path, 'r', encoding='utf-8', opener=_READ_OPENER) as f:
+                        content = f.read()
+                        mtime = os.fstat(f.fileno()).st_mtime
+                    return (content, str(mtime))
+                except FileNotFoundError:
+                    self._ensure_root()
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
 
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
-            try:
-                # Acquire shared lock (allows multiple concurrent reads)
-                await self._acquire_lock(lock_fd, shared=True, filename=filename)
-
-                # Read file while holding shared lock; the version is the modification time of the file
-                # just read (its open descriptor), not of whatever the name points at by now: a writer
-                # that replaces the file without this lock cannot pair the old content with its version. On
-                # Windows the read shares delete, so a replace is not held off (_open_shared)
-                async with _open_shared(full_path, 'r', encoding='utf-8') as f:
-                    content = await f.read()
-                    mtime = os.fstat(f.fileno()).st_mtime
-                return (content, str(mtime))
-
-            finally:
-                # Release lock
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+            return await asyncio.to_thread(_run_with_lock, lock_path, True, _read_meta, filename)
 
         except FileNotFoundError as e:
             self._ensure_root()
@@ -1195,29 +1293,16 @@ class FilesystemStore(IStore):
         try:
             self._ensure_root(create=True)
             full_path = self._get_full_path(filename)
-
-            # Create parent directories
-            _mkdir_under_root(self._root_path, full_path.parent)
-
-            # Create lock file for this resource
             lock_path = self._lock_path(full_path)
+            payload = data.encode('utf-8')
 
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
-            try:
-                # Acquire exclusive lock (blocks until available)
-                # This makes the entire read-check-write sequence atomic
-                # Exclusive lock blocks both readers and other writers
-                await self._acquire_lock(lock_fd, shared=False, filename=filename)
-
-                # Now we have exclusive access - check version
+            def _write() -> str:
+                _mkdir_under_root(self._root_path, full_path.parent)
                 try:
                     before = full_path.stat()
                 except FileNotFoundError:
                     before = None
                 if before is not None and expected_version is not None:
-                    # Verify modification time matches expected version
                     current_mtime = str(before.st_mtime)
                     if current_mtime != expected_version:
                         raise VersionMismatchError(
@@ -1225,27 +1310,17 @@ class FilesystemStore(IStore):
                             expected_version=expected_version,
                             actual_version=current_mtime,
                         )
-
-                # Replace the file whole while holding the lock (in place past a reader that holds it, as this
-                # write always could), its version moved past the replaced one, and return that version: one
-                # blocking unit that runs to its end, so a cancel never releases the lock under a write still running
-                return await run_to_end(
-                    asyncio.to_thread(
-                        _replace_at_new_version,
-                        full_path,
-                        data.encode('utf-8'),
-                        filename,
-                        before.st_mtime_ns if before is not None else None,
-                        in_place=True,
-                        keep_mode=True,
-                        root=self._root_path,
-                    )
+                return _replace_at_new_version(
+                    full_path,
+                    payload,
+                    filename,
+                    before.st_mtime_ns if before is not None else None,
+                    in_place=True,
+                    keep_mode=True,
+                    root=self._root_path,
                 )
 
-            finally:
-                # Release lock and close file descriptor
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+            return await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _write, filename))
 
         except StorageError:
             raise
@@ -1261,45 +1336,30 @@ class FilesystemStore(IStore):
         try:
             self._ensure_root()
             full_path = self._get_full_path(filename)
-
             if not full_path.exists():
                 raise StorageNotFoundError(f'File not found: {filename}')
-
-            # Create lock file for this resource
             lock_path = self._lock_path(full_path)
 
-            # Open/create lock file
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-
-            try:
-                # Acquire exclusive lock
-                # Blocks until no readers or writers
-                await self._acquire_lock(lock_fd, shared=False, filename=filename)
-
-                # Check file still exists (might have been deleted while waiting for lock)
-                if not full_path.exists():
+            def _delete() -> None:
+                try:
+                    st = full_path.stat()
+                except FileNotFoundError:
                     self._ensure_root()
-                    raise StorageNotFoundError(f'File not found: {filename}')
-
-                # If expected_version provided, verify modification time matches
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
                 if expected_version is not None:
-                    current_mtime = str(full_path.stat().st_mtime)
+                    current_mtime = str(st.st_mtime)
                     if current_mtime != expected_version:
                         raise VersionMismatchError(
                             filename=filename,
                             expected_version=expected_version,
                             actual_version=current_mtime,
                         )
+                try:
+                    full_path.unlink()
+                except FileNotFoundError:
+                    raise StorageNotFoundError(f'File not found: {filename}') from None
 
-                # Delete file while holding lock
-                full_path.unlink()
-
-            finally:
-                # Release lock and close file descriptor. The lock file itself stays: another caller may be
-                # waiting on it, and one removed under a waiter lets a newcomer lock a new file while the
-                # waiter locks the old one, two callers inside one critical section (_lock_path)
-                await self._release_lock(lock_fd)
-                os.close(lock_fd)
+            await run_to_end(asyncio.to_thread(_run_with_lock, lock_path, False, _delete, filename))
 
         except StorageError:
             raise
@@ -1331,13 +1391,32 @@ class FilesystemStore(IStore):
             # os.walk passes over a folder that is gone by the time it is read
             count = sum(len(names) for _folder, _folders, names in os.walk(full_path))
 
-            def failed(_function: Any, path: Any, error: BaseException) -> None:
-                """Carry on past an entry that is not there any more; any other failure ends the removal."""
+            def failed(function: Any, path: Any, error: BaseException) -> None:
+                """Carry on past an entry that is not there any more; any other failure ends the removal.
+
+                On Windows another delete of the same tree, or a scanner, can refuse this one's removal of an
+                entry for a moment (``_PASSING_DELETE_REFUSALS``): the entry still reads as there (``lstat``
+                falls back to the folder's listing), so the removal is tried again, briefly, before it fails.
+                """
                 try:
                     os.lstat(path)
                 except FileNotFoundError:
                     return
-                raise error
+                if function not in (os.unlink, os.remove, os.rmdir):
+                    raise error
+                refusal = error
+                for _attempt in range(_DELETE_RETRIES):
+                    if getattr(refusal, 'winerror', None) not in _PASSING_DELETE_REFUSALS:
+                        break
+                    time.sleep(_DELETE_RETRY_SECONDS)
+                    try:
+                        function(path)
+                        return
+                    except FileNotFoundError:
+                        return
+                    except OSError as again:
+                        refusal = again
+                raise refusal
 
             shutil.rmtree(full_path, onexc=failed)
             return count
@@ -2020,8 +2099,8 @@ class FilesystemStore(IStore):
         ``write_object_if_version``, ``delete_file``) takes the same file, on every process sharing the volume.
         It lives under ``_LOCK_DIR`` at the store root, outside every user tree, so a client never sees, moves,
         reads or deletes it. A lock file is never removed: one removed while another caller waits on it would let
-        a newcomer lock a new file while the waiter locks the old one, both inside one critical section. Each is
-        an empty file, one per path a locked operation ever named.
+        a newcomer lock a new file while the waiter locks the old one, both inside one critical section. Paths hash
+        into ``_LOCK_STRIPES`` fixed empty stripe files so ``_LOCK_DIR`` stays O(1)-bounded across delete churn.
 
         Args:
             full_path: The file's canonical path (``_get_full_path``).
@@ -2037,7 +2116,8 @@ class FilesystemStore(IStore):
         relative = fold_path(full_path.relative_to(self._root_path).as_posix())
         folder = self._root_path / _LOCK_DIR
         folder.mkdir(exist_ok=True)
-        return folder / f'{hashlib.sha256(relative.encode("utf-8")).hexdigest()}.lock'
+        stripe = int.from_bytes(hashlib.sha256(relative.encode('utf-8')).digest()[:2], 'big') % _LOCK_STRIPES
+        return folder / f'stripe-{stripe:03d}.lock'
 
     def _is_lock_entry(self, item: Path) -> bool:
         """Whether a listed item is the store's lock folder or inside it (only a listing of the root can meet one)."""

@@ -119,15 +119,16 @@ Each template is a plain `.pipe` file, so the same file works everywhere:
 - **CLI**: `rocketride validate <file>.pipe`, then run it with `run.py` or your
   own SDK code as above.
 - **MCP**: a coding agent connected to the [MCP server](/connect/mcp/http) can
-  pass the file's JSON to `validate_pipeline`, then to `run_pipeline` with the
-  message as `inputs`. Add the `Anthropic` connection first;
-  `list_integrations` names the steps. `save_template` keeps a copy in your
-  account for later.
+  call `search`, then pass the file's JSON to the `validate` function with
+  `execute_read`, then to the `submit` function with `execute_write` and the
+  message as `data`. Add the `Anthropic` connection first; the `credentials.list`
+  function shows whether your runs find it. The `save_template` function keeps
+  a copy in your account for later.
 - **Deploy**: `rocketride deploy add <file>.pipe` registers the pipe as the
   next version of its project on your deployment target, the server in
   `ROCKETRIDE_DEPLOY_URI` (see [CLI Reference](/connect/cli)). Over MCP,
-  `deploy_add` does the same and needs a `name` in the pipeline. Every template
-  starts from a `chat` source, which is a request source: its callers start it,
+  the `deploy.add` function (`execute_write`) does the same and needs a `name`
+  in the pipeline. Every template starts from a `chat` source, which is a request source: its callers start it,
   so a deploy schedule refuses it. Start a deployed template from your app or
   an external scheduler.
 

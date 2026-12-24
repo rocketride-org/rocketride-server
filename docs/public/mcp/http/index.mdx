@@ -2,7 +2,7 @@
 title: HTTP MCP Server
 sidebar_position: 0
 sidebar_label: Overview
-description: The RocketRide engine has a built-in MCP server. Connect an AI assistant and it can build, validate, run, and observe pipelines and manage deployments.
+description: The RocketRide engine has a built-in MCP server. Connect an AI assistant and it can build, run and publish pipelines, run pipes others published, and work with files in your store.
 ---
 
 import { LuPlug, LuWrench, LuLayoutGrid, LuServer } from 'react-icons/lu';
@@ -11,8 +11,8 @@ import { LuPlug, LuWrench, LuLayoutGrid, LuServer } from 'react-icons/lu';
 
 The RocketRide engine has a built-in MCP server: nothing to install, nothing to
 run. Connect an AI assistant to it and the assistant can **build, validate, run,
-and observe** RocketRide pipelines, manage deployments, and read your account
-file store.
+and observe** RocketRide pipelines, run pipes that you or others published,
+manage deployments, and work with files in your store.
 
 RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale.
 
@@ -24,7 +24,8 @@ https://api.rocketride.ai/mcp
 
 Self-hosted engines serve the same endpoint automatically at
 `http://<host>:5565/mcp` as soon as the engine is up (see
-[Self-hosting](/connect/mcp/http/self-hosting)).
+[Self-hosting](/connect/mcp/http/self-hosting)). They have the same tools, and
+`search` there matches keywords only.
 
 ## Authentication
 
@@ -45,44 +46,55 @@ for each client are on [Connect a client](/connect/mcp/http/connect).
 The commands for Claude Code, Cursor and Codex, with the API key from your
 shell, are on the [coding-agents start page](/quickstart/coding-agents#connect-to-the-hosted-mcp-server),
 which also covers a local engine, the CLI and the SDKs. Ask the agent "Which
-RocketRide components can I use?" to check: it should call `list_components`.
+RocketRide components can I use?" to check. It should call `search`, then
+`execute_read` with the `list_components` function.
 
 Then ask it to build an agent, for example: "Build a RocketRide pipeline with an agent
 that answers support tickets with Claude, then validate it and run it." The agent
-writes the `.pipe` file, checks it with `validate_pipeline` and runs it with
-`run_pipeline`. The model node names its connection in its config (`"connection": "Anthropic"`, the type's standard name), so running it needs an Anthropic connection by that name in Settings > Agent Connections: yours, your home team's or your workspace's. The agent can call `list_integrations` to check it and get the setup steps.
-When the name finds no connection, `validate_pipeline` reports it in `credentials`
+writes the `.pipe` file, checks it with the `validate` function and runs it with
+`submit`. The model node names its connection in its config (`"connection": "Anthropic"`, the type's standard name), so running it needs an Anthropic connection by that name in Settings > Agent Connections: yours, your home team's or your workspace's. The agent can call `describe_component` on the model node to check it and get the setup steps.
+When the name finds no connection, `validate` reports it in `credentials`
 with its reason; after you add the connection in Settings, the agent validates
-again before it calls `run_pipeline`.
+again before it runs the pipeline.
 To start from a tested agent instead, see
 [Agent Templates](/examples/agent-templates).
 
 ## What you can do
 
-The server exposes 33 tools (32 on an engine that is not bound to localhost, where `send_files` is not offered), organized by capability — the full parameter-level
-reference is on [Tools](/connect/mcp/http/tools):
+The server has five tools. The full reference is on [Tools](/connect/mcp/http/tools).
 
-| Capability | Tools |
+| Tool | What it does |
 | --- | --- |
-| [Discover components](/connect/mcp/http/tools#discover-components) | `list_components`, `describe_component`, `resolve_config`, `list_integrations` |
-| [Author pipelines](/connect/mcp/http/tools#author-pipelines) | `validate_pipeline`, `describe_pipeline`, `scaffold_node`, `save_template`, `load_template` |
-| [Run pipelines](/connect/mcp/http/tools#run-pipelines) | `run_pipeline`, `run_dropper_pipe`, `send_data`, `send_files`, `terminate` |
-| [Watch what's running](/connect/mcp/http/tools#watch-whats-running) | `monitor`, `list_running_pipelines` |
-| [Read the file store](/connect/mcp/http/tools#read-the-file-store) | `store_read`, `store_list`, `store_stat`, `store_get_url` |
-| [Manage deployments](/connect/mcp/http/tools#manage-deployments) | `deploy_add`, `deploy_list`, `deploy_status`, `deploy_versions`, `deploy_to_team`, `deploy_set_schedule`, `deploy_enable`, `deploy_disable`, `deploy_remove` |
-| [Replay past runs](/connect/mcp/http/tools#replay-past-runs) | `log_chapters`, `log_read`, `log_traces`, `log_trace` |
+| `search` | Finds the RocketRide function or published pipe for a task, and says which execute tool runs it. |
+| `execute_read` | Runs functions and pipes that only read: components, runs, logs, files, deployments, account. |
+| `execute_write` | Runs functions and pipes that change something: runs, files, templates, deployments, schedules. |
+| `execute_destructive` | Runs functions and pipes that delete or can't be undone. The server asks you first, in apps that can show its question. |
+| `upload_file` | Saves a file of up to 500 MB to your store, by `curl`, the file dropper, or the app itself. |
 
-Two things to know when working with the tools:
+The execute tools reach 120 RocketRide functions in eight groups, such as `files`,
+`deploying` and `watching`. They also run published pipes by address, with text, files from
+your store, and the parameters each pipe lets a model set.
 
-- **Pipelines travel inline.** No tool accepts a pipeline filepath — a client
-  that has a `.pipe` file reads it itself and sends the JSON.
-- **Files come in over a separate channel.** `run_dropper_pipe` returns an
-  `upload_url` for programmatic uploads and a `dropper_url` — a browser page
-  where a person can drag and drop files into the running pipeline.
+Things to know when working with the tools:
+
+- **Search first.** The assistant calls `search` with a few words about the task. Each
+  result names the execute tool and the arguments to call it with.
+- **The server asks before risky calls.** Destructive calls, and changes that reach your
+  whole organization (`@org`) or everyone (`@public`), ask you first in apps that can show
+  the question. In other apps, the app's own approval prompt is the check.
+- **Files go to your store first.** `upload_file` returns a one-time link, or the app sends
+  the file itself. A published pipe then takes the file by its path.
+- **Long runs keep going.** A pipe still running after 45 seconds answers "running". The
+  assistant checks it with `monitor` and reads the output from your store. Apps with MCP
+  tasks follow a task instead.
+- **Pipelines travel inline.** No function reads a pipeline from a file path on the engine.
+  A client with a `.pipe` file reads it itself and sends the JSON.
 
 ## Example prompts
 
 > Build and run a pipeline that summarizes the PDFs I upload.
+
+> Find a published pipe that extracts tables from invoices and run it on invoice.pdf.
 
 > Which components can I use right now without setting up any credentials?
 
@@ -92,20 +104,24 @@ Two things to know when working with the tools:
 
 ## Security model
 
-- **Inline-only pipelines** — no tool accepts a server-local pipeline path, so
-  a caller can never make the engine read pipeline definitions off its own
-  disk.
-- **Store-scoped reads** — the four `store_*` tools resolve paths through your
-  account's file store on the engine, nothing else. (`send_files` reads paths
-  on the engine host, so only a loopback-bound local engine offers it — see
-  its [reference entry](/connect/mcp/http/tools#send_files).)
-- **Credential names, never values** — integration-readiness tools report which
-  connection a node needs and whether you have one; a secret never transits MCP.
-- **Audience-enforced OAuth** — tokens must be minted for this resource;
-  task-scoped keys and PKCE codes are rejected outright.
-- **Per-caller identity** — every request acts as the account behind the
-  presented credential; tools see that caller's own store, deployments, and
-  environment.
+- **Inline-only pipelines.** No function accepts a pipeline path on the
+  engine, so a caller can never make the engine read pipeline definitions off
+  its own disk.
+- **Store-scoped files.** The `fs_*` functions and `upload_file` work on your
+  account's file store on the engine, nothing else. `send_files` takes paths
+  in your account's file store, never paths on the engine host.
+- **Credential names, never values.** Connection functions report which
+  connections exist. The values never transit MCP.
+- **Each tool runs only its kind.** Read, write and destructive functions and
+  pipes each run through their own execute tool, so apps can treat the
+  destructive tool more strictly.
+- **Untrusted content is marked.** Results that hold file contents, logs,
+  pipeline outputs or other people's text tell the model to treat it as data.
+- **Audience-enforced OAuth.** Tokens must be minted for this resource.
+  Task-scoped keys and PKCE codes are rejected outright.
+- **Per-caller identity.** Every request acts as the account behind the
+  presented credential. Calls see that caller's own store, runs, deployments
+  and environment.
 
 ## Explore
 
@@ -118,12 +134,12 @@ Two things to know when working with the tools:
 
 <a className="rr-side-card" href="/connect/mcp/http/tools/">
   <span className="rr-side-card__head"><LuWrench className="rr-card-icon" /><span className="rr-side-card__title">Tools</span></span>
-  <span className="rr-side-card__body">All 33 tools with parameters, return shapes, and the error contract.</span>
+  <span className="rr-side-card__body">The five tools, the functions they run, published pipes, uploads, long runs and the error contract.</span>
 </a>
 
 <a className="rr-side-card" href="/connect/mcp/http/resources-and-widgets/">
   <span className="rr-side-card__head"><LuLayoutGrid className="rr-card-icon" /><span className="rr-side-card__title">Resources &amp; Widgets</span></span>
-  <span className="rr-side-card__body">Live MCP resources and the interactive widgets rendered in MCP Apps hosts.</span>
+  <span className="rr-side-card__body">Live MCP resources and the file dropper widget for MCP Apps hosts.</span>
 </a>
 
 <a className="rr-side-card" href="/connect/mcp/http/self-hosting/">

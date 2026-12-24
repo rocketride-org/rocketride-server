@@ -129,12 +129,17 @@ def _view_of(component: Mapping[str, Any]):
 # ==== The map ====================================================================
 
 
+#: Maximum number of parameter errors returned by ``validate_parameters`` before truncating.
+MAX_PARAMETER_ERRORS = 50
+
+
 def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """
     Check a pipeline's ``parameters`` map (plan 5.4 items 1, 3, 4).
 
     A target names one setting: a short name that a setting of more than one
     selector choice carries is refused, naming each path it could mean.
+    Bounded at ``MAX_PARAMETER_ERRORS`` entries so large invalid maps return a bounded refusal.
 
     Args:
         pipeline: The pipeline dict (``components``, optional ``parameters``).
@@ -152,6 +157,14 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         return [{'id': 'parameters', 'message': 'parameters must be an object of public name -> nodeId.configKey'}]
 
     errors: List[Dict[str, Any]] = []
+
+    def add(entry: Dict[str, Any]) -> bool:
+        if len(errors) < MAX_PARAMETER_ERRORS:
+            errors.append(entry)
+            return False
+        errors.append({'message': f'Additional parameter errors omitted (showing first {MAX_PARAMETER_ERRORS})'})
+        return True
+
     components = _components_by_id(pipeline)
     # Each component's config is resolved at most once, however many names target it
     views: Dict[str, Any] = {}
@@ -160,20 +173,23 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         # Step 2: the public name is what callers type (params={name: value})
         # and what the HTTP door reads off the query string: identifier-like only
         if not isinstance(name, str) or not PUBLIC_NAME.match(name):
-            errors.append({'id': 'parameters', 'message': f'parameter name {label!r} must match [A-Za-z0-9_]+'})
+            if add({'id': 'parameters', 'message': f'parameter name {label!r} must match [A-Za-z0-9_]+'}):
+                break
             continue
         # Step 3: the target is nodeId.configKey, nothing else
         parsed = parse_target(target)
         if parsed is None:
-            errors.append(
+            if add(
                 {'id': 'parameters', 'message': f'parameter {label!r} must target nodeId.configKey, got {target!r}'}
-            )
+            ):
+                break
             continue
         # Step 4: the component must exist in THIS pipeline
         node_id, key = parsed
         component = components.get(node_id)
         if component is None:
-            errors.append({'id': 'parameters', 'message': f'parameter {label!r} targets unknown component {node_id!r}'})
+            if add({'id': 'parameters', 'message': f'parameter {label!r} targets unknown component {node_id!r}'}):
+                break
             continue
         # Step 5: the key must be a leaf of the node, in whichever branch, and
         # a param-flagged one; the resolver decides both (credential-shaped
@@ -187,11 +203,11 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
             continue
         path = view.leaf_path(key)
         if path is None:
-            errors.append({'id': node_id, 'message': f'parameter {label!r}: {node_id!r} has no config key {key!r}'})
+            if add({'id': node_id, 'message': f'parameter {label!r}: {node_id!r} has no config key {key!r}'}):
+                break
         elif path not in view.param_paths:
-            errors.append(
-                {'id': node_id, 'message': f'parameter {label!r}: {node_id}.{key} is not a per-call parameter'}
-            )
+            if add({'id': node_id, 'message': f'parameter {label!r}: {node_id}.{key} is not a per-call parameter'}):
+                break
         elif path != key:
             # Step 6: a target names ONE setting. A short name resolves through
             # the choice the node has selected, so a name that a setting of more
@@ -199,21 +215,21 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
             # selector changes: it is refused, naming each setting it could
             # mean. A target written as the setting's own path is never short
             candidates = sorted(p for p in view.param_paths if p == key or p.endswith('.' + key))
-            if len(candidates) > 1:
-                errors.append(
-                    {
-                        'id': node_id,
-                        'message': f'parameter {label!r}: {node_id}.{key} is ambiguous: name one of '
-                        + ', '.join(f'{node_id}.{p}' for p in candidates),
-                    }
-                )
+            if len(candidates) > 1 and add(
+                {
+                    'id': node_id,
+                    'message': f'parameter {label!r}: {node_id}.{key} is ambiguous: name one of '
+                    + ', '.join(f'{node_id}.{p}' for p in candidates),
+                }
+            ):
+                break
     return errors
 
 
 # ==== The map as a caller sees it ================================================
 
-#: The descriptor members a caller is told about a parameter.
-_DESCRIBED = ('type', 'title', 'description', 'enum', 'minimum', 'maximum')
+#: The descriptor members a caller is told about a parameter. ``tool`` says whether an LLM may set it.
+_DESCRIBED = ('type', 'title', 'description', 'enum', 'minimum', 'maximum', 'tool')
 
 
 def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -222,8 +238,10 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
     One entry per public name, in the map's order: the name, the leaf's
     type, title, description, enum and bounds (the node's own params
-    descriptor) and the default, which is what a call gets when it omits the
-    parameter: the component's configured value, else the node's default.
+    descriptor), its ``tool`` flag (whether an LLM may set it; false keeps
+    agents off safety switches and budgets) and the default, which is what a
+    call gets when it omits the parameter: the component's configured value,
+    else the node's default.
     The target (nodeId.configKey) is NOT told: the pipeline's interior is
     the publisher's. A parameter is never credential-shaped (the engine
     refuses the flag on secret, env, oauth2, upload and constant leaves), so
@@ -233,7 +251,7 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         pipeline: The pipeline dict (components, optional parameters).
 
     Returns:
-        [{name, type, title, description, default, enum?, minimum?,
+        [{name, type, title, description, default, tool, enum?, minimum?,
         maximum?, items?}] (``items`` is ``{type}``, a list parameter's
         single-value item type); an entry whose target does not resolve to a
         param-flagged leaf is left out (the map's own validation reports

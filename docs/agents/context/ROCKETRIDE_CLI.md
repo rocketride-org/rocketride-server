@@ -152,9 +152,6 @@ rocketride stop --token TASK_TOKEN                         # terminate a task
 - `upload --pipeline` runs its own private task under a fresh pipeline id and terminates it when the upload ends
 - `upload` options: `--pipeline <file>` or `--token <token>` (one required), `--threads <num>` (default 4), `--max-concurrent <num>` (default 5), `--args <args...>`
 - `upload` arguments are files, folders or wildcards; one that matches no file stops the command with an error naming it, before anything is uploaded. A folder leaves out hidden files and folders (names starting with `.`) and the folders under it that cannot be read, and says on stderr how many of each; a hidden file named explicitly is uploaded
-- In the Python package, `--args` takes every argument after it, flags
-  included, so put the other flags first:
-  `rocketride start --pipeline p.pipe --json --args a b`.
 
 A start (or upload) the server refuses because a node's connection cannot
 serve it prints the `Error:` line on stderr, then one line per node:

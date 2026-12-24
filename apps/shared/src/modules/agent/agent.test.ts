@@ -41,7 +41,8 @@ import { openChatModel, providersOf, readModelOffers, turnModel } from './modelE
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
 import type { UndoRecord } from './toolkits/undo';
-import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
+import { UserTime } from './tools';
+import { briefAnswer, CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, thinkMs, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -925,6 +926,32 @@ test("a send whose control the server ended (its connection deleted, disabled or
 	}
 });
 
+test('a model call the engine cut while it ran is billed and asked once more; a refusal, or an answer of an older server without the field, is as before', async () => {
+	const [{ id: provider }] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	const cases: [Record<string, unknown>, { retryable: boolean; billed: boolean }][] = [
+		// step: the request may have run, so the provider may have charged for it
+		[{ code: 'TASK_STOPPED', mayHaveRun: true }, { retryable: true, billed: true }],
+		[{ code: 'TASK_ENGINE_UNAVAILABLE', reason: 'unpublished', mayHaveRun: true }, { retryable: true, billed: true }],
+		// step: refused before the model was asked, so the reserved money goes back
+		[{ code: 'TASK_ENGINE_UNAVAILABLE' }, { retryable: true, billed: false }],
+		[{ code: 'OUT_OF_CREDITS' }, { retryable: false, billed: false }],
+		// step: only the field's own true counts
+		[{ code: 'TASK_STOPPED', mayHaveRun: false }, { retryable: true, billed: false }],
+		[{ code: 'TASK_STOPPED', mayHaveRun: 'yes' }, { retryable: true, billed: false }],
+		// step: an older server sends no field, and no code for a cut request
+		[{ code: 'TASK_STOPPED' }, { retryable: true, billed: false }],
+		[{}, { retryable: true, billed: true }],
+	];
+	for (const [sent, told] of cases) {
+		const client = { ...MODEL_READS, submit: async () => Promise.reject(new PipeException({ message: 'The engine stopped', ...sent })) };
+		const failure = await openChatModel({ provider, model: 'any' } as never, () => client as never)
+			.send({ kind: 'text', spec: { instructions: [], history: [], goals: [], context: [], question: 'Hi.' } as never })
+			.catch((error: unknown) => error);
+		assert.ok(failure instanceof ModelFailure);
+		assert.deepEqual({ retryable: failure.retryable, billed: failure.billed }, told, JSON.stringify(sent));
+	}
+});
+
 test('a send to a provider whose node could not be read fails as retryable, and one the engine lacks does not', async (t) => {
 	t.mock.method(console, 'log', () => undefined);
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
@@ -1117,7 +1144,8 @@ test('a turn reports its end, each model request and each tool call, with real t
 	const end = events[events.length - 1][1];
 	const requests = events.filter(([event]) => event === 'agent_model:request').reduce((sum, [, props]) => sum + (typeof props.input_tokens === 'number' ? props.input_tokens + Number(props.output_tokens) : 0), 0);
 	assert.deepEqual({ requests, end: Number(end.input_tokens) + Number(end.output_tokens), uncounted: end.uncounted }, { requests: 2200, end: 2200, uncounted: 0 }, 'the turn end and the requests read one meter');
-	assert.equal(usageMeta(ended), 'claude-sonnet-5-5 · 2,200 tokens', 'the card shows the tokens, with no price');
+	assert.match(usageMeta(ended), /^claude-sonnet-5-5 · 2,200 tokens · \d+s$/, 'the card shows the model, the tokens and the time, with no price');
+	assert.equal(typeof ended.durationMs, 'number', 'the turn keeps its wall time');
 	assert.ok(
 		events.every(([, props]) => props.turn_id === ended.turnId && props.conversation_id === session.sessionId && props.model === 'claude-sonnet-5-5'),
 		'every event carries the turn, the conversation and the model'
@@ -1197,4 +1225,105 @@ test('a conversation remembers the error row it was loaded ending on, and only t
 	]);
 	assert.equal((await AgentSession.getSession(failed)).restoredError, 2);
 	assert.equal((await AgentSession.getSession(answered)).restoredError, undefined, 'an error the thread went on from is not its last row');
+});
+
+// =============================================================================
+// QUIET CARDS — the time a turn took, its steps, its stored answer, and the row's turn
+// =============================================================================
+
+test('usageMeta shows the model, what it used and the time, each only when known', () => {
+	const base = { turnId: 't', outcome: 'done', reason: 'done', finalText: '', files: [], checks: [] } as const;
+	assert.equal(usageMeta({ ...base, model: 'gpt-5.5', usage: { waves: 1, modelRequests: 2, toolCalls: 0, uncounted: 2 }, durationMs: 172_000, waitMs: 12_000 }), 'gpt-5.5 · 2 requests not counted · 2m 40s', 'the time leaves out the wait on the user');
+	assert.equal(usageMeta({ ...base, model: 'gpt-5.5', usage: { waves: 1, modelRequests: 0, toolCalls: 0 }, durationMs: 4_000 }), 'gpt-5.5 · 4s');
+	assert.equal(usageMeta({ ...base, usage: { waves: 0, modelRequests: 0, toolCalls: 0 } }), '', 'an older turn leaves the time off');
+});
+
+test('UserTime counts the time at least one question was open, overlaps once, and only `during` holds the clocks', async () => {
+	let now = 0;
+	const time = new UserTime(() => now);
+	let endA: () => void = () => undefined;
+	let endB: () => void = () => undefined;
+	const a = time.measure(new Promise<void>((resolve) => (endA = resolve)));
+	assert.equal(time.asking, false, 'a measured card does not hold the tool clocks');
+	now = 1_000;
+	const b = time.during(new Promise<void>((resolve) => (endB = resolve)));
+	assert.equal(time.asking, true);
+	now = 3_000;
+	endA();
+	await a;
+	now = 4_000;
+	assert.equal(time.waitedMs, 4_000, 'an open question counts up to now');
+	endB();
+	await b;
+	now = 10_000;
+	assert.equal(time.waitedMs, 4_000, 'overlapping waits count once, and the time after them not at all');
+});
+
+test("a turn keeps its wall time and its wait, and its closing row carries the thinking time", async () => {
+	store(scripted([planReply(['read_file', { path: 'a.txt' }]), doneReply('Read it.')]));
+	setAgentHost(hostOver(workspace({ 'a.txt': 'hello' }).vfs));
+	const session = AgentSession.newSession();
+	const chat = new TurnController({ initialMessages: session.messages, request: () => async (text, sink, t) => (await session.execute(text, sink, t)).results, stopGraceMs: 0 });
+	chat.send('Read a.txt.');
+	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
+	const [row] = closingRows(session, chat);
+	const record = session.turnFor(row.id);
+	assert.ok(record, 'the row has its turn');
+	assert.equal(typeof record.durationMs, 'number');
+	assert.equal(record.waitMs, 0, 'nothing waited on the user');
+	assert.equal(row.elapsedMs, thinkMs(record));
+});
+
+test('each wave that calls tools sends one step label before its calls, live only: no onStatus drops it', async () => {
+	store(scripted([planReply(['read_file', { path: 'pipelines/x.pipe' }]), doneReply('Read it.')]));
+	setAgentHost(hostOver(workspace({ 'pipelines/x.pipe': '{}' }).vfs));
+	const session = AgentSession.newSession();
+	const status: Array<[string, string]> = [];
+	const { results } = await session.execute('Read it.', (type, text) => void status.push([type, text]), turn());
+	assert.deepEqual(
+		status.map(([type]) => type),
+		['step', 'thinking'],
+		'the step shows before the wave thinking that names its result'
+	);
+	assert.equal(status[0][1], 'Reading pipelines/x.pipe');
+	assert.ok(!results.some((r) => r.key === 'step'));
+
+	store(scripted([planReply(['read_file', { path: 'pipelines/x.pipe' }]), doneReply('Read it.')]));
+	const headless = AgentSession.newSession();
+	const { results: all } = await headless.execute('Read it.', undefined, turn());
+	assert.ok(!all.some((r) => r.key === 'step' || r.text === 'Reading pipelines/x.pipe'), 'with no status sink a step never becomes a row');
+});
+
+test("a reply to a model's request is kept as its answer, one line and cut; a pasted or model key never keeps one", async () => {
+	const usage = { waves: 1, modelRequests: 1, toolCalls: 1 };
+	const asked = 'abababab-abab-4bab-8bab-abababababab';
+	store(scripted([doneReply('Thanks.')]), [
+		{
+			version: 2,
+			sessionId: asked,
+			title: 'Asked',
+			date: 1,
+			contextRefs: [],
+			scopeKey: 'team-a',
+			messages: [
+				{ id: 1, text: 'Build it.', sender: 'user', timestamp: '09:00' },
+				{ id: 2, text: 'Which desk?', sender: 'bot', timestamp: '09:00' },
+				{ id: 3, text: 'Paste.', sender: 'user', timestamp: '09:00' },
+				{ id: 4, text: 'Save it?', sender: 'bot', timestamp: '09:00' },
+			],
+			turns: [
+				{ turnId: 't1', messageId: 2, outcome: 'needs_input', reason: 'needs_input', finalText: 'Which desk?', files: [], checks: [], usage, request: { id: 'r1', kind: 'question', question: 'Which desk?', choices: ['Zendesk', 'Freshdesk'] } },
+				{ turnId: 't2', messageId: 4, outcome: 'needs_input', reason: 'needs_input', finalText: 'Save it?', files: [], checks: [], usage, request: { id: 'r2', kind: 'pasted_key', question: 'Save it?', type: 'anthropic' } },
+			],
+		},
+	]);
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = await AgentSession.getSession(asked);
+	const reply = `Zendesk, the ${'very '.repeat(20)}one\nand a second line`;
+	await session.execute(reply, undefined, turn());
+	const [question, pasted] = [session.turnFor(2)?.request, session.turnFor(4)?.request];
+	assert.ok(question?.answeredBy && pasted?.answeredBy, 'both are answered');
+	assert.equal(question.answer, briefAnswer(reply));
+	assert.ok(question.answer!.length < reply.length && !question.answer!.includes('\n'));
+	assert.equal(pasted.answer, undefined, 'a pasted key keeps no answer');
 });

@@ -274,8 +274,10 @@ class DataMixin(DAPClient):
             if self._opened:
                 raise RuntimeError('Pipe already opened')
 
+            pipe_session = 0
             response = None
             for attempt in range(1, _PIPE_OPEN_RETRY_ATTEMPTS + 1):
+                pipe_session = getattr(self._client, '_sse_pipe_session', 0)
                 request = self._client.build_request(
                     'rrext_process',
                     arguments={
@@ -347,7 +349,7 @@ class DataMixin(DAPClient):
                     # Set before the await: the server can have stored the entry even when the request fails
                     self._subscribed = True
                     await self._client.set_events(self._token, ['SSE'], pipe_id=self._pipe_id)
-                self._client._register_sse_pipe(self._trace_id, self._on_sse)
+                self._client._register_sse_pipe(self._trace_id, self._on_sse, session=pipe_session)
 
             return self
 

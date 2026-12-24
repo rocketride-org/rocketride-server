@@ -63,17 +63,22 @@ JSON, sha256-verified server-side.
 ## Failures
 
 `deploy.failures(project_id, version=None)` says why a deployment failed: its
-shared engine failed to start, stopped unexpectedly or exited with an error, or
-its schedule was refused. It returns the same envelope as `deploy.history`,
+shared engine failed to start, stopped unexpectedly or exited with an error, a
+node of it failed to start for a request, or its schedule was refused. It returns the same envelope as `deploy.history`,
 newest first, and takes the same paging and filter arguments. Each row is a
 history row with the action `engine_failed` and its record in `data`: `kind`,
 `sentence`, and when known `text`, `startedBy`, `audience`, `source` and
-`repeated` (how many more of the same kind were held back since the last row).
+`repeated` (how many more like it, of the same version, kind and sentence and with or
+without `text`, were held back since the last row; one row in ten minutes is
+written for each).
 
 `text` is the engine's own text of a failed start the publishing side
-started, or the server's own refusal of a scheduled run. `startedBy` stands in
-place of `text` on a failed start that a caller outside the publishing team
-started. A crash or an error exit carries neither.
+started, or the server's own refusal of a scheduled run. A node that failed to
+start for a request is a `failed_to_start` row with the sentence "A node failed
+to start for a request" and the node's error as `text`, for a request of the
+publishing side. `startedBy` stands in place of `text` on a failed start that a
+caller outside the publishing team started. A crash or an error exit carries
+neither. An engine that ends while the server stops is not listed.
 
 A version's rows are readable by an org admin. Any other caller needs
 `task.monitor` on at least one team, and then reads a version it published
@@ -196,15 +201,30 @@ The review state lives on the **deployment**, not the binding: an app deploys
 (`rejected`). A `@public` binding may only point at a `ready` deployment;
 `@me`/`@team` accept any non-`failed` deployment.
 
-App ids are partitioned by the caller org's **developer id**: every app is
-`<developerId>.<name>` (globally unique), so an org can only deploy/publish
-ids inside its own namespace (the platform holds `rocketride`). Deploying an app, or
-publishing one from your own namespace, requires the org to have claimed a
-developer id (pinning another organization's store app to `@me` or `@team`
-does not): an org admin claims it once, permanently, with `client.register_developer(id)`
-(RocketRide Cloud only), and `client.developer_status()` reads it back. A self-hosted
-server registers nothing: its namespace is `rocketride`, and `client.developer_status()`
-reports that.
+Pipeline deployment rows carry the composed audience (`=user/<uid>`,
+`=team/<tid>`, `=org/<oid>`, `@public`) in `teamId` (replacing the retired
+tilde-delimited spellings and bare team ids) alongside `audience`, `rung`, and
+`handle`; pass `teamId` or `audience` back unchanged, and read `rung` and
+`handle` instead of parsing `teamId`. App publication rows returned by
+`where_app` carry `audience`, `rung`, and `handle` with no `teamId` (pass
+`audience` back as the publish target), while `list_deployments` returns
+version-rail rows without audience fields. Team names are unique per org
+ignoring case, and `me`, `org`, `spec`, `public`, `team`, and `user` are
+reserved team names (case-insensitive).
+
+Apps, pipelines, and nodes share one namespace per **developer id**: every
+registry name is `<developerId>.<name>` (one short id per org, with a fixed
+kind), so publishing a pipe under an app's short id in the same org (or the
+reverse) is refused. Inside a `.pipe` file, `project_id` holds only the short
+`<name>` without the `<developerId>.` prefix (a dotted value is rejected on
+deploy).
+Deploying an app, or publishing one from your own namespace, requires the org to
+have claimed a developer id (pinning another organization's store app to `@me`
+or `@team` does not): an org admin claims it once, permanently, with
+`client.register_developer(id)` (RocketRide Cloud only), and
+`client.developer_status()` reads it back. A self-hosted server registers
+nothing: its namespace is `rocketride`, and `client.developer_status()` reports
+that.
 
 The lifecycle, verb by verb: scaffold with `deploy.create_app`, pre-check with
 `deploy.verify_app`, then pack and deploy with `deploy.add_app` (or the raw
@@ -228,7 +248,8 @@ to `null` counts as left out. `deploy.add_app` is refused with
 `Version <n> of <appId> cannot be published: ...`, each naming every field that
 does not fit. An entry already stored that the type cannot carry is left out of
 the sign-in of the users it reaches, with a server warning, rather than failing
-their sign-in: publish a corrected version.
+their sign-in: publish a corrected version. The 2.0 Python client drops
+`DevEntry` and removes `dev` and `devEntries` from `AppManifestEntry`.
 
 The four `deploy.`-prefixed verbs live on `client.deploy`; every other verb is a
 method on the client itself (`client.list_deployments(...)`,

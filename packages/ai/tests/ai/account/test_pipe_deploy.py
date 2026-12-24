@@ -38,9 +38,9 @@ from ai.account.audience import PUBLIC_AUDIENCE
 from ai.account.pipe_deploy import pipe_catalog_row, publish_rows, resolve_pipe_version
 
 
-def _row(audience, version=1, state='enabled', artifact_state='ready', billing=''):
-    """One publish row as publish_of_app answers it."""
-    return {
+def _row(audience, version=1, state='enabled', artifact_state='ready', billing='', build=None):
+    """One publish row as publish_of_app answers it; ``build`` its version's build status, when it records one."""
+    row = {
         'kind': 'pipe',
         'audience': audience,
         'version': version,
@@ -48,6 +48,9 @@ def _row(audience, version=1, state='enabled', artifact_state='ready', billing='
         'artifactState': artifact_state,
         'billingTeamId': billing,
     }
+    if build is not None:
+        row['artifactBuild'] = build
+    return row
 
 
 @pytest.mark.asyncio
@@ -214,6 +217,91 @@ async def test_anonymous_resolution_is_the_publishers_public_row_alone(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_row_carries_its_versions_build_status():
+    account = AsyncMock()
+    account.publish_of_app = AsyncMock(
+        return_value=[_row(PUBLIC, build='failed'), _row({'type': 'team', 'id': 'team-1'}, version=2)]
+    )
+
+    rows = await publish_rows(account, 'org-1', 'docBrain', [PUBLIC_AUDIENCE, '=team/team-1'])
+
+    assert [(r.version, r.artifact_build) for r in rows] == [(1, 'failed'), (2, '')]
+
+
+def _version(build=None, kind='pipe', version=1):
+    """A registry entry; ``build`` its recorded build status, when it records one."""
+    entry = {'version': version, 'kind': kind, 'state': 'ready'}
+    if build is not None:
+        entry['metadata'] = {'build': {'status': build}}
+    return entry
+
+
+@pytest.mark.parametrize(
+    'entries, incomplete',
+    [
+        ([_version('failed')], 'failed'),
+        ([_version('seeding', kind='node')], 'seeding'),
+        ([_version('ok')], ''),
+        ([_version()], ''),
+        # An app's build is the app door's; a version the registry does not list is no business of this check
+        ([_version('running', kind='app')], ''),
+        ([_version('failed', version=2)], ''),
+    ],
+)
+def test_the_incomplete_build_of_a_listed_version(entries, incomplete):
+    assert pipe_deploy_mod.incomplete_build_of(entries, 1) == incomplete
+
+
+@pytest.mark.parametrize(
+    'state, build, serves',
+    [
+        ('ready', '', True),
+        ('ready', 'ok', True),
+        ('ready', 'failed', False),
+        ('ready', 'seeding', False),
+        ('failed', '', False),
+    ],
+)
+def test_a_pipe_versions_bytes_are_served_only_when_its_files_were_all_stored(state, build, serves):
+    from ai.account.app_deploy import _version_serves
+
+    assert _version_serves('pipe', state, build) is serves
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('build, serves', [('seeding', False), ('failed', False), ('ok', True), (None, True)])
+async def test_a_seeded_pipe_serves_only_once_its_files_were_all_stored(monkeypatch, build, serves):
+    """A rung set on a seeded version whose build did not end 'ok' serves nothing; a version with no build does."""
+    monkeypatch.setattr(account_singleton, 'get_org_of_developer_id', AsyncMock(return_value='org-9'), raising=False)
+    monkeypatch.setattr(
+        account_singleton,
+        'publish_of_app',
+        AsyncMock(return_value=[_row(PUBLIC, version=3, build=build)]),
+        raising=False,
+    )
+
+    pin = await resolve_pipe_version(None, 'acme.docBrain')
+
+    assert (pin.version if pin else None) == (3 if serves else None)
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_seed_on_one_rung_leaves_the_next_rung_to_answer(monkeypatch):
+    """@me points at a failed seed: the caller's @org row answers, as for any rung that does not serve."""
+    caller = _caller()
+    monkeypatch.setattr(
+        account_singleton,
+        'publish_of_app',
+        AsyncMock(return_value=[_row(ME, version=2, build='failed'), _row(ORG, version=1, build='ok')]),
+        raising=False,
+    )
+
+    pins = await pipe_deploy_mod.resolve_pins('pipe', caller, 'acme.docBrain')
+
+    assert (pins.first.rung, pins.first.version) == ('org', 1)
+
+
+@pytest.mark.asyncio
 async def test_a_caller_gets_the_first_pin_and_a_bad_name_is_nothing(monkeypatch):
     """Authenticated: resolve_pins answers; a malformed name or a source address is a None, never an error."""
     first = SimpleNamespace(version=2)
@@ -255,9 +343,12 @@ def _caller(endpoints=None, teams=('team-a', 'team-b'), order=('team-b', 'team-a
     )
 
 
-def _pub(name, audience, *, org='org-1', version=1, state='enabled', artifact_state='private', snapshot=None):
+def _pub(
+    name, audience, *, org='org-1', version=1, state='enabled', artifact_state='private', snapshot=None, build=None
+):
     """One publish row as publish_list answers it."""
     return {
+        **({'artifactBuild': build} if build is not None else {}),
         'orgId': org,
         'projectId': name,
         'appId': name,
@@ -333,6 +424,23 @@ async def test_own_publications_skip_rows_that_do_not_serve_and_rows_of_other_or
     entries = await pipe_deploy_mod.own_pipe_publications(account, _caller())
 
     assert [e['pipe'] for e in entries] == ['acme.ok']
+
+
+@pytest.mark.asyncio
+async def test_own_publications_skip_a_seeded_version_whose_files_were_not_all_stored():
+    account = AsyncMock()
+    account.publish_list = AsyncMock(
+        return_value=[
+            _pub('acme.seeding', TEAM_A, build='seeding'),
+            _pub('acme.failed', TEAM_A, build='failed'),
+            _pub('acme.seeded', TEAM_A, build='ok'),
+            _pub('acme.uploaded', TEAM_A),
+        ]
+    )
+
+    entries = await pipe_deploy_mod.own_pipe_publications(account, _caller())
+
+    assert [e['pipe'] for e in entries] == ['acme.seeded', 'acme.uploaded']
 
 
 @pytest.mark.asyncio
@@ -567,7 +675,14 @@ def _catalog_account(own_rows, public_rows, versions):
     account = AsyncMock()
 
     async def publish_list(org_id, kind, audiences):
-        return list(public_rows) if audiences == [PUBLIC] else list(own_rows)
+        has_public = PUBLIC in audiences
+        has_own = any(a != PUBLIC for a in audiences)
+        out = []
+        if has_own:
+            out.extend(own_rows)
+        if has_public:
+            out.extend(public_rows)
+        return out
 
     async def deployments_versions(org_id, name):
         found = versions.get((org_id, name))
@@ -658,8 +773,9 @@ async def test_the_catalog_reads_the_registry_once_for_the_whole_listing():
 
     entries = await pipe_deploy_mod.catalog_pipe_entries(account, _caller())
 
-    # Seven pipes listed through one read of the registry
+    # Seven pipes listed through one publish_list and one batched registry read
     assert len(entries) == 7
+    account.publish_list.assert_awaited_once()
     account.deployments_version_entries.assert_awaited_once()
     account.deployments_versions.assert_not_awaited()
     (wanted,) = account.deployments_version_entries.await_args.args
@@ -713,9 +829,21 @@ async def test_the_catalog_refuses_an_anonymous_caller_and_raises_a_failing_publ
 
 
 @pytest.mark.asyncio
-async def test_desktop_tiles_are_the_pipe_names_the_caller_still_reaches(monkeypatch):
-    """One kind lookup; app names and unknown names are skipped, an unreachable pipe has no tile, order is kept."""
-    account = AsyncMock()
+async def test_desktop_tiles_are_the_pipe_names_the_caller_still_reaches():
+    """One kind lookup; app names and unknown names are skipped, an unreachable pipe has no tile, order is kept.
+
+    ``acme.gone`` has no publication left; ``acme.broken``'s registry cannot be read, so the batch falls back to one
+    version at a time and only that pipe is left off.
+    """
+    account = _catalog_account(
+        own_rows=[_pub('acme.a', ME, version=1), _pub('acme.b', ME, version=2), _pub('acme.broken', ME, version=1)],
+        public_rows=[],
+        versions={
+            ('org-1', 'acme.a'): [_listed(1, name='A')],
+            ('org-1', 'acme.b'): [_listed(2, name='B')],
+            ('org-1', 'acme.broken'): RuntimeError('db down'),
+        },
+    )
     account.deployments_kinds = AsyncMock(
         return_value={
             'acme.b': 'pipe',
@@ -726,15 +854,6 @@ async def test_desktop_tiles_are_the_pipe_names_the_caller_still_reaches(monkeyp
         }
     )
 
-    async def reachable(acct, info, name):
-        if name == 'acme.gone':
-            return None
-        if name == 'acme.broken':
-            raise RuntimeError('db down')
-        return {'id': name, 'kind': 'pipe', 'onDesktop': False}
-
-    monkeypatch.setattr(pipe_deploy_mod, 'reachable_pipe_entry', reachable)
-
     tiles = await pipe_deploy_mod.desktop_pipe_tiles(
         account,
         _caller(),
@@ -744,10 +863,11 @@ async def test_desktop_tiles_are_the_pipe_names_the_caller_still_reaches(monkeyp
     account.deployments_kinds.assert_awaited_once_with(
         'org-1', ['acme.b', 'rocketride.playground', 'acme.unknown', 'acme.gone', 'acme.broken', 'acme.a']
     )
-    assert tiles == [
-        {'id': 'acme.b', 'kind': 'pipe', 'onDesktop': True},
-        {'id': 'acme.a', 'kind': 'pipe', 'onDesktop': True},
+    assert [(t['id'], t['name'], t['kind'], t['onDesktop']) for t in tiles] == [
+        ('acme.b', 'B', 'pipe', True),
+        ('acme.a', 'A', 'pipe', True),
     ]
+    account.publish_list.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -757,6 +877,115 @@ async def test_an_empty_desktop_or_a_caller_without_an_org_has_no_tiles_and_no_l
     no_org = SimpleNamespace(userId='u-1', endpoints=None, teamOrder=[], organization=None)
     assert await pipe_deploy_mod.desktop_pipe_tiles(account, no_org, ['acme.a']) == []
     account.deployments_kinds.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_desktop_pipe_tiles_batches_publish_and_version_reads():
+    """R01-C07-03-b1: resolving M desktop pipes uses 1 kinds + 1 publish_list + 1 version_entries call."""
+    names = [f'acme.pipe{i}' for i in range(6)] + ['zeta.public0', 'rocketride.playground']
+    account = _catalog_account(
+        own_rows=[_pub(f'acme.pipe{i}', ME, version=2) for i in range(6)],
+        public_rows=[
+            _pub('acme.pipe0', PUBLIC, org='org-1', version=1, artifact_state='ready'),
+            _pub('zeta.public0', PUBLIC, org='org-9', version=3, artifact_state='ready'),
+        ],
+        versions={
+            **{
+                ('org-1', f'acme.pipe{i}'): [_listed(2, name=f'Own {i}'), _listed(1, name=f'Pub {i}')] for i in range(6)
+            },
+            ('org-9', 'zeta.public0'): [_listed(3, name='Public Zero')],
+        },
+    )
+    account.deployments_kinds = AsyncMock(
+        return_value={**{n: 'pipe' for n in names if n != 'rocketride.playground'}, 'rocketride.playground': 'app'}
+    )
+    account.publish_of_app = AsyncMock()
+
+    tiles = await pipe_deploy_mod.desktop_pipe_tiles(account, _caller(), names)
+
+    assert [t['id'] for t in tiles] == [f'acme.pipe{i}' for i in range(6)] + ['zeta.public0']
+    assert tiles[0]['name'] == 'Own 0' and tiles[0]['rung'] == 'personal'
+    assert tiles[-1]['name'] == 'Public Zero' and tiles[-1]['rung'] == 'public'
+    assert all(t['onDesktop'] is True for t in tiles)
+    account.deployments_kinds.assert_awaited_once()
+    account.publish_list.assert_awaited_once()
+    account.deployments_version_entries.assert_awaited_once()
+    account.publish_of_app.assert_not_awaited()
+    account.deployments_versions.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_resolve_pins_own_namespace_reads_publish_rows_once(monkeypatch):
+    """R01-C07-03-b1: own-namespace resolve_pins fetches own rungs and @public in one publish_of_app call."""
+    import ai.account as account_pkg
+
+    account = AsyncMock()
+    account.publish_of_app = AsyncMock(
+        return_value=[
+            _pub('acme.mine', ME, version=2),
+            _pub('acme.mine', PUBLIC, org='org-1', version=1, artifact_state='ready'),
+        ]
+    )
+    monkeypatch.setattr(account_pkg, 'account', account)
+
+    pins = await pipe_deploy_mod.resolve_pins('pipe', _caller(), 'acme.mine')
+
+    assert [(p.rung, p.version) for p in pins.pins] == [('me', 2), ('public', 1)]
+    account.publish_of_app.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_desktop_pipe_tiles_falls_back_when_batch_publish_or_version_read_fails(monkeypatch):
+    """An unreadable unrelated project during batch reads must not suppress healthy desktop tiles."""
+    import ai.account as account_pkg
+
+    names = ['acme.good', 'acme.bad']
+    account = _catalog_account(
+        own_rows=[_pub('acme.good', ME, version=2)],
+        public_rows=[],
+        versions={('org-1', 'acme.good'): [_listed(2, name='Good Pipe')]},
+    )
+    account.deployments_kinds = AsyncMock(return_value={'acme.good': 'pipe', 'acme.bad': 'pipe'})
+    account.publish_list = AsyncMock(side_effect=OSError('corrupt sibling project'))
+
+    bad_publish_reads: list[tuple[str, str, str]] = []
+
+    async def publish_of_app(org_id, kind, app_id):
+        if app_id == 'acme.bad':
+            bad_publish_reads.append((org_id, kind, app_id))
+            raise OSError('unreadable bad project')
+        return [_pub('acme.good', ME, version=2)]
+
+    async def deployments_versions(org_id, app_id):
+        if app_id == 'acme.good':
+            return [_listed(2, name='Good Pipe')]
+        raise OSError('unreadable bad versions')
+
+    account.publish_of_app = AsyncMock(side_effect=publish_of_app)
+    account.deployments_versions = AsyncMock(side_effect=deployments_versions)
+    monkeypatch.setattr(account_pkg, 'account', account)
+
+    tiles = await pipe_deploy_mod.desktop_pipe_tiles(account, _caller(), names)
+    assert [t['id'] for t in tiles] == ['acme.good']
+    assert tiles[0]['onDesktop'] is True
+    assert bad_publish_reads == [('org-1', 'pipe', 'acme.bad')]
+
+    # Also isolate per-item failures when the version-entries batch fails
+    account2 = _catalog_account(
+        own_rows=[_pub('acme.good', ME, version=2), _pub('acme.bad', ME, version=1)],
+        public_rows=[],
+        versions={('org-1', 'acme.good'): [_listed(2, name='Good Pipe')]},
+    )
+    account2.deployments_kinds = AsyncMock(return_value={'acme.good': 'pipe', 'acme.bad': 'pipe'})
+
+    async def flaky_version_entries(wanted):
+        if len(wanted) > 1 or wanted[0][1] == 'acme.bad':
+            raise OSError('bad version entry')
+        return {('org-1', 'acme.good', 2): _listed(2, name='Good Pipe')}
+
+    account2.deployments_version_entries = AsyncMock(side_effect=flaky_version_entries)
+    tiles2 = await pipe_deploy_mod.desktop_pipe_tiles(account2, _caller(), names)
+    assert [t['id'] for t in tiles2] == ['acme.good']
 
 
 # ==== Who published it, by name ==================================================
@@ -837,6 +1066,42 @@ async def test_the_pickers_and_an_agents_detail_name_its_publisher_by_its_organi
     account.deployments_versions = AsyncMock(return_value=[_listed(6, name='Six')])
     entry = await pipe_deploy_mod.reachable_pipe_entry(account, _caller(), 'zeta.supportBot')
     assert (entry['publisher'], entry.get('publisherName')) == ('zeta', 'Zeta Labs')
+
+
+@pytest.mark.asyncio
+async def test_desktop_tiles_and_removed_entries_name_their_publisher_by_its_organizations_name():
+    """The batched desktop path names each tile's publisher, in one read, as the Catalog and one agent's entry do."""
+    account = _catalog_account(
+        own_rows=[_pub('acme.mine', ME, version=3)],
+        public_rows=[
+            _pub('zeta.storePipe', PUBLIC, org='org-9', version=5, artifact_state='ready'),
+            _pub('omega.unnamed', PUBLIC, org='org-7', version=1, artifact_state='ready'),
+        ],
+        versions={
+            ('org-1', 'acme.mine'): [_listed(3, name='Mine')],
+            ('org-9', 'zeta.storePipe'): [_listed(5, name='Store pipe')],
+            ('org-7', 'omega.unnamed'): [_listed(1, name='Unnamed')],
+        },
+    )
+    names = ['zeta.storePipe', 'acme.mine', 'omega.unnamed']
+    account.deployments_kinds = AsyncMock(return_value={n: 'pipe' for n in names})
+    asked = _named(account)
+
+    tiles = await pipe_deploy_mod.desktop_pipe_tiles(account, _caller(), names)
+    removed = await pipe_deploy_mod.removed_pipe_entries(account, _caller(), names)
+
+    expected = [
+        ('zeta.storePipe', 'zeta', 'Zeta Labs'),
+        ('acme.mine', 'acme', 'Acme Inc'),
+        ('omega.unnamed', 'omega', None),
+    ]
+    assert _publishers(tiles) == expected
+    assert _publishers(removed) == expected
+    assert all(t['onDesktop'] for t in tiles) and not any(r['onDesktop'] for r in removed)
+    # One read of the names per desktop, never one per tile
+    assert asked == [['org-1', 'org-7', 'org-9'], ['org-1', 'org-7', 'org-9']]
+    account.publish_list.assert_awaited()
+    account.deployments_versions.assert_not_awaited()
 
 
 @pytest.mark.asyncio

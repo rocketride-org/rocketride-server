@@ -58,9 +58,9 @@ url = "https://api.rocketride.ai/mcp"
 bearer_token_env_var = "ROCKETRIDE_APIKEY"
 ```
 
-To check the connection, ask the agent "Which RocketRide components can I use?" It should call the `list_components` tool and list them.
+To check the connection, ask the agent "Which RocketRide components can I use?" It should call `search`, then `execute_read` with the `list_components` function, and list them.
 
-Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from a connection: the model node names it in its config (`"connection": "Anthropic"`), and you add a connection by that name in Settings > Agent Connections, as in [Build your first agent](/quickstart/first-agent). `list_integrations` gives each node's standard connection name (`connectionName`) and whether it finds a connection for you.
+Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from a connection: the model node names it in its config (`"connection": "Anthropic"`), and you add a connection by that name in Settings > Agent Connections, as in [Build your first agent](/quickstart/first-agent). The `credentials.types` function gives each kind's standard connection name, and `credentials.list` shows whether your runs find a connection by it.
 
 ## Give a pipeline a model key
 
@@ -84,9 +84,10 @@ node differs:
   name the screen offers (`Anthropic` or `OpenAI`), so it matches the name the
   node gives.
 - **Over MCP** (hosted or local): keys never travel over MCP. You add the
-  connection in Settings > Agent Connections, and the agent calls
-  `validate_pipeline` before `run_pipeline`. `list_integrations` gives each
-  node's standard connection name and whether it finds a connection for you.
+  connection in Settings > Agent Connections, and the agent calls `search`,
+  then `execute_read` with the `validate` function before it runs the pipeline.
+  The `credentials.types` function gives each kind's standard connection name,
+  and `credentials.list` shows whether your runs find a connection by it.
 - **From code**: `client.credentials.create()` in the Python SDK adds a
   connection, as the Settings screen does (see
   [Connections](/clients/python/credentials)).
@@ -309,15 +310,15 @@ A prompt such as this is enough:
 
 > Create `agent.pipe`: a chat source that feeds a RocketRide agent with an Anthropic model on the connection called Anthropic and in-run memory, answering in one short sentence. Validate it with the rocketride MCP server.
 
-Claude Code looks up the components, writes the file and calls `validate_pipeline`. The file it should produce is like the [example agent](/guides/agent-to-production#the-agent), with `"schema": 2` at its root and `"connection": "Anthropic"` in the model node's config. To see the verdict on its own, first add `mcp.json` to `.gitignore` (`echo mcp.json >> .gitignore`), because the file holds the engine key, then save the server definition as `mcp.json` (`{"mcpServers":{"rocketride-local":{"type":"http","url":"http://localhost:5565/mcp","headers":{"Authorization":"Bearer rr_local"}}}}`) and run:
+Claude Code looks up the components, writes the file and calls `search`, then `execute_read` with the `validate` function. The file it should produce is like the [example agent](/guides/agent-to-production#the-agent), with `"schema": 2` at its root and `"connection": "Anthropic"` in the model node's config. To see the verdict on its own, first add `mcp.json` to `.gitignore` (`echo mcp.json >> .gitignore`), because the file holds the engine key, then save the server definition as `mcp.json` (`{"mcpServers":{"rocketride-local":{"type":"http","url":"http://localhost:5565/mcp","headers":{"Authorization":"Bearer rr_local"}}}}`) and run:
 
 ```bash
-claude -p "Use the rocketride-local MCP server's validate_pipeline tool on agent.pipe (read the file and pass its contents). Reply with only the verdict." \
+claude -p "Use the rocketride-local MCP server: call search, then execute_read with the validate function, passing the contents of agent.pipe as the pipeline. Reply with only the verdict." \
   --mcp-config mcp.json --strict-mcp-config \
-  --allowedTools "mcp__rocketride-local__validate_pipeline,Read"
+  --allowedTools "mcp__rocketride-local__search,mcp__rocketride-local__execute_read,Read"
 ```
 
-`validate_pipeline` returns `{ok, errors, warnings}`, with `ok` false when there are errors. Until you, your home team or your workspace has an Anthropic connection called `Anthropic`, it reports that `llm_1` finds no connection: add one by that name in Settings > Agent Connections. That page is in the [VS Code extension](/clients/vscode): to use this Docker engine from it, choose Direct Connect, set Host URL to `http://localhost:5565` and API Key to `rr_local`. Without Claude Code, `rocketride validate agent.pipe` gives the same verdict.
+The `validate` function returns `errors` and `warnings`, both empty for a clean pipeline. Until you, your home team or your workspace has an Anthropic connection called `Anthropic`, it reports that `llm_1` finds no connection: add one by that name in Settings > Agent Connections. That page is in the [VS Code extension](/clients/vscode): to use this Docker engine from it, choose Direct Connect, set Host URL to `http://localhost:5565` and API Key to `rr_local`. Without Claude Code, `rocketride validate agent.pipe` gives the same verdict.
 
 ### Run the agent
 
@@ -366,7 +367,7 @@ The SDKs and the CLI read the same two variables.
 
 ## Component names
 
-Take a pipeline's `provider` values from the MCP `list_components` tool or from the [component reference](/nodes), not from memory. For example, the MCP `validate_pipeline` tool accepts `response_text` as the response component.
+Take a pipeline's `provider` values from the MCP `list_components` function (`search`, then `execute_read`) or from the [component reference](/nodes), not from memory. For example, the MCP `validate` function accepts `response_text` as the response component.
 
 ## Machine-readable docs
 

@@ -75,6 +75,12 @@ MAX_README_IMAGE_BYTES = 10 * 1024 * 1024
 #: The readme cap (a store page, not a book).
 MAX_PIPE_README_BYTES = 1024 * 1024
 
+#: Maximum zip entries in a pipe bundle (matches server ``_ZIP_MAX_FILES``).
+MAX_PIPE_BUNDLE_FILES = 2000
+
+#: Maximum total unpacked bytes in a pipe bundle (matches server ``_ZIP_MAX_UNPACKED``).
+MAX_PIPE_BUNDLE_BYTES = 100 * 1024 * 1024
+
 # ==== Store block =============================================================
 
 #: The eight keys a ``store`` block may carry, in the scaffold's order.
@@ -532,7 +538,7 @@ class PackedPipe:
 # ==== Reads ===================================================================
 
 
-def _read_contained(pipe_dir: str, rel: str, cap: int) -> bytes:
+def _read_contained(pipe_dir: str, rel: str, cap: int, *, remaining: Optional[int] = None) -> bytes:
     """Read one file of the pipe's tree, refusing a real location outside it.
 
     ``open()`` follows symlinks: a link inside the tree pointing at a file
@@ -545,13 +551,14 @@ def _read_contained(pipe_dir: str, rel: str, cap: int) -> bytes:
         pipe_dir: The pipe file's directory.
         rel: The path relative to it (posix).
         cap: The role's byte cap (readme, icon, or any referenced file).
+        remaining: Remaining unpacked-byte budget for the bundle, if enforced.
 
     Returns:
         The bytes.
 
     Raises:
         ValueError: Naming the path when it is missing, not a file, outside,
-            or over its cap.
+            or over its cap (or the bundle's unpacked-byte cap).
     """
     if rel.split('/')[0] == '..':
         raise ValueError(f"{rel} resolves outside the pipe file's directory")
@@ -573,8 +580,11 @@ def _read_contained(pipe_dir: str, rel: str, cap: int) -> bytes:
         raise ValueError(env_file_refusal(real_rel))
     if not os.path.isfile(real):
         raise ValueError(f'{rel} is not a file')
-    if os.path.getsize(real) > cap:
+    size = os.path.getsize(real)
+    if size > cap:
         raise ValueError(f'{rel} exceeds {cap} bytes')
+    if remaining is not None and size > remaining:
+        raise ValueError(f'pipe bundle exceeds the {MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit')
     with open(real, 'rb') as handle:
         data = handle.read()
     npmrc_name = real_rel if is_npmrc_file(real_rel) else (rel if is_npmrc_file(rel) else None)
@@ -699,17 +709,36 @@ def pack_pipe(pipe_path: str) -> PackedPipe:
     if not store.get('readme'):
         warnings.append('store.readme is not declared, so the listing has no page')
 
-    # Step 3: the declared files, each under its cap (checked before the read)
+    # Step 3: the declared files, each under its cap (checked before the read),
+    # while enforcing the deploy door's whole-bundle entry and unpacked-byte caps
+    total_bytes = len(packed_bytes)
+    if total_bytes > MAX_PIPE_BUNDLE_BYTES:
+        raise ValueError(f'pipe bundle exceeds the {MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit')
     entries: Dict[str, bytes] = {}
+
+    def stage(rel: str, cap: int) -> bytes:
+        nonlocal total_bytes
+        existing = entries.get(rel)
+        if existing is None and 1 + len(entries) >= MAX_PIPE_BUNDLE_FILES:
+            raise ValueError(f'pipe bundle contains too many files (> {MAX_PIPE_BUNDLE_FILES})')
+        prev_size = len(existing) if existing is not None else 0
+        remaining = MAX_PIPE_BUNDLE_BYTES - (total_bytes - prev_size)
+        data = _read_contained(pipe_dir, rel, cap, remaining=remaining)
+        new_total = total_bytes - prev_size + len(data)
+        if new_total > MAX_PIPE_BUNDLE_BYTES:
+            raise ValueError(f'pipe bundle exceeds the {MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit')
+        entries[rel] = data
+        total_bytes = new_total
+        return data
+
     readme_rel = normalize_posix_path(store['readme']) if store.get('readme') else None
     readme_text: Optional[str] = None
     if readme_rel:
-        readme = _read_contained(pipe_dir, readme_rel, MAX_PIPE_README_BYTES)
-        entries[readme_rel] = readme
+        readme = stage(readme_rel, MAX_PIPE_README_BYTES)
         readme_text = _readme_text(readme_rel, readme)
     if store.get('icon'):
         icon_rel = normalize_posix_path(store['icon'])
-        entries[icon_rel] = _read_contained(pipe_dir, icon_rel, MAX_ICON_BYTES)
+        stage(icon_rel, MAX_ICON_BYTES)
 
     # Step 4: the README's references, resolved against the README and laid
     # out relative to the pipe; an upward escape is refused by name, and so
@@ -719,7 +748,7 @@ def pack_pipe(pipe_path: str) -> PackedPipe:
             continue
         if rel.endswith('.pipe') and '/' not in rel:
             raise ValueError(f'{rel} is another pipeline at the root: a README may not reference a sibling .pipe')
-        entries[rel] = _read_contained(pipe_dir, rel, MAX_README_IMAGE_BYTES)
+        stage(rel, MAX_README_IMAGE_BYTES)
 
     # Step 5: the zip — pipe first, then code-point order, fixed timestamps:
     # identical bytes on every pack

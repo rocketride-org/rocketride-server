@@ -51,6 +51,10 @@ this page are protocol 2's (camelCase: `pipeId`, `traceId`).
   and recorded SSE events, and renames an inbound `pipe_id` to `pipeId`.
   Nothing else changes for it. Protocol 1 is temporary and will be switched
   off; a client of your own sends `protocol: 2`.
+- **Removed in 4.0:** `PUT /task` and the DAP `launch` command are removed
+  (`Unsupported command: launch`) — start runs with `POST /task` or DAP
+  `execute` (the SDKs' `use()`). The `publicToken` field is also removed from
+  task-list and status payloads.
 
 ### Pre-auth probe (`rrext_public_probe`)
 
@@ -132,6 +136,10 @@ frame cannot change it. For example:
 followed immediately by the `\n` byte and the raw payload bytes -- `data` never
 appears in the JSON itself.
 
+Reserved keys such as `_caller` are stripped from client `arguments` on every
+data subcommand, and per-call `params` reach the pipeline only for parameters it
+declares (undeclared keys are denied by default).
+
 ### Responses
 
 The engine answers each request with a **response** that echoes the original
@@ -209,7 +217,8 @@ in the SDK pages' [Error Handling](/clients/python/errors#connection-refusals).
 | `TASK_PERMISSION_DENIED` | The address or control id resolved, or would, to something the caller may not reach: a control id that is not yours or no longer exists, a run you hold no permission on (or not the one the request needs), a team root you are not a member of (or, for a key scoped to endpoints, not its own team), another organization's root, an address outside the key's endpoints, a pipeline that is not free (for a key scoped to endpoints), or a `:<version>` you may not run. Asking again does not help until your permissions change. |
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
-| `TASK_STOPPED` | The task was stopped or cancelled before the request. |
+| `TASK_STOPPED` | The task was stopped or cancelled before the request. With `mayHaveRun: true`, its engine ended (a crash, a kill, a stop) while it had the request, or before a later frame of a pipe open on it: the request may have run in part, and the server never sends it again by itself. |
+| `TASK_ENGINE_UNAVAILABLE` | No engine took the request, so nothing of it ran; the message says which case and what to do: its engine stopped before it took the request (send it again), an operator stopped its engine (the control is dropped, so a frame on the same pipe is refused: call again by address, which opens a new pipe), or the organization is at its limit of active runs (stop one or wait for an idle one to time out, then start again). With `mayHaveRun: true`, the run was withdrawn (unpublished or disabled, a consent revoked, its publisher gone, its team or organization deleted) while the caller's pipe was open on it: the message says which, and the request may have run in part, so whether to send it again is the caller's call. |
 | `OUT_OF_CREDITS` | The org is out of credit, so the task refuses a new pipe; clears when it tops up. |
 | `TASK_AUTH_REQUIRED` | One or more nodes cannot run on the connection they name; `missing` lists each, with its reason and sentence. |
 

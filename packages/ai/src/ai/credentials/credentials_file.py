@@ -146,6 +146,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .keyring import (
     AccountRef,
+    CredentialsError,
+    CredentialsFileError,
     RevisionStale,
     RowCheck,
     SecretEdit,
@@ -225,14 +227,6 @@ _Stamp = Tuple[int, int, int]
 # =============================================================================
 # Errors and the non-secret view of an account
 # =============================================================================
-
-
-class CredentialsError(Exception):
-    """Every error the file keyring raises. Its message names files, ids and fields, never a secret or the key."""
-
-
-class CredentialsFileError(CredentialsError):
-    """The keyring file or its key file cannot be used: unreadable, corrupt, missing or the wrong key."""
 
 
 class CredentialsInvalid(CredentialsError, ValueError):
@@ -944,21 +938,60 @@ def _write_atomic(path: str, data: bytes) -> None:
     _fsync_directory(directory, path)
 
 
+def _temp_names(directory: str, *paths: str) -> List[str]:
+    """Return leftover atomic-write temp filenames in ``directory`` matching ``paths``."""
+    prefixes = tuple(f'.{os.path.basename(p)}.' for p in paths)
+    try:
+        entries = os.listdir(directory)
+    except OSError:
+        return []
+    matched: List[str] = []
+    for name in entries:
+        if not name.endswith('.tmp'):
+            continue
+        for prefix in prefixes:
+            if name.startswith(prefix):
+                stem = name[len(prefix) : -len('.tmp')]
+                if stem and '.' not in stem:
+                    matched.append(name)
+                    break
+    return matched
+
+
+def _sweep_temps(*paths: str) -> None:
+    """Remove crash-left ``.<base>.*.tmp`` regular files beside ``paths``; caller must hold the write lock."""
+    directory = os.path.dirname(paths[0])
+    removed = False
+    for name in _temp_names(directory, *paths):
+        candidate = os.path.join(directory, name)
+        try:
+            if stat.S_ISREG(os.lstat(candidate).st_mode):
+                os.unlink(candidate)
+                removed = True
+        except OSError:
+            pass
+    if removed:
+        with contextlib.suppress(CredentialsFileError):
+            _fsync_directory(directory, paths[0])
+
+
 @contextlib.contextmanager
-def _exclusive(lock_path: str, path: str) -> Iterator[None]:
+def _exclusive(lock_path: str, path: str, *, blocking: bool = True) -> Iterator[None]:
     """
     Hold the keyring's write lock, which every writer in every process takes.
 
     Args:
         lock_path: The lock file, made if it is missing.
         path: The keyring file, for messages.
+        blocking: Wait up to ``_LOCK_WAIT_SECS`` for another writer when True;
+            fail immediately when False.
 
     Yields:
         Nothing; the lock is held until the block ends.
 
     Raises:
         CredentialsFileError: The lock file cannot be opened, or another
-            writer held the lock for too long.
+            writer held the lock for too long (or held it when ``blocking=False``).
     """
     try:
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -978,6 +1011,8 @@ def _exclusive(lock_path: str, path: str) -> Iterator[None]:
             except OSError as e:
                 if os.name != 'nt' and e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
                     raise CredentialsFileError(f'The keyring file {path} cannot be locked for writing') from e
+                if not blocking:
+                    raise CredentialsFileError(f'The keyring file {path} is locked by another writer') from None
                 if time.monotonic() >= deadline:
                     _log.warning('The keyring file %s is locked by another writer after %gs', path, _LOCK_WAIT_SECS)
                     raise CredentialsFileError(f'The keyring file {path} is locked by another writer') from None
@@ -1016,6 +1051,95 @@ class _Doc:
         """The file's content for this document: its version, its key id and its accounts, and nothing else."""
         content = {'version': FILE_VERSION, 'key_id': self.key_id, 'accounts': self.accounts}
         return json.dumps(content, indent=2).encode('utf-8') + b'\n'
+
+
+def _list_doc(
+    doc: _Doc,
+    *,
+    org_id: Optional[str] = None,
+    scope_kind: Optional[str] = None,
+    scope_id: Optional[str] = None,
+    provider: Optional[str] = None,
+    name: Optional[str] = None,
+    status: Optional[str] = None,
+) -> List[StoredAccount]:
+    """Filter one immutable document's accounts by every non-None filter."""
+    wanted = {
+        field: value
+        for field, value in (
+            ('org_id', org_id),
+            ('scope_kind', scope_kind),
+            ('scope_id', scope_id),
+            ('provider', provider),
+            ('name', name),
+            ('status', status),
+        )
+        if value is not None
+    }
+    return [_stored(account) for account in doc.accounts if all(account[f] == v for f, v in wanted.items())]
+
+
+def _named_doc(
+    doc: _Doc, *, org_id: str, levels: Sequence[Tuple[str, str]], provider: str, name: str
+) -> Optional[AccountRef]:
+    """The account of one provider a name finds in one immutable document, at the first level that holds one."""
+    if is_internal_type(provider):
+        return None
+    try:
+        key = name_key(clean_name(name))
+    except ValueError:
+        return None
+    for kind, owner in levels:
+        account = doc.by_identity.get((org_id, kind, owner, provider, key))
+        if account is not None:
+            return _account_ref(account)
+    return None
+
+
+class _FileSnapshot:
+    """
+    Point-in-time read-only view of one immutable ``_Doc`` snapshot.
+
+    Captured once under ``FileKeyringBackend._lock`` so multi-step reads (such
+    as listing visible scope layers and then looking up which of them the
+    caller's own lookup by name finds) observe one consistent keyring version
+    with a single ``os.stat()``.
+    """
+
+    def __init__(self, doc: _Doc) -> None:
+        self._doc = doc
+
+    def list(
+        self,
+        *,
+        org_id: Optional[str] = None,
+        scope_kind: Optional[str] = None,
+        scope_id: Optional[str] = None,
+        provider: Optional[str] = None,
+        name: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[StoredAccount]:
+        """The accounts in this snapshot that match every filter given."""
+        return _list_doc(
+            self._doc,
+            org_id=org_id,
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            provider=provider,
+            name=name,
+            status=status,
+        )
+
+    def named(
+        self,
+        *,
+        org_id: str,
+        levels: Sequence[Tuple[str, str]],
+        provider: str,
+        name: str,
+    ) -> Optional[AccountRef]:
+        """The account of one provider a name finds in this snapshot, as :meth:`FileKeyringBackend.named` finds it."""
+        return _named_doc(self._doc, org_id=org_id, levels=levels, provider=provider, name=name)
 
 
 # =============================================================================
@@ -1059,6 +1183,13 @@ class FileKeyringBackend:
         self._stamp: Optional[_Stamp] = None
         self._key: Optional[bytes] = None
         self._key_stamp: Optional[_Stamp] = None
+
+        # Sweep crash-left temp files if any exist; skip locking when the folder is absent or clean,
+        # and skip the sweep if another writer currently holds the lock (the next locked write sweeps too)
+        if _temp_names(os.path.dirname(self._path), self._path, self._key_path):
+            with contextlib.suppress(CredentialsFileError, OSError):
+                with _exclusive(self._lock_path, self._path, blocking=False):
+                    _sweep_temps(self._path, self._key_path)
 
     @property
     def path(self) -> str:
@@ -1127,19 +1258,9 @@ class FileKeyringBackend:
         Raises:
             CredentialsFileError: The keyring file cannot be read or is corrupt.
         """
-        if is_internal_type(provider):
-            return None
-        try:
-            key = name_key(clean_name(name))
-        except ValueError:
-            return None
         with self._lock:
             doc = self._current()
-        for kind, owner in levels:
-            account = doc.by_identity.get((org_id, kind, owner, provider, key))
-            if account is not None:
-                return _account_ref(account)
-        return None
+        return _named_doc(doc, org_id=org_id, levels=levels, provider=provider, name=name)
 
     def secret(self, row_id: str) -> str:
         """
@@ -1167,6 +1288,26 @@ class FileKeyringBackend:
                 raise AccountInactive(f'The account {row_id} is {account["status"]}, not active')
             key = self._master_key(doc, create=False)
         return self._open(key, account)
+
+    def seal_opens(self, row_id: str) -> bool:
+        """
+        Return whether an active account's sealed secret opens as stored secret fields.
+
+        Keyring-wide faults (corrupt keyring file, missing or wrong master key) still
+        raise :class:`CredentialsFileError`; only a per-row seal or payload failure
+        returns False.
+        """
+        with self._lock:
+            doc = self._current()
+            account = doc.by_id.get(row_id)
+            if account is None or account['status'] != ACTIVE:
+                return False
+            key = self._master_key(doc, create=False)
+        try:
+            plaintext = self._open(key, account)
+        except (CredentialsFileError, ValueError, UnicodeDecodeError):
+            return False
+        return secret_fields(plaintext) is not None
 
     def connection_id(self, row_id: str) -> str:
         """
@@ -1492,21 +1633,36 @@ class FileKeyringBackend:
         Raises:
             CredentialsFileError: The keyring file cannot be read or is corrupt.
         """
-        wanted = {
-            field: value
-            for field, value in (
-                ('org_id', org_id),
-                ('scope_kind', scope_kind),
-                ('scope_id', scope_id),
-                ('provider', provider),
-                ('name', name),
-                ('status', status),
-            )
-            if value is not None
-        }
         with self._lock:
             doc = self._current()
-        return [_stored(account) for account in doc.accounts if all(account[f] == v for f, v in wanted.items())]
+        return _list_doc(
+            doc,
+            org_id=org_id,
+            scope_kind=scope_kind,
+            scope_id=scope_id,
+            provider=provider,
+            name=name,
+            status=status,
+        )
+
+    def snapshot(self) -> _FileSnapshot:
+        """
+        Capture one point-in-time read-only snapshot of the keyring.
+
+        Multi-step reads (such as listing every visible scope layer and each
+        row's ``used`` lookup by name) call this once so every step observes
+        the same document version under concurrent writes.
+
+        Returns:
+            A read-only view implementing ``list`` and ``named`` over the
+            captured immutable document.
+
+        Raises:
+            CredentialsFileError: The keyring file cannot be read or is corrupt.
+        """
+        with self._lock:
+            doc = self._current()
+        return _FileSnapshot(doc)
 
     # -------------------------------------------------------------------------
     # Reading
@@ -1815,4 +1971,5 @@ class FileKeyringBackend:
                 finally:
                     # The next read takes the file from disk, whatever it now holds
                     self._stamp = None
+                _sweep_temps(self._path, self._key_path)
             return result

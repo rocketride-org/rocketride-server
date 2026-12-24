@@ -23,16 +23,17 @@ proof) and from hard process gates, not model intelligence.
 | `rocketride-building-pipelines/` | The orchestrator: lifecycle phases, gate discipline (Waiting = STOP), tool ladder, `GATE_PROTOCOL.md` with the 17 forcing functions |
 | `rocketride-designing-pipelines/` | Node selection from the bundled L1 index + DAG wiring with typed lanes (Gates A/B) |
 | `rocketride-configuring-pipelines/` | Schema-driven config, anti-pattern checklist, validate + re-validate loop (Gate C), cost approval (Gate C.5) |
-| `rocketride-running-pipelines/` | The run lifecycle over the HTTP MCP tools (dropper file ingress, `monitor` polling), SDK fallback, Gate D save/deploy |
-| `rocketride-debugging-pipelines/` | Evidence-first diagnosis: `monitor` snapshot, then the DVR run-log tools (`log_chapters`/`log_read`/`log_traces`/`log_trace`) |
+| `rocketride-running-pipelines/` | The run lifecycle over the HTTP MCP server (published pipes, uploads to the store, `monitor` for long runs), SDK fallback, Gate D save/publish |
+| `rocketride-debugging-pipelines/` | Evidence-first diagnosis: `monitor` snapshot, then the run-log functions (`log.chapters`/`log.read`/`log_traces`/`log_trace`) |
 
-`MCP_TOOL_CONTRACT.md` (this directory) freezes the tool-name/result-shape
-contract between the skills and the HTTP MCP server
-(`packages/ai/src/ai/modules/mcp/`): the 33 tool names registered by `register_all` (32 on an engine that is not
-bound to localhost, where `send_files` is not offered), `{ok, ...}` result
-envelopes, run-log keying, and the server gaps the skills compensate for. The
-skills reference only names in that file. When the MCP surface changes, update
-the contract and the skills together.
+`MCP_TOOL_CONTRACT.md` (this directory) is the contract between the skills and
+the HTTP MCP server (`packages/ai/src/ai/modules/mcp/`): the five tools
+(`search`, `execute_read`, `execute_write`, `execute_destructive` and
+`upload_file`), the functions the skills call through them, `{ok, ...}` result
+envelopes, when the server asks first, uploads, long runs, publishing, and the
+server gaps the skills make up for. The skills use only names in that file or
+names `search` returns. When the MCP server changes, update the contract and the
+skills together.
 
 ## Install in Claude Code
 
@@ -77,7 +78,7 @@ designing skill). This installs the skills only; add the MCP server
 (`https://api.rocketride.ai/mcp`) in your agent's own MCP settings.
 
 This installer copies skill folders only, so the shared `MCP_TOOL_CONTRACT.md`
-(the frozen MCP tool names and result shapes) is not included. Read it in this
+(the MCP tools, functions and result shapes) is not included. Read it in this
 repository at `docs/agents/skills/MCP_TOOL_CONTRACT.md`. The Claude Code and
 Codex plugin installs include everything.
 

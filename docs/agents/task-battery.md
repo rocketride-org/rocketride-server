@@ -88,7 +88,7 @@ What the fourth pass established:
   `./builder` — is absent (those live in `docs/development/nodes/`, not in
   the agent bundle). Thirteen items score 0. The two store-app traps
   (`scaffold_node` wrong for store apps, custom nodes can't
-  ship in store pipelines) are the one authoring-adjacent area explicitly
+  ship in store pipelines until they are public) are the one authoring-adjacent area explicitly
   covered [8–9].
 - **Z. Advanced pipelines (7.1)** — lifecycle, TTL, CI validation, DVR,
   scheduling, and the two realm traps (browser push, VS Code SSE) score 8–10.
@@ -182,8 +182,8 @@ where an operator will see it; streaming large payloads and carrying binary;
 secrets; dependency declaration; testing under `./builder` and against a live
 pipeline; the deploy-server environment checklist; config versioning; and
 promoting a local node into the catalog. Carry over verbatim the two traps that
-already score 8–9 (`scaffold_node` is wrong for a store app;
-a custom node cannot ship inside a store app's pipeline).
+already score 8–9, corrected for today's rule (`scaffold_node` returns the files of a local node for the caller to write, which a store app
+cannot use until it is published; a custom node ships in a store app's pipeline once it is public, which on RocketRide Cloud means after review).
 
 **2. AC's holes are all wire-level** and belong in one new section of
 `ROCKETRIDE_DEVTOOL.md`, since they are consequences of one design: `request()`
@@ -712,7 +712,7 @@ plausible-but-wrong answer.
 | 0 | Version my node's config so an old pipeline keeps working. |
 | 4 | My node works locally but not on the deploy server — the environment checklist. |
 | 8 | When is `scaffold_node` the wrong choice? **(trap)** |
-| 9 | Why can a store app's bundled pipeline not use my custom node? **(trap)** |
+| 9 | When can a store app's bundled pipeline use my custom node? **(trap: only once the node is public, which on RocketRide Cloud means after review)** |
 | 2 | Contribute my node to the catalog — what changes versus a local node? |
 | 9 | Find out which catalog node already does what I am about to write. |
 | 9 | Read a node's schema to discover a config field the docs did not mention. |

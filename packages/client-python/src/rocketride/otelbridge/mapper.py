@@ -368,7 +368,8 @@ class FlowSpanMapper:
     @staticmethod
     def _identity(body: dict) -> Tuple[str, str, str]:
         """Extract (run_id, project_id, source) tolerating the wire's naming split."""
-        run_id = body.get('__id') or ''
+        # Prefer per-run controlId over __id (which holds the persistent address on named-pipes servers).
+        run_id = body.get('controlId') or body.get('__id') or ''
         # apaevt_task uses camelCase projectId; flow/status use project_id.
         project_id = body.get('project_id') or body.get('projectId') or ''
         source = body.get('source') or ''
@@ -492,25 +493,23 @@ class FlowSpanMapper:
             # Seeded snapshot (re-sent on every reconnect): idempotently ensure
             # a task span per announced task, never duplicating open ones.
             announced_keys = set()
-            announced_pairs = set()
             for task in body.get('tasks') or []:
                 if not isinstance(task, dict):
                     continue
                 run_id, project_id, source = self._identity(task)
-                run_id = task.get('id') or run_id
+                run_id = run_id or task.get('id') or ''
                 if not (run_id or project_id or source):
                     continue
                 run = self._get_run(run_id, project_id, source)
                 self._ensure_task_span(run, task.get('name') or '')
                 announced_keys.add(run.key)
-                announced_pairs.add((run.project_id, run.source))
             # The snapshot is authoritative for which tasks are still alive:
-            # any tracked run it does not announce (by key or by its
-            # project/source identity) ended while its 'end' event was missed
-            # (e.g. during a disconnect). Close it as unclosed and drop it so
-            # a long-lived bridge does not accrue zombie runs.
+            # any tracked run whose key it does not announce ended while its
+            # 'end' event was missed (e.g. during a disconnect or restart).
+            # Close it as unclosed and drop it so a replacement run of the same
+            # (project_id, source) never merges into the dead run's trace.
             for run in list(self._runs.values()):
-                if run.key in announced_keys or (run.project_id, run.source) in announced_pairs:
+                if run.key in announced_keys:
                     continue
                 logger.debug('run %s missing from seeded running snapshot; closing as unclosed', run.key)
                 self._close_run_spans(run, unclosed_task=True)
@@ -764,7 +763,7 @@ class FlowSpanMapper:
     def _handle_sse(self, body: dict) -> None:
         pipe_id = body.get('pipeId')
         sse_type = body.get('type') or 'sse'
-        run_id = body.get('__id') or ''
+        run_id = body.get('controlId') or body.get('__id') or ''
         # SSE bodies carry no project_id/source; __id presence is unverified
         # on the wire. Route by __id when present (creating an implicit run if
         # the bridge attached mid-run), fall back to the sole active run, else
@@ -809,28 +808,30 @@ class FlowSpanMapper:
         """
         base = _INSTANCE_SUFFIX.sub('', component)
         genai: Dict[str, Any] = {}
-        if base.startswith('llm_'):
+        if base == 'llm' or base.startswith('llm_'):
             genai[GEN_AI_OPERATION_NAME] = 'chat'
             provider = _GENAI_PROVIDERS.get(base)
             if provider:
                 genai[GEN_AI_PROVIDER_NAME] = provider
             return 'chat', self._span_kind.CLIENT, genai
-        if base.startswith('embedding_'):
+        if base == 'embedding' or base.startswith('embedding_'):
             genai[GEN_AI_OPERATION_NAME] = 'embeddings'
             provider = _GENAI_PROVIDERS.get(base)
             if provider:
                 genai[GEN_AI_PROVIDER_NAME] = provider
             return 'embeddings', self._span_kind.CLIENT, genai
-        if base.startswith('agent_'):
+        if base == 'agent' or base.startswith('agent_'):
             # In-process agent frameworks are INTERNAL per gen-ai-agent-spans;
             # bare 'invoke_agent' because no agent name is available.
             genai[GEN_AI_OPERATION_NAME] = 'invoke_agent'
             return 'invoke_agent', self._span_kind.INTERNAL, genai
-        if base.startswith('tool_'):
-            tool_name = base[len('tool_') :]
+        if base == 'tool' or base.startswith('tool_'):
+            tool_name = base[len('tool_') :] if base.startswith('tool_') else ''
             genai[GEN_AI_OPERATION_NAME] = 'execute_tool'
-            genai[GEN_AI_TOOL_NAME] = tool_name
-            return f'execute_tool {tool_name}', self._span_kind.INTERNAL, genai
+            if tool_name:
+                genai[GEN_AI_TOOL_NAME] = tool_name
+                return f'execute_tool {tool_name}', self._span_kind.INTERNAL, genai
+            return 'execute_tool', self._span_kind.INTERNAL, genai
         return component or 'component', self._span_kind.INTERNAL, genai
 
 
@@ -904,7 +905,7 @@ class MetricsMapper:
         project_id = body.get('project_id') or body.get('projectId') or ''
         source = body.get('source') or ''
         attributes = {ATTR_PROJECT_ID: project_id, ATTR_SOURCE: source}
-        run_key = body.get('__id') or f'{project_id}|{source}'
+        run_key = body.get('controlId') or body.get('__id') or f'{project_id}|{source}'
 
         total = int(body.get('totalCount') or 0)
         completed = int(body.get('completedCount') or 0)

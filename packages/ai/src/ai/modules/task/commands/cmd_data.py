@@ -39,13 +39,14 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
 from ai.account.base import OutOfCreditsError
+from ai.common.close_body import object_failed
 from ai.common.dap import DAPConn, TransportBase
 from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
-from ..types import SessionChanged, require_session, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
 from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
@@ -131,23 +132,6 @@ def _stream_settled(record: OpenPipe) -> None:
 
 #: The frames that carry a caller's data into the run's source: a pipe's open and a one-frame request
 _DATA_FRAMES = frozenset({'open', 'process'})
-
-
-def _object_failed(body: Any) -> bool:
-    """
-    Whether a close body reports the object as failed.
-
-    ``DataConn._close`` answers normally for an object the pipeline failed and
-    puts the completion error on the body (``error``), so the transport's
-    success says nothing about the object's.
-
-    Args:
-        body: The engine's close response body.
-
-    Returns:
-        True when the body carries the object's error.
-    """
-    return isinstance(body, dict) and 'error' in body
 
 
 def _answered_trace(body: Any) -> str:
@@ -281,6 +265,12 @@ class DataCommands(DAPConn):
             arguments = request.get('arguments')
             if not isinstance(arguments, dict):
                 raise ValueError('arguments must be an object')
+            if 'pipe_id' in arguments:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "Argument 'pipe_id' is retired on protocol 2: use 'pipeId'",
+                    field='pipe_id',
+                )
             subcommand = arguments.get('subcommand')
             pipe_id = arguments.get('pipeId')
 
@@ -311,6 +301,9 @@ class DataCommands(DAPConn):
             # Who the frame is from, as an open pipe compares it: the account
             # (user and org, or the unattended principal), never the socket
             caller = caller_stamp.caller_identity(info)
+            # A pipe a withdrawal took away tells its opener why (TaskServer.note_cut), whatever is left of its run
+            if pipe_id is not None:
+                self._server.refuse_cut_pipe(arguments.get('token'), pipe_id, caller, arguments.get('traceId'))
             control = await self._control_for(request, subcommand, pipe_id)
 
             # The control was resolved for that session (an address awaits the
@@ -360,6 +353,9 @@ class DataCommands(DAPConn):
                 seq = request.get('seq') if subcommand == 'process' else None
                 self._claim(control, claimed, publication, seq if isinstance(seq, int) else None, frame.trace_level)
                 frame.engine.bind_tree(frame.correlation_id, claimed)
+            if subcommand == 'process':
+                # A one-frame request is in flight from its send to its answer (ControlStats.in_flight)
+                control.stats.totalCount += 1
             try:
                 try:
                     body = await self._forward(control, frame, request, arguments)
@@ -371,12 +367,27 @@ class DataCommands(DAPConn):
                         # when the pipeline failed it. The record retired is the
                         # one the frame resolved to: another engine's pipe on the
                         # same slot stays open
-                        self._retire(control, frame.record, succeeded and not _object_failed(body))
+                        self._retire(control, frame.record, succeeded and not object_failed(body))
+                        if (
+                            getattr(self, '_protocol', None) == 1
+                            and isinstance(pipe_id, int)
+                            and not isinstance(pipe_id, bool)
+                        ):
+                            pipes = getattr(self, '_legacy_pipe_controls', None)
+                            if pipes is not None and not any(
+                                r.opener == caller for r in control.open_pipes.get(pipe_id, ())
+                            ):
+                                for key in [k for k in pipes if k[1] == pipe_id]:
+                                    remaining = [cid for cid in pipes[key] if cid != control.control_id]
+                                    if remaining:
+                                        pipes[key] = remaining
+                                    else:
+                                        pipes.pop(key, None)
                     elif subcommand == 'process':
                         # A binding that opened and closed in the one frame: it
                         # counts in the control's own totals as an open and its
                         # close do, by what the engine answered
-                        self._note_processed(control, arguments, succeeded and not _object_failed(body))
+                        self._note_processed(control, arguments, succeeded and not object_failed(body))
 
                 # Step 4: a successful open is a binding the control now has open,
                 # answered with the control it opened on: an open that named an
@@ -444,6 +455,30 @@ class DataCommands(DAPConn):
                     f'The connection closed before the open was answered: pipe {body["pipeId"]} was released'
                 )
 
+            # Protocol-1 SDKs keep sending the address they passed to open on later
+            # write/close/cancel/tool frames instead of the returned controlId.
+            if subcommand == 'open' and kept and getattr(self, '_protocol', None) == 1:
+                token = arguments.get('token')
+                slot = body.get('pipeId')
+                if (
+                    isinstance(token, str)
+                    and token
+                    and not is_control_id(token)
+                    and isinstance(slot, int)
+                    and not isinstance(slot, bool)
+                ):
+                    pipes = getattr(self, '_legacy_pipe_controls', None)
+                    if pipes is None:
+                        pipes = {}
+                        self._legacy_pipe_controls = pipes
+                    live = [
+                        cid
+                        for cid in pipes.get((token, slot), ())
+                        if cid != control.control_id and self._has_open_pipe(cid, slot, caller)
+                    ]
+                    live.append(control.control_id)
+                    pipes[(token, slot)] = live
+
             # The envelope is keyed off the INBOUND request so the inbound
             # DAPConn correlates it to the originating client (_send_data
             # builds its own outbound packet with a fresh seq)
@@ -461,6 +496,11 @@ class DataCommands(DAPConn):
             raise
 
     # ==== The steps ===================================================================
+
+    def _has_open_pipe(self, control_id: str, slot: int, caller: Tuple[str, str, str]) -> bool:
+        """Whether ``control_id`` still holds an open pipe on ``slot`` for ``caller``."""
+        control = self._server._task_control.get(control_id)
+        return control is not None and any(r.opener == caller for r in control.open_pipes.get(slot, ()))
 
     async def _control_for(
         self, request: Dict[str, Any], subcommand: Optional[str], pipe_id: Optional[Any] = None
@@ -502,6 +542,45 @@ class DataCommands(DAPConn):
             if not is_control_id(token):
                 resolution = await self._server.resolve_target(self._account_info, str(token or ''), 'task.data')
                 return resolution.control
+        if (
+            pipe_id is not None
+            and getattr(self, '_protocol', None) == 1
+            and isinstance(token, str)
+            and not is_control_id(token)
+            and isinstance(pipe_id, int)
+            and not isinstance(pipe_id, bool)
+        ):
+            pipes = getattr(self, '_legacy_pipe_controls', None)
+            candidates = pipes.get((token, pipe_id)) if pipes is not None else None
+            if candidates:
+                caller = caller_stamp.caller_identity(self._account_info)
+                live = [cid for cid in candidates if self._has_open_pipe(cid, pipe_id, caller)]
+                if live and len(live) < len(candidates):
+                    # A control in the list ended without this caller's close
+                    # (stopped, unpublished, revoked): the close path drops the
+                    # ones the caller closed, so the frame may be meant for the
+                    # ended one and must not follow the surviving pipe. The list
+                    # is kept, so every address frame on the slot is refused
+                    # until the caller closes the survivor by its controlId
+                    raise PermissionError(
+                        f'Pipe {pipe_id} names a pipe on {len(candidates)} controls for {token!r}, '
+                        f'{len(candidates) - len(live)} of them ended: send the controlId returned by open'
+                    )
+                if not live:
+                    revoked_map = getattr(self._server, '_connection_revoked_controls', None)
+                    revoked = [cid for cid in candidates if cid in revoked_map] if revoked_map is not None else []
+                    if len(revoked) == 1:
+                        pipes[(token, pipe_id)] = revoked
+                        return self.get_control(
+                            {**request, 'arguments': {**arguments, 'token': revoked[0]}}, 'task.data'
+                        )
+                    pipes.pop((token, pipe_id), None)
+                if len(live) == 1:
+                    return self.get_control({**request, 'arguments': {**arguments, 'token': live[0]}}, 'task.data')
+                if len(live) > 1:
+                    raise PermissionError(
+                        f'Pipe {pipe_id} names an open pipe on {len(live)} controls for {token!r}: send the controlId returned by open'
+                    )
         return self.get_control(request, 'task.data')
 
     async def _new_binding(
@@ -721,8 +800,14 @@ class DataCommands(DAPConn):
         control.begin_request()
         seq = arguments.get('streamSeq')
         try:
-            # A start that never confirms running is engine_start_failed
-            await wait_running(frame.engine)
+            # A start that never confirms running is engine_start_failed. A pipe's engine ran when it opened: one
+            # that has ended since cut the pipe's request, which is told so as a request in flight is (_send_data)
+            try:
+                await wait_running(frame.engine)
+            except TaskError as error:
+                if frame.record is None or error.code not in (TaskError.STOPPED, TaskError.COMPLETED):
+                    raise
+                raise frame.engine._cut_by_end() from error
             # In flight from the send to the answer, per control and engine:
             # the engine's CPU meanwhile is billable work (R190), and only
             # then; an open pipe between frames is idle
@@ -822,7 +907,9 @@ class DataCommands(DAPConn):
     @staticmethod
     def _note_processed(control: 'TaskControl', arguments: Dict[str, Any], succeeded: bool) -> None:
         """
-        Count a one-frame request in the control's own totals (plan 7.5): one binding, completed or failed.
+        Count a one-frame request's end in the control's own totals (plan 7.5): completed or failed.
+
+        Its binding was counted when the frame went out, so it shows in flight until now.
 
         Args:
             control: The caller's control.
@@ -830,7 +917,6 @@ class DataCommands(DAPConn):
             succeeded: Whether the engine answered and the object did not fail.
         """
         size = len(arguments.get('data') or b'')
-        control.stats.totalCount += 1
         if succeeded:
             control.stats.completedCount += 1
             control.stats.completedSize += size
@@ -914,7 +1000,7 @@ class DataCommands(DAPConn):
         finally:
             # Retiring ends the binding too, as a client's close does
             if frame.record is not None:
-                self._retire(control, frame.record, succeeded and not _object_failed(closed))
+                self._retire(control, frame.record, succeeded and not object_failed(closed))
             if control.draining:
                 await self._server.settle_drains(control)
 
@@ -1048,6 +1134,10 @@ class DataCommands(DAPConn):
         Synchronous: ``TaskConn._end_session`` calls it before its first
         await, so no frame of the ending session interleaves with it.
         """
+        # Clear protocol-1 address->controlId bindings when the session's pipes end
+        pipes = getattr(self, '_legacy_pipe_controls', None)
+        if pipes is not None:
+            pipes.clear()
         # Step 1: the live trees this connection opened, read once (each retire releases one)
         for trace_id, owner in self._server.trace_owners.opened_by(self._connection_id):
             control = self._server._task_control.get(owner.control_key)

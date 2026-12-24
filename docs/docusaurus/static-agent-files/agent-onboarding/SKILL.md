@@ -26,7 +26,7 @@ claude mcp add --transport http rocketride https://api.rocketride.ai/mcp \
   --header "Authorization: Bearer $ROCKETRIDE_APIKEY"
 ```
 
-Verify: call the `list_components` tool. It returns the components you can use. A 401 means the header is missing or the key is not valid.
+Verify: call `search`, then `execute_read` with the `list_components` function. It returns the components you can use. A 401 means the header is missing or the key is not valid.
 
 ## Or run a local engine
 
@@ -50,7 +50,7 @@ claude mcp add --transport http rocketride-local http://localhost:5565/mcp \
   --header "Authorization: Bearer rr_local"
 ```
 
-Verify: `curl http://localhost:5565/version` answers 200 (no key needed), and `list_components` on `rocketride-local` returns `{"ok": true, "components": [...]}`. A missing or wrong key gets HTTP 401.
+Verify: `curl http://localhost:5565/version` answers 200 (no key needed), and `search`, then `execute_read` with the `list_components` function, on `rocketride-local` returns the components you can use. A missing or wrong key gets HTTP 401.
 
 ## Next
 

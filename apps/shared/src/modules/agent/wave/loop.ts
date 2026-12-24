@@ -34,6 +34,7 @@
 
 import { isJsonObject, redactText, workspacePath } from '../toolkits/common';
 import { stripAppsPrefix } from '../toolkits/inventory';
+import { folderArg } from '../toolkits/nodeTools';
 import { PIPELINE_METHODS } from '../toolkits/rocketrideClient';
 import type { SecretMarkers } from '../toolkits/secretMarkers';
 import { RefusedError, type AgentTool, type ToolAct, type ToolStep, type UserTime } from '../tools';
@@ -41,6 +42,7 @@ import { ownName, type AgentEvents, type TurnReport } from '../turn';
 import { MEMORY_PEEK_TOOL, peek, resolveAnswerRefs, resolveArgRefs, resultKey, type RunMemory } from './memory';
 import type { ResultEntry, StopReason, ToolCall } from './plan';
 import { NO_ROUND, type CallResult, type ModelSession, type PlannedCall, type Round } from './session';
+import { STEP_CHUNK, stepLabel } from './stepLabel';
 import { previewArgs, summarize, withCommas } from './summary';
 
 // =============================================================================
@@ -91,8 +93,8 @@ export interface LoopOptions {
 	/** The tools the model may call, the finish rule's check tool among them. */
 	tools: AgentTool[];
 	finish: FinishRule;
-	/** Sends one chunk of progress text to the user. */
-	emit: (type: 'thinking', text: string) => void;
+	/** Sends one chunk of progress text to the user: a wave's thinking (the model's thought and a line per call), or a step's label before its calls run (STEP_CHUNK). */
+	emit: (type: 'thinking' | typeof STEP_CHUNK, text: string) => void;
 	/** The time limit for a tool's calls, in milliseconds; anything but a positive number means TOOL_TIMEOUT_MS. */
 	timeoutMs?: (tool: string) => number;
 	/** Aborted when the user stops the run; the loop then starts nothing new and ends. */
@@ -404,6 +406,7 @@ function cleanPath(value: unknown): string[] {
  * the user has open, which a show_view of the app can move and restart.
  * deploy_app and publish_app hold it too: a deploy packs the app's files, so an edit planned before
  * it is in the version, and a publish picks the newest built version, so a deploy planned before it is.
+ * check_node and publish_node hold their node's folder the same way: each reads its files, and a publish packs them.
  * show_view holds the app folder or pipeline file it shows: an edit planned before it is in place
  * when the view opens, and one planned after it lands while the user watches.
  */
@@ -427,6 +430,18 @@ function writePaths(call: ToolCall): string[] {
 		case 'deploy_app':
 		case 'publish_app':
 			return typeof args.app === 'string' ? cleanPath(`apps/${stripAppsPrefix(args.app)}`) : [];
+		// each node tool refuses anything but one folder under nodes/, bare or as nodes/<folder>. create_node's folder starts
+		// with the user's developer id, which the call does not hold, so it holds nodes/ itself
+		case 'create_node':
+			return ['nodes'];
+		case 'check_node':
+		case 'publish_node':
+			try {
+				return [`nodes/${folderArg(args)}`];
+			} catch {
+				// a folder the tool refuses holds nothing
+				return [];
+			}
 		// show_view refuses any path but apps/<folder> or a pipelines/ .pipe file, spelled as here, so the key is the view's own
 		case 'show_view':
 			return cleanPath(args.path);
@@ -1021,6 +1036,12 @@ class WaveRun {
 		if (text) this.o.emit('thinking', text);
 	}
 
+	/** Sends the step a wave's calls make, as one label, before they run; its target passes the run's redaction first. */
+	step(calls: readonly ToolCall[]): void {
+		const label = stepLabel(calls, (text) => hideSecrets(text, this.o.secrets));
+		if (label) this.o.emit(STEP_CHUNK, label);
+	}
+
 	finish(stopReason: StopReason, answer: string, waves: number): LoopResult {
 		return { answer, stopReason, waves, toolCalls: this.toolCalls };
 	}
@@ -1107,6 +1128,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopResult> {
 
 			case 'calls': {
 				run.toolCalls += reply.calls.length;
+				run.step(reply.calls);
 				const { results, ran, lines } = await run.act(wave, reply.calls);
 				// step: tell the finish rule what ran, failed calls included (a write may land before its error),
 				// then timed-out calls that ended since; a skipped call never touched the work

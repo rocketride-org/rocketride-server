@@ -25,13 +25,13 @@ reason, and `packages/ai/tests/ai/modules/mcp/test_tool_contract.py` pins the
 values. A new tool fails that test until it has hints and a row in
 `EXPECTED_HINTS`; add the same row to the Annotations table in
 `docs/public/mcp/http/tools.md`. A hint must cover every input form the tool
-accepts, including optional modes: `validate_pipeline` is a destructive,
-open-world write because of its single-component form, even though the whole
-pipeline form is static.
+accepts, including optional modes: `execute_read` is open-world because the
+read pipes it runs can reach outside services, even though the functions it
+runs only read.
 
-`always_load=True` (`_meta["anthropic/alwaysLoad"]`) is reserved for the core
-workflow tools. Name any other tool in `SERVER_INSTRUCTIONS` in `handlers.py`, so
-a host using tool search knows to look for it.
+All five tools set `always_load=True` (`_meta["anthropic/alwaysLoad"]`), so a
+host using tool search loads them at the start. Functions and pipes are found
+with `search`, not listed as tools.
 
 The OpenAI domain-verification route lives in `ai.web.openai_apps_challenge` and
 is registered from `initModule` beside the OAuth discovery document.
@@ -48,8 +48,8 @@ credential-less requests share one lazy singleton built from
 the server's `RR_*` settings, never the clients' `ROCKETRIDE_*` ones).
 
 Every client connects to one engine URI, resolved once in `initModule` by
-`_resolve_engine_uri` (which also feeds the widget CSP origin and the
-upload/dropper links): explicit `rocketride_uri` / `RR_MCP_ENGINE_URI` wins;
+`_resolve_engine_uri` (which also feeds the widget CSP origin; upload links
+name this server's own origin, `_resolve_mcp_origin`): explicit `rocketride_uri` / `RR_MCP_ENGINE_URI` wins;
 otherwise a loopback bind uses this engine's own `ws://127.0.0.1:<port>`, and
 any other bind uses the `MCP_RESOURCE_IDENTIFIER` origin as `wss://`/`ws://`.
 
@@ -116,9 +116,9 @@ node ready: a pipeline may still name it, and the catalog cannot see a
 pipeline. The status is never `configured`. The `setup` block says to write
 `"connection": "<name>"` in the node's config, how the name is looked up, and
 the standard name, and lists the connection the name finds by `id`, `name`,
-`level` and `status` only. Both surfaces apply it: `list_integrations`, and
-`list_components` / `describe_component` (`list_components` lists such a node
-only when it is `connected`).
+`level` and `status` only. Both functions apply it: `list_components` and
+`describe_component` (`list_components` lists such a node only when it is
+`connected`).
 
 A node that declares a setting flagged `"secret": true` and no `credentials`
 block (see [services.json](../nodes/services-schema.md#property-notations); no
@@ -129,8 +129,9 @@ never a value. A node with neither a block nor a secret setting is not listed.
 A tool error from the engine carries `code` when the DAP result has one. For
 `TASK_AUTH_REQUIRED` it also carries `missing`, each entry copied with only
 `node`, `type`, `label`, `name`, `reason`, `level`, `credentialId`, `scopes` and
-`text`, and a hint to write `"connection": "<name>"`. `validate_pipeline`
-returns the engine's `credentials` entries, one per node that takes a
+`text`, cleaned of credentials as every error text is, and a hint: write
+`"connection": "<name>"`, or, when consent is what is missing, leave the answer
+to the user or their admin. `validate` returns the engine's `credentials` entries, one per node that takes a
 connection.
 
 Connection ids, names, levels and statuses, and secret setting titles and
@@ -139,7 +140,7 @@ transits MCP.
 
 ## The widget workspace
 
-MCP Apps widgets (running-pipelines table, dropper, trace viewer) are a vite
+The MCP Apps widget (the dropper, on `upload_file`) is a vite
 workspace embedded at `packages/ai/src/ai/modules/mcp/apps/`, registered as the
 `mcp-widgets` builder module (`build`, `clean`, `test`).
 `mcp-widgets:build` produces single-file HTML bundles into `apps/dist/` and is

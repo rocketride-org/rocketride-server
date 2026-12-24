@@ -59,6 +59,9 @@ from ai.credentials.keyring import name_key, standard_name
 
 logger = logging.getLogger(__name__)
 
+# The SDK sets no deadline of its own; a read the engine accepts but never answers would hang the call.
+DEFAULT_TIMEOUT_SECONDS = 30
+
 #: The readiness of a node that runs on a keyring connection (see the module docstring).
 CONNECTED = 'connected'
 NOT_ACTIVE = 'not active'
@@ -356,12 +359,11 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
     Each read has the deadline every tool's engine call has: the SDK sets
     none, and a request the engine accepts but never answers would hang the
     tool.
-    """
-    # Imported here: the tools package imports this module
-    from .tools._common import DEFAULT_TIMEOUT_SECONDS
 
+    ``client`` is the caller's Python SDK client.
+    """
     try:
-        types = await asyncio.wait_for(client.credential_types(), timeout=DEFAULT_TIMEOUT_SECONDS)
+        types = await asyncio.wait_for(client.credentials.types(), timeout=DEFAULT_TIMEOUT_SECONDS)
         if not isinstance(types, list):
             # Anything but a list says nothing about what is served; reading
             # it as an empty list would call every type unavailable here
@@ -384,7 +386,7 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
     if not wanted:
         return Connections(served=served, found={})
     try:
-        records = await asyncio.wait_for(client.credential_list(), timeout=DEFAULT_TIMEOUT_SECONDS)
+        records = await asyncio.wait_for(client.credentials.list(), timeout=DEFAULT_TIMEOUT_SECONDS)
         found: Dict[str, Optional[tuple]] = dict(_found_by_type(records, wanted))
     except Exception as exc:  # noqa: BLE001 - any failure means "unknown", not "empty"
         logger.warning('credentials.list failed; connection readiness degrades to unconfirmed: %s', exc)

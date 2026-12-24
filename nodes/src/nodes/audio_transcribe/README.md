@@ -21,7 +21,7 @@ Transcription runs through `ai.common.models.Whisper`: it routes to the model
 server when the engine is started with `--modelserver`, otherwise it runs
 locally via `faster-whisper`; no API key is required either way. When a
 `documents` listener is attached, it also writes one document per merged
-sentence; the declared lanes remain the `text` outputs below.
+sentence, stamped with the sentence's start time.
 
 ## Lanes
 
@@ -29,6 +29,8 @@ sentence; the declared lanes remain the `text` outputs below.
 | --- | --- | --- |
 | `audio` | `text` | Transcribe the audio stream into merged text sentences. |
 | `video` | `text` | Transcribe audio decoded from the video stream into merged text sentences. |
+| `audio` | `documents` | One document per merged sentence, with its start time in the metadata. |
+| `video` | `documents` | The same, for audio decoded from the video stream. |
 
 ## Profiles
 

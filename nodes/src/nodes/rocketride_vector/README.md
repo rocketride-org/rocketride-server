@@ -81,10 +81,10 @@ row and is refused by every function that takes object IDs.
 The node provides a table, cosine similarity, a score threshold, and HNSW
 index defaults. Score threshold, Similarity Metric, HNSW m and HNSW
 ef_construction are per-call parameters: the configured value is the default,
-and a call that sets one uses its own. Database, Table, Expose as tools and
-Allow writes through tools are configuration only, so a call or an agent
-cannot switch databases, reach another table, open the table to tools, or turn
-writes on. To use several tables, give each its own node. A Table that is not a
+and a call that sets one uses its own. Database, Table, Hybrid search, Expose
+as tools and Allow writes through tools are configuration only, so a call or an
+agent cannot switch databases, reach another table, change how the table is
+made, open the table to tools, or turn writes on. To use several tables, give each its own node. A Table that is not a
 valid table name fails the pipeline's start.
 
 The node never connects to a database itself and holds no connection string,
@@ -127,6 +127,32 @@ used for the index when the table is created. Each search ranks by the call's
 metric; a metric other than the one the table was created with still works,
 but its searches cannot use the index. An unsupported value is refused before
 anything is sent.
+
+### Hybrid search
+
+Hybrid search is off by default. When it is on, each search on the questions
+lane runs two searches and merges them into one list. One finds the chunks
+that hold any of the question's words, ranked by PostgreSQL full-text search
+(English stemming). The other finds the nearest chunks by embedding. Each
+list is ranked, and the two are merged by rank (reciprocal rank fusion), so a
+chunk found by both comes first. An exact name the embedding misses is still
+found by its words, and a paraphrase is still found by its meaning. The score
+threshold cuts the nearest chunks, never below the 0.20 floor, before the
+merge. A match's score is then its merged score, a small number that only
+orders the list.
+
+The merge is standard reciprocal rank fusion (constant 60, both lists weighed
+the same). A pipeline can set `hybrid_ranking` to `catalog` instead, a ranking
+tuned for short catalog entries (RocketRide's MCP search): keyword matches are
+ranked with their length taken into account, a keyword rank weighs 0.6 of a
+meaning rank, and the constant is 5. The setting is not in the config panel.
+
+The table needs a keyword index for this, which the server adds when the table
+is first written. Turn Hybrid search on before that first write. A table made
+without it is refused, not rebuilt, so use a new table. A filter's `parents`
+list keeps only chunks whose parent is in the list, in every search.
+Hybrid search needs the PostgreSQL store (RocketRide Cloud, or a self-hosted
+server with a database broker).
 
 ### HNSW m and ef_construction
 
@@ -199,7 +225,7 @@ pipelines meant it. Other identities (`=user/<id>`, `=org/<id>`), paths,
 
 Through the server's vector door a read returns at most 25,000 rows (a larger
 one is refused, never cut), an operation runs 30 seconds at most whatever
-the node's own setting, and a result is 1 MiB at most (see Limits on the
+the node's own setting, and a result is 16 MiB at most (see Limits on the
 server). These are new with the door; the node had no such bounds before it.
 
 Each choice is a separate database. Switching does not move or copy data, and
@@ -223,7 +249,8 @@ Saving or validating the pipeline does not check the scope.
 The server creates the table on the first write and creates a metric-compatible
 HNSW index then, with the call's HNSW settings. pgvector cannot create that
 index for embeddings wider than 2,000 dimensions, so the node warns and searches
-run without the index in that case. Keyword search uses a content LIKE match; semantic search needs an
+run without the index in that case. Keyword search uses a content LIKE match (with Hybrid search on, a
+semantic search ranks keywords too, as above); semantic search needs an
 embedding bound to the question and raises if none is available. Missing tables
 produce empty search results rather than an error.
 
@@ -307,9 +334,11 @@ RocketRide Cloud does.
 Every vector operation goes through the RocketRide server, which holds each one to
 fixed limits. None of them is a setting, of the node or of the server:
 
-- **1 MiB a reply, and 1 MiB a request.** A result larger than that is
+- **16 MiB a reply, and 16 MiB a request.** A result larger than that is
   refused in words, never cut and never shrunk to fit: ask for fewer rows at
-  once, or read a large value in parts.
+  once, or read a large value in parts. A batch of chunks larger than one
+  request is written in several, inside one transaction, so the batch is
+  written whole or not at all; one chunk larger than a request is refused.
 - **25,000 rows a result.**
 - **30 seconds an operation.** A shorter timeout of the node is honoured; a
   longer one runs as 30 seconds.
@@ -329,7 +358,7 @@ and a server that still sets them starts as if they were unset.
 
 On a self-hosted server without a database broker, where each scope is a
 SQLite file, SQLite itself builds no single value larger than 64 MiB; what
-the node receives is still held to the 1 MiB reply.
+the node receives is still held to the 16 MiB reply.
 
 A chunk's metadata comes back from the database as JSON: a whole number of
 more than 4,300 digits in it fails the node's own reading of the reply
@@ -345,6 +374,7 @@ more than 4,300 digits in it fails the node's own reading of the reply
 | `collection` | `string` | **Table**<br/>Name of the table to store vectors in your RocketRide cloud database. Every call reads and writes this table: a call cannot name another. | `"rocketride"` |
 | `score` | `number` | **Score threshold**<br/>Minimum similarity score for a document to be returned by search. | `0.5` |
 | `similarity` | `string` | **Similarity Metric**<br/>The similarity metric to use for vector search. Also selects the HNSW index operator class. | `"cosine"` |
+| `hybrid` | `boolean` | **Hybrid search**<br/>Rank keyword matches and meaning matches together on the questions lane, merged into one list. The table is made with a keyword index on its first write, so turn this on before then: a table made without it is refused, never rebuilt. Needs the PostgreSQL store (RocketRide cloud, or a self-hosted server with a database broker). | `false` |
 | `hnsw_m` | `integer` | **HNSW m**<br/>HNSW graph degree (max connections per layer) used when the index is first created. | `16` |
 | `hnsw_ef_construction` | `integer` | **HNSW ef_construction**<br/>HNSW build-time candidate list size used when the index is first created. Raised to twice HNSW m when set lower, as pgvector requires. | `64` |
 | `scope` | `string` | **Database**<br/>Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @&lt;team name&gt;: a team you are a member of, by name. =team/&lt;team id&gt;: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty. | `"@org"` |

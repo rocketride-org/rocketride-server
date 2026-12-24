@@ -505,7 +505,7 @@ markdown rendering, typing indicator, in-thread error banners. The host owns
 the message state and transport (via `useChatMessages`); ChatView only
 renders and collects input. The composer is disabled while `isConnected` is
 false. `MessageList` (the scrollable thread with scroll-locked autoscroll;
-props `{ messages, isTyping, emptyTitle?, emptyDescription?, turn?, onCardAction? }`) is exported
+props `{ messages, isTyping, emptyTitle?, emptyDescription?, turn?, onCardAction?, renderBody?, variant?, renderAvatar?, renderCard? }`) is exported
 for custom layouts.
 
 | Prop | Type | Dir | Note |
@@ -520,6 +520,9 @@ for custom layouts.
 | `turn` | `ChatTurnView` | in | From `useChatMessages().turn`: a Stop button (and Esc in the composer) while a turn runs, and Edit and Remove on queued messages. Leave it out for a plain chat. |
 | `onSend` | `(text: string) => void` | out (req) | User submitted a message. |
 | `onCardAction` | `(messageId: number, action: { kind: 'file', path: string } \| { kind: 'action', id: string }) => void` | out | User pressed a file link or a button on a row's `card`. Without it the card's links and buttons show disabled. |
+| `variant` | `'bubbles' \| 'transcript'` | in | `'bubbles'` (default): bordered bubbles. `'transcript'`: plain 15px/1.6 prose, a grey user bubble, an avatar column with every agent row in a 32px gutter, an `isError` row as one line with a cross, and the time drawn last in each agent segment with `meta` as its tooltip. |
+| `renderAvatar` | `(message: ChatMessage, at: { isLatest: boolean }) => ReactNode` | in | Transcript look: the avatar of each agent segment (the rows after a user row), called once for the segment's first row. `isLatest` is true only for the last segment, which holds the running turn even before any row comes back. |
+| `renderCard` | `(message: ChatMessage) => ReactNode` | in | Draws a row's card in place of the stock card, in any look; return null to keep the stock card. |
 
 `ChatMessage`: `{ id: number, text (markdown ok), sender: 'user' | 'bot' |
 'system' | 'status', timestamp: string, resultKey? (pipeline result key
@@ -529,7 +532,9 @@ queued? (true on a user message sent while a turn was running and not yet
 taken by it; queued messages are always the last rows), card? (on a bot row,
 a card under the bubble: { tone: 'success' | 'danger' | 'info' | 'neutral',
 title, lines?, files? (workspace paths, shown as links), actions? ({ id,
-label, disabled? }[]) }; presses go to onCardAction) }`.
+label, disabled? }[]) }; presses go to onCardAction), elapsedMs? (on a
+turn's result row: working time in ms, waits on the user excluded) }`.
+`turn.startedAt` is when the running turn began (epoch ms), absent while idle.
 `'status'` messages are SSE progress lines grouped as a thinking group.
 
 **Wiring ChatView to a chat pipeline** — the verified recipe.

@@ -2,6 +2,7 @@
 	"title": "Local Text Output",
 	"version": "1.0.0",
 	"protocol": "rocketride.local_text_output://",
+	"permission": "write",
 	"classType": ["target"],
 	"capabilities": ["nosaas", "filesystem", "security"],
 	"register": "endpoint",

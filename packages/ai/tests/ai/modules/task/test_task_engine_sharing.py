@@ -1359,7 +1359,7 @@ async def test_every_running_engine_is_scheduled_once(catalog, engines, clock):
     ts = _server()
     only = await _start(ts, _pipeline(), user='user-a', ttl=60)
     engine = only.task
-    assert [entry[2] for entry in ts._engine_expiry] == [engine]
+    assert [entry[2]() for entry in ts._engine_expiry] == [engine]
 
     clock.advance(60)
     await ts._ttl_cycle()
@@ -1778,7 +1778,7 @@ async def test_a_request_on_a_dormant_control_restarts_the_engine_under_the_same
     assert (control.key, control.deployment, control.ttl) == (key_before, deployment, 3600)
     assert ts._task_control[control.key] is control
     assert not control.dormant and control.engine_state == 'running'
-    assert any(entry[2] is engine for entry in ts._engine_expiry)
+    assert any(entry[2]() is engine for entry in ts._engine_expiry)
 
 
 @pytest.mark.asyncio
@@ -4026,6 +4026,34 @@ async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engi
     assert a.task.node_requirements == a.node_requirements and b.task.node_requirements == b.node_requirements
     # The files are no part of the engine key: the third control, served the first version, shares its engine
     assert c.node_requirements == a.node_requirements
+
+
+@pytest.mark.asyncio
+async def test_two_versions_of_a_seeded_platform_node_run_on_two_engines(catalog, engines, monkeypatch):
+    """Two versions of a seeded platform node (platform_nodes) get distinct engine keys and engines."""
+    versions = iter(['plat-sha-1', 'plat-sha-2', 'plat-sha-1'])
+
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        if not engine_rows:
+            return {}, {}
+        return {}, {'rocketride.prompt': {'sha256': next(versions), 'module': 'prompt'}}
+
+    async def requirement_files(node):
+        return {}
+
+    monkeypatch.setattr(task_server.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server.node_store, 'requirement_files', requirement_files)
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
+    ts = _server()
+    a = await _publish(ts, _pipeline(), user='user-a', org='org-a')
+    b = await _publish(ts, _pipeline(), user='user-b', org='org-b')
+    c = await _publish(ts, _pipeline(), user='user-c', org='org-c')
+
+    assert a.spec_engine_key != b.spec_engine_key
+    assert a.spec_engine_key == c.spec_engine_key
+    assert a.task is not b.task and a.task is c.task
+    assert a.platform_nodes['rocketride.prompt']['sha256'] == 'plat-sha-1'
+    assert b.platform_nodes['rocketride.prompt']['sha256'] == 'plat-sha-2'
 
 
 @pytest.mark.asyncio

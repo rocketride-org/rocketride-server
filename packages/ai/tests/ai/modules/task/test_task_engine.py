@@ -50,6 +50,7 @@ from ai.modules.task.launcher.k8s import K8sLauncher
 from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
+    CONST_ENGINE_ENV_WARNINGS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
     CONST_STARTUP_FAILURE_KEPT,
     CONST_TRACE_PAYLOAD_CAP,
@@ -61,6 +62,7 @@ from ai.modules.task.task_engine import (
     abnormal_end_reason,
     cap_trace_payload,
     engine_env_violation,
+    engine_env_warnings,
     filter_subprocess_env,
     merge_status_notes,
     named_by_node,
@@ -103,6 +105,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
         next_engine_id=lambda: 1,
         node_id=1,
         trace_owners=TraceOwners(),
+        is_stopping=lambda: False,  # the server runs on
     )
     # The default runtime, spawn: a hosted engine's launch gets a home of its own (_build_subprocess_env)
     t._launcher = SimpleNamespace(isolated=False)
@@ -3946,6 +3949,24 @@ async def test_on_event_engine_event_records_pipeline_activity_on_a_private_engi
 
 
 @pytest.mark.asyncio
+async def test_on_event_status_metrics_merges_without_forwarding():
+    """Regression R14-C07-03-b1: apaevt_status_metrics updates _task_metrics and
+    dev activity without forwarding to _forward_task_event / run logs.
+    """
+    t = _event_task()
+    t._update_status = lambda msg: TaskEngine._update_status(t, msg)
+    t._task_metrics = MagicMock()
+    t._forward_task_event = AsyncMock()
+    payload = {'traces': {'t1': {'ms': 12}}}
+
+    await TaskEngine.on_event(t, {'event': 'apaevt_status_metrics', 'body': {'metrics': payload}})
+
+    t._task_metrics.merge_subprocess_metrics.assert_called_once_with(payload)
+    t._forward_task_event.assert_not_called()
+    assert t._last_pipeline_event > 0.0
+
+
+@pytest.mark.asyncio
 async def test_readiness_keeps_the_notes_the_nodes_published():
     """Readiness never touches the notes slot. A database node announces its
     Explore button once, possibly before the source reports ready (plan 3.6),
@@ -4353,6 +4374,7 @@ _ENV_SERVICES = {
     'rocketride.reducto': {'capabilities': [], 'path': 'nodes.reducto'},
     'rocketride.twelvelabs': {'capabilities': [], 'path': 'nodes.twelvelabs'},
     'rocketride.llamaparse': {'capabilities': [], 'path': 'nodes.llamaparse'},
+    'rocketride.db_firestore': {'capabilities': ['invoke'], 'path': 'nodes.db_firestore'},
     # another provider on the HydraDB node: matching is on the module
     'rocketride.hydra_alias': {'capabilities': [], 'path': 'nodes.graph_hydradb'},
     'rocketride.llm_openai': {'capabilities': ['invoke'], 'path': 'nodes.llm_openai'},
@@ -4420,6 +4442,25 @@ def test_env_refusal_reads_each_nodes_own_variable_only():
         is None
     )
     assert _env_violation({'REDUCTO_BASE_URL': 'x'}, {'id': 't', 'provider': 'rocketride.twelvelabs'}) is None
+
+
+def test_engine_env_warnings_warns_for_firestore_emulator_host_without_value():
+    """FIRESTORE_EMULATOR_HOST warns on db_firestore without leaking the host value, and stays silent otherwise."""
+    pipe = {'schema': 2, 'components': [{'id': 'fs_1', 'name': 'Orders DB', 'provider': 'rocketride.db_firestore'}]}
+    warns = engine_env_warnings(pipe, _env_service, {'FIRESTORE_EMULATOR_HOST': '127.0.0.1:59996'})
+    expected = next(sentence for _, var, sentence in CONST_ENGINE_ENV_WARNINGS if var == 'FIRESTORE_EMULATOR_HOST')
+    assert warns == [{'id': 'fs_1', 'message': f'Node "Orders DB" (rocketride.db_firestore): {expected}'}]
+    assert '59996' not in warns[0]['message']
+    assert engine_env_warnings(pipe, _env_service, {}) == []
+    assert engine_env_warnings(pipe, _env_service, {'FIRESTORE_EMULATOR_HOST': '   '}) == []
+    other = {'schema': 2, 'components': [{'id': 'l1', 'provider': 'rocketride.llm_openai'}]}
+    assert engine_env_warnings(other, _env_service, {'FIRESTORE_EMULATOR_HOST': '127.0.0.1:59996'}) == []
+    assert (
+        engine_env_warnings(
+            {'schema': 2, 'components': 123}, _env_service, {'FIRESTORE_EMULATOR_HOST': '127.0.0.1:59996'}
+        )
+        == []
+    )
 
 
 @pytest.mark.parametrize(
@@ -5114,6 +5155,8 @@ async def test_stop_task_cancel_and_teardown_abort_drain(monkeypatch):
 @pytest.mark.asyncio
 async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
     """During STOPPING before _is_terminating, admitted pipe continuations pass while new bindings fail."""
+    from ai.modules.task.types import TaskError
+
     t = _stoppable_task()
     t.state = EngineState.STOPPING
     t._is_terminating = False
@@ -5148,9 +5191,11 @@ async def test_stop_task_allows_admitted_continuation_during_graceful_drain():
     resp = await TaskEngine._send_data(t, cont)
     assert resp == {'success': True, 'body': {'ok': True}}
 
+    # Once the teardown starts, the engine's end cuts a frame of a pipe open on it: the request may have run in part
     t._is_terminating = True
-    with pytest.raises(RuntimeError, match='terminating'):
+    with pytest.raises(TaskError) as cut:
         await TaskEngine._send_data(t, cont)
+    assert (cut.value.code, cut.value.wire_fields()) == (TaskError.STOPPED, {'mayHaveRun': True})
 
 
 @pytest.mark.asyncio
@@ -6957,3 +7002,83 @@ async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeyp
         t.state = EngineState.RUNNING
 
     assert len(set(folders)) == 2
+
+
+def test_stamped_fields_clean_falls_back_when_identity_holds_secret():
+    """Stamped identity or envelope strings matching a held secret bypass the already_masked fast path."""
+    from ai.modules.task import credential_scrub
+
+    key = 'ctrl-stamped-clean-test'
+    secret = 'project-secret-' + 'z' * 10
+    credential_scrub.register_values(key, [secret])
+    try:
+        assert TaskEngine._stamped_fields_clean(key, {'project_id': 'plain-project', 'output': secret}) is True
+        assert TaskEngine._stamped_fields_clean(key, {'project_id': secret, 'output': 'masked'}) is False
+        assert (
+            TaskEngine._stamped_fields_clean(
+                key,
+                {'project_id': 'plain-project', 'output': 'masked'},
+                {'type': 'event', 'event': 'output', '__id': secret},
+            )
+            is False
+        )
+    finally:
+        credential_scrub.release_control(key)
+
+
+@pytest.mark.asyncio
+async def test_resolve_run_logs_prefetches_key_when_stamped_field_holds_secret(monkeypatch):
+    """When an already_masked recipient fails _stamped_fields_clean, _resolve_run_logs still prefetches its org key."""
+    from ai.modules.task import credential_scrub, run_log_seal
+
+    key = 'ctrl-prefetch-secret-test'
+    secret = 'stamped-secret-' + 'q' * 10
+    credential_scrub.register_values(key, [secret])
+    prefetched: list[str] = []
+    try:
+        engine = TaskEngine.__new__(TaskEngine)
+        engine.debug_message = lambda _msg: None
+        engine._run_logs_left = {}
+        engine._run_logs_left_borrowed = {}
+        ctrl = SimpleNamespace(
+            id='ctrl-id',
+            project_id=secret,
+            source='src',
+            run_kind='dev',
+            teamId='',
+            userId='u1',
+            audience='',
+            display_name='Demo',
+            run_identity=lambda: {},
+        )
+        engine._server = SimpleNamespace(control_by_key=lambda k: ctrl)
+        writer = SimpleNamespace(seal_scope=('org-prefetch', 'stream-1'), is_live=True)
+
+        async def _run_log_for(_k):
+            return writer
+
+        engine._run_log_for = _run_log_for
+        monkeypatch.setattr(run_log_seal.KEYS, 'cached', lambda _org: None)
+        monkeypatch.setattr(run_log_seal.KEYS, 'for_sealing', lambda org: prefetched.append(org) or (1, b'k' * 32))
+
+        # Clean stamped fields skip prefetch for already_masked recipients
+        ctrl.project_id = 'plain-project'
+        await engine._resolve_run_logs(
+            [(key, None, False)],
+            already_masked=frozenset({key}),
+            message={'type': 'event', 'event': 'output', '__id': 'eng-1'},
+            body={'output': 'masked'},
+        )
+        assert prefetched == []
+
+        # Dirty stamped identity triggers org key prefetch so Step 5 seals instead of masking the stored copy
+        ctrl.project_id = secret
+        await engine._resolve_run_logs(
+            [(key, None, False)],
+            already_masked=frozenset({key}),
+            message={'type': 'event', 'event': 'output', '__id': 'eng-1'},
+            body={'output': 'masked'},
+        )
+        assert prefetched == ['org-prefetch']
+    finally:
+        credential_scrub.release_control(key)

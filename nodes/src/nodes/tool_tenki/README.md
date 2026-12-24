@@ -68,8 +68,9 @@ new, empty session.
 
 Restricts outbound traffic to the listed hostnames, on any port; empty leaves it open. List only
 what the work needs, such as `pypi.org` and `files.pythonhosted.org` for pip: every listed host can
-receive data. Entries are hostnames with at most one leading `*.`; anything else stops the
-pipeline at startup.
+receive data. Entries are hostnames of at most 253 characters with at most one leading `*.`; anything
+else, an IP address in any form (`10.0.0.5`, `127.1`, `0x7f000001`) included, is refused when the pipeline is validated,
+published or started, so it never reaches a call.
 
 ### Secret policies
 
@@ -88,7 +89,9 @@ its policy covers, such as `https://github.com/acme/`. The policy needs `GET` an
 that path and the `Authorization` header. `git_clone` then sends the placeholder for URLs under
 the prefix only. Keep the token read-only: a push matches the `POST` rule. `git_clone` refuses
 URLs carrying credentials, a query string or a fragment, because git stores the URL in
-`.git/config`.
+`.git/config`. A prefix that is not an `https://` URL on a hostname (an IP address, a port, a
+login, a query, a fragment, or a `.` or `..` path part) is refused when the pipeline is validated,
+published or started, whether or not a secret is named yet.
 
 ## Authentication
 
@@ -180,7 +183,7 @@ the pause retention is longer) is no longer reached by the node and is left to L
 | `image` | `string` | **Image**<br/>Registry image to start the sandbox from, such as a template build like myworkspace/my-node-env. Leave empty for Luxor's base image. | `""` |
 | `label` | `string` | **Label**<br/>A name for this node instance, put into its sessions' names (rocketride-tool-tenki-&lt;label&gt;-&lt;suffix&gt;) and metadata (label). With several Luxor Sandbox nodes in one pipeline, this is what tells their sessions apart in the Luxor dashboard or in anything that lists them. 1 to 32 lowercase letters, digits or -, starting with a letter or digit; a value outside that stops the pipeline at startup. Leave empty for none. | `""` |
 | `secret_policies` | `array<string>` | **Secret policies**<br/>Names of Luxor request policies to attach, for transparent secret injection. Code in the sandbox uses a placeholder such as secrets://GITHUB_BASIC, and Luxor puts the real value, outside the VM, only into requests a policy allows; a service a policy allows can still send the credential back in its response. For private repositories, name the secret under Private repositories below; git_clone then sends Authorization: Basic secrets://NAME (see the README). Create the secrets and policies in Luxor first; the API key needs Secrets access. Requires Allowed outbound domains: a pipeline with policies and no allowlist does not start. Leave empty to attach none. | `[]` |
-| `allow_domains` | `array<string>` | **Allowed outbound domains**<br/>Restricts the sandbox's outbound traffic to these hostnames, such as pypi.org, on any port; one leading *. wildcard is accepted. Leave empty for open outbound access to any host and port. List every host the agent's work needs (pip needs pypi.org and files.pythonhosted.org, for example), and no more: a listed host is somewhere data can be sent. An entry Luxor would refuse (a URL, a port, an underscore) stops the pipeline at startup. | `[]` |
+| `allow_domains` | `array<string>` | **Allowed outbound domains**<br/>Restricts the sandbox's outbound traffic to these hostnames, such as pypi.org, on any port; one leading *. wildcard is accepted. Leave empty for open outbound access to any host and port. List every host the agent's work needs (pip needs pypi.org and files.pythonhosted.org, for example), and no more: a listed host is somewhere data can be sent. An entry Luxor would refuse (a URL, a port, an underscore), or an IP address, which Luxor takes but its filter never matches, is refused when the pipeline is validated, published or started. | `[]` |
 | `git_auth_url` | `string` | **Private repositories: URL prefix**<br/>git_clone clones the private repositories under this https prefix, such as https://github.com/acme/, with the Luxor secret named below as their credential; clones of anything else are sent with no credential, as before. Only used when a secret is named. Make an attached secret policy cover the same URLs: a clone under the prefix that no policy covers is refused by Luxor (403 secret_injection_denied), public repositories included. The host must be in Allowed outbound domains. | `"https://github.com/"` |
 | `git_auth_secret` | `string` | **Private repositories: Luxor secret**<br/>Name of the Luxor secret holding the HTTP Basic credential for the repositories under the prefix above: for GitHub, the base64 of the whole string x-access-token:&lt;token&gt;, where &lt;token&gt; is a read-only token for those repositories (see the README). Only the name is set here; the value stays in Luxor, which adds it outside the VM. Requires Secret policies and Allowed outbound domains. Leave empty to clone public repositories only. | `""` |
 | `toolGroups` | `array<string>` | **Tool groups**<br/>Which groups of Luxor Sandbox tools this node publishes to the agent: <b>execution</b> (run commands and code), <b>filesystem</b> (write, edit, read and list files, make directories, and delete files or directories) and <b>git</b> (clone, check out, diff and log). <b>Leave this empty to publish all three</b> (12 tools). Naming groups publishes only those (this narrows what the agent is offered; it is not a security boundary, since git can run a command the agent configures inside the VM). | `[]` |

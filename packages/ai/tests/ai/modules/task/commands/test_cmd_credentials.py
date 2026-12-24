@@ -3061,7 +3061,7 @@ async def test_an_enable_whose_grant_does_not_open_is_still_told_audited_and_rea
 
     monkeypatch.setattr(keyring, 'secret', does_not_open)
     conn = _conn()
-    monkeypatch.setattr(conn, '_reach_live_controls', lambda row_id, revoked: reached.append((row_id, revoked)))
+    monkeypatch.setattr(conn, '_reach_live_controls', lambda row_id, revoked, **_: reached.append((row_id, revoked)))
 
     body = await _answer(conn, 'update', credentialId='own-google', status='active')
 
@@ -5309,15 +5309,18 @@ async def test_the_file_keyring_keeps_the_fields_an_update_leaves_out(file_keyri
 
 @pytest.mark.asyncio
 async def test_an_edit_of_a_secret_that_does_not_open_is_refused_and_writes_nothing(file_keyring, monkeypatch):
-    # The fields left out cannot be read, so they cannot be kept: refused naming the file, never a key. Every
-    # secret field the type declares, given, still replaces the seal whole (the repair stays)
+    # The fields left out cannot be read, so they cannot be kept: refused. The server log names the file, the
+    # caller is told only that the keyring cannot be read, and neither carries a key. Every secret field the type
+    # declares, given, still replaces the seal whole (the repair stays)
     _serve(monkeypatch, TWO_KEYS)
+    logged = []
+    monkeypatch.setattr(cmd_credentials, 'warning', logged.append)
     created = await _call(
         _conn(), 'create', **_create_args(type='twokey', secretFields={'apikey': APIKEY, 'signing': 'sign-0001'})
     )
     _tamper(file_keyring, created['id'])
 
-    with pytest.raises(CredentialsFileError) as refused:
+    with pytest.raises(RuntimeError) as refused:
         await _call(
             _conn(),
             'update',
@@ -5325,7 +5328,8 @@ async def test_an_edit_of_a_secret_that_does_not_open_is_refused_and_writes_noth
             secretFields={'signing': 'sign-0002'},
             destination={'url': 'https://q.example.com'},
         )
-    assert file_keyring.path in str(refused.value) and APIKEY not in str(refused.value)
+    assert str(refused.value) == cmd_credentials.KEYRING_FAULT_TEXT
+    assert any(file_keyring.path in msg and APIKEY not in msg for msg in logged)
     with pytest.raises(CredentialsFileError):
         file_keyring.secret(created['id'])
 
@@ -5574,3 +5578,65 @@ async def test_a_receipt_that_fails_still_reaches_the_live_controls(keyring, mon
         await _call(_egress_conn(server), subcommand, credentialId='own', **change)
 
     assert [(told['row_id'], told['revoked']) for told in server.changes] == [('own', True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['list', 'create'])
+async def test_a_keyring_file_fault_during_credentials_command_logs_a_server_warning(keyring, monkeypatch, subcommand):
+    """A damaged keyring refusing a credentials command logs its fault for the operator and tells the caller no path."""
+    from ai.credentials.credentials_file import CredentialsFileError
+
+    logged = []
+    monkeypatch.setattr(cmd_credentials, 'warning', logged.append)
+
+    def unreadable(*args, **kw):
+        raise CredentialsFileError('The keyring key file /tmp/credentials.key is missing')
+
+    monkeypatch.setattr(keyring, subcommand, unreadable)
+    arguments = _create_args() if subcommand == 'create' else {}
+
+    with pytest.raises(RuntimeError) as refused:
+        await _call(_conn(), subcommand, **arguments)
+
+    # The caller is told the keyring cannot be read, never where its files are; the server log keeps the path
+    assert not isinstance(refused.value, CredentialsFileError)
+    assert str(refused.value) == cmd_credentials.KEYRING_FAULT_TEXT
+    assert 'credentials.key' not in str(refused.value) and '/tmp' not in str(refused.value)
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+    assert any(f'credentials.{subcommand}' in msg and 'credentials.key' in msg for msg in logged)
+
+
+@pytest.mark.asyncio
+async def test_credentials_list_reads_rows_and_used_from_one_snapshot_when_a_delete_lands_mid_call(
+    file_keyring, monkeypatch
+):
+    """A delete landing while credentials.list() runs never tears ``used`` from the rows it listed."""
+    conn = _conn()
+    created = {'id': file_keyring.create(ORG, 'user', USER, 'qdrant', 'Alpha', json.dumps({'apikey': APIKEY})).id}
+
+    real_snapshot = file_keyring.snapshot
+    deleted = False
+
+    def racing_snapshot():
+        snap = real_snapshot()
+        real_named = snap.named
+
+        def hooked_named(**kwargs):
+            nonlocal deleted
+            if not deleted:
+                deleted = True
+                # A concurrent delete lands between the listing and its lookups by name
+                file_keyring.delete(created['id'], org_id=ORG)
+            return real_named(**kwargs)
+
+        snap.named = hooked_named
+        return snap
+
+    monkeypatch.setattr(file_keyring, 'snapshot', racing_snapshot)
+
+    listed = {row['id']: row['used'] for row in (await _call(conn, 'list'))['credentials']}
+    assert deleted
+    assert listed == {created['id']: True}
+
+    # The next list() sees the committed delete
+    assert (await _call(conn, 'list'))['credentials'] == []

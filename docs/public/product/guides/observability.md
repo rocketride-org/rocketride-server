@@ -96,7 +96,7 @@ rather than returning partial silence.
 | You are… | Reach for | Where |
 | --- | --- | --- |
 | Writing Python/TypeScript | `get_task_status` / `add_monitor` live; `client.log` chapters, reads, and DVR sessions | [Python](/clients/python/logs) · [TypeScript](/clients/typescript/logs) |
-| In an AI assistant (MCP) | `monitor` and `list_running_pipelines` live; `log_chapters`/`log_read`/`log_traces`/`log_trace` for replay — traces render in the trace-viewer widget | [MCP tools](/connect/mcp/http/tools#replay-past-runs) |
+| In an AI assistant (MCP) | The `monitor`, `get_task_status` and `get_tasks` functions live; `log.chapters`/`log.read`/`log_traces`/`log_trace` for replay, all through `execute_read` | [MCP tools](/connect/mcp/http/tools#functions) |
 | In VS Code | The Status page, Flow and Trace tabs, and the component debugger | [VS Code usage](/clients/vscode/usage) |
 | Sending traces to an existing backend | `rocketride otel` over OTLP | [OpenTelemetry bridge](/clients/python/otel-bridge) |
 | Building your own ingester / dashboards | Raw `rrext_monitor` subscriptions over the WebSocket protocol | [WebSocket Events](/connect/websocket/observability) |
@@ -142,8 +142,8 @@ log isn't. List the chapters for `projectId + source`, pick the failed run's
 `beginSeq`, list its traces, and pull the failing object's full journey —
 every component it entered and left, with lane data at each hop. In the SDKs
 that's `chapters()`, then a DVR session's `get_traces()` → `get_trace()`; over
-MCP it's
-`log_chapters` → `log_traces` → `log_trace`.
+MCP it's the
+`log.chapters` → `log_traces` → `log_trace` functions.
 
 ## One naming trap
 

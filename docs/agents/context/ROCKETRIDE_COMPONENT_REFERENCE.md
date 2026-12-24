@@ -292,7 +292,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 {
   "id": "llm_openai_1",
   "provider": "rocketride.llm_openai",
-  "config": { "model": "gpt-6.2-sol" },
+  "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
 
@@ -398,7 +398,7 @@ Replace `"rocketride.chat"` with the source's full name, the same value as its `
 
 ### LLM Nodes
 
-The `model` field selects the model. Every LLM node for a hosted provider takes a connection and holds no key: its config names the connection (over MCP, `list_integrations` gives the setup steps), and a run whose name finds no connection of the node's type is refused. Validate refuses an `apikey` written for such a node. `model` must be one the connection allows. A local model node (`llm_ollama`, `llm_vision_ollama`) declares no connection: its config holds the server address (`serverbase`) and takes no `connection`. Read the schema file for available models. Pipeline file:
+The `model` field selects the model. Every LLM node for a hosted provider takes a connection and holds no key: its config names the connection (over MCP, `describe_component` gives the setup steps), and a run whose name finds no connection of the node's type is refused. Validate refuses an `apikey` written for such a node. `model` must be one the connection allows. A local model node (`llm_ollama`, `llm_vision_ollama`) declares no connection: its config holds the server address (`serverbase`) and takes no `connection`. Read the schema file for available models. Pipeline file:
 
 ```json
 "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" }
@@ -530,15 +530,15 @@ Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is 
 
 Never put a key in `.env` or any other file: validate's `credentials[]` reports, per node that takes a connection, whether it is `bound`, `unbound`, `insufficient` or `unchecked`, with a `reason` and a sentence.
 
-**For MCP callers**: the `list_integrations` tool reports per-node connection
-readiness. A node that takes a connection reports its `connectionType` (the
+**For MCP callers**: the `describe_component` function reports a node's connection
+readiness in its `credentials` field. A node that takes a connection reports its `connectionType` (the
 type) and `connectionName` (its standard name), and a status: `connected` (the
 standard name finds an active connection of the type for the caller),
 `not active` (it finds one that is disabled or needs signing in again),
 `available` (it finds none: the user adds one in Settings > Agent Connections),
 `unconfirmed` (a read failed) or `unavailable here` (this server does not serve
 the type). Write `"connection": "<connectionName>"` in the node's config; the
-`config` takes no key. `list_integrations` returns no secret value, and no reply
+`config` takes no key. `describe_component` returns no secret value, and no reply
 proposes a placeholder: nothing fills a `${...}` in a pipeline.
 
 ---

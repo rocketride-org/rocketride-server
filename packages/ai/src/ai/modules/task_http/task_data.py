@@ -65,12 +65,15 @@ def _error_envelope(e: Exception) -> Dict[str, Any]:
         e: The failure.
 
     Returns:
-        ``{status: 'Error', error: {message, file?, lineno?, code?}}``.
+        ``{status: 'Error', error: {message, file?, lineno?, code?, mayHaveRun?}}``.
     """
     envelope = formatException(e).model_dump()
     code = getattr(e, 'code', None)
     if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
         envelope['error']['code'] = code
+        # Whether it may have run in part: sending it again is then the caller's decision
+        if (getattr(e, 'dap_result', None) or {}).get('mayHaveRun') is True:
+            envelope['error']['mayHaveRun'] = True
     return envelope
 
 
@@ -341,6 +344,9 @@ class RequestProcessing:
                     size = int(content_length)
                 except ValueError:
                     pass
+                # A negative length declares nothing: keep the body until it ends
+                if size is not None and size < 0:
+                    size = None
 
             # Any other body is kept until it ends: the engine takes the object's size at its open,
             # and the parser skips an object of size 0 as empty
@@ -423,12 +429,14 @@ class RequestProcessing:
             # Get MIME type and setup metadata: the part's type, with the charset it declared
             mime_type = self._getDeclaredMimeType(file.content_type or 'application/octet-stream')
 
-            # Create object metadata
-            obj_metadata = {
+            # Create object metadata; omit size when unknown
+            obj_metadata: Dict[str, Any] = {
                 'name': filename,
                 'objectId': obj.objectId,
-                'size': getattr(file, 'size', None),  # Size if available
             }
+            file_size = getattr(file, 'size', None)
+            if file_size is not None:
+                obj_metadata['size'] = file_size
 
             self._client.debug_message(f'Starting streaming upload for {filename} with MIME type: {mime_type}')
 
@@ -437,7 +445,7 @@ class RequestProcessing:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for file {filename}')
 
                 # Stream the file content directly through the pipe (no intermediate storage)
-                total_bytes = await write_body(pipe, pieces_of(file), obj_metadata['size'])
+                total_bytes = await write_body(pipe, pieces_of(file), file_size)
 
                 # Get result before context manager closes
                 results = await pipe.close()
@@ -1028,6 +1036,8 @@ async def task_Data(
         # A key scoped to exactly one endpoint may omit the address
         curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
+    loopback_token: Optional[str] = None
+    server: Optional[WebServer] = None
     address = None
 
     try:
@@ -1046,15 +1056,26 @@ async def task_Data(
             check_endpoint_scope(getattr(request.state.account, 'endpoints', None), target.dotted)
 
         # Get the WebServer instance from application state
-        server: WebServer = request.app.state.server
+        server = request.app.state.server
         port = server.get_port()
+
+        # Hand the already-authenticated AccountInfo across the loopback WebSocket
+        # via a single-use in-process token so the loopback connect never re-runs
+        # full authentication or UI app-manifest scans.
+        mint = getattr(server, 'mint_loopback_auth', None)
+        loopback_auth = mint(request.state.account) if isinstance(server, WebServer) and callable(mint) else None
+        if isinstance(loopback_auth, str):
+            loopback_token = loopback_auth
+            auth_credential = loopback_auth
+        else:
+            auth_credential = request.state.account.auth
 
         # Create RocketRideClient instance for data streaming operations,
         # authenticated as the caller: the DAP side resolves the address
         # under this account and checks task.data on every call
         client = RocketRideClient(
             uri=f'http://localhost:{port}',
-            auth=request.state.account.auth,
+            auth=auth_credential,
         )
 
         # Establish connection to the RocketRide service
@@ -1073,6 +1094,13 @@ async def task_Data(
         refusal_log.write_at_door(request, address, e)
         # Handle any unexpected errors during processing
         result = _refusal(e)
+
+    finally:
+        # The client itself is disconnected by _connected_client; the single-use token is revoked here
+        if loopback_token and server is not None:
+            revoke = getattr(server, 'revoke_loopback_auth', None)
+            if callable(revoke):
+                revoke(loopback_token)
 
     # An answer sent before a body in chunks has all been read (a refusal, a
     # body too large or broken) closes the connection: the server would read

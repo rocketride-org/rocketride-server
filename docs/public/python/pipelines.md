@@ -149,8 +149,9 @@ only at that team's deployed run). After an override the run's pipeline id is th
 value, so look it up with `project_id='runB'`; the config's original
 `project_id` finds the run started without an override, if any.
 
-**Check `ignored` before trusting the result.** `use_existing` attaches to your
-run that serves the pipe as it runs, whatever its configuration, rather than
+**Check `ignored` before trusting the result.** `use_existing` validates and
+resolves the submitted pipeline first, then attaches to your run that serves
+that `(project_id, source)` as it runs, whatever its configuration, rather than
 applying the one you sent: `reused` is `True`, and `ignored` lists `pipeline`
 when the running pipeline differs. An attached run keeps its configuration (the
 pipeline in this call is not applied, edits included) along with whatever state
@@ -210,6 +211,27 @@ run of it answers a source-less address, and several need the source named. An A
 key scoped to a source other than the default reaches its run only by the
 full address: the source-less address means the default, which is outside
 the key's scope, and is refused.
+
+## Calls from other systems
+
+External HTTP callers (a CI job, script, n8n, or partner system) authenticate
+the same way as the SDK: with an `rr_` API key in the `Authorization` header,
+never in the URL. Post to `/webhook/<address>` (or `/task/data/<address>`):
+
+```bash
+curl -X POST "https://your-server/webhook/acme.docBrain.parsePDF" \
+  -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
+  -F "file=@document.pdf"
+```
+
+The path takes the full address grammar, roots included (for example
+`/webhook/=team/<tid>/acme.billing.webhook_1`). A key scoped to one exact
+endpoint (`endpoints=['acme.docBrain.parsePDF']`, not a `.*` pattern) may post
+to the bare `/webhook`. An `endpoints`-scoped key never resolves `@spec` (its
+calls start at `@me`), so use a full account key or the IDE to test against a
+Play'd run. Native provider webhooks that cannot set a custom `Authorization`
+header (such as Stripe or GitHub) need an HTTPS relay that verifies the
+provider's signature and adds the key.
 
 ## Watch progress
 

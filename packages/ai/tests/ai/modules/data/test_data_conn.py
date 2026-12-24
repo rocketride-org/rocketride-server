@@ -1014,6 +1014,138 @@ def test_a_streamed_value_the_server_refuses_fails_the_object():
 
 
 # ---------------------------------------------------------------------------
+# The engine is told to stop while requests run (R03-C11-03-b1)
+# ---------------------------------------------------------------------------
+
+
+def _ending(monkeypatch, *, ending=True):
+    """The whole engine was told to stop, as ``isCancelled`` says, or it runs on."""
+    monkeypatch.setattr('ai.modules.data.data_conn.isCancelled', lambda: ending)
+
+
+def _refusal_of_a_finished_call():
+    """What a node's binding raises for a step of a request its engine is ending under."""
+    error = RuntimeError('doors_1: this instance belongs to a call that has finished (its pipe was put back)')
+    error.code = int(Ec.Cancelled)
+    return error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['write', 'close', 'process', 'tool', 'open'])
+@pytest.mark.parametrize('failure', [RuntimeError('the endpoint is ending'), _refusal_of_a_finished_call()])
+async def test_what_fails_while_the_engine_ends_is_told_as_the_engines_end(monkeypatch, subcommand, failure):
+    """Before: the engine's inner words, with no code (or TASK_CANCELLED for a request nobody cancelled)."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, f'_{subcommand}', AsyncMock(side_effect=failure))
+    _ending(monkeypatch)
+    with pytest.raises(Exception, match='^The engine stopped$') as told:
+        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
+    assert getattr(told.value, 'code', None) == 'ENGINE_CUT'
+
+    # The same failure on an engine that runs on is the request's own, as before
+    _ending(monkeypatch, ending=False)
+    with pytest.raises(Exception) as own:
+        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
+    assert getattr(own.value, 'code', None) != 'ENGINE_CUT'
+
+
+@pytest.mark.asyncio
+async def test_a_close_whose_object_failed_while_the_engine_ends_is_told_as_the_engines_end(monkeypatch):
+    """A close answered with the object's error, while the engine ends: its work did not complete."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_close', AsyncMock(return_value={'body': {'error': 'cut short'}}))
+    _ending(monkeypatch)
+    with pytest.raises(Exception) as told:
+        await conn.on_rrext_process({'arguments': {'subcommand': 'close', 'pipeId': 1}})
+    assert getattr(told.value, 'code', None) == 'ENGINE_CUT'
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_completed_while_the_engine_ends_keeps_its_answer(monkeypatch):
+    """The work was done: its result goes to the caller."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_process', AsyncMock(return_value={'body': {'answers': ['done']}}))
+    _ending(monkeypatch)
+    assert await conn.on_rrext_process({'arguments': {'subcommand': 'process'}}) == {'body': {'answers': ['done']}}
+
+
+# ---------------------------------------------------------------------------
+# A node that cannot start for a request: the server is told which (R01-C11-04-b2)
+# ---------------------------------------------------------------------------
+
+_START_TEXT = 'QA_FAIL_BEGIN marker: this node refuses to start'
+
+
+def _node_that_cannot_start():
+    """A node global, as the engine builds it for request ``req-1``, whose start raises."""
+    from rocketlib.filters import IGlobalBase
+
+    class Refuses(IGlobalBase):
+        def beginGlobal(self):
+            raise RuntimeError(_START_TEXT)
+
+    node_global = Refuses()
+    node_global._rr_binding = 'req-1'
+    node_global._rr_node = 'f_1'
+    return node_global
+
+
+def _request_of(subcommand):
+    return {
+        'seq': 3,
+        'command': 'rrext_process',
+        'arguments': {'subcommand': subcommand, 'pipeId': 1, '_caller': {'correlationId': 'req-1'}},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['process', 'open', 'write', 'close'])
+async def test_a_request_a_node_could_not_start_for_names_it_to_the_server(monkeypatch, subcommand):
+    """Before: the caller's error alone, and the server could not tell its publisher."""
+    _ending(monkeypatch, ending=False)
+    node_global = _node_that_cannot_start()
+
+    async def starts_the_node(*_args, **_kwargs):
+        node_global.beginGlobal()
+
+    conn = _make_conn()
+    conn._next_seq = MagicMock(return_value=9)
+    monkeypatch.setattr(conn, f'_{subcommand}', starts_the_node)
+    response = await conn.on_rrext_process(_request_of(subcommand))
+
+    # The caller's answer is the error it was: the server takes the mark off before it goes on
+    assert (response['success'], response['message']) == (False, _START_TEXT)
+    assert response.get('failedStart') == {'node': 'f_1', 'text': _START_TEXT}
+
+
+@pytest.mark.asyncio
+async def test_a_result_whose_error_is_a_node_that_could_not_start_names_it_too(monkeypatch):
+    _ending(monkeypatch, ending=False)
+    node_global = _node_that_cannot_start()
+
+    async def answers_the_failure(*_args, **_kwargs):
+        try:
+            node_global.beginGlobal()
+        except RuntimeError as error:
+            return {'body': {'error': {'message': str(error)}}}
+
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_close', answers_the_failure)
+    response = await conn.on_rrext_process(_request_of('close'))
+    assert response['body'] == {'error': {'message': _START_TEXT}}
+    assert response.get('failedStart') == {'node': 'f_1', 'text': _START_TEXT}
+
+
+@pytest.mark.asyncio
+async def test_any_other_failure_goes_as_it_did(monkeypatch):
+    _ending(monkeypatch, ending=False)
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_process', AsyncMock(side_effect=RuntimeError('the model answered 500')))
+    with pytest.raises(RuntimeError, match='the model answered 500'):
+        await conn.on_rrext_process(_request_of('process'))
+
+
+# ---------------------------------------------------------------------------
 # _open / _tool / _cleanup_pipe — the caller rides the PIPE and the hold is booked
 # ---------------------------------------------------------------------------
 

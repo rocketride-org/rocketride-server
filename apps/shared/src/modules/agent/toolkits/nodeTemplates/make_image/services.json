@@ -1,0 +1,19 @@
+{
+  "title": "Text card image",
+  "version": "1.0.0",
+  "protocol": "DEV.make_image://",
+  "path": "nodes.DEV__make_image",
+  "prefix": "make_image",
+  "node": "python",
+  "register": "filter",
+  "classType": ["image"],
+  "capabilities": [],
+  "description": ["Draws the text on a card and returns it as a PNG image."],
+  "tile": [],
+  "lanes": { "text": ["image"] },
+  "properties": [
+    { "name": "width", "type": "integer", "title": "Width (pixels)", "default": 640, "minimum": 64, "maximum": 2048 },
+    { "name": "height", "type": "integer", "title": "Height (pixels)", "default": 360, "minimum": 64, "maximum": 2048 },
+    { "name": "background", "type": "string", "title": "Background color", "default": "#f0efe9" }
+  ]
+}

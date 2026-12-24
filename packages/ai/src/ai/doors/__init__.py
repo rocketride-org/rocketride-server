@@ -39,7 +39,7 @@ transaction. The package:
 A request is a door command and its arguments (``door.open``, ``db.read``
 ...), with a binary payload when it carries one; its reply is the command's
 body, or ``{error: {class, kind?, message}}``. One request and one reply
-each hold at most ``backend.MAX_REPLY_BYTES``.
+hold at most ``backend.MAX_REQUEST_BYTES`` and ``backend.MAX_REPLY_BYTES``.
 """
 
 from __future__ import annotations

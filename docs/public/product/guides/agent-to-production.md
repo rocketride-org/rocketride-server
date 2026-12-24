@@ -99,7 +99,7 @@ The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment. 
 
 ## 4. Let a coding agent work on it over MCP
 
-A running engine serves MCP at `/mcp`. Connect Claude Code, Cursor or another MCP client to it, and the agent can look up components, validate a pipeline and run it. See [Connect a coding agent](/quickstart/coding-agents#use-it-over-mcp-locally) for the command; the MCP server accepts only keys that start with `rr_`. Its tools include `list_components`, `describe_component`, `validate_pipeline`, `run_pipeline`, `send_data`, `terminate`, `monitor`, `list_running_pipelines`, the `deploy_*` tools and the `log_*` tools. [Build an agent with Claude Code](/quickstart/coding-agents#build-an-agent-with-claude-code) walks through the loop.
+A running engine serves MCP at `/mcp`. Connect Claude Code, Cursor or another MCP client to it, and the agent can look up components, validate a pipeline and run it. See [Connect a coding agent](/quickstart/coding-agents#use-it-over-mcp-locally) for the command; the MCP server accepts only keys that start with `rr_`. It lists five tools: `search`, `execute_read`, `execute_write`, `execute_destructive` and `upload_file`. The agent calls `search` to find a function, such as `list_components`, `validate`, `submit` or `deploy.add`, then runs it with the execute tool `search` names. [Build an agent with Claude Code](/quickstart/coding-agents#build-an-agent-with-claude-code) walks through the loop.
 
 ## 5. Review changes like code
 

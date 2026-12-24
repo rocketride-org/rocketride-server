@@ -505,6 +505,45 @@ The page that shows an app's or pipeline's README ends with "What this agent
 uses", drawn from `uses`, and says which of those connections the reader already
 has.
 
+## TLS and CA certificates
+
+- **S3 and Azure Blob connections** always verify TLS certificates.
+  `verifyCertificate` is removed and refused if sent (`fields names
+  verifyCertificate: no field of a s3 connection` / `azure_blob`). For a private
+  or self-signed store, supply its certificate in the connection's CA
+  certificate field (on Windows for S3, install it in the Windows certificate
+  store).
+- **Exclusive CA trust:** setting a server CA (`caCertificate`, or `sslrootcert`
+  for MySQL and MariaDB when TLS mode is `verify-ca`, `verify-full`, or
+  `require` with a CA) on a Qdrant, Hotdata, MySQL/MariaDB, HydraDB, or Cognee
+  connection trusts that CA and `RR_OUTBOUND_CA_FILE` only (not public roots
+  alongside them, matching Postgres, Chroma, and Milvus). On MySQL and MariaDB,
+  `prefer` with a client certificate `sslcert` upgrades to `require` and builds
+  a TLS context that loads `sslrootcert`, but uses `CERT_NONE` and does not
+  verify the server certificate; set TLS mode to `verify-full` when server
+  identity must be verified. Plain `prefer` (the default, without `sslcert`),
+  `allow`, and `disable` do not build that TLS context or load `sslrootcert`.
+  Clear the CA field if the server uses a public certificate.
+- **Hosted server, public databases:** on the hosted RocketRide server, a
+  MySQL, MariaDB, or PostgreSQL connection whose host is on a public address,
+  or cannot be resolved, runs with TLS mode `verify-full` whatever mode it
+  stores; one on a private address keeps its own mode. For those connections
+  the `prefer`, `allow`, and `disable` exceptions above do not apply: the node
+  verifies the server's certificate and name and loads `sslrootcert`, so a
+  stored CA that is not valid PEM or is over 64 KB stops the node at start.
+- **CA field validation and limit:** connection CA fields (`caCertificate`,
+  `sslrootcert`) must contain valid PEM certificate text and are capped at
+  64 KB. This is enforced on save and at node start whenever the node loads the
+  CA (every node except S3 and Azure Blob Storage, whose engine still loads an
+  existing stored CA over 64 KB until the connection is saved again, and
+  MySQL/MariaDB in `prefer` without `sslcert`, `allow`, or `disable` mode where
+  `sslrootcert` is not loaded, except on the hosted server as described
+  above). Put larger provider bundles in the server's
+  `RR_OUTBOUND_CA_FILE` (capped at 256 KiB at server start; keep only the
+  required CAs if a bundle exceeds that limit; for S3 on Windows, install them
+  in the Windows certificate store instead, as S3 on Windows does not apply CA
+  files).
+
 ## Sign-in connections
 
 The types `google` (label `Google`) and `microsoft` (label `Microsoft 365`) are

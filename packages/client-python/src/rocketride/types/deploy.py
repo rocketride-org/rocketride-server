@@ -54,7 +54,8 @@ here, in the public types module, so callers can annotate a
 """
 
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from typing import Literal
+from typing_extensions import TypedDict
 
 from .client import ConnectionUse, UnavailableUse
 
@@ -225,11 +226,12 @@ class DeployFailureData(TypedDict, total=False):
 
     # What happened.
     kind: Literal['failed_to_start', 'stopped_unexpectedly', 'exited_with_error', 'schedule_refused']
-    # The fixed sentence for the kind.
+    # The fixed sentence for the kind, or 'A node failed to start for a
+    # request' for a node of a running engine that could not start.
     sentence: str
     # At most 2,048 characters: the engine's own text of a failed start
-    # the publishing side started, or the server's own refusal of a
-    # scheduled run. Absent on a crash and an error exit.
+    # the publishing side started (or the node's error), or the server's
+    # own refusal of a scheduled run. Absent on a crash and an error exit.
     text: str
     # On a failed start, in place of ``text``, when a caller outside the
     # publishing team started the engine. Absent on every other kind.
@@ -238,8 +240,9 @@ class DeployFailureData(TypedDict, total=False):
     audience: str
     # The schedule's source, on a schedule refusal.
     source: str
-    # How many more failures of the same version and kind were held back
-    # since the last row (a crash loop writes one row, not one per end).
+    # How many more failures like it (same version, kind and sentence, with
+    # or without text) were held back since the last row (a crash loop
+    # writes one row, not one per end).
     repeated: int
 
 

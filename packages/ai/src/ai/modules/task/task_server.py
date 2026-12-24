@@ -84,6 +84,7 @@ import asyncio
 import copy
 import threading
 import uuid
+import weakref
 from collections import OrderedDict, deque
 from collections.abc import Mapping, MutableMapping
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -112,6 +113,8 @@ from ai.constants import (
     CONST_TEARDOWN_WAIT_TIMEOUT,
     CONST_DEFAULT_MAX_THREADS,
     CONST_DEFAULT_TTL,
+    CONST_CUT_PIPE_SECONDS,
+    CONST_CUT_PIPES_KEPT,
     CONST_ENGINE_IDLE_TTL,
     CONST_ENGINE_RESTART_BACKOFF,
     CONST_ENGINE_RESTART_MAX_PER_HOUR,
@@ -121,6 +124,7 @@ from ai.constants import (
     CONST_MAX_UNAUTHED_IPS,
 )
 from ai.common.parameters import validate_parameters
+from ai.common.retired_tokens import is_credential_shaped_token
 from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
 from .pipeline import format_marker_problem, without_notes
 from ai.common.dap import TransportWebSocket, DAPBase
@@ -136,7 +140,16 @@ from ai.account.models import (
     resolve_task_permissions,
     run_view,
 )
-from ai.account.pipe_deploy import Pin, listing_of, resolve_pins, team_root, teams_to_probe, version_deploy_failed
+from ai.account.pipe_deploy import (
+    Pin,
+    incomplete_build_of,
+    incomplete_build_refusal,
+    listing_of,
+    resolve_pins,
+    team_root,
+    teams_to_probe,
+    version_deploy_failed,
+)
 from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PUBLIC, KIND_TEAM
 from ai.account.file_store import declared_roots, roots_text
 from ai.account.store import StorageError, Store
@@ -200,13 +213,14 @@ from .task_engine import (
     component_facts,
     provider_source_kind,
     hosted_pipeline_args_refusal,
+    engine_env_warnings,
     hosted_refusal,
     pipeline_args_macro_refusal,
     wants_isolation,
 )
 from .commands.cmd_deploy import _canonical_json
 from .launcher import Launcher, create_launcher
-from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
+from .types import LAUNCH_TYPE, EngineState, NotAControlId, TaskError, TaskPermissionDenied
 from .task_consent import Revoked, require_consent, rests_on
 from .task_credentials import (
     PUBLISHER_LEFT,
@@ -216,14 +230,17 @@ from .task_credentials import (
     resolve_credentials,
     unattended_personal,
 )
-from .pipeline import MultipleSourcesError, resolve_implied_source
-from .commands.cmd_monitor import control_key as control_subscription_key, owner_key
+from .pipeline import MultipleSourcesError, is_implicit_source_node, resolve_implied_source
+from .commands.cmd_monitor import MonitorCommands, PreparedBroadcastEvent, owner_key
+from .commands.cmd_monitor import control_key as control_subscription_key
 from .address import (
+    RETIRED_TASK_TOKEN_MESSAGE,
     Address,
     Target,
     build_address,
     check_endpoint_scope,
     format_target,
+    is_retired_task_token,
     parse_target,
     validate_component_ids,
     validate_identity,
@@ -511,18 +528,19 @@ class EngineRegistry(Mapping):
         return frozenset(self._starts)
 
 
-def _require_format(pipeline: Dict[str, Any], version: bool) -> None:
+def _require_format(pipeline: Dict[str, Any], version: bool, source: Optional[str] = None) -> None:
     """
     Refuse a pipeline without its format marker, the root ``schema: 2``, at the start door.
 
     Args:
         pipeline: The pipeline about to start, as submitted.
         version: The pipeline is a registry version (a deployed rung's start), whose refusal says to publish again.
+        source: Optional resolved source id overriding ``pipeline.source``.
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` with the refusal sentence.
     """
-    problem = format_marker_problem(pipeline, version=version)
+    problem = format_marker_problem(pipeline, version=version, source=source)
     if problem is not None:
         raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
@@ -601,6 +619,29 @@ CONST_KEPT_CONNECTION = (
 )
 
 
+#: The ``reason`` a run's stop and its ``TASK_ENGINE_UNAVAILABLE`` carry when a
+#: connection it holds was disabled or deleted.
+CONST_CONNECTION_REVOKED_REASON = 'connection revoked'
+
+#: Cap on remembered connection-revoked control snapshots, so follow-up calls
+#: after teardown still receive a coded refusal without unbounded growth.
+_MAX_CONNECTION_REVOKED = 512
+
+
+@dataclass(frozen=True)
+class _RevokedControl:
+    """Identity snapshot of a control stopped for a revoked connection."""
+
+    address: str
+    engine_key: str
+    owner_kind: str
+    owner_id: str
+    run_kind: str
+    teamId: str
+    orgId: str
+    caller_id: str
+
+
 def _revoked_cause(reason: str, address: str) -> str:
     """
     The start of the refusal a revoked control gets, by why it was revoked.
@@ -632,6 +673,12 @@ CONSENT_REVOKED_REASON = 'consent revoked'
 #: Why a run ends, or is refused before it runs, when its person can no longer reach a connection its start found
 #: (``TaskServer.reach_lost``): the connection itself stays as it was.
 CONNECTION_UNREACHABLE_REASON = 'connection no longer reachable'
+
+#: The reasons a run is taken away from its callers (``_revoked_cause`` says each): an open pipe of the run is told
+#: why on its later frames (``TaskServer.refuse_cut_pipe``)
+WITHDRAWN_REASONS = frozenset(
+    {'unpublished', CONST_DELETED_REASON, CONSENT_REVOKED_REASON, PUBLISHER_LEFT, CONNECTION_UNREACHABLE_REASON}
+)
 
 
 #: A team or an org a deletion releases: ``(SCOPE_TEAM, <org id>, <team id>)``
@@ -1271,6 +1318,7 @@ class TaskServer(DAPBase):
         # connection it was handed still reaches it (_stop_engine_now, connection_changed)
         self._engines_stopping: Set[TaskEngine] = set()
         self._engine_unavailable: Dict[str, Tuple[str, str]] = {}  # Control key -> (engineKey, reason)
+        self._connection_revoked_controls: OrderedDict[str, _RevokedControl] = OrderedDict()
         # Which control each live request tree belongs to, by wire traceId (plan 7.5)
         self.trace_owners = TraceOwners()
         # Deployments whose holds were released (disabled/removed), by the monotonic
@@ -1297,7 +1345,7 @@ class TaskServer(DAPBase):
         # ties never compare the third member, and an entry whose generation
         # no longer matches its control or engine is stale and dropped.
         self._control_expiry: List[Tuple[float, int, str]] = []
-        self._engine_expiry: List[Tuple[float, int, TaskEngine]] = []
+        self._engine_expiry: List[Tuple[float, int, weakref.ReferenceType[TaskEngine]]] = []
         self._expiry_gen = 0
 
         # Global port allocation tracking
@@ -1548,6 +1596,17 @@ class TaskServer(DAPBase):
         """
         if not control.ttl:
             return
+        control_watermark = getattr(self, '_control_expiry_compact_at', 256)
+        if len(self._control_expiry) >= max(control_watermark, 4 * (len(self._task_control) + 1)):
+            self._control_expiry = [
+                entry
+                for entry in self._control_expiry
+                if (existing := self._task_control.get(entry[2])) is not None
+                and existing.expiry_gen == entry[1]
+                and existing.ttl
+            ]
+            heapq.heapify(self._control_expiry)
+            self._control_expiry_compact_at = max(256, 2 * len(self._control_expiry))
         control.expiry_gen = self._next_expiry_gen()
         heapq.heappush(self._control_expiry, (control.last_activity + control.ttl, control.expiry_gen, control.key))
 
@@ -1561,6 +1620,10 @@ class TaskServer(DAPBase):
         """
         Schedule a running engine's inactivity stop: O(log n), once per start.
 
+        Stores a weak reference to ``engine`` so terminated or failed-to-start
+        engines (and their pipeline dicts) are garbage-collected immediately
+        instead of remaining pinned for ``CONST_ENGINE_IDLE_TTL``.
+
         Activity afterwards only moves the engine's idle clock; the pass that
         pops this entry re-pushes it at the later deadline. A new generation
         makes any earlier entry of the engine stale.
@@ -1568,8 +1631,19 @@ class TaskServer(DAPBase):
         Args:
             engine: The engine being started.
         """
+        engine_watermark = getattr(self, '_engine_expiry_compact_at', 256)
+        if len(self._engine_expiry) >= max(engine_watermark, 4 * (len(self._engines) + 1)):
+            self._engine_expiry = [
+                entry
+                for entry in self._engine_expiry
+                if (live := entry[2]()) is not None and live._expiry_gen == entry[1] and live.is_live
+            ]
+            heapq.heapify(self._engine_expiry)
+            self._engine_expiry_compact_at = max(256, 2 * len(self._engine_expiry))
         engine._expiry_gen = self._next_expiry_gen()
-        heapq.heappush(self._engine_expiry, (engine.idle_since + CONST_ENGINE_IDLE_TTL, engine._expiry_gen, engine))
+        heapq.heappush(
+            self._engine_expiry, (engine.idle_since + CONST_ENGINE_IDLE_TTL, engine._expiry_gen, weakref.ref(engine))
+        )
 
         # The earliest deadline of the heap may come before the monitor's
         # sleep ends: wake it to sleep to this one instead
@@ -1646,11 +1720,12 @@ class TaskServer(DAPBase):
 
         # Step 2: engines whose own inactivity reached the policy timer
         while self._engine_expiry and self._engine_expiry[0][0] <= now:
-            _, gen, engine = heapq.heappop(self._engine_expiry)
+            _, gen, engine_ref = heapq.heappop(self._engine_expiry)
             popped += 1
 
-            # Stale: rescheduled, stopping or finished
-            if engine._expiry_gen != gen or not engine.is_live:
+            engine = engine_ref()
+            # Stale: garbage-collected, rescheduled, stopping or finished
+            if engine is None or engine._expiry_gen != gen or not engine.is_live:
                 continue
 
             # A hold that does not age (a ttl-0 listener source, a scheduled
@@ -1658,7 +1733,7 @@ class TaskServer(DAPBase):
             # does an open profile session: looked at again one timer later,
             # in case that holder has gone or the session ended
             if not engine.ages or engine.profiling is not None:
-                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
+                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine_ref))
                 continue
 
             # Work running on THIS engine keeps it running: a call longer than
@@ -1674,7 +1749,7 @@ class TaskServer(DAPBase):
             if engine.requests_in_flight or any(
                 holder is not None and holder.inflight and not holder.finishing_on(engine) for holder in holders
             ):
-                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine))
+                heapq.heappush(self._engine_expiry, (now + CONST_ENGINE_IDLE_TTL, gen, engine_ref))
                 continue
 
             # Activity since it was scheduled: back in at its real deadline, when that
@@ -1682,7 +1757,7 @@ class TaskServer(DAPBase):
             idle = engine.idle_seconds(now)
             deadline = now - idle + CONST_ENGINE_IDLE_TTL
             if deadline > now:
-                heapq.heappush(self._engine_expiry, (deadline, gen, engine))
+                heapq.heappush(self._engine_expiry, (deadline, gen, engine_ref))
                 continue
 
             # Inactive for the whole timer: it stops, its holders stay. Their
@@ -1753,6 +1828,22 @@ class TaskServer(DAPBase):
         self._ttl_stops.add(task)
         task.add_done_callback(self._ttl_stops.discard)
         await asyncio.wait({task}, timeout=0)
+
+    def is_stopping(self) -> bool:
+        """
+        Whether the server's stop has begun: the web server was told to exit (a signal, ``WebServer.stop``), which comes
+        before the lifespan's end, or that end began (:meth:`stop_listener_restarts`).
+
+        Returns:
+            True once the stop has begun.
+        """
+        if getattr(self, '_restarts_stopped', False) is True:
+            return True
+        uvicorn_server = getattr(getattr(self, '_server', None), 'server', None)
+        return (
+            getattr(uvicorn_server, 'should_exit', False) is True
+            or getattr(uvicorn_server, 'force_exit', False) is True
+        )
 
     def stop_listener_restarts(self) -> None:
         """
@@ -2011,7 +2102,14 @@ class TaskServer(DAPBase):
             raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
         return control
 
-    def control_by_id(self, control_id: Any, account_info: AccountInfo, require: Optional[str] = None) -> TaskControl:
+    def control_by_id(
+        self,
+        control_id: Any,
+        account_info: AccountInfo,
+        require: Optional[str] = None,
+        *,
+        allow_connection_revoked: bool = False,
+    ) -> TaskControl:
         """
         The control a client names by its id, re-checked against the caller (plan section 1).
 
@@ -2030,7 +2128,8 @@ class TaskServer(DAPBase):
             The control.
 
         Raises:
-            PermissionError: Unauthenticated; not a control id.
+            PermissionError: Unauthenticated.
+            NotAControlId: Not a control id (a ``PermissionError``).
             TaskPermissionDenied: Not the caller's control (or no such
                 control), the required permission is missing, or outside a
                 scoped key's endpoints (``TASK_PERMISSION_DENIED``, a
@@ -2039,22 +2138,33 @@ class TaskServer(DAPBase):
         # Step 1: the account and the id's shape
         if account_info is None:
             raise PermissionError('Not authenticated')
+        if is_retired_task_token(control_id):
+            raise TaskError(TaskError.INVALID_ARGUMENT, RETIRED_TASK_TOKEN_MESSAGE, field='token')
         if not is_control_id(control_id):
-            raise PermissionError(
+            raise NotAControlId(
                 'The token slot carries a control id: =control/ and 32 hex characters, as use() and submit() return it'
             )
 
         # Step 2: the registry hit, then the caller: a foreign or unknown id
         # reads the same, message and code
+        revoked_map = getattr(self, '_connection_revoked_controls', None)
         control = self._task_control.get(control_id)
         if control is None:
+            revoked = revoked_map.get(control_id) if revoked_map is not None else None
+            if revoked is not None:
+                try:
+                    self._verify_control(revoked, account_info, require)
+                except PermissionError as exc:
+                    raise TaskPermissionDenied('Access denied: not your control, or it no longer exists') from exc
+                check_endpoint_scope(getattr(account_info, 'endpoints', None), revoked.address)
+                raise self._connection_revoked_error(revoked)
             raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
         try:
             self._verify_control(control, account_info, require)
         except PermissionError as exc:
             raise TaskPermissionDenied('Access denied: not your control, or it no longer exists') from exc
         check_endpoint_scope(getattr(account_info, 'endpoints', None), control.address)
-        return self._check_engine_available(control)
+        return self._check_engine_available(control, allow_connection_revoked=allow_connection_revoked)
 
     # ==== Resolution: the one entry of every address-taking verb (plan 3.2) =====
 
@@ -2360,6 +2470,12 @@ class TaskServer(DAPBase):
                 address=target.dotted,
                 rungsTried=[f'@{pin.rung}'],
             )
+        # Nor a seeded version whose files were not all stored: no rung serves it (build_incomplete)
+        refusal = incomplete_build_refusal(
+            deployment.project_id, target.version, incomplete_build_of(entries, target.version)
+        )
+        if refusal:
+            raise TaskError(TaskError.NOT_REGISTERED, refusal, address=target.dotted, rungsTried=[f'@{pin.rung}'])
 
         # Step 3: the caller's control of the version, attached when registered
         attribution = caller_attribution(
@@ -3005,21 +3121,34 @@ class TaskServer(DAPBase):
                 pin = next(iter(later), None)
 
             reads.defaults[slot] = (
-                await self._published_default(pin, parsed, attach=unattended) if pin is not None else None
+                await self._published_default(pin, parsed, account_info=account_info, attach=unattended)
+                if pin is not None
+                else None
             )
 
-    async def _published_default(self, pin: Pin, parsed: Address, *, attach: bool = False) -> Optional[str]:
+    async def _published_default(
+        self,
+        pin: Pin,
+        parsed: Address,
+        *,
+        account_info: Optional[AccountInfo] = None,
+        attach: bool = False,
+    ) -> Optional[str]:
         """
         The default source of the version ``pin`` publishes: what a bare name means on its rung.
 
         Read from the publication's artifact by the one source decision a publication answers by
         (``_artifact_source``), never from a live run's pipeline, whose ``source`` is the source that
-        run was started on. A version's artifact never changes, so its default is read once per process
-        (``_default_sources``, up to ``DEFAULT_SOURCE_CACHE_SIZE`` versions).
+        run was started on. A version's artifact never changes, so a default that does not depend on the
+        caller is read once per process (``_default_sources``, up to ``DEFAULT_SOURCE_CACHE_SIZE``
+        versions): one named by the artifact's ``source`` or by a component marked ``mode: 'Source'``, or
+        one implied by engine built-in nodes only. An implied default that needs a rail-served node is read
+        on every call, because which nodes are sources can differ by caller.
 
         Args:
             pin: The serving publication.
             parsed: The parsed two-segment address (no source: the default does not depend on it).
+            account_info: The caller, whose rail-served nodes decide an implied default.
             attach: An attach (a stop, a monitor, a status), which reads registered runs only: an
                 artifact that cannot be read yields no default rather than refusing the call.
 
@@ -3032,6 +3161,8 @@ class TaskServer(DAPBase):
                 start or a read: the publication that would answer it is broken, and the call says so.
         """
         # Deferred: the account singleton loads after this module
+        import rocketlib
+
         from ai.account import account
 
         # Step 1: a version whose default was read before answers from memory; using it keeps it from
@@ -3049,6 +3180,29 @@ class TaskServer(DAPBase):
         # artifact is read on the next call
         try:
             pipeline = await account.deployments_artifact(deployment.org_id, deployment.project_id, pin.version)
+            # Step 3: the default, by the one source decision a publication answers by. A component marked
+            # mode 'Source' wins over any implied one, so that answer never depends on the caller's nodes
+            marked = any(
+                isinstance(c, dict) and isinstance(c.get('config'), dict) and c['config'].get('mode') == 'Source'
+                for c in pipeline.get('components') or []
+            )
+            if not parsed.source and not pipeline.get('source') and not marked:
+                artifact_nodes = await node_store.resolve(account_info, pipeline, strict=False)
+                with node_store.using(artifact_nodes):
+                    source, _present = self._artifact_source(pipeline, parsed)
+                # Rail-served nodes (including platform-namespace nodes, which platform-org callers
+                # can override per user or team) may vary by caller; only cache inferred defaults
+                # when every component provider is an engine built-in.
+                components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
+                providers = [
+                    c['provider'] for c in components if isinstance(c.get('provider'), str) and c.get('provider')
+                ]
+                cacheable = not artifact_nodes and all(
+                    rocketlib.getServiceDefinition(provider) is not None for provider in providers
+                )
+            else:
+                source, _present = self._artifact_source(pipeline, parsed)
+                cacheable = True
         except StorageError as e:
             if not attach:
                 raise
@@ -3058,13 +3212,11 @@ class TaskServer(DAPBase):
             )
             return None
 
-        # Step 3: the default, by the one source decision a publication answers by
-        source, _present = self._artifact_source(pipeline, parsed)
-
         # Step 4: remember it, the least recently used version leaving once the bound is passed
-        _default_sources[key] = source
-        while len(_default_sources) > DEFAULT_SOURCE_CACHE_SIZE:
-            _default_sources.popitem(last=False)
+        if cacheable:
+            _default_sources[key] = source
+            while len(_default_sources) > DEFAULT_SOURCE_CACHE_SIZE:
+                _default_sources.popitem(last=False)
         return source
 
     def _walk_rungs(
@@ -3315,7 +3467,7 @@ class TaskServer(DAPBase):
             rungsTried=tried,
         )
 
-    def _check_engine_available(self, control: TaskControl) -> TaskControl:
+    def _check_engine_available(self, control: TaskControl, *, allow_connection_revoked: bool = False) -> TaskControl:
         """
         Tell a holder, once, that an operator stopped its engine.
 
@@ -3337,6 +3489,12 @@ class TaskServer(DAPBase):
             TaskError: TASK_ENGINE_UNAVAILABLE with ``address``, ``engineKey``
                 and ``reason``.
         """
+        if not allow_connection_revoked:
+            revoked_map = getattr(self, '_connection_revoked_controls', None)
+            if revoked_map is not None:
+                revoked_conn = revoked_map.get(control.key)
+                if revoked_conn is not None:
+                    raise self._connection_revoked_error(revoked_conn)
         told = self._engine_unavailable.get(control.key)
         if told is None:
             # A deployment revoked, or a team or org of the run deleted, after
@@ -3350,7 +3508,9 @@ class TaskServer(DAPBase):
         engine_key_value, reason = told
 
         # The control goes now; its holds by the one hold rule, which may
-        # stop an engine and so cannot run on this synchronous path
+        # stop an engine and so cannot run on this synchronous path. Its open
+        # pipes' openers are told why on their next frames
+        self.note_cut(control, reason)
         self._forget_control(control, keep_hold=True)
         self._release_holds_soon(control, reason)
         raise TaskError(
@@ -3577,15 +3737,25 @@ class TaskServer(DAPBase):
                 f'({roots_text(pipeline["roots"])}): @public does not run a pipeline that reaches team or org files'
             )
         components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
-        source, present = self._artifact_source(pipeline, parsed)
-        if source is None:
-            pipe_address = build_address(parsed.developer_id, parsed.pipe_id)
-            raise TaskError(
-                TaskError.SOURCE_REQUIRED,
-                f'{pipe_address!r} has several sources and no default; name one',
-                address=pipe_address,
-                sources=sorted(str(c.get('id')) for c in components if (c.get('config') or {}).get('mode') == 'Source'),
-            )
+        artifact_nodes = (
+            await node_store.resolve(account_info, pipeline, strict=False)
+            if not parsed.source and not pipeline.get('source')
+            else {}
+        )
+        with node_store.using(artifact_nodes):
+            source, present = self._artifact_source(pipeline, parsed)
+            if source is None:
+                pipe_address = build_address(parsed.developer_id, parsed.pipe_id)
+                raise TaskError(
+                    TaskError.SOURCE_REQUIRED,
+                    f'{pipe_address!r} has several sources and no default; name one',
+                    address=pipe_address,
+                    sources=sorted(
+                        str(c.get('id'))
+                        for c in components
+                        if (c.get('config') or {}).get('mode') == 'Source' or is_implicit_source_node(c.get('provider'))
+                    ),
+                )
         if not present:
             return None, False
         address = build_address(parsed.developer_id, parsed.pipe_id, source)
@@ -4058,11 +4228,26 @@ class TaskServer(DAPBase):
                 whose primary org matches this value (org scoping for billing events).
         """
         what = f'server event {event.get("event", "?")!r}'
+        type_mask = getattr(type, 'value', type)
+        prepared = PreparedBroadcastEvent.for_server(event)
         for conn_id, conn in list(self._connections.items()):
+            monitors = getattr(conn, '_monitors', None)
+            if isinstance(monitors, dict):
+                wild = monitors.get('*', 0)
+                if not (getattr(wild, 'value', wild) & type_mask):
+                    continue
             try:
-                await self._send_within(
-                    conn_id, conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id), what
-                )
+                if (
+                    isinstance(conn, MonitorCommands)
+                    and conn.__class__.send_server_event is MonitorCommands.send_server_event
+                    and 'send_server_event' not in getattr(conn, '__dict__', {})
+                ):
+                    if not prepared.matches_monitors(conn._monitors, type):
+                        continue
+                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id, prepared=prepared)
+                else:
+                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id)
+                await self._send_within(conn_id, send, what)
             except Exception as e:
                 self.debug_message(f'Failed to broadcast server event to connection: {e}')
 
@@ -4371,19 +4556,63 @@ class TaskServer(DAPBase):
         # Step 2: everyone else, by subscription. Snapshot to list() so a
         # connection joining or dropping mid-broadcast does not raise
         # RuntimeError on the next iteration; matches broadcast_server_event.
-        for conn_id, conn in list(self._connections.items()):
-            if conn is opener_conn:
-                continue
-            try:
-                await self._send_within(conn_id, conn.send_task_event(event_type, key=key, event=event), what)
+        # Deliver concurrently so one slow monitor cannot head-of-line block
+        # healthy subscribers behind it.
+        control = getattr(self, '_task_control', {}).get(key)
+        prepared = (
+            PreparedBroadcastEvent.for_task(control, event)
+            if control is not None and hasattr(control, 'run_kind')
+            else None
+        )
 
+        def _uses_prepared(conn: Any) -> bool:
+            return (
+                prepared is not None
+                and isinstance(conn, MonitorCommands)
+                and type(conn).send_task_event is MonitorCommands.send_task_event
+                and 'send_task_event' not in getattr(conn, '__dict__', {})
+            )
+
+        async def _deliver_one(conn_id: int, conn: TaskConn) -> None:
+            try:
+                if _uses_prepared(conn):
+                    send = conn.send_task_event(event_type, key=key, event=event, prepared=prepared)
+                else:
+                    send = conn.send_task_event(event_type, key=key, event=event)
+                await self._send_within(conn_id, send, what)
             except PermissionError:
                 # A normal outcome: the connection may not see this run
-                continue
-
+                return
             except Exception as e:
                 # Log individual monitor failures but continue broadcasting
                 self.debug_message(f'Failed to broadcast event to connection: {e}')
+
+        event_mask = getattr(event_type, 'value', event_type)
+
+        def _wants_task_event(conn: Any) -> bool:
+            monitors = getattr(conn, '_monitors', None)
+            if not isinstance(monitors, dict):
+                return True
+            if not monitors:
+                return False
+            if _uses_prepared(conn):
+                return prepared.matches_monitors(monitors, event_type)
+            return any(bool(getattr(pref, 'value', pref) & event_mask) for pref in monitors.values())
+
+        others = [
+            (cid, conn)
+            for cid, conn in list(self._connections.items())
+            if conn is not opener_conn and _wants_task_event(conn)
+        ]
+        if event_type & EVENT_TYPE.TASK:
+            # Lifecycle events deliver strictly sequentially so every listener sees
+            # one lifecycle transition settle before another begins.
+            for cid, conn in others:
+                await _deliver_one(cid, conn)
+        elif len(others) == 1:
+            await _deliver_one(others[0][0], others[0][1])
+        elif others:
+            await asyncio.gather(*(_deliver_one(cid, conn) for cid, conn in others))
 
     def _for_opener(self, event: Dict[str, Any], opener: int) -> Dict[str, Any]:
         """
@@ -4461,7 +4690,7 @@ class TaskServer(DAPBase):
 
     def _release_control_globals(
         self, engine: Optional[TaskEngine], control: TaskControl, global_key: Optional[str] = None
-    ) -> None:
+    ) -> Optional[asyncio.Task]:
         """
         Release ``control``'s IGlobals on ``engine``: every caller's slot of it.
 
@@ -4497,7 +4726,7 @@ class TaskServer(DAPBase):
         # ends every IGlobal as it stops; a control that let go of it stops
         # masking its text at its end, TaskEngine._end_output)
         if engine is None or engine.state is not EngineState.RUNNING:
-            return
+            return None
 
         # Step 2: tell the engine, in the background, keeping the task until
         # it is done so it is never collected mid-send. The IGlobals' teardown
@@ -4508,6 +4737,7 @@ class TaskServer(DAPBase):
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
+        return task
 
     def global_key_changed(self, control: TaskControl, old_key: str) -> None:
         """
@@ -4769,7 +4999,7 @@ class TaskServer(DAPBase):
         # doors tell the account so when the binding's handles open (R7 C21)
         engine.admit_binding(correlation_id, control.key, caller, dispatch=caller is not None and dispatch)
 
-    def _in_background(self, work: Awaitable[None], what: str) -> None:
+    def _in_background(self, work: Awaitable[None], what: str) -> asyncio.Task:
         """
         Run hold bookkeeping that a caller cannot await (a done callback, a synchronous path) in the background.
 
@@ -4794,6 +5024,7 @@ class TaskServer(DAPBase):
         task = asyncio.ensure_future(run())
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
+        return task
 
     def settle_drains_soon(self, control: TaskControl) -> None:
         """
@@ -5001,7 +5232,9 @@ class TaskServer(DAPBase):
         # Subscriptions go first: a subscription a client installs for a
         # replacement run during the await below must survive. Then every
         # hold (its engine's, and any engine it still finishes requests on),
-        # through the one rule that stops an engine when it was the last
+        # through the one rule that stops an engine when it was the last.
+        # A withdrawal's reason is kept for the openers of its pipes
+        self.note_cut(control, reason)
         self._forget_control(control, keep_hold=True)
         await self.release_holds(control, reason, graceful=graceful)
 
@@ -5018,6 +5251,74 @@ class TaskServer(DAPBase):
         # Log task removal for audit trail and debugging
         self.debug_message(f'Task status for "{control.id}" removed')
         return control
+
+    #: Open pipes a withdrawal cut: (control key, slot, opener, traceId) -> (when, reason, address); made by the first
+    #: (note_cut). A slot is numbered per engine and reused, so the pipe is named by its request tree as well
+    _cut_pipes: Optional['OrderedDict[Tuple[str, Any, Tuple[str, str, str], str], Tuple[float, str, str]]'] = None
+
+    def note_cut(self, control: TaskControl, reason: str) -> None:
+        """
+        Keep why a withdrawal took a control away, for the openers of its open pipes.
+
+        An open pipe's next frame finds no control, or one that is stopping: its opener is told the reason there
+        (:meth:`refuse_cut_pipe`), not that the pipe is not theirs. Kept for that opener and that pipe alone, for
+        ``CONST_CUT_PIPE_SECONDS``, the latest ``CONST_CUT_PIPES_KEPT``. The first reason stays.
+
+        Args:
+            control: The control a withdrawal takes away.
+            reason: Why; only the reasons in :data:`WITHDRAWN_REASONS` are kept (a stop somebody asked for, an
+                idle timer, an operator's stop keep nothing).
+        """
+        if reason not in WITHDRAWN_REASONS:
+            return
+        if self._cut_pipes is None:
+            self._cut_pipes = OrderedDict()
+        now = time.monotonic()
+        for slot, records in control.open_pipes.items():
+            for record in records:
+                key = (control.key, slot, record.opener, record.trace_id)
+                self._cut_pipes.setdefault(key, (now, reason, control.address))
+                while len(self._cut_pipes) > CONST_CUT_PIPES_KEPT:
+                    self._cut_pipes.popitem(last=False)
+
+    def refuse_cut_pipe(self, token: Any, slot: Any, opener: Tuple[str, str, str], trace_id: Any) -> None:
+        """
+        Tell the opener of a pipe a withdrawal cut why, on every later frame of it; anyone else learns nothing here.
+
+        The pipe is found as it was while its run lived (``DataCommands._attached_binding``): by its request tree, or,
+        for a frame that names none, by its slot while that names one cut pipe.
+
+        Args:
+            token: The control id the frame names.
+            slot: The pipe it names.
+            opener: Who the frame is from (``caller_stamp.caller_identity``).
+            trace_id: The ``traceId`` the frame names, or None.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``address``, ``reason`` and ``mayHaveRun``: the request of the
+                pipe may have run in part.
+        """
+        if not self._cut_pipes:
+            return
+        since = time.monotonic() - CONST_CUT_PIPE_SECONDS
+        cut = {
+            key[3]: kept
+            for key, kept in self._cut_pipes.items()
+            if key[:3] == (token, slot, opener) and kept[0] > since
+        }
+        kept = cut.get(trace_id) if trace_id is not None else None
+        if trace_id is None and len(cut) == 1:
+            (kept,) = cut.values()
+        if kept is None:
+            return
+        _, reason, address = kept
+        raise TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            f'{_revoked_cause(reason, address)} while this pipe was open; its request may have run in part',
+            address=address,
+            reason=reason,
+            mayHaveRun=True,
+        )
 
     def engine_crashed(self, engine: TaskEngine) -> None:
         """
@@ -5533,8 +5834,16 @@ class TaskServer(DAPBase):
             )
         return released
 
+    #: Maximum seconds ``wait_connection_releases`` waits for engines to finish releasing IGlobals before replying
+    _RELEASE_WAIT_TIMEOUT = 10.0
+
     def connection_changed(
-        self, row_id: str, *, revoked: bool, may_see: Callable[[TaskControl], bool]
+        self,
+        row_id: str,
+        *,
+        revoked: bool,
+        may_see: Callable[[TaskControl], bool],
+        _pending: Optional[List[asyncio.Task]] = None,
     ) -> Dict[str, Any]:
         """
         Make a connection's write reach every live control whose resolved credentials name its row.
@@ -5602,7 +5911,9 @@ class TaskServer(DAPBase):
             ends = revoked and own_row
             # Steps 1 to 3: its IGlobals released on a running engine and, on a revocation, the control ended
             engine = control.task
-            reached = self._release_and_end(control, ends=ends, reason='connection revoked')
+            reached = self._release_and_end(
+                control, ends=ends, reason=CONST_CONNECTION_REVOKED_REASON, _pending=_pending
+            )
             if reached is None:
                 continue
             running, starting = reached
@@ -5645,11 +5956,63 @@ class TaskServer(DAPBase):
             )
         return {'released': released, 'stillHeld': still_held, 'ended': ended, 'controls': named}
 
+    async def wait_connection_releases(
+        self, row_id: str, pending: List[asyncio.Task], timeout: float = _RELEASE_WAIT_TIMEOUT
+    ) -> None:
+        """
+        Wait for every ``release_globals`` task scheduled by :meth:`connection_changed` to finish on its engine.
+
+        Bounded by ``timeout`` so an unresponsive engine never hangs a credential write reply.
+        """
+        if not pending:
+            return
+        done, still_pending = await asyncio.wait(pending, timeout=timeout)
+        for task in done:
+            if not task.cancelled():
+                task.exception()
+        if still_pending:
+            self.debug_message(
+                f'Connection row {row_id}: {len(still_pending)} release(s) still running after {timeout:.1f}s'
+            )
+
     def _stopping_engines(self) -> List[TaskEngine]:
         """The engines whose stop began and has not ended (``_engines_stopping``); those that ended are dropped."""
         for engine in [engine for engine in self._engines_stopping if engine.state is not EngineState.STOPPING]:
             self._engines_stopping.discard(engine)
         return list(self._engines_stopping)
+
+    def _note_connection_revoked(self, control: TaskControl) -> None:
+        """Record a stopped control's identity so follow-up calls receive a coded revocation refusal."""
+        revoked_map = getattr(self, '_connection_revoked_controls', None)
+        if revoked_map is None:
+            revoked_map = OrderedDict()
+            self._connection_revoked_controls = revoked_map
+        engine = getattr(control, 'task', None)
+        revoked_map[control.key] = _RevokedControl(
+            address=str(getattr(control, 'address', '') or ''),
+            engine_key=str(getattr(engine, 'engine_key', '') or ''),
+            owner_kind=str(getattr(control, 'owner_kind', '') or ''),
+            owner_id=str(getattr(control, 'owner_id', '') or ''),
+            run_kind=str(getattr(control, 'run_kind', 'dev') or 'dev'),
+            teamId=str(getattr(control, 'teamId', '') or ''),
+            orgId=str(getattr(control, 'orgId', '') or ''),
+            caller_id=str(getattr(control, 'caller_id', '') or ''),
+        )
+        revoked_map.move_to_end(control.key)
+        while len(revoked_map) > _MAX_CONNECTION_REVOKED:
+            revoked_map.popitem(last=False)
+
+    @staticmethod
+    def _connection_revoked_error(revoked: _RevokedControl) -> TaskError:
+        """Build the coded refusal for a control stopped because its connection was disabled or deleted."""
+        return TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            f'The run of {revoked.address!r} was stopped because its connection was disabled or deleted; '
+            'choose or enable a connection and start it again',
+            address=revoked.address,
+            engineKey=revoked.engine_key,
+            reason=CONST_CONNECTION_REVOKED_REASON,
+        )
 
     @staticmethod
     def _holds_old_global(control: TaskControl) -> bool:
@@ -5661,7 +6024,14 @@ class TaskServer(DAPBase):
             return True
         return bool(control.inflight) or any(control.open_pipes.values()) or engine.bindings_of(control.key) > 0
 
-    def _release_and_end(self, control: TaskControl, *, ends: bool, reason: str) -> Optional[Tuple[bool, bool]]:
+    def _release_and_end(
+        self,
+        control: TaskControl,
+        *,
+        ends: bool,
+        reason: str,
+        _pending: Optional[List[asyncio.Task]] = None,
+    ) -> Optional[Tuple[bool, bool]]:
         """
         One control's share of a change to a connection it runs on: its IGlobals released, and the control ended.
 
@@ -5675,6 +6045,8 @@ class TaskServer(DAPBase):
             control: The control.
             ends: Whether the control is ended.
             reason: The stop's reason, which its listeners hear its run end with.
+            _pending: Optional list filled with the scheduled ``release_globals`` task, so a caller can wait for it
+                (:meth:`wait_connection_releases`).
 
         Returns:
             ``(running, starting)`` for a control reached: whether its engine was running (a release was sent) and
@@ -5691,10 +6063,15 @@ class TaskServer(DAPBase):
 
         # Step 2: every slot of the control on a running engine, every caller's: nothing to compare
         if running:
-            self._release_control_globals(engine, control)
+            task = self._release_control_globals(engine, control)
+            if _pending is not None and task is not None:
+                _pending.append(task)
 
-        # Step 3: an end stops the control, whatever its work holds
+        # Step 3: an end stops the control, whatever its work holds. A revocation is noted first, so a call that
+        # lands before (or after) the background stop gets the coded refusal, not a stale or foreign one
         if ends:
+            if reason == CONST_CONNECTION_REVOKED_REASON:
+                self._note_connection_revoked(control)
             self._in_background(self.stop_task(control.key, reason=reason), f'stop of {control.key}')
         return running, starting
 
@@ -7136,6 +7513,13 @@ class TaskServer(DAPBase):
         # and the registry key are still derived by the server.
         token_override = args.get('token')
         if token_override is not None:
+            if is_credential_shaped_token(token_override):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'token overrides the pipeline-id segment of the public run address, not a credential: '
+                    'do not pass a tk_/pk_ task token or rr_ API key here',
+                    field='token',
+                )
             validate_segment(token_override, 'token')
 
         # Where the pipeline comes from: a publication (the trusted dispatch
@@ -7237,7 +7621,9 @@ class TaskServer(DAPBase):
 
         # If the pipeline doesn't have a source, find the implied source
         if not control.source:
-            control.source = resolve_implied_source(control.pipeline)
+            source_nodes = await node_store.resolve(owner_account, control.pipeline, strict=False)
+            with node_store.using(source_nodes):
+                control.source = resolve_implied_source(control.pipeline)
             if control.source is None:
                 raise ValueError(
                     'Pipeline has no source. Select a source component or add a node configured as a source.'
@@ -7479,7 +7865,8 @@ class TaskServer(DAPBase):
                 nonlocal built
                 self._require_concurrency_room(control, limit)
                 built = True
-                return self._new_engine(control, shape)
+                # _build_spec's Step 6 and 6a already refused this spec's hosted policy and launch args
+                return self._new_engine(control, shape, prechecked_hosted=True, prechecked_args=True)
 
             def _register(engine: TaskEngine) -> None:
                 """Take this call's hold on ``engine`` under the gate, or hand it the twin that registered meanwhile."""
@@ -7708,16 +8095,7 @@ class TaskServer(DAPBase):
                 pipeline without its format marker.
             ValueError: The source component is not in the pipeline.
         """
-        # Step 0: a note is no node. The control runs the pipeline without its
-        # notes, so nothing resolved, keyed, written to the task file or
-        # fetched for the run ever meets one (the stored document keeps them)
-        control.pipeline = without_notes(control.pipeline)
-
-        # Step 1: the resolved source stamped, and a config for the source
-        # component, so a stored pipeline and a started one read the same
-        _apply_source_defaults(control.pipeline, control.source)
-
-        # Step 2: project identity is project_id on the flat project: the
+        # Step 0: project identity is project_id on the flat project: the
         # SHORT, dot-free id. It is REQUIRED (plan 2.2, section 1): the
         # control's identity hangs off it, so nothing is minted in its place
         control.project_id = control.pipeline.get('project_id', None)
@@ -7728,11 +8106,21 @@ class TaskServer(DAPBase):
                 field='project_id',
             )
 
-        # Step 3: the address grammar (single dot-free segments), then the
-        # format marker (a deployment run and a run of an app's own pipe run
-        # a registry version, as validate of that pipe says)
+        # Step 1: the format marker BEFORE copying/walking all components
+        # (a deployment run and a run of an app's own pipe run a registry
+        # version, as validate of that pipe says)
+        _require_format(control.pipeline, version=_runs_a_version(control), source=control.source)
+
+        # Step 2: a note is no node. The control runs the pipeline without its
+        # notes, so nothing resolved, keyed, written to the task file or
+        # fetched for the run ever meets one (the stored document keeps them)
+        control.pipeline = without_notes(control.pipeline)
+
+        # Step 3: the resolved source stamped, and a config for the source
+        # component, so a stored pipeline and a started one read the same;
+        # then the address grammar (single dot-free segments)
+        _apply_source_defaults(control.pipeline, control.source)
         validate_component_ids(control.pipeline)
-        _require_format(control.pipeline, version=_runs_a_version(control))
 
         # Step 4: the address, and the provider of the source component
         control.address = build_address(control.developer_id, control.project_id, control.source)
@@ -7883,14 +8271,25 @@ class TaskServer(DAPBase):
         control.config = [dict(entry) for entry in content.stored_by_index]
         control.config_hash = config_hash(content)
 
-        # Step 4a: each node whose service declares a credential: the keyring
+        # Step 4a: the pre-launch refusals hold for EVERY control before it holds
+        # an engine, a warm one included (an engine's own start checked its first
+        # control only): on every engine, a node whose engine environment still
+        # sets a variable it once read (R427); on a hosted one, the hosted policy
+        # (nosaas nodes, the stdio MCP transport). Checked before connection
+        # resolution and consent so a missing connection never masks a
+        # retired-env or policy refusal.
+        refusal = hosted_refusal(control.pipeline)
+        if refusal:
+            raise ValueError(refusal)
+
+        # Step 4b: each node whose service declares a credential: the keyring
         # row its connection name finds on the run's levels, and the value its
         # config carries under ``credential``. Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
         # credential never shares an IGlobal with another control
         await resolve_credentials(control, told)
 
-        # Step 4b: the connections found, each allowed by its owner for this run where it must be: an agent
+        # Step 4c: the connections found, each allowed by its owner for this run where it must be: an agent
         # from another organization, or a node that is not a platform node (task_consent)
         await require_consent(control, told)
 
@@ -7899,14 +8298,8 @@ class TaskServer(DAPBase):
         # one IGlobal per node, a spelled-out default included
         control.refresh_global_key()
 
-        # Step 6: the pre-launch refusals hold for EVERY control before it holds
-        # an engine, a warm one included (an engine's own start checked its first
-        # control only): on every engine, a node whose engine environment still
-        # sets a variable it once read (R427); on a hosted one, the hosted policy
-        # (nosaas nodes, the stdio MCP transport)
-        refusal = hosted_refusal(control.pipeline)
-        if refusal:
-            raise ValueError(refusal)
+        for env_warn in engine_env_warnings(control.pipeline):
+            warning(env_warn['message'])
 
         # Step 6a: the arguments the engine is launched with (``_engine_shape``: an isolated run's own, the
         # server's for a deployment's run) by the policy its launch applies (TaskEngine.start_task asks
@@ -8479,7 +8872,14 @@ class TaskServer(DAPBase):
                 reason='stopping',
             )
 
-    def _new_engine(self, control: TaskControl, shape: EngineShape) -> TaskEngine:
+    def _new_engine(
+        self,
+        control: TaskControl,
+        shape: EngineShape,
+        *,
+        prechecked_hosted: bool = False,
+        prechecked_args: bool = False,
+    ) -> TaskEngine:
         """
         Build (not start) an engine of ``shape`` on behalf of ``control``.
 
@@ -8537,6 +8937,8 @@ class TaskServer(DAPBase):
             nodes=shape.nodes,
             platform_nodes=shape.platform_nodes,
             node_requirements=shape.node_requirements,
+            prechecked_hosted=prechecked_hosted,
+            prechecked_args=prechecked_args,
         )
         return engine
 
@@ -8749,6 +9151,8 @@ class TaskServer(DAPBase):
         refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
+        for env_warn in engine_env_warnings(control.pipeline):
+            warning(env_warn['message'])
 
         # Step 2: the engine to start or join: the one a restart moved the
         # spec to, else the stopped engine's own key and shape (key, sharing,
@@ -8793,7 +9197,7 @@ class TaskServer(DAPBase):
             _require_captured()
             # Step 2: the engine of that shape, for this control
             built = True
-            return self._new_engine(control, shape)
+            return self._new_engine(control, shape, prechecked_hosted=True)
 
         def _hold(engine: TaskEngine) -> None:
             """Take the control's hold on ``engine`` under the start gate, or refuse when the control can no longer run there."""
@@ -9651,7 +10055,13 @@ class TaskServer(DAPBase):
             return True
 
         # Marked before the first await: a restart landing
-        # while this stop runs is refused (_refuse_stopping)
+        # while this stop runs is refused (_refuse_stopping). A revocation is
+        # noted for the coded refusal; a withdrawal's reason is kept for the
+        # openers of its pipes at once: the control may stay registered until
+        # its run has ended
+        if reason == CONST_CONNECTION_REVOKED_REASON:
+            self._note_connection_revoked(control)
+        self.note_cut(control, reason)
         control.stopping += 1
         left_to_cleanup = False
         try:

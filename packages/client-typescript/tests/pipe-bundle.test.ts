@@ -30,7 +30,7 @@ import AdmZip from 'adm-zip';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { defaultStoreBlock, packPipe, PIPE_ICON_SVG, pipeStoreFiles, scaffoldPipe, scanReadmeReferences, validateStoreBlock } from '../src/app-pack/index';
+import { defaultStoreBlock, MAX_PIPE_BUNDLE_BYTES, MAX_PIPE_BUNDLE_FILES, packPipe, PIPE_ICON_SVG, pipeStoreFiles, scaffoldPipe, scanReadmeReferences, validateStoreBlock } from '../src/app-pack/index';
 import { PLACEHOLDER_ICON_SVG } from '../src/app-scaffold/index';
 
 let ws: string;
@@ -363,6 +363,12 @@ describe('packPipe', () => {
 		expect(packed.store).toEqual({ tagline: 'As written' });
 	});
 
+	it('refuses invalid UTF-8 bytes in a pipe file', () => {
+		const bad = Buffer.concat([Buffer.from('{"schema":2,"components":[],"name":"caf', 'ascii'), Buffer.from([0xe9]), Buffer.from('"}', 'ascii')]);
+		const folder = folderOf('bad-utf8', { 'cafe.pipe': bad });
+		expect(() => packPipe(path.join(folder, 'cafe.pipe'))).toThrow(/cafe\.pipe is not valid JSON:/);
+	});
+
 	it('refuses a missing declared file, a missing referenced file and an upward escape by name', () => {
 		const declared = folderOf('d1', { 'd1.pipe': pipeJson({ icon: 'logo.png' }) });
 		expect(() => packPipe(path.join(declared, 'd1.pipe'))).toThrow(/logo\.png does not exist beside the pipe/);
@@ -465,6 +471,42 @@ describe('packPipe', () => {
 		expect(() => packPipe(path.join(folder, 'broken.pipe'))).toThrow(/not valid JSON/);
 		expect(() => packPipe(path.join(folder, 'block.pipe'))).toThrow(/store\.mode/);
 		expect(() => packPipe(path.join(folder, 'big.pipe'))).toThrow(/big\.md exceeds/);
+	});
+
+	it('enforces the deploy door 2000-file and 100 MiB unpacked bundle caps', () => {
+		// Entry-count cap: 1998 assets + README.md + .pipe = 2000 (allowed); +1 = 2001 (refused)
+		const assetsOk = Array.from({ length: MAX_PIPE_BUNDLE_FILES - 2 }, (_, i) => `a/f${String(i).padStart(4, '0')}.bin`);
+		const filesOk: Record<string, string | Buffer> = {
+			'ok.pipe': pipeJson({ readme: 'README.md' }),
+			'README.md': assetsOk.map((rel) => `![f](${rel})`).join('\n'),
+		};
+		for (const rel of assetsOk) filesOk[rel] = Buffer.alloc(0);
+		const folderOk = folderOf('cap-files-ok', filesOk);
+		expect(packPipe(path.join(folderOk, 'ok.pipe')).files).toHaveLength(MAX_PIPE_BUNDLE_FILES);
+
+		fs.writeFileSync(path.join(folderOk, 'a', 'extra.bin'), Buffer.alloc(0));
+		fs.appendFileSync(path.join(folderOk, 'README.md'), '\n![f](a/extra.bin)');
+		expect(() => packPipe(path.join(folderOk, 'ok.pipe'))).toThrow(new RegExp(`too many files \\(> ${MAX_PIPE_BUNDLE_FILES}\\)`));
+
+		// Unpacked-byte cap: exact 100 MiB succeeds, 100 MiB + 1 byte is refused locally
+		const tenMiB = 10 * 1024 * 1024;
+		const bigDir = path.join(ws, 'pipelines', 'cap-bytes');
+		fs.mkdirSync(path.join(bigDir, 'a'), { recursive: true });
+		const pipeText = pipeJson({ readme: 'README.md' });
+		fs.writeFileSync(path.join(bigDir, 'big.pipe'), pipeText);
+		const names = Array.from({ length: 10 }, (_, i) => `a/z${i}.bin`);
+		const readmeText = names.map((rel) => `![f](${rel})`).join('\n');
+		fs.writeFileSync(path.join(bigDir, 'README.md'), readmeText);
+		const exactLast = MAX_PIPE_BUNDLE_BYTES - Buffer.byteLength(pipeText, 'utf8') - Buffer.byteLength(readmeText, 'utf8') - 9 * tenMiB;
+		for (let i = 0; i < names.length; i += 1) {
+			const filePath = path.join(bigDir, names[i]);
+			fs.writeFileSync(filePath, Buffer.alloc(0));
+			fs.truncateSync(filePath, i < 9 ? tenMiB : exactLast);
+		}
+		expect(packPipe(path.join(bigDir, 'big.pipe')).files).toHaveLength(12);
+
+		fs.appendFileSync(path.join(bigDir, names[names.length - 1]), Buffer.from([0]));
+		expect(() => packPipe(path.join(bigDir, 'big.pipe'))).toThrow(new RegExp(`${MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit`));
 	});
 
 	it('refuses README-linked and declared env/credentials files while allowing .env.example', () => {

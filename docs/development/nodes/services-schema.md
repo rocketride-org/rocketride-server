@@ -33,6 +33,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | `capabilities`        |    ✓     | Engine behavior flags, validated against a fixed set: `security`, `filesystem`, `substream`, `network`, `datanet`, `sync`, `internal`, `catalog`, `nomonitor`, `noinclude`, `invoke`, `gpu`, `nosaas`, `focus`, `noremote`, `deprecated`, `experimental`, `debug`. An unknown value is a load error. |
 | `register`            |          | `filter`, `endpoint`, or omitted. Registers a factory of that type.      |
 | `sourceKind`          |          | Sources only: how work reaches the source. `request` (every unit of work arrives as a caller's request: webhook, chat, dropper, tools, Pipeline Tool), `listener` (it listens on an outside channel for as long as it runs: Telegram, Discord) or `scan` (it reads a store on its own: S3, Azure, SharePoint, the file system). A source that declares none is a `scan`. A node that declares neither this, nor the class `source`, nor a `_source` lane is no source: a schedule or a run-now of it is refused (a node with a `mode` setting may also be marked `"mode": "Source"` in the pipeline). Any other value is a load error. It reaches clients in the services catalog. |
+| `permission`          |          | The most the node can do with any settings, any mode and any tool it offers an agent: `read` (it changes nothing outside the run; calling a model or reading a store is read), `write` (it adds or changes data outside the run, or sends something out, and never deletes) or `destructive` (it can delete or drop data, or runs code, statements or requests it does not bound). It describes the node, not a user's rights. A pipeline takes the most permissive of its nodes', and `interfaces()` answers it. A node that declares none, and a node a user published, count as `destructive`. Any other value is a load error, so the node's seed or upload is refused. It reaches clients in the services catalog. Every node shipped with the engine declares one (`nodes/test/test_permission.py`). |
 | `path`                |          | Module path of the implementation, e.g. `nodes.llm_openai`.             |
 | `prefix`              |          | Path segment, `source`-mode nodes only. |
 | `description`         |          | A string, or an array of strings concatenated as-is (embed `\n` where a line break is wanted). |
@@ -136,6 +137,10 @@ Each entry is one of:
   Standard constraints also apply:
   `minLength`/`maxLength` for strings, `minimum`/`maximum` and
   `exclusiveMinimum`/`exclusiveMaximum` for numbers, and `pattern` for strings.
+  As in JSON Schema, an `integer` setting takes a number with no fraction
+  however it is written (`5`, `5.0`, `1e1`), and the node reads it as an int.
+  The pipeline file keeps the number as written: the engine converts it only
+  for the node, and the node panel writes `5` the next time it saves the node.
 - **Empty text** — the `default` stands in for a field left out, outside a list
   only, and never for empty text. A field stored under a branch that is not
   selected is not checked and does not reach the node (in a row of a list, storing
@@ -158,7 +163,9 @@ Each entry is one of:
   `\w`, whose meanings differ between them (spell the characters out as a class
   instead), and anchor it with `^` and `$`: the check is a search, so an
   unanchored pattern also takes any value that merely contains an acceptable
-  part. A test over every pattern every node ships holds all of this.
+  part. `$` is the end of the value in both engines, as in JSON Schema: the
+  engine does not read it as Python's "end, or before a final newline". A test
+  over every pattern every node ships holds all of this.
 
   `patternDescription` says the same form in words, and it is what the person
   reads when the value is refused; without it the refusal prints the pattern
@@ -187,6 +194,19 @@ Each entry is one of:
   the shape only (`validateConfig(syntaxOnly=True)`) still holds a value to it,
   as it holds the value to its type and its bounds. What shape-only mode leaves
   out is a node's own judgements, not the schema's.
+- **`exclusiveMaximumOf`** — a number that must be less than another setting's
+  value, the one rule that reads two settings: `"exclusiveMaximumOf":
+  "chunk_size"` on the chunker's overlap. It names the other setting by its
+  short name (the last part of its path), found among the settings the config
+  reaches, so a leaf inside a selector branch is bounded by its own branch's
+  setting of that name. The engine checks it while the config resolves
+  (validate, publish, start, and a call's parameters) and the node panel before
+  the save, naming both settings and never a value: `"sentence.chunk_overlap"
+  must be < the value of "sentence.chunk_size"`. A value that is not a number
+  is left to its own checks, and a rule naming no setting the config reaches
+  checks nothing, so `nodes/test/test_bound_of.py` fails a rule that names no
+  number beside it. Keep a node's own check of the same rule where it has one:
+  a single node's save runs it too.
 - **`reserved`** — the values a string field may not take, and the sentence
   that says so:
   ```jsonc
@@ -226,7 +246,16 @@ Each entry is one of:
   inline single field (`"items": {"type": "string"}`) names nothing and is
   read the same either way.
 - **`type: "constant"`** — a fixed, non-editable value baked into the schema
-  (e.g. a discriminator field).
+  (e.g. a discriminator field). For a setting, the node always reads the
+  constant. A pipeline may leave it out, store `null` or `""` (both read as
+  nothing stored), or store the constant itself; any other stored value is
+  refused at validate, start and publish, naming the key and the constant,
+  since the node would never read it. A key under a selector branch that is
+  not selected is not checked: it is kept as it is. The root `type` is the
+  exception: it is the engine's key, judged by the checks of a source.
+  Inside a list (a list of constants, or a field of a list's rows) a stored
+  value is held to the constant the same way, but a missing one is not
+  filled in: the node reads the row as stored.
 - **`type: "oauth2"`** — a sign-in grant. It is a field of a sign-in
   connection's form only (the `google` and `microsoft` types, in
   `core/services.common.google.json` and `core/services.common.microsoft.json`),
@@ -276,6 +305,7 @@ Each entry is one of:
   `"param": true` is the only value ever written: callers may set the value,
   an agent may not (safety switches, write or delete gates, whitelists,
   budgets). `"tool": true` without `"param": true` is a load error.
+  `interfaces()` tells each exposed parameter's `tool` flag.
 
 ---
 

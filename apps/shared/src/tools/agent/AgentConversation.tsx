@@ -72,7 +72,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import { addKeyConnection, Button, ChatView, ConnectionPane, ConsentDialog, ToggleGroup, findConnection, getClient, useChatMessages, useConnections, useShellConnection, useWorkspace, commonStyles } from 'shell';
+import { Check, ChevronDown } from 'lucide-react';
+import { addKeyConnection, AnchoredPopup, Button, ChatView, ConnectionPane, ConsentDialog, MarkdownRenderer, PopupRow, findConnection, getClient, useChatMessages, useConnections, useShellConnection, useWorkspace, commonStyles } from 'shell';
 import type { ChatCardAction, ChatMessage, ConnectionPaneRequest, DevToolProps, IConnection } from 'shell';
 import { AgentWatchSlot } from '../../components/agent-watch/AgentWatchSlot';
 import { AgentSession } from '../../modules/agent/agent';
@@ -83,10 +84,12 @@ import type { ProviderOffer } from '../../modules/agent/model';
 import { readModelOffers } from '../../modules/agent/modelEngine';
 import { KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY } from '../../modules/agent/turn';
 import { APPROVAL_MODE_TEXT } from '../toolSettings';
+import { segmentAvatar } from './AgentAvatar';
 import { AgentMascot } from './AgentMascot';
 import { keyProviders } from './modelKey';
 import { ADD_KEY_TITLE, ModelKeyCard } from './ModelKeyCard';
 import { ModelPicker } from './ModelPicker';
+import { drawsChecks, proseWithoutChecks, turnOutcome } from './TurnOutcome';
 
 // =============================================================================
 // STARTING POINTS
@@ -198,6 +201,7 @@ const styles: Record<string, CSSProperties> = {
 		maxWidth: 680,
 		marginBottom: 16,
 	},
+	modeCheck: { display: 'flex', flexShrink: 0, width: 14 },
 	// A key card's turn once a key was added some other way: its sentence and Ask again.
 	keyAdded: {
 		display: 'flex',
@@ -218,7 +222,7 @@ const MODE_OPTIONS: Array<{ id: ApprovalMode; label: string }> = [
 ];
 
 /**
- * The chat's two-part switch for the agent's approval mode. A choice applies to
+ * The chat's menu for the agent's approval mode. A choice applies to
  * every agent chat. Choosing Auto while a card waits approves that card, since
  * the run hears the setting change. Its hover text is the settings row's, so
  * the two never drift.
@@ -227,10 +231,27 @@ const MODE_OPTIONS: Array<{ id: ApprovalMode; label: string }> = [
  */
 const ApprovalModeSwitch: React.FC<{ controls: ApprovalControls }> = ({ controls }) => {
 	const { mode } = useSyncExternalStore(controls.subscribe, controls.read);
+	const [open, setOpen] = useState(false);
+	const anchorRef = useRef<HTMLDivElement>(null);
+	const pick = (id: ApprovalMode): void => {
+		controls.setMode(id);
+		setOpen(false);
+	};
 	return (
-		<span title={APPROVAL_MODE_TEXT[mode]}>
-			<ToggleGroup options={MODE_OPTIONS} value={mode} onChange={controls.setMode} />
-		</span>
+		<div ref={anchorRef}>
+			<Button variant="ghost" small ariaExpanded={open} title={APPROVAL_MODE_TEXT[mode]} onClick={() => setOpen(!open)}>
+				{MODE_OPTIONS.find((option) => option.id === mode)?.label}
+				<ChevronDown size={12} />
+			</Button>
+			<AnchoredPopup anchorRef={anchorRef} open={open} onClose={() => setOpen(false)} placement="above" style={commonStyles.popupMenu}>
+				{MODE_OPTIONS.map(({ id, label }) => (
+					<PopupRow key={id} onClick={() => pick(id)}>
+						<span style={styles.modeCheck}>{id === mode && <Check size={14} />}</span>
+						<span title={APPROVAL_MODE_TEXT[id]}>{label}</span>
+					</PopupRow>
+				))}
+			</AnchoredPopup>
+		</div>
 	);
 };
 
@@ -549,6 +570,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 					void findAgentHost()?.openFile?.(path);
 				},
 				openConnection: (type, name, service) => openFrom(messageId, type, name, service),
+				openUpload: (address, node) => findAgentHost()?.openUpload?.(address, node),
 				send: handleSend,
 				note: addSystemMessage,
 				saveKey,
@@ -586,11 +608,15 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 
 	/**
 	 * The bubble of a turn that asked for a model key: the key card while it is open, then its sentence. When a
-	 * key was added some other way (the model menu) it offers Ask again, which sends the kept message.
+	 * key was added some other way (the model menu) it offers Ask again, which sends the kept message. A finished
+	 * turn whose checks its outcome draws as lines shows its answer without the code's "Checked: …" paragraph.
 	 */
 	const renderBody = useCallback(
 		(message: ChatMessage) => {
-			if (message.body?.kind !== MODEL_KEY_BODY) return null;
+			if (message.body?.kind !== MODEL_KEY_BODY) {
+				const prose = message.sender === 'bot' && drawsChecks(message, session.turnFor(message.id)) ? proseWithoutChecks(message.text) : null;
+				return prose === null ? null : <MarkdownRenderer content={prose} untrusted inheritText />;
+			}
 			const data = (message.body.data ?? {}) as { open?: boolean; service?: string };
 			if (!data.open) return null;
 			if (ready) {
@@ -605,8 +631,31 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 			}
 			return <ModelKeyCard title={KEY_NEEDED} offers={offers} service={data.service} disabled={!isConnected} focusKey onAdded={(provider) => keyAdded(message.id, provider)} onOpenConnection={(provider) => openFrom(message.id, provider.credentialType, provider.connectionName, provider.service, provider)} />;
 		},
-		[offers, ready, isConnected, keyAdded, openFrom]
+		[offers, ready, isConnected, keyAdded, openFrom, session]
 	);
+
+	// step: the agent segments (the rows after a user row) whose turn failed, by their first row: an older
+	// segment's avatar shows them stuck, so a failure can be found by scanning back
+	const failedSegments = useMemo(() => {
+		const failed = new Set<number>();
+		let segment: number[] = [];
+		for (const m of shown) {
+			if (m.sender === 'user') {
+				segment = [];
+				continue;
+			}
+			segment.push(m.id);
+			const outcome = session.turnFor(m.id)?.outcome;
+			if (m.isError || outcome === 'failed' || outcome === 'incomplete') segment.forEach((id) => failed.add(id));
+		}
+		return failed;
+	}, [shown, session]);
+
+	/** The avatar of an agent segment (transcript look): the live one on the latest, else a still grey one. */
+	const renderAvatar = useCallback((message: ChatMessage, at: { isLatest: boolean }) => segmentAvatar(session.sessionId, at.isLatest, failedSegments.has(message.id)), [session, failedSegments]);
+
+	/** A row's outcome drawn from its kept turn; null keeps the stock card (old rows, pasted keys). */
+	const renderCard = useCallback((message: ChatMessage) => turnOutcome({ message, turn: session.turnFor(message.id), undo: session.undoFor(message.id), onAction: handleCardAction }), [session, handleCardAction]);
 
 	// step: a starting point fills the composer's box (the last one in the conversation: the composer comes
 	// after the thread) and puts the cursor at its end; the person finishes the sentence and sends it
@@ -736,7 +785,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 					<StartView {...startProps} />
 				</div>
 			) : (
-				<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={welcome} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} renderBody={renderBody} />
+				<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={welcome} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} renderBody={renderBody} variant="transcript" renderAvatar={renderAvatar} renderCard={renderCard} />
 			)}
 			{/* After the chat: its effects run after the box's, which has stored the draft by then */}
 			<StatusReport session={session} isTyping={isTyping} asks={controls.asks?.length ?? 0} lastIsError={lastIsError} draft={controls.draft} phase={controls.phase} returned={controls.returned} pulse={pulse} />
