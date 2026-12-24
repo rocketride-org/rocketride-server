@@ -28,7 +28,8 @@
  * which functions of libc.so.6 or system imports of the runtime a built
  * library takes over.
  * Also the embedded Python check's: reading readelf's output and the
- * staged _sysconfigdata.
+ * staged _sysconfigdata. And the stack check's: reading readelf's program
+ * headers, which files are ELF, and whether the engine was among them.
  */
 
 const fs = require('fs');
@@ -239,6 +240,70 @@ function embeddedPythonBuildProblems(sysconfigdata) {
 	];
 }
 
+/**
+ * Why a linked ELF file asks for an executable stack, or '' when it does not.
+ *
+ * glibc on x86-64 gives the process an executable stack for a GNU_STACK header
+ * with E, and for a file with no GNU_STACK header at all: GNU ld writes none
+ * when no input has a .note.GNU-stack section and the link names no -z flag.
+ *
+ * @param {string} programHeadersOut - `readelf -l -W <file>` output, binutils' or llvm's.
+ * @returns {string} The problem, or ''.
+ */
+function executableStackProblem(programHeadersOut) {
+	const line = programHeadersOut.split('\n').find((text) => /^\s*GNU_STACK\s/.test(text));
+	if (!line) return 'no GNU_STACK header, which glibc takes as an executable stack';
+	// Type, offset, virtual and physical address, file and memory size, then the
+	// flags (RW, RWE) and the alignment
+	const flags = line.trim().split(/\s+/).slice(6, -1).join('');
+	return flags.includes('E') ? `GNU_STACK is ${flags}` : '';
+}
+
+/**
+ * The ELF files among `files`, each once: a symlink and its target are one
+ * file, and a dangling link or a linker script named like a library is none.
+ *
+ * @param {string[]} files - Paths, as a glob gives them.
+ * @returns {string[]} The paths kept, in the order given.
+ * @throws {Error} When a path fails to resolve for another reason (a link loop,
+ *     no access): a file the check skipped would pass unread.
+ */
+function distinctElfFiles(files) {
+	const seen = new Set();
+	return files.filter((file) => {
+		let real;
+		try {
+			real = fs.realpathSync(file);
+		} catch (err) {
+			if (err.code === 'ENOENT') return false;
+			throw err;
+		}
+		if (seen.has(real)) return false;
+		seen.add(real);
+		const head = Buffer.alloc(4);
+		const fd = fs.openSync(real, 'r');
+		try {
+			return fs.readSync(fd, head, 0, 4, 0) === 4 && head.toString('latin1') === '\x7fELF';
+		} finally {
+			fs.closeSync(fd);
+		}
+	});
+}
+
+/**
+ * Which of the engine's two files the stack check did not read: a check that
+ * read no `engine` or no `libengine.so` beside it looked in the wrong folder, or
+ * at an engine not staged, and proved nothing.
+ *
+ * @param {string[]} files - The ELF files the check read, absolute.
+ * @param {string} distDir - The folder it read them in.
+ * @returns {string[]} The names it missed, or none.
+ */
+function missingEngineFiles(files, distDir) {
+	const read = new Set(files);
+	return ['engine', 'libengine.so'].filter((name) => !read.has(path.join(distDir, name)));
+}
+
 module.exports = {
 	parseNmSymbols,
 	definedFunctions,
@@ -247,4 +312,7 @@ module.exports = {
 	embeddedPythonProblems,
 	embeddedPythonBuildProblems,
 	takenOverSystemSymbols,
+	executableStackProblem,
+	distinctElfFiles,
+	missingEngineFiles,
 };
