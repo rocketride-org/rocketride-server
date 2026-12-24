@@ -409,9 +409,9 @@ describe('applyRowLimit', () => {
 	describe('applyRowLimit — the SQL-standard FETCH FIRST/NEXT limit clause', () => {
 
 		it('leaves a FETCH FIRST ... ROWS ONLY statement alone and reports the limit in statement', () => {
-			// asclearuc's first reported shape (2282-A1): FETCH FIRST n ROWS ONLY and
-			// LIMIT n are two productions of the same limit_clause, so the statement
-			// already carries its bound and the app must add none.
+			// FETCH FIRST n ROWS ONLY and LIMIT n are two productions of the same
+			// limit_clause, so the statement already carries its bound and the app
+			// must add none.
 			assert.deepEqual(applyRowLimit('SELECT * FROM orders ORDER BY id FETCH FIRST 10 ROWS ONLY', '200', 'postgres'), {
 					sql: 'SELECT * FROM orders ORDER BY id FETCH FIRST 10 ROWS ONLY',
 					limit: null,
@@ -562,9 +562,9 @@ describe('applyRowLimit', () => {
 	describe('applyRowLimit — FETCH FIRST combined with a locking clause', () => {
 
 		it('leaves a FETCH-bounded statement untouched even when a locking clause follows or precedes it', () => {
-			// asclearuc's second reported shape (2282-A2): with the in-statement
-			// guard fixed, none of these ever reaches trailingLockingClauseAt, so
-			// no limit clause is ever spliced next to the lock, on either side.
+			// With the in-statement guard recognising FETCH, none of these ever
+			// reaches trailingLockingClauseAt, so no limit clause is ever spliced
+			// next to the lock, on either side.
 			for (const [statement, dialect] of [
 				['SELECT * FROM orders FETCH FIRST 10 ROWS ONLY FOR UPDATE', 'postgres'],
 				['SELECT * FROM orders FETCH FIRST 10 ROWS ONLY FOR SHARE OF orders NOWAIT', 'postgres'],
@@ -606,17 +606,16 @@ describe('applyRowLimit', () => {
 		});
 
 		it('defers to the same-line # ambiguity guard for its OWN limit clause, on both spellings, everywhere but mysql', () => {
-			// CodeRabbit 5253101335 (thread r4051099532): on `unknown` — where the
-			// app lands when the dialect probe fails, and a MySQL server is a live
-			// possibility behind that failure — an unmasked `#` on the same line as
-			// the statement's own LIMIT/FETCH clause makes the clause ambiguous:
-			// on MySQL, that text is a comment and the SELECT runs unbounded, so
-			// reporting `limit in statement` would claim a bound that does not
-			// exist. Both spellings now defer to the existing
-			// `hashCommentPrecedesClause` guard and report `none` instead — the
-			// same ruling the locking-clause case already uses. Nothing is
-			// rewritten either way: the guard returns before the append path, so
-			// the SQL sent is byte-identical to the input in every case here.
+			// On `unknown` — where the app lands when the dialect probe fails, and a
+			// MySQL server is a live possibility behind that failure — an unmasked `#`
+			// on the same line as the statement's own LIMIT/FETCH clause makes the
+			// clause ambiguous: on MySQL, that text is a comment and the SELECT runs
+			// unbounded, so reporting `limit in statement` would claim a bound that
+			// does not exist. Both spellings now defer to the existing
+			// `hashCommentPrecedesClause` guard and report `none` instead — the same
+			// ruling the locking-clause case already uses. Nothing is rewritten either
+			// way: the guard returns before the append path, so the SQL sent is
+			// byte-identical to the input in every case here.
 			for (const [statement, dialect] of [
 				['SELECT * FROM t # fetch first 10 rows only', 'unknown'],
 				['SELECT * FROM t # limit 5', 'unknown'],

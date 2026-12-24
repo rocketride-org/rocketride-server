@@ -70,8 +70,7 @@ mod.actions.push({
 			// that one runtime. tests/ is flat today, so nothing is missed; the
 			// build job that runs `builder test` (_build.yaml) pins no Node
 			// version — it runs on the runner image's preinstalled Node — so the
-			// floor is not guaranteed by CI either way; the repo-wide engines
-			// floor is tracked in PR #2282, discussion r4008843631.
+			// floor is not guaranteed by CI either way.
 			const testFiles = (await readdir(TESTS_DIR, { recursive: true }))
 				.filter((f) => f.endsWith('.test.ts') || f.endsWith('.test.tsx'))
 				.map((f) => path.join('tests', f));
