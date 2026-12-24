@@ -173,7 +173,7 @@
 	// Required:
 	//     Defines the properties shown in the node's config panel, in order
 	//
-	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "milvus.serverName"],
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "milvus.serverName", "vector.expose_tools", "vector.allow_write"],
 	//
 	// Optional:
 	//     The fields of this node's own milvus connection, defined above;

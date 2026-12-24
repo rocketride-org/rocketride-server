@@ -85,7 +85,13 @@ def test_neither_index_type_holds_the_key():
     assert set(branches) == {'serverless-dense', 'pod-based'}
     for value, properties in branches.items():
         assert 'pinecone.apikey' not in properties, value
-        assert properties == [{'base': 'vector.score', 'param': True}, 'pinecone.collection', 'pinecone.serverName']
+        assert properties == [
+            {'base': 'vector.score', 'param': True},
+            'pinecone.collection',
+            'pinecone.serverName',
+            'vector.expose_tools',
+            'vector.allow_write',
+        ]
 
 
 def test_the_connection_holds_a_secret_key_and_no_field_for_what_it_allows():

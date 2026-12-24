@@ -216,7 +216,7 @@
 	// Required:
 	//      Defines the properties shown in the node's config panel, in order
 	//
-	"properties": ["chroma.tenant", "chroma.database", "chroma.score", { "base": "vector.collection", "param": true, "tool": false }, "chroma.top_k", "chroma.serverName"],
+	"properties": ["chroma.tenant", "chroma.database", "chroma.score", { "base": "vector.collection", "param": true, "tool": false }, "chroma.top_k", "chroma.serverName", "vector.expose_tools", "vector.allow_write"],
 	//
 	// Optional:
 	//     The fields of this node's own chroma connection, defined above;

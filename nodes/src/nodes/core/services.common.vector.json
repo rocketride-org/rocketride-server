@@ -69,6 +69,18 @@
 			"maximum": 1000,
 			"description": "Chroma only: overrides the caller's retrieval limit in either direction (raising or lowering it) for semantic and keyword search; an integer from 1 to 1000, and when left unset the caller's own limit applies."
 		},
+		"vector.expose_tools": {
+			"type": "boolean",
+			"title": "Expose as tools",
+			"description": "Offer this store to agents and apps as tool functions: search, objdir, get and stats, and list_documents on a store that can list its documents, plus upsert, delete, soft_delete and restore while writes through tools are allowed. Turn it off to offer none. The documents and questions lanes are unaffected.",
+			"default": true
+		},
+		"vector.allow_write": {
+			"type": "boolean",
+			"title": "Allow writes through tools",
+			"description": "Permit the upsert, delete, soft_delete and restore tool functions to change this store. Applies only while Expose as tools is on. Turn it off to leave agents and apps the read functions only; the documents lane still writes.",
+			"default": true
+		},
 		"vector.apikey": {
 			"type": "string",
 			"title": "API key",

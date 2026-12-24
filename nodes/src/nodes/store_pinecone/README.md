@@ -116,6 +116,14 @@ and list on the connection only the collections the node should reach.
 
 The tool-server name defaults to `pinecone` and labels this store in tool-response messages. Pipeline agents address all eight functions listed above by node ID, for example `<node id>.search` or `<node id>.restore`; changing this label does not change those addresses.
 
+### Expose as tools
+
+On by default. When off, the node offers no tool functions: an agent does not see them, and an app's call fails with the engine's "No handler found for tool" error. The documents and questions lanes are unaffected. It is the node's setting, not a per-call parameter: a call cannot change it.
+
+### Allow writes through tools
+
+On by default, and read only while Expose as tools is on. When off, `upsert`, `delete`, `soft_delete`, and `restore` are not offered, in the same way. `search`, `objdir`, `get`, and `stats` keep working, and the documents lane still writes. Turn it off when the pipeline's agents and apps should only read the store. Like Expose as tools, it is the node's setting and a call cannot change it.
+
 ## Authentication
 
 The API key is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. When a caller's control starts, the node is served that caller's connection and builds one Pinecone client from its key, shared by every store that caller opens and closed when the control ends; the store's first call uses it to find the index and, once, to compare an existing index's deployment mode with the profile. Saving the node does not use the key. A connection edited while a control is running is served to that caller's next control.
@@ -162,6 +170,8 @@ separate caller choice rather than an accidental result of broad searching.
 | `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
 | `collection` | `string` | **Collection**<br/>Enter the name of the collection. Accepted are: Lower case, alphanumeric characters, hyphens | `"rocketride"` |
 | `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names pinecone.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"pinecone"` |
+| `expose_tools` | `boolean` | **Expose as tools**<br/>Offer this store to agents and apps as tool functions: search, objdir, get and stats, and list_documents on a store that can list its documents, plus upsert, delete, soft_delete and restore while writes through tools are allowed. Turn it off to offer none. The documents and questions lanes are unaffected. | `true` |
+| `allow_write` | `boolean` | **Allow writes through tools**<br/>Permit the upsert, delete, soft_delete and restore tool functions to change this store. Applies only while Expose as tools is on. Turn it off to leave agents and apps the read functions only; the documents lane still writes. | `true` |
 
 ## Dependencies
 

@@ -186,11 +186,11 @@
 			"enum": {
 				"serverless-dense": {
 					"title": "Pinecone Serverless Dense Index",
-					"properties": [{ "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName"]
+					"properties": [{ "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName", "vector.expose_tools", "vector.allow_write"]
 				},
 				"pod-based": {
 					"title": "Pinecone Pod-Based Index",
-					"properties": [{ "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName"]
+					"properties": [{ "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName", "vector.expose_tools", "vector.allow_write"]
 				}
 			}
 		}

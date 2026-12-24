@@ -18,9 +18,14 @@ node READMEs describe the functions for the people who call them.
 | `list_documents` | read | `expose_tools` is on and the driver sets `supports_document_listing` |
 | `upsert`, `delete`, `soft_delete`, `restore` | write | `expose_tools` and `allow_write` are on |
 
-`StoreGlobalBase.beginGlobal` resolves `expose_tools` and `allow_write` from
-the merged node config, with class defaults of `True` (a managed store such as
-`rocketride_vector` sets both `False` and exposes them as settings). A tool
+Every store node on the shared base declares both switches as settings. The
+eight stores a user runs list `vector.expose_tools` and `vector.allow_write`
+from `services.common.vector.json`, both on by default; the managed
+`rocketride_vector` declares its own pair, both off. A new store lists the
+shared pair, in every profile: an undeclared key is refused when the pipeline
+starts. The mixin reads each switch from the node's merged config; an empty
+string names no choice and keeps the driver's class default (`True`, `False` on
+`rocketride_vector`). Neither is marked `param`, so a call cannot set it. A tool
 that is not offered is left out of `_collect_tool_methods`, which the engine
 uses for both `tool.query` and `tool.invoke`: an agent never sees it and an
 app's `client.tool` call fails with "No handler found for tool". A direct call

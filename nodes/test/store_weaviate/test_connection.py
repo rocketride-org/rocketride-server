@@ -152,6 +152,8 @@ def test_neither_host_type_lists_a_host_port_or_key():
         {'base': 'vector.score', 'param': True},
         {'base': 'vector.collection', 'param': True, 'tool': False},
         'weaviate.serverName',
+        'vector.expose_tools',
+        'vector.allow_write',
     ]
     assert branches['local'] == shared and branches['cloud'] == shared
     definitions = service['propertyDefinitions']

@@ -116,7 +116,7 @@
 	// Required:
 	//     Defines the properties shown in the node's config panel, in order
 	//
-	"properties": [{ "base": "vector.score", "param": true }, "atlas.database", { "base": "vector.collection", "param": true, "tool": false }, "atlas.serverName"],
+	"properties": [{ "base": "vector.score", "param": true }, "atlas.database", { "base": "vector.collection", "param": true, "tool": false }, "atlas.serverName", "vector.expose_tools", "vector.allow_write"],
 	//
 	// Optional:
 	//		The node's MongoDB Atlas connection, which it always takes: its

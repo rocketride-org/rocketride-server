@@ -78,6 +78,14 @@ The implementation flushes an insert batch at 500 documents or when its accumula
 
 The name defaults to `atlas` and labels this store in tool-response messages. Pipeline agents address all eight functions listed above by node ID, for example `<node id>.search` or `<node id>.restore`; changing this label does not change those addresses.
 
+### Expose as tools
+
+On by default. When off, the node offers no tool functions: an agent does not see them, and an app's call fails with the engine's "No handler found for tool" error. The documents and questions lanes are unaffected. It is the node's setting, not a per-call parameter: a call cannot change it.
+
+### Allow writes through tools
+
+On by default, and read only while Expose as tools is on. When off, `upsert`, `delete`, `soft_delete`, and `restore` are not offered, in the same way. `search`, `objdir`, `get`, and `stats` keep working, and the documents lane still writes. Turn it off when the pipeline's agents and apps should only read the store. Like Expose as tools, it is the node's setting and a call cannot change it.
+
 ## Authentication
 
 The node signs in with its **MongoDB Atlas** connection (Settings > Agent Connections > Add connection > MongoDB Atlas, then name it in the node's settings, for yourself, your team or the workspace); its own settings hold no credential. The connection holds the connection string and an optional CA certificate; the database, the collection and every other setting are the node's. The node fetches the connection when the pipeline starts and keeps its client until the pipeline ends; the user name and password go only to the cluster the string names. A pipeline whose node has no connection fails to start with a sentence naming what to do.
@@ -121,6 +129,8 @@ The agent `search` function performs semantic retrieval and the agent `upsert` f
 | `database` | `string` | **Database**<br/>Enter the name of the database | `"rocketride_db"` |
 | `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
 | `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names atlas.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"atlas"` |
+| `expose_tools` | `boolean` | **Expose as tools**<br/>Offer this store to agents and apps as tool functions: search, objdir, get and stats, and list_documents on a store that can list its documents, plus upsert, delete, soft_delete and restore while writes through tools are allowed. Turn it off to offer none. The documents and questions lanes are unaffected. | `true` |
+| `allow_write` | `boolean` | **Allow writes through tools**<br/>Permit the upsert, delete, soft_delete and restore tool functions to change this store. Applies only while Expose as tools is on. Turn it off to leave agents and apps the read functions only; the documents lane still writes. | `true` |
 
 ## Dependencies
 
