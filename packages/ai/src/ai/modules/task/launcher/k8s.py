@@ -67,7 +67,17 @@ from rocketlib import debug, warning
 from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
-from .base import CONST_ENV_DIR_ENV, Launch, Launcher, LaunchSpec, check_launch_line, finish_through_cancels
+from .base import (
+    CONST_ENV_DIR_ENV,
+    Launch,
+    Launcher,
+    LaunchSpec,
+    OutputTooLong,
+    check_launch_line,
+    communicate_within,
+    drain_killed,
+    finish_through_cancels,
+)
 from .docker import (
     CONST_CLI_TIMEOUT,
     CONST_CONTAINER_DATA_PATH,
@@ -532,10 +542,29 @@ def parse_quantity(text: str) -> Optional[float]:
     Returns:
         Cores or bytes, or None when it cannot be read.
     """
-    match = re.fullmatch(r'\s*([0-9]*\.?[0-9]+)\s*([A-Za-z]*)\s*', str(text or ''))
+    # A decimal exponent (5E-1) is a quantity's other form
+    number = r'\+?((?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]{1,2})?)'
+    match = re.fullmatch(rf'\s*{number}\s*([A-Za-z]*)\s*', str(text or ''))
     if not match or match.group(2) not in _QUANTITY_UNITS:
         return None
     return float(match.group(1)) * _QUANTITY_UNITS[match.group(2)]
+
+
+def parse_duration(text: Any) -> Optional[float]:
+    """
+    A Kubernetes duration such as ``15.03s`` or ``1m0.5s`` in seconds.
+
+    Args:
+        text: The duration text.
+
+    Returns:
+        The seconds, or None when it cannot be read or is none.
+    """
+    match = re.fullmatch(r'(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?', str(text or ''))
+    if not match:
+        return None
+    hours, minutes, seconds = (float(part or 0) for part in match.groups())
+    return hours * 3600 + minutes * 60 + seconds or None
 
 
 def parse_time(text: Any) -> Optional[float]:
@@ -683,6 +712,7 @@ class KubectlCli:
         stdin: Optional[bytes] = None,
         check: bool = True,
         timeout: float = CONST_CLI_TIMEOUT,
+        output_limit: Optional[int] = None,
     ) -> CliResult:
         """
         Run one command to completion.
@@ -693,12 +723,15 @@ class KubectlCli:
             check: Raise on a non-zero exit code.
             timeout: Seconds before the command is killed: kubectl itself waits on an API
                 server that does not answer for as long as it takes.
+            output_limit: Bytes of stdout and of stderr taken before the command is killed, for one whose
+                output the task can write; None takes all.
 
         Returns:
             Its exit code and output.
 
         Raises:
-            K8sError: If ``check`` and the command failed, or if it did not end within ``timeout``.
+            K8sError: If ``check`` and the command failed, or if it did not end within ``timeout`` or
+                ``output_limit``.
         """
         process = await asyncio.create_subprocess_exec(
             self.executable,
@@ -708,19 +741,24 @@ class KubectlCli:
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(stdin), timeout)
+            output = (
+                process.communicate(stdin) if output_limit is None else communicate_within(process, output_limit, stdin)
+            )
+            stdout, stderr = await asyncio.wait_for(output, timeout)
         except BaseException as e:
             # A timeout or a cancel: the command does not go on alone, and its pipes are read to
-            # their end, or it is never reaped
+            # their end, or it is never reaped (but not for as long as a helper it left holds them)
             if process.returncode is None:
                 try:
                     process.kill()
                 except ProcessLookupError:
                     pass
-            await process.communicate()
+            await drain_killed(process)
             if isinstance(e, asyncio.TimeoutError):
                 # No exit code is coming: the caller learns it from the error, whatever check says
                 raise K8sError(f'kubectl {args[0]} timed out after {timeout:g} s') from None
+            if isinstance(e, OutputTooLong):
+                raise K8sError(f'kubectl {args[0]} was cut: {e}') from None
             raise
         result = CliResult(process.returncode, stdout.decode(errors='replace'), stderr.decode(errors='replace'))
         if check and result.returncode != 0:
@@ -1075,6 +1113,131 @@ class PodWatcher:
                 pod.lost()
 
 
+# Where a container's own CPU total sits in its cgroup, tried in this order: v2 (``usage_usec`` in
+# microseconds), then v1 (nanoseconds)
+CGROUP_CPU_FILES = (
+    '/sys/fs/cgroup/cpu.stat',
+    '/sys/fs/cgroup/cpuacct/cpuacct.usage',
+    '/sys/fs/cgroup/cpu,cpuacct/cpuacct.usage',
+)
+
+# The program that prints one of them inside the container; the image has coreutils
+CGROUP_CAT = '/bin/cat'
+
+# Where a process sees its own cgroup
+CGROUP_SELF = '/proc/self/cgroup'
+
+# Seconds before a total that could not be read at all is tried again
+CGROUP_RETRY_SECONDS = 60.0
+
+# Seconds one reading may take, all its execs together: it is made while a task ends, and the end waits for it
+CGROUP_READ_TIMEOUT = 3.0
+
+# Bytes one such exec may print: a cpu.stat or a /proc/self/cgroup is a few hundred, and the task can write to it too
+CGROUP_READ_LIMIT = 8 * 1024
+
+
+def parse_cgroup_cpu(text: str) -> Optional[float]:
+    """
+    The CPU a cgroup has used so far, as seconds.
+
+    Args:
+        text: A cgroup v2 ``cpu.stat`` or a cgroup v1 ``cpuacct.usage``.
+
+    Returns:
+        The running total, or None when the text is neither.
+    """
+    text = text.strip()
+    # A 64-bit count has 20 digits at most
+    if re.fullmatch(r'[0-9]{1,20}', text):
+        return int(text) / 1e9
+    usage = re.search(r'^usage_usec ([0-9]{1,20})$', text, re.MULTILINE)
+    return int(usage.group(1)) / 1e6 if usage else None
+
+
+class CgroupCpuReader:
+    """
+    The running CPU total of one container, read from its cgroup through ``kubectl exec``.
+
+    The total only grows, so a reading's difference from the last is exactly
+    the CPU used between them, at any interval and whatever the container
+    does after: the figure the metrics API's rate cannot give at the end of a
+    task. The reading is the output of a process that
+    runs inside the container, as the task's own user, so the task's code can
+    alter it. TaskMetrics therefore bills no less than the metrics API
+    measured outside the container, and no more than the container's CPU
+    limit allows.
+    """
+
+    def __init__(self, cat: Callable[[str], Awaitable[Optional[str]]]) -> None:
+        """
+        Know how to print a file of the container.
+
+        Args:
+            cat: Prints the file at a path inside the container, None when the container could not print it;
+                raises when nothing could be run there.
+        """
+        self._cat = cat
+        self._path: Optional[str] = None
+        self._own: Optional[bool] = None
+        self._retry_at = 0.0
+
+    async def seconds(self) -> Optional[float]:
+        """
+        One reading.
+
+        Returns:
+            The container's CPU total in seconds, or None when the container, the file or the exec is not there.
+        """
+        if self._own is False or (self._path is None and time.monotonic() < self._retry_at):
+            return None
+        try:
+            # One bound for all its execs: the task can hold up each of them (it may stop the cat), and
+            # the time they take at its end is taken from the reading billing falls back to
+            return await asyncio.wait_for(self._read(), CGROUP_READ_TIMEOUT)
+        except Exception as e:  # noqa: BLE001 - a reading that fails is a missing one: the next sample asks again
+            debug(f'[task] could not read the CPU total in the container: {type(e).__name__}: {e}')
+            return None
+
+    async def _read(self) -> Optional[float]:
+        """The total from the first file that has it."""
+        for path in (self._path,) if self._path else CGROUP_CPU_FILES:
+            text = await self._cat(path)
+            value = parse_cgroup_cpu(text) if text is not None else None
+            if value is not None:
+                if path == CGROUP_CPU_FILES[0] and not await self._own_cgroup():
+                    return None
+                self._path = path
+                return value
+        # No such file here: three execs are not started for it at every sample
+        self._retry_at = time.monotonic() + CGROUP_RETRY_SECONDS
+        return None
+
+    async def _own_cgroup(self) -> bool:
+        """
+        Whether ``/sys/fs/cgroup`` is the container's own cgroup, not the host's.
+
+        With the host's cgroup namespace (``--cgroupns=host``) cgroup v2's root is the
+        host's, and its total is every process on the host: a task must not be billed
+        for those. A process in its own namespace sees itself at ``0::/``.
+        """
+        if self._own is None:
+            try:
+                text = await self._cat(CGROUP_SELF)
+            except Exception as e:  # noqa: BLE001 - not shown to be its own: not read
+                debug(f'[task] could not tell whose cgroup the container sees: {e}')
+                return False
+            # With cgroup v2, whose file was just read, every process has this line
+            seen = [line for line in (text or '').splitlines() if line.startswith('0::')]
+            if not seen:
+                # Not shown to be the container's own, and not shown to be the host's: not read, and asked again
+                return False
+            self._own = seen == ['0::/']
+            if not self._own:
+                debug(f'[task] the container does not see its own cgroup, its CPU total is not read: {text[:200]!r}')
+        return self._own
+
+
 class PodMetrics:
     """
     CPU and memory of this engine's pods, from one request for every task.
@@ -1103,12 +1266,17 @@ class PodMetrics:
         )
         # Each pod's containers' usage, as last listed, and when
         self._usages: Dict[str, List[Dict[str, Any]]] = {}
-        # When the window each pod's usage is averaged over ended, where the API said
+        # When the window each pod's usage is averaged over ended, and the window with what the task's
+        # container used in it, where the API said
         self._ends: Dict[str, float] = {}
+        self._windows: Dict[str, Tuple[float, float, float]] = {}
         self._listed: Optional[float] = None
         # The listing in progress, shared by every task that asks meanwhile
         self._listing: Optional[asyncio.Future] = None
         self._refused = False
+        # The API server refused an exec in a pod: said, and when a task may ask again
+        self._exec_refused = False
+        self._exec_retry_at = 0.0
 
     async def usages(self, pod: str) -> List[Dict[str, Any]]:
         """
@@ -1138,6 +1306,42 @@ class PodMetrics:
             ``time.time()`` seconds, or None when the API did not say.
         """
         return self._ends.get(pod)
+
+    def window(self, pod: str) -> Optional[Tuple[float, float, float]]:
+        """
+        The window a pod's listed usage is averaged over, and the CPU its task used in it.
+
+        Only the task's own container counts: one a service mesh put beside it is not the task's.
+
+        Args:
+            pod: The pod's name.
+
+        Returns:
+            Its start and end, ``time.time()`` seconds, and the CPU seconds, or None when the API did not say.
+        """
+        return self._windows.get(pod)
+
+    def may_exec(self) -> bool:
+        """Whether a task may try an exec: not for a while after the API server refused one, to any of them."""
+        return time.monotonic() >= self._exec_retry_at
+
+    def note_exec(self, refusal: Optional[str]) -> None:
+        """
+        Keep what the API server said to an exec in a pod; a refusal is the same for every task, and logged once.
+
+        Args:
+            refusal: Its words, or None when it let the exec through.
+        """
+        if refusal is None:
+            self._exec_refused = False
+            return
+        self._exec_retry_at = time.monotonic() + CGROUP_RETRY_SECONDS
+        if not self._exec_refused:
+            self._exec_refused = True
+            warning(
+                "[k8s] the CPU total of a task's container cannot be read, the metrics API's readings alone bill, "
+                f"and miss a task's last seconds; it needs `create` and `get` on `pods/exec`: {refusal}"
+            )
 
     async def check(self) -> None:
         """
@@ -1174,6 +1378,7 @@ class PodMetrics:
         """List the pods once; a list that cannot be read leaves every task without a reading until the next one."""
         usages: Dict[str, List[Dict[str, Any]]] = {}
         ends: Dict[str, float] = {}
+        windows: Dict[str, Tuple[float, float, float]] = {}
         started = time.monotonic()
         try:
             for item in await self._fetch():
@@ -1188,21 +1393,29 @@ class PodMetrics:
                     end = parse_time(item.get('timestamp'))
                     if end is not None:
                         ends[name] = end
+                        length = parse_duration(item.get('window'))
+                        cores = [
+                            parse_quantity(usage.get('cpu'))
+                            for container, usage in zip(containers, pod)
+                            if container.get('name') == CONST_CONTAINER_NAME
+                        ]
+                        if length is not None and len(cores) == 1 and cores[0] is not None:
+                            windows[name] = (end - length, end, cores[0] * length)
                 except (AttributeError, KeyError, TypeError):
                     # One pod that cannot be read does not cost the others their reading
                     continue
         except K8sError as e:
-            usages, ends = {}, {}
+            usages, ends, windows = {}, {}, {}
             if not self._refused:
                 # Said once: a cluster without a metrics API, or a role without `list`, answers the same every time
                 self._refused = True
                 debug(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {e}')
         except (OSError, ValueError, AttributeError):
-            usages, ends = {}, {}
+            usages, ends, windows = {}, {}, {}
         finally:
             # Whatever happened, the next task that asks starts a new listing. Its age counts from
             # the request, so a task that samples once an interval finds the list due again
-            self._usages, self._ends = usages, ends
+            self._usages, self._ends, self._windows = usages, ends, windows
             self._listed = started
             self._listing = None
 
@@ -1212,16 +1425,71 @@ class K8sMetricsSampler:
 
     min_interval = PodMetrics.min_interval
 
-    def __init__(self, metrics: PodMetrics, pod: str) -> None:
+    def __init__(self, metrics: PodMetrics, pod: str, cli: KubectlCli, cpus: str = '') -> None:
         """
         Bind to a pod.
 
         Args:
             metrics: The namespace's pod metrics.
             pod: The pod to read.
+            cli: The kubectl CLI that reads the pod's own CPU total (``cpu_seconds``).
+            cpus: The task container's CPU limit, a Kubernetes quantity; '' or 0 is none.
         """
+        # Cores the container can use at most, for TaskMetrics to hold its total to; None when nothing limits it
+        self.cpu_limit = parse_quantity(cpus) or None
         self._metrics = metrics
         self._pod = pod
+        self._cli = cli
+        self._cpu = CgroupCpuReader(self._cat)
+        # The window of the last reading and the CPU seconds the task used in it, for TaskMetrics;
+        # None when the API did not say
+        self.last_window: Optional[Tuple[float, float, float]] = None
+
+    async def _cat(self, path: str) -> Optional[str]:
+        """
+        Print a file of the task's container with ``kubectl exec``.
+
+        Args:
+            path: The file's path inside the container.
+
+        Returns:
+            Its text, or None when the container could not print it.
+
+        Raises:
+            K8sError: If nothing was run in the container: the server may not exec, the pod is gone, no answer in time.
+        """
+        result = await self._cli.run(
+            ['exec', self._pod, '-c', CONST_CONTAINER_NAME, '--', CGROUP_CAT, path],
+            check=False,
+            timeout=CGROUP_READ_TIMEOUT,
+            output_limit=CGROUP_READ_LIMIT,
+        )
+        if result.returncode == 0:
+            self._metrics.note_exec(None)
+            return result.stdout
+        # kubectl's own last line, once a command ran and failed: what it says before is the container's to write
+        if 'command terminated with exit code' in result.stderr:
+            return None
+        said = result.stderr.strip()[:300]
+        if said.startswith('Error from server (Forbidden)'):
+            self._metrics.note_exec(said)
+        raise K8sError(said or f'kubectl exec failed (exit {result.returncode})')
+
+    async def cpu_seconds(self) -> Optional[float]:
+        """
+        The CPU the pod's task container has used in all, read from its cgroup.
+
+        The metrics API's rate is an average over a window the pod's end may
+        cut short: this running total has no window, and what the task used
+        just before it ended is read as it is.
+
+        Returns:
+            Seconds, or None when it cannot be read (no exec, the pod is gone, or no cgroup file it can print), or
+            has nothing to be held to: a container without a CPU limit could print any figure.
+        """
+        if self.cpu_limit is None or not self._metrics.may_exec():
+            return None
+        return await self._cpu.seconds()
 
     async def sample(self) -> Optional[Tuple[float, int, Optional[float]]]:
         """
@@ -1238,6 +1506,7 @@ class K8sMetricsSampler:
         memories = [parse_quantity(usage.get('memory')) for usage in usages]
         if not usages or None in cpus or None in memories:
             return None
+        self.last_window = self._metrics.window(self._pod)
         # Cores to percent summed over cores, the way psutil reports it
         return sum(cpus) * 100.0, int(sum(memories)), self._metrics.window_end(self._pod)
 
@@ -1413,7 +1682,8 @@ class K8sLaunch(Launch):
 
     def metrics(self) -> Dict[str, Any]:
         """CPU and memory from the metrics API; no local PID, so the GPU half reads zero."""
-        return {'sampler': K8sMetricsSampler(self._launcher.pod_metrics, self._pod.name)}
+        cpus = str(self._launcher.config['cpus'])
+        return {'sampler': K8sMetricsSampler(self._launcher.pod_metrics, self._pod.name, self._cli, cpus)}
 
     async def cleanup(self) -> None:
         """

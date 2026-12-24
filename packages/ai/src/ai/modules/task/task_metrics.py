@@ -41,6 +41,7 @@ from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
     CONST_COUNTER_MAX,
+    CONST_METRICS_CLOSING_TIMEOUT,
     CONST_METRICS_STOP_TIMEOUT,
     CONST_TIMER_MAX,
     CONST_USAGE_FINAL_FLUSH_SECONDS,
@@ -174,6 +175,7 @@ class ProcessTreeReading:
         root_cpu_s: The main process's running CPU total (user + system), in seconds.
         at: When the children were read (``time.time()``).
         children: Each child as ``((pid, start time), its running CPU total in seconds)``.
+        seq: The order the reads were taken in (0: unnumbered); a reading older than the one applied is dropped.
     """
 
     cpu_percent: float
@@ -181,6 +183,7 @@ class ProcessTreeReading:
     root_cpu_s: float
     at: float
     children: List[Tuple[Tuple[int, float], float]]
+    seq: int = 0
 
 
 def _finite(value: Any, most: float = CONST_TIMER_MAX) -> Optional[float]:
@@ -1052,6 +1055,15 @@ class MetricsSampler(Protocol):
             averaged over a past window (a pod's) adds as a third item when that
             window ended, ``time.time()`` seconds or None when unknown: a window
             that ended before readiness is not billed.
+
+        A sampler may also have ``async cpu_seconds() -> Optional[float]``: the
+        CPU the container has used in all, a running total, or None when it
+        cannot be read now. It bills in place of the percent: its difference
+        between two readings is the CPU of that stretch up to the reading's
+        moment, which a rate cannot say for the last stretch of a task. Two
+        more attributes bound a total the task could alter: ``cpu_limit``, the
+        cores its container can use at most, and ``last_window``, the ``(start,
+        end, CPU seconds)`` measured outside the container for the last reading.
         """
         ...
 
@@ -1263,6 +1275,30 @@ class TaskMetrics:
         # The engine's end measured no CPU since the loop's last sample
         # (_final_sample): its split weighs only what that sample measured
         self._end_unmeasured: bool = False
+        # The container's running CPU total: its last reading and when that read began (None: the
+        # next one is the baseline), and what the readings add up to since the gate opened
+        self._odo_prev: Optional[float] = None
+        self._odo_at: Optional[float] = None
+        self._odo_ms: float = 0.0
+        # What the windows measured outside the container add up to, and where the last one ended:
+        # a total the task altered never bills less (_note_window)
+        self._floor_ms: float = 0.0
+        self._window_end: float = 0.0
+        # What was billed so far, by either: a total read after a stretch the rate billed adds the rest only
+        self._billed_ms: float = 0.0
+        # How many times the gate opened: a baseline read for an earlier opening is not this one's
+        self._open_gen: int = 0
+        # The loop took a busy flag for a tree read still out (a stop's sample must not lose it)
+        self._busy_taken_by_loop: bool = False
+        # The order psutil reads were taken in, and the last applied
+        self._read_seq: int = 0
+        self._applied_seq: int = 0
+        # What closes the billing gate when the pipeline reports down: one last reading first. And when it
+        # reported that, while the reading is out
+        self._closing_task: Optional[asyncio.Task] = None
+        self._billing_closes_at: Optional[float] = None
+        # The reading that takes the baseline when the gate opens (kept so it is not collected)
+        self._baseline_task: Optional[asyncio.Task] = None
         # The split timers (ms, the highest seen) of each open tree nobody has
         # claimed yet. With the closed ones waiting in _orphans, they are a
         # request's figures whose payer is not known yet: the tree weighs in
@@ -1393,21 +1429,250 @@ class TaskMetrics:
         server's CPU samples count from here, so what the engine used before,
         starting up, is never charged. The sample it lands in counts only the
         time after it: its duration and, under a runtime's sampler, its CPU,
-        a percent over that time (psutil's CPU is the tree's measured total
-        since the last sample, taken whole). Resource metrics (peaks,
+        what the container's running total added since then or a percent over
+        that time (psutil's CPU is the tree's measured total since the last
+        sample, taken whole). Resource metrics (peaks,
         averages) are tracked regardless of this flag. A report after the
         pipeline went down still charges what the engine used while it was up.
         """
+        self._billing_closes_at = None
+        if value:
+            # Up again before the last reading of a down report was through: the gate stays open
+            self._cancel_closing()
         if value and self._billing_gated:
             debug('[TaskMetrics] Pipeline ready — billing accumulation started')
             self._billing_opened_at = time.time()
+            # What the container used until now is startup's: its total at this moment is the baseline
+            self._open_gen += 1
+            self._odo_prev = self._odo_at = None
+            if self._has_odometer():
+                try:
+                    self._baseline_task = asyncio.ensure_future(self._take_baseline(self._open_gen))
+                except RuntimeError:
+                    # No event loop here: the first sample of the loop is the baseline
+                    pass
         elif not value:
             self._billing_opened_at = None
         self._billing_gated = not value
 
+    def _cancel_closing(self) -> None:
+        """Drop a last reading that was to close the gate: the pipeline came back."""
+        task, self._closing_task = self._closing_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def close_billing(self) -> None:
+        """
+        The pipeline reported down: take one last reading of what the task used, then close the billing gate.
+
+        ``set_service_up(False)`` closes the gate at once, and the CPU used
+        since the last sample, the tail of the run, was then never billed. Here
+        the gate stays open for one reading (``sample_now``), and closes after
+        it, so what the engine used up to its own report is billed and what it
+        uses after (shutting down) is not, but for a running total's: it stands
+        at the moment of the read, a fraction of a second later, as the one
+        taken at the opening did. The reading runs on a task:
+        the caller is the engine's stdout reader, which waits for no runtime.
+        ``stop_monitoring`` waits for it. Needs a running event loop.
+        """
+        if self._billing_gated or (self._closing_task is not None and not self._closing_task.done()):
+            return
+        self._billing_closes_at = time.time()
+        self._closing_task = asyncio.ensure_future(self._close_billing())
+
+    async def _close_billing(self) -> None:
+        """The reading, then the gate: closed whatever the reading did."""
+        try:
+            await self.sample_now()
+        except asyncio.CancelledError:
+            # The pipeline is up again (set_service_up cancelled this): the gate stays open
+            raise
+        except Exception as e:  # noqa: BLE001 - the tail is lost at worst, and the gate closes
+            debug(f'[TaskMetrics] The last reading before the gate closed failed: {e}')
+        self._billing_gated = True
+        self._billing_opened_at = None
+
+    async def sample_now(self) -> None:
+        """
+        Take one billing sample now, covering the time since the last one, and keep the loop going.
+
+        For the moments just before a task's end: the engine's down report
+        (``close_billing``), and a stop signal (``TaskEngine.stop_task``), after
+        which the task may not be there to read. A sample that bills nothing
+        (the gate is closed, no reading, the process gone) leaves everything as
+        it was. It waits ``CONST_METRICS_CLOSING_TIMEOUT`` for the runtime at most.
+        """
+        if self._billing_gated:
+            return
+        try:
+            await asyncio.wait_for(self._sample_now(), CONST_METRICS_CLOSING_TIMEOUT)
+        except asyncio.TimeoutError:
+            debug('[TaskMetrics] The last reading did not finish in time: the tail is billed as far as seen')
+
+    async def _sample_now(self) -> None:
+        """One sample under the metrics lock, as the final sample takes it but without ending the run's sampling."""
+        await self._baseline_read()
+        async with self._metrics_lock:
+            last = self._sample_start()
+            if last is None:
+                return
+            billed_to = await self._sample_since(last, final=False)
+            if billed_to is not None:
+                self._last_sample_time = billed_to
+
+    async def _baseline_read(self) -> None:
+        """Wait for a baseline still being read: it is the opening's, and no sample's total may take its place."""
+        baseline = self._baseline_task
+        if baseline is not None and not baseline.done():
+            await asyncio.wait({baseline})
+
+    def _sample_start(self) -> Optional[float]:
+        """
+        Where the next sample's interval starts: the last sample, or, for a runtime read by its running total, the gate opening.
+
+        Returns:
+            Epoch seconds, or None when no sample has been taken and none can start from the gate.
+        """
+        if self._last_sample_time is not None:
+            return self._last_sample_time
+        return self._billing_opened_at if self._has_odometer() else None
+
+    def _has_odometer(self) -> bool:
+        """Whether the runtime's sampler can read the container's running CPU total."""
+        return self._sampler is not None and callable(getattr(self._sampler, 'cpu_seconds', None))
+
+    async def _read_odometer(self) -> Optional[float]:
+        """
+        The container's running CPU total, in seconds.
+
+        Returns:
+            The reading, or None when the sampler has no total or it could not be read now.
+        """
+        if not self._has_odometer():
+            return None
+        try:
+            return await self._sampler.cpu_seconds()
+        except Exception as e:  # noqa: BLE001 - a reading that fails is a missing one
+            debug(f'[TaskMetrics] The container CPU total could not be read: {e}')
+            return None
+
+    def _take_container_cpu(self, odo: Optional[float], began: float, rate_seconds: Optional[float]) -> bool:
+        """
+        Work out the CPU of one sample of a container with a running total (``_sample_cpu_ms``).
+
+        The total bills: what it adds up to since the gate opened, less what was
+        billed. A sample without one is billed by the sampler's percent, and the
+        next total adds only what is beyond that, so no CPU is billed twice. The
+        first total after an opening whose baseline could not be read is the
+        baseline, and that sample is billed by the percent too.
+
+        Args:
+            odo: The container's CPU total in seconds, None when it could not be read.
+            began: When its read began, epoch seconds.
+            rate_seconds: The seconds the percent stands for, None when there is no percent for this sample.
+
+        Returns:
+            Whether the sample was measured, by either.
+        """
+        self._sample_cpu_ms = 0.0
+        if self._billing_gated:
+            return rate_seconds is not None
+        if odo is not None and self._billing_opened_at is not None and began < self._billing_opened_at:
+            # Read for an earlier opening
+            odo = None
+        baseline = odo is not None and self._odo_prev is None
+        if baseline and self._last_sample_time is not None and began < self._last_sample_time:
+            # The time since this read is billed already (a stop's sample, by the percent): not a start to add from
+            baseline, odo = False, None
+        if baseline:
+            self._odo_prev, self._odo_at = odo, began
+        if odo is not None and not baseline and self._add_total(odo, began):
+            due_ms = self._unbilled_ms()
+        elif rate_seconds is not None:
+            due_ms = self._cpu_percent_raw * rate_seconds * 10.0
+        else:
+            due_ms = None
+        if due_ms is not None:
+            self._billed_ms += due_ms
+            self._sample_cpu_ms = due_ms
+        if baseline:
+            self._odo_ms = self._billed_ms
+        return due_ms is not None
+
+    def _unbilled_ms(self) -> float:
+        """The CPU (ms) measured since the gate opened, by the total or by whole windows outside, not billed yet."""
+        return max(0.0, max(self._odo_ms, self._floor_ms) - self._billed_ms)
+
+    def _add_total(self, odo: float, began: float) -> bool:
+        """
+        Add a reading of the running total to the run's: its difference from the last one.
+
+        With a CPU limit from the sampler (a pod's, whose total the task could
+        alter), the difference is at most what those cores could do from the
+        start of the last read until now. What is over that stays in the total
+        for the next reading; no honest total is over it. Never this machine's
+        cores: the container may run on a bigger one.
+
+        Args:
+            odo: The container's CPU total in seconds.
+            began: When its read began, epoch seconds.
+
+        Returns:
+            False for a total lower than the last, which is no reading: one that arrived late, or was altered.
+        """
+        if odo < self._odo_prev:
+            return False
+        cpu_s = odo - self._odo_prev
+        cores = getattr(self._sampler, 'cpu_limit', None)
+        if cores:
+            cpu_s = min(cpu_s, max(0.0, time.time() - self._odo_at) * cores)
+        self._odo_prev, self._odo_at = self._odo_prev + cpu_s, began
+        self._odo_ms += cpu_s * 1000.0
+        return True
+
+    def _note_window(self) -> None:
+        """
+        Add the window of the sampler's last reading to the CPU known from outside the container.
+
+        Only whole windows inside the time that is billed count, each once, so
+        what they add up to is never more than the task used. A window that
+        began before the gate opened holds startup's CPU; one that overlaps the
+        last (by more than the second the API's timestamps are rounded to) would
+        count the overlap twice.
+        """
+        window = getattr(self._sampler, 'last_window', None)
+        if window is None or self._billing_opened_at is None:
+            return
+        start, end, cpu_s = window
+        if end <= self._window_end:
+            return
+        if start >= max(self._billing_opened_at, self._window_end - 1.0):
+            self._floor_ms += cpu_s * 1000.0
+        self._window_end = end
+
+    async def _take_baseline(self, generation: int) -> None:
+        """
+        When the gate opens: read the total once, so what the task used before is not billed.
+
+        A read that fails is made once more at once: without a baseline, what the task uses until the
+        next sample is billed by the percent, which in a pod may not say anything yet.
+
+        Args:
+            generation: The opening this baseline is for; one that the gate has closed and opened since is not it.
+        """
+        began = time.time()
+        odo = await self._read_odometer()
+        if odo is None:
+            began = time.time()
+            odo = await self._read_odometer()
+        async with self._metrics_lock:
+            if odo is not None and generation == self._open_gen and self._odo_prev is None:
+                self._odo_prev, self._odo_at = odo, began
+                self._odo_ms = self._billed_ms
+
     def _ready_seconds(self, start: float, end: float) -> float:
         """
-        The seconds of ``[start, end]`` after the billing gate opened.
+        The seconds of ``[start, end]`` after the billing gate opened, and before the pipeline reported down.
 
         Args:
             start: The start of the stretch, as ``time.time()``.
@@ -1418,6 +1683,8 @@ class TaskMetrics:
         """
         if self._billing_opened_at is None:
             return 0.0
+        if self._billing_closes_at is not None:
+            end = min(end, self._billing_closes_at)
         return max(0.0, end - max(start, self._billing_opened_at))
 
     def _ended_before_ready(self, reading: SamplerReading) -> bool:
@@ -1478,6 +1745,8 @@ class TaskMetrics:
             The reading, or None when the main process could not be read (it has exited, or access is denied).
         """
         with self._process_read_lock:
+            self._read_seq += 1
+            seq = self._read_seq
             try:
                 # Step 1: the main process: its percentage for the dashboard, its
                 # running CPU total for billing
@@ -1508,7 +1777,7 @@ class TaskMetrics:
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 # Process died or no access
                 return None
-        return ProcessTreeReading(cpu_percent, memory_mb, root_total, now, children)
+        return ProcessTreeReading(cpu_percent, memory_mb, root_total, now, children, seq)
 
     def _apply_process_tree(self, reading: Optional[ProcessTreeReading]) -> bool:
         """
@@ -1522,6 +1791,10 @@ class TaskMetrics:
         """
         if reading is None:
             return False
+        if reading.seq and reading.seq < self._applied_seq:
+            # Read before a reading that was applied first (a stop's sample while the loop read): its CPU is in that one
+            return True
+        self._applied_seq = max(self._applied_seq, reading.seq)
 
         # Step 1: the main process's CPU since the previous sample (the first sample is its baseline)
         root_previous, self._root_cpu_s = self._root_cpu_s, reading.root_cpu_s
@@ -1606,8 +1879,9 @@ class TaskMetrics:
 
         The sample's CPU is the server's own measurement: the process tree's
         CPU since the previous sample (``_sample_cpu_memory``), or under a
-        runtime's sampler its percent over the interval (the sampler reads
-        the container's counters from outside it). It counts toward the
+        runtime's sampler what its running total added
+        (``_take_container_cpu``), or its percent over the interval when it
+        has no total. It counts toward the
         window's billable CPU only when the sample was busy: a request the
         server forwarded to this engine was in flight at some point during
         it (``request_began``), or a private engine runs its own source
@@ -1623,7 +1897,7 @@ class TaskMetrics:
         """
         # Step 1: the sample's CPU and whether it was busy, taken whether or
         # not billing has started, so startup CPU never reaches a later sample
-        if self._sampler is not None:
+        if self._sampler is not None and not self._has_odometer():
             self._sample_cpu_ms = self._cpu_percent_raw * interval * 10.0
         cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
         if busy is None:
@@ -2472,7 +2746,10 @@ class TaskMetrics:
         listener), from service-up on. Idle samples are never charged, an
         open pipe with nothing in flight included, and neither is the engine
         block, which is reported from inside the engine process and feeds the
-        health lines only.
+        health lines only. A pod's running total is printed by a process
+        inside the pod, which the task's code can alter: it bills no less than
+        the metrics API measured outside (``_note_window``) and no more than
+        the container's CPU limit allows (``_add_total``).
 
         A private engine's owner pays all of ``S``. On a shared engine each
         control pays the CPU its own requests measured in the window: the
@@ -3032,8 +3309,15 @@ class TaskMetrics:
             try:
                 # A runtime's sampler can take a second; read it before taking the lock
                 reading = await self._sampler.sample() if self._sampler is not None else None
-                # The interval ends when the reading arrives, so the read itself is counted
-                current_time = time.time()
+                # The container's running CPU total, read last: it bills, and the interval ends at it.
+                # Before the gate opens nothing is billed, and the opening reads its own baseline
+                await self._baseline_read()
+                odo_began = time.time()
+                odo = None if self._billing_gated else await self._read_odometer()
+                # The interval ends when the reading that bills it arrives, so the read itself is counted.
+                # The container may have ended during the read of a total that did not come: the percent
+                # stands for the time up to its own arrival
+                current_time = odo_began if odo is None else time.time()
                 # Without a sampler the process tree is read with psutil, after the interval's end as
                 # it always was, and on a worker thread: the walk over the children would hold the
                 # event loop for about 12 ms a sample. Other tasks run during the read, so whether
@@ -3042,6 +3326,7 @@ class TaskMetrics:
                 tree = None
                 if self._sampler is None:
                     busy = self._take_busy()
+                    self._busy_taken_by_loop = busy
                     try:
                         tree = await asyncio.to_thread(self._read_process_tree)
                     except asyncio.CancelledError:
@@ -3049,15 +3334,28 @@ class TaskMetrics:
                         # sample goes back, for the final sample that covers its interval
                         if busy:
                             self._in_flight_seen = True
+                        self._busy_taken_by_loop = False
                         raise
 
                 async with self._metrics_lock:
+                    # A sample taken meanwhile (the last reading before a stop, or the gate's closing)
+                    # has billed up to its own time
+                    if self._last_sample_time is not None and self._last_sample_time > last_sample_time:
+                        last_sample_time = self._last_sample_time
                     # Sample current metrics
                     if self._sampler is not None:
                         self._apply_sampler_reading(reading)
-                        read = reading is not None
+                        billed = reading is not None and not self._ended_before_ready(reading)
+                        if self._has_odometer():
+                            if reading is not None:
+                                self._note_window()
+                            # The percent stands for the time up to its arrival: what came during
+                            # the total's read is the next total's
+                            seconds = self._ready_seconds(last_sample_time, odo_began)
+                            billed = self._take_container_cpu(odo, odo_began, seconds if billed else None)
                     else:
-                        read = self._apply_process_tree(tree)
+                        billed = self._apply_process_tree(tree)
+                        self._busy_taken_by_loop = False
 
                     # Accumulate into totals; a sampler with no reading, or a process
                     # psutil cannot read, left the last values in place, which are not
@@ -3065,7 +3363,6 @@ class TaskMetrics:
                     # reading averaged over a window that ended before readiness; its
                     # values are shown and kept in the peaks. Readiness may have come
                     # during the wait or the read: only the time after it is billed
-                    billed = read and (self._sampler is None or not self._ended_before_ready(reading))
                     if billed:
                         self._accumulate_sample(self._ready_seconds(last_sample_time, current_time), busy)
                         busy = None
@@ -3074,7 +3371,7 @@ class TaskMetrics:
                         # flight stays for the reading that bills this time
                         self._track_peaks()
                     # The engine's final sample covers what the next reading would have
-                    self._last_sample_time = current_time if billed else last_sample_time
+                    self._last_sample_time = max(current_time, last_sample_time) if billed else last_sample_time
 
                     # A report is due (the interval since the last one) and the
                     # last one's writes are through: worked out now, written beside
@@ -3092,7 +3389,7 @@ class TaskMetrics:
                             self._report_task = asyncio.create_task(self._send_report(writes))
 
                 if billed:
-                    last_sample_time = current_time
+                    last_sample_time = max(current_time, last_sample_time)
 
                 # Notify that metrics were updated
                 if self._on_update_callback:
@@ -3895,6 +4192,13 @@ class TaskMetrics:
         The last usage writes, and the hand-off of what they leave unwritten
         to the carrier, run whatever the final report does (``_final_flush``).
         """
+        # The last reading before the gate closes is part of the run: it ends first (it keeps to its own timeout)
+        closing = self._closing_task
+        if closing is not None and not closing.done():
+            await asyncio.wait({closing})
+        if self._baseline_task is not None and not self._baseline_task.done():
+            self._baseline_task.cancel()
+
         if self._monitoring_task and not self._monitoring_task.done():
             self._stop_monitoring.set()
             try:
@@ -3987,41 +4291,106 @@ class TaskMetrics:
         """
         One last sample at the engine's end, covering the interval since the monitoring loop's last one.
 
-        Taken only when the loop took a sample (that is its starting point),
-        and once. A runtime's sampler is read as the loop reads it, and no
-        reading, or a pod's averaged over a window that ended before
-        readiness, bills nothing; nor does a process psutil cannot read, as
+        Taken once, from the loop's last sample, or from the gate's opening
+        when the loop took none and the runtime has a running total. A
+        container's bills by that total, else by its percent
+        (``_sample_container_since``), and no reading bills nothing; nor does a process psutil cannot read, as
         one that has already exited: an under-charge, never more. When this
         sample bills nothing, the final split also weighs no request's time
         after the loop's last sample (``_read_window``).
         """
-        last, self._last_sample_time = self._last_sample_time, None
+        last = self._sample_start()
+        self._last_sample_time = None
         if last is None:
             return
-        # Until this sample is accumulated (which clears it), nothing after the loop's last one is measured
-        self._end_unmeasured = True
+        await self._sample_since(last, final=True)
+
+    async def _sample_since(self, last: float, final: bool) -> Optional[float]:
+        """
+        One sample of the interval since ``last``, billed as the loop bills one.
+
+        Args:
+            last: Where the interval starts, epoch seconds.
+            final: The engine's end: until the sample is accumulated, nothing after the loop's last one
+                is measured. False for a sample in the middle of the run (``sample_now``).
+
+        Returns:
+            Where the time it billed ends, epoch seconds; None when it billed nothing (no reading was counted).
+        """
+        if final:
+            # Until this sample is accumulated (which clears it), nothing after the loop's last one is measured
+            self._end_unmeasured = True
         try:
-            reading = await self._sampler.sample() if self._sampler is not None else None
-            # As in the loop: readiness in this interval bills only the time after it
-            interval = self._ready_seconds(last, time.time())
             if self._sampler is not None:
-                if reading is None:
-                    return
-                self._apply_sampler_reading(reading)
-                if self._ended_before_ready(reading):
-                    # As in the loop: shown and kept in the peaks, not billed
-                    self._track_peaks()
-                    return
-                self._accumulate_sample(interval)
-                return
+                return await self._sample_container_since(last)
+            # As in the loop: readiness in this interval bills only the time after it
+            now = time.time()
+            interval = self._ready_seconds(last, now)
             # As in the loop: whether the sample was busy is taken before the read is awaited
-            busy = self._take_busy()
-            if not self._apply_process_tree(await asyncio.to_thread(self._read_process_tree)):
-                return
+            busy = self._take_busy() or self._busy_taken_by_loop
+            try:
+                tree = await asyncio.to_thread(self._read_process_tree)
+            except asyncio.CancelledError:
+                # A stop or the pipeline's return cut this read short: the flag goes back
+                if busy:
+                    self._in_flight_seen = True
+                raise
+            if not self._apply_process_tree(tree):
+                # Nothing billed: that a request was in flight stays for the reading that bills this time
+                if busy:
+                    self._in_flight_seen = True
+                return None
             self._accumulate_sample(interval, busy)
+            return now
         except Exception as e:
             # The final report still runs on what was sampled before
-            debug(f'[TaskMetrics] The final sample failed: {e}')
+            debug(f'[TaskMetrics] The {"final" if final else "last"} sample failed: {e}')
+            return None
+
+    async def _sample_container_since(self, last: float) -> Optional[float]:
+        """
+        ``_sample_since`` for a runtime's sampler: by its running total, or by its percent when that has none to add.
+
+        The percent of a past window (a pod's) says nothing of the time after
+        it, and part of the window may be billed already: only what the whole
+        windows add up to beyond what was billed is billed here.
+
+        Args:
+            last: Where the interval starts, epoch seconds.
+
+        Returns:
+            Where the time it billed ends, epoch seconds; None when it billed nothing.
+        """
+        if self._billing_gated:
+            return None
+        began = time.time()
+        odo = await self._read_odometer()
+        if odo is not None and self._odo_prev is not None and self._take_container_cpu(odo, began, None):
+            end = time.time()
+            self._accumulate_sample(self._ready_seconds(last, end))
+            return end
+        reading = await self._sampler.sample()
+        if reading is None:
+            return None
+        self._apply_sampler_reading(reading)
+        end = time.time()
+        interval = self._ready_seconds(last, end)
+        if self._has_odometer() and len(reading) > 2:
+            self._note_window()
+            self._sample_cpu_ms = self._unbilled_ms()
+            self._billed_ms += self._sample_cpu_ms
+            if not self._sample_cpu_ms:
+                # As in the loop: shown and kept in the peaks, not billed
+                self._track_peaks()
+                return None
+        elif self._ended_before_ready(reading):
+            self._track_peaks()
+            return None
+        elif self._has_odometer():
+            # A total read here is a start to add from: the percent bills the time up to it
+            self._take_container_cpu(odo, began, interval if odo is None else self._ready_seconds(last, began))
+        self._accumulate_sample(interval)
+        return end
 
     async def _audit_task_usage(self) -> None:
         """

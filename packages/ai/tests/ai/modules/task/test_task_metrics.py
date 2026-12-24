@@ -6966,3 +6966,544 @@ def test_bounded_water_filling_matches_cascading_redistribution_and_extreme_weig
     assert out2['tiny1'] == pytest.approx(17.5)
     assert out2['tiny2'] == pytest.approx(52.5)
     assert sum(out2.values()) == pytest.approx(100.0)
+
+
+# ---------------------------------------------------------------------------
+# The tail of a run: a container's running CPU total, and the last reading before the gate closes
+# ---------------------------------------------------------------------------
+
+
+class _Odometer(_Sampler):
+    """A sampler that also reads the container's CPU total: ``totals`` in turn (None: unreadable, an Exception: raised)."""
+
+    def __init__(self, totals, readings=()):
+        """Hand out ``totals`` in turn, then None."""
+        super().__init__(readings)
+        self.totals = list(totals)
+        self.odo_calls = 0
+        self.hold = None
+        self.on_call = None  # called with the call's number when a read starts
+
+    async def cpu_seconds(self):
+        """The next total; waits for ``hold`` when it is set."""
+        self.odo_calls += 1
+        if self.on_call is not None:
+            self.on_call(self.odo_calls)
+        if self.hold is not None:
+            await self.hold.wait()
+        item = self.totals.pop(0) if self.totals else None
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+async def _opened(fake_psutil, monkeypatch, totals, make=_Odometer):
+    """A sampled TaskMetrics on a fake clock at 1000.0 whose gate opened and took its baseline (the first total)."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    sampler = make(totals)
+    tm, _ = _make_sampled(fake_psutil, sampler, sample_interval=1.0)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm.set_service_up(True)
+    await tm._baseline_task
+    return tm, clock, sampler
+
+
+async def test_the_total_bills_the_cpu_between_two_readings(fake_psutil, monkeypatch):
+    """The baseline is read when the gate opens; a later reading bills exactly its difference, not a rate times time."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 12.5])
+    assert tm._cpu_seconds == 0.0, 'what the task used before the gate opened is startup'
+
+    clock[0] += 2.0
+    await tm.sample_now()
+
+    assert tm._cpu_seconds == pytest.approx(2.5)
+    assert tm._duration_seconds == pytest.approx(2.0)
+    assert sampler.calls == 0, "the last reading asks no rate: it is the dashboard's, and a second old"
+
+
+async def test_a_container_on_a_bigger_machine_than_the_servers_is_billed_in_full(fake_psutil, monkeypatch):
+    """Sixteen cores for a second, read by a server that has four: its own cores say nothing of the container's."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [10.0, 26.0])
+    assert tm._cpu_count == 4
+
+    clock[0] += 1.0
+    await tm.sample_now()
+
+    assert tm._cpu_seconds == pytest.approx(16.0)
+
+
+class _SlowPercent(_Odometer):
+    """A sampler whose percent (always one core) takes two seconds to come."""
+
+    clock = None
+
+    async def sample(self):
+        """One core, two seconds later."""
+        self.clock[0] += 2.0
+        return 100.0, 0
+
+
+async def test_a_percent_that_stands_in_for_the_total_ends_where_the_total_starts(fake_psutil, monkeypatch):
+    """The opening's total failed, and a stop's sample reads the first one: the time after it is the next total's."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None, None, 20.0, 23.0], _SlowPercent)
+    sampler.clock = clock
+
+    clock[0] += 3.0
+    await tm.sample_now()
+    assert tm._cpu_seconds == pytest.approx(3.0)
+    clock[0] += 1.0
+    await tm.sample_now()
+    assert tm._cpu_seconds == pytest.approx(6.0)
+
+
+async def test_a_percent_bills_nothing_after_the_down_report(fake_psutil, monkeypatch):
+    """No total at the end: the two seconds the percent takes to come are the shutdown's, not the run's."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0], _SlowPercent)
+    sampler.clock = clock
+
+    clock[0] += 3.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._cpu_seconds == tm._duration_seconds == pytest.approx(3.0)
+    # Up again: the next run of the pipeline has no such end
+    tm.set_service_up(True)
+    await tm._baseline_task
+    clock[0] += 3.0
+    await tm.sample_now()
+    assert tm._cpu_seconds == pytest.approx(8.0)
+
+
+async def test_the_gate_closes_after_one_last_reading_so_the_tail_is_billed(fake_psutil, monkeypatch):
+    """Reported down 3 s after the last reading: those 3 s of CPU are billed, what the shutdown uses after is not."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [10.0, 13.0, 20.0])
+
+    clock[0] += 3.0
+    tm.close_billing()
+    assert tm._billing_gated is False, 'open until the reading is through'
+    await tm._closing_task
+
+    assert tm._billing_gated is True and tm._billing_opened_at is None
+    assert tm._cpu_seconds == pytest.approx(3.0)
+    # The engine's final sample, after the gate: the shutdown's CPU is nobody's
+    clock[0] += 1.0
+    await tm._final_sample()
+    assert tm._cpu_seconds == pytest.approx(3.0)
+
+
+async def test_the_gate_closes_even_when_the_last_reading_fails(fake_psutil, monkeypatch):
+    """No total to read (the container is gone): nothing is billed for the tail, and the gate closes all the same."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [10.0, RuntimeError('exec failed')])
+
+    clock[0] += 3.0
+    tm.close_billing()
+    await tm._closing_task
+
+    assert tm._billing_gated is True
+    assert tm._cpu_seconds == 0.0
+
+
+async def test_a_pipeline_that_is_up_again_keeps_the_gate_open(fake_psutil, monkeypatch):
+    """The down report's last reading was still out when the pipeline came back up: the gate does not close."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0])
+    sampler.hold = asyncio.Event()
+
+    clock[0] += 3.0
+    tm.close_billing()
+    closing = tm._closing_task
+    await asyncio.sleep(0)
+    tm.set_service_up(True)
+    await asyncio.sleep(0)
+
+    assert closing.cancelled()
+    assert tm._billing_gated is False and tm._billing_opened_at is not None
+
+
+async def test_a_second_down_report_while_the_first_reads_adds_no_second_reading(fake_psutil, monkeypatch):
+    """Two reports in a row take one reading."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0])
+    sampler.hold = asyncio.Event()
+
+    clock[0] += 3.0
+    tm.close_billing()
+    first = tm._closing_task
+    await asyncio.sleep(0)
+    tm.close_billing()
+    assert tm._closing_task is first
+    sampler.hold.set()
+    await first
+
+    assert sampler.odo_calls == 2  # the baseline and the one reading
+    assert tm._cpu_seconds == pytest.approx(3.0)
+
+
+async def test_stop_monitoring_waits_for_the_last_reading_before_the_gate_closes(fake_psutil, monkeypatch):
+    """The final sample comes after the closing reading: the tail is billed once, whatever the order of events."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0, 99.0])
+    sampler.hold = asyncio.Event()
+    tm.start_monitoring()
+
+    clock[0] += 3.0
+    tm.close_billing()
+    await asyncio.sleep(0)
+    sampler.hold.set()
+    await tm.stop_monitoring()
+
+    assert tm._billing_gated is True
+    assert tm._cpu_seconds == pytest.approx(3.0)
+
+
+class _Script(_Odometer):
+    """
+    A container the loop samples step by step, on a fake clock.
+
+    Each step is ``(seconds, percent, total, window)``: the clock moves on, then the
+    percent and the total are what the runtime answers (None: no answer; a total
+    as ``(seconds, total)`` takes that long to read).
+    Past the last step nothing answers and the clock stands still.
+    """
+
+    def __init__(self, clock, baseline, steps, cpu_limit=None):
+        """Answer the opening's read with ``baseline`` and the loop's from ``steps``."""
+        super().__init__([baseline])
+        self.clock, self.steps, self.cpu_limit = clock, list(steps), cpu_limit
+        self.last_window = None
+        self.done = asyncio.Event()
+
+    async def sample(self):
+        """Take the next step; its total is the next ``cpu_seconds``."""
+        if not self.steps:
+            self.done.set()
+            return None
+        seconds, percent, total, window = (*self.steps.pop(0), None)[:4]
+        self.last_window = window and (*window, percent / 100 * (window[1] - window[0]))
+        self.clock[0] += seconds
+        self.totals = [total]
+        return None if percent is None else (percent, 0)
+
+    async def cpu_seconds(self):
+        """The step's total, after the time it takes to read."""
+        total = await super().cpu_seconds()
+        if isinstance(total, tuple):
+            seconds, total = total
+            self.clock[0] += seconds
+        return total
+
+
+async def _run_loop(fake_psutil, monkeypatch, baseline, steps, cpu_limit=None):
+    """Open the gate at 1000.0, let the real loop take ``steps``, and give back its TaskMetrics."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    sampler = _Script(clock, baseline, steps, cpu_limit)
+    sampler.min_interval = 0.001
+    tm, _ = _make_sampled(fake_psutil, sampler, sample_interval=0.001)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm.set_service_up(True)
+    await tm._baseline_task
+    tm.start_monitoring()
+    await asyncio.wait_for(sampler.done.wait(), timeout=30)
+    await tm.stop_monitoring()
+    return tm
+
+
+@pytest.mark.parametrize(
+    'baseline, steps, billed',
+    [
+        # The percent is a noisy guess (3 cores for 2 s); the total is what was used
+        (10.0, [(2, 300.0, 11.0), (2, 300.0, 12.0), (2, 0.0, 13.0)], 3.0),
+        # No total for one sample: the percent bills it (3 s), and the next totals add only what is beyond that
+        (10.0, [(2, 100.0, 12.0), (2, 150.0, None), (2, 100.0, 14.0), (2, 100.0, 17.0)], 7.0),
+        # Never a total: the percent bills, as billing always did
+        (None, [(2, 100.0, None), (2, 50.0, None)], 3.0),
+        # The opening's total failed: the first one read later is the baseline, and the percent bills until then
+        (None, [(2, 100.0, 40.0), (2, 100.0, 41.0)], 3.0),
+        # And that first one took 3 s to come: the percent ends where it began, and the next total has the 3 s
+        (None, [(2, 100.0, (3, 40.0)), (2, 100.0, 45.0)], 7.0),
+        # No percent and no total: the next total has it all
+        (10.0, [(2, None, None), (2, None, 13.0)], 3.0),
+        # A total that arrived after a newer one: no reading, and it does not take the newer one back
+        (10.0, [(2, 100.0, 14.0), (0, 100.0, 12.0), (2, 100.0, 15.0)], 5.0),
+        # The container was killed after the percent, and its total took 3 s to fail: those 3 s are nobody's
+        (10.0, [(2, 100.0, 12.0), (2, 100.0, (3, None))], 4.0),
+        # It was alive after all: the next total has those 3 s
+        (10.0, [(2, 100.0, 12.0), (2, 100.0, (3, None)), (1, 100.0, 18.0)], 8.0),
+    ],
+    ids=[
+        'noisy-percent',
+        'one-total-missing',
+        'no-total',
+        'late-baseline',
+        'late-and-slow-baseline',
+        'nothing-then-total',
+        'late-total',
+        'gone-during-the-read',
+        'back-after-a-slow-miss',
+    ],
+)
+async def test_the_loop_bills_what_the_containers_total_adds(fake_psutil, monkeypatch, baseline, steps, billed):
+    """The running total bills; a sample without one is billed by the percent, and no CPU is billed twice or lost."""
+    tm = await _run_loop(fake_psutil, monkeypatch, baseline, steps)
+    assert tm._cpu_seconds == pytest.approx(billed)
+
+
+@pytest.mark.parametrize('altered', [50.0, 50.001, 1.0], ids=['flat', 'too-little', 'falling'])
+async def test_a_task_that_alters_its_total_is_billed_what_was_measured_outside(fake_psutil, monkeypatch, altered):
+    """A pod's total is printed inside the pod: a task that makes it say less still pays the metrics API's windows."""
+    windows = [(1000.0, 1015.0), (1015.0, 1030.0), (1030.0, 1045.0)]
+    tm = await _run_loop(fake_psutil, monkeypatch, 50.0, [(15, 200.0, altered, window) for window in windows])
+    assert tm._cpu_seconds == pytest.approx(90.0)
+
+
+@pytest.mark.parametrize(
+    'steps, billed',
+    [
+        # Four cores while starting, idle once up: the window holds the startup
+        ([(5, 400.0, 10.0, (990.0, 1005.0))], 0.0),
+        # The same listing read twice, then a window that overlaps it by eight seconds
+        ([(15, 100.0, 10.0, (1000.0, 1015.0))] * 2 + [(5, 100.0, 10.0, (1007.0, 1022.0))], 15.0),
+        # The API rounds its timestamps to the second: neighbours that seem to overlap by less are two windows
+        ([(15, 100.0, 10.0, (1000.0, 1015.0)), (15, 100.0, 10.0, (1014.4, 1029.4))], 30.0),
+    ],
+    ids=['startup', 'overlap', 'rounded'],
+)
+async def test_only_whole_windows_of_billed_time_count_as_measured_outside(fake_psutil, monkeypatch, steps, billed):
+    """What the windows add up to is never more than the task used, or a flat total would be billed for others' CPU."""
+    tm = await _run_loop(fake_psutil, monkeypatch, 10.0, steps)
+    assert tm._cpu_seconds == pytest.approx(billed)
+
+
+async def test_a_task_that_alters_its_total_is_billed_no_more_than_its_cpu_limit(fake_psutil, monkeypatch):
+    """On a shared engine other callers pay a share of it: a made-up total is held to what the container could use."""
+    steps = [(2, 100.0, 1e6), (2, 100.0, 2e6)]
+    tm = await _run_loop(fake_psutil, monkeypatch, 0.0, steps, cpu_limit=0.5)
+    assert tm._cpu_seconds == pytest.approx(2.0)
+
+
+async def test_the_loop_reads_no_total_before_the_gate_opens(fake_psutil, monkeypatch):
+    """Nothing is billed then, and a read costs a command: the opening reads its own baseline."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    sampler = _Script(clock, 10.0, [(2, 100.0, 11.0)] * 3)
+    sampler.min_interval = 0.001
+    tm, _ = _make_sampled(fake_psutil, sampler, sample_interval=0.001)
+    tm.start_monitoring()
+    await asyncio.wait_for(sampler.done.wait(), timeout=30)
+    await tm.stop_monitoring()
+    assert sampler.odo_calls == 0 and tm._cpu_seconds == 0.0
+
+
+async def test_the_loop_bills_only_the_time_after_a_sample_taken_while_it_read(fake_psutil, monkeypatch):
+    """A stop's sample billed up to 1003.0 while the loop's reading was out: the loop's covers the second after it."""
+    tm = None
+
+    class Meanwhile(_Script):
+        """The other sample ends a second before this one's reading arrives."""
+
+        async def sample(self):
+            """As the script, and note the other sample's end."""
+            reading = await super().sample()
+            if reading is not None:
+                tm._last_sample_time = self.clock[0] - 1.0
+            return reading
+
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    sampler = Meanwhile(clock, None, [(4, 100.0, None)])
+    sampler.min_interval = 0.001
+    tm, _ = _make_sampled(fake_psutil, sampler, sample_interval=0.001)
+    tm.set_service_up(True)
+    await tm._baseline_task
+    tm.start_monitoring()
+    await asyncio.wait_for(sampler.done.wait(), timeout=30)
+    await tm.stop_monitoring()
+    assert tm._cpu_seconds == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    'reading, window, billed',
+    [
+        ((100.0, 0), None, 3.0),
+        ((100.0, 0, None), None, 0.0),
+        ((100.0, 0, 1002.0), (1000.0, 1002.0, 2.0), 2.0),
+        # The percent is the whole pod's; the task's own container used half of it
+        ((100.0, 0, 1002.0), (1000.0, 1002.0, 1.0), 1.0),
+        ((100.0, 0, 1002.0), (990.0, 1002.0, 12.0), 0.0),
+        (None, None, 0.0),
+    ],
+    ids=['now', 'window-unknown', 'whole-window', 'sidecar', 'window-with-startup', 'no-reading'],
+)
+async def test_the_closing_reading_that_fails_is_billed_as_far_as_the_percent_was_measured(
+    fake_psutil, monkeypatch, reading, window, billed
+):
+    """No total at the end (no exec right, the pod is gone): a past window's percent says nothing of the time after it."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    sampler = _Odometer([10.0, None], readings=[reading])
+    sampler.last_window = window
+    tm, _ = _make_sampled(fake_psutil, sampler)
+    tm.set_service_up(True)
+    await tm._baseline_task
+    clock[0] += 3.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._billing_gated is True
+    assert tm._cpu_seconds == pytest.approx(billed)
+
+
+async def test_a_run_shorter_than_the_baseline_read_still_bills_its_total(fake_psutil, monkeypatch):
+    """The closing sample waits for the opening's baseline, so its total is not taken for the baseline."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    sampler = _Odometer([10.0, 13.0])
+    sampler.hold = asyncio.Event()
+    # The closing read begins 3 s after the baseline's
+    sampler.on_call = lambda n: clock.__setitem__(0, clock[0] + 3.0) if n == 2 else None
+    tm, _ = _make_sampled(fake_psutil, sampler)
+    tm.set_service_up(True)
+    tm.close_billing()
+    await asyncio.sleep(0)
+    sampler.hold.set()
+    await tm._closing_task
+    assert tm._cpu_seconds == pytest.approx(3.0)
+
+
+async def test_an_opening_read_that_fails_is_made_once_more(fake_psutil, monkeypatch):
+    """One exec that broke must not leave the first interval of a run without its total; two in a row are not chased."""
+    tm, _, sampler = await _opened(fake_psutil, monkeypatch, [None, 10.0])
+    assert tm._odo_prev == 10.0 and sampler.odo_calls == 2
+    tm, _, sampler = await _opened(fake_psutil, monkeypatch, [None, None, 10.0])
+    assert tm._odo_prev is None and sampler.odo_calls == 2
+
+
+async def test_a_baseline_of_an_earlier_opening_is_not_the_later_ones(fake_psutil, monkeypatch):
+    """The gate went down and up while the first baseline read was out: its figure must not take the second's place."""
+    tm, _, _ = await _opened(fake_psutil, monkeypatch, [10.0])
+    first = tm._open_gen
+    tm.set_service_up(False)
+    tm.set_service_up(True)
+    tm._baseline_task.cancel()
+    assert tm._open_gen == first + 1 and tm._odo_prev is None, "the first opening's total is no baseline any more"
+    tm._sampler.totals = [99.0, 20.0]
+    await tm._take_baseline(first)
+    assert tm._odo_prev is None
+    await tm._take_baseline(first + 1)
+    assert tm._odo_prev == 20.0
+
+
+async def test_a_last_reading_that_hangs_ends_at_its_bound(fake_psutil, monkeypatch):
+    """The stop and the down report never wait longer than CONST_METRICS_CLOSING_TIMEOUT for a runtime."""
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_CLOSING_TIMEOUT', 0.05)
+    tm, _, sampler = await _opened(fake_psutil, monkeypatch, [10.0])
+    sampler.hold = asyncio.Event()
+
+    await asyncio.wait_for(tm.sample_now(), timeout=5)
+
+    assert tm._cpu_seconds == 0.0 and tm._billing_gated is False
+
+
+async def test_a_total_read_for_an_earlier_opening_is_no_reading(fake_psutil, monkeypatch):
+    """The loop's read began before the gate opened (again) and was applied after: the opening's baseline stands."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [20.0])
+    assert tm._take_container_cpu(25.0, 999.0, None) is False
+    assert tm._odo_prev == 20.0
+    clock[0] += 2.0
+    assert tm._take_container_cpu(27.0, 1002.0, None) is True
+    assert tm._sample_cpu_ms == pytest.approx(7000.0)
+
+
+async def test_a_total_older_than_a_billed_sample_is_no_baseline(fake_psutil, monkeypatch):
+    """The loop's read began, a stop's sample billed by the percent, and then the read arrived: that time is billed."""
+    tm, clock, _ = await _opened(fake_psutil, monkeypatch, [None])
+    clock[0] += 5.0
+    tm._last_sample_time = 1004.0
+    assert tm._take_container_cpu(20.0, 1003.0, None) is False
+    assert tm._odo_prev is None
+    tm._take_container_cpu(21.0, 1004.5, None)
+    assert tm._odo_prev == 21.0
+
+
+async def test_what_is_over_the_cap_is_paced_not_lost(fake_psutil, monkeypatch):
+    """More than the CPU limit allows since the last reading waits for the next ones."""
+    tm = await _run_loop(fake_psutil, monkeypatch, 0.0, [(1, 100.0, 10.0), (1, 100.0, 10.0)], cpu_limit=4.0)
+    assert tm._cpu_seconds == pytest.approx(8.0)
+
+
+def test_a_sampler_without_a_total_never_uses_one(fake_psutil):
+    """A runtime that cannot read its container's CPU total (``_Sampler``) is billed by its rate."""
+    tm, _ = _make_sampled(fake_psutil, _Sampler([]))
+    assert tm._has_odometer() is False
+
+
+async def test_the_last_reading_waits_for_nothing_when_the_gate_is_closed(fake_psutil, monkeypatch):
+    """Before the pipeline is up (or after it went down) a stop's reading is a no-op: startup and shutdown are not billed."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    sampler = _Odometer([5.0])
+    tm, _ = _make_sampled(fake_psutil, sampler)
+
+    await tm.sample_now()
+
+    assert sampler.odo_calls == 0 and tm._cpu_seconds == 0.0
+
+
+async def test_a_spawned_tree_is_read_once_more_when_the_pipeline_goes_down(fake_psutil, monkeypatch):
+    """A spawn task: the process is alive at the engine's own down report, so the tail since the last sample is billed."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    tm, _ = _make_metrics(fake_psutil, sample_interval=1.0)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    process = fake_psutil.Process.return_value
+    process.cpu_percent.return_value = 0.0
+    process.memory_info.return_value = SimpleNamespace(rss=64 * 1024 * 1024)
+    process.children.return_value = []
+    # The loop's last reading (the baseline), the tail, and what the shutdown uses after
+    _root_cpu(process, (10.0, 0.0), (13.0, 0.0), (14.0, 0.0))
+    assert tm._sample_cpu_memory() is True
+    tm._last_sample_time = clock[0]
+    tm.set_service_up(True)
+
+    clock[0] += 3.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._billing_gated is True
+    assert tm._cpu_seconds == pytest.approx(3.0)
+
+    clock[0] += 1.0
+    await tm._final_sample()
+    assert tm._cpu_seconds == pytest.approx(3.0), "the shutdown's CPU after the report is not billed"
+
+
+def test_a_process_tree_read_before_one_already_applied_is_dropped(fake_psutil):
+    """A stop's sample and the loop's read race: the older read, applied last, must not roll the totals back."""
+    tm, _ = _make_metrics(fake_psutil)
+    newer = task_metrics.ProcessTreeReading(0.0, 1.0, 14.0, 1000.0, [], seq=6)
+    older = task_metrics.ProcessTreeReading(0.0, 1.0, 12.0, 999.0, [], seq=5)
+    tm._root_cpu_s = 10.0
+    assert tm._apply_process_tree(newer) is True
+    assert tm._sample_cpu_ms == pytest.approx(4000.0)
+    assert tm._apply_process_tree(older) is True
+    assert tm._root_cpu_s == 14.0 and tm._sample_cpu_ms == pytest.approx(4000.0)
+
+
+async def test_a_busy_flag_the_loop_took_for_a_read_still_out_is_a_stops_too(fake_psutil, monkeypatch):
+    """The loop took the request-in-flight flag for the tree it is reading; the stop's sample of the same CPU is busy as well."""
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    tm, _ = _make_metrics(fake_psutil, sample_interval=1.0)
+    process = fake_psutil.Process.return_value
+    process.cpu_percent.return_value = 0.0
+    process.memory_info.return_value = SimpleNamespace(rss=64 * 1024 * 1024)
+    process.children.return_value = []
+    _root_cpu(process, (10.0, 0.0), (13.0, 0.0))
+    assert tm._sample_cpu_memory() is True
+    tm._last_sample_time = clock[0]
+    tm.set_service_up(True)
+    tm._busy_taken_by_loop = True  # the loop's read is out, and it took the flag
+
+    clock[0] += 3.0
+    await tm.sample_now()
+
+    assert tm._busy_cpu_ms == pytest.approx(3000.0) and tm._idle_cpu_ms == 0.0

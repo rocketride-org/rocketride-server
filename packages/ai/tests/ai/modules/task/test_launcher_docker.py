@@ -154,9 +154,11 @@ class FakeCli:
             return CliResult(0, state + '\n', '')
         return CliResult(0, self.networks, '')
 
-    async def run(self, args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
+    async def run(self, args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT, output_limit=None):
         """Record the command and answer from ``responses``, raising as the real CLI does under ``check``."""
-        self.calls.append(SimpleNamespace(args=list(args), stdin=stdin, env=env, timeout=timeout))
+        self.calls.append(
+            SimpleNamespace(args=list(args), stdin=stdin, env=env, timeout=timeout, output_limit=output_limit)
+        )
         self.order.append(args[0])
         response = self.responses.get(args[0], CliResult(0, '', ''))
         result = response(list(args)) if callable(response) else response
@@ -1328,6 +1330,7 @@ def _running_engine(launch):
     engine._termination_lock = asyncio.Lock()
     engine._stop_count = 0
     engine._gave_up = False
+    engine._task_metrics = None
     engine.debug_message = MagicMock()
     return engine
 
@@ -2287,6 +2290,82 @@ async def test_stats_sampler_returns_none_when_docker_does_not_answer():
 
     cli = FakeCli(stats=no_answer)
     assert await DockerStatsSampler(cli, 'c0ffee').sample() is None
+
+
+def _stats_answer(total, status='200 OK'):
+    """What the daemon answers a one-shot stats request with, as ``docker system dial-stdio`` prints it."""
+    body = {'cpu_stats': {'cpu_usage': {'total_usage': total}}}
+    if status != '200 OK':
+        body = {'message': 'No such container'}
+    return CliResult(0, f'HTTP/1.0 {status}\r\nContent-Type: application/json\r\n\r\n{json.dumps(body)}\n', '')
+
+
+async def test_the_container_cpu_total_is_the_daemons_own_count():
+    """The running total comes from the daemon's API, outside the container, with a bound on the wait and the answer."""
+    cli = FakeCli(system=_stats_answer(2_500_000_000))
+    assert await DockerStatsSampler(cli, 'c0ffee').cpu_seconds() == pytest.approx(2.5)
+    call = cli.calls[0]
+    assert call.args == ['system', 'dial-stdio']
+    assert call.stdin == b'GET /containers/c0ffee/stats?stream=false&one-shot=true HTTP/1.0\r\n\r\n'
+    assert call.timeout == 3.0 and call.output_limit == 256 * 1024
+
+
+@pytest.mark.parametrize(
+    'result',
+    [
+        _stats_answer(0),
+        _stats_answer(0, '404 Not Found'),
+        CliResult(0, '', ''),
+        CliResult(0, 'HTTP/1.0 200 OK\r\n\r\n{"cpu_stats": null}', ''),
+        CliResult(1, '', "docker: unknown command: 'docker system dial-stdio'"),
+    ],
+    ids=['ended', 'gone', 'nothing', 'no-cpu', 'no-such-command'],
+)
+async def test_a_total_the_daemon_does_not_give_is_no_reading_and_is_said_once(result, monkeypatch):
+    """A container that ended or is gone, or a CLI without the command: no total, and billing goes by the rate."""
+    said = []
+    monkeypatch.setattr(dk, 'debug', said.append)
+    sampler = DockerStatsSampler(FakeCli(system=result), 'c0ffee')
+    assert await sampler.cpu_seconds() is None
+    assert await sampler.cpu_seconds() is None
+    assert len(said) <= 1
+    if result.stderr:
+        assert 'unknown command' in said[0]
+
+
+@pytest.mark.parametrize('stream', ['stdout', 'stderr'])
+async def test_a_command_that_prints_without_end_is_killed_at_its_output_limit(stream):
+    """The task can write to the output of an exec in its container: what the server holds of it is bounded."""
+    script = f"import sys\nwhile True: sys.{stream}.write('x' * 65536)"
+    with pytest.raises(DockerError, match='docker -c was cut: more than 8192 bytes'):
+        await dk.DockerCli(sys.executable).run(['-c', script], check=False, timeout=60, output_limit=8192)
+
+
+async def test_a_command_within_its_output_limit_answers_as_any_other():
+    """The limit is on each stream, and one that is just full is not over it."""
+    script = "import sys; sys.stdout.write('o' * 8192); sys.stderr.write('e' * 8192); sys.exit(3)"
+    result = await dk.DockerCli(sys.executable).run(['-c', script], check=False, timeout=60, output_limit=8192)
+    assert result == CliResult(3, 'o' * 8192, 'e' * 8192)
+
+
+async def test_a_command_with_an_output_limit_is_killed_at_its_timeout_too():
+    """One that prints nothing and does not end is the timeout's, as without the limit."""
+    with pytest.raises(DockerError, match='timed out after 0.05 s'):
+        await dk.DockerCli(sys.executable).run(['-c', 'import time; time.sleep(60)'], timeout=0.05, output_limit=8192)
+
+
+async def test_a_command_with_an_output_limit_keeps_its_stdin_open_until_it_ends():
+    """What the command's request goes to may take the end of its input for a caller that left: it does not come first."""
+    script = (
+        'import sys, threading\n'
+        'ask = sys.stdin.readline()\n'
+        'ended = threading.Event()\n'
+        'threading.Thread(target=lambda: (sys.stdin.read(), ended.set()), daemon=True).start()\n'
+        "print(ask.strip(), 'closed' if ended.wait(0.5) else 'open', flush=True)\n"
+        'import os; os._exit(0)\n'
+    )
+    run = dk.DockerCli(sys.executable).run(['-c', script], stdin=b'request\n', timeout=60, output_limit=8192)
+    assert (await run).stdout.strip() == 'request open'
 
 
 @pytest.fixture

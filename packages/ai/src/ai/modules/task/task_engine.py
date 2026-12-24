@@ -6554,7 +6554,12 @@ class TaskEngine(DAPBase):
             # Gate billing accumulation on pipeline readiness so users
             # are not charged for startup time (model loading, deps, etc.)
             if self._task_metrics:
-                self._task_metrics.set_service_up(service_up)
+                if service_up:
+                    self._task_metrics.set_service_up(True)
+                else:
+                    # One last reading of what the task used, then the gate closes: the CPU
+                    # since the last sample is the run's tail and is billed
+                    self._task_metrics.close_billing()
 
             # Readiness never touches the notes: they are what the nodes
             # published (merge_status_notes), and a database node announces
@@ -7738,6 +7743,28 @@ class TaskEngine(DAPBase):
         if self._launching is not None and not self._launching.cancelling():
             self._launching.cancel()
 
+    async def _sample_before_signal(self) -> Optional[asyncio.CancelledError]:
+        """
+        Bill what the task used up to now, before a stop signal may end it.
+
+        The sample is taken while the billing gate is open and leaves it so;
+        one that fails is logged, and the signal goes on.
+
+        Returns:
+            The cancel that cut the reading short, which the caller raises once its signal is sent: a
+            stop that was cancelled (the server's shutdown does) still signals the task.
+        """
+        metrics = self._task_metrics
+        if metrics is None:
+            return None
+        try:
+            await metrics.sample_now()
+        except asyncio.CancelledError as e:
+            return e
+        except Exception as e:  # noqa: BLE001 - a stop never waits on its billing
+            self.debug_message(f'The last reading before the stop signal failed: {e}')
+        return None
+
     async def stop_task(self, reason: str = 'user', *, graceful: bool = False) -> None:
         """
         Initiate graceful task termination with resource cleanup.
@@ -7807,6 +7834,8 @@ class TaskEngine(DAPBase):
                     except asyncio.CancelledError:
                         self._is_terminating = True
                         if engine is not None and engine.returncode is None:
+                            # As below: read first, and a second cancel cuts the reading, never the signal
+                            await self._sample_before_signal()
                             with contextlib.suppress(ProcessLookupError):
                                 engine.terminate()
                         raise
@@ -7823,7 +7852,14 @@ class TaskEngine(DAPBase):
                     try:
                         # Phase 1: Graceful termination
                         self.debug_message('Sending termination signal to subprocess')
-                        engine.terminate()
+                        # What the task used up to now is read first: once the signal is taken the
+                        # process, container or pod may be gone before the next sample
+                        cut = await self._sample_before_signal()
+                        try:
+                            engine.terminate()
+                        finally:
+                            if cut is not None:
+                                raise cut
 
                         try:
                             await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
@@ -7831,7 +7867,12 @@ class TaskEngine(DAPBase):
                         except asyncio.TimeoutError:
                             # Phase 2: Force termination
                             self.debug_message('Graceful termination timed out, force-killing subprocess')
-                            engine.kill()
+                            cut = await self._sample_before_signal()
+                            try:
+                                engine.kill()
+                            finally:
+                                if cut is not None:
+                                    raise cut
 
                             try:
                                 await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)

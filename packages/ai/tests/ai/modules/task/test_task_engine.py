@@ -3994,6 +3994,109 @@ async def test_readiness_keeps_the_notes_the_nodes_published():
 
 
 @pytest.mark.asyncio
+async def test_readiness_opens_the_billing_gate_and_a_down_report_takes_one_last_reading_first():
+    """Up opens the gate at once; down asks for the last reading, which closes the gate after it (the run's tail is billed)."""
+    t = _event_task()
+    t._task_metrics = MagicMock()
+    t._confirm_running = MagicMock()
+
+    await TaskEngine.on_event(t, {'event': 'apaevt_status_state', 'body': {'service': True}})
+    t._task_metrics.set_service_up.assert_called_once_with(True)
+    t._task_metrics.close_billing.assert_not_called()
+
+    await TaskEngine.on_event(t, {'event': 'apaevt_status_state', 'body': {'service': False}})
+    t._task_metrics.close_billing.assert_called_once_with()
+    assert t._task_metrics.set_service_up.call_count == 1, 'the gate is closed by the last reading, not by this report'
+
+
+@pytest.mark.asyncio
+async def test_a_stop_reads_what_the_task_used_before_each_signal(monkeypatch):
+    """The container or pod may be gone as soon as a signal is taken: the CPU used so far is billed first."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    t = _ending_task(None)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+    calls = []
+    t._task_metrics = MagicMock(sample_now=AsyncMock(side_effect=lambda: calls.append('sample')))
+
+    async def never_ends():
+        """A task that takes neither signal in time."""
+        await asyncio.Event().wait()
+
+    t._launch = MagicMock(
+        returncode=None,
+        terminate=lambda: calls.append('terminate'),
+        kill=lambda: calls.append('kill'),
+        wait=never_ends,
+    )
+
+    await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+
+    assert calls == ['sample', 'terminate', 'sample', 'kill']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('at', ['terminate', 'kill'])
+@pytest.mark.parametrize('gone', [False, True], ids=['running', 'exited-meanwhile'])
+async def test_a_stop_that_is_cancelled_during_the_last_reading_still_signals_the_task(monkeypatch, at, gone):
+    """The server's shutdown cancels a TTL stop: the reading is cut short, the signal still goes, and the cancel goes on."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    t = _ending_task(None)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+    readings = [asyncio.CancelledError()] if at == 'terminate' else [None, asyncio.CancelledError()]
+    t._task_metrics = MagicMock(sample_now=AsyncMock(side_effect=readings))
+    calls = []
+
+    def signal(name):
+        """Note the signal; a process that ended while the reading was made takes none."""
+
+        def send():
+            calls.append(name)
+            if gone and name == at:
+                raise ProcessLookupError
+
+        return send
+
+    async def never_ends():
+        """A task that does not take SIGTERM in time."""
+        await asyncio.Event().wait()
+
+    t._launch = MagicMock(returncode=None, terminate=signal('terminate'), kill=signal('kill'), wait=never_ends)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='ttl'), timeout=10)
+
+    assert calls == (['terminate'] if at == 'terminate' else ['terminate', 'kill'])
+
+
+@pytest.mark.asyncio
+async def test_a_last_reading_that_fails_never_holds_the_stop_signal_back(monkeypatch):
+    """The stop does not depend on billing: a reading that raises is logged, and the signal goes."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    t = _ending_task(None)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+    t._task_metrics = MagicMock(sample_now=AsyncMock(side_effect=RuntimeError('exec failed')))
+    terminated = []
+    t._launch = MagicMock(returncode=None, terminate=lambda: terminated.append(True), kill=MagicMock())
+    t._launch.wait = AsyncMock(side_effect=lambda: setattr(t._launch, 'returncode', 0) or 0)
+
+    await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+
+    assert terminated == [True]
+
+
+@pytest.mark.asyncio
 async def test_on_event_stdout_does_not_count_as_activity():
     """Raw node output must not count as idle-timer activity."""
     t = _event_task()
@@ -5231,6 +5334,40 @@ async def test_stop_task_rechecks_in_flight_after_drain_wake(monkeypatch):
     release_second.set()
     await asyncio.gather(work, asyncio.wait_for(stop, timeout=2.0))
     t._launch.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cancelled_again', [False, True])
+async def test_a_stop_cancelled_while_it_drains_reads_what_the_task_used_then_signals(monkeypatch, cancelled_again):
+    """The drain's own signal is no exception: the reading comes first, and a second cancel cuts it, never the signal."""
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 10.0)
+    t = _stoppable_task()
+    calls = []
+    reading, read = asyncio.Event(), asyncio.Event()
+
+    async def sample():
+        """A reading that lasts until ``read`` is set."""
+        calls.append('sample')
+        reading.set()
+        await read.wait()
+
+    t._task_metrics = MagicMock(sample_now=sample)
+    signal = t._launch.terminate.side_effect
+    t._launch.terminate.side_effect = lambda: (calls.append('terminate'), signal())
+    with TaskEngine.request_in_flight(t, 'ctrl-1'):
+        stop = asyncio.create_task(TaskEngine.stop_task(t, reason='user', graceful=True))
+        while t._in_flight_zero is None:
+            await asyncio.sleep(0)
+        stop.cancel()
+        await asyncio.wait_for(reading.wait(), timeout=10)
+        assert calls == ['sample']
+        if cancelled_again:
+            stop.cancel()
+        else:
+            read.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(stop, timeout=10)
+    assert calls == ['sample', 'terminate']
 
 
 @pytest.mark.asyncio

@@ -35,7 +35,7 @@ import abc
 import asyncio
 import json
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
 
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from hosting import (
@@ -349,6 +349,79 @@ async def finish_through_cancels(work: Awaitable[T]) -> T:
     running = asyncio.ensure_future(work)
     await wait_through_cancels(running)
     return running.result()
+
+
+# Seconds the pipes of a killed command are read for
+CONST_DRAIN_TIMEOUT = 0.5
+
+
+async def drain_killed(process: asyncio.subprocess.Process) -> None:
+    """
+    Read a killed command's pipes to their end, so that it is reaped, but not for long.
+
+    A helper the command started (a credential plugin, ``ssh``) can outlive it with the pipes open:
+    waiting for that one would undo the bound the command was killed at. Its pipes close with it.
+
+    Args:
+        process: The killed command.
+    """
+    try:
+        await asyncio.wait_for(process.communicate(), CONST_DRAIN_TIMEOUT)
+    except asyncio.TimeoutError:
+        pass
+
+
+class OutputTooLong(Exception):
+    """A command printed more than its caller takes."""
+
+
+async def communicate_within(
+    process: asyncio.subprocess.Process, limit: int, stdin: Optional[bytes] = None
+) -> Tuple[bytes, bytes]:
+    """
+    ``process.communicate()`` for a command whose output someone else can grow: it never holds more than the limit.
+
+    Past the limit the command is killed, and the rest of its output is read and dropped. Its stdin stays open
+    until it ends, unlike ``communicate``'s: a server it carries a request to may take the end of the input for
+    a caller that left.
+
+    Args:
+        process: The command, with its stdout and stderr piped.
+        limit: The bytes taken of each.
+        stdin: What to feed it, if any: less than a pipe holds, as nobody reads its output meanwhile.
+
+    Returns:
+        Its stdout and stderr.
+
+    Raises:
+        OutputTooLong: If either is longer.
+    """
+    over = False
+
+    async def read(stream: asyncio.StreamReader) -> bytes:
+        """One stream to its end, at most ``limit`` bytes of it kept."""
+        nonlocal over
+        kept = bytearray()
+        while chunk := await stream.read(limit):
+            if not over:
+                kept += chunk
+            if len(kept) > limit:
+                over = True
+                kept.clear()
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+        return bytes(kept)
+
+    if stdin is not None:
+        process.stdin.write(stdin)
+    stdout, stderr = await asyncio.gather(read(process.stdout), read(process.stderr))
+    await process.wait()
+    if over:
+        raise OutputTooLong(f'more than {limit} bytes of output')
+    return stdout, stderr
 
 
 class Launch(abc.ABC):

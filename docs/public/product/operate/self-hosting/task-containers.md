@@ -382,6 +382,7 @@ enforces the `restricted` Pod Security Standard.
 | `jobs` (`batch`)          | `create`, `list`, `delete`       | A Job per task.                                                                                                        |
 | `pods`                    | `get`, `list`, `watch`, `delete` | Following a task's pod, and stopping it.                                                                               |
 | `pods/attach`             | `create`, `get`                  | The task's input and output.                                                                                           |
+| `pods/exec`               | `create`, `get`                  | Optional, and a strong right (see the readings below): the task's own CPU total, for billing its last seconds.         |
 | `pods/portforward`        | `create`, `get`                  | Tasks dialled through a forwarded port: `RR_K8S_REACH=forward`, or `auto` with the engine outside the cluster (below). |
 | `pods` (`metrics.k8s.io`) | `list`                           | CPU and memory readings: required on a hosted engine (`--saas`), optional elsewhere.                                   |
 
@@ -489,7 +490,18 @@ An engine that runs as a pod needs the same annotations on its own pod
   the engine over its own connection after it starts. The file-system and
   skills tools reach the store through the engine, as under docker.
 - **CPU and memory readings.** They come from the cluster's metrics API, about
-  every 15 seconds. Before its first task the engine lists them once: without
+  every 15 seconds, and lag behind the task by a few seconds. With the
+  `pods/exec` permission the engine also reads the task container's own CPU
+  total from its cgroup (`kubectl exec` of `cat`), up to the moment the task
+  ends, and bills by it. The task's code could alter that total, so what the
+  metrics API measured is the least that is billed, and the container's CPU
+  limit the most. Without the permission (the engine's log says so once),
+  without a CPU limit (`RR_K8S_CPUS` of `0`), or in an image without
+  `/bin/cat`, the metrics API's readings alone bill, and a task's last seconds
+  are billed only as far as those readings reach.
+  `pods/exec` lets its holder run any command in any pod of the task
+  namespace: grant it only in a namespace that holds nothing but tasks.
+  Before its first task the engine lists the pods' metrics once: without
   a metrics server, or without `list` on `pods.metrics.k8s.io`, tasks read
   zero. A hosted engine (`--saas`), which bills a task by its CPU, waits for
   that list and starts no task until it can be read; any other engine starts
