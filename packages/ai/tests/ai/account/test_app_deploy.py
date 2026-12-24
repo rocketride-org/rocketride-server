@@ -2270,6 +2270,48 @@ async def test_where_and_the_version_chips_read_a_pipes_rows(registry):
     assert (pins['public']['serving'], pins['public']['reason']) == (False, 'rejected')
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('build, reason', [('failed', 'build-failed'), ('seeding', 'building')])
+async def test_where_shows_no_pipe_rung_on_an_incomplete_seed_as_serving(registry, build, reason):
+    """A rung left on a seeded version whose files were not all stored serves nothing, as a run finds:
+    ``where`` says so, and the next rung is the one that serves the caller.
+    """
+    registry.add_version(1, '', kind='pipe', state='ready', build=build)
+    registry.add_version(2, '', kind='pipe', state='ready', build='ok')
+    registry.add_version(3, '', kind='pipe', state='ready', build=None)
+    registry.seed_publish(AUD_USER, 1)
+    registry.seed_publish(AUD_TEAM, 3)
+    registry.seed_publish(AUD_PUBLIC, 2)
+    conn = _FakeConn(teams=_TEAMS)
+
+    pins = {p['rung']: p for p in (await handle_deploy_app(conn, _request('where')))['body']['pins']}
+    assert {rung: (p['version'], p['serving'], p['reason']) for rung, p in pins.items()} == {
+        'personal': (1, False, reason),
+        'team': (3, True, ''),
+        'public': (2, True, ''),
+    }
+    assert [rung for rung, p in pins.items() if p['servesYou']] == ['team']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('order', [['t1', 't2'], ['t2', 't1']])
+async def test_where_serves_you_on_a_pipes_first_team_in_the_callers_team_order(registry, order):
+    """Two teams serve a pipe: the team pin that serves the caller is the FIRST team in their team
+    order, as the pipe resolver probes it (pipe_deploy.resolve_pins), whatever order the rows were
+    published in.
+    """
+    registry.add_version(1, '', kind='pipe', state='ready', build=None)
+    registry.add_version(2, '', kind='pipe', state='ready', build=None)
+    registry.seed_publish({'type': 'team', 'id': 't1'}, 1)
+    registry.seed_publish({'type': 'team', 'id': 't2'}, 2)
+    conn = _FakeConn(teams=[{'id': 't1', 'name': 'Development'}, {'id': 't2', 'name': 'QA'}])
+    conn._account_info.teamOrder = order
+
+    # Team t1 is on version 1, team t2 on version 2
+    pins = (await handle_deploy_app(conn, _request('where')))['body']['pins']
+    assert [p['version'] for p in pins if p['servesYou']] == [int(order[0][1])]
+
+
 def test_publish_block_of_is_the_one_publish_gate():
     """THE publish gate both doors apply (the pipe door to the store only)."""
     approved = 'not approved for the store yet'

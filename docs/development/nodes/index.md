@@ -966,7 +966,9 @@ own, so two runs can use two versions of one node at the same time.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
   `rocketride deploy` later, points a rung at a version, as for a pipe.
   `@public` takes a version only once its review is approved (on a server
-  without reviewers, any version that did not fail).
+  without reviewers, any version that did not fail). No rung takes a seeded
+  version whose files were not all stored (build `seeding` or `failed`), and
+  a run passes over a rung left on one, so the next rung serves.
 - **Catalogue.** The node catalogue and pipeline validation list a published
   node, at the version its rungs serve, only to the people it is published to;
   a node on `@public`, to everyone.

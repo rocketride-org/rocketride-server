@@ -1203,6 +1203,26 @@ def test_a_host_only_name_in_another_spelling_stays_out_of_a_pod(tmp_path):
     assert env['LANG'] == 'C.UTF-8'
 
 
+def test_unmounted_rr_mock_stays_out_of_a_pod_and_mounted_rr_mock_uses_pod_path(tmp_path):
+    """Unmounted RR_MOCK carries a host path and is dropped; naming it in k8s.mounts puts the pod path in task_env."""
+    mocks = tmp_path / 'mocks'
+    mocks.mkdir()
+    spec = _spec(env={'RR_MOCK': str(mocks), 'rr_mock': str(mocks), 'LANG': 'C.UTF-8'})
+
+    unmounted_env = _launcher().task_env(spec, {})
+    assert 'RR_MOCK' not in unmounted_env
+    assert 'rr_mock' not in unmounted_env
+    assert unmounted_env['LANG'] == 'C.UTF-8'
+
+    mounted_launcher = _launcher(mounts='RR_MOCK')
+    mounted_spec = _spec(env={'RR_MOCK': str(mocks), 'LANG': 'C.UTF-8'})
+    directories, overrides = mounted_launcher.mounted_directories(mounted_spec)
+    assert directories == {'RR_MOCK': str(mocks)}
+    mounted_env = mounted_launcher.task_env(mounted_spec, overrides)
+    assert mounted_env['RR_MOCK'] == '/opt/data/mounts/RR_MOCK'
+    assert mounted_env['LANG'] == 'C.UTF-8'
+
+
 def test_payload_carries_the_mounted_directories(tmp_path):
     mocks = tmp_path / 'mocks'
     (mocks / 'pkg' / 'deep').mkdir(parents=True)
@@ -1537,12 +1557,15 @@ async def test_a_pod_launch_without_a_folder_is_started_as_before(monkeypatch):
 
 
 async def test_a_variable_not_named_in_mounts_stays_a_host_path(tmp_path):
+    """Unmounted RR_MOCK does not leak its host path; other unmounted env vars are not copied into the payload."""
     spec = _spec()
     spec.env['RR_MOCK'] = str(tmp_path)
+    spec.env['CUSTOM_DATA'] = str(tmp_path)
     cli = FakeKubectl()
     await _launcher(cli).start(spec)
     assert cli.payload().getnames() == ['task.json', '.rr-env']
-    assert cli.task_environment()['RR_MOCK'] == str(tmp_path)
+    assert 'RR_MOCK' not in cli.task_environment()
+    assert cli.task_environment()['CUSTOM_DATA'] == str(tmp_path)
 
 
 async def test_a_mount_whose_directory_is_missing_stops_the_task(tmp_path):
