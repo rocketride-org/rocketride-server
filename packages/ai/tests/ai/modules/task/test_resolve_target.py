@@ -2860,3 +2860,14 @@ async def test_on_a_one_user_server_a_newer_version_is_refused_by_name_beside_a_
     assert str(excinfo.value).endswith('stop it and call it again to run the new version')
     assert list(ts._task_control.values()) == [fired] and (fired.version, fired.live) == (1, True)
     assert _instructions(fired) == ['v1']
+
+
+async def test_a_deleted_versions_fired_run_ends_with_the_delete(catalog, engines, deployments, fires):
+    """R02-C01-01-b1: a run Run now or a schedule started of a version, deleted once a newer one is published, ends."""
+    ts = _server()
+    _publish_on_public(deployments, 1)
+    fired = await fires(ts)
+    _publish_on_public(deployments, 2)
+
+    assert await ts.release_version_holds('org-1', 'acme.docBrain', 1) == 1
+    assert fired.key not in ts._task_control
