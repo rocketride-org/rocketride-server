@@ -7301,6 +7301,13 @@ async def test_a_missed_total_bills_no_cpu_a_total_billed_before(fake_psutil, mo
     assert tm._cpu_seconds == pytest.approx(billed)
 
 
+async def test_time_no_window_covered_is_no_credit_for_a_later_total(fake_psutil, monkeypatch):
+    """Idle for 15 s with no window, then a made-up total for 15 s a window says were idle too: nothing is billed."""
+    steps = [(15, 0.0, 0.0, None), (15, 0.0, 1e6, (1015.0, 1030.0))]
+    tm = await _run_loop(fake_psutil, monkeypatch, 0.0, steps, cpu_limit=1.0)
+    assert tm._cpu_seconds == 0.0
+
+
 @pytest.mark.parametrize('totals', [(1e6, 1e6, 1e6), (2.5, 4.0, 10.0)], ids=['made-up', 'honest'])
 async def test_a_made_up_total_adds_only_where_no_window_was_measured(fake_psutil, monkeypatch, totals):
     """
@@ -7617,6 +7624,28 @@ async def test_a_last_sample_that_bills_nothing_leaves_the_busy_flag(fake_psutil
     await tm.sample_now()
     assert sampler.odo_calls == 2 and tm._cpu_seconds == 0.0
     assert tm._in_flight_seen is True
+
+
+@pytest.mark.parametrize('listed', [True, False], ids=['listed', 'failed'])
+async def test_a_last_sample_cut_short_bills_the_window_it_has(fake_psutil, monkeypatch, listed):
+    """The total does not come in time, the metrics API answered: its window is billed, and its time is not billed again."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0], make=_Held)
+    sampler.window = (1000.0, 1004.0, 3.0) if listed else None
+    sampler.hold = asyncio.Event()
+    tm.request_began('a')
+    tm.request_ended('a')
+    clock[0] += 5.0
+    tm._billing_closes_at = clock[0]
+    sample = asyncio.ensure_future(tm.sample_now())
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert sampler.odo_calls == 2 and sampler.looks[0].done() and not sample.done()
+    sample.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sample
+    assert (tm._busy_cpu_ms, tm._idle_cpu_ms) == (3000.0 if listed else 0.0, 0.0)
+    assert tm._last_sample_time == (1005.0 if listed else None)
+    assert tm._in_flight_seen is not listed
 
 
 async def test_a_last_sample_cut_short_without_a_total_leaves_the_busy_flag(fake_psutil, monkeypatch):

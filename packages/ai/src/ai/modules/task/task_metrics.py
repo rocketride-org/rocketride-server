@@ -1285,6 +1285,8 @@ class TaskMetrics:
         # Core-seconds of the CPU limit that the windows below say the container did not use since the
         # baseline: a total the task altered never bills them (_add_total)
         self._unused_s: float = 0.0
+        # The same since the last total that counted
+        self._unused_new_s: float = 0.0
         # What the windows measured outside the container add up to, and where the last one ended:
         # a total the task altered never bills less (_note_window)
         self._floor_ms: float = 0.0
@@ -1601,7 +1603,7 @@ class TaskMetrics:
             baseline, odo = False, None
         if baseline:
             self._odo_base = self._odo_prev, self._odo_at = odo, began
-            self._unused_s = 0.0
+            self._unused_s = self._unused_new_s = 0.0
         if odo is not None and not baseline and self._add_total(odo, began):
             due_ms = self._unbilled_ms()
         elif rate_seconds is None:
@@ -1631,10 +1633,11 @@ class TaskMetrics:
         start of the last read until now, and all of them together at most what
         they could do since the baseline: the reads' own time, which two
         differences share, counts once. Where a window measured outside covers
-        the time, it is at most what that window says (``_unused_s``), so an
-        altered total can add only in the time no window covers yet, and no more
-        than the task could by really using its cores then. What is over that
-        stays in the total for the next reading; no honest total is over it.
+        the time, both are at most what that window says (``_unused_s``, and
+        ``_unused_new_s`` of the time since the last read), so an altered total
+        can add only in the time no window covers yet, and no more than the
+        task could by really using its cores then. What is over that stays in
+        the total for the next reading; no honest total is over it.
         Never this machine's cores: the container may run on a bigger one.
 
         Args:
@@ -1650,11 +1653,15 @@ class TaskMetrics:
         if cores:
             now = time.time()
             base, base_at = self._odo_base
-            most = min(self._odo_prev + (now - self._odo_at) * cores, base + (now - base_at) * cores - self._unused_s)
+            most = min(
+                self._odo_prev + (now - self._odo_at) * cores - self._unused_new_s,
+                base + (now - base_at) * cores - self._unused_s,
+            )
             odo = min(odo, max(self._odo_prev, most))
         self._odo_ms += (odo - self._odo_prev) * 1000.0
         # The reading itself, not a sum: rounded up, the same total read again would be lower than the last
         self._odo_prev, self._odo_at = odo, began
+        self._unused_new_s = 0.0
         return True
 
     def _note_window(self) -> None:
@@ -1689,6 +1696,8 @@ class TaskMetrics:
         if cores and self._odo_prev is not None:
             fresh_s = end - max(start, self._window_end, self._odo_base[1])
             self._unused_s += max(0.0, fresh_s * cores - cpu_s)
+            new_s = end - max(start, self._window_end, self._odo_at)
+            self._unused_new_s += max(0.0, new_s * cores - cpu_s)
         self._window_end = end
 
     async def _take_baseline(self, generation: int) -> None:
@@ -1709,7 +1718,7 @@ class TaskMetrics:
         async with self._metrics_lock:
             if odo is not None and generation == self._open_gen and self._odo_prev is None:
                 self._odo_base = self._odo_prev, self._odo_at = odo, began
-                self._unused_s = 0.0
+                self._unused_s = self._unused_new_s = 0.0
                 self._odo_ms = self._billed_ms
 
     def _ready_seconds(self, start: float, end: float) -> float:
@@ -4417,24 +4426,17 @@ class TaskMetrics:
         """
         if self._billing_gated:
             return None
-        look, busy = None, False
+        look, odo, end, busy = None, None, None, False
         if closing and getattr(self._sampler, 'cpu_limit', None):
             look = asyncio.ensure_future(self._sampler.sample())
+        began = time.time()
         try:
-            began = time.time()
             odo = await self._read_odometer()
             # As in the loop: a request that begins from here on, during a wait, is the next sample's
             end, busy = time.time(), self._take_busy()
             if odo is not None and self._odo_prev is not None:
                 if look is not None:
-                    try:
-                        await asyncio.wait({look}, timeout=CONST_METRICS_WINDOW_WAIT)
-                    except asyncio.CancelledError:
-                        # The time for this sample is over: the total is read, and bills
-                        if self._bill_total(last, end, odo, began, busy):
-                            busy = False
-                            self._last_sample_time = end
-                        raise
+                    await asyncio.wait({look}, timeout=CONST_METRICS_WINDOW_WAIT)
                 if self._bill_total(last, end, odo, began, busy):
                     busy = False
                     return end
@@ -4443,25 +4445,32 @@ class TaskMetrics:
                 return None
             self._apply_sampler_reading(reading)
             if self._has_odometer() and len(reading) > 2:
-                self._note_window()
-                self._sample_cpu_ms = self._unbilled_ms()
-                self._billed_ms += self._sample_cpu_ms
-                if not self._sample_cpu_ms:
-                    # As in the loop: shown and kept in the peaks, not billed
-                    self._track_peaks()
+                if not self._bill_windows(last, end, busy):
                     return None
-            elif self._ended_before_ready(reading):
+                busy = False
+                return end
+            if self._ended_before_ready(reading):
                 self._track_peaks()
                 return None
-            else:
-                # The percent stands for the time up to its arrival, and so does the flag
-                end, busy = time.time(), self._take_busy() or busy
-                if self._has_odometer():
-                    # A total read here is a start to add from: the percent bills the time up to it
-                    self._take_container_cpu(odo, began, self._ready_seconds(last, end if odo is None else began))
+            # The percent stands for the time up to its arrival, and so does the flag
+            end, busy = time.time(), self._take_busy() or busy
+            if self._has_odometer():
+                # A total read here is a start to add from: the percent bills the time up to it
+                self._take_container_cpu(odo, began, self._ready_seconds(last, end if odo is None else began))
             self._accumulate_sample(self._ready_seconds(last, end), busy)
             busy = False
             return end
+        except asyncio.CancelledError:
+            # The time for this sample is over: what was read by now bills, the total or the window
+            if end is None:
+                end, busy = time.time(), self._take_busy()
+            listed = look is not None and look.done() and not look.cancelled() and look.exception() is None
+            if (odo is not None and self._odo_prev is not None and self._bill_total(last, end, odo, began, busy)) or (
+                listed and look.result() is not None and self._bill_windows(last, end, busy)
+            ):
+                busy = False
+                self._last_sample_time = end
+            raise
         finally:
             if look is not None:
                 look.cancel()
@@ -4485,6 +4494,27 @@ class TaskMetrics:
         """
         self._note_window()
         if not self._take_container_cpu(odo, began, None):
+            return False
+        self._accumulate_sample(self._ready_seconds(last, end), busy)
+        return True
+
+    def _bill_windows(self, last: float, end: float, busy: bool) -> bool:
+        """
+        Bill the interval ``[last, end]`` without a total: what the windows measured outside have beyond what was billed.
+
+        Args:
+            last: Where the interval starts, epoch seconds.
+            end: Where it ends.
+            busy: Whether the interval was busy (``_take_busy``).
+
+        Returns:
+            Whether there was anything to bill; when not, the values are kept in the peaks only, as in the loop.
+        """
+        self._note_window()
+        self._sample_cpu_ms = self._unbilled_ms()
+        self._billed_ms += self._sample_cpu_ms
+        if not self._sample_cpu_ms:
+            self._track_peaks()
             return False
         self._accumulate_sample(self._ready_seconds(last, end), busy)
         return True
