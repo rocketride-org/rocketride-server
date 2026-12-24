@@ -147,6 +147,7 @@ import inspect
 import json
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -176,6 +177,7 @@ from ai.connections.catalogue import (
     field_paths,
     leaf_fields,
     listing_entry,
+    url_field_paths,
 )
 from ai.credentials import signin
 from ai.credentials.credential_types import (
@@ -918,6 +920,98 @@ def _row_check(
     return check
 
 
+#: Allowed schemes for ``format: "url"`` fields whose protocol is not HTTP(S), keyed by ``(type, path)``.
+_HTTP_SCHEMES: Tuple[str, ...] = ('http', 'https')
+_URL_FIELD_SCHEMES: Dict[Tuple[str, str], Tuple[str, ...]] = {
+    ('atlas', 'host'): ('mongodb', 'mongodb+srv'),
+    ('falkordb', 'url.url'): ('redis', 'rediss', 'falkor', 'falkors'),
+    ('neo4j', 'uri'): ('neo4j', 'neo4j+s', 'neo4j+ssc', 'bolt', 'bolt+s', 'bolt+ssc'),
+    ('tenki', 'gateway_url'): ('ws', 'wss'),
+}
+#: ``format: "url"`` fields that accept comma-separated cluster endpoints.
+_MULTI_URL_FIELDS: FrozenSet[Tuple[str, str]] = frozenset({('arangodb', 'endpoint')})
+#: ``format: "url"`` fields that accept schemeless hosts (normalized to their default scheme by the node).
+_SCHEMELESS_URL_DEFAULTS: Dict[Tuple[str, str], str] = {('opensearch', 'url'): 'https'}
+
+
+def _mongodb_seed_list_valid(host_section: str) -> bool:
+    """Validate comma-separated ``host[:port]`` seeds in a ``mongodb://`` authority."""
+    seeds = host_section.split(',')
+    if any(not seed for seed in seeds):
+        return False
+    for seed in seeds:
+        try:
+            seed_parsed = urlsplit(f'mongodb://{seed}')
+            seed_port = seed_parsed.port
+        except ValueError:
+            return False
+        if (
+            seed_parsed.username is not None
+            or seed_parsed.password is not None
+            or seed_parsed.path
+            or seed_parsed.query
+            or seed_parsed.fragment
+        ):
+            return False
+        seed_host = seed_parsed.hostname
+        if not seed_host or any(ch in '${}' for ch in seed_host):
+            return False
+        if seed_port is not None and not (1 <= seed_port <= 65535):
+            return False
+    return True
+
+
+def _url_problem(
+    value: Any,
+    field: str,
+    *,
+    schemes: Tuple[str, ...] = _HTTP_SCHEMES,
+    multi: bool = False,
+    default_scheme: Optional[str] = None,
+) -> Optional[str]:
+    """
+    What is wrong with a ``format: "url"`` connection field, or None when valid.
+
+    Refuses non-URLs, unsupported schemes, missing hosts, invalid ports, whitespace/control
+    characters, and template placeholders such as ``${VAR}``. Names the field, never the value.
+    """
+    scheme_list = ' or '.join(f'{s}://' for s in schemes)
+    hint = f'{field} must be a valid URL starting with {scheme_list}'
+    if not isinstance(value, str):
+        return hint
+    parts = [part.strip() for part in value.split(',')] if multi else [value]
+    if not parts or any(not part for part in parts):
+        return hint
+    for part in parts:
+        if any(ch.isspace() or ord(ch) < 32 for ch in part):
+            return hint
+        candidate = f'{default_scheme}://{part}' if default_scheme and '://' not in part else part
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError:
+            return hint
+        scheme = parsed.scheme.lower()
+        if scheme not in schemes:
+            return hint
+        # Standard MongoDB connection strings accept comma-separated seed lists in the authority
+        # (e.g. mongodb://user:pass@db1:27017,db2:27017/db?replicaSet=rs0).
+        host_section = parsed.netloc.split('@', 1)[-1]
+        if scheme == 'mongodb' and ',' in host_section:
+            if not _mongodb_seed_list_valid(host_section):
+                return hint
+            continue
+        try:
+            port = parsed.port
+        except ValueError:
+            return hint
+        host = parsed.hostname
+        if not host or any(ch in '${}' for ch in host):
+            return hint
+        if port is not None and not (1 <= port <= 65535):
+            return hint
+    return None
+
+
 def _check_declared(
     kind: str,
     fields: Optional[Mapping[str, Any]],
@@ -1019,6 +1113,24 @@ def _check_declared(
             problem = ca_problem(value, path)
             if problem is not None:
                 raise _refuse('fields', problem)
+    # Each field the type marks ``format: "url"``: valid URL with an allowed
+    # scheme and host, refused here so placeholders or typos fail at save
+    plain_urls, secret_urls = url_field_paths(resolved)
+    for argument, given, paths in (('fields', fields, plain_urls), ('secretFields', secrets, secret_urls)):
+        if not given:
+            continue
+        for path in paths:
+            value = given.get(path)
+            if value not in (None, ''):
+                problem = _url_problem(
+                    value,
+                    path,
+                    schemes=_URL_FIELD_SCHEMES.get((kind, path), _HTTP_SCHEMES),
+                    multi=(kind, path) in _MULTI_URL_FIELDS,
+                    default_scheme=_SCHEMELESS_URL_DEFAULTS.get((kind, path)),
+                )
+                if problem is not None:
+                    raise _refuse(argument, problem)
     # A postgres login's options (libpq's PGOPTIONS): the lane's own check, at
     # save, so the form says so, not the first login
     options = (fields or {}).get('options')

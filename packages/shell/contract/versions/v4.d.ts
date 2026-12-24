@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV4 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T23:32:48.394Z
-// Source commit: cfb4cb59180f4a7ac490219aa4599b6c0dffae14
+// Generated:     2026-12-23T23:03:30.028Z
+// Source commit: 397226628a8a5511c3a2de78f4e61c151443d0d5
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -669,12 +669,6 @@ export interface ServiceCredentials {
      * named must hold one; with no `when`, the node always takes a connection.
      */
     when?: Record<string, Array<string | null>>;
-    /**
-     * The credential modes of the type the node takes a connection in (the
-     * branches of the type's `credentialMode` selector, e.g. `["apiKey"]`); a
-     * connection in any other mode refuses the run. Absent: every mode.
-     */
-    credentialModes?: string[];
 }
 /**
  * One setting of a node's own config that holds a secret (a property
@@ -3607,6 +3601,8 @@ export interface LogReadResult {
     nextSeq?: number;
     /** Present when the request reached below the retention horizon. */
     truncatedAtSeq?: number;
+    /** Lines of the segment that could not be decoded and were skipped. */
+    corruptLines?: number;
 }
 /** Response of `client.log.delete()`. */
 export interface LogDeleteResult {
@@ -8932,6 +8928,7 @@ export declare class RocketRideClient extends DAPClient {
     onDisconnected(reason: string, hasError: boolean): Promise<void>;
     /**
      * Subscribe to specific types of events from the server.
+     * @throws TypeError if `eventTypes` is not an array of strings (for example, a bare string).
      * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
      */
     setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void>;
@@ -8941,6 +8938,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key: `{ token }` (the control id) for one control, or `{ projectId, source }` for a project.
      * @param types - Event types to subscribe to (e.g. `['summary', 'flow']`).
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     addMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -8949,6 +8947,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key (must match the key used in addMonitor).
      * @param types - Event types to unsubscribe from.
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     removeMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -9591,13 +9590,15 @@ export declare class RocketRideClient extends DAPClient {
      * Stop the active cProfile profiling session.
      *
      * @param target - Control id if profiling a pipeline, or undefined for server.
+     * @param session - Optional expected session name; when provided, the server
+     *          refuses to stop a different active session.
      * @returns Result with session name and runtime. With no active session, or a
      *          server-process session another connection started, status is
      *          'error' with a message instead.
      * @throws Error if the caller lacks task.control, or the target is not a
      *         task the caller may control.
      */
-    cprofileStop(target?: string | null): Promise<CProfileStopResponse>;
+    cprofileStop(target?: string | null, session?: string | null): Promise<CProfileStopResponse>;
     /**
      * Get the current cProfile profiling status.
      *
@@ -16999,17 +17000,13 @@ export type ConnectionPaneRequest = (
 /**
  * Add one of a type; `name` is offered instead of the type's standard name;
  * `level` is whom it is provided for, honoured only when the person may
- * create at that level (else it is their own); `credentialModes`, the modes
- * of the type the node it is started from takes (its credentials block's),
- * are the only ones its `credentialMode` offers, the one preselected when
- * there is one. Absent: every mode.
+ * create at that level (else it is their own).
  */
 {
     mode: "add";
     type: string;
     name?: string;
     level?: LevelRef;
-    credentialModes?: string[];
 }
 /** View (read-only) or edit a connection. */
  | {
@@ -17090,12 +17087,6 @@ export declare function ConnectionPane(props: IConnectionPaneProps): React$1.Rea
 export interface IConnectionFieldProps {
     /** The node's credential type. */
     type: string;
-    /**
-     * The credential modes of the type the node takes (its credentials block's
-     * `credentialModes`): the list holds only connections in them, and "Add
-     * connection…" offers only them. Absent: every mode.
-     */
-    credentialModes?: string[];
     /** The name the node gives its connection, or undefined. */
     value: string | undefined;
     /** The node names a connection: a row was picked. */
@@ -17411,25 +17402,13 @@ type ServiceWithCredentials = {
  */
 export declare function connectionLabel(connection: Pick<IConnection, "name" | "level" | "ownerName">): string;
 /**
- * Whether a connection is in one of the credential modes a node takes: its
- * plain field `credentialMode` is one of them. A node that lists none takes
- * every mode, and every connection of a type without modes.
- *
- * @param connection - The connection.
- * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent or empty: every one.
- * @returns True when the node takes it.
- */
-export declare function inCredentialModes(connection: Pick<IConnection, "fields">, credentialModes?: readonly string[]): boolean;
-/**
- * The connections a name finds for the person, one per name, of a type, by
- * name; for a node that takes only some credential modes, those in them.
+ * The connections a name finds for the person, one per name, of a type, by name.
  *
  * @param connections - The connections the person can see.
  * @param type - The type.
- * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The ones the person uses, by name.
  */
-export declare function availableOfType(connections: readonly IConnection[], type: string, credentialModes?: readonly string[]): IConnection[];
+export declare function availableOfType(connections: readonly IConnection[], type: string): IConnection[];
 /**
  * A connection as a line names it, by its name and its type: the name, then
  * ` · <type label>`; or, when the name is the type's label (ignoring case),
@@ -17461,18 +17440,13 @@ export declare function takesConnection(service: ServiceWithCredentials, config:
 /**
  * The connection a name finds for the person, among the ones they can see:
  * the one of that type and name the server marks `used` (names ignore case).
- * Given the credential modes a node takes, only one in them: the server's
- * lookup finds the name all the same and refuses the run on its mode
- * ({@link modeProblem}), never going on to another level, so a caller that
- * says why a node cannot run looks the name up without them.
  *
  * @param connections - The connections the person can see.
  * @param type - The credential type.
  * @param name - The name, or undefined.
- * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The connection, or undefined when the name finds none.
  */
-export declare function findConnection(connections: IConnection[], type: string, name: string | undefined, credentialModes?: readonly string[]): IConnection | undefined;
+export declare function findConnection(connections: IConnection[], type: string, name: string | undefined): IConnection | undefined;
 /**
  * What the node form's fields may offer under a connection: the connection's
  * entry for each setting the node's credentials block says it narrows, by
@@ -17488,9 +17462,8 @@ export declare function allowedValuesOf(service: ServiceWithCredentials, connect
 /**
  * What stops a node's connection from serving it, as far as the client can
  * tell without a run: no name, a name that finds nothing, a connection
- * disabled or signed out, one in a credential mode the node does not take,
- * or a value it does not allow for a setting it narrows. Null when the node
- * takes none or nothing is wrong. The server's
+ * disabled or signed out, or a value it does not allow for a setting it
+ * narrows. Null when the node takes none or nothing is wrong. The server's
  * answer still has the last word.
  *
  * @param service - The node's service, or undefined when not known.
@@ -17502,64 +17475,31 @@ export declare function connectionProblem(service: ServiceWithCredentials, confi
 /**
  * The name to write into a newly dropped node: the type's standard name when
  * a connection of it is available to the person, else the name of the only
- * connection of the type available to them, else undefined. For a node that
- * takes only some credential modes, only a connection in one of them counts,
- * and for a node of one mode the standard name is the one
- * `connectionNameFor` gives (`Google API key`).
+ * connection of the type available to them, else undefined.
  *
  * @param type - The node's credential type, or undefined when not known.
  * @param connections - The connections the person can see.
- * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The name, or undefined.
  */
-export declare function initialConnection(type: IConnectionType | undefined, connections: IConnection[], credentialModes?: readonly string[]): string | undefined;
-/**
- * The name a connection of a type is given when one is added for a node, and
- * the name that node's own connection is looked up by: the type's standard
- * name; for a type with credential modes and a node that takes exactly one of
- * them, the standard name then that mode's title (`Google API key`), so a
- * connection of the one mode never takes the name of the type's others (a
- * Google sign-in named `Google`). The bare standard name is the name of the
- * type's default mode: a node whose one mode is that default (Excel takes a
- * Microsoft 365 sign-in alone) keeps it, so one sign-in serves it and the
- * nodes that take every mode. Made a name as the server makes the
- * standard name (`standard_name`): each character a name may not hold
- * becomes a space, spaces around taken off, a run of spaces one. The one
- * place this name is derived: the key-alone add and every lookup of a
- * provider's connection both read it here.
- *
- * @param type - The connection type: its standard name, and its fields (its modes); fields unknown: no modes.
- * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
- * @returns The name, or null when the type has no standard name or the name made is not one the keyring keeps.
- */
-export declare function connectionNameFor(type: {
-    standardName: string | null;
-    fields?: readonly ServiceProperty[] | readonly Record<string, unknown>[] | null;
-}, credentialModes?: readonly string[]): string | null;
+export declare function initialConnection(type: IConnectionType | undefined, connections: IConnection[]): string | undefined;
 /**
  * The path of the one field a person fills to add a connection of the type,
  * when that field is its key: its one secret, every other field optional or
- * with a default, no choice of branch, and a name to add it under
- * ({@link connectionNameFor}: the type's standard name, with the mode's title).
- * A type with credential modes takes a key alone only from a node that takes
- * exactly one of its modes, and then that mode's fields are the ones looked
- * at: its secret is the key, stored under its path (`apiKey.apikey`).
+ * with a default, no choice of branch, and a standard name to add it under.
  *
  * @param type - The connection type.
- * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The key field's path, or null when the type needs more than a key (or its fields are not known).
  */
-export declare function keyFieldOf(type: IConnectionType, credentialModes?: readonly string[]): string | null;
+export declare function keyFieldOf(type: IConnectionType): string | null;
 /**
  * Adds the person's own connection of a key-only type through the realm's
  * store, so every screen that lists connections shows it.
  *
  * @param type - The connection type.
  * @param key - The key, as pasted.
- * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The connection added.
  */
-export declare function addKeyConnection(type: IConnectionType, key: string, credentialModes?: readonly string[]): Promise<IConnection>;
+export declare function addKeyConnection(type: IConnectionType, key: string): Promise<IConnection>;
 /** How a setting's value is read: whether it is one URL path segment. */
 export interface IScopeReading {
     /**
@@ -21897,8 +21837,6 @@ export declare const shellApi: {
     readonly themeArt: typeof themeArt;
     readonly themeIcon: typeof themeIcon;
     readonly HOME_APP_ID: string;
-    readonly inCredentialModes: typeof inCredentialModes;
-    readonly connectionNameFor: typeof connectionNameFor;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;

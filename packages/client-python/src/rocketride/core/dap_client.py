@@ -358,64 +358,61 @@ class DAPClient(DAPBase):
         sent_on = self._transport
         setattr(future, SENT_ON, sent_on)
         self._pending_requests[seq] = future
-
-        # One deadline for the whole request, started before the transmit as TypeScript's timer is: a server that
-        # stops reading holds the send, and the timeout is the caller's bound on all of it (ms -> seconds)
-        effective_timeout = timeout if timeout is not None else self._request_timeout
-        loop = asyncio.get_running_loop()
-        deadline = None if effective_timeout is None else loop.time() + effective_timeout / 1000.0
-
         try:
-            # Send request through transport, within the request's timeout
-            await self._send_within(message, effective_timeout)
-        except asyncio.TimeoutError as timed_out:
-            # The transmit used the whole timeout: the request has run out of time, not failed to send. With no
-            # timeout set, a timeout can only be the transport's own, which is a send that failed
-            self._pending_requests.pop(seq, None)
-            if effective_timeout is None:
+            # One deadline for the whole request, started before the transmit as TypeScript's timer is: a server that
+            # stops reading holds the send, and the timeout is the caller's bound on all of it (ms -> seconds)
+            effective_timeout = timeout if timeout is not None else self._request_timeout
+            loop = asyncio.get_running_loop()
+            deadline = None if effective_timeout is None else loop.time() + effective_timeout / 1000.0
+
+            try:
+                # Send request through transport, within the request's timeout
+                await self._send_within(message, effective_timeout)
+            except asyncio.TimeoutError as timed_out:
+                # The transmit used the whole timeout: the request has run out of time, not failed to send. With no
+                # timeout set, a timeout can only be the transport's own, which is a send that failed
+                if effective_timeout is None:
+                    self.raise_exception(ConnectionError('Could not send request'))
+                self.raise_exception(timed_out)
+            except ValueError as refused:
+                # The transport refused the message itself (over the server's size limit, or not
+                # JSON) before sending anything: the caller gets that reason, the connection is fine
+                self.raise_exception(refused)
+            except Exception:
                 self.raise_exception(ConnectionError('Could not send request'))
-            self.raise_exception(timed_out)
-        except ValueError as refused:
-            # The transport refused the message itself (over the server's size limit, or not
-            # JSON) before sending anything: the caller gets that reason, the connection is fine
-            self._pending_requests.pop(seq, None)
-            self.raise_exception(refused)
-        except Exception:
-            self._pending_requests.pop(seq, None)
-            self.raise_exception(ConnectionError('Could not send request'))
 
-        try:
-            # Wait for correlated response, with what is left of the timeout
-            if deadline is not None:
-                response = await asyncio.wait_for(future, timeout=max(0.0, deadline - loop.time()))
-            else:
-                response = await future
-            return response
+            try:
+                # Wait for correlated response, with what is left of the timeout
+                if deadline is not None:
+                    response = await asyncio.wait_for(future, timeout=max(0.0, deadline - loop.time()))
+                else:
+                    response = await future
+                return response
 
-        except (ConnectionError, ConnectionResetError) as e:
-            # Schedule transport teardown without awaiting it. Awaiting self.disconnect()
-            # here forms a cycle when request() runs inside a task that is itself a
-            # member of TransportWebSocket._message_tasks: the drain gather closes back
-            # on the calling task, and asyncio's cancel propagation recurses on
-            # _GatheringFuture.cancel until the recursion limit fires.
-            # The transport THIS request was sent on, never whatever the client holds now: a
-            # request that fails after its socket was replaced must not take the replacement
-            # down with it.
-            if sent_on is not None:
-                sent_on.disconnect()
-            self.raise_exception(ConnectionError(f'{e}'))
+            except (ConnectionError, ConnectionResetError) as e:
+                # Schedule transport teardown without awaiting it. Awaiting self.disconnect()
+                # here forms a cycle when request() runs inside a task that is itself a
+                # member of TransportWebSocket._message_tasks: the drain gather closes back
+                # on the calling task, and asyncio's cancel propagation recurses on
+                # _GatheringFuture.cancel until the recursion limit fires.
+                # The transport THIS request was sent on, never whatever the client holds now: a
+                # request that fails after its socket was replaced must not take the replacement
+                # down with it.
+                if sent_on is not None:
+                    sent_on.disconnect()
+                self.raise_exception(ConnectionError(f'{e}'))
 
-        except asyncio.TimeoutError:
-            # Handle timeouts specifically
-            # As TypeScript words it; wait_for only raises this when effective_timeout is set
-            self.raise_exception(self._timed_out(effective_timeout))
+            except asyncio.TimeoutError:
+                # Handle timeouts specifically
+                # As TypeScript words it; wait_for only raises this when effective_timeout is set
+                self.raise_exception(self._timed_out(effective_timeout))
 
-        except Exception as e:
-            # Handle other errors
-            self.raise_exception(RuntimeError(f'Request failed: {e}'))
+            except Exception as e:
+                # Handle other errors
+                self.raise_exception(RuntimeError(f'Request failed: {e}'))
 
         finally:
-            # Always clean up the pending request
+            # Always clean up the pending request, including cancellation during transmit
             self._pending_requests.pop(seq, None)
 
     async def dap_request(

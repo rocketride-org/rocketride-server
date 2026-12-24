@@ -1545,6 +1545,107 @@ async def test_a_stack_index_the_control_has_no_component_at_is_refused(keyring)
 
 
 @pytest.mark.asyncio
+async def test_a_mid_run_credential_refusal_reports_to_status_and_output_without_leaking_on_shared(
+    keyring, monkeypatch
+):
+    """A disabled-connection refusal records on private status + output, and on shared only to the owning trace."""
+    from rocketride import EVENT_TYPE
+
+    # Private engine: disabled connection populates _status.errors and forwards console output
+    control = _control('row-a')
+    engine = _bound(control, _caller('user-a'))
+    engine._status = SimpleNamespace(errors=[])
+    engine._status_updated = False
+    engine._holds = {control.key: True}
+    engine._runs_here = lambda key: key == control.key
+    forwarded = []
+
+    async def capture_forward(ev_type, msg):
+        forwarded.append((ev_type, msg))
+
+    engine._forward_task_event = capture_forward
+    engine.build_event = lambda name, body=None, **kw: {'event': name, 'body': body or {}}
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-1')
+
+    assert engine._status_updated is True
+    assert len(engine._status.errors) == 1
+    assert 'store_1' in engine._status.errors[0]
+    assert 'unavailable' in engine._status.errors[0]
+    assert len(forwarded) == 1
+    assert forwarded[0][0] == EVENT_TYPE.OUTPUT
+    assert 'store_1' in forwarded[0][1]['body']['output']
+    assert 'unavailable' in forwarded[0][1]['body']['output']
+
+    # Shared engine: never writes _status.errors; emits output only for a live trace owned by the control
+    forwarded.clear()
+    shared_engine = _bound(control, _caller('user-a'))
+    shared_engine.shared = True
+    shared_engine._status = SimpleNamespace(errors=[])
+    shared_engine._status_updated = False
+    shared_engine._holds = {control.key: True}
+    shared_engine._runs_here = lambda key: key == control.key
+    shared_engine._forward_task_event = capture_forward
+    shared_engine.build_event = lambda name, body=None, **kw: {'event': name, 'body': body or {}}
+    shared_engine.trace_ref = lambda tid: f'1.1.{tid}'
+    trace_map = {
+        '1.1.7': SimpleNamespace(control_key=control.key, late=False),
+        '1.1.8': SimpleNamespace(control_key=control.key, late=True),
+        '1.1.9': SimpleNamespace(control_key='other-control', late=False),
+    }
+    shared_engine._server.trace_owners = SimpleNamespace(owner=trace_map.get)
+
+    # Without a bound trace_id: nothing emitted, status.errors untouched
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(shared_engine, 'cid-1')
+    assert shared_engine._status.errors == []
+    assert shared_engine._status_updated is False
+    assert forwarded == []
+
+    # Late or foreign-owned trace: nothing emitted on shared engine
+    for tid in (8, 9):
+        shared_engine._bindings['cid-1'] = shared_engine._bindings['cid-1']._replace(trace_id=tid)
+        with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+            await _fetch(shared_engine, 'cid-1')
+    assert forwarded == []
+
+    # Live trace owned by the control: emitted with traceId, status.errors & _status_updated untouched
+    shared_engine._bindings['cid-1'] = shared_engine._bindings['cid-1']._replace(trace_id=7)
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(shared_engine, 'cid-1')
+    assert shared_engine._status.errors == []
+    assert shared_engine._status_updated is False
+    assert len(forwarded) == 1
+    assert forwarded[0][1]['body']['traceId'] == '1.1.7'
+    assert 'store_1' in forwarded[0][1]['body']['output']
+
+    # Step 4b no_binding (binding ended mid-read): never writes _status.errors or emits output
+    forwarded.clear()
+    keyring.add('row-live', 'user', 'user-a', 'placeholder-live-key')
+    ending_control = _control('row-live')
+    ending_engine = _bound(ending_control, _caller('user-a'))
+    ending_engine._status = SimpleNamespace(errors=[])
+    ending_engine._status_updated = False
+    ending_engine._holds = {ending_control.key: True}
+    ending_engine._runs_here = lambda key: key == ending_control.key
+    ending_engine._forward_task_event = capture_forward
+    ending_engine.build_event = lambda name, body=None, **kw: {'event': name, 'body': body or {}}
+    real_read = node_credentials._read_row
+
+    def end_during_read(*args, **kwargs):
+        ending_engine._bindings.pop('cid-1', None)
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(node_credentials, '_read_row', end_during_read)
+    with pytest.raises(RuntimeError, match=r'^credential\.get: no_binding: '):
+        await _fetch(ending_engine, 'cid-1')
+    assert ending_engine._status.errors == []
+    assert ending_engine._status_updated is False
+    assert forwarded == []
+
+
+@pytest.mark.asyncio
 async def test_keyring_file_error_in_another_callers_seal_check_returns_unavailable(keyring, monkeypatch):
     """A CredentialsFileError during another caller's ladder seal check refuses as unavailable, not internal."""
     from ai.credentials.keyring import CredentialsFileError

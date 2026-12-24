@@ -396,11 +396,13 @@ export function registerProfileCommands(program: Command): void {
 				// Armed before the session exists: a signal between the start and
 				// the wait would otherwise leave a task profiling with nobody to stop it
 				const interrupt = armInterrupt();
+				let startedSession: string | null | undefined;
 				try {
 					const started = await client.cprofileStart(options.token, options.session);
 					if (started.status === 'error') {
 						return out.fail(started.message || 'Profiling did not start');
 					}
+					startedSession = started.session;
 					out.line(`Profiling started: session '${started.session}' on ${scopeOf(options.token)}`);
 					// stderr: prompts, so they show under bare --json without breaking stdout
 					console.error(seconds === undefined ? 'Press Ctrl+C to stop.' : `Stopping in ${options.duration}s — press Ctrl+C to stop sooner.`);
@@ -411,7 +413,7 @@ export function registerProfileCommands(program: Command): void {
 				} finally {
 					interrupt.release();
 				}
-				const stopped = await client.cprofileStop(options.token);
+				const stopped = await client.cprofileStop(options.token, startedSession);
 				if (stopped.status === 'error') {
 					return out.fail(stopped.message || 'Profiling did not stop');
 				}

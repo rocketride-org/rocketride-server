@@ -131,6 +131,19 @@ const styles = {
 		color: 'var(--rr-chart-orange)',
 		wordBreak: 'break-all',
 	} as CSSProperties,
+
+	expandBtn: {
+		marginLeft: 6,
+		padding: 0,
+		border: 'none',
+		background: 'transparent',
+		color: 'var(--rr-text-link, var(--rr-border-focus))',
+		fontFamily: 'inherit',
+		fontSize: 11,
+		cursor: 'pointer',
+		textDecoration: 'underline',
+		whiteSpace: 'nowrap',
+	} as CSSProperties,
 } as const;
 
 // =============================================================================
@@ -140,6 +153,9 @@ const styles = {
 /** Cap on rendered child rows per node: a huge shallow object/array must not
     freeze the panel (leaf-string capping alone cannot bound the row count). */
 const MAX_CHILDREN = 500;
+
+/** Default character cap for leaf strings before an explicit user click expands them. */
+const MAX_LEAF_STRING = 200;
 
 function isObject(v: unknown): v is Record<string, unknown> {
 	return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -163,6 +179,10 @@ function preview(v: unknown): string {
 const JsonNode: React.FC<JsonNodeProps> = ({ label, value, depth, defaultExpandDepth }) => {
 	const isExpandable = isObject(value) || (Array.isArray(value) && value.length > 0);
 	const [expanded, setExpanded] = useState(depth < defaultExpandDepth);
+	// Bind expansion to the exact string value so switching to a different payload
+	// at the same key path resets to capped synchronously during render.
+	const [expandedValue, setExpandedValue] = useState<string | null>(null);
+	const stringExpanded = typeof value === 'string' && expandedValue === value;
 
 	if (isExpandable) {
 		const entries = Array.isArray(value) ? value.map((v, i) => [String(i), v] as const) : Object.entries(value as Record<string, unknown>);
@@ -198,6 +218,7 @@ const JsonNode: React.FC<JsonNodeProps> = ({ label, value, depth, defaultExpandD
 	// Leaf value
 	let valStyle: CSSProperties = styles.val;
 	let display: string;
+	let truncatedString = false;
 
 	if (value === null) {
 		valStyle = styles.valNull;
@@ -210,9 +231,13 @@ const JsonNode: React.FC<JsonNodeProps> = ({ label, value, depth, defaultExpandD
 		display = String(value);
 	} else if (typeof value === 'string') {
 		valStyle = styles.valStr;
-		// Cap leaf strings at 200 chars: a large or base64 payload must never dump
-		// megabytes into one DOM node and freeze the panel.
-		display = JSON.stringify(value.length > 200 ? value.slice(0, 200) + '…' : value);
+		truncatedString = value.length > MAX_LEAF_STRING;
+		// Cap leaf strings at 200 chars by default so large payloads never freeze
+		// initial render; users can expand individual strings on demand.
+		display = JSON.stringify(truncatedString && !stringExpanded ? value.slice(0, MAX_LEAF_STRING) + '…' : value);
+	} else if (Array.isArray(value)) {
+		valStyle = styles.bracket;
+		display = '[]';
 	} else {
 		display = String(value);
 	}
@@ -222,6 +247,15 @@ const JsonNode: React.FC<JsonNodeProps> = ({ label, value, depth, defaultExpandD
 			<div style={styles.row}>
 				{label !== undefined && <span style={styles.key}>{label}:&nbsp;</span>}
 				<span style={valStyle}>{display}</span>
+				{truncatedString && typeof value === 'string' && (
+					<button
+						type="button"
+						style={styles.expandBtn}
+						onClick={() => setExpandedValue((prev) => (prev === value ? null : value))}
+					>
+						{stringExpanded ? 'collapse' : `show all (${value.length.toLocaleString()} chars)`}
+					</button>
+				)}
 			</div>
 		</div>
 	);
