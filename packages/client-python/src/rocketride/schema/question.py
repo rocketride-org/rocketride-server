@@ -599,6 +599,25 @@ class Question(BaseModel):
         names = [tool.name for tool in self.tools]
         if len(names) != len(set(names)):
             return 'tool names must be unique'
+        for i, msg in enumerate(self.messages):
+            if msg.role != 'user' or isinstance(msg.content, str):
+                continue
+            results = [block for block in msg.content if block.type == 'tool_result']
+            if not results:
+                continue
+            prev = self.messages[i - 1] if i > 0 else None
+            calls = (
+                {block.id for block in prev.content if block.type == 'tool_call'}
+                if prev is not None and prev.role == 'assistant' and not isinstance(prev.content, str)
+                else set()
+            )
+            seen: set[str] = set()
+            for block in results:
+                if block.callId not in calls:
+                    return f'tool result {block.callId!r} has no matching tool call in the preceding assistant message'
+                if block.callId in seen:
+                    return f'tool call {block.callId!r} already has a result'
+                seen.add(block.callId)
         return None
 
     def checkTurn(self):
@@ -649,6 +668,15 @@ class Question(BaseModel):
         calls = asked.content if asked is not None and asked.role == 'assistant' else []
         if isinstance(calls, str) or not any(getattr(block, 'id', None) == callId for block in calls):
             raise ValueError(f'no tool call {callId!r} in the last assistant message')
+        if (
+            tail is not asked
+            and not isinstance(tail.content, str)
+            and any(
+                getattr(block, 'type', None) == 'tool_result' and getattr(block, 'callId', None) == callId
+                for block in tail.content
+            )
+        ):
+            raise ValueError(f'tool call {callId!r} already has a result')
         result = ToolResultBlock(callId=callId, content=content, isError=isError)
         if tail is asked:
             self.messages.append(UserMessage(content=[result]))

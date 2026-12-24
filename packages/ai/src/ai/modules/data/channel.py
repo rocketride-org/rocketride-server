@@ -45,7 +45,8 @@ class ChannelError(RuntimeError):
             command: The command that was sent.
             message: The engine's reason, e.g. ``not allowed``, ``closed``, ``busy``.
         """
-        super().__init__(f'{command}: {message}')
+        prefix = f'{command}: '
+        super().__init__(message if message.startswith(prefix) else f'{prefix}{message}')
         self.command = command
         self.message = message
 

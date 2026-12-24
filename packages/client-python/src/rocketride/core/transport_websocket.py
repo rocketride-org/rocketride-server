@@ -69,6 +69,10 @@ from .constants import (
 )
 
 # Optional dependency handling for websockets library
+# Closing handshake cap in seconds: a frozen peer must not block disconnect()
+# for CONST_SOCKET_TIMEOUT (180 s). Matches _internal_logout()'s 5 s deauth cap.
+_WS_CLOSE_TIMEOUT = 5
+
 try:
     import websockets
     import websockets.exceptions
@@ -1189,7 +1193,7 @@ class TransportWebSocket(TransportBase):
                 self._uri,
                 ping_interval=CONST_WS_PING_INTERVAL,
                 ping_timeout=CONST_WS_PING_TIMEOUT,
-                close_timeout=CONST_SOCKET_TIMEOUT,
+                close_timeout=_WS_CLOSE_TIMEOUT,
                 open_timeout=effective_open_timeout,
                 max_size=CONST_WS_MAX_SIZE,  # the server's own limit, so no answer it may send is refused
                 compression=None,

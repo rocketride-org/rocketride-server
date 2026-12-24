@@ -1002,6 +1002,11 @@ class FilesystemStore(IStore):
     # rules, ``_get_full_path``): ``report.`` opens ``report`` there, while Linux and macOS open ``report.`` itself
     drops_trailing_dots = os.name == 'nt'
 
+    # Non-conditional writers (write_object, close_write, move_file) bypass the file lock used by
+    # write_object_if_version; delete_file takes that same exclusive lock.
+    atomic_conditional_writes = False
+    atomic_conditional_delete = True
+
     # =========================================================================
     # Initialization
     # =========================================================================

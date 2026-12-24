@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV4 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T22:30:26.855Z
-// Source commit: cce56c715cb758844b943591600a42a49ec27a3f
+// Generated:     2026-12-24T01:05:31.207Z
+// Source commit: c0d30563e864f131dee84f5e82029f3f62a55948
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -3365,11 +3365,12 @@ export interface DeployHistoryEntry {
 export interface DeployFailureData {
     /** What happened. */
     kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
-    /** The fixed sentence for the kind. */
+    /** The fixed sentence for the kind, or 'A node failed to start for a
+        request' for a node of a running engine that could not start. */
     sentence?: string;
     /** At most 2,048 characters: the engine's own text of a failed start
-        the publishing side started, or the server's own refusal of a
-        scheduled run. Absent on a crash and an error exit. */
+        the publishing side started (or the node's error), or the server's
+        own refusal of a scheduled run. Absent on a crash and an error exit. */
     text?: string;
     /** On a failed start, in place of `text`, when a caller outside the
         publishing team started the engine. Absent on every other kind. */
@@ -3378,8 +3379,9 @@ export interface DeployFailureData {
     audience?: string;
     /** The schedule's source, on a schedule refusal. */
     source?: string;
-    /** How many more failures of the same version and kind were held back
-        since the last row (a crash loop writes one row, not one per end). */
+    /** How many more failures like it (same version, kind and sentence, with
+        or without text) were held back since the last row (a crash loop
+        writes one row, not one per end). */
     repeated?: number;
 }
 /** One failure row of a deployment's history (action `engine_failed`) with its record. */
@@ -7407,7 +7409,8 @@ declare class DeployApi {
     /**
      * A deployment's failure record, newest first, as the standard list
      * envelope: why its shared engine failed to start, stopped unexpectedly
-     * or exited with an error, or why its schedule was refused.
+     * or exited with an error, why a node of it could not start for a
+     * request, or why its schedule was refused.
      *
      * Each row is a history row (action `engine_failed`) with its record in
      * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed

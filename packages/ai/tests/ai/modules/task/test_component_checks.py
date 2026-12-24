@@ -606,8 +606,9 @@ def test_every_source_is_measured_in_one_walk():
     assert [entry['id'] for entry in problems] == [entry['id'] for entry in alone] == ['t54']
     assert 'the data of source s' in problems[0]['message']
     assert f'more than {MAX_BIND_DEPTH} nested lane calls' in problems[0]['message']
-    # A thousand sources cost about what one does, never a walk each
-    assert every < max(10 * one, 0.05) and every < 1.0, (every, one)
+    # A thousand sources cost about what one does, never a walk each (a walk each is about 1000 times one). The
+    # floor leaves room for a loaded runner's pauses: one walk of every source takes about a millisecond
+    assert every < max(10 * one, 0.25) and every < 1.0, (every, one)
 
 
 def test_a_pipeline_too_large_to_measure_is_refused_without_a_walk():

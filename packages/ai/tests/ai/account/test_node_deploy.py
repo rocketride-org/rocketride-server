@@ -345,6 +345,17 @@ async def test_an_upload_may_not_take_the_name_of_a_node_the_platform_seeds(rail
 
 
 @pytest.mark.asyncio
+async def test_an_upload_may_not_take_a_manifest_seeded_node_name_even_without_rows(rail, monkeypatch):
+    """A node listed in seed/nodes.json keeps its name even when no seeded version row exists in the rail."""
+    monkeypatch.setattr('ai.account.seed_nodes.seeded_node_ids', lambda: frozenset({'acme.echo'}))
+
+    with pytest.raises(ValueError, match='acme.echo is a node the platform provides'):
+        await _add(_conn(), _package())
+
+    assert not await _versions()
+
+
+@pytest.mark.asyncio
 async def test_an_upload_may_not_carry_the_comment_the_platform_marks_its_seeds_with(rail):
     """The seed mark is the platform's: an upload that carried it would close its own name to every later upload."""
     from ai.account.seed_apps import SEED_COMMENT
@@ -1058,6 +1069,55 @@ async def test_a_public_version_not_approved_is_left_out_and_an_internal_rung_se
 
     await _bind('org-1', 'acme.echo', '=org/org-1', version)
     assert (await node_deploy.list_nodes(_member()))['acme.echo']['rung'] == 'org'
+
+
+async def _seeded_version(org_id, node_id, build):
+    """A seeded node version: born 'ready', its build recording whether its files were all stored."""
+    namespace, _, name = node_id.partition('.')
+    module = f'{namespace}__{name}'
+    artifact = {'kind': 'node', 'nodeId': node_id, 'module': module, 'sha256': f'sha-{node_id}-{build}'}
+    record = {'nodeId': node_id, 'module': module, 'sha256': artifact['sha256'], 'summary': {'title': node_id}}
+    metadata = {'node': record, 'build': {'status': build}}
+    entry = await account.deployments_publish(org_id, node_id, artifact, ADMIN, metadata=metadata)
+    version = int(entry['version'])
+    await account.set_artifact_state(org_id, node_id, version, 'ready', ADMIN)
+    return version
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('build', ['seeding', 'failed'])
+@pytest.mark.parametrize('slot', ['=user/u1', '=team/t1', '=org/org-1'])
+async def test_an_internal_rung_on_an_incomplete_seed_gives_way_to_the_next_rung(rail, slot, build):
+    good = await _seeded_version('org-1', 'acme.echo', 'ok')
+    bad = await _seeded_version('org-1', 'acme.echo', build)
+    await _bind('org-1', 'acme.echo', '@public', good)
+    await _bind('org-1', 'acme.echo', slot, bad)
+
+    listed = (await node_deploy.list_nodes(_member()))['acme.echo']
+    assert (listed['rung'], listed['version']) == ('public', good)
+    served = await node_deploy._read_served_row(_member(), 'acme.echo')
+    assert served['version'] == good
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('build', ['seeding', 'failed'])
+async def test_an_incomplete_seed_alone_serves_nothing(rail, build):
+    bad = await _seeded_version('org-1', 'acme.echo', build)
+    await _bind('org-1', 'acme.echo', '=org/org-1', bad)
+
+    assert await node_deploy.list_nodes(_member()) == {}
+    assert await node_deploy._read_served_row(_member(), 'acme.echo') is None
+
+
+@pytest.mark.asyncio
+async def test_a_complete_seed_on_an_internal_rung_serves_before_public(rail):
+    public = await _seeded_version('org-1', 'acme.echo', 'ok')
+    own = await _seeded_version('org-1', 'acme.echo', 'ok')
+    await _bind('org-1', 'acme.echo', '@public', public)
+    await _bind('org-1', 'acme.echo', '=org/org-1', own)
+
+    assert (await node_deploy.list_nodes(_member()))['acme.echo']['version'] == own
+    assert (await node_deploy._read_served_row(_member(), 'acme.echo'))['version'] == own
 
 
 @pytest.mark.asyncio

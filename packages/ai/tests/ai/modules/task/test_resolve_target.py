@@ -388,6 +388,34 @@ async def test_a_failed_version_is_never_started_or_read_by_name(catalog, engine
     assert list(ts._task_control) == []
 
 
+@pytest.mark.parametrize('status', ['seeding', 'failed'])
+async def test_a_seeded_version_whose_files_were_not_all_stored_is_never_started_or_read_by_name(
+    catalog, engines, deployments, monkeypatch, status
+):
+    """No rung serves it (build_incomplete), so a call naming it is refused as a failed version is."""
+    deployments.deploy('=team/team-1', version=2)
+    _rail(deployments, 1, 'ready')
+    listed = deployments.deployments_versions
+
+    async def with_build(org_id, project_id):
+        entries = await listed(org_id, project_id)
+        return [{**e, 'metadata': {'build': {'status': status}}} if e['version'] == 1 else e for e in entries]
+
+    monkeypatch.setattr(deployments, 'deployments_versions', with_build)
+    controller = _team_reader(['task.data', 'task.control'])
+    ts = _server()
+    for mode in (RESOLVE_START, RESOLVE_READ):
+        with pytest.raises(TaskError) as excinfo:
+            await ts.resolve_target(controller, f'{ADDRESS}:1', 'task.data', mode=mode)
+        assert excinfo.value.code == TaskError.NOT_REGISTERED, mode
+        assert f"is not complete (build '{status}')" in str(excinfo.value), mode
+        assert excinfo.value.rungsTried == ['@team'], mode
+    assert list(ts._task_control) == []
+    # Its files all stored, the same call starts it
+    monkeypatch.setattr(deployments, 'deployments_versions', listed)
+    assert (await _resolve(ts, f'{ADDRESS}:1', controller, 'task.data')).version == 1
+
+
 async def test_a_caller_who_may_not_use_a_version_learns_nothing_of_its_deploy_failing(catalog, engines, deployments):
     """A member without task.control, naming a failed version, gets the refusal a healthy version gets them."""
     deployments.deploy('=team/team-1', version=2)

@@ -52,6 +52,7 @@ from rocketride import EVENT_TYPE
 from rocketlib import ConfigError, resolveConfig, validatePipeline
 from rocketlib.config import deprecation_warnings
 from ai.common.dap import DAPConn, TransportBase
+from ai.common.utils.string_utils import reject_lone_surrogates
 from ai.common.node_config import node_schema, resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
@@ -416,6 +417,7 @@ class MiscCommands(DAPConn):
         """
         try:
             args = request.get('arguments', {})
+            reject_lone_surrogates(args)
             pipeline = args.get('pipeline', {})
 
             raw_structure_only = args['structureOnly'] if 'structureOnly' in args else args.get('structure_only', False)
