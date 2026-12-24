@@ -1527,10 +1527,15 @@ class TaskMetrics:
         if self._billing_gated or (self._closing_task is not None and not self._closing_task.done()):
             return
         self._billing_closes_at = time.time()
-        self._closing_task = asyncio.ensure_future(self._close_billing())
+        self._closing_task = asyncio.ensure_future(self._close_billing(self._billing_closes_at))
 
-    async def _close_billing(self) -> None:
-        """The reading, then the gate: closed whatever the reading did."""
+    async def _close_billing(self, closes_at: float) -> None:
+        """
+        The reading, then the gate: closed whatever the reading did, unless the pipeline is up again.
+
+        Args:
+            closes_at: The down report's time (``_billing_closes_at``).
+        """
         try:
             await self.sample_now()
         except asyncio.CancelledError:
@@ -1540,7 +1545,7 @@ class TaskMetrics:
             debug(f'[TaskMetrics] The last reading before the gate closed failed: {e}')
         if not self._billing_gated:
             # The last sample measured nothing: what the requests used since the one before it is no weight
-            self._close_gate({})
+            self._close_after(closes_at, {})
 
     def _close_gate(self, weights: Dict[str, float]) -> None:
         """
@@ -4565,6 +4570,11 @@ class TaskMetrics:
             self._apply_sampler_reading(reading)
             if self._has_odometer() and len(reading) > 2:
                 # A pod's, with no window too: nothing says then which time its average is of
+                if self._odo_prev is None and not closing:
+                    # With no total to add from, the loop goes on by the percent, and would bill this window
+                    # again: the closing sample bills what is left of it
+                    self._track_peaks()
+                    return None
                 billed = self._bill_windows(last, end)
                 return end.at if billed else None
             if self._ends_outside_run(reading):

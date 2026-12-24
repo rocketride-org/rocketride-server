@@ -7600,6 +7600,44 @@ async def test_a_pipeline_up_again_during_the_wait_for_the_window_stays_billed(f
     assert tm._cpu_seconds == pytest.approx(5.0)
 
 
+async def test_a_pipeline_up_again_stays_billed_when_the_dropped_sample_fails(fake_psutil, monkeypatch):
+    """The error of the dropped sample hides that it was dropped: the gate of the new run stays open all the same."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0, 15.0], make=_Held)
+    sampler.listed.clear()
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_WINDOW_WAIT', 3600)
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_CLOSING_TIMEOUT', 3600)
+    clock[0] += 5.0
+    tm.close_billing()
+    closing = tm._closing_task
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert sampler.odo_calls == 2 and not closing.done()
+    monkeypatch.setattr(tm, '_bill_total', MagicMock(side_effect=RuntimeError('no rates')))
+    tm.set_service_up(True)
+    await asyncio.wait({closing})
+    assert not closing.cancelled(), 'the error took the place of the cancel'
+    assert tm._billing_gated is False
+
+
+async def test_a_stops_sample_leaves_a_window_to_the_loop_that_bills_by_the_percent(fake_psutil, monkeypatch):
+    """No total was ever read (no pods/exec): the window is billed once, by the loop's percent or by the closing sample."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None] * 5, make=_Held)
+    sampler.window = (1000.0, 1015.0, 60.0)
+    clock[0] += 22.0
+    await tm.sample_now()  # before the stop signal
+    assert tm._cpu_seconds == 0.0 and tm._last_sample_time is None
+    # The loop's sample: 4 cores, the window's average, for the time since the opening
+    tm._cpu_percent_raw = 400.0
+    assert tm._take_container_cpu(None, clock[0], 8.0) is True
+    tm._accumulate_sample(8.0)
+    assert tm._cpu_seconds == pytest.approx(32.0)
+    tm._last_sample_time = clock[0]
+    clock[0] += 1.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._cpu_seconds == pytest.approx(60.0)
+
+
 async def test_one_reading_after_the_down_report_closes_the_bill(fake_psutil, monkeypatch):
     """Stops' samples are queued ahead of the closing one: the first read after the report is the last that bills."""
     tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0, 14.0, 18.0])
