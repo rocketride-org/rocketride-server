@@ -354,6 +354,13 @@ describe('every refused command keeps the server code', () => {
 		expect((await refusedBy(() => refusingClient().setEvents('tk', ['summary'], 1))).message).toBe('Event subscription failed: refused');
 	});
 
+	it('setEvents() without a pipeId', async () => {
+		// The subscription goes out only on a live monitor session
+		const client = refusingClient();
+		Object.assign(client as unknown as Record<string, unknown>, { isConnected: () => true, _monitorSessionLive: true });
+		expect((await refusedBy(() => client.setEvents('tk', ['summary']))).message).toBe('Event subscription failed: refused');
+	});
+
 	it('fsRead()', async () => {
 		expect((await refusedBy(() => refusingClient().fsRead('h1'))).message).toBe('refused');
 	});
