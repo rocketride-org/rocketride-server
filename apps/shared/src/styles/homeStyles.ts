@@ -175,6 +175,7 @@ export const HC = {
 	goHead: 'go-head',
 	goRig: 'go-rig',
 	grid: 'grid',
+	hasPill: 'has-pill',
 	hero: 'hero',
 	heroActions: 'hero-actions',
 	heroGo: 'hero-go',
@@ -237,11 +238,13 @@ export const HC = {
 	navMenu: 'nav-menu',
 	navOpenLong: 'nav-open-long',
 	navOpenShort: 'nav-open-short',
+	navPill: 'nav-pill',
 	navRight: 'nav-right',
 	navSheet: 'nav-sheet',
 	navText: 'nav-text',
 	nd: 'nd',
 	nm: 'nm',
+	noGlide: 'no-glide',
 	node: 'node',
 	nodes: 'nodes',
 	ok: 'ok',
@@ -442,7 +445,7 @@ const HOME_CSS = /* @__PURE__ */ [
 	`.${HC.rrSite} .${HC.btnQuiet} { background: var(--rr-bg-paper); color: var(--rr-fg-button); box-shadow: inset 0 0 0 1px var(--rr-border); }`,
 	`.${HC.rrSite} .${HC.btnQuiet}:hover { background: var(--rr-bg-surface-alt); }`,
 	`.${HC.rrSite} .${HC.btnSand} { background: var(--rr-bg-default); color: var(--rr-fg-button); box-shadow: inset 0 0 0 1px var(--rr-border-hover); }`,
-	`.${HC.rrSite} .${HC.btnSand}:hover { background: var(--rr-bg-card); }`,
+	`.${HC.rrSite} .${HC.btnSand}:hover { background: var(--rr-bg-paper); }`,
 	`.${HC.rrSite} .${HC.btnPlate} { background: color-mix(in srgb, var(--rr-bg-panel) 86%, transparent); color: var(--rr-fg-button); box-shadow: inset 0 0 0 1px var(--rr-border); }`,
 	`.${HC.rrSite} .${HC.btnPlate}:hover { background: var(--rr-bg-card); }`,
 	`.${HC.rrSite} .${HC.btnOutline} { background: transparent; color: var(--rr-fg-button); box-shadow: inset 0 0 0 1px var(--rr-border-hover); }`,
@@ -495,6 +498,7 @@ const HOME_CSS = /* @__PURE__ */ [
 	`.${HC.rrSite} .${HC.navIn} { height: var(--nav-h); display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); }`,
 	`.${HC.rrSite} .${HC.navLinks} { display: flex; gap: var(--s-1); position: absolute; left: 50%; transform: translateX(-50%); }`,
 	`.${HC.rrSite} .${HC.navLinks} a, .${HC.rrSite} .${HC.navRight} .${HC.navText} { display: inline-flex; align-items: center; height: 32px; padding: 0 var(--s-3); border-radius: var(--r-ctl); font-size: 14px; color: var(--rr-text-primary); transition: background-color var(--t-fast) var(--ease); }`,
+	`.${HC.rrSite} .${HC.navLinks} a:hover, .${HC.rrSite} .${HC.navRight} .${HC.navText}:hover { background: var(--rr-bg-toolbar-hover); }`,
 	`.${HC.rrSite} .${HC.navRight} { display: flex; align-items: center; gap: var(--s-2); }`,
 	`.${HC.rrSite} .${HC.navMenu} { display: none; width: 40px; height: 40px; align-items: center; justify-content: center; border-radius: var(--r-ctl); }`,
 	`.${HC.rrSite} .${HC.navMenu}:hover { background: var(--rr-bg-toolbar-hover); }`,
@@ -766,6 +770,7 @@ const HOME_CSS = /* @__PURE__ */ [
 	// ---------------------------------------------------------------- dropdowns (from specimen.css)
 	`.${HC.rrSite} .${HC.dd} { position: relative; }`,
 	`.${HC.rrSite} .${HC.ddBtn} { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 var(--s-3); border-radius: var(--r-ctl); font: inherit; font-size: 14px; line-height: 1; color: var(--rr-text-primary); transition: background-color var(--t-fast) var(--ease); }`,
+	`.${HC.rrSite} .${HC.ddBtn}:hover, .${HC.rrSite} .${HC.dd}:focus-within .${HC.ddBtn}, .${HC.rrSite} .${HC.dd}.${HC.isOpen} .${HC.ddBtn} { background: var(--rr-bg-toolbar-hover); }`,
 	`.${HC.rrSite} .${HC.ddPanel} { position: absolute; top: calc(100% + 18px); left: -8px; width: 300px; padding: 6px; display: grid; gap: 2px; background: var(--rr-bg-panel); border-radius: var(--r-card); box-shadow: 0 0 0 1px var(--rr-border-hover), 0 16px 40px -12px var(--rr-shadow-widget); opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity 160ms var(--ease), transform 160ms var(--ease), visibility 0s linear 160ms; }`,
 	`.${HC.rrSite} .${HC.ddPanel}::before { content: ''; position: absolute; left: 0; right: 0; top: -20px; height: 20px; }`,
 	`.${HC.rrSite} .${HC.ddPanel} a:hover { background: var(--rr-bg-paper); }`,
@@ -790,11 +795,9 @@ const HOME_CSS = /* @__PURE__ */ [
 	`.${HC.rrSite} .${HC.nav}.${HC.isScrolled}::after { opacity: 1; }`,
 	`.${HC.rrSite} .${HC.navIn} { transition: height 300ms var(--nav-ease); }`,
 	`.${HC.rrSite} .${HC.nav}.${HC.isScrolled} .${HC.navIn} { height: calc(var(--nav-h) - 8px); }`,
-	// The pointer gets the hover brackets; the keyboard keeps a grey field, also on a menu's button while focus is in its
-	// panel, and on what the pointer is over while the keyboard's focus hides the brackets.
-	`.${HC.rrSite} .${HC.navLinks} > a:focus-visible, .${HC.rrSite} .${HC.dd}:has(:focus-visible) .${HC.ddBtn}, .${HC.rrSite} .${HC.nav} [data-brackets]:has(:focus-visible) :is(.${HC.navLinks} > a, .${HC.ddBtn}, .${HC.navText}):hover { background: var(--rr-bg-toolbar-hover); }`,
-	// A panel that closes under a still pointer (its link clicked, Escape) sends no pointer event: let go of its button here.
-	`.${HC.rrSite} .${HC.navLinks}:not(:has(> a:hover, .${HC.ddBtn}:hover, .${HC.dd}.${HC.isOpen})) > rr-brackets { opacity: 0; transition: opacity 120ms linear 160ms; }`,
+	`.${HC.rrSite} .${HC.navLinks}.${HC.hasPill} { isolation: isolate; }`,
+	`.${HC.rrSite} .${HC.navPill} { position: absolute; top: 0; left: 0; height: 32px; width: 0; border-radius: var(--r-ctl); background: var(--rr-bg-toolbar-hover); opacity: 0; z-index: -1; pointer-events: none; transition: transform 280ms var(--nav-ease), width 280ms var(--nav-ease), opacity 160ms ease; }`,
+	`.${HC.rrSite} .${HC.navPill}.${HC.isOn} { opacity: 1; }`,
 	// ---------------------------------------------------------------- nav over a hero plate
 	// Clear at the top, frosted sand while the plate is under it, normal after. SitePage sets .on-plate from its navPlate prop.
 	`.${HC.rrSite} .${HC.nav}.${HC.onPlate} { background: transparent; transition: background-color 240ms ease, margin-bottom 300ms cubic-bezier(0.22, 1, 0.36, 1); }`,
@@ -802,6 +805,9 @@ const HOME_CSS = /* @__PURE__ */ [
 	`.${HC.rrSite} .${HC.nav}.${HC.onPlate}:not(.${HC.isScrolled})::after { opacity: 0; }`,
 	`.${HC.rrSite} .${HC.nav}.${HC.onPlate}[data-open='true'] { background: var(--rr-bg-default); }`,
 	`.${HC.rrSite} .${HC.nav}.${HC.onPlate} .${HC.navLinks} > a, .${HC.rrSite} .${HC.nav}.${HC.onPlate} .${HC.ddBtn} { color: var(--rr-text-primary); }`,
+	`.${HC.rrSite} .${HC.nav}.${HC.onPlate} .${HC.navPill} { background: var(--rr-bg-toolbar-hover); }`,
+	`.${HC.rrSite} .${HC.navPill}.${HC.noGlide} { transition: opacity 160ms ease; }`,
+	`.${HC.rrSite} .${HC.navLinks}.${HC.hasPill} > a:hover, .${HC.rrSite} .${HC.navLinks}.${HC.hasPill} .${HC.ddBtn}:hover, .${HC.rrSite} .${HC.navLinks}.${HC.hasPill} .${HC.dd}:focus-within .${HC.ddBtn}, .${HC.rrSite} .${HC.navLinks}.${HC.hasPill} .${HC.dd}.${HC.isOpen} .${HC.ddBtn} { background: transparent; }`,
 	`.${HC.rrSite} .${HC.navLinks} > a, .${HC.rrSite} .${HC.ddBtn} { color: color-mix(in oklab, var(--rr-text-primary), var(--rr-bg-default) 14%); transition: color var(--t-fast) var(--ease); }`,
 	`.${HC.rrSite} .${HC.navLinks} > a:hover, .${HC.rrSite} .${HC.ddBtn}:hover, .${HC.rrSite} .${HC.dd}.${HC.isOpen} .${HC.ddBtn}, .${HC.rrSite} .${HC.navLinks} > a:focus-visible, .${HC.rrSite} .${HC.ddBtn}:focus-visible { color: var(--rr-text-primary); }`,
 	`.${HC.rrSite} .${HC.navLinks} > a[aria-current='page'] { color: var(--rr-text-primary); }`,
@@ -830,7 +836,7 @@ const HOME_CSS = /* @__PURE__ */ [
 		`.${HC.rrSite} .${HC.navSheet} a { display: flex; align-items: center; height: 48px; font-size: var(--fs-body); font-weight: var(--w-med); border-bottom: 1px solid var(--rr-border); transition: color var(--t-fast) var(--ease), padding-left 200ms var(--nav-ease); }`,
 	'}',
 	'@media (prefers-reduced-motion: reduce) {',
-		`.${HC.rrSite} .${HC.nav}, .${HC.rrSite} .${HC.navIn}, .${HC.rrSite} .${HC.ddPanel}, .${HC.rrSite} .${HC.ddCh}, .${HC.rrSite} .${HC.navSheet} li, .${HC.rrSite} .${HC.ddPanel} a::after { transition: none !important; }`,
+		`.${HC.rrSite} .${HC.nav}, .${HC.rrSite} .${HC.navIn}, .${HC.rrSite} .${HC.navPill}, .${HC.rrSite} .${HC.ddPanel}, .${HC.rrSite} .${HC.ddCh}, .${HC.rrSite} .${HC.navSheet} li, .${HC.rrSite} .${HC.ddPanel} a::after { transition: none !important; }`,
 		`.${HC.rrSite} .${HC.ddPanel} { transform: none; }`,
 		`.${HC.rrSite} .${HC.navRight} .${HC.navText}:active, .${HC.rrSite} .${HC.navLinks} > a:active, .${HC.rrSite} .${HC.ddBtn}:active { transform: none; }`,
 	'}',
@@ -1288,36 +1294,6 @@ const HOME_CSS = /* @__PURE__ */ [
 	'}',
 	// The shell's cookie banner is above the page, so it would cover the end of the open phone menu: it waits, out of focus too.
 	`body:has(.${HC.rrSite}.${HC.navLocked}) [data-rr-consent-banner] { visibility: hidden !important; }`,
-	// ---------------------------------------------------------------- hover brackets (home-ui's site/brackets.ts)
-	// One [ ] pair opens around the hovered button and slides to the next one in the same [data-brackets] group.
-	// The script reads these off the hovered button, so a button, a card or a whole band can set its own:
-	// --brk-gap is the distance outside the button's edge (negative: inside it), --brk-ink the colour.
-	`.${HC.rrSite} { --brk-gap: 5px; --brk-wt: 2px; --brk-arm: 9px; --brk-ink: var(--rr-text-primary); }`,
-	`.${HC.rrSite} .${HC.btnSm} { --brk-gap: 4px; --brk-wt: 1.5px; --brk-arm: 7px; }`,
-	// inside a copy button, and clear of the longer Copied
-	`.${HC.rrSite} .${HC.copyBtn} { --brk-gap: -3px; --brk-wt: 1.5px; --brk-arm: 5px; }`,
-	`.${HC.rrSite} :is(.${HC.navLinks} > a, .${HC.ddBtn}, .${HC.navText}) { --brk-gap: 0px; --brk-wt: 1.5px; --brk-arm: 6px; }`,
-	// a group: the pair goes behind its buttons, so it never crosses their labels, but not behind the band
-	`.${HC.rrSite} [data-brackets] { isolation: isolate; }`,
-	`.${HC.rrSite} [data-brackets] > rr-brackets { z-index: -1; }`,
-	`.${HC.rrSite} rr-brackets { position: absolute; z-index: 1; width: 0; height: 0; pointer-events: none; color: var(--brk-ink); }`,
-	`.${HC.rrSite} rr-brackets::before, .${HC.rrSite} rr-brackets::after { content: ''; position: absolute; top: 0; left: 0; width: var(--brk-arm); height: var(--h); border: var(--brk-wt) solid currentColor; opacity: 0; transition: transform 220ms cubic-bezier(.3, .6, .1, 1), height 220ms cubic-bezier(.3, .6, .1, 1), width 220ms cubic-bezier(.3, .6, .1, 1), opacity 120ms linear, margin-top 300ms var(--ease), scale .35s cubic-bezier(.3, 1.8, .5, 1); transform-origin: calc((var(--l) + var(--r)) / 2) calc(var(--t) + var(--h) / 2); }`,
-	`.${HC.rrSite} rr-brackets::before { border-right: 0; transform: translate(var(--l), var(--t)); }`,
-	`.${HC.rrSite} rr-brackets::after { border-left: 0; transform: translate(calc(var(--r) - 100%), var(--t)); }`,
-	`.${HC.rrSite} rr-brackets.${HC.isOn}::before, .${HC.rrSite} rr-brackets.${HC.isOn}::after { opacity: 1; }`,
-	`.${HC.rrSite} rr-brackets.is-set::before, .${HC.rrSite} rr-brackets.is-set::after { transition: none; }`,
-	// a pressed copy button gives and springs back: its pair does too, about the same centre
-	`.${HC.rrSite} .${HC.copyBtn}:active ~ rr-brackets::before, .${HC.rrSite} .${HC.copyBtn}:active ~ rr-brackets::after { scale: .93; transition-duration: .06s; }`,
-	'@media (prefers-reduced-motion: reduce) {',
-		`.${HC.rrSite} .${HC.copyBtn}:active ~ rr-brackets::before, .${HC.rrSite} .${HC.copyBtn}:active ~ rr-brackets::after { scale: none; }`,
-	'}',
-	// a button that turns off while hovered lets go of its pair
-	`.${HC.rrSite} :has(> :disabled:hover) > rr-brackets, .${HC.rrSite} [data-brackets]:has(:disabled:hover) > rr-brackets { visibility: hidden; }`,
-	// the keyboard's focus ring has the edge to itself
-	`.${HC.rrSite} :has(> :is(.${HC.btn}, .plan-cta):focus-visible) > rr-brackets, .${HC.rrSite} [data-brackets]:has(:focus-visible) > rr-brackets { visibility: hidden; }`,
-	'@media print {',
-		`.${HC.rrSite} rr-brackets { display: none; }`,
-	'}',
 ].join('\n');
 
 /** Puts the site's shared sheet into the document, once. */
