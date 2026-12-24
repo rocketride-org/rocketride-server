@@ -184,7 +184,11 @@
 					"claude-fable-latest",
 					"claude-3-haiku",
 					"claude-opus-4",
-					"claude-sonnet-4"
+					"claude-sonnet-4",
+					// Dated ids of claude-haiku-4-5 and claude-opus-4-5, which the node keeps as
+					// deprecated branches: adding them would offer both again.
+					"claude-haiku-4-5-20251001",
+					"claude-opus-4-5-20251101"
 				]
 			},
 			// Authoritative context windows (from https://docs.anthropic.com/en/docs/about-claude/models/overview):
@@ -864,7 +868,8 @@
 			"model_filter": {
 				"include_prefixes": ["gemini-"],
 				"exclude_prefixes": [],
-				"exclude_patterns": ["embedding", "aqa", "attribution", "tts", "audio", "live", "computer-use", "robotics", "image"],
+				// "nano-banana": Google's image generation models whose ids do not say "image".
+				"exclude_patterns": ["embedding", "aqa", "attribution", "tts", "audio", "live", "computer-use", "robotics", "image", "nano-banana"],
 				"require_capabilities": ["vision"]
 			}
 		},
