@@ -502,6 +502,9 @@ def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
         from .process import _defining_pools, _engine_work
 
         token = _IN_GLOBAL_HOOK.set(running | {key})
+        had_binding = name == 'beginGlobal' and bool(getattr(self, '_rr_binding', None))
+        if had_binding:
+            self.__dict__['_rr_bound_build'] = True
         try:
             # Pools are defined in beginGlobal alone (R389)
             with _engine_work(), _defining_pools(name == 'beginGlobal'):
@@ -528,6 +531,8 @@ def _global_hook(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
                     if closes_pools:
                         _close_pools(self)
         finally:
+            if had_binding:
+                self.__dict__['_rr_binding'] = None
             _IN_GLOBAL_HOOK.reset(token)
 
     hook.__rr_global_hook__ = True
@@ -735,6 +740,9 @@ class IGlobalBase:
         # them when it ends
         if (id(self), 'endGlobal') not in _IN_GLOBAL_HOOK.get():
             _close_pools(self)
+
+
+IGlobalBase.beginGlobal = _global_hook(IGlobalBase.beginGlobal, 'beginGlobal')
 
 
 class IValidatorBase(IGlobalBase):

@@ -315,6 +315,15 @@ class IStore(ABC):
     #: Object stores, and a filesystem store on Linux or macOS, open every name as written.
     drops_trailing_dots: bool = False
 
+    #: Whether ``write_object_if_version`` / ``write_bytes_if_absent`` serialize atomically against
+    #: non-conditional writers (``write_object``, ``close_write``, ``move_file``). False by default
+    #: so backends whose non-conditional writers bypass the conditional check stay coordinated.
+    atomic_conditional_writes: bool = False
+
+    #: Whether ``delete_file(expected_version=...)`` executes atomically against concurrent
+    #: conditional writes. False by default so backends with non-atomic HEAD+DELETE stay coordinated.
+    atomic_conditional_delete: bool = False
+
     def __init__(self, url: str, secret_key: Optional[str] = None):
         """
         Initialize storage backend.
@@ -921,6 +930,7 @@ class Store:
         # backend's whole-object atomicity / CAS.
         self._shared_handles: dict = {}
         self._shared_write_locks: set = set()
+        self._shared_conditional_writes: dict[str, int] = {}
 
     # =========================================================================
     # Singleton access

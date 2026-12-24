@@ -451,6 +451,12 @@ class BindingServer:
                 "source's beginEndpoint - this call has none of those",
                 'no_node',
             )
+        if not binding and getattr(owner, '_rr_bound_build', False):
+            raise CredentialUnavailable(
+                'a credential can be asked for on a node global only while beginGlobal '
+                'is running, not after the request that built it has ended',
+                'no_node',
+            )
 
         arguments = {'type': type, 'node': node}
         if binding:

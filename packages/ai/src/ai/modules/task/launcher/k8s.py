@@ -82,6 +82,7 @@ from .docker import (
     add_directory,
     answer_through_cancels,
     engine_version,
+    filter_isolated_task_env,
     is_host_only,
     masked_said,
     refuse_an_index_offline,
@@ -1718,7 +1719,7 @@ class K8sLauncher(Launcher):
         Returns:
             The pod's environment.
         """
-        env = {name: value for name, value in spec.env.items() if not is_host_only(name)}
+        env = filter_isolated_task_env(spec.env)
         # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
         # one. Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV
         # lists it

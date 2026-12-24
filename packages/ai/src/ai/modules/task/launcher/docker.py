@@ -166,12 +166,14 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'PYTHON_HISTORY',
         'PYTHONDUMPREFSFILE',
         'PYTHON_EGG_CACHE',
+        'PYTHONPLATLIBDIR',
         # uv's and pip's settings the image makes, folders, logs, config and certificate files. Not a name whose
         # value may be a URL (an index, find-links), nor the requirement and constraint files: a URL there works
         'UV_CACHE_DIR',
         # The host's choice to skip its own cache: a task installs from the image's
         'UV_NO_CACHE',
         'UV_LINK_MODE',
+        'UV_PYTHON',
         'UV_CONFIG_FILE',
         'UV_ENV_FILE',
         'UV_CREDENTIALS_DIR',
@@ -207,6 +209,7 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'PIP_DESTINATION_DIRECTORY',
         'PIP_WHEEL_DIR',
         'PIP_PATH',
+        'PIP_BUILD',
         # The engine's crash-reporting overrides: in the image, the engine's own defaults apply
         'RR_CRASHPAD_HANDLER',
         'RR_CRASHDB_DIR',
@@ -218,6 +221,8 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'HF_DATASETS_CACHE',
         'HF_DATASETS_DOWNLOADED_DATASETS_PATH',
         'HF_DATASETS_EXTRACTED_DATASETS_PATH',
+        'HF_EVALUATE_CACHE',
+        'HF_METRICS_CACHE',
         'HF_MODULES_CACHE',
         'HF_XET_CACHE',
         'HF_TOKEN_PATH',
@@ -250,6 +255,22 @@ HOST_ONLY_ENV_NAMES = frozenset(
 )
 # The XDG folders, and the toolkit folder the CUDA installer on Windows sets per version (CUDA_PATH_V12_4)
 HOST_ONLY_ENV_PREFIXES = ('XDG_', 'CUDA_PATH_V')
+
+# Admitted tooling/ML prefixes whose path/cache/file/dir-named variables carry host paths, even when new
+# library releases add names not yet listed in HOST_ONLY_ENV_NAMES.
+_HOST_ONLY_TOOL_PREFIXES = (
+    'PYTHON',
+    'UV_',
+    'PIP_',
+    'HF_',
+    'HUGGINGFACE_',
+    'TRANSFORMERS_',
+    'TORCH_',
+    'PYTORCH_',
+    'TIKTOKEN_',
+    'NLTK_',
+)
+_HOST_ONLY_PATH_SUFFIXES = ('_CACHE', '_CACHE_DIR', '_DIR', '_DIRECTORY', '_PATH', '_HOME', '_FILE')
 
 # What the docker CLI itself needs from the engine's environment
 CLI_ENV_NAMES = (
@@ -539,7 +560,9 @@ def is_host_only(name: str) -> bool:
         True to keep it out.
     """
     key = name.upper()
-    return key in HOST_ONLY_ENV_NAMES or key.startswith(HOST_ONLY_ENV_PREFIXES)
+    if key in HOST_ONLY_ENV_NAMES or key.startswith(HOST_ONLY_ENV_PREFIXES):
+        return True
+    return key.startswith(_HOST_ONLY_TOOL_PREFIXES) and key.endswith(_HOST_ONLY_PATH_SUFFIXES)
 
 
 def is_cli_name(name: str) -> bool:
@@ -567,6 +590,28 @@ def is_cli_name(name: str) -> bool:
         True if the CLI needs it and the container must not have it.
     """
     return name.upper() in CLI_ENV_NAMES
+
+
+# Variables carrying a host directory path unless explicitly mounted via docker.mounts or k8s.mounts.
+# Kept outside is_host_only so mount validation still accepts them.
+_UNMOUNTED_HOST_PATH_ENV_NAMES = frozenset({'RR_MOCK'})
+
+
+def filter_isolated_task_env(env: Mapping[str, str], *, drop_cli_names: bool = False) -> Dict[str, str]:
+    """
+    Filter ``spec.env`` for an isolated runtime (docker container or k8s pod).
+
+    Drops host-only variables and unmounted host-directory variables (such as ``RR_MOCK``); when a mount
+    names such a variable, the caller puts the container/pod path back via overrides. Docker also drops
+    CLI-owned names.
+    """
+    return {
+        name: value
+        for name, value in env.items()
+        if not is_host_only(name)
+        and name.upper() not in _UNMOUNTED_HOST_PATH_ENV_NAMES
+        and not (drop_cli_names and is_cli_name(name))
+    }
 
 
 def rootless_daemon(info: Mapping[str, Any]) -> bool:
@@ -1434,8 +1479,9 @@ class DockerLauncher(Launcher):
         Returns:
             The container's environment.
         """
-        # docker create gives the CLI's own value to a name it needs itself: none goes in, in any spelling
-        env = {name: value for name, value in spec.env.items() if not is_host_only(name) and not is_cli_name(name)}
+        # docker create gives the CLI's own value to a name it needs itself: none goes in, in any spelling.
+        # Unmounted RR_MOCK carries a host directory path; when mounted via docker.mounts it is added by overrides below.
+        env = filter_isolated_task_env(spec.env, drop_cli_names=True)
         if self.config['models']:
             env['HF_HOME'] = '/models'
         # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
