@@ -6,8 +6,8 @@ We release security patches for the following versions:
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 3.1.x   | :white_check_mark: |
-| < 3.1   | :x:                |
+| 3.6.x   | :white_check_mark: |
+| < 3.6   | :x:                |
 
 Critical-severity issues in unsupported versions are evaluated case-by-case.
 
