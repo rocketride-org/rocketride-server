@@ -46,7 +46,7 @@ keywords = [
     "rag",
 ]
 dependencies = [
-    "websockets>=11.0.0",
+    "websockets>=11.0.3",
     "aiofiles>=23.0.0",
     "pydantic>=2.0.0",
     "pathspec>=0.12.0",
