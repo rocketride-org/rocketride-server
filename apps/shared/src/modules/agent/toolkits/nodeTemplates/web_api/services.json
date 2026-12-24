@@ -1,0 +1,18 @@
+{
+  "title": "Web API lookup",
+  "version": "1.0.0",
+  "protocol": "DEV.web_api://",
+  "path": "nodes.DEV__web_api",
+  "prefix": "web_api",
+  "node": "python",
+  "register": "filter",
+  "classType": ["text"],
+  "capabilities": [],
+  "description": ["Sends the text to a web API and returns the JSON answer as text."],
+  "tile": [],
+  "lanes": { "text": ["text"] },
+  "properties": [
+    { "name": "url", "type": "string", "title": "URL prefix (the text is added to its end)", "default": "" },
+    { "name": "timeout", "type": "integer", "title": "Timeout (seconds)", "default": 20, "minimum": 1, "maximum": 120 }
+  ]
+}

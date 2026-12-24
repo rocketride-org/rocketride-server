@@ -33,6 +33,7 @@
  */
 
 import { strFromU8, unzipSync } from 'fflate';
+import { BROWSER_GUIDES } from 'shared/modules/agent/browserGuides.generated';
 import { ROCKETRIDE_ROOT, ReferenceTree, docsPathFor } from 'shared/modules/vfs/referenceTree';
 
 // =============================================================================
@@ -86,5 +87,7 @@ async function fetchReference(): Promise<ReferenceTree> {
 		const path = docsPathFor(name);
 		if (path) files.set(path, strFromU8(data));
 	}
+	// step: the agent's own guides ship with this app, not the server's bundle, which local coding agents also install
+	for (const [name, text] of Object.entries(BROWSER_GUIDES)) files.set(`docs/browser/${name}`, text);
 	return new ReferenceTree(ROCKETRIDE_ROOT, files);
 }
