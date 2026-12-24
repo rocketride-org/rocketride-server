@@ -68,7 +68,7 @@ CLANG_ALT_VERSION=""        # versioned clang to force via update-alternatives (
 LLVM_APT_VERSION=""         # apt.llvm.org clang major to add when the distro archive lacks it (--system-compiler)
 LLVM_APT_KEY_FILE="scripts/assets/llvm-snapshot.asc"  # vendored apt.llvm.org signing key (repo-root relative; the script cd's there)
 LLVM_TARBALL_PREFIX="$REAL_HOME/toolchains/llvm"  # user-local install root (no root needed to unpack)
-LLVM_TARBALL_FALLBACK="18.1.8"  # used only if the latest 18.x can't be discovered online
+LLVM_TARBALL_FALLBACK="18.1.8"  # the LLVM 18 release to unpack; to move it, change it and its sha256 digests in install_llvm_tarball together
 DUMP_SYMS_DIR="$REAL_HOME/toolchains/bin"  # user-local bin for build tools (dump_syms); on the build PATH via tasks.js
 DUMP_SYMS_VERSION="v2.3.7"  # pinned: the releases/latest API is unauthenticated and rate-limited on CI
 
@@ -221,6 +221,74 @@ clang_libcxx_works() {
     [ "$ok" = 1 ]
 }
 
+# LLVM major of an llvm-ar or ld.lld, from its --version ("LLVM version 18.1.8",
+# "Ubuntu LLD 18.1.8 (compatible with GNU linkers)"), or empty.
+llvm_tool_major() {
+    "$1" --version 2>/dev/null | sed -nE 's/.*(LLVM version|LLD) ([0-9]+).*/\2/p' | head -1
+}
+
+# What is wrong with the $1 (llvm-ar or ld.lld) that bare clang runs, for clang
+# major $2: nothing when it is from that LLVM or a newer one, "none" when clang
+# finds none, "old <path> <major>" or "noversion <path>" otherwise. The python3
+# port's ThinLTO build is LLVM bitcode, which an older llvm-ar or ld.lld cannot
+# read (a newer one can), and ld.lld also compiles it (ThinLTO generates code at
+# the link).
+# -print-prog-name names the file clang runs (the bare name when there is none),
+# which is not always the one on the PATH: /usr/bin/clang-18 runs /usr/bin/ld.lld
+# before the one in its own LLVM folder.
+clang_tool_problem() {
+    local tool major
+    tool=$(clang -print-prog-name="$1" 2>/dev/null)
+    if [[ "$tool" != /* ]] || [ ! -x "$tool" ]; then
+        echo none
+        return 0
+    fi
+    major=$(llvm_tool_major "$tool")
+    if [ -z "$major" ]; then
+        echo "noversion $tool"
+    elif [ "$major" -lt "$2" ]; then
+        echo "old $tool $major"
+    fi
+    return 0
+}
+
+# The path in a "old <path> <major>" answer of clang_tool_problem.
+old_tool_path() {
+    local r="${1#old }"
+    echo "${r% *}"
+}
+
+# What the ld.lld and llvm-ar that bare clang runs lack for clang major $2, each
+# with what to install or relink ($1 = apt|dnf); empty when both are from that
+# LLVM or a newer one.
+clang_tools_lacks() {
+    local mgr="$1" v="$2" lld ar lld_fix lld_relink ar_fix ar_relink lacks=""
+    if [ "$mgr" = "dnf" ]; then
+        lld_fix="install lld"; lld_relink="$lld_fix"
+        ar_fix="install llvm"; ar_relink="$ar_fix"
+    else
+        lld_fix="install lld-$v"
+        lld_relink="point that ld.lld (the path shown) at ld.lld-$v, or remove the unversioned lld package"
+        ar_fix="install llvm-$v"
+        ar_relink="install llvm-$v and link llvm-ar to its llvm-ar-$v"
+    fi
+    lld=$(clang_tool_problem ld.lld "$v")
+    ar=$(clang_tool_problem llvm-ar "$v")
+    case "$lld" in
+        "") ;;
+        none) lacks="it finds no ld.lld ($lld_fix)" ;;
+        old\ *) lacks="the ld.lld it runs, $(old_tool_path "$lld"), is from LLVM ${lld##* }, older than the compiler's $v ($lld_relink)" ;;
+        *) lacks="the ld.lld it runs, ${lld#noversion }, prints no LLVM version ($lld_relink)" ;;
+    esac
+    case "$ar" in
+        "") ;;
+        none) lacks="${lacks:+$lacks and }it finds no llvm-ar ($ar_fix)" ;;
+        old\ *) lacks="${lacks:+$lacks and }the llvm-ar it runs, $(old_tool_path "$ar"), is from LLVM ${ar##* }, older than the compiler's $v ($ar_relink)" ;;
+        *) lacks="${lacks:+$lacks and }the llvm-ar it runs, ${ar#noversion }, prints no LLVM version ($ar_relink)" ;;
+    esac
+    echo "$lacks"
+}
+
 # Major version the unversioned `clang` package would install (i.e. what bare clang
 # would become), or empty. Lets us decide whether apt/dnf can cleanly provide a
 # compatible compiler on a box that has no clang at all.
@@ -358,18 +426,18 @@ select_system_clang() {
         # matching libc++ — dnf can't assemble a 16-18 toolchain. Only the (rare)
         # in-range default is usable; otherwise fall back to the tarball.
         in_clang_range "$cand" || return 1
-        CLANG_PKGS=(clang libcxx-devel libcxxabi-devel lld); CLANG_VERSION="$cand"
+        CLANG_PKGS=(clang libcxx-devel libcxxabi-devel lld llvm); CLANG_VERSION="$cand"
     elif in_clang_range "$cand"; then
         # Default clang package is already 16-18 (e.g. Ubuntu 24.04) — bare clang++
         # becomes it, no alternatives needed.
-        CLANG_PKGS=(clang libc++-dev libc++abi-dev lld); CLANG_VERSION="$cand"
+        CLANG_PKGS=(clang libc++-dev libc++abi-dev lld llvm); CLANG_VERSION="$cand"
     else
         # Install versioned clang-18, from the archive or apt.llvm.org, then repoint.
         # Its versioned libc++1-N replaces the distro's unversioned libc++1 (dropped
         # below) to avoid the apt "held broken packages" ping-pong.
         local v="$MAX_CLANG"
         apt_archive_has_clang "$v" || LLVM_APT_VERSION="$v"
-        CLANG_PKGS=(clang-"$v" libc++-"$v"-dev libc++abi-"$v"-dev libc++1-"$v" libc++abi1-"$v" lld-"$v")
+        CLANG_PKGS=(clang-"$v" libc++-"$v"-dev libc++abi-"$v"-dev libc++1-"$v" libc++abi1-"$v" lld-"$v" llvm-"$v")
         CLANG_ALT_VERSION="$v"; CLANG_VERSION="$v"
     fi
 
@@ -386,8 +454,10 @@ select_system_clang() {
 }
 
 # Compiler policy (uniform Fedora/Ubuntu):
-#   1. bare clang is 16-18 with a complete toolchain (libc++ works + ld.lld, since
-#      Crashpad forces -fuse-ld=lld) → use it as-is.
+#   1. bare clang is 16-18 with a complete toolchain (libc++ works, and the ld.lld
+#      and llvm-ar it runs are from its LLVM or a newer one: Crashpad forces
+#      -fuse-ld=lld, and those two tools read the ThinLTO Python's bitcode) → use
+#      it as-is.
 #   2. --system-compiler → install a compatible clang system-wide via apt/dnf
 #      (apt: archive or apt.llvm.org, + repoint clang++). Needs root.
 #   3. otherwise → self-contained LLVM toolchain into ~/toolchains (root-free); the
@@ -402,10 +472,16 @@ select_linux_triplet() {
     export CXX=clang++
 
     INSTALLED_CLANG=$(detect_installed_clang || true)
-    if [ -n "$INSTALLED_CLANG" ] && command_exists ld.lld && clang_libcxx_works; then
-        CLANG_VERSION="$INSTALLED_CLANG"
-        echo "✓ Compiler: system clang-$CLANG_VERSION (in range; libc++ + lld OK)"
-        return 0
+    # What an in-range clang with a working libc++ lacks, and what to install for it
+    local lacks=""
+    if [ -n "$INSTALLED_CLANG" ] && clang_libcxx_works; then
+        local v="$INSTALLED_CLANG"
+        lacks=$(clang_tools_lacks "$mgr" "$v")
+        if [ -z "$lacks" ]; then
+            CLANG_VERSION="$v"
+            echo "✓ Compiler: system clang-$CLANG_VERSION (in range; libc++ OK; ld.lld + llvm-ar from LLVM $v or newer)"
+            return 0
+        fi
     fi
 
     if [ -n "$SYSTEM_COMPILER" ] && select_system_clang "$mgr"; then
@@ -416,6 +492,8 @@ select_linux_triplet() {
     CLANG_VERSION="$MAX_CLANG"
     if [ -n "$SYSTEM_COMPILER" ]; then
         echo "→ $mgr has no clang $MIN_CLANG-$MAX_CLANG; using ~/toolchains/llvm-$MAX_CLANG"
+    elif [ -n "$lacks" ]; then
+        echo "→ system clang-$INSTALLED_CLANG is in range, but $lacks; using ~/toolchains/llvm-$MAX_CLANG"
     elif command_exists clang; then
         echo "→ system clang incompatible (need $MIN_CLANG-$MAX_CLANG); using ~/toolchains/llvm-$MAX_CLANG"
     else
@@ -636,11 +714,8 @@ install_llvm_tarball() {
             *) echo "ERROR: no prebuilt LLVM tarball for arch $arch; install one manually from https://github.com/llvm/llvm-project/releases"; exit 1 ;;
         esac
 
-        # Latest ver.x point release (no rc); fall back to a known-good pin offline.
-        local pin
-        pin=$(git ls-remote --tags --refs https://github.com/llvm/llvm-project.git "llvmorg-$ver.*" 2>/dev/null \
-              | grep -oE "llvmorg-$ver\.[0-9]+\.[0-9]+$" | sed 's/llvmorg-//' | sort -V | tail -1)
-        [ -z "$pin" ] && pin="$LLVM_TARBALL_FALLBACK"
+        # The reviewed release, not "the latest ver.x": only its bytes have a digest below.
+        local pin="$LLVM_TARBALL_FALLBACK"
 
         local url
         url=$(curl -fsSL "https://api.github.com/repos/llvm/llvm-project/releases/tags/llvmorg-$pin" 2>/dev/null \
@@ -660,6 +735,22 @@ install_llvm_tarball() {
         local tmp; tmp=$(as_user mktemp -d)
         if ! as_user curl -fSL --retry 3 -o "$tmp/llvm.tar.xz" "$url"; then
             as_user rm -rf "$tmp"; echo "ERROR: failed to download the LLVM toolchain"; exit 1
+        fi
+        # The archive is unpacked and run as the compiler, so only a pinned digest
+        # may let it through. A release without a pin here is refused, never trusted.
+        local want
+        case "$pin/$arch" in
+            18.1.8/x86_64)        want=54ec30358afcc9fb8aa74307db3046f5187f9fb89fb37064cdde906e062ebf36 ;;
+            18.1.8/aarch64|18.1.8/arm64) want=dcaa1bebbfbb86953fdfbdc7f938800229f75ad26c5c9375ef242edad737d999 ;;
+            *) want="" ;;
+        esac
+        if [ -z "$want" ]; then
+            as_user rm -rf "$tmp"
+            echo "ERROR: no pinned sha256 for the LLVM $pin ($arch) tarball; add one to install_llvm_tarball, or install LLVM $MIN_CLANG-$MAX_CLANG manually"; exit 1
+        fi
+        if ! (cd "$tmp" && echo "$want  llvm.tar.xz" | sha256sum -c -) >/dev/null 2>&1; then
+            as_user rm -rf "$tmp"
+            echo "ERROR: the downloaded LLVM $pin tarball failed its sha256 check; it was discarded"; exit 1
         fi
         echo "→ unpacking into $prefix ..."
         as_user mkdir -p "$prefix"
@@ -716,10 +807,27 @@ install_dump_syms() {
     # but is IP-rate-limited, and a throttled reply silently skipped the install.
     local url="https://github.com/mozilla/dump_syms/releases/download/$DUMP_SYMS_VERSION/$asset"
 
+    # The binary is run on every build, so only a pinned digest lets it through.
+    local want
+    case "$DUMP_SYMS_VERSION/$asset" in
+        v2.3.7/dump_syms-x86_64-unknown-linux-gnu.tar.xz) want=928f9902244f63be4b3b0acf56963ecad97b7227ecfd9ee645d73683f75a9285 ;;
+        v2.3.7/dump_syms-aarch64-apple-darwin.tar.xz)     want=a96949068ccc62d5dfe9f642e15ecc62910217c661e256eb91e2d0e6266895e7 ;;
+        v2.3.7/dump_syms-x86_64-apple-darwin.tar.xz)      want=4aded3cddac80aed06db65bab1c3d8228c0608296d7fa4168ab0eb12f2022683 ;;
+        *) want="" ;;
+    esac
+    if [ -z "$want" ]; then
+        echo "⚠ no pinned sha256 for dump_syms $DUMP_SYMS_VERSION ($asset) — skipping (symbols won't be generated)"; return 0
+    fi
+
     echo "→ downloading dump_syms ($arch)..."
     local tmp; tmp=$(as_user mktemp -d)
     if ! as_user curl -fSL --retry 3 -o "$tmp/ds.tar.xz" "$url"; then
         as_user rm -rf "$tmp"; echo "⚠ failed to download dump_syms — skipping (symbols won't be generated)"; return 0
+    fi
+    local got
+    if command_exists sha256sum; then got=$(sha256sum "$tmp/ds.tar.xz" | cut -d' ' -f1); else got=$(shasum -a 256 "$tmp/ds.tar.xz" | cut -d' ' -f1); fi
+    if [ "$got" != "$want" ]; then
+        as_user rm -rf "$tmp"; echo "⚠ dump_syms failed its sha256 check — discarded, skipping (symbols won't be generated)"; return 0
     fi
     as_user mkdir -p "$DUMP_SYMS_DIR"
     as_user tar -xJf "$tmp/ds.tar.xz" -C "$tmp"
@@ -748,11 +856,15 @@ check_dependencies() {
     is_el_family && el_family=1
 
     # Package set = shared LINUX_DEPS column + any clang packages select_system_clang
-    # chose. For a versioned apt clang install, drop the distro's unversioned
-    # libc++1/libc++abi1 — the versioned libc++1-N in CLANG_PKGS supersedes them.
+    # chose. Drop the distro's unversioned libc++1/libc++abi1 when the versioned
+    # libc++1-N/libc++abi1-N of the clang in use, or of the in-range system clang
+    # left for the tarball, is chosen or installed: where N is not the distro's
+    # default, installing the unversioned one removes it, and libc++-N-dev with it.
     local pkgs=() p
     while IFS= read -r p; do
-        if [ -n "$CLANG_ALT_VERSION" ] && { [ "$p" = "libc++1" ] || [ "$p" = "libc++abi1" ]; }; then continue; fi
+        if { [ "$p" = "libc++1" ] || [ "$p" = "libc++abi1" ]; } && \
+           { [ -n "$CLANG_ALT_VERSION" ] || dep_installed "$mgr" "$p-$CLANG_VERSION" || \
+             { [ -n "$INSTALLED_CLANG" ] && dep_installed "$mgr" "$p-$INSTALLED_CLANG"; }; }; then continue; fi
         # libcxx/libcxxabi/llvm-libunwind are Fedora-only and bundled inside the
         # LLVM tarball the EL leg downloads — RHEL/EL packages none of them.
         if [ "$el_family" = 1 ] && { [ "$p" = "libcxx" ] || [ "$p" = "libcxxabi" ] || [ "$p" = "llvm-libunwind" ]; }; then continue; fi
@@ -864,6 +976,26 @@ check_dependencies() {
         echo "        install deps; install clang SYSTEM-WIDE via $mgr (updates the default clang++)"
         echo "=========================================="
         exit 1
+    fi
+
+    # --system-compiler: an installed lld or llvm package does not mean clang runs
+    # its ld.lld or llvm-ar. An older one that clang finds first (a link made by
+    # hand, say) stays, and the python3 port would stop on it in the build. Check
+    # both again before reporting success. hash -r: force_system_clang may just
+    # have put a new clang ahead on the PATH.
+    if [ "$AUTOINSTALL" == "1" ] && [ ${#CLANG_PKGS[@]} -ne 0 ]; then
+        hash -r
+        local lacks
+        lacks=$(clang_tools_lacks "$mgr" "$CLANG_VERSION")
+        if [ -n "$lacks" ]; then
+            echo "=========================================="
+            echo "ERROR: clang-$CLANG_VERSION is installed, but $lacks."
+            echo "Fix that, then re-run:"
+            echo "  ./scripts/compiler-unix.sh --autoinstall --system-compiler"
+            echo "=========================================="
+            exit 1
+        fi
+        echo "✓ ld.lld + llvm-ar from LLVM $CLANG_VERSION or newer"
     fi
 }
 

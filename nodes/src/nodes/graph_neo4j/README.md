@@ -70,22 +70,18 @@ executable query, and `get_cypher` preserves those outcomes while adding
 
 ## Configuration
 
-Start with a working Bolt URI and authentication method, then describe the
+Start with a Neo4j connection (see Authentication below), then describe the
 graph so the LLM has useful domain context. The generated schema below lists
-the fields; these settings control connection validation, generated-query
-quality, and the intentionally restricted direct-execution path.
+the fields; these settings control the database, generated-query quality, and
+the intentionally restricted direct-execution path.
 
-### Connection URI and database
+### Database
 
-**Connection URI** defaults to `neo4j://localhost:7687`; use the `neo4j://` or
-`bolt://` forms for plaintext connections and the `neo4j+s://` or `bolt+s://`
-forms for TLS. With `RR_OUTBOUND_CA_FILE` set on the engine, a `+s` URI also
-trusts that file's CA beside the system's roots, still checking the host name.
-**Database name** defaults to `neo4j`. Change either to point at
-the instance and database containing the graph the node should query. At
-startup and when saving configuration, the driver verifies connectivity and
-runs `RETURN 1` against that specific database, so a wrong database name or
-missing access surfaces before the first question.
+**Database name** defaults to `neo4j`. Change it to point at the database on
+the connection's server that holds the graph the node should query. At
+startup, the driver verifies connectivity and runs `RETURN 1` against that
+specific database, so a wrong database name or missing access surfaces before
+the first question.
 
 ### Graph description
 
@@ -100,7 +96,7 @@ actual schema.
 
 **Max validation attempts** controls how many times a rejected generated query
 is repaired after Neo4j rejects it under `EXPLAIN`. The setting defaults to 5;
-the runtime clamps it to 1–10. Increase it only if valid requests routinely
+the runtime clamps it to 1–20. Increase it only if valid requests routinely
 need additional repair attempts, since each retry calls the LLM and delays the
 answer. When all attempts fail, the node returns the database error rather than
 running the last rejected query.
@@ -130,23 +126,23 @@ reads: `get_data` clamps its `limit` to it and flags a cut result as
 
 ## Authentication
 
-Choose **Username & Password** (the default) to send the configured user and
-password to the driver; a blank user resolves to `neo4j`. Choose **Bearer
-Token** to use the configured token through `neo4j.bearer_auth`. The save-time
-probe reports authentication, connectivity, and Neo4j errors as warnings;
-pipeline startup then fails fast if the configured server or database cannot
-be verified.
+The node always signs in with a Neo4j connection, chosen in Settings > Agent
+Connections. The connection holds the server's Bolt URI, a user (empty is
+`neo4j`), and one of a password or a bearer token (sent through
+`neo4j.bearer_auth`). For a server with authentication off, turn on the
+connection's **No authentication** switch and leave the password and the token
+empty: the node then signs in with no login. A connection holding both, or
+neither without the switch, is refused when the node starts. A login written
+into the URI (`neo4j://user:password@host`) is refused too: it belongs in the
+connection's user and password. Use the `neo4j://` or `bolt://` forms of the URI for
+plaintext connections and the `neo4j+s://` or `bolt+s://` forms for TLS. With
+`RR_OUTBOUND_CA_FILE` set on the engine, a `+s` URI also trusts that file's CA
+beside the system's roots, still checking the host name.
 
-Choose **Neo4j connection** to sign in with a Neo4j connection, chosen in
-Settings > Agent Connections. The connection holds the server's Bolt URI, a
-user (empty is `neo4j`), and exactly one of a password or a bearer token. The
-node fetches it once when it starts and sends the login only to the
-connection's URI; the node's own **Connection URI** is not used, and its
-**Database name** still is. The save-time probe skips this method, since only a
-start fetches the connection. Only this method asks for a connection: a node on
-**Username & Password** (an empty password included, as on a server with
-authentication off) or **Bearer Token** uses its own settings and runs as
-before.
+The node fetches the connection once when it starts and sends the login only to
+the connection's URI; its **Database name** is its own. Saving the node does
+not connect: pipeline startup fails fast if the connection's server or the
+database cannot be verified.
 
 ## Limitations
 
@@ -197,16 +193,11 @@ label changes reported by the Neo4j result summary.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `graph_neo4j.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
-| `graph_neo4j.auth_method` | `string` | **Authentication** | `"userpass"` |
-| `graph_neo4j.database` | `string` | **Database name**<br/>Name of the Neo4J database to connect to. Use 'neo4j' for the default database. | `"neo4j"` |
-| `graph_neo4j.db_description` | `string` | **Graph description**<br/>What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries. | `""` |
-| `graph_neo4j.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query | `5` |
-| `graph_neo4j.password` | `string` | **Password**<br/>Password to authenticate with the Neo4J instance. |  |
-| `graph_neo4j.profile` | `string` |  | `"default"` |
-| `graph_neo4j.token` | `string` | **Bearer token**<br/>Bearer token for token-based authentication (e.g. Neo4J Aura cloud). |  |
-| `graph_neo4j.uri` | `string` | **Connection URI**<br/>Bolt URI for the Neo4J instance. Use neo4j:// or bolt:// for plaintext, neo4j+s:// or bolt+s:// for TLS (e.g. Neo4J Aura cloud) | `"neo4j://localhost:7687"` |
-| `graph_neo4j.user` | `string` | **User**<br/>Username to authenticate with the Neo4J instance. | `"neo4j"` |
+| `db_description` | `string` | **Graph description**<br/>What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries. | `""` |
+| `database` | `string` | **Database name**<br/>Name of the Neo4J database to connect to. Use 'neo4j' for the default database. | `"neo4j"` |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query | `5` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
+| `max_execute_rows` | `integer` | **Max execute rows**<br/>Upper cap on rows returned by raw Cypher execution (the execute tool and QuestionType.EXECUTE). A result over the cap fails and its statement is rolled back, so nothing of it is saved; Neo4J commits a batched statement (CALL { ... } IN TRANSACTIONS) batch by batch, so the cap cannot undo it. Generated read queries are cut at this cap too. | `25000` |
 
 ## Dependencies
 

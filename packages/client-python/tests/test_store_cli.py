@@ -33,6 +33,7 @@ A fake client records every store call; no server is involved.
 """
 
 import importlib
+import json
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -49,16 +50,32 @@ cli_store = importlib.import_module('rocketride.cli.commands.store')
 
 
 class FakeStoreClient:
-    """Records every handle call the store commands make; can fail a write on request."""
+    """Records every handle call the store commands make; can fail a write/read/close on request."""
 
-    def __init__(self, write_error: Optional[Exception] = None):
+    def __init__(
+        self,
+        write_error: Optional[Exception] = None,
+        read_chunks: Optional[List[bytes]] = None,
+        read_error: Optional[Exception] = None,
+        read_error_after: int = 0,
+        close_error: Optional[Exception] = None,
+    ):
         """
         Initialize the fake client.
 
         Args:
             write_error: Raised by every fs_write call when set.
+            read_chunks: Ordered byte chunks returned by sequential fs_read calls.
+            read_error: Raised by fs_read once read_error_after chunks have been served.
+            read_error_after: Number of successful fs_read calls before raising read_error.
+            close_error: Raised by fs_close when set.
         """
         self.write_error = write_error
+        self.read_chunks = list(read_chunks) if read_chunks is not None else []
+        self.read_error = read_error
+        self.read_error_after = read_error_after
+        self.close_error = close_error
+        self._read_index = 0
         self.calls: List[tuple] = []
         self.written: Dict[str, bytes] = {}
         self.connected = False
@@ -78,8 +95,25 @@ class FakeStoreClient:
     async def fs_open(self, path: str, mode: str = 'r') -> Dict[str, Any]:
         """Record the open and hand back a handle."""
         self.calls.append(('fs_open', path, mode))
-        self.written['h1'] = b''
+        if mode == 'w':
+            self.written['h1'] = b''
         return {'handle': 'h1'}
+
+    async def fs_read(self, handle: str, offset: int = 0, length: int = 4_194_304) -> bytes:
+        """Return the next configured byte chunk, or empty bytes at EOF."""
+        self.calls.append(('fs_read', handle, offset))
+        if self.read_error is not None and self._read_index >= self.read_error_after:
+            raise self.read_error
+        if self._read_index >= len(self.read_chunks):
+            return b''
+        chunk = self.read_chunks[self._read_index]
+        self._read_index += 1
+        return chunk
+
+    async def fs_read_string(self, path: str, encoding: str = 'utf-8') -> str:
+        """Record buffered fs_read_string calls."""
+        self.calls.append(('fs_read_string', path))
+        return b''.join(self.read_chunks).decode(encoding)
 
     async def fs_write(self, handle: str, data: bytes) -> int:
         """Record the write, or raise the configured error."""
@@ -92,6 +126,8 @@ class FakeStoreClient:
     async def fs_close(self, handle: str, mode: str = 'r') -> None:
         """Record the close (mode 'w' is the commit)."""
         self.calls.append(('fs_close', handle, mode))
+        if self.close_error is not None:
+            raise self.close_error
 
 
 async def run_store(monkeypatch, fake: FakeStoreClient, argv: List[str]) -> int:
@@ -215,3 +251,60 @@ class TestFsWriteString:
         await StoreMixin.fs_write_string(fake, 'docs/keep.txt', '')
 
         assert fake.calls == [('fs_open', 'docs/keep.txt', 'w'), ('fs_write', 'h1', b''), ('fs_close', 'h1', 'w')]
+
+
+class TestStoreType:
+    async def test_streams_chunks_and_split_multibyte_utf8_without_fs_read_string(self, monkeypatch, capsys):
+        # Split a 2-byte ('é' = c3 a9) and 4-byte ('🚀' = f0 9f 9a 80) sequence across chunk boundaries
+        raw = 'hello café 🚀 world'.encode('utf-8')
+        split1 = raw.index(b'\xc3') + 1
+        split2 = raw.index(b'\xf0') + 2
+        chunks = [raw[:split1], raw[split1:split2], raw[split2:]]
+        fake = FakeStoreClient(read_chunks=chunks)
+
+        code = await run_store(monkeypatch, fake, ['type', 'docs/big.txt'])
+
+        assert code == 0
+        assert capsys.readouterr().out == 'hello café 🚀 world'
+        assert [c[0] for c in fake.calls] == ['fs_open', 'fs_read', 'fs_read', 'fs_read', 'fs_read', 'fs_close']
+        assert ('fs_open', 'docs/big.txt', 'r') in fake.calls
+        assert ('fs_read', 'h1', 0) in fake.calls
+        assert ('fs_read', 'h1', len(chunks[0])) in fake.calls
+        assert ('fs_read', 'h1', len(chunks[0]) + len(chunks[1])) in fake.calls
+        assert ('fs_read', 'h1', len(raw)) in fake.calls
+        assert ('fs_close', 'h1', 'r') in fake.calls
+
+    async def test_streams_empty_file(self, monkeypatch, capsys):
+        fake = FakeStoreClient(read_chunks=[])
+
+        code = await run_store(monkeypatch, fake, ['type', 'docs/empty.txt'])
+
+        assert code == 0
+        assert capsys.readouterr().out == ''
+        assert fake.calls == [('fs_open', 'docs/empty.txt', 'r'), ('fs_read', 'h1', 0), ('fs_close', 'h1', 'r')]
+
+    async def test_closes_handle_on_read_error_without_masking_original_error(self, monkeypatch, capsys):
+        fake = FakeStoreClient(
+            read_chunks=[b'part1'],
+            read_error=RuntimeError('stream read failed'),
+            read_error_after=1,
+            close_error=ConnectionError('close after drop'),
+        )
+
+        code = await run_store(monkeypatch, fake, ['type', 'docs/broken.txt'])
+
+        assert code != 0
+        captured = capsys.readouterr()
+        assert captured.out == 'part1'
+        assert 'stream read failed' in captured.err
+        assert ('fs_close', 'h1', 'r') in fake.calls
+
+    async def test_json_mode_still_emits_structured_content(self, monkeypatch, capsys):
+        fake = FakeStoreClient(read_chunks=[b'hello ', b'json'])
+
+        code = await run_store(monkeypatch, fake, ['type', 'docs/small.txt', '--json=-'])
+
+        assert code == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload == {'path': 'docs/small.txt', 'content': 'hello json'}
+        assert fake.calls == [('fs_read_string', 'docs/small.txt')]

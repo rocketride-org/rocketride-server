@@ -31,6 +31,7 @@ a version to a rung is the rail's pointer move, as for any other kind.
 import asyncio
 import contextvars
 import io
+import json
 import os
 import re
 import stat
@@ -42,12 +43,14 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import json5
 from rocketlib import warning
 
-from ai.common.node_packages import NodePackageInvalid, content_digest, is_requirement_file, node_files
+from ai.common.node_packages import NodePackageInvalid, is_requirement_file, zip_content_digest
+from ai.common.node_summary import ScanResistantCacheIndex
 from ai.constants import CONST_NODES_CONTRACT
 
 from .app_deploy import _ZIP_MAX_ZIPPED, _zip_guard
 from .deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir
 from .roots import KIND_ORG, format_root
+from .store import fold_path
 
 PACKAGE_FILE = 'package.rrnode'
 
@@ -55,6 +58,11 @@ PACKAGE_FILE = 'package.rrnode'
 # tree in the server's memory, many times the source's size, so a larger file is refused unread; a node's
 # hand-written sources are far below it
 MAX_PYTHON_SOURCE_BYTES = 1024 * 1024
+
+# The largest SVG icon an uploaded node may ship (matches pipe_bundle.MAX_PIPE_ICON_BYTES):
+# ElementTree builds a Python object per XML element, so an uncapped multi-megabyte SVG can
+# hold the GIL and spike server memory before _check_icon rejects it.
+MAX_ICON_BYTES = 256 * 1024
 
 # The node's IInstance, as a module or as a package: the engine imports nodes.<module>.IInstance for every instance
 _INSTANCE_MODULES = ('IInstance.py', 'IInstance/__init__.py')
@@ -122,6 +130,59 @@ _ICON_STYLE = {
     'font-weight',
     'text-anchor',
 }
+# Attributes an icon element may carry: drawing (_ICON_STYLE), geometry, paint servers and refs.
+# Excludes layout/overflow/interaction presentation attributes (overflow, cursor, pointer-events,
+# display, visibility, filter, ...). transform is rejected on <svg> itself in _check_icon so the
+# root element cannot scale or move its clipped viewport over the page.
+_SVG_ATTRIBUTES = _ICON_STYLE | {
+    'id',
+    'style',
+    'href',
+    'version',
+    'role',
+    'aria-label',
+    'aria-hidden',
+    'space',
+    'viewbox',
+    'preserveaspectratio',
+    'd',
+    'x',
+    'y',
+    'x1',
+    'y1',
+    'x2',
+    'y2',
+    'cx',
+    'cy',
+    'r',
+    'rx',
+    'ry',
+    'dx',
+    'dy',
+    'width',
+    'height',
+    'points',
+    'pathlength',
+    'offset',
+    'fx',
+    'fy',
+    'fr',
+    'transform',
+    'gradientunits',
+    'gradienttransform',
+    'spreadmethod',
+    'patternunits',
+    'patterncontentunits',
+    'patterntransform',
+    'clippathunits',
+    'maskunits',
+    'maskcontentunits',
+    'clip-path',
+    'mask',
+    'font-style',
+    'dominant-baseline',
+    'letter-spacing',
+}
 
 
 def module_of(node_id: str) -> str:
@@ -167,15 +228,20 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     # Windows drops a trailing dot or space when it unpacks, so "services.json." lands on "services.json"
     if any(part != part.rstrip('. ') for name in names for part in name.split('/')):
         raise NodePackageInvalid('The package holds a path whose name ends in "." or a space')
-    if len({name.lower() for name in names}) != len(names):
+    if len({fold_path(name) for name in names}) != len(names):
         raise NodePackageInvalid('The package holds two entries with the same path')
     # depends imports every nodes/**/_depends_hooks.py it finds, also in runs this node is not published to
-    if any(name.rsplit('/', 1)[-1].lower() == '_depends_hooks.py' for name in names):
+    if any(fold_path(name.rsplit('/', 1)[-1]) == '_depends_hooks.py' for name in names):
         raise NodePackageInvalid('The package holds a _depends_hooks.py, which a node may not ship')
     # The engine's start-up scan also loads definitions from a folder named services.*json
-    if any(part.lower().startswith('services.') for name in names for part in name.split('/')[1:-1]):
+    if any(fold_path(part).startswith('services.') for name in names for part in name.split('/')[1:-1]):
         raise NodePackageInvalid('The package holds a folder named services.*, which the engine reads definitions from')
     roots = {entry.filename.split('/')[0] for entry in entries}
+    if '__MACOSX' in roots:
+        raise NodePackageInvalid(
+            'The package holds macOS Finder metadata (__MACOSX/); re-zip without it '
+            '(e.g. "zip -r <node>.rrnode <folder> -x \'__MACOSX/*\'" or "ditto -c -k --norsrc --keepParent")'
+        )
     if len(roots) != 1:
         raise NodePackageInvalid('The package must hold one folder, the node')
     module = roots.pop()
@@ -221,7 +287,7 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         if icon:
             if icon not in files:
                 raise NodePackageInvalid(f'{name}: icon {icon!r} is not in the package')
-            icons[icon] = _text(archive, files[icon], icon)
+            icons[icon] = _read_icon_text(archive, files[icon], f'{name}: icon {icon!r}')
             _check_icon(f'{name}: icon {icon!r}', icons[icon])
 
     for name, entry in files.items():
@@ -230,8 +296,11 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         if re.fullmatch(r'(requirement[^/]*|overrides)\.txt', base, re.IGNORECASE):
             if folder:
                 raise NodePackageInvalid(f'{name}: requirements go at the top of the node, where the run solves them')
-            for line in _text(archive, entry, name).splitlines():
-                if _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
+            text = _text(archive, entry, name)
+            if text.startswith('\ufeff'):
+                text = text[1:]
+            for line in text.splitlines():
+                if '\ufeff' in line or _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
                     raise NodePackageInvalid(f'{name}: {line.strip()!r} is not a package name')
         # A module the engine imports by name that does not compile fails every run: compiled here, never run
         elif name in _ENGINE_IMPORTED_MODULES:
@@ -241,7 +310,7 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         'nodeId': node_id,
         'module': module,
         # The digest of the node's files, the one an unpacked copy records
-        'sha256': content_digest(node_files(archive, module)),
+        'sha256': zip_content_digest(archive, module),
         'services': services,
         'icons': icons,
     }
@@ -311,8 +380,11 @@ def _text(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> str:
 
 def _object(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> Dict[str, Any]:
     """A JSON object file of the package; comments are allowed, as in services.json."""
+    text = _text(archive, entry, name)
+    if text.startswith('\ufeff'):
+        raise NodePackageInvalid(f'{name} starts with a UTF-8 BOM; save it as UTF-8 without BOM')
     try:
-        value = json5.loads(_text(archive, entry, name))
+        value = json5.loads(text)
     except ValueError as e:
         raise NodePackageInvalid(f'{name} is not valid JSON ({e})') from None
     if not isinstance(value, dict):
@@ -363,11 +435,26 @@ def _check_compiles(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str)
 
 def _is_services(name: str) -> bool:
     """A services*.json at the top of the node folder."""
-    return '/' not in name and re.fullmatch(r'services.*\.json', name) is not None
+    return '/' not in name and re.fullmatch(r'services.*\.json', fold_path(name)) is not None
+
+
+def _read_icon_text(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, what: str) -> str:
+    """Read an icon entry as UTF-8 text, refusing any file over ``MAX_ICON_BYTES`` before parsing."""
+    too_large = f'{what} is over the {MAX_ICON_BYTES // 1024} KiB limit'
+    if entry.file_size > MAX_ICON_BYTES:
+        raise NodePackageInvalid(too_large)
+    with archive.open(entry) as stream:
+        raw = stream.read(MAX_ICON_BYTES + 1)
+    if len(raw) > MAX_ICON_BYTES:
+        raise NodePackageInvalid(too_large)
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise NodePackageInvalid(f'{what} is not valid UTF-8') from None
 
 
 def _check_icon(what: str, svg: str) -> None:
-    """An icon is a plain drawing: listed elements, links inside itself, no handler, no script or outside URL."""
+    """An icon is a plain drawing: listed elements and attributes, links inside itself, no script or outside URL."""
     body = re.sub(r'^\s*<\?xml[^>]*\?>', '', svg)
     # What the canvas's HTML parsing could turn into markup: a processing instruction, a DTD, CDATA, a comment
     if re.search(r'<\?|<!DOCTYPE|<!ENTITY|<!\[CDATA\[|<!--', body, re.IGNORECASE):
@@ -384,8 +471,8 @@ def _check_icon(what: str, svg: str) -> None:
             local = attribute.rsplit('}', 1)[-1].lower()
             inside = value.startswith('#') or (tag == 'image' and _ICON_IMAGE.match(value))
             if (
-                local.startswith('on')
-                or local == 'class'
+                local not in _SVG_ATTRIBUTES
+                or (local == 'transform' and tag == 'svg')
                 or (local == 'href' and not inside)
                 or (local == 'style' and not _drawing_style(value))
                 # A backslash is a CSS escape, which could spell url( past the check below
@@ -433,6 +520,19 @@ async def write_package(org_id: str, user_id: str, entry: Dict[str, Any], data: 
     await fs.write(package_path(org_id, entry), data)
 
 
+def _read_requirement_files(data: bytes, module: str) -> Dict[str, bytes]:
+    """Read only ``requirement*.txt`` / ``overrides.txt`` entries under ``<module>/`` from a zip."""
+    prefix = f'{module}/'
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return {
+            info.filename[len(prefix) :]: archive.read(info)
+            for info in archive.infolist()
+            if info.filename.startswith(prefix)
+            and not info.is_dir()
+            and is_requirement_file(info.filename[len(prefix) :])
+        }
+
+
 async def write_requirement_files(entry: Dict[str, Any], module: str, data: bytes) -> None:
     """
     Store an uploaded node version's requirement and override files apart from its package.
@@ -451,13 +551,20 @@ async def write_requirement_files(entry: Dict[str, Any], module: str, data: byte
     """
     from ai.account.store import Store
 
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        files = node_files(archive, module)
+    files = await asyncio.to_thread(_read_requirement_files, data, module)
     dest_root = f'{artifact_content_dir(str(entry.get("artifactPath") or ""))}/dist'
     store = Store.instance()._store
     for rel in sorted(files):
-        if is_requirement_file(rel):
-            await store.write_bytes(f'{dest_root}/{rel}', files[rel])
+        await store.write_bytes(f'{dest_root}/{rel}', files[rel])
+
+
+async def write_definition_file(entry: Dict[str, Any], name: str, definition: Dict[str, Any]) -> None:
+    """Store an uploaded node version's authored services.json under ``dist/`` (as seeded nodes do)."""
+    from ai.account.store import Store
+
+    dest_root = f'{artifact_content_dir(str(entry.get("artifactPath") or ""))}/dist'
+    payload = json.dumps(definition, separators=(',', ':')).encode('utf-8')
+    await Store.instance()._store.write_bytes(f'{dest_root}/{name}', payload)
 
 
 async def read_package(node: Dict[str, Any]) -> bytes:
@@ -547,7 +654,7 @@ async def _read_served_row(account_info: Any, node_id: str) -> Optional[Dict[str
     ``teams_to_probe`` order and ``@org``, all rows of the caller's own org and only for an id in the
     caller's own developer namespace; then ``@public``, the row of the org that owns the id's namespace. A
     row serves when ``pipe_serving_block_of`` finds nothing in its way (a public one needs its version
-    ``ready``).
+    ``ready``) and its version's build, when it records one, is 'ok' (``build_incomplete``).
 
     The node's rows are read ONCE (``publish_of_app``: every binding of the node, each carrying its
     version's node record), and once more only when another org publishes the node. Nothing else is read:
@@ -563,15 +670,19 @@ async def _read_served_row(account_info: Any, node_id: str) -> Optional[Dict[str
     from ai.account import account
 
     from .audience import PUBLIC_AUDIENCE, audience_of_fields, org_audience, team_audience, user_audience
-    from .pipe_deploy import _org_of, pipe_serving_block_of, teams_to_probe
+    from .pipe_deploy import _org_of, build_incomplete, pipe_serving_block_of, teams_to_probe
 
     def serving(rows: List[Dict[str, Any]], slot: str, public: bool) -> Optional[Dict[str, Any]]:
         for row in rows:
             if audience_of_fields(row.get('audience') or {}) != slot or not isinstance(row.get('version'), int):
                 continue
             artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
-            if not pipe_serving_block_of(str(row.get('state') or ''), artifact_state, public):
-                return row
+            if pipe_serving_block_of(str(row.get('state') or ''), artifact_state, public):
+                continue
+            # A version whose seed did not store all its files has no package to serve: the next rung serves
+            if build_incomplete(str(row.get('artifactBuild') or '')):
+                continue
+            return row
         return None
 
     namespace = node_id.partition('.')[0]
@@ -644,9 +755,12 @@ def _node_of_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         row: A publish row of kind ``node`` (``_served_row``).
 
     Returns:
-        The node record with ``version``, ``orgId`` and ``artifactPath``, or None for a row whose version
+        The node record with ``version``, ``orgId``, ``artifactPath`` and ``audience`` (the level the row serves
+        from: ``=user/<uid>``, ``=team/<tid>``, ``=org/<oid>`` or ``@public``), or None for a row whose version
         records no node or no store path.
     """
+    from .audience import audience_of_fields
+
     node = row.get('node')
     if not isinstance(node, dict) or not row.get('artifactPath'):
         return None
@@ -655,15 +769,35 @@ def _node_of_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         'version': int(row['version']),
         'orgId': str(row.get('orgId') or ''),
         'artifactPath': str(row['artifactPath']),
+        'audience': audience_of_fields(row.get('audience') or {}),
     }
 
 
 #: How many summaries computed for uploaded rows that hold none are kept, by content digest
-SUMMARY_CACHE_SIZE = 512
+SUMMARY_CACHE_SIZE = 2048
 
 # Content digest -> the summary computed for an uploaded row that holds none (``summary_record``); a version
 # never changes, so an entry is never stale
 _summaries: 'OrderedDict[str, Dict[str, Any]]' = OrderedDict()
+_summary_index: 'ScanResistantCacheIndex[str, Dict[str, Any]]' = ScanResistantCacheIndex()
+_summarizing: Dict[str, 'asyncio.Future[Optional[Dict[str, Any]]]'] = {}
+
+
+async def _compute_summary(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    try:
+        return (await asyncio.to_thread(summary_record, node))['summary']
+    except Exception as e:  # noqa: BLE001 - one node that cannot be summarized is left out, named
+        warning(f'NODE_SUMMARY_UNAVAILABLE: {node.get("nodeId")} is not listed: {e}')
+        return None
+
+
+def _keep_summary(digest: str, done: 'asyncio.Future[Optional[Dict[str, Any]]]') -> None:
+    _summarizing.pop(digest, None)
+    if done.cancelled() or done.exception() is not None:
+        return
+    summary = done.result()
+    if summary is not None:
+        _summary_index.put(_summaries, digest, summary, SUMMARY_CACHE_SIZE)
 
 
 async def _summary_of_row(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -682,20 +816,22 @@ async def _summary_of_row(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not isinstance(node.get('services'), dict):
         return None
     digest = str(node.get('sha256') or '')
-    cached = _summaries.get(digest) if digest else None
-    if cached is not None:
-        _summaries.move_to_end(digest)
-        return cached
-    try:
-        summary = (await asyncio.to_thread(summary_record, node))['summary']
-    except Exception as e:  # noqa: BLE001 - one node that cannot be summarized is left out, named
-        warning(f'NODE_SUMMARY_UNAVAILABLE: {node.get("nodeId")} is not listed: {e}')
-        return None
     if digest:
-        _summaries[digest] = summary
-        while len(_summaries) > SUMMARY_CACHE_SIZE:
-            _summaries.popitem(last=False)
-    return summary
+        cached = _summary_index.get(_summaries, digest, SUMMARY_CACHE_SIZE)
+        if cached is not None:
+            return cached
+        pending = _summarizing.get(digest)
+        if pending is None:
+            pending = asyncio.ensure_future(_compute_summary(node))
+            _summarizing[digest] = pending
+            pending.add_done_callback(lambda done, d=digest: _keep_summary(d, done))
+        return await asyncio.shield(pending)
+    return await _compute_summary(node)
+
+
+# In-flight list_nodes() reads keyed by caller node-resolution scope so concurrent
+# get_services() calls share one rail read without caching past completion.
+_list_reads: Dict[Tuple[Any, ...], 'asyncio.Future[Dict[str, Dict[str, Any]]]'] = {}
 
 
 async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
@@ -706,8 +842,9 @@ async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
     teams in ``teams_to_probe`` order (the first team with a serving row answers), and ``@org`` are the
     caller's own org's rows, for ids in the caller's own developer namespace; ``@public`` is the row of the
     org that owns the id's namespace. A row serves when ``pipe_serving_block_of`` finds nothing in its way
-    (a public one needs its version ``ready``). Per id the first rung in that order answers. No definition
-    file is read: each row carries its version's ``metadata.node`` (``publish_list``).
+    (a public one needs its version ``ready``) and its version's build, when it records one, is 'ok'. Per id
+    the first rung in that order answers. No definition file is read: each row carries its version's
+    ``metadata.node`` (``publish_list``).
 
     Args:
         account_info: The caller, or None for no caller: the platform org's public rows only.
@@ -720,49 +857,107 @@ async def list_nodes(account_info: Any) -> Dict[str, Dict[str, Any]]:
     """
     from ai.account import account
 
-    from .audience import PUBLIC_AUDIENCE, audience_fields, audience_of_fields, org_audience, team_audience
-    from .audience import user_audience
-    from .pipe_deploy import _org_of, pipe_serving_block_of, teams_to_probe
+    from .pipe_deploy import _org_of, teams_to_probe
 
     # A key's endpoints scope names the pipelines it may call, never the nodes they use
     if account_info is not None and getattr(account_info, 'endpoints', None) is not None:
         account_info = account_info.model_copy(update={'endpoints': None})
 
+    org_id, developer_id = _org_of(account_info) if account_info is not None else ('', '')
+    user_id = str(getattr(account_info, 'userId', '') or '') if account_info is not None else ''
+    probe = tuple(teams_to_probe(account_info)) if (org_id and developer_id) else ()
+    platform_org = account.platform_org_id()
+    saas = 'saas' in tuple(getattr(account, 'capabilities', ()) or ())
+
+    key: Tuple[Any, ...] = (
+        id(account),
+        account_info is None,
+        org_id,
+        developer_id,
+        user_id,
+        probe,
+        platform_org,
+        saas,
+    )
+    reading = _list_reads.get(key)
+    if reading is None:
+        reading = asyncio.ensure_future(
+            _list_nodes_uncached(account, account_info, org_id, developer_id, user_id, probe, platform_org, saas)
+        )
+        _list_reads[key] = reading
+
+        def _cleanup(done: 'asyncio.Future[Dict[str, Dict[str, Any]]]') -> None:
+            _list_reads.pop(key, None)
+            if not done.cancelled():
+                done.exception()
+
+        reading.add_done_callback(_cleanup)
+    result = await asyncio.shield(reading)
+    return {k: dict(v) for k, v in result.items()}
+
+
+async def _list_nodes_uncached(
+    account: Any,
+    account_info: Any,
+    org_id: str,
+    developer_id: str,
+    user_id: str,
+    probe: Tuple[str, ...],
+    platform_org: str,
+    saas: bool,
+) -> Dict[str, Dict[str, Any]]:
+    from .audience import PUBLIC_AUDIENCE, audience_fields, audience_of_fields, org_audience, team_audience
+    from .audience import user_audience
+    from .pipe_deploy import build_incomplete, pipe_serving_block_of
+
     def serves(row: Dict[str, Any], public: bool) -> bool:
         state = str(row.get('state') or '')
         artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
-        return isinstance(row.get('version'), int) and not pipe_serving_block_of(state, artifact_state, public)
+        if not isinstance(row.get('version'), int) or pipe_serving_block_of(state, artifact_state, public):
+            return False
+        # As a run reads it (_read_served_row): a seed that did not store all its files serves nothing
+        return not build_incomplete(str(row.get('artifactBuild') or ''))
 
     # node id (lower case) -> (rung, row): the first rung that serves it
     picked: Dict[str, Tuple[str, Dict[str, Any]]] = {}
-    org_id, developer_id = _org_of(account_info) if account_info is not None else ('', '')
+    public_org = '' if saas else (org_id or platform_org)
+    combined_public = bool(org_id and developer_id and not saas and public_org == org_id)
+    public_rows: Optional[List[Dict[str, Any]]] = None
 
-    # Step 1: @me, the teams in order, @org: the caller's own org, the caller's own namespace
+    # Step 1: @me, the teams in order, @org: the caller's own org, the caller's own namespace.
+    # On standalone OSS (public_org == org_id), include @public in the same publish_list call
+    # to avoid scanning every project's meta.json twice.
     if org_id and developer_id:
-        user_id = str(getattr(account_info, 'userId', '') or '')
         slots = [('me', user_audience(user_id))] if user_id else []
-        slots += [('team', team_audience(team)) for team in teams_to_probe(account_info)]
+        slots += [('team', team_audience(team)) for team in probe]
         slots.append(('org', org_audience(org_id)))
-        rows = await account.publish_list(org_id, KIND_NODE, [audience_fields(slot) for _, slot in slots])
+        audiences = [audience_fields(slot) for _, slot in slots]
+        if combined_public:
+            audiences.append(audience_fields(PUBLIC_AUDIENCE))
+        rows = await account.publish_list(org_id, KIND_NODE, audiences)
         by_slot: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        if combined_public:
+            public_rows = []
         for row in rows or []:
+            slot_key = audience_of_fields(row.get('audience') or {})
+            if combined_public and slot_key == PUBLIC_AUDIENCE:
+                public_rows.append(row)
+                continue
             node_id = str(row.get('projectId') or '')
             if str(row.get('orgId') or org_id) != org_id or node_id.partition('.')[0] != developer_id:
                 continue
             if serves(row, public=False):
-                by_slot.setdefault(audience_of_fields(row.get('audience') or {}), {}).setdefault(node_id.lower(), row)
+                by_slot.setdefault(slot_key, {}).setdefault(node_id.lower(), row)
         for rung, slot in slots:
             for node_id, row in by_slot.get(slot, {}).items():
                 picked.setdefault(node_id, (rung, row))
 
     # Step 2: @public, the row of the org that owns the id's namespace. A SaaS server lists every org's
-    # public rows under '' (the store is global); a standalone one lists its own org's
-    platform_org = account.platform_org_id()
-    saas = 'saas' in tuple(getattr(account, 'capabilities', ()) or ())
-    public_org = '' if saas else (org_id or platform_org)
-    rows = await account.publish_list(public_org, KIND_NODE, [audience_fields(PUBLIC_AUDIENCE)])
+    # public rows under '' (the store is global); a standalone one reuses the combined scan above.
+    if public_rows is None:
+        public_rows = await account.publish_list(public_org, KIND_NODE, [audience_fields(PUBLIC_AUDIENCE)])
     owners: Dict[str, Optional[str]] = {}
-    for row in rows or []:
+    for row in public_rows or []:
         node_id = str(row.get('projectId') or '')
         if not node_id or node_id.lower() in picked or not serves(row, public=True):
             continue
@@ -819,8 +1014,8 @@ async def resolve_nodes(account_info: Any, providers: Iterable[str]) -> Dict[str
 
     Returns:
         provider -> the version's ``metadata.node`` (``module``, ``sha256``, ``summary`` ..., and an uploaded
-        node's ``services`` and ``icons``) with its ``version``, ``orgId`` and ``artifactPath``: the shape
-        ``read_package`` takes.
+        node's ``services`` and ``icons``) with its ``version``, ``orgId``, ``artifactPath`` and ``audience``
+        (:func:`_node_of_row`): the shape ``read_package`` takes.
 
     Raises:
         PermissionError: No rung serves the caller a node outside the platform's namespace, or the run has
@@ -846,8 +1041,8 @@ def is_uploaded(node: Dict[str, Any]) -> bool:
     """
     Whether a resolved node's version was uploaded as a package, not seeded from the build.
 
-    An uploaded version's record holds its definitions (``services``, ``inspect_package``); a seeded one's
-    names its definition file (``definition``, ``seed_nodes``).
+    New uploaded versions carry ``uploaded: True`` and store their definition file under ``dist/``
+    (``definition``); legacy uploaded versions carried their definitions inline (``services``).
 
     Args:
         node: A resolved node (``resolve_nodes``).
@@ -855,4 +1050,4 @@ def is_uploaded(node: Dict[str, Any]) -> bool:
     Returns:
         True for an uploaded version.
     """
-    return isinstance(node.get('services'), dict)
+    return bool(node.get('uploaded')) or isinstance(node.get('services'), dict)

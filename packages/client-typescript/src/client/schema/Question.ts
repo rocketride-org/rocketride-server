@@ -92,10 +92,15 @@ export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'stop_sequence
  * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
  * A Question sent with a broken turn rule is refused when the engine reads it.
  * `provider_error` gives only the exception type; the full text is in the engine log.
+ * A value the node's connection does not allow (a model it does not list) is an
+ * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
+ * call, and `message` is the server's sentence naming the connection.
  */
 export interface AnswerError {
 	code: 'tools_unsupported' | 'invalid_request' | 'provider_error';
 	message: string;
+	/** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
+	reason?: 'not_allowed';
 }
 
 /**
@@ -463,6 +468,28 @@ export class Question {
 		if (calls.some((block) => block.type === 'tool_call' && (!block.id || !block.name))) {
 			return 'a tool call needs a non-empty id and name';
 		}
+		for (let i = 0; i < this.messages.length; i++) {
+			const msg = this.messages[i];
+			if (msg.role !== 'user' || typeof msg.content === 'string') continue;
+			const results = msg.content.filter((block): block is ToolResultBlock => block.type === 'tool_result');
+			if (results.length === 0) continue;
+			const prev = i > 0 ? this.messages[i - 1] : undefined;
+			const callIds = new Set(
+				prev?.role === 'assistant' && typeof prev.content !== 'string'
+					? prev.content.filter((block) => block.type === 'tool_call').map((block) => block.id)
+					: []
+			);
+			const seen = new Set<string>();
+			for (const block of results) {
+				if (!callIds.has(block.callId)) {
+					return `tool result '${block.callId}' has no matching tool call in the preceding assistant message`;
+				}
+				if (seen.has(block.callId)) {
+					return `tool call '${block.callId}' already has a result`;
+				}
+				seen.add(block.callId);
+			}
+		}
 		return undefined;
 	}
 
@@ -476,6 +503,9 @@ export class Question {
 		const calls = asked?.role === 'assistant' && typeof asked.content !== 'string' ? asked.content : [];
 		if (!calls.some((block) => block.type === 'tool_call' && block.id === callId)) {
 			throw new Error(`no tool call '${callId}' in the last assistant message`);
+		}
+		if (tail !== asked && tail?.role === 'user' && typeof tail.content !== 'string' && tail.content.some((block) => block.type === 'tool_result' && block.callId === callId)) {
+			throw new Error(`tool call '${callId}' already has a result`);
 		}
 		const result: ToolResultBlock = { type: 'tool_result', callId, content, isError };
 		if (tail === asked) {

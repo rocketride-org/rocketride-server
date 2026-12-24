@@ -44,6 +44,7 @@ import pytest
 
 from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import RESOLVE_ATTACH
+from ai.modules.task.types import TaskError
 
 #: The control id the requests name in their token slot.
 CONTROL_ID = '=control/0123456789abcdef0123456789abcdef'
@@ -187,6 +188,23 @@ async def test_on_execute_refuses_without_a_dev_team():
 
 
 @pytest.mark.asyncio
+async def test_on_execute_refuses_endpoints_scoped_key_without_trusted_attribution():
+    """Defense in depth: direct on_execute calls refuse endpoints-scoped keys before touching start_task."""
+    server = MagicMock()
+    server.start_task = AsyncMock()
+    account = _account_info()
+    account.endpoints = ['acme.pipe.src']
+    conn = _make_conn(account_info=account, server=server)
+    conn._trusted_attribution = None
+
+    with pytest.raises(PermissionError, match='^Command not permitted for an API key with an endpoints scope$'):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+
+    conn.verify_team_permission.assert_not_called()
+    server.start_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_on_execute_requires_task_control_permission():
     """A PermissionError from the team permission check bubbles up after logging."""
     conn = _make_conn(account_info=_account_info())
@@ -215,6 +233,31 @@ async def test_on_execute_ignores_client_team_override(monkeypatch):
     # client-supplied one.
     conn.verify_team_permission.assert_called_once_with('team-1', 'task.control')
     assert server.start_task.await_args.kwargs['team_id'] == 'team-1'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('team', ['team-target', '@Development', '=team/team-target'])
+async def test_on_execute_refuses_the_retired_team_option_and_starts_nothing(team):
+    """Ignored, the run started on the caller's own rung while they meant the team's."""
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={})
+    conn = _make_conn(account_info=_account_info(), server=server)
+    with pytest.raises(TaskError) as err:
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}, 'team': team}})
+    assert err.value.code == TaskError.INVALID_ARGUMENT and err.value.field == 'team'
+    # execute takes no address itself, so the sentence names the call that does
+    assert 'rooted address' in str(err.value) and 'with submit()' in str(err.value)
+    server.start_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('empty', [None, ''])
+async def test_on_execute_with_an_empty_team_starts_as_before(empty):
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={})
+    conn = _make_conn(account_info=_account_info(), server=server)
+    await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}, 'team': empty}})
+    server.start_task.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -250,22 +293,48 @@ async def test_on_execute_foreign_team_resolves_to_dev_team():
 
 
 @pytest.mark.asyncio
-async def test_on_execute_run_kind_cannot_be_spoofed_via_dap(monkeypatch):
-    """arguments.run_kind/trigger are IGNORED: run classification comes only
-    from the trusted in-process dispatch attributes, so a remote client can
-    never write into the deploy continuum or claim a scheduled trigger.
+async def test_on_execute_a_deployment_is_never_taken_from_dap_arguments(monkeypatch):
+    """arguments.deployment/runKind/trigger are IGNORED: what makes a run a
+    publication's (its deployment) rides only the trusted in-process dispatch
+    attributes, so a remote client can never write into the deploy continuum,
+    serve through another's publication or claim a scheduled trigger.
     """
     server = MagicMock()
     server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(), server=server)
+    spoofed = {'orgId': 'org-1', 'teamId': '=team/team-1', 'projectId': 'acme.pipe'}
 
     await TaskCommands.on_execute(
-        conn, {'arguments': {'pipeline': {'components': []}, 'run_kind': 'deploy', 'trigger': 'schedule'}}
+        conn,
+        {
+            'arguments': {
+                'pipeline': {'components': []},
+                'deployment': spoofed,
+                'runKind': 'deploy',
+                'run_kind': 'deploy',
+                'trigger': 'schedule',
+            }
+        },
     )
 
-    # A client's own run is always a @spec run: nothing it sends classifies it
+    # A client's own run is always a pipeline it sent: nothing it sends classifies it
     kwargs = server.start_task.call_args.kwargs
-    assert 'run_kind' not in kwargs and 'trigger' not in kwargs and 'rung' not in kwargs
+    assert not {'deployment', 'run_kind', 'trigger', 'rung'} & set(kwargs)
+
+
+@pytest.mark.asyncio
+async def test_on_execute_a_trusted_start_with_no_deployment_is_refused():
+    """The dispatch's run is a publication's: one with no deployment would be taken for a sent pipeline, so it is refused."""
+    from ai.modules.task.task_control import unattended_attribution
+
+    server = MagicMock()
+    server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn._trusted_attribution = unattended_attribution('=team/team-1', org_id='org-1')
+
+    with pytest.raises(ValueError, match='names the deployment'):
+        await TaskCommands.on_execute(conn, {'arguments': {'pipeline': {'components': []}}})
+    server.start_task.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -275,20 +344,26 @@ async def test_on_execute_trusted_attributes_classify_deploy_runs(monkeypatch):
     unattended team run has no user layer and no caller. A request's env is
     passed to nothing.
     """
-    from ai.modules.task.task_control import unattended_attribution
+    from ai.modules.task.task_control import DeploymentRef, unattended_attribution
 
     server = MagicMock()
     server.start_task = AsyncMock(return_value={'token': 'acme.pipe.new'})
     conn = _make_conn(account_info=_account_info(), server=server)
     conn._trusted_attribution = unattended_attribution('=team/team-1', org_id='org-1')
     conn._trusted_trigger = 'schedule'
+    conn._trusted_deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.pipe')
 
     await TaskCommands.on_execute(
         conn, {'arguments': {'pipeline': {'components': []}, 'env': {'ROCKETRIDE_X': 'spoofed'}}}
     )
 
     kwargs = server.start_task.call_args.kwargs
-    assert (kwargs['run_kind'], kwargs['trigger'], kwargs['rung']) == ('deploy', 'schedule', 'team')
+    assert (kwargs['deployment'], kwargs['trigger'], kwargs['rung']) == (
+        conn._trusted_deployment,
+        'schedule',
+        'team',
+    )
+    assert 'run_kind' not in kwargs
     assert (kwargs['owner_kind'], kwargs['user_id'], kwargs['team_id'], kwargs['org_id']) == (
         'team',
         '',
@@ -412,6 +487,93 @@ async def test_on_terminate_denied_does_not_stop_the_task():
 
 
 @pytest.mark.asyncio
+async def test_on_terminate_refuses_scoped_key_without_task_control_via_real_has_permission():
+    """An endpoints-scoped key without task.control is rejected by real has_permission before get_control."""
+    from ai.account.models import AccountInfo
+    from ai.modules.task.task_conn import TaskConn
+
+    scoped_data_only = AccountInfo(
+        userId='user-1',
+        endpoints=['acme.pipe.chat'],
+        organization={
+            'id': 'org-1',
+            'name': 'Acme',
+            'permissions': [],
+            'teams': [{'id': 'team-1', 'name': 'Dev', 'permissions': ['task.data']}],
+        },
+    )
+    server = MagicMock()
+    server.stop_task = AsyncMock(return_value=True)
+    conn = _make_conn(account_info=scoped_data_only, server=server)
+    conn.has_permission = MethodType(TaskConn.has_permission, conn)
+    conn.verify_permission = MethodType(TaskConn.verify_permission, conn)
+    conn.get_control = MagicMock(return_value=SimpleNamespace(key=CONTROL_ID))
+
+    request = {'arguments': {'token': CONTROL_ID}}
+    with pytest.raises(PermissionError, match="'task.control' denied"):
+        await TaskCommands.on_terminate(conn, request)
+
+    conn.get_control.assert_not_called()
+    server.stop_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_on_terminate_allows_unscoped_owner_after_org_switch_via_real_auth():
+    """An unscoped owner with no task.control on their current org's teams can still stop their own user-owned run."""
+    from ai.account.models import AccountInfo
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.task_server import TaskServer
+
+    switched_owner = AccountInfo(
+        userId='user-1',
+        endpoints=None,
+        organization={
+            'id': 'org-other',
+            'name': 'Other Org',
+            'permissions': [],
+            'teams': [{'id': 'team-other', 'name': 'ReadOnly', 'permissions': ['task.data']}],
+        },
+    )
+    own_control = SimpleNamespace(
+        key=CONTROL_ID,
+        id=CONTROL_ID,
+        owner_kind='user',
+        owner_id='user-1',
+        teamId='team-old',
+        rung='me',
+        address='acme.pipe.chat',
+    )
+    team_control = SimpleNamespace(
+        key='=control/fedcba9876543210fedcba9876543210',
+        id='=control/fedcba9876543210fedcba9876543210',
+        owner_kind='team',
+        owner_id='team-old',
+        teamId='team-old',
+        rung='team',
+        address='acme.pipe.chat',
+    )
+    server = TaskServer.__new__(TaskServer)
+    server._task_control = {own_control.key: own_control, team_control.key: team_control}
+    server._check_engine_available = lambda control, **_: control
+    server.stop_task = AsyncMock(return_value=True)
+
+    conn = _make_conn(account_info=switched_owner, server=server)
+    conn.has_permission = MethodType(TaskConn.has_permission, conn)
+    conn.verify_permission = MethodType(TaskConn.verify_permission, conn)
+    conn.get_token_slot = MethodType(TaskConn.get_token_slot, conn)
+    conn.get_control = MethodType(TaskConn.get_control, conn)
+
+    assert conn.has_permission('task.control') is False
+    response = await TaskCommands.on_terminate(conn, {'arguments': {'token': own_control.key}})
+    assert response['type'] == 'response'
+    server.stop_task.assert_awaited_once_with(own_control.key)
+
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        await TaskCommands.on_terminate(conn, {'arguments': {'token': team_control.key}})
+    assert server.stop_task.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_on_terminate_whose_engine_did_not_finish_stopping_is_not_a_success():
     """A stop that timed out waiting for its engine's teardown fails the request instead of acknowledging it."""
     server = MagicMock()
@@ -440,7 +602,7 @@ async def test_on_restart_rechecks_the_callers_access_to_the_team():
     server = MagicMock()
     server.restart_task = AsyncMock()
     conn = _make_conn(account_info=_account_info(), server=server)
-    conn.get_control = MagicMock(return_value=SimpleNamespace(teamId='team-9'))
+    conn.get_control = MagicMock(return_value=SimpleNamespace(teamId='team-9', sent_from=None))
     conn.verify_team_permission = MagicMock(side_effect=PermissionError("Permission 'task.control' denied"))
 
     with pytest.raises(PermissionError, match='denied'):
@@ -488,6 +650,61 @@ async def test_on_restart_authorizes_against_the_tasks_team():
     conn.get_control.assert_called_once()
     assert conn.get_control.call_args.args[1] == 'task.control'
     server.restart_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('extra', [{}, {'token': None}, {'token': ''}, {'token': 'rocketride.pipe.webhook_1'}])
+async def test_on_restart_without_control_id_returns_coded_migration_hint(extra):
+    """A 1.x restart() without a control id gets TASK_INVALID_ARGUMENT naming get_task_token/getTaskToken (not submit())."""
+    from ai.modules.task.task_conn import TaskConn
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import TaskError
+
+    server = MagicMock()
+    server.restart_task = AsyncMock()
+    server.control_by_id = MagicMock(
+        side_effect=lambda token, account, require: TaskServer.control_by_id(server, token, account, require)
+    )
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = lambda req, perm='': TaskConn.get_control(conn, req, perm)
+    conn.get_token_slot = lambda req: TaskConn.get_token_slot(conn, req)
+
+    with pytest.raises(TaskError) as excinfo:
+        await TaskCommands.on_restart(conn, {'arguments': {'projectId': 'pipe', 'source': 'webhook_1', **extra}})
+
+    msg = str(excinfo.value)
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'token'
+    assert 'get_task_token' in msg and 'getTaskToken' in msg and 'submit()' not in msg
+    server.restart_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('message', ['Not authenticated', 'a refusal that mentions a control id'])
+async def test_on_restart_keeps_other_permission_errors_whatever_their_wording(message):
+    """Only the typed NotAControlId becomes the migration hint: a plain PermissionError is re-raised as it came."""
+    from ai.modules.task.types import TaskError
+
+    server = MagicMock()
+    server.restart_task = AsyncMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = MagicMock(side_effect=PermissionError(message))
+    conn.get_token_slot = MagicMock(return_value='acme.pipe.x')
+
+    with pytest.raises(PermissionError, match=message) as excinfo:
+        await TaskCommands.on_restart(conn, {'arguments': {'token': 'acme.pipe.x'}})
+    assert not isinstance(excinfo.value, TaskError)
+    server.restart_task.assert_not_called()
+
+
+def test_control_by_id_refuses_a_token_that_is_not_a_control_id_with_its_own_type():
+    """The shape refusal is NotAControlId (still a PermissionError), so on_restart tells it apart by type."""
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import NotAControlId
+
+    with pytest.raises(NotAControlId) as excinfo:
+        TaskServer.control_by_id(MagicMock(), 'acme.pipe.x', _account_info(), 'task.control')
+    assert isinstance(excinfo.value, PermissionError)
 
 
 # ---------------------------------------------------------------------------
@@ -630,7 +847,7 @@ async def test_on_rrext_get_tasks_filters_to_caller_and_running_only():
             owner_id=owner_id,
             owner=f'={owner_kind}/{owner_id}',
             pinned_version=None,
-            run_identity=lambda: {'address': token, 'rung': 'team' if run_kind == 'deploy' else 'spec'},
+            run_identity=lambda: {'address': token, 'rung': 'team' if run_kind == 'deploy' else 'me'},
             audience=f'=team/{team_id}' if run_kind == 'deploy' else '',
             source='src',
             pipeline={'name': 'my-pipeline', 'description': 'desc'},
@@ -691,7 +908,7 @@ async def test_on_rrext_get_tasks_falls_back_to_source_name():
         owner_id='user-1',
         owner='=user/user-1',
         pinned_version=None,
-        run_identity=lambda: {'address': 'acme.pipe.1', 'rung': 'spec'},
+        run_identity=lambda: {'address': 'acme.pipe.1', 'rung': 'me'},
         audience='',
         source='my-source',
         pipeline=None,
@@ -755,12 +972,17 @@ def _visible_run(address, owner_kind, caller_id, *, team_id='team-1', org_id='or
         # team: task.monitor or team.admin on team-1 adds the team's other callers, never a personal run
         (['task.monitor'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
         (['team.admin'], False, {'acme.p.own_org_call', 'acme.p.teammate_team_run'}),
-        # org: an org admin lists every run of org-1, a member's @me run included, never a member's personal dev
-        # run and never org-2's (failing first: the member's dev run was listed)
+        # org: an org admin lists every run of org-1, a member's sent run and @me run included, never org-2's
         (
             [],
             True,
-            {'acme.p.own_org_call', 'acme.p.teammate_team_run', 'acme.p.teammate_me', 'acme.p.teammate_org_call'},
+            {
+                'acme.p.own_org_call',
+                'acme.p.teammate_team_run',
+                'acme.p.teammate_personal',
+                'acme.p.teammate_me',
+                'acme.p.teammate_org_call',
+            },
         ),
     ],
 )
@@ -819,7 +1041,7 @@ def _published_control(publisher_org, *, version=None, pinned=False):
         None if publisher_org is None else DeploymentRef(org_id=publisher_org, team_id='@public', project_id='docBrain')
     )
     # Where the run lives, as TaskControl.run_identity tells it (test_run_identity.py pins the real one)
-    identity = {'address': 'acme.docBrain.webhook_1', 'rung': 'public' if deployment else 'spec'}
+    identity = {'address': 'acme.docBrain.webhook_1', 'rung': 'public' if deployment else 'me'}
     if deployment and version is not None:
         identity['version'] = version
         if pinned:
@@ -967,7 +1189,7 @@ async def test_the_task_list_tells_a_runs_rung_version_and_pin_as_its_events_do(
     """One meaning in every list: ``version`` is the version SERVED, and ``pinned`` says the caller pinned it."""
     server = MagicMock()
     server._task_control = {
-        'spec': _published_control(None),
+        'sent': _published_control(None),
         'published': _published_control('org-1', version=3),
         'pinned': _published_control('org-1', version=3, pinned=True),
     }
@@ -975,11 +1197,11 @@ async def test_the_task_list_tells_a_runs_rung_version_and_pin_as_its_events_do(
 
     rows = (await TaskCommands.on_rrext_get_tasks(conn, {}))['body']['tasks']
 
-    # A spec run serves no version; a publication's run names the one it
-    # serves; only a `:N` run is pinned (and only its version opens a pinned
-    # run's own monitor key and log stream)
+    # A sent pipeline (on @me) serves no version; a publication's run names the
+    # one it serves; only a `:N` run is pinned (and only its version opens a
+    # pinned run's own monitor key and log stream)
     assert [(row['rung'], row['version'], row['pinned']) for row in rows] == [
-        ('spec', None, False),
+        ('me', None, False),
         ('public', 3, False),
         ('public', 3, True),
     ]
@@ -1121,6 +1343,22 @@ async def test_store_fs_open_write_returns_handle_id(monkeypatch):
     response = await StoreCommands._store_fs_open(conn, {}, args)
     fs.open_write.assert_awaited_once_with('foo.txt')
     assert response['body'] == {'handle': 'h-123'}
+
+
+@pytest.mark.asyncio
+async def test_store_fs_close_with_discard_ends_a_write_without_committing_it(monkeypatch):
+    """fs_close commits a write handle; with discard it ends the write and the file keeps what it had."""
+    fs = MagicMock()
+    fs.close_write = AsyncMock()
+    fs.discard_write = AsyncMock()
+    _patch_store_file_store(monkeypatch, fs)
+    conn = _make_conn(account_info=_account_info())
+
+    await StoreCommands._store_fs_close(conn, {}, {'handle': 'h-1', 'mode': 'w', 'discard': True})
+    await StoreCommands._store_fs_close(conn, {}, {'handle': 'h-2', 'mode': 'w'})
+
+    fs.discard_write.assert_awaited_once_with('h-1')
+    fs.close_write.assert_awaited_once_with('h-2')
 
 
 @pytest.mark.asyncio

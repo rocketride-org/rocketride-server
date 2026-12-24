@@ -5,7 +5,7 @@
 import asyncio
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -224,6 +224,160 @@ async def test_execute_tool_convenience_send_error_survives_a_failing_terminate(
     with pytest.raises(RuntimeError, match='pipeline rejected the file'):
         await _run_convenience_tool(client, tmp_path)
     client.terminate.assert_awaited_once()
+
+
+# -----------------------------------------------------------------------------
+# Path confinement (allowed_root)
+# -----------------------------------------------------------------------------
+
+
+async def test_execute_tool_allowed_root_accepts_files_inside(
+    mock_rocketride_client: MagicMock,
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / 'allowed'
+    (root / 'sub').mkdir(parents=True)
+    doc = root / 'sub' / 'doc.txt'
+    doc.write_text('hello')
+    internal_link = root / 'link.txt'
+    internal_link.symlink_to(doc)
+
+    for candidate in ('sub/doc.txt', str(doc), 'link.txt', doc.as_uri()):
+        client = _one_shot_client(mock_rocketride_client)
+        result = await tools_mod.execute_tool(
+            client=client,
+            filepath=candidate,
+            name='RocketRide_Document_Processor',
+            allowed_root=root,
+        )
+        assert result.get('status') == 200, candidate
+
+
+async def test_execute_tool_file_uri_decodes_once(
+    mock_rocketride_client: MagicMock,
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / 'allowed'
+    root.mkdir()
+    literal_pct = root / 'report%20final.txt'
+    literal_pct.write_bytes(b'percent-name')
+    space_name = root / 'report final.txt'
+    space_name.write_bytes(b'space-name')
+    hash_name = root / 'doc#1.txt'
+    hash_name.write_bytes(b'hash-name')
+
+    client = _one_shot_client(mock_rocketride_client)
+    res_pct = await tools_mod.execute_tool(
+        client=client,
+        filepath=literal_pct.as_uri(),
+        name='RocketRide_Document_Processor',
+        allowed_root=root,
+    )
+    assert res_pct.get('status') == 200
+    assert client.send.await_args.args[1] == b'percent-name'
+
+    client2 = _one_shot_client(mock_rocketride_client)
+    res_hash = await tools_mod.execute_tool(
+        client=client2,
+        filepath=hash_name.as_uri(),
+        name='RocketRide_Document_Processor',
+        allowed_root=root,
+    )
+    assert res_hash.get('status') == 200
+    assert client2.send.await_args.args[1] == b'hash-name'
+
+
+async def test_execute_tool_allowed_root_rejects_escapes_without_oracle(
+    mock_rocketride_client: MagicMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.parse
+
+    root = tmp_path / 'allowed'
+    root.mkdir()
+    outside = tmp_path / 'outside.txt'
+    outside.write_text('secret')
+    sibling = tmp_path / 'allowed-evil'
+    sibling.mkdir()
+    sibling_file = sibling / 'secret.txt'
+    sibling_file.write_text('secret')
+    escape_link = root / 'escape.txt'
+    escape_link.symlink_to(outside)
+    dangling_link = root / 'dangling.txt'
+    dangling_link.symlink_to(tmp_path / 'does-not-exist.txt')
+    fake_home = tmp_path / 'home'
+    fake_home.mkdir()
+    (fake_home / 'dotrc').write_text('secret')
+    monkeypatch.setenv('HOME', str(fake_home))
+
+    cases = [
+        str(outside),
+        str(tmp_path / 'missing-outside.txt'),
+        str(sibling_file),
+        '../outside.txt',
+        urllib.parse.quote(str(outside), safe=''),
+        f'file://{outside}',
+        outside.as_uri(),
+        'file://C:\\outside.txt',
+        'file://C:/outside.txt',
+        'FILE://server/share/outside.txt',
+        'file://',
+        '~/dotrc',
+        '~no_such_user_xyz/x',
+        'escape.txt',
+        'dangling.txt',
+    ]
+    for fp in cases:
+        client = _one_shot_client(mock_rocketride_client)
+        result = await tools_mod.execute_tool(
+            client=client,
+            filepath=fp,
+            name='RocketRide_Document_Processor',
+            allowed_root=root,
+        )
+        assert result == {'error': 'Filepath is outside the allowed directory', 'status': 403}, fp
+        client.send.assert_not_awaited()
+
+
+async def test_execute_tool_allowed_root_rejects_invalid_root(
+    mock_rocketride_client: MagicMock,
+    tmp_path: Path,
+) -> None:
+    regular_file = tmp_path / 'not-a-dir.txt'
+    regular_file.write_text('x')
+    for bad_root in (tmp_path / 'missing-dir', regular_file, Path('~no_such_user_xyz')):
+        result = await tools_mod.execute_tool(
+            client=mock_rocketride_client,
+            filepath=str(regular_file),
+            name='RocketRide_Document_Processor',
+            allowed_root=bad_root,
+        )
+        assert result == {'error': 'Allowed directory is not available', 'status': 500}, bad_root
+
+
+async def test_execute_tool_hides_host_path_on_unreadable_file(
+    mock_rocketride_client: MagicMock,
+    tmp_path: Path,
+) -> None:
+    doc = tmp_path / 'secret.txt'
+    doc.write_text('x')
+    client = _one_shot_client(mock_rocketride_client)
+    real_open = open
+
+    def deny_doc(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(path) == doc.resolve():
+            raise PermissionError(13, 'Permission denied', str(doc.resolve()))
+        return real_open(path, *args, **kwargs)
+
+    with patch('builtins.open', side_effect=deny_doc):
+        result = await tools_mod.execute_tool(
+            client=client,
+            filepath=str(doc),
+            name='RocketRide_Document_Processor',
+            allowed_root=tmp_path,
+        )
+    assert result == {'error': 'Unable to read filepath', 'status': 400}
 
 
 # -----------------------------------------------------------------------------

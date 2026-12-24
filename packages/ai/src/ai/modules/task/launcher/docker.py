@@ -51,7 +51,7 @@ import tarfile
 import time
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import debug, nodesSourceDir
@@ -78,6 +78,9 @@ CONST_CLI_TIMEOUT = 60.0
 # often. The API server gives up a request after 60 s by default; the docker daemon has no such bound
 CONST_LATE_CREATE_WINDOW = CONST_CLI_TIMEOUT
 CONST_LATE_CREATE_POLL = 2.0
+
+# Bytes of what a CLI attached to a starting task passed on that are masked; 4000 characters take at most 16000 bytes
+CONST_SAID_KEPT = 16000
 
 # Seconds the look for an oom event may take; the engine asks it while it ends a task that crashed
 CONST_OOM_LOOK_TIMEOUT = 2.0
@@ -163,12 +166,14 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'PYTHON_HISTORY',
         'PYTHONDUMPREFSFILE',
         'PYTHON_EGG_CACHE',
+        'PYTHONPLATLIBDIR',
         # uv's and pip's settings the image makes, folders, logs, config and certificate files. Not a name whose
         # value may be a URL (an index, find-links), nor the requirement and constraint files: a URL there works
         'UV_CACHE_DIR',
         # The host's choice to skip its own cache: a task installs from the image's
         'UV_NO_CACHE',
         'UV_LINK_MODE',
+        'UV_PYTHON',
         'UV_CONFIG_FILE',
         'UV_ENV_FILE',
         'UV_CREDENTIALS_DIR',
@@ -204,6 +209,7 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'PIP_DESTINATION_DIRECTORY',
         'PIP_WHEEL_DIR',
         'PIP_PATH',
+        'PIP_BUILD',
         # The engine's crash-reporting overrides: in the image, the engine's own defaults apply
         'RR_CRASHPAD_HANDLER',
         'RR_CRASHDB_DIR',
@@ -215,6 +221,8 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'HF_DATASETS_CACHE',
         'HF_DATASETS_DOWNLOADED_DATASETS_PATH',
         'HF_DATASETS_EXTRACTED_DATASETS_PATH',
+        'HF_EVALUATE_CACHE',
+        'HF_METRICS_CACHE',
         'HF_MODULES_CACHE',
         'HF_XET_CACHE',
         'HF_TOKEN_PATH',
@@ -247,6 +255,22 @@ HOST_ONLY_ENV_NAMES = frozenset(
 )
 # The XDG folders, and the toolkit folder the CUDA installer on Windows sets per version (CUDA_PATH_V12_4)
 HOST_ONLY_ENV_PREFIXES = ('XDG_', 'CUDA_PATH_V')
+
+# Admitted tooling/ML prefixes whose path/cache/file/dir-named variables carry host paths, even when new
+# library releases add names not yet listed in HOST_ONLY_ENV_NAMES.
+_HOST_ONLY_TOOL_PREFIXES = (
+    'PYTHON',
+    'UV_',
+    'PIP_',
+    'HF_',
+    'HUGGINGFACE_',
+    'TRANSFORMERS_',
+    'TORCH_',
+    'PYTORCH_',
+    'TIKTOKEN_',
+    'NLTK_',
+)
+_HOST_ONLY_PATH_SUFFIXES = ('_CACHE', '_CACHE_DIR', '_DIR', '_DIRECTORY', '_PATH', '_HOME', '_FILE')
 
 # What the docker CLI itself needs from the engine's environment
 CLI_ENV_NAMES = (
@@ -398,6 +422,32 @@ async def answer_through_cancels(command: Awaitable[CliResult]) -> CliResult:
         raise
 
 
+def masked_said(said: Union[bytes, bytearray], scrub: Callable[[str], str], cut: bool = False) -> str:
+    """
+    What a CLI attached to a starting task passed on, masked from its last ``CONST_SAID_KEPT`` bytes alone.
+
+    The bound keeps the mask's work small on the event loop that also undoes
+    the start, however much the task wrote. When more came, the first line of
+    the kept bytes may be only a part of one, which may hold a part of a value
+    the mask would not know, so it goes. A value of several lines that began
+    before the kept bytes is the engine's mask's (``masked_cut_text``): it
+    masks a head that ends a held value.
+
+    Args:
+        said: What the CLI passed on.
+        scrub: Masks it (``LaunchSpec.scrub``).
+        cut: More came before ``said`` than it holds: its reader kept only the last bytes.
+
+    Returns:
+        The kept text, masked; its caller cuts it to 4000 characters.
+    """
+    cut = cut or len(said) > CONST_SAID_KEPT
+    text = said[-CONST_SAID_KEPT:].decode(errors='replace')
+    if cut:
+        text = text.partition('\n')[2] or f'(one line longer than the last {CONST_SAID_KEPT} bytes kept, not shown)'
+    return scrub(text)
+
+
 async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]) -> bool:
     """
     Remove what a create its CLI's timeout cut short may still make: at once, then for ``CONST_LATE_CREATE_WINDOW``.
@@ -421,8 +471,11 @@ async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]
     deadline = loop.time() + CONST_LATE_CREATE_WINDOW
     failed, last = 0, ''
     while True:
+        # No more than the window: with Python 3.12 the Windows clock ticks every 15.6 ms, and when it has not moved
+        # since the deadline was set, deadline - now can round above the window
+        left = max(min(deadline - loop.time(), CONST_LATE_CREATE_WINDOW), CONST_LATE_CREATE_POLL)
         try:
-            if await remove(max(deadline - loop.time(), CONST_LATE_CREATE_POLL)):
+            if await remove(left):
                 return True
         except Exception as e:
             failed, last = failed + 1, str(e)
@@ -507,7 +560,9 @@ def is_host_only(name: str) -> bool:
         True to keep it out.
     """
     key = name.upper()
-    return key in HOST_ONLY_ENV_NAMES or key.startswith(HOST_ONLY_ENV_PREFIXES)
+    if key in HOST_ONLY_ENV_NAMES or key.startswith(HOST_ONLY_ENV_PREFIXES):
+        return True
+    return key.startswith(_HOST_ONLY_TOOL_PREFIXES) and key.endswith(_HOST_ONLY_PATH_SUFFIXES)
 
 
 def is_cli_name(name: str) -> bool:
@@ -535,6 +590,28 @@ def is_cli_name(name: str) -> bool:
         True if the CLI needs it and the container must not have it.
     """
     return name.upper() in CLI_ENV_NAMES
+
+
+# Variables carrying a host directory path unless explicitly mounted via docker.mounts or k8s.mounts.
+# Kept outside is_host_only so mount validation still accepts them.
+_UNMOUNTED_HOST_PATH_ENV_NAMES = frozenset({'RR_MOCK'})
+
+
+def filter_isolated_task_env(env: Mapping[str, str], *, drop_cli_names: bool = False) -> Dict[str, str]:
+    """
+    Filter ``spec.env`` for an isolated runtime (docker container or k8s pod).
+
+    Drops host-only variables and unmounted host-directory variables (such as ``RR_MOCK``); when a mount
+    names such a variable, the caller puts the container/pod path back via overrides. Docker also drops
+    CLI-owned names.
+    """
+    return {
+        name: value
+        for name, value in env.items()
+        if not is_host_only(name)
+        and name.upper() not in _UNMOUNTED_HOST_PATH_ENV_NAMES
+        and not (drop_cli_names and is_cli_name(name))
+    }
 
 
 def rootless_daemon(info: Mapping[str, Any]) -> bool:
@@ -1402,8 +1479,9 @@ class DockerLauncher(Launcher):
         Returns:
             The container's environment.
         """
-        # docker create gives the CLI's own value to a name it needs itself: none goes in, in any spelling
-        env = {name: value for name, value in spec.env.items() if not is_host_only(name) and not is_cli_name(name)}
+        # docker create gives the CLI's own value to a name it needs itself: none goes in, in any spelling.
+        # Unmounted RR_MOCK carries a host directory path; when mounted via docker.mounts it is added by overrides below.
+        env = filter_isolated_task_env(spec.env, drop_cli_names=True)
         if self.config['models']:
             env['HF_HOME'] = '/models'
         # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
@@ -1613,7 +1691,9 @@ class DockerLauncher(Launcher):
 
         return mounts, overrides
 
-    async def _wait_started(self, container_id: str, process: asyncio.subprocess.Process) -> None:
+    async def _wait_started(
+        self, container_id: str, process: asyncio.subprocess.Process, scrub: Callable[[str], str]
+    ) -> None:
         """
         Poll until the daemon has started the container.
 
@@ -1624,6 +1704,7 @@ class DockerLauncher(Launcher):
         Args:
             container_id: The container.
             process: The attached CLI, to stop polling if it already died.
+            scrub: Masks what the CLI said (``LaunchSpec.scrub``).
 
         Raises:
             DockerError: If the container does not start; with the daemon's reason when the CLI gave up.
@@ -1636,7 +1717,7 @@ class DockerLauncher(Launcher):
                 result.returncode != 0 and 'no such' in (result.stderr + result.stdout).lower()
             ):
                 await process.wait()
-                refusal = await _start_refusal(process)
+                refusal = await _start_refusal(process, scrub)
                 if refusal:
                     raise DockerError(f'Container {container_id[:12]} did not start: {refusal}')
                 return
@@ -1645,7 +1726,7 @@ class DockerLauncher(Launcher):
             if process.returncode is not None:
                 # The daemon's reason, a port already allocated for one, is on the CLI's stderr
                 _, said = await process.communicate()
-                detail = said.decode(errors='replace').strip()[-4000:]
+                detail = masked_said(said, scrub).strip()[-4000:]
                 raise DockerError(f'Container {container_id[:12]} did not start: {detail or "no message"}')
             await asyncio.sleep(0.05)
         raise DockerError(f'Container {container_id[:12]} did not start')
@@ -1748,7 +1829,7 @@ class DockerLauncher(Launcher):
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             try:
                 # Counted looks that each answer slowly would stretch a start without end
-                await asyncio.wait_for(self._wait_started(container_id, process), CONST_CLI_TIMEOUT)
+                await asyncio.wait_for(self._wait_started(container_id, process, spec.scrub), CONST_CLI_TIMEOUT)
                 address = (
                     f'127.0.0.1:{port}'
                     if port
@@ -1761,7 +1842,9 @@ class DockerLauncher(Launcher):
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
             # or the container and its port stay with no launch to give them back
-            rollback = self._roll_back(spec.task_id, process, container_id, port, unanswered=container_id == name)
+            rollback = self._roll_back(
+                spec.task_id, process, container_id, port, unanswered=container_id == name, scrub=spec.scrub
+            )
             await finish_through_cancels(rollback)
             raise
         launch = DockerLaunch(process, address, self._cli, container_id, port, self._server)
@@ -1776,6 +1859,8 @@ class DockerLauncher(Launcher):
         container_id: str,
         port: Optional[int],
         unanswered: bool = False,
+        *,
+        scrub: Callable[[str], str],
     ) -> None:
         """
         Undo a start that failed or was stopped: reap the attached CLI, remove the container, then give the port back.
@@ -1789,6 +1874,7 @@ class DockerLauncher(Launcher):
             container_id: The container, or its name until its create answered; '' when none was made.
             port: The published port, or None.
             unanswered: The create never answered (its CLI's timeout): the daemon may make the container later.
+            scrub: Masks what the task wrote (``LaunchSpec.scrub``).
         """
         # The attached CLI goes with the container: left alone, its pipes stay open
         if process is not None:
@@ -1798,9 +1884,10 @@ class DockerLauncher(Launcher):
                 except ProcessLookupError:
                     pass
             _, said = await process.communicate()
-            # What the task wrote before its start failed: its crash message, for one
+            # What the task wrote before its start was undone: its crash message, for one
             if said:
-                debug(f'[docker] task {task_id} before its start failed: {said.decode(errors="replace")[-4000:]}')
+                written = masked_said(said, scrub)[-4000:]
+                debug(f'[docker] task {task_id} wrote before its start was undone: {written}')
         # The start's own failure is the one to report: what the rollback meets is logged
         if unanswered:
             removed = await remove_made_late(
@@ -1859,7 +1946,7 @@ class DockerLauncher(Launcher):
         return False
 
 
-async def _start_refusal(process: asyncio.subprocess.Process) -> str:
+async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[str], str]) -> str:
     """
     The daemon's refusal to start the container, read from the CLI that has exited; '' when the task ran.
 
@@ -1869,13 +1956,14 @@ async def _start_refusal(process: asyncio.subprocess.Process) -> str:
 
     Args:
         process: The attached CLI, exited.
+        scrub: Masks the refusal (``LaunchSpec.scrub``).
 
     Returns:
-        The refusal's last 4000 characters, or ''.
+        The refusal's last 4000 characters, masked, or ''.
     """
     said = await process.stderr.read()
     if process.returncode == 1 and said.startswith(b'Error response from daemon:'):
-        return said.decode(errors='replace').strip()[-4000:]
+        return masked_said(said, scrub).strip()[-4000:]
     process.stderr = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)
     process.stderr.feed_data(said)
     process.stderr.feed_eof()

@@ -43,11 +43,19 @@ have::
     node = _Node()
     node.beginGlobal()
     assert node.pool.url == 'postgres://localhost/x'
-    assert served.fetches == [('postgres', ())]
+    assert served.fetches == ['postgres']
 
 or, on a class a test does not own, through the fixture that undoes it::
 
     monkeypatch.setattr(type(node), 'server', served)
+
+what a connection allows, which the node checks with ``creds.require``::
+
+    served = StandInServer(
+        {'anthropic': {'apikey': 'k'}},
+        scopes={'anthropic': {'model': ['claude-haiku-4-5']}},
+        names={'anthropic': 'Prod'},
+    )
 
 and the refusal path, with the code a node branches on::
 
@@ -70,7 +78,7 @@ company the first time the contract changed.
 from __future__ import annotations
 
 import threading
-from typing import Any, Dict, Iterable, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Tuple
 
 from ..credentials import Credential, CredentialRefused
 
@@ -89,18 +97,34 @@ class StandInServer:
         grants: Credential type -> the fields to serve for it. A type the test
             did not name is refused, as the server refuses a connection the
             component does not have.
+        scopes: Credential type -> what its connection allows, by setting
+            name (``{'model': ['claude-haiku-4-5']}``). A type with none
+            allows nothing.
+        names: Credential type -> its connection's name; the type itself
+            when absent. The connection is always the person's own (``user``).
+        segments: Credential type -> the scoped settings its node declares one
+            URL path segment (``"segment": true``), as the server names them.
 
     Attributes:
-        fetches: Every ``credentials`` call, as ``(type, scopes)``, in order:
-            a test can assert that the node asked once, in ``beginGlobal``,
-            rather than once per request.
+        fetches: Every ``credentials`` call's type, in order: a test can
+            assert that the node asked once, in ``beginGlobal``, rather than
+            once per request.
     """
 
-    def __init__(self, grants: Mapping[str, Mapping[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        grants: Mapping[str, Mapping[str, Any]] | None = None,
+        scopes: Mapping[str, Mapping[str, Any]] | None = None,
+        names: Mapping[str, str] | None = None,
+        segments: Mapping[str, List[str]] | None = None,
+    ) -> None:
         self._grants: Dict[str, Dict[str, Any]] = {str(name): dict(values) for name, values in (grants or {}).items()}
+        self._scopes: Dict[str, Dict[str, Any]] = {str(name): dict(held) for name, held in (scopes or {}).items()}
+        self._names: Dict[str, str] = {str(kind): str(name) for kind, name in (names or {}).items()}
+        self._segments: Dict[str, List[str]] = {str(kind): list(held) for kind, held in (segments or {}).items()}
         self._refusals: Dict[str, List[Tuple[str, str]]] = {}
         self._lock = threading.Lock()
-        self.fetches: List[Tuple[str, Tuple[str, ...]]] = []
+        self.fetches: List[str] = []
 
     def refuse(self, type: str, code: str, message: str = 'This connection may not be used') -> None:  # noqa: A002 - the node author's word
         """
@@ -124,11 +148,11 @@ class StandInServer:
         with self._lock:
             self._refusals.setdefault(str(type), []).append((str(code), str(message)))
 
-    def credentials(self, type, scopes: Iterable[str] = ()):  # noqa: A002 - the node author's word
+    def credentials(self, type):  # noqa: A002 - the node author's word
         """Serve the grant for ``type``, or raise the next queued refusal."""
         type = str(type)
         with self._lock:
-            self.fetches.append((type, tuple(str(scope) for scope in (scopes or ()))))
+            self.fetches.append(type)
             queued = self._refusals.get(type)
             if queued:
                 code, message = queued.pop(0)
@@ -138,8 +162,17 @@ class StandInServer:
                 # means a binding the server does not know, which is a
                 # different thing and not what a test naming no grant means
                 raise CredentialRefused('the node has no connection of this type in this run', 'unavailable')
-            return Credential({'type': type, 'fields': self._grants[type]})
+            return Credential(
+                {
+                    'type': type,
+                    'fields': self._grants[type],
+                    'scopes': self._scopes.get(type, {}),
+                    'name': self._names.get(type, type),
+                    'level': 'user',
+                    'segments': self._segments.get(type, []),
+                }
+            )
 
-    async def credentials_async(self, type, scopes: Iterable[str] = ()):  # noqa: A002 - the node author's word
+    async def credentials_async(self, type):  # noqa: A002 - the node author's word
         """The asyncio form of :meth:`credentials`."""
-        return self.credentials(type, scopes)
+        return self.credentials(type)

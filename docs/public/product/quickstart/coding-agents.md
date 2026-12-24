@@ -58,9 +58,9 @@ url = "https://api.rocketride.ai/mcp"
 bearer_token_env_var = "ROCKETRIDE_APIKEY"
 ```
 
-To check the connection, ask the agent "Which RocketRide components can I use?" It should call the `list_components` tool and list them.
+To check the connection, ask the agent "Which RocketRide components can I use?" It should call `search`, then `execute_read` with the `list_components` function, and list them.
 
-Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from a connection: add one in Settings > Agent Connections and choose it for the model node, as in [Build your first agent](/quickstart/first-agent).
+Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from a connection: the model node names it in its config (`"connection": "Anthropic"`), and you add a connection by that name in Settings > Agent Connections, as in [Build your first agent](/quickstart/first-agent). `list_integrations` gives each node's standard connection name (`connectionName`) and whether it finds a connection for you.
 
 ## What RocketRide is
 
@@ -271,7 +271,7 @@ The SDKs and the CLI read the same two variables.
 
 ## Component names
 
-Take a pipeline's `provider` values from the MCP `list_components` tool or from the [component reference](/nodes), not from memory. For example, the MCP `validate_pipeline` tool accepts `response_text` as the response component.
+Take a pipeline's `provider` values from the MCP `list_components` function or from the [component reference](/nodes), not from memory. For example, the MCP `validate` function accepts `response_text` as the response component.
 
 ## Machine-readable docs
 

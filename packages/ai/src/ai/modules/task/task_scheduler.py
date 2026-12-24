@@ -39,8 +39,8 @@ disable/remove/pointer-move or schedule pause between ticks always wins, a
 version whose deploy failed never runs (the deployment is marked errored), and
 the artifact is sha256-verified before it runs. Its source must still take a
 schedule (``interfaces.schedule_refusal``: no request source, a listener only
-with a run window); one that no longer does is paused, the publication left
-serving.
+with a run window, nothing that is no source); one that no longer does is
+paused, the publication left serving.
 
 Caller responsibilities:
   • Call scheduler.sync(org_id, deployment) after every mutation
@@ -61,7 +61,7 @@ from rocketlib import debug, error, warning
 
 from ai.account import account
 from ai.account.deployment_backend import DeploymentMoved
-from ai.account.pipe_deploy import listing_of, version_deploy_failed
+from ai.account.pipe_deploy import incomplete_build_of, incomplete_build_refusal, listing_of, version_deploy_failed
 from . import deployment_failures, services_catalog
 from .deploy_events import broadcast_deploy_changed
 from .interfaces import schedule_refusal
@@ -426,6 +426,24 @@ class TaskScheduler:
                 )
                 await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
+            # Nor a seeded version whose files were not all stored, left on the rung from before the door
+            # refused it: the firing is refused and recorded. Only a FAILED build marks the deployment
+            # errored, so it stops retrying: no writer moves a failed build again (a repaired seed is a new
+            # version, which the rung must be moved to), so the mark is never older than what it judged. A
+            # build still 'seeding' may end 'ok' while this tick awaits, and the deployment be re-enabled
+            # on the same version; an errored mark written after that would stop every schedule on a
+            # complete version (the mark checks only the version). So that firing is only refused, and the
+            # next tick reads the build again
+            build = incomplete_build_of(entries, dep['version'])
+            refusal = incomplete_build_refusal(project_id, dep['version'], build)
+            if refusal:
+                await self._record_refusal(entry.key, org_id, dep, refusal)
+                if build != 'failed':
+                    warning(f'[SCHEDULER] {entry.key}: {refusal}; not run this time')
+                    return
+                error(f'[SCHEDULER] {entry.key}: {refusal}; marking errored')
+                await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
+                return
 
             # Load the pointed-at artifact — sha256-verified; a tampered or
             # missing artifact must never run.
@@ -444,7 +462,8 @@ class TaskScheduler:
 
             # The version the pointer names now may have changed the source:
             # a schedule it no longer takes (a request source, a listener's
-            # with no run window) is paused, and the publication keeps serving
+            # with no run window, a component that is no source) is paused, and
+            # the publication keeps serving
             # The source's node as the rail serves it with no caller (the run has none): the public binding
             refusal = await schedule_refusal(
                 pipeline, source_id, services_catalog.lookup_for(None), window=sched.get('ttl')
@@ -505,7 +524,7 @@ class TaskScheduler:
                     return
                 # A run refused for credentials (the unattended run's own
                 # connections) refuses the same way every tick until a person
-                # chooses or fixes a connection: this schedule is paused, with
+                # adds or fixes a connection: this schedule is paused, with
                 # the refusal's own sentence as the reason. The deployment
                 # keeps serving: a caller's run reads the caller's connections
                 await self._record_refusal(entry.key, org_id, dep, str(e))

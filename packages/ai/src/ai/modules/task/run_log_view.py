@@ -52,10 +52,14 @@ line the reader may not see is never shaped by what follows it. Who may read
 a log at all is decided by the log command.
 """
 
+import hashlib
 import json
 import re
-from typing import Any, Dict, List, Optional
+import threading
+from collections import OrderedDict
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
+from rocketride._json_numbers import dumps_json
 from rocketride._log_codec import DELTA_KEY, SegmentDecoder, apply_shallow_delta, shallow_delta
 
 from .run_log_seal import client_chunk, client_record
@@ -170,16 +174,40 @@ def reader_view(event: Any, reader_user_id: str, *, view: str) -> Any:
     return event if served is body else {**event, 'body': served}
 
 
+_STAMPED_USERS_CACHE_MAX = 16
+_STAMPED_USERS_CACHE_MIN_BYTES = 65536
+_STAMPED_USERS_LOCK = threading.Lock()
+_STAMPED_USERS_CACHE: 'OrderedDict[Tuple[int, bytes], FrozenSet[str]]' = OrderedDict()
+
+
 def _stamped_users(data: bytes) -> set:
     """Every stamped user id in stored JSON, unescaped; an empty one (a status with no caller) stamps nobody."""
     users = set()
-    for raw in _USER_ID.findall(data):
+    # Deduplicate raw regex matches before json.loads so 25k identical userIds decode once (R14-C07-05-b2).
+    for raw in set(_USER_ID.findall(data)):
         try:
             user = json.loads(b'"' + raw + b'"')
         except ValueError:
             user = raw.decode('utf-8', 'replace')
         if user:
             users.add(user)
+    return users
+
+
+def _cached_stamped_users(raw: bytes) -> FrozenSet[str]:
+    """Content-addressed bounded LRU cache of stamped users across a whole segment."""
+    key = (len(raw), hashlib.sha256(raw).digest())
+    with _STAMPED_USERS_LOCK:
+        cached = _STAMPED_USERS_CACHE.get(key)
+        if cached is not None:
+            _STAMPED_USERS_CACHE.move_to_end(key)
+            return cached
+    users = frozenset(_stamped_users(raw))
+    with _STAMPED_USERS_LOCK:
+        _STAMPED_USERS_CACHE[key] = users
+        _STAMPED_USERS_CACHE.move_to_end(key)
+        while len(_STAMPED_USERS_CACHE) > _STAMPED_USERS_CACHE_MAX:
+            _STAMPED_USERS_CACHE.popitem(last=False)
     return users
 
 
@@ -194,7 +222,7 @@ def _lines(data: bytes) -> List[bytes]:
 
 def _line(obj: Dict[str, Any], ending: str) -> str:
     """A record as the writer writes it (compact JSON), with the line's own ending."""
-    return json.dumps(obj, separators=(',', ':'), default=str) + ending
+    return dumps_json(obj, separators=(',', ':'), default=str) + ending
 
 
 def reader_view_segment(raw: bytes, start: int, end: int, reader_user_id: str, *, view: str) -> str:
@@ -236,6 +264,13 @@ def reader_view_segment(raw: bytes, start: int, end: int, reader_user_id: str, *
         The chunk to serve, as text.
     """
     full = view == VIEW_FULL
+    # Fast path for single-user large segments: cache the full segment's stamped-user set
+    # by cryptographic content digest so chunked fetches do not re-scan raw[:end] O(K^2)
+    # times from byte 0 (R14-C07-05-b2). If another user appears anywhere in the segment,
+    # fall through to the exact raw[:end] prefix check so chunks before that user still fast-path.
+    if full and len(raw) >= _STAMPED_USERS_CACHE_MIN_BYTES and not (_cached_stamped_users(raw) - {reader_user_id}):
+        return client_chunk(raw[start:end].decode('utf-8'))
+
     head = raw[:end]
     # The stored bytes, masked as a client is served them (client_chunk), only to a reader who may see every line:
     # an own-lines reader is never served a line without their stamp, which this path would serve unread

@@ -52,8 +52,15 @@
 # is how a request reaches it (``tool`` for a source that hosts tools or is
 # one, else ``data``); ``lanes`` are the lanes it declares on ``_source``.
 # The same kind decides what takes a schedule or a run-now
-# (``schedule_refusal``): never a request source, and a listener's schedule
-# only with a run window.
+# (``schedule_refusal``): never a request source, a listener's schedule only
+# with a run window, and never a component that is no source at all.
+#
+# PERMISSION. ``pipe_permission`` answers the most a pipeline can do: the
+# most permissive ``permission`` among its nodes (``read`` < ``write`` <
+# ``destructive``), each the most its node can do with any settings. A node
+# that declares none, one the catalog does not know or does not serve the
+# caller, and a node a user published count as ``destructive``: nothing runs
+# unasked by mistake, and a publisher cannot mark a deleting node read.
 #
 # PURE MODULE: the catalog lookup is injected so the derivation is testable
 # without a server and reusable from any door.
@@ -88,6 +95,15 @@ SOURCE_KINDS = ('request', 'listener', 'scan')
 
 #: The kind of a source whose service declares none (it reads on its own).
 CONST_DEFAULT_SOURCE_KIND = 'scan'
+
+#: What a node can do, least to most permissive: a pipeline takes the most of its nodes'.
+PERMISSIONS = ('read', 'write', 'destructive')
+
+#: The permission of a node that declares none, is unknown, or was published by a user.
+CONST_UNDECLARED_PERMISSION = 'destructive'
+
+#: The provider of a canvas note: the canvas saves a note as a component, and it runs nothing.
+CONST_NOTE_PROVIDER = 'annotation'
 
 
 # ==== The derivation ===========================================================
@@ -190,12 +206,13 @@ async def pipe_interfaces(
 
 def source_kind(entry: Optional[Mapping[str, Any]]) -> str:
     """
-    How work reaches a source, as its service declares it: the ONE rule for what a source is.
+    How work reaches a source, as its service declares it: the ONE rule for a source's kind.
 
-    ``request`` (its callers start it: webhook, chat, dropper, tools, the
-    Pipeline Tool), ``listener`` (it waits for messages of its own: Telegram,
-    Discord) or ``scan`` (it reads on its own and finishes). What takes a
-    schedule or a run-now is decided from it (``schedule_refusal``).
+    ``request`` (its work arrives as calls: webhook, chat, dropper, tools, and
+    the Pipeline Tool, which an agent calls), ``listener`` (it waits for
+    messages of its own: Telegram, Discord) or ``scan`` (it reads on its own
+    and finishes). What takes a schedule or a run-now is decided from it
+    (``schedule_refusal``).
 
     Args:
         entry: The catalog entry for the source's provider, or None.
@@ -203,7 +220,8 @@ def source_kind(entry: Optional[Mapping[str, Any]]) -> str:
     Returns:
         The declared ``sourceKind``; ``scan`` for an unknown provider, a
         service that declares none, or a value the engine would refuse, so a
-        custom node stays schedulable.
+        custom source stays schedulable (whether the component is a source at
+        all is ``_declares_source``'s answer).
     """
     # Step 1: the service's own declaration, when it is one of the kinds
     if isinstance(entry, Mapping):
@@ -213,6 +231,36 @@ def source_kind(entry: Optional[Mapping[str, Any]]) -> str:
 
     # Step 2: anything else reads on its own
     return CONST_DEFAULT_SOURCE_KIND
+
+
+def _declares_source(component: Mapping[str, Any], entry: Mapping[str, Any]) -> bool:
+    """
+    Whether anything calls a component of a known provider a source, for what may take a schedule or a run-now.
+
+    Wider than the ``source`` classType word the interface map reads: Azure
+    and SharePoint carry no classType at all, and say what they are by their
+    ``sourceKind`` and their ``_source`` lanes. The pipeline's own mark
+    (``config.mode``) counts in any letter case, as the engine reads it.
+
+    Not whether a run can START from the component. No run can from the
+    Pipeline Tool (a filter: an agent's calls enter it), but it declares a
+    ``sourceKind``, so ``schedule_refusal`` judges it by that kind and it
+    gets the request source's sentence, not "is not a source".
+
+    Args:
+        component: One entry of the pipeline's ``components``.
+        entry: The catalog entry for its provider.
+
+    Returns:
+        True when the service or the pipeline calls it a source.
+    """
+    if CONST_SOURCE_CLASS_TYPE in _class_types(entry) or entry.get('sourceKind') in SOURCE_KINDS:
+        return True
+    lanes = entry.get('lanes')
+    if isinstance(lanes, Mapping) and '_source' in lanes:
+        return True
+    config = component.get('config')
+    return isinstance(config, Mapping) and str(config.get('mode')).lower() == 'source'
 
 
 async def schedule_refusal(
@@ -232,9 +280,10 @@ async def schedule_refusal(
     schedule nor a run-now; a ``listener`` source never finishes by itself,
     so a schedule of it needs a run window (without one the run never ends
     and the overlap guard skips every later firing), while a run-now of it
-    runs until it is stopped. A ``scan`` source takes both. A source the
-    pipeline does not contain, or whose provider the catalog does not know,
-    is a ``scan``.
+    runs until it is stopped. A ``scan`` source takes both. A component of
+    a known provider that nothing calls a source (``_declares_source``)
+    takes neither. A source the pipeline does not contain, or
+    whose provider the catalog does not know, is a ``scan``.
 
     Args:
         pipeline: The deployed artifact (its ``components`` are read).
@@ -253,14 +302,19 @@ async def schedule_refusal(
         None,
     )
     provider = str(component.get('provider') or '') if component is not None else ''
-    kind = source_kind(await lookup(provider)) if provider else CONST_DEFAULT_SOURCE_KIND
+    entry = await lookup(provider) if provider else None
+    kind = source_kind(entry)
     name = str(component.get('name') or source_id) if component is not None else str(source_id)
 
-    # Step 2: a request source's callers start it; nothing runs at fire time
+    # Step 2: a node the catalog knows and nothing calls a source takes neither
+    if component is not None and isinstance(entry, Mapping) and not _declares_source(component, entry):
+        return f'"{name}" is not a source: only a source takes a schedule or a run-now'
+
+    # Step 3: a request source's callers start it; nothing runs at fire time
     if kind == 'request':
         return f'"{name}" is a request source: its callers start it, so it takes no schedule or run-now'
 
-    # Step 3: a listener's schedule ends only when its window closes
+    # Step 4: a listener's schedule ends only when its window closes
     if kind == 'listener' and not run_now and not window:
         return f'"{name}" is a listener source: it runs until its run window closes, so its schedule needs a run window'
     return None
@@ -385,3 +439,56 @@ async def pipe_sources(
         }
 
     return sources
+
+
+def node_permission(provider: str, entry: Optional[Mapping[str, Any]]) -> str:
+    """
+    The most one node can do with any settings, as its service declares it.
+
+    Args:
+        provider: The component's ``provider``.
+        entry: The catalog entry for the provider, or None when unknown or not served to the caller.
+
+    Returns:
+        The declared ``permission``; ``destructive`` for a node outside
+        ``PLATFORM_NAMESPACE`` (a user-published or bare-named node), an unknown
+        provider, a service that declares none, or a value the engine would
+        refuse.
+    """
+    from ai.account.node_deploy import PLATFORM_NAMESPACE
+
+    # Step 1: a published node's own mark is its author's word, never trusted;
+    # every shipped node carries the full rocketride.<name> provider (#4484)
+    namespace, sep, _ = str(provider).partition('.')
+    if not sep or namespace != PLATFORM_NAMESPACE:
+        return CONST_UNDECLARED_PERMISSION
+
+    # Step 2: the service's own declaration, when it is one of the values
+    if isinstance(entry, Mapping):
+        permission = entry.get('permission')
+        if permission in PERMISSIONS:
+            return permission
+    return CONST_UNDECLARED_PERMISSION
+
+
+async def pipe_permission(pipeline: Mapping[str, Any], lookup: CatalogLookup) -> str:
+    """
+    The most one pipeline spec can do: the most permissive of its nodes' permissions.
+
+    Args:
+        pipeline: The pipeline spec: its ``components`` list is read, nothing else.
+        lookup: One async catalog lookup, provider -> entry.
+
+    Returns:
+        ``read``, ``write`` or ``destructive`` (:func:`node_permission` per component). A canvas note
+        the catalog does not know is left out; a component without a provider counts as an unknown node,
+        and a spec with no other components as ``destructive``.
+    """
+    permissions: List[str] = []
+    for component in pipeline.get('components') or []:
+        provider = str(component.get('provider') or '') if isinstance(component, Mapping) else ''
+        entry = await lookup(provider) if provider else None
+        if entry is None and provider == CONST_NOTE_PROVIDER:
+            continue
+        permissions.append(node_permission(provider, entry))
+    return max(permissions, key=PERMISSIONS.index, default=CONST_UNDECLARED_PERMISSION)

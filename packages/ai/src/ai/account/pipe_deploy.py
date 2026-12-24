@@ -26,7 +26,7 @@ Published rungs: the publications of one address that serve one caller.
 ``resolve_pins(kind, ...)`` is THE published-rung resolver (plan 3.2, 10.1).
 Given the request's account and an address ``developerId.pipelineId[.source]``
 it finds the publish rows the caller may resolve, in the fixed precedence
-after ``@spec`` (which is a live-control lookup, not a publication):
+(a pipeline the caller sent is a live control on ``@me``, not a publication):
 
 - ``@me``: the caller's personal deployment, the ``=user/<uid>`` audience;
 - ``@team``: the publication of the FIRST team in the caller's TEAM ORDER
@@ -103,6 +103,7 @@ class PublishRow:
         state: The binding lifecycle state (``enabled``/``disabled``/...).
         artifact_state: The pointed-at deployment's review state.
         billing_team_id: The row's billing stamp ('' when it carries none).
+        artifact_build: The pointed-at version's build status ('' when it records none; ``build_incomplete``).
     """
 
     kind: str
@@ -113,6 +114,7 @@ class PublishRow:
     state: str
     artifact_state: str
     billing_team_id: str = ''
+    artifact_build: str = ''
 
 
 @dataclass(frozen=True)
@@ -209,6 +211,83 @@ def version_deploy_failed(entries: Sequence[Dict[str, Any]], version: int) -> bo
         when it has another state or the registry does not list it.
     """
     return any(int(entry.get('version', 0)) == int(version) and entry.get('state') == 'failed' for entry in entries)
+
+
+def build_status_of(entry: Dict[str, Any]) -> str:
+    """
+    The build status one registry entry records (``metadata.build.status``), '' when it records none.
+
+    A version the platform seeded is born 'ready' and records its build (``seed_nodes.seed_node``):
+    'seeding' while its files are written, 'ok' once all are, 'failed' when a write failed. A version
+    uploaded through the deploy door records none.
+
+    Args:
+        entry: A registry entry (``deployments_versions``).
+
+    Returns:
+        The status, or ''.
+    """
+    metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+    return str(build.get('status') or '')
+
+
+def build_incomplete(build_status: str) -> bool:
+    """
+    Whether a recorded build status says the version's files were not all stored.
+
+    A version whose build did not end 'ok' (a seed that stopped or failed) has no package for a run
+    to download, whatever its review state says. A version that records no build ('') is complete.
+
+    Args:
+        build_status: Its build status (``build_status_of``, or a publish row's ``artifactBuild``).
+
+    Returns:
+        True when a build is recorded and it is not 'ok'.
+    """
+    return bool(build_status) and build_status != 'ok'
+
+
+def incomplete_build_of(entries: Sequence[Dict[str, Any]], version: int) -> str:
+    """
+    The build status of the pipe or node version ``entries`` lists, when it is incomplete (``build_incomplete``).
+
+    What a door, a pinned call, a scheduled firing and a run-now check beside ``version_deploy_failed``: a
+    seeded version whose files were not all stored is served and run by no rung either. An app version is
+    left out: its build is the app door's and its serving gate's.
+
+    Args:
+        entries: The project's registry entries (``deployments_versions``).
+        version: The registry version asked about.
+
+    Returns:
+        Its build status ('seeding', 'failed', ...), or '' when it is complete, an app, or not listed.
+    """
+    entry = next((e for e in entries if int(e.get('version', 0)) == int(version)), None)
+    if entry is None or str(entry.get('kind') or 'pipe') not in ('pipe', 'node'):
+        return ''
+    status = build_status_of(entry)
+    return status if build_incomplete(status) else ''
+
+
+def incomplete_build_refusal(project_id: str, version: int, build_status: str) -> str:
+    """
+    Why a pipe or node version cannot be pointed at for its build (``build_incomplete``), or '' when it can.
+
+    Args:
+        project_id: The registry name.
+        version: The registry version.
+        build_status: Its build status (``build_status_of``, or a publish row's ``artifactBuild``).
+
+    Returns:
+        The refusal, or ''.
+    """
+    if not build_incomplete(build_status):
+        return ''
+    return (
+        f'Version {version} of {project_id} is not complete (build {build_status!r}): '
+        'its files were not all stored, so the store cannot serve it'
+    )
 
 
 # ==== Caller facts =============================================================
@@ -370,6 +449,7 @@ async def publish_rows(
                 state=str(pub.get('state') or ''),
                 artifact_state=str(pub.get('artifactState') or DEFAULT_REVIEW_STATE),
                 billing_team_id=str(pub.get('billingTeamId') or ''),
+                artifact_build=str(pub.get('artifactBuild') or ''),
             )
         )
     return rows
@@ -379,13 +459,19 @@ async def publish_rows(
 
 
 def _serving_pin(rows: Sequence[PublishRow], kind: str, rung: str, slot: str) -> Optional[Pin]:
-    """The first serving row of ``kind`` in ``slot`` as a pin, or None."""
+    """
+    The first serving row of ``kind`` in ``slot`` as a pin, or None.
+
+    A seeded version whose files were not all stored (``build_incomplete``) serves no rung.
+    """
     from ai.modules.task.task_control import DeploymentRef
 
     for row in rows:
         if row.slot != slot or row.kind != kind:
             continue
         if pipe_serving_block_of(row.state, row.artifact_state, public=rung == 'public'):
+            continue
+        if build_incomplete(row.artifact_build):
             continue
         return Pin(
             rung=rung,
@@ -457,12 +543,18 @@ async def resolve_pins(
     own_namespace = bool(developer_id) and parsed.developer_id == developer_id and bool(org_id)
     pins: List[Pin] = []
 
-    # Step 2: @me, then @team in the probe order, then @org: the caller's own org
+    # Step 2: @me, then @team in the probe order, then @org: the caller's own org.
+    # When @public is also requested for the caller's own namespace, include it
+    # in the same publish_rows call so we never read the same meta/rows twice.
     org_slot = org_audience(org_id) if org_id and 'org' in rungs else ''
+    public_checked = False
     if own_namespace and ('me' in rungs or probe or org_slot):
         me_slot = user_audience(user_id) if user_id and 'me' in rungs else ''
         slots = ([me_slot] if me_slot else []) + [team_audience(team_id) for team_id in probe]
         slots += [org_slot] if org_slot else []
+        if 'public' in rungs:
+            slots.append(PUBLIC_AUDIENCE)
+            public_checked = True
         rows = await publish_rows(account, org_id, pipe_name, slots, kind)
         if me_slot:
             pin = _serving_pin(rows, kind, 'me', me_slot)
@@ -477,9 +569,13 @@ async def resolve_pins(
             pin = _serving_pin(rows, kind, 'org', org_slot)
             if pin is not None:
                 pins.append(pin)
+        if public_checked:
+            pin = _serving_pin(rows, kind, 'public', PUBLIC_AUDIENCE)
+            if pin is not None:
+                pins.append(pin)
 
-    # Step 3: @public, the publisher's store publication
-    if 'public' not in rungs:
+    # Step 3: @public, the publisher's store publication (only when not already read in Step 2)
+    if 'public' not in rungs or public_checked:
         return Pins(address=parsed, pins=tuple(pins))
     publisher_org = org_id if own_namespace else await account.get_org_of_developer_id(parsed.developer_id)
     if publisher_org:
@@ -593,7 +689,8 @@ def pipe_catalog_row(pipe_name: str, entry: Dict[str, Any]) -> Optional[Dict[str
     stay on ``metadata.manifest.billing`` for the approve path); ``icon``
     and ``readme`` are the version's immutable URLs built by the one builder
     every kind uses (``app_deploy.artifact_file_url``), absent when
-    undeclared.
+    undeclared. ``uses`` is the version's record of what it uses
+    (``connection_uses.recorded_uses``), absent when it records none.
 
     Args:
         pipe_name: The registry name ``developerId.pipeId``.
@@ -604,6 +701,7 @@ def pipe_catalog_row(pipe_name: str, entry: Dict[str, Any]) -> Optional[Dict[str
     """
     from ai.account.app_deploy import artifact_file_url, namespace_of
     from ai.account.pipe_bundle import is_listed
+    from ai.modules.task.connection_uses import recorded_uses
 
     metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
     manifest = metadata.get('manifest')
@@ -631,6 +729,10 @@ def pipe_catalog_row(pipe_name: str, entry: Dict[str, Any]) -> Optional[Dict[str
         url = artifact_file_url('pipe', pipe_name, version, manifest.get(key))
         if url:
             row[key] = url
+    # What the version uses, when it records it: absent for a version that records nothing
+    uses = recorded_uses(entry)
+    if uses is not None:
+        row['uses'] = uses
     return row
 
 
@@ -638,6 +740,9 @@ def pipe_catalog_row(pipe_name: str, entry: Dict[str, Any]) -> Optional[Dict[str
 
 #: The snapshot fields a store search matches, beside the registry name.
 _SEARCHED_SNAPSHOT_KEYS = ('name', 'description', 'tagline')
+
+#: What a picker entry shows of a version's store manifest (:func:`_picker_entry`).
+_DISPLAY_KEYS = (*_SEARCHED_SNAPSHOT_KEYS, 'icon', 'readme')
 
 
 def _name_of(row: Dict[str, Any]) -> str:
@@ -652,7 +757,8 @@ def _picker_entry(row: Dict[str, Any], rung: str, team_name: str = '') -> Dict[s
     The catalog's entry shape (``id``, ``name``, ``publisher``,
     ``description``) with ``kind: 'pipe'``, the address in ``pipe`` and the
     rung that answers the caller for it; ``teamId``/``teamName`` on a
-    ``@team`` entry. The display facts come from the row's snapshot; a row
+    ``@team`` entry. The display facts come from the row's snapshot, which the
+    walks fill from the served version (:func:`_with_served_facts`); a row
     without a name shows its registry name. What the About of a pipe shows
     rides along when the snapshot declares it: ``tagline``, and ``icon`` and
     ``readme`` as the version's immutable URLs (``app_deploy.artifact_file_url``,
@@ -744,10 +850,87 @@ def _in_scope(endpoints: Optional[List[str]], pipe_name: str) -> bool:
 
 
 def _serves(row: Dict[str, Any], public: bool) -> bool:
-    """Whether one publish row serves: an int version past the pipe serving gate."""
+    """Whether one publish row serves: an int version past the pipe serving gate, its files all stored."""
     state = str(row.get('state') or '')
     artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
+    if build_incomplete(str(row.get('artifactBuild') or '')):
+        return False
     return isinstance(row.get('version'), int) and not pipe_serving_block_of(state, artifact_state, public)
+
+
+def _own_slots(account_info: 'AccountInfo') -> List[Tuple[str, str, str]]:
+    """
+    The caller's own published slots in the ladder's order, as ``(rung, audience, team id)``.
+
+    ``@me``, then each team of ``teams_to_probe`` (a scoped key's frozen team
+    only), then the org's ``@org``; nothing for a caller with no org.
+    """
+    org_id, _ = _org_of(account_info)
+    if not org_id:
+        return []
+    user_id = str(getattr(account_info, 'userId', '') or '')
+    slots = [('me', user_audience(user_id), '')] if user_id else []
+    slots += [('team', team_audience(t), t) for t in teams_to_probe(account_info)]
+    slots.append(('org', org_audience(org_id), ''))
+    return slots
+
+
+def search_audiences(account_info: 'AccountInfo') -> List[str]:
+    """
+    Every audience whose pipes the caller may find in a search: their own slots, then ``@public``.
+
+    The slots the resolver reads for this caller (:func:`resolve_pins`), so a
+    search never covers an audience a run could not resolve. Taken from the
+    session alone; a request has no say in it.
+
+    Raises:
+        PermissionError: Unauthenticated.
+    """
+    if account_info is None:
+        raise PermissionError('Not authenticated')
+    return [slot for _, slot, _ in _own_slots(account_info)] + [PUBLIC_AUDIENCE]
+
+
+async def _with_served_facts(account: Any, rows: List[Dict[str, Any]], org_id: str) -> List[Dict[str, Any]]:
+    """
+    The rows, each with the display facts of the version it serves NOW in place of the ones stored beside it.
+
+    A publish row keeps the name its pipe had at the first deploy to the
+    rung; moving the rung to another version leaves it. What a listing shows
+    is the served version's own record, read from the registry in one call as
+    the Catalog reads it (:func:`catalog_pipe_entries`): its store manifest,
+    else its pipeline name. A row whose version the registry does not answer
+    for keeps its stored facts, and so does every row when the registry
+    cannot be read: a listing never loses an entry to this read.
+
+    Args:
+        account: The account singleton.
+        rows: Serving publish rows of pipes.
+        org_id: The org of a row that names none.
+
+    Returns:
+        The rows in their order, copies where the facts changed.
+    """
+    wanted = [(str(row.get('orgId') or org_id), _name_of(row), int(row['version'])) for row in rows]
+    if not wanted:
+        return rows
+    try:
+        versions = await account.deployments_version_entries(wanted)
+    except Exception as exc:
+        debug(f'[pipe_deploy] picker: the registry could not be read, so the stored names are shown: {exc}')
+        return rows
+    out: List[Dict[str, Any]] = []
+    for row, named in zip(rows, wanted):
+        version = versions.get(named)
+        if not isinstance(version, dict):
+            out.append(row)
+            continue
+        metadata = version.get('metadata') if isinstance(version.get('metadata'), dict) else {}
+        manifest = metadata.get('manifest') if isinstance(metadata.get('manifest'), dict) else {}
+        facts = {key: manifest[key] for key in _DISPLAY_KEYS if manifest.get(key)}
+        facts.setdefault('name', str(version.get('pipelineName') or ''))
+        out.append({**row, 'snapshot': facts})
+    return out
 
 
 async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> List[Dict[str, Any]]:
@@ -763,7 +946,8 @@ async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> Li
     org never are (user and team keys are global ids on the DB edition); a
     key's ``endpoints`` scope drops the pipes it may not call. ``@public`` is
     NOT walked here: the store is a search (:func:`search_public_pipes`),
-    never a listing (plan 3.6). One read of the publish table.
+    never a listing (plan 3.6). One read of the publish table and one of the
+    registry, for what each served version says of itself.
 
     Args:
         account: The account singleton.
@@ -777,24 +961,19 @@ async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> Li
         PermissionError: Unauthenticated.
         Exception: A failing store, propagated (never read as "no pipes").
     """
+    from ai.account.app_deploy import stamp_publisher_names
+
     if account_info is None:
         raise PermissionError('Not authenticated')
-    org_id, _ = _org_of(account_info)
-    if not org_id:
+    slots = _own_slots(account_info)
+    if not slots:
         return []
-    user_id = str(getattr(account_info, 'userId', '') or '')
-    probe = teams_to_probe(account_info)
+    org_id, _ = _org_of(account_info)
     endpoints = getattr(account_info, 'endpoints', None)
     org = getattr(account_info, 'organization', None) or {}
     team_names = {str(t.get('id')): str(t.get('name') or '') for t in org.get('teams') or [] if t.get('id')}
 
     # Step 1: the caller's own slots, in the ladder's order, read once
-    slots: List[Tuple[str, str, str]] = ([('me', user_audience(user_id), '')] if user_id else []) + [
-        ('team', team_audience(t), t) for t in probe
-    ]
-    slots.append(('org', org_audience(org_id), ''))
-    if not slots:
-        return []
     rows = await account.publish_list(org_id, 'pipe', [audience_fields(slot) for _, slot, _ in slots])
 
     # Step 2: the serving rows of this org, by slot
@@ -807,6 +986,7 @@ async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> Li
     # Step 3: each pipe at the first rung that holds it
     out: List[Dict[str, Any]] = []
     seen: set = set()
+    groups: List[Tuple[str, str, List[Dict[str, Any]]]] = []
     for rung, slot, team_id in slots:
         group: List[Dict[str, Any]] = []
         for row in by_slot.get(slot, []):
@@ -814,8 +994,16 @@ async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> Li
             if not pipe_name or pipe_name in seen or not _in_scope(endpoints, pipe_name):
                 continue
             seen.add(pipe_name)
-            group.append(_picker_entry(row, rung, team_names.get(team_id, '')))
-        out.extend(sorted(group, key=lambda e: (e['name'].lower(), e['id'])))
+            group.append(row)
+        groups.append((rung, team_id, group))
+
+    # Step 4: the listed rows with the facts of the version each serves, read once, every group by display name
+    listed = [row for _rung, _team, group in groups for row in group]
+    served = iter(await _with_served_facts(account, listed, org_id))
+    for rung, team_id, group in groups:
+        entries = [_picker_entry(next(served), rung, team_names.get(team_id, '')) for _row in group]
+        out.extend(sorted(entries, key=lambda e: (e['name'].lower(), e['id'])))
+    await stamp_publisher_names(account, [(entry, org_id) for entry in out])
     return await stamp_costs(account, out)
 
 
@@ -843,6 +1031,8 @@ async def search_public_pipes(account: Any, account_info: 'AccountInfo', search:
         ValueError: A blank search term.
         Exception: A failing store, propagated.
     """
+    from ai.account.app_deploy import stamp_publisher_names
+
     if account_info is None:
         raise PermissionError('Not authenticated')
     needle = (search or '').strip().lower()
@@ -854,20 +1044,27 @@ async def search_public_pipes(account: Any, account_info: 'AccountInfo', search:
     # Step 1: the store's public pipe rows
     rows = await account.publish_list(org_id, 'pipe', [audience_fields(PUBLIC_AUDIENCE)])
 
-    # Step 2: the serving rows that match, once per pipe
-    out: List[Dict[str, Any]] = []
+    # Step 2: the serving rows a caller may call, with the facts of the version each serves, read once, each with its
+    # publishing organization
+    serving = [
+        row for row in rows if _name_of(row) and _serves(row, public=True) and _in_scope(endpoints, _name_of(row))
+    ]
+    out: List[Tuple[Dict[str, Any], str]] = []
     seen: set = set()
-    for row in rows:
+
+    # Step 3: the ones that match, once per pipe
+    for row in await _with_served_facts(account, serving, org_id):
         pipe_name = _name_of(row)
-        if not pipe_name or pipe_name in seen or not _serves(row, public=True):
+        if pipe_name in seen:
             continue
         snapshot = row.get('snapshot') if isinstance(row.get('snapshot'), dict) else {}
         haystack = [pipe_name] + [str(snapshot.get(key) or '') for key in _SEARCHED_SNAPSHOT_KEYS]
-        if not any(needle in text.lower() for text in haystack) or not _in_scope(endpoints, pipe_name):
+        if not any(needle in text.lower() for text in haystack):
             continue
         seen.add(pipe_name)
-        out.append(_picker_entry(row, 'public'))
-    return await stamp_costs(account, sorted(out, key=lambda e: (e['name'].lower(), e['id'])))
+        out.append((_picker_entry(row, 'public'), str(row.get('orgId') or org_id)))
+    await stamp_publisher_names(account, out)
+    return await stamp_costs(account, sorted((entry for entry, _ in out), key=lambda e: (e['name'].lower(), e['id'])))
 
 
 # ==== The Catalog and the desktop (plan 9.1, Step 6b.4) ========================
@@ -949,26 +1146,57 @@ async def _version_entry(account: Any, org_id: str, pipe_name: str, version: int
     return None
 
 
-async def reachable_pipe_entry(account: Any, account_info: 'AccountInfo', address: str) -> Optional[Dict[str, Any]]:
+async def version_readme_refusal(account: Any, org_id: str, pipe_name: str, version: int) -> Optional[str]:
+    """
+    Why pointing an audience at a stored pipe version would put it live without a real README, or None (plan 5).
+
+    The README rule (``pipe_bundle.readme_refusal``) for a version already in
+    the registry, read from its stored content. A node's version, or one the
+    registry doesn't hold, is left to the deploy's own checks.
+
+    Args:
+        account: The account singleton.
+        org_id: The publisher's org.
+        pipe_name: The registry name ``developerId.pipeId``.
+        version: The version being pointed at.
+
+    Returns:
+        The refusal, or None.
+    """
+    from ai.account.pipe_bundle import readme_refusal, stored_readme
+
+    entry = await _version_entry(account, org_id, pipe_name, version)
+    if entry is None or str(entry.get('kind') or 'pipe') != 'pipe':
+        return None
+    return readme_refusal(*await stored_readme(org_id, entry))
+
+
+async def reachable_pipe_entry(
+    account: Any, account_info: 'AccountInfo', address: str, audience: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     """
     The Catalog entry of ``address`` as it serves this caller now, or None when nothing serves it to them.
 
-    The desktop's gate and its tiles (plan 9.1): ``address`` must be a
-    registry name ``developerId.pipeId`` (a source address names no tile);
-    the ONE resolver (:func:`resolve_pins`) picks the rung and the version
-    that answer the caller, and that version must be listed. The caller's
-    own faults (the grammar, the key's scope, no session) are a None; a
-    storage failure raises, so a pipe is never refused as unknown because
-    the database was down.
+    The desktop's gate and its tiles (plan 9.1), and the search re-check:
+    ``address`` must be a registry name ``developerId.pipeId`` (a source
+    address names no tile); the ONE resolver (:func:`resolve_pins`) picks the
+    rung and the version that answer the caller, and that version must be
+    listed. The caller's own faults (the grammar, the key's scope, no session)
+    are a None; a storage failure raises, so a pipe is never refused as
+    unknown because the database was down.
 
     Args:
         account: The account singleton.
         account_info: The caller.
         address: The registry name.
+        audience: When given, the publication that answers must be the one at
+            this audience (a search hit indexed under another audience
+            describes a version that would not run).
 
     Returns:
         The entry (:func:`pipe_catalog_entry`), or None.
     """
+    from ai.account.app_deploy import stamp_publisher_names
     from ai.modules.task.address import validate_pipe_name
     from ai.modules.task.types import TaskError
 
@@ -978,12 +1206,15 @@ async def reachable_pipe_entry(account: Any, account_info: 'AccountInfo', addres
         pin = (await resolve_pins('pipe', account_info, address)).first
     except (TaskError, PermissionError):
         return None
-    if pin is None:
+    if pin is None or (audience is not None and pin.deployment.team_id != audience):
         return None
 
-    # Step 2: the listing of the version that answers
+    # Step 2: the listing of the version that answers, its publisher by name
     entry = await _version_entry(account, pin.deployment.org_id, address, pin.version)
-    return pipe_catalog_entry(address, entry, pin.rung)
+    listed = pipe_catalog_entry(address, entry, pin.rung)
+    if listed is not None:
+        await stamp_publisher_names(account, [(listed, pin.deployment.org_id)])
+    return listed
 
 
 async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> List[Dict[str, Any]]:
@@ -1000,7 +1231,10 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
     listed pipe opens in the one host app. The registry is read once for the
     whole listing (``deployments_version_entries``): a version it does
     not hold is left off, and a registry that cannot be read leaves the
-    agents off (logged), as an app whose artifact cannot be read is.
+    agents off (logged), as an app whose artifact cannot be read is. Each
+    entry names its publisher by its organization's name too
+    (``publisherName``, ``app_deploy.stamp_publisher_names``), as every
+    listing of an agent does: the pickers and one agent's entry.
 
     Args:
         account: The account singleton.
@@ -1013,17 +1247,51 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
         PermissionError: Unauthenticated.
         Exception: A failing publish table, propagated (never read as "no pipes").
     """
-    # Step 1: the caller's own rungs, then the store's rows
-    own = await own_pipe_publications(account, account_info)
-    org_id, _ = _org_of(account_info)
-    endpoints = getattr(account_info, 'endpoints', None)
-    public = await account.publish_list(org_id, 'pipe', [audience_fields(PUBLIC_AUDIENCE)])
+    from ai.account.app_deploy import stamp_publisher_names
 
-    # Step 2: each pipe once, at the rung that answers it. A stray duplicate
-    # public row goes to the lowest publisher org, the app walk's tie rule
-    picks: List[Tuple[str, str, int, str]] = [(e['pipe'], org_id, int(e['version']), e['rung']) for e in own]
-    seen = {pick[0] for pick in picks}
-    for row in sorted(public, key=lambda r: str(r.get('orgId') or '')):
+    if account_info is None:
+        raise PermissionError('Not authenticated')
+    org_id, _ = _org_of(account_info)
+    user_id = str(getattr(account_info, 'userId', '') or '')
+    probe = teams_to_probe(account_info)
+    endpoints = getattr(account_info, 'endpoints', None)
+
+    # Step 1: caller's own rungs + the store's @public rung in one publish_list read
+    slots: List[Tuple[str, str]] = []
+    if org_id:
+        if user_id:
+            slots.append(('me', user_audience(user_id)))
+        slots.extend(('team', team_audience(t)) for t in probe)
+        slots.append(('org', org_audience(org_id)))
+    audiences = [audience_fields(slot) for _, slot in slots] + [audience_fields(PUBLIC_AUDIENCE)]
+    rows = await account.publish_list(org_id, 'pipe', audiences)
+
+    # Step 2: each pipe once, at the rung that answers it — own rungs in ladder
+    # order first, then @public (tie-broken on lowest publisher org).
+    own_by_slot: Dict[str, List[Dict[str, Any]]] = {}
+    public_rows: List[Dict[str, Any]] = []
+    for row in rows:
+        slot = _slot_of(row)
+        if slot == PUBLIC_AUDIENCE:
+            public_rows.append(row)
+        elif org_id and str(row.get('orgId') or org_id) == org_id and _serves(row, public=False):
+            own_by_slot.setdefault(slot, []).append(row)
+
+    picks: List[Tuple[str, str, int, str]] = []
+    seen: set = set()
+    for rung, slot in slots:
+        group: List[Tuple[str, str, int, str, str]] = []
+        for row in own_by_slot.get(slot, []):
+            pipe_name = _name_of(row)
+            if not pipe_name or pipe_name in seen or not _in_scope(endpoints, pipe_name):
+                continue
+            seen.add(pipe_name)
+            snap = row.get('snapshot') if isinstance(row.get('snapshot'), dict) else {}
+            display = str(snap.get('name') or pipe_name)
+            group.append((pipe_name, org_id, int(row['version']), rung, display))
+        group.sort(key=lambda g: (g[4].lower(), g[0]))
+        picks.extend((p, o, v, r) for p, o, v, r, _ in group)
+    for row in sorted(public_rows, key=lambda r: str(r.get('orgId') or '')):
         pipe_name = _name_of(row)
         if not pipe_name or pipe_name in seen or not _serves(row, public=True):
             continue
@@ -1041,13 +1309,32 @@ async def catalog_pipe_entries(account: Any, account_info: 'AccountInfo') -> Lis
         entries = {}
 
     # Step 4: each listed version as its entry; one the registry does not hold is unlisted
-    out: List[Dict[str, Any]] = []
+    out: List[Tuple[Dict[str, Any], str]] = []
     for pipe_name, publisher_org, version, rung in picks:
         listed = pipe_catalog_entry(pipe_name, entries.get((publisher_org, pipe_name, version)), rung)
         if listed is not None:
-            out.append(listed)
-    # One call for every agent of the Catalog (the edition keeps the answers for ten minutes)
-    return await stamp_costs(account, out)
+            out.append((listed, publisher_org))
+    # One read of the publishers' names, and one call of the costs, for every agent of the Catalog (the edition keeps
+    # the costs for ten minutes)
+    await stamp_publisher_names(account, out)
+    return await stamp_costs(account, [entry for entry, _ in out])
+
+
+async def _desktop_pipe_tiles_isolated(
+    account: Any, account_info: 'AccountInfo', pipe_names: Sequence[str]
+) -> List[Dict[str, Any]]:
+    """Resolve desktop pipe tiles one name at a time so one unreadable project cannot suppress healthy tiles."""
+    tiles: List[Dict[str, Any]] = []
+    for name in pipe_names:
+        try:
+            tile = await reachable_pipe_entry(account, account_info, name)
+        except Exception as exc:
+            debug(f'[pipe_deploy] desktop: {name} could not be resolved: {exc}')
+            continue
+        if tile is not None:
+            tile['onDesktop'] = True
+            tiles.append(tile)
+    return tiles
 
 
 async def desktop_pipe_tiles(
@@ -1058,13 +1345,17 @@ async def desktop_pipe_tiles(
 
     The desktop holds names; which of them are pipes is the name rows'
     answer (``deployments_kinds`` read through :func:`desktop_kind`), never a
-    stored kind. Each pipe resolves through :func:`reachable_pipe_entry`,
-    so a pipe the caller no longer reaches (unpublished, its version
-    unlisted, outside the key's scope) has no tile, as an unreachable app
-    has none; the entry stays on the stored desktop and returns with the
-    publication. Every tile is ``onDesktop``; ``appStatus`` is the free
+    stored kind. Every pipe resolves at the rung that answers the caller,
+    as :func:`reachable_pipe_entry` resolves one, but in one publish read and
+    one registry read for the whole desktop, so a pipe the caller no longer
+    reaches (unpublished, its version unlisted, outside the key's scope) has
+    no tile, as an unreachable app has none; the entry stays on the stored
+    desktop and returns with the publication. Each tile names its publisher
+    (``publisherName``, one read for every tile) as every other listing of an
+    agent does. Every tile is ``onDesktop``; ``appStatus`` is the free
     default an edition overlays. One pipe that cannot be read is left off
-    (logged): a desktop never fails for one pipe.
+    (logged): a failed batch read falls back to one pipe at a time, so a
+    desktop never fails for one pipe.
 
     Args:
         account: The account singleton.
@@ -1079,24 +1370,109 @@ async def desktop_pipe_tiles(
     """
     # Step 1: the desktop's names and their kinds, one lookup
     names = [name for name in dict.fromkeys(desktop_ids) if name]
-    org_id, _ = _org_of(account_info)
+    org_id, developer_id = _org_of(account_info)
     if not names or not org_id:
         return []
     kinds = await account.deployments_kinds(org_id, names)
+    pipe_names = [name for name in names if desktop_kind(kinds, name) == 'pipe']
+    if not pipe_names:
+        return []
 
-    # Step 2: each pipe as the caller reaches it now
-    tiles: List[Dict[str, Any]] = []
-    for name in names:
-        if desktop_kind(kinds, name) != 'pipe':
-            continue
+    # Step 2: validate names and filter by key scope
+    from ai.modules.task.address import validate_pipe_name
+    from ai.modules.task.types import TaskError
+
+    endpoints = getattr(account_info, 'endpoints', None)
+    valid: List[Tuple[str, str]] = []
+    for name in pipe_names:
         try:
-            tile = await reachable_pipe_entry(account, account_info, name)
-        except Exception as exc:
-            debug(f'[pipe_deploy] desktop: {name} could not be resolved: {exc}')
+            parsed = validate_pipe_name(name, 'appId')
+        except TaskError:
             continue
+        if not _in_scope(endpoints, name):
+            continue
+        valid.append((name, parsed.developer_id))
+    if not valid:
+        return []
+
+    # Step 3: one batched publish_list read for all rungs (own + @public);
+    # fall back to isolated per-name resolution if an unrelated project fails the batch.
+    user_id = str(getattr(account_info, 'userId', '') or '')
+    probe = teams_to_probe(account_info)
+    own_slots: List[Tuple[str, str]] = []
+    if user_id:
+        own_slots.append(('me', user_audience(user_id)))
+    own_slots.extend(('team', team_audience(t)) for t in probe)
+    own_slots.append(('org', org_audience(org_id)))
+    audiences = [audience_fields(slot) for _, slot in own_slots] + [audience_fields(PUBLIC_AUDIENCE)]
+    try:
+        rows = await account.publish_list(org_id, 'pipe', audiences)
+    except Exception as exc:
+        debug(f'[pipe_deploy] desktop: publish_list failed ({exc}); falling back to isolated resolution')
+        return await _desktop_pipe_tiles_isolated(account, account_info, [name for name, _ in valid])
+
+    wanted_names = {name for name, _ in valid}
+    own_by_name_slot: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    public_by_name: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        pipe_name = _name_of(row)
+        if pipe_name not in wanted_names:
+            continue
+        slot = _slot_of(row)
+        if slot == PUBLIC_AUDIENCE:
+            if not _serves(row, public=True):
+                continue
+            existing = public_by_name.get(pipe_name)
+            if existing is None or str(row.get('orgId') or '') < str(existing.get('orgId') or ''):
+                public_by_name[pipe_name] = row
+        elif str(row.get('orgId') or org_id) == org_id and _serves(row, public=False):
+            own_by_name_slot.setdefault((pipe_name, slot), row)
+
+    picks: List[Tuple[str, str, int, str]] = []
+    for name, pipe_dev_id in valid:
+        picked = None
+        if developer_id and pipe_dev_id == developer_id:
+            for rung, slot in own_slots:
+                row = own_by_name_slot.get((name, slot))
+                if row is not None:
+                    picked = (name, org_id, int(row['version']), rung)
+                    break
+        if picked is None:
+            pub = public_by_name.get(name)
+            if pub is not None:
+                picked = (name, str(pub.get('orgId') or org_id), int(pub['version']), 'public')
+        if picked is not None:
+            picks.append(picked)
+    if not picks:
+        return []
+
+    # Step 4: one batched registry read for all picked versions;
+    # fall back to per-item reads on batch failure so one bad project never hides healthy tiles.
+    wanted_versions = [(publisher_org, name, version) for name, publisher_org, version, _rung in picks]
+    try:
+        entries = await account.deployments_version_entries(wanted_versions)
+    except Exception as exc:
+        debug(f'[pipe_deploy] desktop: version_entries batch failed ({exc}); falling back per tile')
+        entries = {}
+        for item in wanted_versions:
+            try:
+                entries.update(await account.deployments_version_entries([item]))
+            except Exception as item_exc:
+                debug(f'[pipe_deploy] desktop: version entry for {item[1]} v{item[2]} failed: {item_exc}')
+
+    # Step 5: each picked version as its tile, every publisher named in one read
+    # (as reachable_pipe_entry and the Catalog name theirs)
+    from ai.account.app_deploy import stamp_publisher_names
+
+    tiles = []
+    named: List[Tuple[Dict[str, Any], str]] = []
+    for name, publisher_org, version, rung in picks:
+        tile = pipe_catalog_entry(name, entries.get((publisher_org, name, version)), rung)
         if tile is not None:
             tile['onDesktop'] = True
             tiles.append(tile)
+            named.append((tile, publisher_org))
+    await stamp_publisher_names(account, named)
     return tiles
 
 

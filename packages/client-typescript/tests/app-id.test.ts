@@ -31,6 +31,9 @@
  * the client does not check it, the server's refusal of a malformed one keeps
  * its code, and the stamp the server answers with (`appId`) reaches the caller.
  *
+ * `sentFrom` (the app whose code sent a run) rides `execute`, `rrext_submit`
+ * and `restart` the same way, apart from `appId`.
+ *
  * The last block covers how both calls read the pipeline they are given: a
  * wrapped object is unwrapped, and a missing file gets the Python message.
  */
@@ -65,7 +68,7 @@ function recordingClient(reply?: Record<string, unknown>): { client: RocketRideC
 		const args = (message.arguments ?? {}) as Record<string, unknown>;
 		sent.push({ command: String(message.command), arguments: args });
 		if (reply) return reply;
-		const body: Record<string, unknown> = { token: CONTROL_ID, address: 'store.docBrain.webhook_1', resolved: '@spec', converged: 'started', ignored: [] };
+		const body: Record<string, unknown> = { token: CONTROL_ID, address: 'store.docBrain.webhook_1', resolved: '@me', converged: 'started', ignored: [] };
 		if (args.appId !== undefined && args.pipeline !== undefined) body.appId = args.appId;
 		return { success: true, body };
 	};
@@ -144,6 +147,35 @@ describe('submit() names the app a spec is run for', () => {
 	});
 });
 
+describe('use(), submit() and restart() say which app sent the run', () => {
+	it('sends sentFrom beside the call, apart from appId', async () => {
+		const { client, sent } = recordingClient();
+
+		await client.use({ pipeline: PIPELINE, sentFrom: APP });
+		await client.submit({ pipeline: PIPELINE, data: 'x', appId: 'store.other', sentFrom: APP });
+		await client.submit({ app: { appId: APP, pipe: 'p.pipe', version: 3 }, data: 'x', sentFrom: APP });
+		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE, sentFrom: APP });
+
+		expect(sent.map((request) => [request.command, request.arguments.sentFrom])).toEqual([
+			['execute', APP],
+			['rrext_submit', APP],
+			['rrext_submit', APP],
+			['restart', APP],
+		]);
+		expect(sent[1].arguments.appId).toBe('store.other');
+	});
+
+	it('sends no sentFrom when none is passed', async () => {
+		const { client, sent } = recordingClient();
+
+		await client.use({ pipeline: PIPELINE });
+		await client.submit({ pipeline: PIPELINE, data: 'x' });
+		await client.restart({ token: CONTROL_ID, projectId: 'docBrain', source: 'webhook_1', pipeline: PIPELINE });
+
+		for (const request of sent) expect(request.arguments).not.toHaveProperty('sentFrom');
+	});
+});
+
 describe.each([
 	['use', (c: RocketRideClient, input: object) => c.use(input)],
 	['submit', (c: RocketRideClient, input: object) => c.submit({ ...input, data: 'x' })],
@@ -177,7 +209,7 @@ describe.each([
 	])('refuses a pipeline file holding %s before any request', async (literal, words) => {
 		const { client, sent } = recordingClient();
 		const text = `{"schema": 2, "components": [{"id": "a", "config": {"n": ${literal}}}]}`;
-		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => text });
+		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => Buffer.from(text, 'utf-8') });
 
 		const err = await call(client, { filepath: 'odd.pipe' }).catch((e: unknown) => e);
 
@@ -191,10 +223,19 @@ describe.each([
 	it('reads an ordinary pipeline file and sends it unwrapped', async () => {
 		const { client, sent } = recordingClient();
 		const text = JSON.stringify({ pipeline: { ...PIPELINE, components: [{ id: 'a', config: { ratio: 0.5, zero: 0 } }] } });
-		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => text });
+		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => Buffer.from(text, 'utf-8') });
 
 		await call(client, { filepath: 'ok.pipe' });
 
 		expect(sent[0].arguments.pipeline).toEqual({ ...PIPELINE, components: [{ id: 'a', config: { ratio: 0.5, zero: 0 } }] });
+	});
+
+	it('refuses a pipeline file containing invalid UTF-8 bytes before any request', async () => {
+		const { client, sent } = recordingClient();
+		const badBytes = Buffer.concat([Buffer.from('{"schema":2,"name":"caf', 'ascii'), Buffer.from([0xe9]), Buffer.from('"}', 'ascii')]);
+		(client as unknown as Record<string, unknown>)._loadNodeFsPromises = async () => ({ readFile: async () => badBytes });
+
+		await expect(call(client, { filepath: 'cp1252.pipe' })).rejects.toThrow(/utf-8/i);
+		expect(sent).toEqual([]);
 	});
 });

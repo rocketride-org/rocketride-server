@@ -144,7 +144,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ai.constants import CONST_COUNTER_MAX, CONST_TIMER_MAX
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT as _LINE_LIMIT
-from ai.llm_usage import llm_model_name_within as _llm_model_name_within
+from ai.llm_usage import (
+    is_llm_model_name as _is_llm_model_name,
+    is_llm_overflow_name as _is_llm_overflow_name,
+    llm_model_name_within as _llm_model_name_within,
+)
 
 
 # ============================================================================
@@ -219,8 +223,8 @@ CONST_ENGINE_PREFIXES = ('cpu_', 'gpu_', 'llm_', 'llm.', 'egress.')
 CONST_DELIVERED_TRACES = 65536
 
 #: The only timers ``_add_time_to`` books onto a named request tree: the CPU of
-#: a request's child processes and of its threads' stopwatches, which
-#: ``rocketlib.process`` measures outside the request's own context. Any other
+#: a request's child processes and of its threads' frames, which
+#: ``rocketlib.process`` settles from outside the request's own context. Any other
 #: key named onto a tree goes to the engine totals alone, attributed to nobody,
 #: so no node can book work onto another caller's request through it
 CONST_TRACE_TIMERS = frozenset({'cpu_child', 'cpu_thread'})
@@ -516,13 +520,14 @@ class MetricsManager:
         '_built',
         '_lock',
         '_traces',
+        '_dirty_traces',
+        '_llm_models',
         '_request',
         '_issued',
         '_step',
         '_delivered',
         '_delivered_order',
         '_engine_reader',
-        '_excluded',
         '_unattributed',
         '_warned',
     )
@@ -571,14 +576,17 @@ class MetricsManager:
         # (_begin_step), so work the step runs in a context of its own
         # (contextvars.Context().run) is still its request's
         self._step = threading.local()
+        # Per-tree buckets that changed since the last written snapshot (plus any
+        # undelivered closed trees), so _build_snapshot() only ships dirty/closed
+        # traces instead of re-emitting every idle open trace on every request.
+        self._dirty_traces: set = set()
+        # Per-kind [model_count, overflow_count] for _timers/_counters
+        self._llm_models: Dict[str, List[int]] = {'timers': [0, 0], 'counters': [0, 0]}
         # The trees whose final state has been delivered, oldest first
         self._delivered: set = set()
         self._delivered_order: deque = deque()
         # Reads the engine's own figures for each snapshot (the task hooks set it)
         self._engine_reader: Optional[Callable[[], Dict[str, float]]] = None
-        # Per thread: CPU (ms) a request step spent on engine work (a node
-        # global's begin or end), which that step's stopwatch leaves out
-        self._excluded = threading.local()
 
     # ========================================================================
     # RESET
@@ -605,6 +613,8 @@ class MetricsManager:
             self._built.clear()
             self._unattributed = {'timers': {}, 'counters': {}}
             self._traces.clear()
+            self._dirty_traces.clear()
+            self._llm_models = {'timers': [0, 0], 'counters': [0, 0]}
             self._delivered.clear()
             self._delivered_order.clear()
             # A binding of the task before books nothing more
@@ -752,34 +762,6 @@ class MetricsManager:
             return step
         return self._live(self._request.get())
 
-    def _exclude_thread_cpu(self, ms: float) -> None:
-        """
-        Keep CPU this thread spent on engine work off the current request step's stopwatch.
-
-        The engine's alone: ``rocketlib.process`` calls it for engine
-        work and for the coroutine steps it books itself. A request's thread
-        CPU is its weight in a shared engine's CPU split, so node code that
-        kept its own CPU off would move its share onto the other callers.
-
-        Args:
-            ms: Milliseconds of this thread's CPU.
-        """
-        self._excluded.ms = getattr(self._excluded, 'ms', 0.0) + ms
-
-    def _take_excluded_thread_cpu(self) -> float:
-        """
-        The CPU this thread spent on engine work since the last call, in ms (then zero).
-
-        The engine's alone, with ``_exclude_thread_cpu``: taken by
-        anyone else, engine work would land on a request's stopwatch.
-
-        Returns:
-            Milliseconds the request step's stopwatch leaves out.
-        """
-        ms = getattr(self._excluded, 'ms', 0.0)
-        self._excluded.ms = 0.0
-        return ms
-
     def current_trace(self) -> Optional[int]:
         """
         The request tree the current work belongs to.
@@ -801,7 +783,9 @@ class MetricsManager:
                 # a close waits for the last one to be released
                 'holds': 0,
                 'close_requested': False,
+                'llm_models': {'timers': [0, 0], 'counters': [0, 0]},
             }
+            self._dirty_traces.add(trace_id)
         return bucket
 
     def _book_trace(self, kind: str, name: str, value: float, trace_id: Optional[int] = None) -> None:
@@ -821,14 +805,22 @@ class MetricsManager:
         # the tree's final state is already delivered: totals only
         if trace_id is None or trace_id in self._delivered:
             return
-        table = self._bucket(trace_id)[kind]
+        bucket = self._bucket(trace_id)
+        table = bucket[kind]
+        llm_counts = bucket['llm_models'][kind]
         # A model past the tree's per-model LLM bound books under its provider's overflow
-        name = _llm_model_name_within(table, name)
+        name = _llm_model_name_within(table, name, held=llm_counts[0], overflow_held=llm_counts[1])
         # A node's new name past the tree's bound is left out and counted
         if name not in table and not is_engine_name(name) and _node_names(table) >= _TREE_NAMES_MAX:
             self._drop_name(name)
             return
+        if name not in table:
+            if _is_llm_model_name(name):
+                llm_counts[0] += 1
+            elif _is_llm_overflow_name(name):
+                llm_counts[1] += 1
         table[name] = _bounded(kind, table.get(name, 0) + value)
+        self._dirty_traces.add(trace_id)
 
     def _drop_name(self, name: str) -> None:
         """A node's name past its bound is left out: counted (``names_dropped``) and logged once (caller holds the lock)."""
@@ -880,8 +872,8 @@ class MetricsManager:
         Add milliseconds to one or more timers of a named request tree, from any thread.
 
         Booked to the engine's totals as well, like ``add_time``. Used where
-        the work being charged runs outside the request's own context (a
-        child process the request started, a thread's stopwatch). Only the
+        the work being charged is settled outside the request's own context
+        (a child process the request started, a thread's frame). Only the
         keys ``rocketlib.process`` books there (``CONST_TRACE_TIMERS``) reach
         the named tree; any other key reaches the totals alone. A tree's
         GPU figures are billed to its caller, and a trace id is a plain
@@ -924,7 +916,13 @@ class MetricsManager:
             return
         # A model past the engine's per-model LLM bound books under its provider's overflow; the
         # tree applies its own bound to the name as it came
-        booked = _llm_model_name_within(table, name)
+        llm_counts = self._llm_models[kind]
+        booked = _llm_model_name_within(table, name, held=llm_counts[0], overflow_held=llm_counts[1])
+        if booked not in table:
+            if _is_llm_model_name(booked):
+                llm_counts[0] += 1
+            elif _is_llm_overflow_name(booked):
+                llm_counts[1] += 1
         table[booked] = _bounded(kind, table.get(booked, 0) + value)
         if tree:
             self._book_trace(kind, name, value, trace_id)
@@ -963,6 +961,7 @@ class MetricsManager:
             bucket['holds'] -= 1
             if bucket['holds'] == 0 and bucket['close_requested']:
                 bucket['closed'] = True
+                self._dirty_traces.add(trace_id)
 
     def _close_all_traces(self) -> None:
         """
@@ -978,6 +977,7 @@ class MetricsManager:
             for bucket in self._traces.values():
                 bucket['holds'] = 0
                 bucket['closed'] = True
+            self._dirty_traces.update(self._traces)
 
     def has_open_traces(self) -> bool:
         """
@@ -1040,6 +1040,7 @@ class MetricsManager:
                 bucket['close_requested'] = True
             else:
                 bucket['closed'] = True
+            self._dirty_traces.add(trace_id)
 
     # ========================================================================
     # TIMERS
@@ -1111,8 +1112,8 @@ class MetricsManager:
         Add milliseconds the engine measured to one or more timers, its own names included.
 
         The engine's alone: ``ai.common.models`` (local timing, and the
-        model server's perf via ``ModelClient``) and data_conn (the hold, a
-        step's thread CPU). An entry the engine could not write (a bad name,
+        model server's perf via ``ModelClient``) and data_conn (the hold). An
+        entry the engine could not write (a bad name,
         a negative or non-finite figure) is dropped, never raised into the
         request; a figure above ``CONST_TIMER_MAX`` is held there. GPU or CPU
         booked with no request current while a request tree is open also
@@ -1315,17 +1316,32 @@ class MetricsManager:
                     del self._event_sizes[:gone]
                     self._events_first += gone
             for raw_id, carried in (snapshot.get('traces') or {}).items():
-                if not carried.get('closed'):
-                    continue
                 trace_id = int(raw_id)
                 bucket = self._traces.get(trace_id)
+                if bucket is None:
+                    self._dirty_traces.discard(trace_id)
+                    continue
+                if not carried.get('closed'):
+                    # Open trace: mark clean only if nothing changed, it is not
+                    # closed, and no close is waiting on a child hold (a held
+                    # close_requested trace stays dirty so periodic snapshots keep
+                    # refreshing TaskMetrics._ending while the child runs).
+                    if (
+                        not bucket['closed']
+                        and not bucket['close_requested']
+                        and bucket['timers'] == carried.get('timers')
+                        and bucket['counters'] == carried.get('counters')
+                    ):
+                        self._dirty_traces.discard(trace_id)
+                    continue
                 # Still closed and still here: another snapshot may have delivered it already
-                if bucket is None or not bucket['closed']:
+                if not bucket['closed']:
                     continue
                 # Booked to since it was built: the next snapshot carries the rest, then it leaves
                 if bucket['timers'] != carried.get('timers') or bucket['counters'] != carried.get('counters'):
                     continue
                 del self._traces[trace_id]
+                self._dirty_traces.discard(trace_id)
                 self._delivered.add(trace_id)
                 self._delivered_order.append(trace_id)
                 binding = self._issued.pop(trace_id, None)
@@ -1389,7 +1405,8 @@ class MetricsManager:
                         'counters': dict(bucket['counters']),
                         'closed': bucket['closed'],
                     }
-                    for trace_id, bucket in self._traces.items()
+                    for trace_id in self._dirty_traces
+                    if (bucket := self._traces.get(trace_id)) is not None
                 },
             }
             if engine is not None:
@@ -1399,8 +1416,9 @@ class MetricsManager:
             # The events it carries, for _snapshot_written to clear once it is written
             upto = self._events_first + len(self._events)
             # Too long for the server's line: the events go, never a tree. The
-            # events left out are cleared now, or every snapshot after would be too
-            if len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8')) > _SNAPSHOT_BYTES and snapshot['events']:
+            # events left out are cleared now, or every snapshot after would be too.
+            # Guard on snapshot['events'] first so we never serialize the snapshot when empty.
+            if snapshot['events'] and len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8')) > _SNAPSHOT_BYTES:
                 self._drop_events(len(snapshot['events']))
                 self._events.clear()
                 self._event_sizes.clear()

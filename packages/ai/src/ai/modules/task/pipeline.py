@@ -2,7 +2,7 @@
 
 import math
 import re
-from typing import Any, Callable, Collection, Dict, Optional
+from typing import Any, Callable, Collection, Dict, List, Optional
 
 #: The pipeline format marker: every pipeline document carries it as its root ``schema``.
 PIPELINE_FORMAT_SCHEMA = 2
@@ -143,7 +143,7 @@ def node_name_problem(
         elif source:
             is_source = component_id == source
         else:
-            is_source = str(config.get('mode', '')).lower() == 'source'
+            is_source = str(config.get('mode', '')).lower() == 'source' or is_implicit_source_node(provider)
         source_type = config.get('type') if is_source else None
         if isinstance(source_type, str) and source_type.lower() != provider.lower():
             return (
@@ -199,44 +199,45 @@ def _holds_engine_env_macro(text: str) -> bool:
     Returns:
         True when the engine could expand an environment variable into it.
     """
-    marked = _ENGINE_VAR_MACRO.sub(_MACRO_MARK, text.lower())
-    return _ENGINE_ENV_SPELLINGS.search(_MACRO_RUN.sub(_MACRO_MARK, marked)) is not None
+    if '%' not in text and _MACRO_MARK not in text:
+        return '$' in text and ENGINE_ENV_MACRO in text.lower()
+    lower = text.lower()
+    marked = _ENGINE_VAR_MACRO.sub(_MACRO_MARK, lower) if '%' in lower else lower
+    if ENGINE_ENV_MACRO in marked:
+        return True
+    if _MACRO_MARK not in marked:
+        return False
+    return any(needle in marked for needle in _ENGINE_ENV_MACRO_NEEDLES)
 
 
 #: What each ``%name%`` becomes before the spellings are looked for (a text's own NUL counts as one too,
 #: which only refuses more).
 _MACRO_MARK = '\x00'
 
-#: A run of marks. The spellings only ask for "one or more" or "any number" of marks between characters,
-#: so a run means what one mark means; collapsing it first keeps the search linear, where a long run of
-#: ``%%`` would otherwise backtrack cubically (2,000 macros took 20 s).
-_MACRO_RUN = re.compile(f'{_MACRO_MARK}+')
 
-
-def _engine_env_spellings() -> 're.Pattern[str]':
+def _engine_env_macro_needles() -> tuple:
     """
-    Every way a text, its macros marked, can spell the engine's environment macro (``_holds_engine_env_macro``).
+    Minimal literal substrings equivalent to every spelling that uses at least one macro mark.
 
-    One alternative per choice of which of the five characters the text writes itself (at least one): each
-    of those is the character, each run of the others is one or more macros, and any number of macros (each
-    standing for nothing) may sit between.
-
-    Returns:
-        The compiled alternatives.
+    Any match of ``ENGINE_ENV_MACRO`` with at least one character written and at least one macro mark
+    splits on ``_MACRO_MARK`` into non-empty contiguous slices of ``ENGINE_ENV_MACRO``: a proper prefix
+    followed by a mark, a proper suffix preceded by a mark, or an interior slice bounded by marks on
+    both sides. Searching for those fixed literals with C-speed substring containment matches the exact
+    same language as all 31 regex spellings in linear time without regex alternation overhead.
     """
-    alternatives = []
-    for written in range(1, 2 ** len(ENGINE_ENV_MACRO)):
-        parts: list = []
-        for index, char in enumerate(ENGINE_ENV_MACRO):
-            if written >> index & 1:
-                parts.append(re.escape(char))
-            elif not parts or parts[-1] != f'{_MACRO_MARK}+':
-                parts.append(f'{_MACRO_MARK}+')
-        alternatives.append(f'{_MACRO_MARK}*'.join(parts))
-    return re.compile('|'.join(alternatives))
+    length = len(ENGINE_ENV_MACRO)
+    needles = []
+    for end in range(1, length):
+        needles.append(f'{ENGINE_ENV_MACRO[:end]}{_MACRO_MARK}')
+    for start in range(1, length):
+        needles.append(f'{_MACRO_MARK}{ENGINE_ENV_MACRO[start:]}')
+    for start in range(1, length - 1):
+        for end in range(start + 1, length):
+            needles.append(f'{_MACRO_MARK}{ENGINE_ENV_MACRO[start:end]}{_MACRO_MARK}')
+    return tuple(needles)
 
 
-_ENGINE_ENV_SPELLINGS = _engine_env_spellings()
+_ENGINE_ENV_MACRO_NEEDLES = _engine_env_macro_needles()
 
 
 def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
@@ -259,6 +260,10 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     return _field_errors(pipeline, _holds_engine_env_macro, ENGINE_ENV_MACRO_REFUSED)
 
 
+#: Maximum number of field errors collected by ``engine_env_macro_errors`` or ``non_finite_number_errors``.
+MAX_FIELD_ERRORS = 50
+
+
 def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sentence: str) -> list:
     """
     One refusal per string of the pipeline that ``refused`` refuses: each key and value, at any depth.
@@ -266,6 +271,7 @@ def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sent
     Every component is walked whole and named by its id; then everything else the pipeline holds, named
     ``pipeline``. A field is named by its component and path, never by its text: a refused key is named
     ``<key N>`` (its 0-based position in its mapping), in its own entry and in the path of everything under it.
+    Bounded at ``MAX_FIELD_ERRORS`` entries so large invalid pipelines return a bounded refusal.
 
     Args:
         pipeline: The pipeline dict.
@@ -276,36 +282,53 @@ def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sent
         Error entries ``{id, message}``, in the pipeline's order.
     """
     errors: list = []
+    truncated = False
 
     def add(owner: str, path: str) -> None:
-        errors.append({'id': owner, 'message': sentence.format(where=f'{owner}: {path}')})
+        nonlocal truncated
+        if len(errors) < MAX_FIELD_ERRORS:
+            errors.append({'id': owner, 'message': sentence.format(where=f'{owner}: {path}')})
+        elif not truncated:
+            truncated = True
+            errors.append({'message': f'Additional field errors omitted (showing first {MAX_FIELD_ERRORS})'})
 
     def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
+        if truncated:
+            return
         if isinstance(value, str):
             if refused(value):
                 add(owner, path)
         elif isinstance(value, dict):
             for position, (key, item) in enumerate(value.items()):
+                if truncated:
+                    return
                 # A key holding something refused is named by its position, never its text, here and below it
                 held = isinstance(key, str) and refused(key)
                 segment = f'<key {position}>' if held else str(key)
                 child = f'{path}.{segment}' if path else segment
                 if held:
                     add(owner, child)
+                    if truncated:
+                        return
                 walk(item, owner, child)
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
+                if truncated:
+                    return
                 walk(item, owner, f'{path}[{index}]' if path else f'[{index}]')
 
     # Step 1: each component, named by its id
     components = pipeline.get('components') or []
     for index, component in enumerate(components if isinstance(components, list) else []):
+        if truncated:
+            break
         named = component if isinstance(component, dict) else {}
         owner = str(named.get('id') or named.get('provider') or f'component {index}')
         walk(component, owner, '')
 
     # Step 2: everything else the pipeline holds
-    walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
+    if not truncated:
+        walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
     return errors
 
 
@@ -322,7 +345,8 @@ def non_finite_number_errors(pipeline: Dict[str, Any]) -> list:
 
     Python's JSON reader takes these and its writer writes them back, but no JSON standard has them: the CLI's own
     reader, the TypeScript client's ``JSON.parse`` and the engine's reader all refuse them. Every value is read, at
-    any depth, each named by its component and path as :func:`engine_env_macro_errors` names a field.
+    any depth, each named by its component and path as :func:`engine_env_macro_errors` names a field. Bounded at
+    ``MAX_FIELD_ERRORS`` entries so large invalid pipelines return a bounded refusal.
 
     Args:
         pipeline: The pipeline dict.
@@ -331,6 +355,7 @@ def non_finite_number_errors(pipeline: Dict[str, Any]) -> list:
         Error entries ``{id, message}``, in the pipeline's order; empty when every number is finite.
     """
     errors: list = []
+    truncated = False
 
     def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
         """
@@ -344,24 +369,38 @@ def non_finite_number_errors(pipeline: Dict[str, Any]) -> list:
         Returns:
             None: the errors are appended to ``errors``.
         """
+        nonlocal truncated
+        if truncated:
+            return
         # A bool is a number to Python, never to JSON: only a float can be NaN or an infinity
         if isinstance(value, float) and not math.isfinite(value):
-            errors.append({'id': owner, 'message': NON_FINITE_NUMBER_REFUSED.format(where=f'{owner}: {path}')})
+            if len(errors) < MAX_FIELD_ERRORS:
+                errors.append({'id': owner, 'message': NON_FINITE_NUMBER_REFUSED.format(where=f'{owner}: {path}')})
+            elif not truncated:
+                truncated = True
+                errors.append({'message': f'Additional field errors omitted (showing first {MAX_FIELD_ERRORS})'})
         elif isinstance(value, dict):
             for key, item in value.items():
+                if truncated:
+                    return
                 walk(item, owner, f'{path}.{key}' if path else str(key))
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
+                if truncated:
+                    return
                 walk(item, owner, f'{path}[{index}]' if path else f'[{index}]')
 
     # Step 1: each component, named by its id, as the macro check names one
     components = pipeline.get('components') or []
     for index, component in enumerate(components if isinstance(components, list) else []):
+        if truncated:
+            break
         named = component if isinstance(component, dict) else {}
         walk(component, str(named.get('id') or named.get('provider') or f'component {index}'), '')
 
     # Step 2: everything else the pipeline holds
-    walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
+    if not truncated:
+        walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
     return errors
 
 
@@ -452,24 +491,108 @@ def without_notes(pipeline: Dict[str, Any]) -> Dict[str, Any]:
     return {**pipeline, 'components': [component for component in components if not is_note(component)]}
 
 
+_SOURCE_CLASS_TYPE = 'source'
+
+
+def _short_property_name(name: Any) -> Optional[str]:
+    if not isinstance(name, str) or not name:
+        return None
+    return name.rsplit('.', 1)[-1]
+
+
+def _resolved_property_name(prop: Any, prop_defs: Dict[str, Any]) -> Optional[str]:
+    if isinstance(prop, str):
+        original_id: Optional[str] = prop
+        field: Dict[str, Any] = {}
+        next_id: Optional[str] = prop
+    elif isinstance(prop, dict):
+        base = prop.get('base')
+        if isinstance(base, str) and base:
+            original_id = base
+            field = {k: v for k, v in prop.items() if k != 'base'}
+            next_id = base
+        else:
+            return _short_property_name(prop.get('name'))
+    else:
+        return None
+
+    followed = set()
+    while next_id and next_id not in followed:
+        followed.add(next_id)
+        resolved = prop_defs.get(next_id)
+        if not isinstance(resolved, dict):
+            break
+        merged = {k: v for k, v in resolved.items() if k != 'base'}
+        merged.update(field)
+        field = merged
+        parent = resolved.get('base')
+        next_id = parent if isinstance(parent, str) and parent else None
+
+    explicit = field.get('name')
+    return _short_property_name(explicit if isinstance(explicit, str) and explicit else original_id)
+
+
+def _declares_top_level_mode(definition: Dict[str, Any]) -> bool:
+    raw_defs = definition.get('propertyDefinitions')
+    prop_defs = raw_defs if isinstance(raw_defs, dict) else {}
+    return any(_resolved_property_name(prop, prop_defs) == 'mode' for prop in definition.get('properties') or [])
+
+
+def is_implicit_source_node(provider: Any) -> bool:
+    """Whether ``provider`` is a ``source`` node whose schema declares no top-level ``mode`` property."""
+    if not isinstance(provider, str) or not provider:
+        return False
+    from rocketlib import IJson, getServiceDefinition, getServiceSchema
+
+    from . import node_store
+
+    schema: Optional[Dict[str, Any]] = None
+    definition = getServiceDefinition(provider)
+    if definition is not None:
+        definition = IJson.toDict(definition)
+        raw_schema = getServiceSchema(provider)
+        schema = IJson.toDict(raw_schema) if raw_schema is not None else None
+    else:
+        definition = node_store.served(provider)
+        try:
+            schema = node_store.schema(provider)
+        except KeyError:
+            schema = None
+    if not isinstance(definition, dict):
+        return False
+    class_types = definition.get('classType')
+    if isinstance(class_types, str):
+        class_types = [class_types]
+    if not (isinstance(class_types, list) and _SOURCE_CLASS_TYPE in class_types):
+        return False
+    if isinstance(schema, dict) and isinstance(schema.get('properties'), list):
+        return not any(isinstance(prop, dict) and prop.get('name') == 'mode' for prop in schema['properties'])
+    return not _declares_top_level_mode(definition)
+
+
 def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:
     """Find the implied source component from a pipeline's components list.
 
-    Scans components for exactly one with config.mode == 'Source'.
+    Prefers explicit ``config.mode == 'Source'`` markers; when none are marked,
+    falls back to components whose provider is a ``source`` node whose schema
+    declares no top-level ``mode`` property.
 
     Returns:
         The source component ID, or None if no source component found.
 
     Raises:
-        ValueError: If multiple source components are found, or a component or its config is not an object.
+        MultipleSourcesError: If the chosen candidate set has multiple source components.
+        ValueError: If a component or its config is not an object.
     """
-    seen_source = False
-    source_id = None
+    marked: List[Optional[str]] = []
+    implicit: List[Optional[str]] = []
     for position, component in enumerate(pipeline.get('components', []), start=1):
         config = component_config(component, position)
         if config.get('mode', '') == 'Source':
-            if seen_source:
-                raise MultipleSourcesError('Pipeline has multiple source components, please specify one explicitly')
-            seen_source = True
-            source_id = component.get('id', None)
-    return source_id
+            marked.append(component.get('id', None))
+        elif is_implicit_source_node(component.get('provider')):
+            implicit.append(component.get('id', None))
+    candidates = marked or implicit
+    if len(candidates) > 1:
+        raise MultipleSourcesError('Pipeline has multiple source components, please specify one explicitly')
+    return candidates[0] if candidates else None

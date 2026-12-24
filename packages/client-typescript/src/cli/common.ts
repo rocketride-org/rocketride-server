@@ -39,6 +39,7 @@ import { RocketRideClient } from '../client/client';
 import { DAPMessage, PipelineConfig, RocketRideClientConfig } from '../client/types';
 import { CONST_DEFAULT_WEB_LOCAL } from '../client/constants';
 import { refuseUnsafeIntegers } from '../client/json-integers';
+import { DAPException } from '../client/exceptions';
 import { Output, JsonOption } from './output';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE } from './env';
 
@@ -286,6 +287,19 @@ export function hintFor(err: unknown, uri?: string): string {
 /** A command's body: runs with the command's output channel and returns its exit code. */
 export type CommandBody = (out: Output) => Promise<number>;
 
+/**
+ * The lines that say which node of a refused run needs which connection:
+ * one per `missing` entry of a `TASK_AUTH_REQUIRED` refusal, its node and
+ * its sentence (`  db_1: Sales DB (yours) is disabled`).
+ *
+ * @param err - What the command threw.
+ * @returns The lines, in the server's order; none for any other failure.
+ */
+export function missingLines(err: unknown): string[] {
+	if (!(err instanceof DAPException)) return [];
+	return (err.missing ?? []).map((entry) => `  ${entry.node}: ${entry.text}`);
+}
+
 /** The local files a command reads, as the command line named them; an argument not given is undefined. */
 export type LocalInputs = ReadonlyArray<string | undefined>;
 
@@ -337,6 +351,10 @@ export async function runCliCommand(options: ConnectionOptions, inputsOrFn: Loca
 		}
 	} catch (err) {
 		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri));
+		// A refused run: which node needs which connection, beneath the error, on stderr with it
+		for (const line of missingLines(err)) {
+			if (!Output.silenced) console.error(line);
+		}
 	} finally {
 		await disconnectAll();
 		out.finish();
@@ -358,9 +376,10 @@ export function loadPipelineConfig(pipelineFile: string): PipelineConfig {
 	if (!fs.existsSync(pipelineFile) || !fs.statSync(pipelineFile).isFile()) {
 		throw new Error(`Pipeline file not found: ${pipelineFile}`);
 	}
-	const content = fs.readFileSync(pipelineFile, 'utf-8');
+	const raw = fs.readFileSync(pipelineFile);
 	let parsed: PipelineConfig & { pipeline?: PipelineConfig };
 	try {
+		const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
 		parsed = JSON.parse(content);
 		// A number JSON.parse cannot read back as written is refused, as in validate (loadPipelineFile)
 		refuseUnsafeIntegers(content, 'the file');
@@ -401,31 +420,40 @@ export function promptHidden(question: string): Promise<string> {
 	return new Promise((resolve) => {
 		const stdin = process.stdin;
 		const stdout = process.stdout;
-		stdout.write(`${question}: `);
 		const wasRaw = stdin.isTTY ? stdin.isRaw : false;
 		if (stdin.isTTY) {
 			stdin.setRawMode(true);
 		}
+		stdout.write(`${question}: `);
 		let value = '';
-		const onData = (chunk: Buffer) => {
-			const char = chunk.toString('utf-8');
-			if (char === '\r' || char === '\n' || char === String.fromCharCode(4)) {
-				// Enter / EOF finishes the secret
-				stdin.removeListener('data', onData);
-				if (stdin.isTTY) {
-					stdin.setRawMode(wasRaw);
+		const cleanup = () => {
+			stdin.removeListener('data', onData);
+			if (stdin.isTTY) {
+				stdin.setRawMode(wasRaw);
+			}
+			stdin.pause();
+			stdout.write('\n');
+		};
+		const onData = (chunk: Buffer | string) => {
+			const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+			for (const ch of text) {
+				if (ch === '\r' || ch === '\n' || ch === '\x04') {
+					// Enter / EOF finishes the secret
+					cleanup();
+					resolve(value.trim());
+					return;
 				}
-				stdin.pause();
-				stdout.write('\n');
-				resolve(value.trim());
-			} else if (char === String.fromCharCode(3)) {
-				// Ctrl+C aborts the process, matching normal terminal behavior
-				stdout.write('\n');
-				process.exit(130);
-			} else if (char === String.fromCharCode(127) || char === '\b') {
-				value = value.slice(0, -1);
-			} else {
-				value += char;
+				if (ch === '\x03') {
+					// Ctrl+C aborts the process, matching normal terminal behavior
+					cleanup();
+					process.exit(130);
+					return;
+				}
+				if (ch === '\x7f' || ch === '\b') {
+					value = value.slice(0, -1);
+				} else {
+					value += ch;
+				}
 			}
 		};
 		stdin.resume();

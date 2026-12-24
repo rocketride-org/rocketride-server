@@ -22,5 +22,39 @@
 			]
 		},
 		"rule": "non-empty id|at least 1 character"
+	},
+	{
+		"update": {
+			"messages": [
+				{ "role": "user", "content": "x" },
+				{ "role": "assistant", "content": [{ "type": "tool_call", "id": "toolu_1", "name": "a", "args": {} }] },
+				{
+					"role": "user",
+					"content": [
+						{ "type": "tool_result", "callId": "toolu_1", "content": "approved", "isError": false },
+						{ "type": "tool_result", "callId": "toolu_1", "content": "rejected", "isError": true }
+					]
+				}
+			]
+		},
+		"rule": "already has a result"
+	},
+	{
+		"update": {
+			"messages": [
+				{ "role": "user", "content": "x" },
+				{ "role": "assistant", "content": [{ "type": "tool_call", "id": "toolu_1", "name": "a", "args": {} }] },
+				{ "role": "user", "content": [{ "type": "tool_result", "callId": "toolu_unknown", "content": "x", "isError": false }] }
+			]
+		},
+		"rule": "no matching tool call"
+	},
+	{
+		"update": {
+			"messages": [
+				{ "role": "user", "content": [{ "type": "tool_result", "callId": "toolu_1", "content": "x", "isError": false }] }
+			]
+		},
+		"rule": "no matching tool call"
 	}
 ]

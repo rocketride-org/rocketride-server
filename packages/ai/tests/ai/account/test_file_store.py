@@ -551,6 +551,85 @@ class TestHandleIO:
         assert not store._shared_handles and not store._shared_write_locks
 
     @pytest.mark.asyncio
+    async def test_close_write_after_failed_chunk_discards_and_keeps_old_content(self, fs, istore, store, monkeypatch):
+        """close_write() after a failed write_chunk discards instead of committing, and rejects further chunks."""
+        await fs.write('doc.bin', b'the old content')
+        stored = await istore.list_stored_files('')
+        self._fails_halfway(istore, monkeypatch)
+
+        handle_id = await fs.open_write('doc.bin')
+        with pytest.raises(StorageError, match='No space left'):
+            await fs.write_chunk(handle_id, b'the new content, never finished')
+
+        with pytest.raises(StorageError, match='already failed'):
+            await fs.write_chunk(handle_id, b'more bytes')
+
+        with pytest.raises(StorageError, match='discarded without committing'):
+            await fs.close_write(handle_id)
+
+        assert await fs.read('doc.bin') == b'the old content'
+        assert await istore.list_stored_files('') == stored
+        assert not store._shared_handles and not store._shared_write_locks
+
+    @pytest.mark.asyncio
+    async def test_close_write_after_failed_chunk_on_new_file_creates_nothing(self, fs, istore, store, monkeypatch):
+        """close_write() after a failed write_chunk on a new file discards and leaves no file or temporary."""
+        self._fails_halfway(istore, monkeypatch)
+
+        handle_id = await fs.open_write('new.bin')
+        with pytest.raises(StorageError, match='No space left'):
+            await fs.write_chunk(handle_id, b'partial new content')
+
+        with pytest.raises(StorageError, match='discarded without committing'):
+            await fs.close_write(handle_id)
+
+        assert (await fs.stat('new.bin'))['exists'] is False
+        assert await istore.list_stored_files('') == []
+        assert not store._shared_handles and not store._shared_write_locks
+
+    @pytest.mark.asyncio
+    async def test_close_write_after_failed_chunk_releases_handle_if_discard_fails(
+        self, fs, istore, store, monkeypatch
+    ):
+        """If discard_write also fails after a failed write_chunk, the handle and lock are still released."""
+        await fs.write('doc.bin', b'the old content')
+        self._fails_halfway(istore, monkeypatch)
+        discarding = istore.discard_write
+
+        async def discard_then_fails(path, context):
+            await discarding(path, context)
+            raise StorageError('Failed to flush temporary on close')
+
+        monkeypatch.setattr(istore, 'discard_write', discard_then_fails)
+
+        handle_id = await fs.open_write('doc.bin')
+        with pytest.raises(StorageError, match='No space left'):
+            await fs.write_chunk(handle_id, b'partial')
+
+        with pytest.raises(StorageError, match='discard also failed'):
+            await fs.close_write(handle_id)
+
+        assert await fs.read('doc.bin') == b'the old content'
+        assert not store._shared_handles and not store._shared_write_locks
+
+    @pytest.mark.asyncio
+    async def test_close_all_handles_after_failed_chunk_discards(self, fs, istore, store, monkeypatch):
+        """Commit-mode teardown (close_all_handles) still discards a handle whose write_chunk failed."""
+        await fs.write('doc.bin', b'the old content')
+        stored = await istore.list_stored_files('')
+        self._fails_halfway(istore, monkeypatch)
+
+        handle_id = await fs.open_write('doc.bin')
+        with pytest.raises(StorageError, match='No space left'):
+            await fs.write_chunk(handle_id, b'partial')
+
+        await fs.close_all_handles()
+
+        assert await fs.read('doc.bin') == b'the old content'
+        assert await istore.list_stored_files('') == stored
+        assert not store._shared_handles and not store._shared_write_locks
+
+    @pytest.mark.asyncio
     async def test_invalid_handle(self, fs):
         """Operations on invalid handles raise StorageError."""
         with pytest.raises(StorageError, match='Invalid handle'):

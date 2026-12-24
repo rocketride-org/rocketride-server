@@ -29,11 +29,13 @@ import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { observeRejection } from './core/DAPBase.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
-import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
+import type { ConnectionUse, UnavailableUse } from './types/index.js';
+import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, NodeConnection, AppPipeRef,PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
+import { ConsentApi } from './consent.js';
 import { CredentialsApi } from './credentials.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
@@ -51,8 +53,18 @@ const NO_AUTH_HINT =
 // Global counter for generating unique client IDs
 let clientId = 0;
 
+/**
+ * Per-client SSE pipe session generation: bumped whenever callbacks are cleared
+ * (logout, detach, disconnect, transport replacement) so an in-flight `DataPipe.open()`
+ * from an earlier session cannot re-insert stale callbacks after cleanup.
+ */
+const ssePipeSessions = new WeakMap<RocketRideClient, number>();
+
 /** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
 const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
+
+/** Bytes per file-upload write chunk in `sendFiles()` (1 MiB, matching Python `send_files()`). */
+const UPLOAD_CHUNK_SIZE = 1024 * 1024;
 
 /** The longest wait between two asks for a refused monitor restore (R403). */
 const MONITOR_RESTORE_RETRY_MAX_MS = 30_000;
@@ -91,6 +103,26 @@ function sameMonitorTypes(a: readonly string[], b: readonly string[]): boolean {
 	return a.length === b.length && a.every((type) => b.includes(type));
 }
 
+const MONITOR_TOKEN_KEYS = new Set(['token']);
+const MONITOR_PROJECT_KEYS = new Set(['projectId', 'source', 'pipeId', 'teamId', 'runKind', 'version']);
+const MONITOR_KEY_HINTS: Record<string, string> = {
+	pipe_id: 'pipeId',
+	project_id: 'projectId',
+	team_id: 'teamId',
+	run_kind: 'runKind',
+};
+
+/** What changed one key while a setEvents replacement of it was in flight; a refused replacement replays it. */
+interface SetEventsJournal {
+	/** Each remove's type, the add call whose reference it gave up (or undefined), and whether that add had landed. */
+	removals: Array<{ type: string; given: number | undefined; landed: boolean }>;
+	/** addMonitor calls refused, and calls answered with success, since the replacement began. */
+	refused: Set<number>;
+	landed: Set<number>;
+	/** A clearAllMonitors ran: the found subscription is gone for good. */
+	cleared: boolean;
+}
+
 /** One key's pending restore retry (R403): its timer while it waits, which retry it is (1 to MONITOR_RESTORE_RETRY_ATTEMPTS), and the restore generation it belongs to. */
 interface MonitorRetry {
 	timer?: ReturnType<typeof setTimeout>;
@@ -101,6 +133,12 @@ interface MonitorRetry {
 /** The refusal of the retired per-call `team` option (plan 11.1 B44); the server words it the same way. */
 const TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/... or =team/<tid>/...';
 
+/** The same refusal for `use()`, which takes no address itself: `submit()` does. */
+const TEAM_OPTION_RETIRED_START = `${TEAM_OPTION_RETIRED}, with submit(); a run started here is your own`;
+
+/** The same refusal for `getTaskToken()`, which takes no address: its `teamId` names the team. */
+const TEAM_OPTION_RETIRED_TOKEN = 'team= is retired: pass teamId (=team/<tid>, as a deployment row carries it)';
+
 /**
  * Refuse the retired per-call `team` option.
  *
@@ -110,14 +148,16 @@ const TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/.
  * is a caller still writing the old form and is told what to write instead.
  * `submit()`, `tool()` and `interfaces()` lost the option from their types,
  * and refuse it too when an untyped caller still sends it, rather than drop
- * it and land on another rung.
+ * it and land on another rung; `use()` and `getTaskToken()` never had it and
+ * refuse it for the same reason.
  *
  * @param team - What the caller passed in the retired slot
+ * @param message - What to write instead, for a call that takes no address itself
  * @throws Error when `team` is anything but `undefined`, `null` or `''`
  */
-function refuseTeamOption(team: unknown): void {
+function refuseTeamOption(team: unknown, message: string = TEAM_OPTION_RETIRED): void {
 	if (team !== undefined && team !== null && team !== '') {
-		throw new Error(TEAM_OPTION_RETIRED);
+		throw new Error(message);
 	}
 }
 
@@ -290,6 +330,7 @@ export class DataPipe {
 			throw new Error('Pipe already opened');
 		}
 
+		const pipeSession = ssePipeSessions.get(this._client) ?? 0;
 		const request = this._client.buildRequest('rrext_process', {
 			arguments: {
 				subcommand: 'open',
@@ -347,8 +388,10 @@ export class DataPipe {
 					throw new PipeException({ message: msg });
 				}
 			}
-			this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
-			this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
+			if ((ssePipeSessions.get(this._client) ?? 0) === pipeSession) {
+				this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
+				this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
+			}
 		}
 
 		// Only mark opened after the server-side pipe is fully consistent (including SSE setup).
@@ -756,16 +799,18 @@ export class DataPipe {
  *
  * - `{ token }` — monitors one control by its control id (a `use()`/`submit()`
  *   result's `token`); a restart keeps the id, so the subscription stays.
- * - `{ projectId, source }` — monitors the CALLER's own dev run of the
- *   project/source (the server binds the connection's user identity).
+ * - `{ projectId, source }` — monitors the CALLER's own run of a pipeline
+ *   they sent for the project/source (runKind `'dev'`; the server binds the
+ *   connection's user identity).
  * - `{ teamId, projectId, source }` — monitors the team's DEPLOYED run.
  * - `{ runKind: 'deploy', projectId, source }` — monitors the CALLER's own
  *   PERSONAL (@me) deploy run: deploy-kind but user-owned, the one case
  *   teamId-presence cannot express.
  *
  * teamId present always addresses the team's deploy continuum (runKind is
- * ignored there); absent, the optional runKind selects between your dev
- * run (default) and your personal deploy run. teamId also takes a row's
+ * ignored there); absent, the optional runKind selects between your run of
+ * a pipeline you sent (`'dev'`, the default) and your personal deploy run.
+ * teamId also takes a row's
  * audience as the server returned it (`=org/<oid>` watches the org's run).
  * `version` subscribes a PINNED run (a version other than its rung's
  * published one), which publishes under its own key.
@@ -804,6 +849,8 @@ interface LoginLifecycleOperation {
 export class RocketRideClient extends DAPClient {
 	private _uri!: string;
 	private _apikey?: string;
+	/** The newest account pushed while a login waits for its answer, applied once that login stores it. */
+	private _loginPush?: ConnectResult;
 	private _wsPath?: string;
 	private _env: Record<string, string>;
 	private _setEnvKey?: string;
@@ -908,6 +955,15 @@ export class RocketRideClient extends DAPClient {
 	private _monitorAddId = 0;
 
 	/**
+	 * The tail of each key's setEvents replacements: one runs at a time per key, starting from what the one
+	 * before it left, so a refused one puts back the subscription accepted before it.
+	 */
+	private _setEventsTails = new Map<string, Promise<void>>();
+
+	/** The journal of the setEvents replacement of each key in flight (`SetEventsJournal`). */
+	private _setEventsJournals = new Map<string, SetEventsJournal>();
+
+	/**
 	 * The monitor keys whose restore the server refused after a login, each
 	 * waiting to be asked for again (R403): keyString → its retry. One entry
 	 * per key, so a key never has two retries; a retry whose entry is gone or
@@ -968,6 +1024,9 @@ export class RocketRideClient extends DAPClient {
 
 	/** Lazily-created credentials API namespace. */
 	private _credentials?: CredentialsApi;
+
+	/** Lazily-created consent API namespace. */
+	private _consent?: ConsentApi;
 
 	/** Lazily-created database API namespace. */
 	private _database?: DatabaseApi;
@@ -1367,6 +1426,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	protected _onTransportEpochInvalidated(epoch: number, reason: Error): void {
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		super._onTransportEpochInvalidated(epoch, reason);
 	}
 
@@ -1479,6 +1539,7 @@ export class RocketRideClient extends DAPClient {
 			if (this._clientDisplayName) authArguments.clientName = this._clientDisplayName;
 			if (this._clientDisplayVersion) authArguments.clientVersion = this._clientDisplayVersion;
 
+			this._loginPush = undefined;
 			operation.authRequestSent = true;
 			const response = await this.request({ type: 'request', command: 'auth', seq: 0, arguments: authArguments }, timeout);
 			this._assertCurrentOperation(operation);
@@ -1500,6 +1561,11 @@ export class RocketRideClient extends DAPClient {
 			this._authenticated = true;
 			this._desiredState = 'authenticated';
 			this._apikey = result.userToken || operation.credentialKey;
+			// A push that arrived while the answer was on its way, by the rules of any push; only this user's
+			// Set by onEvent while the answer was awaited: the cast stops the narrowing to the undefined set above
+			const pushed = this._loginPush as ConnectResult | undefined;
+			this._loginPush = undefined;
+			if (pushed && pushed.userId === result.userId) this._accountPushed(pushed);
 			operation.accepted = true;
 			if (operation.priority === 'foreground') this._currentReconnectDelay = 250;
 
@@ -1510,6 +1576,7 @@ export class RocketRideClient extends DAPClient {
 			const error = this._operationTerminalError(operation, caught);
 			// A refusal of the login that is still the client's: the server ends that connection
 			const refused = error instanceof AuthenticationException && this._isCurrentOperation(operation) && !operation.cancellationReason;
+			if (this._isCurrentOperation(operation)) this._loginPush = undefined;
 			if (this._isCurrentOperation(operation) && !operation.cancellationReason) {
 				this._authenticated = false;
 				this._connectResult = undefined;
@@ -1725,6 +1792,7 @@ export class RocketRideClient extends DAPClient {
 	private async _detach(deauthenticate: boolean): Promise<void> {
 		this._clearReconnectTimer();
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const operation = this._lifecycleOperation;
 		const ownerGeneration = this._lifecycleGeneration;
 		const inFlight = Boolean(operation && !operation.settled);
@@ -1792,6 +1860,7 @@ export class RocketRideClient extends DAPClient {
 		this._clearReconnectTimer();
 		// No restore retry or reconcile may ask after the deauth (the server ends an unauthenticated socket that does) (R403)
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const operation = this._lifecycleOperation;
 		const endpoint = operation?.endpoint ?? this._uri;
 		const wasAuthenticated = this._authenticated;
@@ -1968,10 +2037,11 @@ export class RocketRideClient extends DAPClient {
 	private async _readPipelineFile(filepath: string): Promise<PipelineConfig> {
 		// Load the file without static fs imports (browser-safe bundle)
 		const fsPromises = await this._loadNodeFsPromises();
-		const fileContent = await fsPromises.readFile(filepath, 'utf-8').catch((err: { code?: string; message: string }) => {
+		const raw = await fsPromises.readFile(filepath).catch((err: { code?: string; message: string }) => {
 			if (err?.code === 'ENOENT') err.message = `Pipeline file not found: '${filepath}'. Please provide a valid file path or use inline pipeline configuration.`;
 			throw err;
 		});
+		const fileContent = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
 
 		// Parse first, so a file that is not JSON keeps the parser's own error
 		const parsed = JSON.parse(fileContent);
@@ -1991,7 +2061,7 @@ export class RocketRideClient extends DAPClient {
 	 * This keeps browser bundles free of Node built-ins while preserving Node features.
 	 */
 	private async _loadNodeFsPromises(): Promise<{
-		readFile: (path: string, encoding: string) => Promise<string>;
+		readFile: (path: string) => Promise<Uint8Array>;
 		stat: (path: string) => Promise<{ size: number }>;
 	}> {
 		if (typeof window !== 'undefined') {
@@ -2004,7 +2074,7 @@ export class RocketRideClient extends DAPClient {
 				const fsPromises = req('fs/promises');
 				if (fsPromises) {
 					return fsPromises as {
-						readFile: (path: string, encoding: string) => Promise<string>;
+						readFile: (path: string) => Promise<Uint8Array>;
 						stat: (path: string) => Promise<{ size: number }>;
 					};
 				}
@@ -2017,7 +2087,7 @@ export class RocketRideClient extends DAPClient {
 		const dynamicImport = new Function('specifier', 'return import(specifier);') as (specifier: string) => Promise<any>;
 		const fsPromises = await dynamicImport('fs/promises');
 		return fsPromises as {
-			readFile: (path: string, encoding: string) => Promise<string>;
+			readFile: (path: string) => Promise<Uint8Array>;
 			stat: (path: string) => Promise<{ size: number }>;
 		};
 	}
@@ -2044,19 +2114,25 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * An app's own pipe validates by reference too (`app` in place of
 	 * `pipeline`, as on {@link use}): the server loads it from the app's
-	 * version exactly as a run does, and checks its connections, and records
-	 * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+	 * version exactly as a run does, and checks its connections.
 	 * A by-reference validate answers its diagnostics only (no `pipeline` or
 	 * `component`): the pipe is the publisher's, not the caller's;
 	 * its text is the app's own file (`pipe`), read from the app's source.
 	 *
+	 * Each node that needs a connection now is looked up as a start would:
+	 * the name its config gives (`"connection": "<name>"`), found as the
+	 * caller's own, else their home team's, else the organization's. The
+	 * answer's `credentials` says, per node, whether it can run on that
+	 * connection and, if not, why. Validation writes nothing.
+	 *
 	 * @param options.pipeline - Pipeline configuration to validate (XOR with app)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
 	 * @param options.source - Optional override for the source component ID
+	 * @param options.appId - The app a `pipeline` is labelled for, `developerId.slug`, exactly as on {@link use}; never beside `app`
 	 * @returns Promise resolving to validation result with errors, warnings,
 	 *          and resolved component; `credentials` (when any node needs one) says, per node,
-	 *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
-	 * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
+	 *          whether the connection it names serves it for the caller, and if not why (`CredentialBinding`)
+	 * @throws Error when not exactly one of pipeline or app is given, `app` lacks `appId` or `version`, or `app` comes with `appId`
 	 * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
 	 *         (JSON would carry it as `null`)
 	 * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
@@ -2076,16 +2152,20 @@ export class RocketRideClient extends DAPClient {
 	 * `errors` and `warnings` are ALWAYS arrays — a clean pipeline returns
 	 * them empty, never absent.
 	 */
-	async validate(options: { pipeline?: PipelineConfig | Record<string, unknown>; app?: AppPipeRef; source?: string }): Promise<ValidationResult> {
-		const { pipeline, app, source } = options;
+	async validate(options: { pipeline?: PipelineConfig | Record<string, unknown>; app?: AppPipeRef; source?: string; appId?: string }): Promise<ValidationResult> {
+		const { pipeline, app, source, appId } = options;
 		if ((pipeline === undefined) === (app === undefined)) {
 			throw new Error('Pass exactly one of pipeline or app');
 		}
+		if (app !== undefined) refuseBesideApp({ appId });
 		// A non-finite setting would be validated as null: refused, by where it is, before the call
 		if (pipeline !== undefined) refuseNonFinite(pipeline, 'the pipeline');
 		const args: Record<string, unknown> = app !== undefined ? { app: appArgument(app) } : { pipeline };
 		if (source !== undefined) {
 			args.source = source;
+		}
+		if (appId !== undefined) {
+			args.appId = appId;
 		}
 		try {
 			const result = await this.call<ValidationResult>('rrext_validate', args);
@@ -2121,12 +2201,41 @@ export class RocketRideClient extends DAPClient {
 	 * `{ pipeline: { ... } }`. `project_id` is REQUIRED: a spec without one is
 	 * refused with `invalid_argument` naming the field.
 	 *
-	 * A spec call addresses your own `@spec` rung. The server looks for your live
-	 * control with the same `project_id` and the same resolved configuration and
-	 * reuses it (the same `token` comes back); otherwise it creates one. A spec
-	 * whose configuration differs under the same `project_id` is a NEW control
-	 * on the same engine, and the earlier one lives until it is stopped or its
-	 * idle ttl ends.
+	 * A pipeline you send runs as your own run, on `@me`. The server answers the
+	 * call with what already serves that pipe for you:
+	 * - Nothing serves it: a new run of yours starts (`converged: 'started'`,
+	 *   `reused: false`).
+	 * - Your run of the pipe runs the same pipeline: it answers as it is, and
+	 *   the same `token` comes back.
+	 * - Your run of the pipe runs another pipeline: it is restarted in place with
+	 *   the one you sent, with this call's `ttl` and `pipelineTraceLevel`. It
+	 *   keeps its `token` and your monitors; requests already open finish on
+	 *   what they opened on. A run you reached by name from a published pipe
+	 *   becomes your own run of the pipeline you sent.
+	 * In the last two cases the reply has `converged: 'none'` and `reused: true`.
+	 * Only your own run is ever changed by what you send: other people's runs of
+	 * the same pipe are never touched.
+	 *
+	 * "The same pipeline" compares the resolved configuration, the roots, the
+	 * parameters, the pipeline's shape and the version of every node. The name,
+	 * description, layout, notes, `ttl` and `pipelineTraceLevel` are not
+	 * compared.
+	 *
+	 * Runs of the same pipeline shape and node versions share one engine,
+	 * whoever started them. A shared engine runs on standard settings: the
+	 * `threads` and `args` you pass are not applied, and the reply lists them in
+	 * `ignored`. The builder's Play runs on an engine of its own, where they
+	 * apply. While your Play run of a pipe is live, it answers your other calls
+	 * for that pipe as it is, except a call by name that names a version, with
+	 * `pipeline` in `ignored` when the pipeline differs. A pipeline whose source drives itself (a scan or a listener)
+	 * keeps an engine of its own, paid by its owner.
+	 *
+	 * Every start and restart checks your organization's credit, and is refused
+	 * with `OUT_OF_CREDITS` when it has none left. A call that would start a
+	 * new run is refused with `TASK_ENGINE_UNAVAILABLE` when your organization
+	 * already has as many active runs as its plan allows; the message names
+	 * the limit. An idle run counts until its ttl ends. Open source sets no
+	 * such limit.
 	 *
 	 * An app that runs its own pipeline passes its `appId` (its registry name,
 	 * `developerId.slug`). It is attribution only: the server checks its
@@ -2147,9 +2256,15 @@ export class RocketRideClient extends DAPClient {
 	 * `pipeline`/`filepath`: `use({ app: { appId, pipe: 'pipelines/summarize.pipe', version } })`.
 	 * The server loads the pipe from that version of the app, which must be
 	 * one it serves you, and runs it only when it is one of the `.pipe` files
-	 * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
-	 * the connections your organization chose for the app, and a body-sent
-	 * run of the same app never shares its control. In an app on the shell
+	 * the version shipped, unchanged (see {@link AppPipeRef}). A body-sent run
+	 * of the same app never shares its control.
+	 *
+	 * Each node that takes a connection uses the one its config names
+	 * (`"connection": "<name>"`), found as your own, else your home team's,
+	 * else the organization's. A node that names none, a name that finds no
+	 * connection, and a connection that is disabled or does not allow what the
+	 * node asks for refuse the start with `TASK_AUTH_REQUIRED`, every such
+	 * node listed in the exception's `missing`. In an app on the shell
 	 * loaded from a deployed version, pass only `pipe`: the app's client fills
 	 * `appId` and the version the shell loaded. A dev preview has no version
 	 * (the server serves only deployed versions and holds no dev state), so
@@ -2162,19 +2277,21 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
 	 * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
 	 * @param options.source - Override pipeline source
-	 * @param options.threads - Number of threads for execution (omit to let the server decide)
-	 * @param options.useExisting - Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
-	 * @param options.args - Command line arguments to pass to pipeline
+	 * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
+	 * @param options.useExisting - Validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+	 * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
 	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
 	 * @param options.env - Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection
 	 * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
+	 * @param options.sentFrom - The app whose code sent this run, `developerId.slug`. The shell sets it on every run an app's client sends, whatever the call passes; the server keeps it on the run, and a run sent from an app published outside your organization asks for consent before it uses your connections. The mark is a convention, not a boundary: an app's code runs in the shell's own page and can send a run without it, which is then yours, so it labels the runs of honest apps and cannot stop a hostile one. Leave it unset outside the shell
 	 *
-	 * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
+	 * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app. `reused` and `converged` say whether a run of yours answered (`true`, `'none'`) or this call started one (`false`, `'started'`); `ignored` lists what of the call was not applied; `credentials` names the connection each node uses (`{ id, name, level }` by node id)
 	 * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
+	 * @throws CommandException with code `TASK_AUTH_REQUIRED` when a node cannot run on the connection it names, each such node in `missing`
 	 * @throws Error naming the path of a `NaN` or `Infinity` in the pipeline, before anything is sent (JSON would carry it as `null`)
-	 * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
+	 * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` or `sentFrom` is not `developerId.slug`
 	 *
 	 * @example
 	 * ```typescript
@@ -2204,15 +2321,21 @@ export class RocketRideClient extends DAPClient {
 			pipelineTraceLevel?: PipelineTraceLevel;
 			/** Optional display name for the task (e.g. shown in dashboard). */
 			name?: string;
-			/** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
+			/** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. Passing one warns on the console and is named in the result's `ignored`. */
 			env?: Record<string, string>;
 			/** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
 			appId?: string;
 			/** An app's own pipe, by reference, in place of `pipeline`/`filepath`: the server loads it from a version of the app it serves you. */
 			app?: AppPipeRef;
+			/** The app whose code sent this run (`developerId.slug`): set by the shell for an app's client; leave it unset outside the shell. */
+			sentFrom?: string;
 		} = {}
-	): Promise<Record<string, unknown> & { token: string }> {
-		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, appId, app } = options;
+	): Promise<Record<string, unknown> & { token: string; credentials?: Record<string, NodeConnection> }> {
+		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, env, appId, app, sentFrom } = options;
+		const envIgnored = Object.keys(env ?? {}).length > 0;
+
+		// An untyped caller's team would be dropped and the run started on their own rung
+		refuseTeamOption((options as Record<string, unknown>).team, TEAM_OPTION_RETIRED_START);
 
 		// Validate required parameters
 		if (app !== undefined) {
@@ -2225,6 +2348,11 @@ export class RocketRideClient extends DAPClient {
 			throw new Error('Pass exactly one of pipeline, filepath or app');
 		} else if (!pipeline && !filepath) {
 			throw new Error('Pipeline configuration or file path is required and must be specified');
+		}
+
+		// On stderr, so it never mixes with what a program prints; no name or value of env is shown
+		if (envIgnored) {
+			console.warn('use({ env }) is ignored: a pipeline reads no environment. Type the value into the node, or use an Agent Connection.');
 		}
 
 		let pipelineConfig: PipelineConfig | undefined;
@@ -2284,6 +2412,10 @@ export class RocketRideClient extends DAPClient {
 		if (appId !== undefined) {
 			arguments_.appId = appId;
 		}
+		// The app whose code sent the run: the server keeps it on the run
+		if (sentFrom !== undefined) {
+			arguments_.sentFrom = sentFrom;
+		}
 		// Derive display name from filepath if not explicitly provided
 		const nameSource = filepath ?? app?.pipe;
 		const effectiveName = name ?? (nameSource ? nameSource.replace(/^.*[\\/]/, '').replace(/\.pipe(?:\.json)?$/, '') : undefined);
@@ -2296,7 +2428,7 @@ export class RocketRideClient extends DAPClient {
 			const body = await this.call('execute', arguments_);
 
 			// Extract and validate response: the token slot carries the control id
-			const responseBody = body || {};
+			let responseBody = body || {};
 			const controlId = responseBody.token as string;
 
 			if (!controlId) {
@@ -2304,9 +2436,11 @@ export class RocketRideClient extends DAPClient {
 			}
 
 			this.debugMessage(`Pipeline execution started successfully, control id: ${controlId}`);
+			// It is never sent, so the server cannot name it
+			if (envIgnored) responseBody = { ...responseBody, ignored: [...((responseBody.ignored as string[] | undefined) ?? []), 'env'] };
 
 			// Type assertion to ensure token is present
-			return responseBody as Record<string, unknown> & { token: string };
+			return responseBody as Record<string, unknown> & { token: string; credentials?: Record<string, NodeConnection> };
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
 			this.debugMessage(`Pipeline execution failed: ${errorMsg}`);
@@ -2318,20 +2452,37 @@ export class RocketRideClient extends DAPClient {
 	 * Run ONE request through a named or inline pipeline: `use()` plus one `send()`.
 	 *
 	 * Exactly one of `name`, `pipeline` or `filepath`. A `name` is the address
-	 * `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through the
-	 * fixed rungs: your live `@spec` control (attach only), your `@me` deployment, the
-	 * first team in your team order that publishes it, then `@public`. A rooted one
-	 * walks only the rung its root names and never falls through: `@me/`, `@spec/`,
-	 * `@public/`, `@<team>/` or `=team/<tid>/` (one of your teams). A published rung
-	 * starts from its artifact when nothing is live. A `pipeline`/`filepath` addresses your own `@spec` rung: the control
-	 * with the same `project_id` and resolved configuration is reused, otherwise
-	 * one is created (`converged: 'started'`); a different configuration under
-	 * the same `project_id` is a new control on the same engine. `project_id`
-	 * is REQUIRED on a spec call (`invalid_argument` naming the field).
+	 * `[<root>/]developerId.pipelineId[.source]`. A name call is resolved rung
+	 * by rung: `@me`, the teams in your team order, `@org`, then `@public`. On
+	 * each rung your run there (on `@me`, one you sent included) answers as it
+	 * is, else that rung's publication starts one, before any later rung is
+	 * looked at. A name with a `:<version>` (`acme.docBrain:2`) is always
+	 * answered by a run of that published version, never by a run you sent or
+	 * your Play run, which are left as they are and keep answering your calls
+	 * that name no version. Different versions can be live at once, each on a
+	 * run of its own. A rooted name walks only the rung its root
+	 * names and never falls through: `@me/`, `@public/`, `@<team>/` or
+	 * `=team/<tid>/` (one of your teams).
+	 *
+	 * A `pipeline`/`filepath` runs as your own run, on `@me`, by the same rules
+	 * as `use()`: nothing serves the pipe for you, and a new run starts
+	 * (`converged: 'started'`); your run of it runs the same pipeline, and it
+	 * answers as it is; it runs another pipeline, and it is restarted in place
+	 * with the one you sent, keeping its `token`, except your Play run, which
+	 * answers as it runs (both `converged: 'none'`). A
+	 * run you reached by name from a published pipe becomes your own run of the
+	 * pipeline you sent. Only your own run is ever changed by what you send.
+	 * `project_id` is REQUIRED on a spec call (`invalid_argument` naming the
+	 * field).
 	 *
 	 * The pipeline stays up after the call and expires on its idle ttl.
-	 * `threads`/`args`/`ttl`/`appId` apply to spec calls only; a name call
-	 * ignores them and lists them in `ignored`. `appId` names the app a spec is
+	 * `ttl` and `appId` apply to spec calls only; a name call ignores them and
+	 * lists them in `ignored`. Runs of the same pipeline shape and node versions
+	 * share one engine on standard settings: on a shared engine `threads` and
+	 * `args` are not applied and are listed in `ignored`. The builder's Play
+	 * runs on an engine of its own, where they apply.
+	 * Credit and your organization's limit on active runs are checked as on
+	 * `use()`. `appId` names the app a spec is
 	 * run for, exactly as on `use()`: attribution only, the server runs the
 	 * spec in the app's namespace and stamps the usage with it; a named
 	 * pipeline's usage is attributed to its own publication, whoever calls it.
@@ -2360,12 +2511,13 @@ export class RocketRideClient extends DAPClient {
 	 *                 `text/plain` and binary as `application/octet-stream`, whether the payload
 	 *                 travels inline or through a pipe
 	 * @param options.onSSE - Callback for the request's SSE events
-	 * @param options.threads - Engine threads (spec calls only)
-	 * @param options.args - Engine arguments (spec calls only)
+	 * @param options.threads - Engine threads (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
+	 * @param options.args - Engine arguments (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
 	 * @param options.ttl - Idle ttl in seconds (spec calls only)
 	 * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
 	 * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
+	 * @param options.sentFrom - The app whose code sent this run, `developerId.slug` (spec and `app` calls only), exactly as on {@link use}: set by the shell for an app's client; leave it unset outside the shell
 	 * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
 	 * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
 	 *
@@ -2394,11 +2546,13 @@ export class RocketRideClient extends DAPClient {
 			appId?: string;
 			/** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
 			app?: AppPipeRef;
+			/** The app whose code sent this run (`developerId.slug`; spec and `app` calls only): set by the shell for an app's client; leave it unset outside the shell. */
+			sentFrom?: string;
 		} = {}
 	): Promise<SUBMIT_RESULT> {
 		// Step 0: the retired team option, from an untyped caller, is refused before any request
 		refuseTeamOption((options as Record<string, unknown>).team);
-		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, pipelineTraceLevel, appId, app } = options;
+		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, pipelineTraceLevel, appId, app, sentFrom } = options;
 
 		// Step 1: exactly one of name / pipeline / filepath / app
 		if ([name, pipeline, filepath, app].filter((value) => value !== undefined).length !== 1) {
@@ -2446,7 +2600,7 @@ export class RocketRideClient extends DAPClient {
 		// From the flag captured with the payload, never from `options.data` again (see above) and
 		// never from `data`, which is already encoded and so never a string
 		const sentType = mimetype ?? (sentText ? 'text/plain' : undefined);
-		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, appId };
+		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, appId, sentFrom };
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
 		}
@@ -2548,11 +2702,13 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.projectId - The project identifier.
 	 * @param options.source - The source component identifier.
 	 * @param options.pipeline - The pipeline configuration to restart with.
-	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+	 * @param options.teamId - Address the team's DEPLOY run; omit for your own run of a pipeline you sent.
+	 * @param options.sentFrom - The app whose code sends the new pipeline, `developerId.slug`, as on {@link use}: set by the shell for an app's client; leave it unset outside the shell. A run is restarted only from where it was sent from.
 	 * @throws Error when `options.token` is missing or empty, or when the pipeline holds a `NaN` or
 	 *   `Infinity` (named by its path, before anything is sent: JSON would carry it as `null`).
+	 * @throws CommandException with code `TASK_INVALID_ARGUMENT` (`field: 'sentFrom'`) when the run was sent from another app, or from none
 	 */
-	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string }): Promise<void> {
+	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string; sentFrom?: string }): Promise<void> {
 		// Step 1: the type keeps `token` optional so code written for SDK 1.x
 		// compiles; the server no longer resolves the run from project/source,
 		// so a missing id is refused here with the way to get one
@@ -2572,6 +2728,7 @@ export class RocketRideClient extends DAPClient {
 				source: options.source,
 				pipeline: options.pipeline,
 				...(options.teamId ? { teamId: options.teamId } : {}),
+				...(options.sentFrom !== undefined ? { sentFrom: options.sentFrom } : {}),
 			});
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
@@ -2617,8 +2774,10 @@ export class RocketRideClient extends DAPClient {
 	 * take. Use it to find a control another session started (the id a
 	 * `use()` or `submit()` returned stays valid across a restart).
 	 *
-	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
-	 * omit it to resolve your own dev run.
+	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run.
+	 * Omit it and the first run that answers is resolved: your own run of a
+	 * pipeline you sent, your own deployment's, your teams' in team order,
+	 * your organization's, then yours on the store, so it may be a deployment's.
 	 *
 	 * THROWS when there is no such run, and when there is one the caller may
 	 * not see: the server resolves the run and checks `task.monitor` through
@@ -2626,13 +2785,20 @@ export class RocketRideClient extends DAPClient {
 	 * rather than as a value. There is no "not found" return to read -- a
 	 * successful answer always carries the control id.
 	 *
-	 * @param options.projectId - The project identifier.
+	 * @param options.projectId - The pipeline's own id, or its full name (`developerId.pipelineId`, as a deployment
+	 *   row has it); your run of another publisher's store pipeline is found by the full name only.
 	 * @param options.source - The source component identifier.
-	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+	 * @param options.teamId - Address the team's DEPLOY run: a deployment row's `teamId` passed back unchanged
+	 *   (a row of your organization's place or of the store (`@public`) finds the run there; on the store's, only your own run, and a
+	 *   schedule's or a run-now's run there only on a local install, where you and the organization have one id), or a team id; omit for
+	 *   the first run that answers (above).
 	 * @returns The control id.
 	 * @throws CommandException - No such run, or one this caller may not monitor.
+	 * @throws Error when an untyped caller passes the retired `team`, before anything is sent
 	 */
 	async getTaskToken(options: { projectId: string; source: string; teamId?: string }): Promise<string> {
+		// An untyped caller's team would be dropped and the id of their own run returned
+		refuseTeamOption((options as Record<string, unknown>).team, TEAM_OPTION_RETIRED_TOKEN);
 		const body = await this.call('rrext_get_token', {
 			projectId: options.projectId,
 			source: options.source,
@@ -2678,7 +2844,9 @@ export class RocketRideClient extends DAPClient {
 	 * (`acme.docBrain`, the default source). A front end filters with plain
 	 * equality on the classType word: `chat`, `dropper`, `database`.
 	 * `sources` says what each source is (its kind, entry, title and lanes),
-	 * from its service's declaration, by the same address.
+	 * from its service's declaration, by the same address. `permission` is the
+	 * most the pipeline can do (`read`, `write` or `destructive`), the most
+	 * permissive of its nodes'.
 	 *
 	 * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
 	 *                  `submit()`, and the map covers the whole pipe whichever source is named.
@@ -2976,26 +3144,94 @@ export class RocketRideClient extends DAPClient {
 					upload_time: 0,
 				});
 
-				// Step 3: Transfer data in chunks
+				// Step 3: Transfer data in ~1 MiB chunks (matching Python send_files()).
+				// Slice oversized chunks (e.g. Node File.stream() yielding the whole buffer at once)
+				// and coalesce tiny chunks (e.g. 64 KiB stream reads) so every pipe.write() is <= 1 MiB.
+				const writeChunk = async (chunk: Uint8Array): Promise<void> => {
+					await pipe!.write(chunk);
+					bytesUploaded += chunk.length;
+
+					// Send progress updates during transfer
+					sendUploadEvent({
+						action: 'write',
+						filepath: file.name,
+						bytes_sent: bytesUploaded,
+						file_size: fileSize,
+						upload_time: (Date.now() - startTime) / 1000,
+					});
+				};
+
+				const flushPending = async (parts: Uint8Array[], totalBytes: number): Promise<void> => {
+					if (totalBytes === 0) return;
+					if (parts.length === 1) {
+						await writeChunk(parts[0]!);
+						return;
+					}
+					const merged = new Uint8Array(totalBytes);
+					let pos = 0;
+					for (const part of parts) {
+						merged.set(part, pos);
+						pos += part.length;
+					}
+					await writeChunk(merged);
+				};
+
 				const reader = file.stream().getReader();
+				let streamDone = false;
+				let pendingParts: Uint8Array[] = [];
+				let pendingBytes = 0;
 				try {
 					while (true) {
 						const { done, value } = await reader.read();
-						if (done) break;
+						if (done) {
+							streamDone = true;
+							break;
+						}
+						if (!value || value.length === 0) continue;
 
-						await pipe.write(value);
-						bytesUploaded += value.length;
+						let offset = 0;
 
-						// Send progress updates during transfer
-						sendUploadEvent({
-							action: 'write',
-							filepath: file.name,
-							bytes_sent: bytesUploaded,
-							file_size: fileSize,
-							upload_time: (Date.now() - startTime) / 1000,
-						});
+						// Top off any partial chunk buffered from earlier small reads.
+						if (pendingBytes > 0) {
+							const take = Math.min(UPLOAD_CHUNK_SIZE - pendingBytes, value.length);
+							pendingParts.push(take === value.length ? value : value.subarray(0, take));
+							pendingBytes += take;
+							offset += take;
+							if (pendingBytes === UPLOAD_CHUNK_SIZE) {
+								const partsToFlush = pendingParts;
+								const bytesToFlush = pendingBytes;
+								pendingParts = [];
+								pendingBytes = 0;
+								await flushPending(partsToFlush, bytesToFlush);
+							}
+						}
+
+						// Emit full 1 MiB slices directly without copying.
+						while (value.length - offset >= UPLOAD_CHUNK_SIZE) {
+							const slice = offset === 0 && value.length === UPLOAD_CHUNK_SIZE ? value : value.subarray(offset, offset + UPLOAD_CHUNK_SIZE);
+							await writeChunk(slice);
+							offset += UPLOAD_CHUNK_SIZE;
+						}
+
+						// Keep any trailing < 1 MiB remainder for coalescing with the next read or EOF.
+						if (offset < value.length) {
+							const rem = offset === 0 ? value : value.subarray(offset);
+							pendingParts.push(rem);
+							pendingBytes += rem.length;
+						}
+					}
+
+					if (pendingBytes > 0) {
+						const partsToFlush = pendingParts;
+						const bytesToFlush = pendingBytes;
+						pendingParts = [];
+						pendingBytes = 0;
+						await flushPending(partsToFlush, bytesToFlush);
 					}
 				} finally {
+					if (!streamDone) {
+						await reader.cancel().catch(() => {});
+					}
 					reader.releaseLock();
 				}
 
@@ -3201,6 +3437,22 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
+	 * Keep a pushed account (`apaext_account`) as the signed-in one. What the
+	 * server does is said once, at login: a refresh of the account keeps it.
+	 * The pushed userToken is blank by design, and a blank one never replaces
+	 * the signed-in one.
+	 */
+	private _accountPushed(pushed: ConnectResult): void {
+		const signedIn = this._connectResult;
+		this._connectResult = { ...pushed, serverFeatures: signedIn?.serverFeatures };
+		if (!pushed.userToken && signedIn?.userToken !== undefined) this._connectResult.userToken = signedIn.userToken;
+		// The key comes from the push itself, never from the account a caller was given
+		if (pushed.userToken) {
+			this._apikey = pushed.userToken;
+		}
+	}
+
+	/**
 	 * Handle incoming events from the RocketRide server.
 	 */
 	async onEvent(message: DAPMessage): Promise<void> {
@@ -3216,11 +3468,12 @@ export class RocketRideClient extends DAPClient {
 
 		// Update cached ConnectResult when the server pushes a full account refresh
 		if (eventType === 'apaext_account') {
-			// What the server does is said once, at login: a refresh of the account keeps it
-			this._connectResult = { ...(eventBody as unknown as ConnectResult), serverFeatures: this._connectResult?.serverFeatures };
-			if (this._connectResult?.userToken) {
-				this._apikey = this._connectResult.userToken;
-			}
+			const pushed = eventBody as unknown as ConnectResult;
+			// A login waiting for its answer applies the newest push once it has stored the answer:
+			// applied now, the answer would replace it
+			const login = this._lifecycleOperation;
+			if (login && login.authRequestSent && !login.accepted && !login.settled) this._loginPush = pushed;
+			else this._accountPushed(pushed);
 		}
 
 		// Dispatch pipe-scoped SSE events to the registered DataPipe callback,
@@ -3307,6 +3560,7 @@ export class RocketRideClient extends DAPClient {
 	async onDisconnected(reason: string, hasError: boolean): Promise<void> {
 		// The next login restores every monitor, so no restore retry or reconcile outlives the connection (R403)
 		this._endMonitorSession();
+		this._clearSsePipeCallbacks();
 		const ownerGeneration = this._lifecycleGeneration;
 		const operation = this._lifecycleOperation;
 		if (operation && this._isCurrentOperation(operation) && !operation.cancellationReason) {
@@ -3336,15 +3590,188 @@ export class RocketRideClient extends DAPClient {
 	 * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
 	 */
 	async setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void> {
-		// Build event subscription args
-		const args: Record<string, unknown> = { types: eventTypes };
-		if (pipeId !== undefined) args.pipeId = pipeId;
-
-		try {
-			await this.call('rrext_monitor', args, { token });
-		} catch (err) {
-			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+		if (pipeId !== undefined) {
+			try {
+				await this.call('rrext_monitor', { types: eventTypes, pipeId }, { token });
+			} catch (err) {
+				throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+			}
+			return;
 		}
+
+		const key: MonitorKey = { token };
+		const keyStr = this._monitorKeyToString(key);
+		const types = Array.from(new Set(eventTypes.map((t) => (typeof t === 'string' ? t.toLowerCase() : t))));
+		// One replacement at a time per key: this one starts once the one before it has settled
+		const before = this._setEventsTails.get(keyStr);
+		const replace = () => this._replaceEvents(key, keyStr, types);
+		const run = before ? before.then(replace) : replace();
+		const tail = run.then(
+			() => undefined,
+			() => undefined
+		);
+		this._setEventsTails.set(keyStr, tail);
+		void tail.then(() => {
+			if (this._setEventsTails.get(keyStr) === tail) this._setEventsTails.delete(keyStr);
+		});
+		return run;
+	}
+
+	/** One setEvents replacement of a key's whole set, run in its turn (`_setEventsTails`). */
+	private async _replaceEvents(key: MonitorKey, keyStr: string, types: string[]): Promise<void> {
+		// The key's entry as this replacement found it, put back if the server refuses the replacement
+		const prevKeys = this._monitorKeys.get(keyStr);
+		const prevAdds = this._monitorAdds.get(keyStr);
+		const prevLanded = new Set<number>();
+		for (const held of prevAdds?.values() ?? []) {
+			for (const c of held) if (this._monitorAddsLanded.has(c)) prevLanded.add(c);
+		}
+		this._dropMonitorAdds(keyStr);
+		let id: number | undefined;
+		let oursKeys: Map<string, number> | undefined;
+		let oursAdds: Map<string, number[]> | undefined;
+		if (types.length > 0) {
+			id = ++this._monitorAddId;
+			const call = id;
+			oursKeys = new Map(types.map((t) => [t, 1]));
+			oursAdds = new Map(types.map((t) => [t, [call]]));
+			this._monitorKeys.set(keyStr, oursKeys);
+			this._monitorAdds.set(keyStr, oursAdds);
+		} else {
+			this._monitorKeys.delete(keyStr);
+		}
+		const session = this._monitorSession;
+		const journal: SetEventsJournal = { removals: [], refused: new Set(), landed: new Set(), cleared: false };
+		this._setEventsJournals.set(keyStr, journal);
+		try {
+			const landed = await this._sendMonitor(keyStr, key, types);
+			if (id !== undefined) this._markMonitorAddLanded(keyStr, id);
+			if (landed || types.length === 0) this._cancelMonitorRetry(keyStr);
+		} catch (err) {
+			if (this._setEventsEntryUntouched(keyStr, types, id, oursKeys, oursAdds)) {
+				// Nothing changed the key since: the subscription accepted before this one stands again
+				this._dropMonitorAdds(keyStr);
+				if (prevKeys && prevKeys.size > 0) {
+					this._monitorKeys.set(keyStr, prevKeys);
+					if (prevAdds) {
+						this._monitorAdds.set(keyStr, prevAdds);
+						for (const c of prevLanded) this._monitorAddsLanded.add(c);
+					}
+				} else {
+					this._monitorKeys.delete(keyStr);
+				}
+			} else if (journal.cleared) {
+				// A clear dropped the found subscription: only this call's references go
+				if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
+			} else {
+				// An add or a remove changed the key since: the found subscription stands again with them
+				this._replaySetEventsRefusal(keyStr, types, id, prevKeys, prevAdds, prevLanded, journal);
+			}
+			throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
+		} finally {
+			if (this._setEventsJournals.get(keyStr) === journal) this._setEventsJournals.delete(keyStr);
+			this._monitorDrained(keyStr, key, session);
+		}
+	}
+
+	/**
+	 * Puts back the subscription a refused setEvents replacement found, with the adds and removes made since.
+	 * The replacement's own references go. Each remove made while it was in flight is replayed as if the found
+	 * subscription had stood: a remove gives up the oldest landed reference, so where the found subscription
+	 * held a landed one of that type, the remove takes it, and the reference the remove gave up comes back
+	 * (unless its add was refused). A remove that gave up the replacement's own reference, or a refused add's,
+	 * takes the found subscription's oldest one of that type instead. An add that was in flight when the
+	 * replacement began settled since: a refused one's references are not put back (its caller was told it
+	 * failed), and an accepted one's come back marked landed.
+	 */
+	private _replaySetEventsRefusal(keyStr: string, types: string[], id: number | undefined, prevKeys: Map<string, number> | undefined, prevAdds: Map<string, number[]> | undefined, prevLanded: Set<number>, journal: SetEventsJournal): void {
+		if (id !== undefined) this._takeBackMonitorAdd(keyStr, types, id);
+		const foundKeys = new Map(prevKeys ?? []);
+		const foundAdds = new Map<string, number[]>();
+		for (const [t, held] of prevAdds ?? []) {
+			const kept = held.filter((c) => !journal.refused.has(c));
+			const dropped = held.length - kept.length;
+			if (dropped > 0 && foundKeys.has(t)) {
+				const left = (foundKeys.get(t) ?? 0) - dropped;
+				if (left > 0) foundKeys.set(t, left);
+				else foundKeys.delete(t);
+			}
+			if (kept.length > 0) foundAdds.set(t, kept);
+		}
+		const landedNow = new Set([...prevLanded, ...journal.landed]);
+		const putBack: Array<{ type: string; given: number; landed: boolean }> = [];
+		for (const removal of journal.removals) {
+			const t = removal.type;
+			let given = removal.given;
+			if (given !== undefined && (given === id || journal.refused.has(given))) given = undefined;
+			if ((foundKeys.get(t) ?? 0) <= 0) continue;
+			const held = foundAdds.get(t) ?? [];
+			const at = held.findIndex((c) => landedNow.has(c));
+			// A count with no owner list is an older reference, taken as landed
+			const foundLanded = at >= 0 || held.length === 0;
+			// The found subscription has only unanswered ones, and the remove's choice stands
+			if (!foundLanded && given !== undefined) continue;
+			if (at >= 0) held.splice(at, 1);
+			else if (held.length > 0) held.shift();
+			const left = (foundKeys.get(t) ?? 0) - 1;
+			if (left > 0) foundKeys.set(t, left);
+			else foundKeys.delete(t);
+			if (given !== undefined) putBack.push({ type: t, given, landed: removal.landed || journal.landed.has(given) });
+		}
+
+		if (foundKeys.size === 0 && putBack.length === 0) return;
+		let refCounts = this._monitorKeys.get(keyStr);
+		if (!refCounts) {
+			refCounts = new Map();
+			this._monitorKeys.set(keyStr, refCounts);
+		}
+		let owners = this._monitorAdds.get(keyStr);
+		if (!owners) {
+			owners = new Map();
+			this._monitorAdds.set(keyStr, owners);
+		}
+		for (const { type: t, given, landed } of putBack) {
+			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
+			owners.set(t, [...(owners.get(t) ?? []), given].sort((a, b) => a - b));
+			if (landed) this._monitorAddsLanded.add(given);
+		}
+		for (const [t, n] of foundKeys) {
+			refCounts.set(t, (refCounts.get(t) ?? 0) + n);
+			const held = foundAdds.get(t);
+			if (held && held.length > 0) {
+				owners.set(t, [...(owners.get(t) ?? []), ...held].sort((a, b) => a - b));
+				for (const c of held) if (landedNow.has(c)) this._monitorAddsLanded.add(c);
+			}
+		}
+		if (owners.size === 0) this._monitorAdds.delete(keyStr);
+	}
+
+	/**
+	 * Whether nothing changed a key since a setEvents replacement wrote its entry. Every addMonitor,
+	 * removeMonitor and clear of a key sends a request for it, so one made while the replacement's own was
+	 * in flight marks the key overlapped (`_monitorOverlapped`) until the replacement's answer drains it. A
+	 * clear also removes the entry, and an add or remove changes it in place.
+	 */
+	private _setEventsEntryUntouched(
+		keyStr: string,
+		types: string[],
+		id: number | undefined,
+		oursKeys: Map<string, number> | undefined,
+		oursAdds: Map<string, number[]> | undefined
+	): boolean {
+		if (this._monitorOverlapped.has(keyStr)) return false;
+		if (!oursKeys || !oursAdds) return !this._monitorKeys.has(keyStr) && !this._monitorAdds.has(keyStr);
+		return (
+			this._monitorKeys.get(keyStr) === oursKeys &&
+			this._monitorAdds.get(keyStr) === oursAdds &&
+			oursKeys.size === types.length &&
+			types.every((t) => oursKeys.get(t) === 1) &&
+			oursAdds.size === types.length &&
+			types.every((t) => {
+				const held = oursAdds.get(t);
+				return held !== undefined && held.length === 1 && held[0] === id;
+			})
+		);
 	}
 
 	// ============================================================================
@@ -3360,6 +3787,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async addMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
+		if (types.length === 0) return;
 		let refCounts = this._monitorKeys.get(keyStr);
 		if (!refCounts) {
 			refCounts = new Map();
@@ -3373,7 +3801,8 @@ export class RocketRideClient extends DAPClient {
 			owners = new Map();
 			this._monitorAdds.set(keyStr, owners);
 		}
-		for (const t of types) {
+		const normalized = types.map((t) => (typeof t === 'string' ? t.toLowerCase() : t));
+		for (const t of normalized) {
 			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
 			const held = owners.get(t);
 			if (held) held.push(id);
@@ -3387,13 +3816,15 @@ export class RocketRideClient extends DAPClient {
 		try {
 			const landed = await this._sendMonitor(keyStr, key, sending);
 			this._markMonitorAddLanded(keyStr, id);
+			this._setEventsJournals.get(keyStr)?.landed.add(id);
 			// Landed in this session: the server holds this key's subscription now, so a pending restore retry has nothing left to do
 			if (landed) this._cancelMonitorRetry(keyStr);
 			this._monitorDrained(keyStr, key, session);
 		} catch (error) {
 			// Refused: the registry gives back only this call's references, and once the key's requests drain the
 			// server is brought to the registry's set if it holds another (a request that carried these types may land)
-			this._takeBackMonitorAdd(keyStr, types, id);
+			this._takeBackMonitorAdd(keyStr, normalized, id);
+			this._setEventsJournals.get(keyStr)?.refused.add(id);
 			this._monitorDrained(keyStr, key, session);
 			throw error;
 		}
@@ -3420,12 +3851,19 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async removeMonitor(key: MonitorKey, types: string[]): Promise<void> {
 		const keyStr = this._monitorKeyToString(key);
+		if (types.length === 0) return;
 		const refCounts = this._monitorKeys.get(keyStr);
-		if (!refCounts) return;
+		// A setEvents replacement of the key in flight replays this remove if it is refused
+		const journal = this._setEventsJournals.get(keyStr);
+		if (!refCounts) {
+			for (const raw of types) journal?.removals.push({ type: typeof raw === 'string' ? raw.toLowerCase() : raw, given: undefined, landed: false });
+			return;
+		}
 
 		// Decrement reference counts; each gives up the oldest reference whose add landed, or the oldest when none has (F77, N2)
 		const owners = this._monitorAdds.get(keyStr);
-		for (const t of types) {
+		for (const raw of types) {
+			const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
 			const current = refCounts.get(t) ?? 0;
 			if (current <= 1) {
 				refCounts.delete(t);
@@ -3433,12 +3871,16 @@ export class RocketRideClient extends DAPClient {
 				refCounts.set(t, current - 1);
 			}
 			const held = owners?.get(t);
+			let given: number | undefined;
+			let givenLanded = false;
 			if (held && held.length > 0) {
 				const at = Math.max(0, held.findIndex((id) => this._monitorAddsLanded.has(id)));
-				const [given] = held.splice(at, 1);
+				[given] = held.splice(at, 1);
+				givenLanded = this._monitorAddsLanded.has(given);
 				this._forgetMonitorAddIfUnheld(owners!, given);
 				if (held.length === 0) owners!.delete(t);
 			}
+			journal?.removals.push({ type: t, given, landed: givenLanded });
 		}
 
 		const session = this._monitorSession;
@@ -3498,7 +3940,8 @@ export class RocketRideClient extends DAPClient {
 		const owners = this._monitorAdds.get(keyStr);
 		if (!refCounts || !owners) return false;
 		let tookBack = false;
-		for (const t of types) {
+		for (const raw of types) {
+			const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
 			const held = owners.get(t);
 			const at = held ? held.indexOf(id) : -1;
 			if (!held || at < 0) continue;
@@ -3534,6 +3977,8 @@ export class RocketRideClient extends DAPClient {
 		// the registry, the add (or a remove after it) sent its own request with the key's set, so the clear
 		// skips it, and that request's answer drains the key. A key re-added and removed again before the loop
 		// reaches it is gone, and gets []
+		// A setEvents replacement in flight no longer puts back what it found
+		for (const journal of this._setEventsJournals.values()) journal.cleared = true;
 		const keys = Array.from(this._monitorKeys.keys());
 		this._monitorKeys.clear();
 		this._monitorAdds.clear();
@@ -3696,6 +4141,16 @@ export class RocketRideClient extends DAPClient {
 		this._monitorOverlapped.clear();
 		this._monitorAcked.clear();
 		this._cancelMonitorRetries();
+	}
+
+	/**
+	 * Clears all open DataPipe SSE callbacks when a session or transport ends
+	 * (the server tears down open pipes on disconnect, detach, and logout).
+	 */
+	private _clearSsePipeCallbacks(): void {
+		ssePipeSessions.set(this, (ssePipeSessions.get(this) ?? 0) + 1);
+		this._ssePipeCallbacks.clear();
+		this._sseTraceCallbacks.clear();
 	}
 
 	/**
@@ -3968,7 +4423,19 @@ export class RocketRideClient extends DAPClient {
 	 */
 	private _monitorKeyToString(key: MonitorKey): string {
 		if ('token' in key) {
+			for (const k of Object.keys(key)) {
+				if (!MONITOR_TOKEN_KEYS.has(k)) {
+					throw new Error(`Unknown monitor key ${JSON.stringify(k)} on token subscription`);
+				}
+			}
 			return `t:${key.token}`;
+		}
+		for (const k of Object.keys(key)) {
+			if (!MONITOR_PROJECT_KEYS.has(k)) {
+				const expected = MONITOR_KEY_HINTS[k];
+				const hint = expected ? `: use ${JSON.stringify(expected)}` : '';
+				throw new Error(`Unknown monitor key ${JSON.stringify(k)}${hint}`);
+			}
 		}
 		// Canonicalize runKind to its WIRE semantics before it enters the
 		// registry string, so keys that produce an identical server
@@ -4488,12 +4955,13 @@ export class RocketRideClient extends DAPClient {
 	 * (`buildStatus` — 'ok' = servable bytes exist — plus the `buildPhase`
 	 * it reached and `buildEndedAt`), and the `rungs` naming the audiences
 	 * serving it. No error text rides the rail: build detail is served on
-	 * demand by the build-log verb.
+	 * demand by the build-log verb. `uses` is what the version uses, absent
+	 * for a version that records nothing.
 	 *
 	 * @param appId - App id
 	 * @returns Rail entries, newest first
 	 */
-	async listDeployments(appId: string): Promise<Array<{ registryVersion: number; appVersion: string; sha256: string; publishedAt: number; author: string; message: string; state: string; buildStatus: string; buildPhase: string; buildEndedAt?: number | null; rungs: string[]; deletable?: boolean }>> {
+	async listDeployments(appId: string): Promise<Array<{ registryVersion: number; appVersion: string; sha256: string; publishedAt: number; author: string; message: string; state: string; buildStatus: string; buildPhase: string; buildEndedAt?: number | null; rungs: string[]; deletable?: boolean; uses?: ConnectionUse[] }>> {
 		const body = await this.call('rrext_deploy_app', { subcommand: 'versions', appId });
 		return (body as any)?.versions ?? [];
 	}
@@ -4567,9 +5035,13 @@ export class RocketRideClient extends DAPClient {
 	 * @param target - '@me', '@<team>' (a team of yours by name), '@public', or an audience a row or the
 	 *                 ConnectResult carried ('=team/<tid>'), passed back unchanged. The retired '@team/...'
 	 *                 and '@user' are refused; '@org' (org admins) is the org rung
-	 * @returns The binding row ({audience, version, state, artifactState, ...})
+	 * @returns The binding row ({audience, version, state, artifactState, ...}); `uses`, what the version
+	 *          uses, and `unavailable`, the entries of `uses` no connection at the audience's levels provides,
+	 *          each with its `reason` (a warning: the publish went ahead; `deploy.uses()` asks the same before
+	 *          the publish). Both absent for a version that records nothing;
+	 *          `unavailable` also when the server could not check
 	 */
-	async publishApp(appId: string, registryVersion: number, target: string): Promise<{ publish: Record<string, unknown> }> {
+	async publishApp(appId: string, registryVersion: number, target: string): Promise<{ publish: Record<string, unknown>; uses?: ConnectionUse[]; unavailable?: UnavailableUse[] }> {
 		return (await this.call('rrext_deploy_app', { subcommand: 'publish', appId, version: registryVersion, target })) as any;
 	}
 
@@ -4619,7 +5091,8 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Wait for one app version's server build to finish — deploying returns
 	 * at once with `buildStatus: 'queued'`, and publish/submit/serve all
-	 * gate on a finished ('ok') build. Polls the version rail.
+	 * gate on a finished ('ok') build. Polls the version rail. A version with
+	 * no build at all (a pipeline) has nothing to wait for.
 	 *
 	 * @param appId - App id
 	 * @param registryVersion - Registry version number from the rail
@@ -4627,8 +5100,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.intervalMs - Poll interval (default 3 seconds)
 	 * @param options.onStatus - Called whenever the build status changes, without being awaited
 	 *   (an async one's rejection is reported on the debug channel)
-	 * @returns The version's rail entry once its build is 'ok'
-	 * @throws Error when the build failed, the version is unknown, or the wait timed out
+	 * @returns The version's rail entry once its build is 'ok', or at once when it has no build
+	 * @throws Error when the build or the deploy failed, the version is unknown, or the wait timed out
 	 */
 	async waitForAppBuild(appId: string, registryVersion: number, options: { timeoutMs?: number; intervalMs?: number; onStatus?: (status: string) => void } = {}): Promise<Awaited<ReturnType<RocketRideClient['listDeployments']>>[number]> {
 		const deadline = Date.now() + (options.timeoutMs ?? 10 * 60 * 1000);
@@ -4641,12 +5114,14 @@ export class RocketRideClient extends DAPClient {
 				// Not awaited: an async hook's rejection is observed and reported, never left unhandled
 				if (options.onStatus) observeRejection(options.onStatus(lastStatus), (reason) => this.debugMessage(`Error in user onStatus handler: ${reason}`));
 			}
-			if (row.buildStatus === 'ok') return row;
-			if (row.buildStatus === 'failed' || row.state === 'failed') {
+			if (row.buildStatus === 'failed') {
 				throw new Error(`Version ${registryVersion} of ${appId} failed its server build — read it with buildLog(appId, ${registryVersion})`);
 			}
+			// It never reached a build, so there is no log to read
+			if (row.state === 'failed') throw new Error(`Version ${registryVersion} of ${appId} failed to deploy — deploy it again`);
+			if (row.buildStatus === 'ok' || !row.buildStatus) return row;
 			if (Date.now() >= deadline) {
-				throw new Error(`Timed out waiting for version ${registryVersion} of ${appId} to build (status '${row.buildStatus || 'unknown'}')`);
+				throw new Error(`Timed out waiting for version ${registryVersion} of ${appId} to build (status '${row.buildStatus}')`);
 			}
 			await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? 3000));
 		}
@@ -5289,14 +5764,15 @@ export class RocketRideClient extends DAPClient {
 
 	/**
 	 * Lazily-initialised credentials API namespace: the signed-in person's
-	 * keyring, choosing a connection per node at each level and managing
-	 * their connections.
+	 * connections. A node names its connection in its config
+	 * (`"connection": "<name>"`); a run finds that name as the caller's own,
+	 * else their home team's, else the organization's.
 	 *
 	 * @example
 	 * ```typescript
-	 * const [agent] = await client.credentials.agents();
-	 * const [mine] = await client.credentials.list({ scope: 'user' });
-	 * await client.credentials.choose(agent.key, 'qdrant_1', [{ level: { kind: 'user' }, connectionId: mine.id }]);
+	 * // Add a connection a node can name, then see which one each name finds for you.
+	 * await client.credentials.create({ type: 'anthropic', scope: 'user', name: 'Anthropic', secretFields: { apikey } });
+	 * const used = (await client.credentials.list({ type: 'anthropic' })).filter((c) => c.used);
 	 * ```
 	 */
 	get credentials(): CredentialsApi {
@@ -5304,6 +5780,26 @@ export class RocketRideClient extends DAPClient {
 			this._credentials = new CredentialsApi(this);
 		}
 		return this._credentials;
+	}
+
+	/**
+	 * Lazily-initialised consent API namespace: a connection owner's answers.
+	 * A start that would hand a connection to an agent from another
+	 * organization, or to a node that is not a platform node, before its owner
+	 * allowed it is refused with the question (`DAPException.consent`).
+	 *
+	 * @example
+	 * ```typescript
+	 * // Allow what a refused start asked, then start again.
+	 * await client.consent.answer(ConsentApi.answerFor(err.consent));
+	 * const { grants, requests } = await client.consent.list();
+	 * ```
+	 */
+	get consent(): ConsentApi {
+		if (!this._consent) {
+			this._consent = new ConsentApi(this);
+		}
+		return this._consent;
 	}
 
 	/**

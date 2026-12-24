@@ -5,7 +5,7 @@
 
 /**
  * Rocket Builder's mode: Coder (every module in the sidebar) or Builder (the
- * Agent alone in the sidebar). The mode changes the sidebar and, in an app
+ * Agent and Pipelines in the sidebar). The mode changes the sidebar and, in an app
  * document, the App Builder's chrome: Builder shows the preview panel alone
  * (no tab strip, no Preview/Components row, no console). The document tabs
  * and the open documents are the same in both, and the preview stays mounted,
@@ -16,12 +16,13 @@
  * A workspace that never chose is in Builder mode.
  *
  * Builder mode does not read the sidebar's module list and does not write it:
- * its sidebar is the Agent, whatever Coder mode's list holds (the Agent
- * removed from it included). Switching back finds every module as it was left.
+ * its sidebar is the Agent and Pipelines, whatever Coder mode's list holds
+ * (either removed from it included). Switching back finds every module as it
+ * was left.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { typedPrefs, usePref, useWorkspace } from 'shell';
+import { typedPrefs, usePref, useViewportSize, useWorkspace } from 'shell';
 import { appPrefsStore } from '../devtools/devToolPins';
 
 /** Rocket Builder's two modes. */
@@ -29,6 +30,9 @@ export type RocketMode = 'coder' | 'builder';
 
 /** The mode's key in the app's prefs partition. */
 export const ROCKET_MODE_KEY = 'rocketMode';
+
+/** The shell's COMPACT_BREAKPOINT_PX, which its API does not export: below it the sidebar is a drawer. */
+const COMPACT_PX = 1024;
 
 /** The typed view of the one key this module owns. */
 interface RocketModePrefs {
@@ -81,4 +85,16 @@ export function useRocketMode(): RocketModeState {
 
 	const setMode = useCallback((mode: RocketMode) => store.set(ROCKET_MODE_KEY, mode), [store]);
 	return { mode: rocketModeOf(raw), ready: readyStore === store, setMode };
+}
+
+/**
+ * Whether Builder's stage layout shows: Builder mode in a window with room for a chat and an app side by side.
+ * Where the shell's sidebar is a drawer, Builder keeps the split layout.
+ *
+ * @returns False in Coder mode.
+ */
+export function useBuilderLayout(): boolean {
+	const { mode } = useRocketMode();
+	const { w } = useViewportSize();
+	return mode === 'builder' && w >= COMPACT_PX;
 }

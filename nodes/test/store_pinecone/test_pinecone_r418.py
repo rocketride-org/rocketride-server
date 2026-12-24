@@ -88,7 +88,7 @@ def _global(apikey, scopes=('docs',)):
 
     glb = _Global()
     glb.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig={}, id='store_1', name='store_1')
-    glb.server = StandInServer({'pinecone': {'apikey': apikey, 'scopes': list(scopes)}})
+    glb.server = StandInServer({'pinecone': {'apikey': apikey}}, scopes={'pinecone': {'collection': list(scopes)}})
     return glb
 
 
@@ -457,7 +457,7 @@ def test_a_blank_key_is_refused_before_any_client_is_built(no_network, apikey):
         glb.beginGlobal()
 
     assert str(refused.value) == 'Pinecone: no API key: check the connection chosen for this node in Agent Connections'
-    assert glb.server.fetches == [('pinecone', ())]
+    assert glb.server.fetches == ['pinecone']
     assert glb.client is None
 
 

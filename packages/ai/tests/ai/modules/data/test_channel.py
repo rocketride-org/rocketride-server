@@ -157,16 +157,20 @@ async def _connect(task_side, task=None):
 
 @pytest.fixture
 def commands():
-    """Register handlers for a test and forget them after."""
-    names = []
+    """Register handlers for a test and restore the registry after."""
+    saved = {}
 
     def add(name, handler, phase='run', **options):
+        if name not in saved:
+            saved[name] = registry._commands.get(name)
         register_channel_command(name, handler, phase, **options)
-        names.append(name)
 
     yield add
-    for name in names:
-        unregister_channel_command(name)
+    for name, prior in saved.items():
+        if prior is None:
+            unregister_channel_command(name)
+        else:
+            registry._commands[name] = prior
 
 
 async def echo(task, arguments, data):
@@ -326,6 +330,19 @@ async def test_handler_refusal_reaches_the_task_verbatim(task_side, commands):
     await client.disconnect()
 
 
+async def test_handler_refusal_already_prefixed_with_command_is_not_doubled(task_side, commands):
+    async def handler(task, arguments, data):
+        raise ChannelRefused('credential.get: not_declared: the node does not declare this credential type')
+
+    commands('credential.get', handler)
+    task, client = await _connect(task_side)
+
+    with pytest.raises(ChannelError) as info:
+        await ask('credential.get', {'node': 'n1', 'type': 'openai'})
+    assert str(info.value) == 'credential.get: not_declared: the node does not declare this credential type'
+    await client.disconnect()
+
+
 async def test_hung_handler_is_cut_by_the_timeout(task_side, commands, monkeypatch):
     monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
 
@@ -465,6 +482,54 @@ async def test_requests_over_the_in_flight_cap_get_busy(task_side, commands, mon
         await ask('hold')
     release.set()
     assert (await first).body == {'ok': True}
+    await client.disconnect()
+
+
+async def test_concurrent_requests_queue_behind_the_in_flight_cap(task_side, commands, monkeypatch):
+    """When both sides share CONST_CHANNEL_MAX_INFLIGHT, bursts queue instead of failing busy."""
+    monkeypatch.setattr(channel_module, 'CONST_CHANNEL_MAX_INFLIGHT', 2)
+    monkeypatch.setattr(task_engine, 'CONST_CHANNEL_MAX_INFLIGHT', 2)
+    active = 0
+    peak = 0
+
+    async def slow(task, arguments, data):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return ChannelReply(body={'n': arguments['n']})
+
+    commands('slow', slow)
+    task, client = await _connect(task_side)
+
+    replies = await asyncio.gather(*(ask('slow', {'n': i}) for i in range(12)))
+    assert [r.body['n'] for r in replies] == list(range(12))
+    assert peak <= 2
+    await client.disconnect()
+
+
+async def test_request_waiting_past_timeout_for_a_slot_gets_busy(task_side, commands, monkeypatch):
+    """A queued caller that waits its whole timeout without getting a slot fails busy."""
+    monkeypatch.setattr(channel_module, 'CONST_CHANNEL_MAX_INFLIGHT', 1)
+    monkeypatch.setattr(task_engine, 'CONST_CHANNEL_MAX_INFLIGHT', 1)
+    entered, release = threading.Event(), asyncio.Event()
+
+    async def handler(task, arguments, data):
+        entered.set()
+        await release.wait()
+        return ChannelReply(body={'ok': True})
+
+    commands('hold', handler)
+    task, client = await _connect(task_side)
+
+    first = asyncio.ensure_future(ask('hold'))
+    await until(entered.is_set)
+    with pytest.raises(ChannelError, match='busy'):
+        await ask('hold', timeout=0.05)
+    release.set()
+    assert (await first).body == {'ok': True}
+    assert (await ask('hold')).body == {'ok': True}
     await client.disconnect()
 
 

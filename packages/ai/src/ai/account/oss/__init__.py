@@ -42,8 +42,10 @@ The single authenticated identity is a local "Developer" user who belongs to
 a synthetic ``local`` organisation and team with full admin permissions.
 """
 
+import asyncio
 import hmac
 import os
+import time
 from depends import depends as _depends
 
 # Install any OSS-specific Python dependencies declared in the sibling
@@ -55,7 +57,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rocketlib import debug
 
-from ai.common.server_env import server_api_key
+from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE, server_api_key
 
 from ..base import STORED_ENV_REMOVED, AccountBase, InventoryUnavailableError
 
@@ -94,6 +96,9 @@ CONST_DEVELOPER_ID = 'rocketride'
 # The ONE org of a standalone server, the synthetic org every sign-in belongs to.
 LOCAL_ORG_ID = 'local'
 
+# The ONE person of a standalone server: every sign-in is this person, a member of LOCAL_ORG_ID.
+LOCAL_USER_ID = 'local'
+
 # The permissions the standalone org's one team grants: all of them.
 _LOCAL_TEAM_PERMISSIONS = (
     'team.admin',
@@ -121,12 +126,14 @@ def _local_teams() -> List[Dict[str, Any]]:
     return [{'id': 'local', 'name': 'Development', 'permissions': list(_LOCAL_TEAM_PERMISSIONS)}]
 
 
+# The later incomplete-deploy pass runs this many seconds after the row it waits for is due, and a pass that
+# failed outright is tried again after _RECOVERY_RECHECK_RETRY
+_RECOVERY_RECHECK_MARGIN = 1.0
+_RECOVERY_RECHECK_RETRY = 60.0
+
 # A server with the client's key name and not its own: configured for a key,
 # so it neither starts nor accepts a login until the operator names the key.
-_CLIENT_KEY_ONLY = (
-    'This server reads its API key from RR_APIKEY. ROCKETRIDE_APIKEY is the key a client '
-    'sends; set RR_APIKEY to the key this server requires (or unset both for an open local server).'
-)
+_CLIENT_KEY_ONLY = CLIENT_KEY_ONLY_MESSAGE
 
 
 class Account(AccountBase):
@@ -144,11 +151,14 @@ class Account(AccountBase):
     # gate; the 'failed'/built gates still apply).
     review_ladder = False
 
+    # The pending later pass of the incomplete-deploy recovery (``_recheck_incomplete_deploys``), or None
+    _recovery_recheck_task: Optional[asyncio.Task] = None
+
     # =========================================================================
     # AUTH
     # =========================================================================
 
-    async def authenticate(self, credential: str) -> Union[Any, Tuple[int, str]]:
+    async def authenticate(self, credential: str, *, include_apps: bool = True) -> Union[Any, Tuple[int, str]]:
         """
         Authenticate a credential against the ``RR_APIKEY`` environment variable.
 
@@ -165,10 +175,6 @@ class Account(AccountBase):
                 fails, or when only the client's ``ROCKETRIDE_APIKEY`` is set
                 (``init_account`` refuses that start; this refuses it again).
         """
-        # Import AccountInfo here (not at module level) to avoid a circular
-        # import because ai.account.__init__ imports this module.
-        from ai.account.models import AccountInfo
-
         # Step 1: the server's key, without the whitespace around it (a line
         # break from a .env or a secret file is never part of what a client
         # sends); empty means authentication is not configured and every
@@ -184,20 +190,38 @@ class Account(AccountBase):
         if oss_key and not hmac.compare_digest(oss_key.encode('utf-8'), (credential or '').encode('utf-8')):
             return (401, 'Invalid API key')
 
-        # The app list: a registry that cannot answer must never block
-        # sign-in — the connect proceeds with no apps (the shell has nothing
-        # to register), and the desktop is NOT seeded from the outage.
-        try:
-            apps = await self._assemble_apps()
-        except InventoryUnavailableError:
-            apps = []
+        if include_apps:
+            with self._deployments_read_snapshot():
+                # The app list: a registry that cannot answer must never block
+                # sign-in — the connect proceeds with no apps (the shell has nothing
+                # to register), and the desktop is NOT seeded from the outage.
+                try:
+                    apps = await self._assemble_apps()
+                except InventoryUnavailableError:
+                    apps = []
 
-        # Credential matched — synthesise a local AccountInfo that grants the
-        # connecting developer full admin access to the single 'local' team.
-        info = AccountInfo(
+                info = self._build_local_info(credential, apps)
+                # The desktop's agents (plan 9.1, Step 6b.4): the pipe addresses on
+                # the stored list, each as this identity reaches it now. Resolved
+                # with the identity itself (the one resolver needs the caller), so
+                # appended once it exists; never fails the sign-in.
+                tiles = await self.desktop_pipe_tiles(info)
+                if tiles:
+                    info.apps = [*info.apps, *tiles]
+            return info
+        return self._build_local_info(credential, [])
+
+    async def authenticate_headless(self, credential: str) -> Union[Any, Tuple[int, str]]:
+        """Authenticate an OSS credential without scanning the deployment registry for UI apps."""
+        return await self.authenticate(credential, include_apps=False)
+
+    def _build_local_info(self, credential: str, apps: List[Dict]) -> Any:
+        from ai.account.models import AccountInfo
+
+        return AccountInfo(
             auth=credential,
             userToken=credential,
-            userId='local',
+            userId=LOCAL_USER_ID,
             displayName='RocketRide Developer',
             givenName='',
             familyName='',
@@ -209,39 +233,16 @@ class Account(AccountBase):
             locale='',
             devTeam='local',
             teamOrder=['local'],
-            # Single synthetic organisation with org.admin so that
-            # resolve_team_permissions expands to the full permission set.
             organization={
                 'id': LOCAL_ORG_ID,
                 'name': 'Local',
-                # Standalone publishes under the shared platform namespace:
-                # anyone running the OSS server can deploy modified
-                # rocketride.* apps to any of their own server's rungs —
-                # including @public, which publishes directly here
-                # (review_ladder=False above; no review on a
-                # single-operator server). Upstreaming a change to the
-                # common apps still happens via PR, and every rung is local
-                # to this install, so the namespace grant never leaves it.
                 'developerId': CONST_DEVELOPER_ID,
                 'permissions': ['org.admin'],
                 'teams': _local_teams(),
             },
-            # OSS: full manifest entries, free, with the user's real desktop
-            # membership (seeded with the whole inventory on the first
-            # sign-in) — so the shell can register MF remotes after auth. The
-            # scope walk resolves EVERY app (built-ins are seeded registry
-            # rows) so the INITIAL connect sees them, not just refreshes.
             apps=apps,
             capabilities=self.capabilities,
         )
-        # The desktop's agents (plan 9.1, Step 6b.4): the pipe addresses on
-        # the stored list, each as this identity reaches it now. Resolved
-        # with the identity itself (the one resolver needs the caller), so
-        # appended once it exists; never fails the sign-in.
-        tiles = await self.desktop_pipe_tiles(info)
-        if tiles:
-            info.apps = [*info.apps, *tiles]
-        return info
 
     async def _assemble_apps(self) -> List[Dict]:
         """The full OSS app list — registry-only (single source of truth).
@@ -334,23 +335,61 @@ class Account(AccountBase):
                 'accepts any credential as an admin. Set RR_APIKEY, or bind to 127.0.0.1.'
             )
 
-        # Step 3: the built-in apps
+        # Step 3: fail any pipe/node/app version left 'private' by a killed deploy
+        try:
+            await self._recover_incomplete_deploys()
+        except Exception as exc:
+            debug(f'[oss] incomplete deploy recovery failed: {exc}')
+
+        # Step 4: the built-in apps
         try:
             await self._seed_builtin_apps()
         except Exception as exc:
             debug(f'[oss] built-in app seeding failed: {exc}')
 
-        # Step 4: the seeded nodes
+        # Step 5: the seeded nodes
         try:
             await self._seed_nodes()
         except Exception as exc:
             debug(f'[oss] seeded node seeding failed: {exc}')
 
-        # Step 5: the platform's pipelines, checked against the nodes just seeded
+        # Step 6: the platform's pipelines, checked against the nodes just seeded
         try:
             await self._seed_pipes()
         except Exception as exc:
             debug(f'[oss] platform pipeline seeding failed: {exc}')
+
+    async def _recover_incomplete_deploys(self) -> None:
+        """Fail pipe/node/app versions left ``'private'`` by a killed deploy (OSS promotes every finished one to ``'ready'``)."""
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        backend = self._deployment_backend()
+        recovered = await backend.fail_incomplete_deploys(LOCAL_ORG_ID, SYSTEM_ACTOR)
+        if recovered:
+            debug(f'[oss] marked {recovered} interrupted deploy version(s) failed')
+        # A row left for later (a peer's live upload lease, a recent leaseless row, a cleanup that failed)
+        # gets another pass once it is due, so an upload whose process died inside its lease is still failed
+        if backend.recovery_recheck_at is not None and self._recovery_recheck_task is None:
+            self._recovery_recheck_task = asyncio.create_task(self._recheck_incomplete_deploys())
+
+    async def _recheck_incomplete_deploys(self) -> None:
+        """Run the incomplete-deploy recovery again each time the previous pass said a row is due."""
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        backend = self._deployment_backend()
+        try:
+            while backend.recovery_recheck_at is not None:
+                await asyncio.sleep(max(0.0, backend.recovery_recheck_at - time.time()) + _RECOVERY_RECHECK_MARGIN)
+                try:
+                    recovered = await backend.fail_incomplete_deploys(LOCAL_ORG_ID, SYSTEM_ACTOR)
+                except Exception as exc:
+                    debug(f'[oss] incomplete deploy recheck failed: {exc}')
+                    backend.recovery_recheck_at = time.time() + _RECOVERY_RECHECK_RETRY
+                    continue
+                if recovered:
+                    debug(f'[oss] marked {recovered} interrupted deploy version(s) failed on a later pass')
+        finally:
+            self._recovery_recheck_task = None
 
     async def _seed_nodes(self) -> None:
         """
@@ -493,6 +532,40 @@ class Account(AccountBase):
             return []
         return _local_teams()
 
+    async def is_org_member(self, org_id: str, user_id: str) -> bool:
+        """
+        Whether a person is a member of an org: the standalone server's one person of its one org, nobody else.
+
+        Overrides ``AccountBase.is_org_member`` (which raises ``NoAccountCheck``).
+
+        Args:
+            org_id: The org of the run.
+            user_id: The publisher.
+
+        Returns:
+            True for :data:`LOCAL_USER_ID` in :data:`LOCAL_ORG_ID`, False for any other pair.
+        """
+        return org_id == LOCAL_ORG_ID and user_id == LOCAL_USER_ID
+
+    async def member_home_team(self, org_id: str, user_id: str) -> str:
+        """
+        A member's home team in an org now: the standalone org's one team, for its one person.
+
+        Overrides ``AccountBase.member_home_team`` (which raises ``NoAccountCheck``). The same team a sign-in's
+        session carries first in its team order (``_local_teams``).
+
+        Args:
+            org_id: The org of the run.
+            user_id: The publisher.
+
+        Returns:
+            The standalone team's id for :data:`LOCAL_USER_ID` in :data:`LOCAL_ORG_ID`, '' for any other pair.
+        """
+        if not (org_id == LOCAL_ORG_ID and user_id == LOCAL_USER_ID):
+            return ''
+        teams = _local_teams()
+        return str(teams[0]['id']) if teams else ''
+
     # =========================================================================
     # ACCOUNT MANAGEMENT  (not available in OSS)
     # =========================================================================
@@ -619,11 +692,17 @@ class Account(AccountBase):
         from ai.account.app_deploy import resolve_app_pins
 
         try:
-            # Snapshot 'public' flags live on the binding rows; the walk
-            # output does not carry them, so read both and subtract.
-            rows = await self.publish_list('local', 'app', [{'type': 'public', 'id': ''}])
-            hidden = {r.get('appId') for r in rows if (r.get('snapshot') or {}).get('public', True) is False}
-            entries = [e for e in await resolve_app_pins('local', None, []) if e.get('id') not in hidden]
+            # Snapshot 'public' flags live on the binding rows; fetch once for
+            # both the hidden filter and the pin walk.
+            audiences = [{'type': 'public', 'id': ''}, {'type': 'org', 'id': 'local'}]
+            rows = await self.publish_list('local', 'app', audiences)
+            hidden = {
+                r.get('appId')
+                for r in rows
+                if (r.get('audience') or {}).get('type') == 'public'
+                and (r.get('snapshot') or {}).get('public', True) is False
+            }
+            entries = [e for e in await resolve_app_pins('local', None, [], rows=rows) if e.get('id') not in hidden]
         except Exception as exc:
             debug(f'[oss] public app resolution failed: {exc}')
             entries = []

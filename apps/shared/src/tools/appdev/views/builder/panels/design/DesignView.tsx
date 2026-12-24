@@ -44,7 +44,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Hand, Monitor, RefreshCw, RotateCw, Settings, Smartphone, Tablet } from 'lucide-react';
-import { AnchoredPopup, Button, ToggleGroup } from 'shell';
+import { AnchoredPopup, Button, Checkbox, ToggleGroup } from 'shell';
 import { AgentWatchSlot } from '../../../../../../components/agent-watch/AgentWatchSlot';
 import { ComponentGallery } from './panels/components';
 import { LogList, LOG_LIST_CAP } from './panels/console/LogList';
@@ -68,6 +68,12 @@ export interface IDesignViewProps {
 	 * Default false.
 	 */
 	previewOnly?: boolean;
+	/**
+	 * The frame the host chose. The toolbar is not drawn, and its own choice is kept and never written.
+	 * 'fill': the app takes the whole area at its real size. 'phone': the chosen phone, fitted. Absent:
+	 * the toolbar's choice.
+	 */
+	previewFrame?: 'fill' | 'phone';
 	/**
 	 * This view is the stage on screen. The builder keeps it mounted (hidden)
 	 * once shown, the preview session with it; while inactive its menus are
@@ -149,6 +155,9 @@ interface PreviewPrefs {
 	console?: boolean;
 }
 
+/** The narrowest viewport a 'fill' preview gives the app: below it, apps switch to their small-screen layout. */
+const FILL_MIN_WIDTH = 1024;
+
 /** Breathing room the fitted frame keeps from every container edge. */
 const FIT_MARGIN = 10;
 
@@ -201,11 +210,6 @@ const styles: Record<string, React.CSSProperties> = {
 		overflow: 'hidden',
 		whiteSpace: 'nowrap',
 	},
-	inheritAuthBox: {
-		accentColor: 'var(--rr-brand)',
-		cursor: 'pointer',
-		margin: 0,
-	},
 	layoutGroup: {
 		display: 'flex',
 		gap: 2,
@@ -232,7 +236,7 @@ const styles: Record<string, React.CSSProperties> = {
 		background: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 4,
-		boxShadow: '0 4px 14px rgba(0,0,0,0.18)',
+		boxShadow: '0 4px 14px var(--rr-shadow-widget)',
 	},
 	// One row of the gear menu (checkbox row and action rows alike).
 	gearMenuRow: {
@@ -262,7 +266,7 @@ const styles: Record<string, React.CSSProperties> = {
 		background: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 4,
-		boxShadow: '0 4px 14px rgba(0,0,0,0.18)',
+		boxShadow: '0 4px 14px var(--rr-shadow-widget)',
 	},
 	resMenuItem: {
 		display: 'flex',
@@ -317,9 +321,10 @@ const styles: Record<string, React.CSSProperties> = {
 		flexShrink: 0,
 		position: 'relative',
 		padding: 12,
+		// Literal: a picture of device hardware (bezel), not UI chrome; no theme token draws hardware
 		background: '#1c1c1e',
 		borderRadius: 26,
-		boxShadow: '0 2px 12px rgba(0,0,0,0.25)',
+		boxShadow: '0 2px 12px var(--rr-shadow-widget)',
 	},
 	// Desktop hardware: no bezel ring — just the frame slot the outlined
 	// glass sits in. Same DOM position as deviceShell.
@@ -331,6 +336,7 @@ const styles: Record<string, React.CSSProperties> = {
 	// (portrait), on tablet and phone alike — both device classes have one.
 	// Lit ring + glint so it reads against the near-black bezel even when
 	// the frame is scaled far below actual size.
+	// Literal lens colours (here and landscape): a picture of camera hardware; no theme token draws hardware.
 	cameraDot: {
 		position: 'absolute',
 		top: 2,
@@ -372,8 +378,10 @@ const styles: Record<string, React.CSSProperties> = {
 		overflow: 'hidden',
 		background: 'var(--rr-bg-default)',
 		isolation: 'isolate',
-		boxShadow: '0 2px 12px rgba(0,0,0,0.18)',
+		boxShadow: '0 2px 12px var(--rr-shadow-widget)',
 	},
+	// A host-chosen 'fill' frame: the whole area, no outline of its own (the host frames it).
+	filledFrame: { width: '100%', height: '100%', border: 'none', borderRadius: 0, boxShadow: 'none' },
 	// The device "glass": exact device CSS dimensions (set inline), clipped
 	// so the app's corners round with it. position:relative is load-bearing:
 	// the host's iframe wrapper is absolutely positioned, and without an
@@ -504,6 +512,10 @@ const styles: Record<string, React.CSSProperties> = {
 	devBadgeErr: {
 		color: 'var(--rr-color-error)',
 	},
+	// Waiting for the user's Reload preview: no failure, so the neutral text colour
+	devBadgeHeld: {
+		color: 'var(--rr-text-secondary)',
+	},
 };
 
 // =============================================================================
@@ -515,7 +527,7 @@ const styles: Record<string, React.CSSProperties> = {
  *
  * @param props - See {@link IDesignViewProps}.
  */
-export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, previewOnly = false, active = true }) => {
+export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, previewOnly = false, previewFrame, active = true }) => {
 	const caps = host.capabilities;
 
 	// ── Pane state — the active lens ─────────────────────────────────────
@@ -729,11 +741,15 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 	// frame floats on the canvas at previewZoom (absolute scale, 1 = actual
 	// CSS pixels), draggable when it overflows. Rotation swaps the frame's
 	// axes (landscape); the app viewport rotates with it.
-	const preset = DEVICE_PRESETS[layout][presetIdx[layout]] ?? DEVICE_PRESETS[layout][DEFAULT_PRESET[layout]];
-	const chrome = FRAME_CHROME[layout];
+	// A host-chosen frame is derived here and stored nowhere, so the person's own choice comes back untouched.
+	const filled = previewFrame === 'fill';
+	const drawnLayout: PreviewLayout = filled ? 'desktop' : (previewFrame ?? layout);
+	const preset = DEVICE_PRESETS[drawnLayout][presetIdx[drawnLayout]] ?? DEVICE_PRESETS[drawnLayout][DEFAULT_PRESET[drawnLayout]];
+	const chrome = FRAME_CHROME[drawnLayout];
 	const [orientation, setOrientation] = useState<'portrait' | 'landscape'>(() => storedPrefs?.orientation ?? 'portrait');
-	const frameWidth = orientation === 'landscape' ? preset.height : preset.width;
-	const frameHeight = orientation === 'landscape' ? preset.width : preset.height;
+	const landscape = orientation === 'landscape' && !previewFrame;
+	const frameWidth = landscape ? preset.height : preset.width;
+	const frameHeight = landscape ? preset.width : preset.height;
 
 	// Pan offset (screen px); recentered on layout switches below — a pan
 	// that made sense for one frame geometry is meaningless for the next.
@@ -780,7 +796,11 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 	}, [screenSize, frameWidth, frameHeight, chrome]);
 
 	// The zoom the frame actually renders at — Fit owns it while on.
-	const effectiveZoom = fitMode ? (fitZoom ?? previewZoom) : previewZoom;
+	// A host-chosen frame is always fitted: no manual zoom, no panning.
+	const fitted = fitMode || previewFrame !== undefined;
+	const effectiveZoom = fitted ? (fitZoom ?? previewZoom) : previewZoom;
+	// A filled area narrower than a desktop still shows the app's desktop layout, scaled to the area.
+	const fillScale = screenSize ? Math.min(1, screenSize.width / FILL_MIN_WIDTH) : 1;
 
 	/** Selects Fit (radio-style — a second click is a no-op): entering
 	 *  recenters and drops the hand tool (both are meaningless under fit). */
@@ -834,11 +854,12 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 	useEffect(() => {
 		// Fit mode owns the zoom continuously — the one-shot auto-fit only
 		// serves manual mode.
-		if (fitMode || !needsFitRef.current || !screenSize) return;
+		// A host-chosen frame waits too: its size must not set the stored zoom.
+		if (fitted || !needsFitRef.current || !screenSize) return;
 		needsFitRef.current = false;
 		applyFit();
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- applyFit reads the same deps
-	}, [screenSize, layout, orientation, presetIdx, fitMode]);
+	}, [screenSize, layout, orientation, presetIdx, fitted]);
 
 	// Persist the whole preferences bag on any change (skip the mount run —
 	// it would just echo the loaded values back).
@@ -857,7 +878,7 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 	/** Starts a pan drag from the gray backdrop or the device bezel. */
 	const onPanPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
 		// Fit mode owns the geometry — the frame is centered, panning is off.
-		if (fitMode || e.button !== 0) return;
+		if (fitted || e.button !== 0) return;
 		panDragRef.current = { pointerId: e.pointerId, originX: e.clientX, originY: e.clientY, baseX: pan.x, baseY: pan.y };
 		e.currentTarget.setPointerCapture(e.pointerId);
 	};
@@ -890,13 +911,16 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 	// The scaled+panned shell and the exact-viewport glass inside it —
 	// desktop wears the outlined box, tablet/phone the dark hardware bezel.
 	const shellStyle: React.CSSProperties = {
-		...(layout === 'desktop' ? styles.desktopShell : styles.deviceShell),
-		transform: `translate(${pan.x}px, ${pan.y}px) scale(${effectiveZoom})`,
+		...(drawnLayout === 'desktop' ? styles.desktopShell : styles.deviceShell),
+		transform: previewFrame ? `scale(${effectiveZoom})` : `translate(${pan.x}px, ${pan.y}px) scale(${effectiveZoom})`,
+		// scaled down, a 'fill' frame is laid out larger by the same factor, so it still covers the area
+		...(filled ? { width: `${100 / fillScale}%`, height: `${100 / fillScale}%`, transform: fillScale < 1 ? `scale(${fillScale})` : 'none' } : {}),
 	};
 	const glassStyle: React.CSSProperties = {
-		...(layout === 'desktop' ? styles.desktopFrame : styles.deviceFrame),
+		...(drawnLayout === 'desktop' ? styles.desktopFrame : styles.deviceFrame),
 		width: frameWidth,
 		height: frameHeight,
+		...(filled ? styles.filledFrame : {}),
 	};
 
 	return (
@@ -917,7 +941,7 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 			    reboots the whole preview (and its HMR client) for nothing. */}
 			{previewPane && (
 				<div style={{ ...styles.paneHost, display: shownPane === 'preview' ? 'flex' : 'none' }}>
-					<div style={styles.toolbar}>
+					{!previewFrame && <div style={styles.toolbar}>
 						{/* Dev/watch status (single line). The preview URL that used
 						    to sit here was informational noise — the status is the
 						    fact a developer actually watches. */}
@@ -938,8 +962,8 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 											) : watch.target}
 										</span>
 									) : null}
-									<span style={watch.state === 'error' ? styles.devBadgeErr : styles.devBadgeOk}>
-										watch: {watch.state}
+									<span style={watch.state === 'error' ? styles.devBadgeErr : watch.state === 'held' ? styles.devBadgeHeld : styles.devBadgeOk}>
+										watch: {watch.state === 'held' ? 'waiting for reload' : watch.state}
 										{watch.durationMs != null ? ` · ${(watch.durationMs / 1000).toFixed(1)}s` : ''}
 									</span>
 								</>
@@ -1093,19 +1117,16 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 						</span>
 						<AnchoredPopup anchorRef={gearBtnRef} open={gearOpen} onClose={closeGear} align="end" style={styles.gearMenu}>
 							{host.setInheritAuth && (
-								<label style={styles.gearMenuRow} title="Hand this window's signed-in session to the preview. Unchecked: the preview runs its own OAuth sign-in.">
-									{/* raw: the shell has no checkbox control */}
-									<input
-										type="checkbox"
+								<div style={styles.gearMenuRow} title="Hand this window's signed-in session to the preview. Unchecked: the preview runs its own OAuth sign-in.">
+									<Checkbox
 										checked={inheritAuth}
-										onChange={(e) => {
-											setInheritAuth(e.target.checked);
-											host.setInheritAuth?.(e.target.checked);
+										label="Inherit Auth"
+										onChange={(checked) => {
+											setInheritAuth(checked);
+											host.setInheritAuth?.(checked);
 										}}
-										style={styles.inheritAuthBox}
 									/>
-									Inherit Auth
-								</label>
+								</div>
 							)}
 							{/* raw menu rows: the shell's PopupRow is a div with no keyboard focus or activation */}
 							{host.setPreviewTheme && (
@@ -1121,7 +1142,7 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 								>Debug (F5)</button>
 							)}
 						</AnchoredPopup>
-					</div>
+					</div>}
 					<div style={styles.previewSurface}>
 						<div ref={screenRef} style={styles.previewScreen}>
 							{/* ONE stable wrapper structure for every layout — only
@@ -1133,16 +1154,16 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 							    reason: conditional children shift the glass's
 							    position and remount it. */}
 							<div
-								style={fitMode ? { ...styles.deviceCenter, cursor: 'default' } : styles.deviceCenter}
+								style={fitted ? { ...styles.deviceCenter, cursor: 'default' } : styles.deviceCenter}
 								onPointerDown={onPanPointerDown}
 								onPointerMove={onPanPointerMove}
 								onPointerUp={onPanPointerEnd}
 								onPointerCancel={onPanPointerEnd}
-								onDoubleClick={() => { if (!fitMode) setPan({ x: 0, y: 0 }); }}
-								title={fitMode ? undefined : 'Drag the gray canvas or the frame edge to pan. Double-click to recenter.'}
+								onDoubleClick={() => { if (!fitted) setPan({ x: 0, y: 0 }); }}
+								title={fitted ? undefined : 'Drag the gray canvas or the frame edge to pan. Double-click to recenter.'}
 							>
 								<div style={shellStyle}>
-									<div style={layout === 'desktop' ? styles.cameraDotHidden : orientation === 'landscape' ? styles.cameraDotLandscape : styles.cameraDot} />
+									<div style={drawnLayout === 'desktop' ? styles.cameraDotHidden : landscape ? styles.cameraDotLandscape : styles.cameraDot} />
 									<div style={glassStyle}>{previewPane}</div>
 								</div>
 							</div>
@@ -1151,7 +1172,7 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 							    appending/removing a trailing sibling never shifts
 							    the center's child position, so the iframe is not
 							    remounted by toggling the tool. */}
-							{handTool && (
+							{handTool && !previewFrame && (
 								<div
 									style={styles.handOverlay}
 									onPointerDown={onPanPointerDown}

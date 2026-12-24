@@ -30,8 +30,8 @@ same rule, so a source segment is always one component id and the address
 splits unambiguously on its dots — no prefix matching anywhere.
 
 The address omits the owner on purpose: the server resolves WHOSE control
-from the account on the request (the caller's @spec presence, else their
-@me deployment, then team, then public). It is public information — the
+from the account on the request (the caller's own control on @me, which a
+pipeline they sent runs on too, then team, then org, then public). It is public information — the
 registry key, display id, monitor key and run-log path — never a secret.
 The account API key (``rr_``) is the only credential; a key may carry an
 ``endpoints`` scope that pins it to a list of addresses, checked here.
@@ -39,7 +39,7 @@ The account API key (``rr_``) is the only credential; a key may carry an
 A TARGET is what an address-taking verb is handed (plan 2.2, 2.5, 3.2):
 ``[<root>/]developerId.pipelineId[.source][:<version>]``, or a control id
 ``=control/<32 hex>`` as the whole token. A root narrows the walk to one
-rung (``@spec``, ``@me``, ``@<team>``, ``=team/<tid>``, ``@org``,
+rung (``@me``, ``@<team>``, ``=team/<tid>``, ``@org``,
 ``=org/<oid>``, ``@public``); the version pins a registry version. Both are
 selectors stripped at the door: registry rows, the ``endpoints`` scope
 check, monitor keys and run-log paths see the dotted address alone.
@@ -265,6 +265,13 @@ def validate_app_id(value: Any, field: str = 'appId') -> str:
     return value
 
 
+from ai.common.retired_tokens import (
+    RETIRED_TASK_TOKEN_MESSAGE as RETIRED_TASK_TOKEN_MESSAGE,
+    RETIRED_TASK_TOKEN_PREFIXES as RETIRED_TASK_TOKEN_PREFIXES,
+    is_retired_task_token as is_retired_task_token,
+)
+
+
 def parse_address(address: Any) -> Address:
     """
     Split an address into its 2 or 3 segments.
@@ -281,6 +288,8 @@ def parse_address(address: Any) -> Address:
     """
     if not isinstance(address, str) or not address:
         raise TaskError(TaskError.INVALID_ARGUMENT, 'A task address is required', field='token')
+    if is_retired_task_token(address):
+        raise TaskError(TaskError.INVALID_ARGUMENT, RETIRED_TASK_TOKEN_MESSAGE, field='token')
     parts = address.split('.')
     if len(parts) not in (2, 3):
         raise TaskError(
@@ -306,6 +315,12 @@ VERSION_PATTERN = re.compile(r'[1-9][0-9]*')
 
 #: The refusal of the retired per-call ``team`` option (plan 11.1 B44).
 TEAM_OPTION_RETIRED = 'team= is retired: write a rooted address, @<team>/... or =team/<tid>/...'
+
+#: The same refusal for ``execute``, which takes no address itself: ``submit()`` does.
+TEAM_OPTION_RETIRED_START = f'{TEAM_OPTION_RETIRED}, with submit(); a run started here is your own'
+
+#: The same refusal for ``rrext_get_token``, which takes no address: its ``teamId`` names the team.
+TEAM_OPTION_RETIRED_TOKEN = 'team= is retired: pass teamId (=team/<tid>, as a deployment row carries it)'
 
 
 class Target(NamedTuple):
@@ -371,11 +386,11 @@ def parse_target(text: Any) -> Target:
     Read a task target: ``[<root>/]developerId.pipelineId[.source][:<version>]`` or a control id.
 
     The root goes through ``roots.parse_root`` (normalization first, an
-    unknown form raises). The roots a task address takes are ``@spec``,
+    unknown form raises). The roots a task address takes are
     ``@me``, ``@<team>``, ``=team/<tid>``, ``@org``, ``=org/<oid>`` and
     ``@public``; ``=user/<uid>`` is refused (nobody names another user's
-    control) and the retired ``@team/...`` and ``@user/...`` name their
-    replacement. ``=control/<32 hex>`` is the whole token. Exactly one
+    control) and the retired ``@team/...``, ``@user/...`` and ``@spec/...``
+    name their replacement. ``=control/<32 hex>`` is the whole token. Exactly one
     dotted address follows a root, and ``:<version>`` follows the address.
 
     Args:
@@ -392,12 +407,16 @@ def parse_target(text: Any) -> Target:
     # Step 1: the root, through the one parser of the grammar
     if not isinstance(text, str) or not text:
         raise _refused('A task address is required')
+    if is_retired_task_token(text):
+        raise _refused(RETIRED_TASK_TOKEN_MESSAGE)
     try:
         root = parse_root(text)
     except RetiredRootError as e:
         if e.word == KIND_TEAM:
             raise _refused('@team/ is retired: write @<team>/<address> or =team/<tid>/<address>') from e
-        raise _refused('@user is retired: write @me/<address>') from e
+        if e.word == KIND_USER:
+            raise _refused('@user is retired: write @me/<address>') from e
+        raise _refused('@spec is retired: a pipeline you send runs under @me; write @me/<address>') from e
     except RootError as e:
         raise _refused(f'{text!r} is not a task address: {e}') from e
 
@@ -439,7 +458,7 @@ def format_target(target: Target) -> str:
     return format_root(target.root, target.ref, target.by_id, rest)
 
 
-def refuse_team_option(arguments: Optional[Mapping[str, Any]]) -> None:
+def refuse_team_option(arguments: Optional[Mapping[str, Any]], message: str = TEAM_OPTION_RETIRED) -> None:
     """
     Refuse the retired per-call ``team`` option (plan 11.1 B44).
 
@@ -448,12 +467,13 @@ def refuse_team_option(arguments: Optional[Mapping[str, Any]]) -> None:
 
     Args:
         arguments: The verb's arguments.
+        message: What to write instead, for a verb that takes no address itself.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT`` (``field='team'``) when ``team`` is present.
     """
     if isinstance(arguments, Mapping) and arguments.get('team') not in (None, ''):
-        raise TaskError(TaskError.INVALID_ARGUMENT, TEAM_OPTION_RETIRED, field='team')
+        raise TaskError(TaskError.INVALID_ARGUMENT, message, field='team')
 
 
 # =============================================================================

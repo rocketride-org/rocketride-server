@@ -91,6 +91,10 @@ export interface IAppBuilderScreenProps {
 	 * Default false.
 	 */
 	previewOnly?: boolean;
+	/** The view the host shows for now, whatever the strip or `previewOnly` would show; the stored tab is left as it is. */
+	show?: AppBuilderStage;
+	/** The frame the host chose for the preview (see {@link IDesignViewProps.previewFrame}). Absent: the toolbar's own choice. */
+	previewFrame?: 'fill' | 'phone';
 }
 
 // =============================================================================
@@ -138,7 +142,7 @@ const styles: Record<string, React.CSSProperties> = {
  * @param props - See {@link IAppBuilderScreenProps}.
  */
 export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
-	host, app, previewPane, previewOnly = false,
+	host, app, previewPane, previewOnly = false, show, previewFrame,
 }) => {
 	// ── Stage — the active activity view ─────────────────────────────────
 	// Persisted HERE, not by the host: it is a pref like every other App
@@ -173,7 +177,7 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 
 	// Preview-only shows DESIGN without selecting it: the stored stage stays
 	// what the strip last chose, so turning preview-only off lands there again.
-	const shown: AppBuilderStage = previewOnly ? 'design' : stage;
+	const shown: AppBuilderStage = show ?? (previewOnly ? 'design' : stage);
 
 	// ── Stage lifetime — a view mounts on its first showing, then stays ──
 	// Hiding a view must not drop it: an unsaved Package or Deploy draft
@@ -225,7 +229,7 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 			<div style={styles.body}>
 				{visited.has('design') && (
 					<div style={layer('design')}>
-						<DesignView host={host} previewPane={previewPane} previewOnly={previewOnly} active={shown === 'design'} />
+						<DesignView host={host} previewPane={previewPane} previewOnly={previewOnly} previewFrame={previewFrame} active={shown === 'design'} />
 					</div>
 				)}
 				{/* The files carry the app's SLUG; the organization that deploys
@@ -237,7 +241,7 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 				)}
 				{visited.has('deploy') && (
 					<div style={layer('deploy')}>
-						<DeployView host={host} app={app} active={shown === 'deploy'} />
+						<DeployView host={host} app={app} active={shown === 'deploy'} publishCheck={host.publishCheck} />
 					</div>
 				)}
 			</div>

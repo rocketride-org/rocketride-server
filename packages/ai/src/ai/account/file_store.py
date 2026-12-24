@@ -62,7 +62,6 @@ from .roots import (
     KIND_NONE,
     KIND_ORG,
     KIND_PUBLIC,
-    KIND_SPEC,
     KIND_TEAM,
     KIND_USER,
     Root,
@@ -233,8 +232,8 @@ def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, 
 #   =org/<oid>/<rest>    → orgs/<oid>/files/<rest>          (an org, by id)
 #   =user/<uid>/<rest>   → users/<uid>/files/<rest>         (a user, by id:
 #                          sys.admin and internal subsystems only)
-# '@spec', '@public' and '=control/<id>' are roots of the grammar but no
-# storage places, and are refused. '@' itself is a virtual listing served by
+# '@public' and '=control/<id>' are roots of the grammar but no storage
+# places, and are refused, as the retired '@spec' is by the grammar itself. '@' itself is a virtual listing served by
 # cmd_store (one entry per root the caller can open), never resolved here.
 # Names on the wire, ids on disk; name resolution consults ONLY the caller's
 # own membership. Unknown, foreign, permission-less, and ambiguous references
@@ -876,11 +875,11 @@ def parse_scope(normalized: str) -> Root:
         ValueError: The path is not in the root grammar (bare ``@``, the
             retired ``@/User``, ``@/Team/<ref>`` and ``@/Org`` spellings, an
             unknown ``=`` kind, a first entry starting with ``@`` or ``=``),
-            or its root is no storage place (``@spec``, ``@public``,
-            ``=control/<id>``).
+            or its root is no storage place (``@public``, ``=control/<id>``;
+            the retired ``@spec`` is refused by the grammar).
     """
     root = parse_root(normalized)
-    if root.kind in (KIND_SPEC, KIND_PUBLIC, KIND_CONTROL):
+    if root.kind in (KIND_PUBLIC, KIND_CONTROL):
         raise ValueError(f'{format_root(root.kind, root.ref, root.by_id)} is not a storage place')
     return root
 
@@ -996,6 +995,80 @@ class DeclaredRoot(NamedTuple):
     text: str
 
 
+def _parsed_roots(roots: Any) -> 'list[tuple[str, Any]]':
+    """
+    A ``roots`` value's entries, each with its parsed root, refusing what no run of any owner could declare.
+
+    Args:
+        roots: The spec's ``roots`` value (absent: None or empty).
+
+    Returns:
+        ``(text, root)`` per entry, in the spec's order.
+
+    Raises:
+        ValueError: ``roots`` is not a list of non-empty strings, or an entry
+            is outside the grammar or names no team or org tree.
+        PermissionError: An entry names a folder no declaration may name.
+    """
+    if roots is None or roots == []:
+        return []
+    if not isinstance(roots, list) or not all(isinstance(entry, str) and entry for entry in roots):
+        raise ValueError('"roots" must be a list of storage paths such as "@Development/kb"')
+    out = []
+    for text in roots:
+        root = parse_scope(normalize_path(text))
+        rest = root.rest
+        if root.kind not in (KIND_TEAM, KIND_ORG):
+            raise ValueError(
+                f'roots: {text!r} names no team or org tree (declare @<team>/..., =team/<tid>/... or @org/...)'
+            )
+        # A declaration names no store, so every spelling any store opens as a system tree is refused: each
+        # letter case and Unicode form, a name ending in a dot or a space, and a Windows short name
+        if _system_tree(rest, fold_names=True):
+            raise PermissionError(f'roots: {text!r} enters a system tree')
+        if any(_ends_in_dropped_character(segment) for segment in rest.split('/')):
+            raise PermissionError(
+                f'roots: {text!r} names a folder ending in "." or a space, which may be a system tree'
+            )
+        if _WINDOWS_SHORT_NAME.fullmatch(rest.split('/', 1)[0]):
+            raise PermissionError(
+                f'roots: {text!r} names its folder by a Windows short name, which may be a system tree'
+            )
+        out.append((text, root))
+    return out
+
+
+#: How many entries of a ``roots`` the publish and validate checks read, as they run on the server's request loop and a
+#: list may be very long. The start reads every one, so a mistake past this is found there
+MAX_CHECKED_ROOTS = 1000
+
+
+def roots_problem(roots: Any) -> Optional[str]:
+    """
+    Why every start refuses a ``roots`` value, whoever runs it, or None when a start may take it.
+
+    What publish and validate can say of a pipeline's declaration, read up to :data:`MAX_CHECKED_ROOTS` entries. Whether a
+    person reaches a root is theirs to find at the start
+    (:func:`declared_roots`): a publisher may name a team only its callers are in.
+
+    Args:
+        roots: The spec's ``roots`` value.
+
+    Returns:
+        The start's own sentence, or None.
+    """
+    try:
+        _parsed_roots(roots[:MAX_CHECKED_ROOTS] if isinstance(roots, list) else roots)
+    except (ValueError, PermissionError) as error:
+        return str(error)
+    return None
+
+
+def roots_text(roots: Any) -> str:
+    """A ``roots`` value as a refusal names it: its entries, or the value itself when it is no list."""
+    return ', '.join(map(str, roots)) if isinstance(roots, list) else repr(roots)
+
+
 def declared_roots(
     roots: Any,
     *,
@@ -1033,30 +1106,9 @@ def declared_roots(
         PermissionError: The owner could not reach an entry (the start is
             refused, naming it).
     """
-    if roots is None or roots == []:
-        return ()
-    if not isinstance(roots, list) or not all(isinstance(entry, str) and entry for entry in roots):
-        raise ValueError('"roots" must be a list of storage paths such as "@Development/kb"')
     out = []
-    for text in roots:
-        root = parse_scope(normalize_path(text))
+    for text, root in _parsed_roots(roots):
         rest = root.rest
-        if root.kind not in (KIND_TEAM, KIND_ORG):
-            raise ValueError(
-                f'roots: {text!r} names no team or org tree (declare @<team>/..., =team/<tid>/... or @org/...)'
-            )
-        # A declaration names no store, so every spelling any store opens as a system tree is refused: each
-        # letter case and Unicode form, a name ending in a dot or a space, and a Windows short name
-        if _system_tree(rest, fold_names=True):
-            raise PermissionError(f'roots: {text!r} enters a system tree')
-        if any(_ends_in_dropped_character(segment) for segment in rest.split('/')):
-            raise PermissionError(
-                f'roots: {text!r} names a folder ending in "." or a space, which may be a system tree'
-            )
-        if _WINDOWS_SHORT_NAME.fullmatch(rest.split('/', 1)[0]):
-            raise PermissionError(
-                f'roots: {text!r} names its folder by a Windows short name, which may be a system tree'
-            )
         refused = PermissionError(f"roots: {text!r} is outside what this run's owner may reach")
 
         # The org tree: the run's own org, for an org owner or an org admin
@@ -1292,6 +1344,8 @@ class FileHandle:
     context: Any = None
     bytes_written: int = 0
     closed: bool = False
+    # Non-None once a write_chunk fails or is cancelled; prevents close_write or teardown from committing partial data.
+    write_error: Optional[str] = None
     # One operation at a time on the handle: a chunk write, its close (a commit), its discard and a teardown
     # (Store._teardown_handle) never overlap, so a discard cannot strip a commit in flight nor a commit land a
     # discarded write; whichever comes second finds the handle as the first left it
@@ -1388,6 +1442,21 @@ class FileStore:
         """The Store-wide set of physical paths open for writing."""
         return self._owner._shared_write_locks
 
+    @property
+    def _conditional_writes(self) -> 'dict[str, int]':
+        """The Store-wide count of in-flight conditional writes per physical path."""
+        return self._owner._shared_conditional_writes
+
+    def _has_exclusive_conflict(self, full_path: str, *, deletes: bool = False) -> bool:
+        """Whether an exclusive write, delete, or rename conflicts with an in-flight writer on ``full_path``."""
+        if full_path in self._write_locks:
+            return True
+        if full_path not in self._conditional_writes:
+            return False
+        if not self._store.atomic_conditional_writes:
+            return True
+        return deletes and not self._store.atomic_conditional_delete
+
     # =========================================================================
     # Handle-Based Write Operations
     # =========================================================================
@@ -1408,7 +1477,7 @@ class FileStore:
         """
         connection_id = self._ctx.conn_id
         full_path = self._full_path(path)
-        if full_path in self._write_locks:
+        if self._has_exclusive_conflict(full_path):
             raise StorageError(f'File already open for writing: {path}')
         if connection_id and self._count_handles_for(connection_id) >= MAX_HANDLES_PER_CONNECTION:
             raise StorageError(f'Too many open handles for connection {connection_id}')
@@ -1447,9 +1516,15 @@ class FileStore:
         async with handle.lock:
             # Step 1: still open once it is this write's turn (a close, discard or teardown may have gone first)
             self._check_still_open(handle)
+            if handle.write_error is not None:
+                raise StorageError(f'Write handle already failed ({handle.write_error}); cannot write further chunks')
 
             # Step 2: the append, finished even if this caller is cancelled, so no close overtakes it
-            written = await run_to_end(self._store.write_chunk(handle.path, handle.context, data))
+            try:
+                written = await run_to_end(self._store.write_chunk(handle.path, handle.context, data))
+            except BaseException as exc:
+                handle.write_error = str(exc) or type(exc).__name__
+                raise
             handle.bytes_written += written
             return written
 
@@ -1473,6 +1548,16 @@ class FileStore:
         handle = self._get_handle(handle_id, FileHandleMode.WRITE)
         async with handle.lock:
             self._check_still_open(handle)
+            if handle.write_error is not None:
+                try:
+                    await run_to_end(self._store.discard_write(handle.path, handle.context))
+                except StorageError as e:
+                    raise StorageError(
+                        f'Write failed earlier ({handle.write_error}); discard also failed (file untouched): {e}'
+                    ) from e
+                finally:
+                    self._release_handle(handle)
+                raise StorageError(f'Write failed earlier ({handle.write_error}); handle discarded without committing')
             try:
                 await run_to_end(self._store.close_write(handle.path, handle.context))
             except StorageError as e:
@@ -1691,7 +1776,7 @@ class FileStore:
             StorageError: If the file is already open for writing, or the write fails.
         """
         full_path = self._full_path(path)
-        if full_path in self._write_locks:
+        if self._has_exclusive_conflict(full_path):
             raise StorageError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
@@ -1786,27 +1871,38 @@ class FileStore:
         # Go through the raw store operation, not self.write(): the handle
         # API spreads the write over several backend calls with a handle
         # open between them, and the conditional writes need one backend
-        # call. The shared write lock is held for the whole backend write.
+        # call. Unconditional writes hold the exclusive write lock. Conditional
+        # writes refuse an exclusive write lock, let concurrent conditional
+        # writes serialize at the backend so losers get VersionMismatchError,
+        # and register in _conditional_writes on every backend: the filesystem's
+        # unconditional writers and S3's non-atomic delete wait on them, and a
+        # rename without overwrite refuses a destination a create may be landing on.
         full_path = self._full_path(path)
-        if full_path in self._write_locks:
-            raise StorageError(f'File already open for writing: {path}')
-        self._write_locks.add(full_path)
-        try:
-            # 3. One backend write, conditional when asked. write_object stores the payload's bytes as given, which
-            #    get_json reads back through the handle API; write_bytes may not (on Azure it re-encodes them as
-            #    UTF-8 text, R447). The payload is ASCII today (json.dumps escapes the rest), so this keeps it right
-            #    whatever the document holds; the conditional writes store the bytes as given too
-            if if_version is UNCONDITIONAL:
+        if if_version is UNCONDITIONAL:
+            if self._has_exclusive_conflict(full_path):
+                raise StorageError(f'File already open for writing: {path}')
+            self._write_locks.add(full_path)
+            try:
+                # 3. One backend write. write_object stores the payload's bytes as given, which
+                #    get_json reads back through the handle API; write_bytes may not (on Azure it re-encodes them as
+                #    UTF-8 text, R447). The payload is ASCII today (json.dumps escapes the rest), so this keeps it right
+                #    whatever the document holds
                 await self._store.write_object(full_path, payload)
                 return len(payload), None
+            finally:
+                self._write_locks.discard(full_path)
+        if if_version is not None and (not isinstance(if_version, str) or not if_version):
+            raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
+        if full_path in self._write_locks:
+            raise StorageError(f'File already open for writing: {path}')
+        self._conditional_writes[full_path] = self._conditional_writes.get(full_path, 0) + 1
+        try:
             if if_version is None:
                 # A refusal is final here: the create is a create-once claim, so of two callers with the same bytes
                 # exactly one succeeds (a backend that retries its own request settles that itself, S3's)
                 if not await self._store.write_bytes_if_absent(full_path, payload):
                     raise VersionMismatchError(path)
                 return len(payload), await self._version_of(full_path, payload)
-            if not isinstance(if_version, str) or not if_version:
-                raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
             try:
                 version = await self._store.write_object_if_version(full_path, payload, if_version)
             except VersionMismatchError:
@@ -1814,7 +1910,11 @@ class FileStore:
                 raise VersionMismatchError(path) from None
             return len(payload), version or None
         finally:
-            self._write_locks.discard(full_path)
+            remaining = self._conditional_writes.get(full_path, 0) - 1
+            if remaining > 0:
+                self._conditional_writes[full_path] = remaining
+            else:
+                self._conditional_writes.pop(full_path, None)
 
     async def _version_of(self, full_path: str, payload: bytes) -> Optional[str]:
         """
@@ -1867,7 +1967,7 @@ class FileStore:
 
         # 2. The single-process write lock, as put_json holds it, then the backend's atomic create
         full_path = self._full_path(path)
-        if full_path in self._write_locks:
+        if self._has_exclusive_conflict(full_path):
             raise StorageError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
@@ -1990,6 +2090,18 @@ class FileStore:
         if if_version is None:
             await self._store.delete_file(full_path)
             return
+        need_lock = not self._store.atomic_conditional_delete
+        # A backend whose delete is atomic against conditional writes only (the filesystem: the compare and the
+        # unlink hold the file lock the unconditional writers skip) counts the delete as a conditional write
+        # while it runs, as put_json_with_version does, so an unconditional writer cannot replace the file
+        # between the compare and the unlink
+        track_conditional = not need_lock and not self._store.atomic_conditional_writes
+        if need_lock:
+            if full_path in self._conditional_writes:
+                raise StorageError(f'Cannot delete file while it is open for writing: {path}')
+            self._write_locks.add(full_path)
+        elif track_conditional:
+            self._conditional_writes[full_path] = self._conditional_writes.get(full_path, 0) + 1
         try:
             await self._store.delete_file(full_path, expected_version=if_version)
         except (VersionMismatchError, StorageNotFoundError):
@@ -1997,6 +2109,15 @@ class FileStore:
             # before they compare). The backend's error names the physical path and the stored version: the
             # caller gets neither
             raise VersionMismatchError(path) from None
+        finally:
+            if need_lock:
+                self._write_locks.discard(full_path)
+            elif track_conditional:
+                remaining = self._conditional_writes.get(full_path, 0) - 1
+                if remaining > 0:
+                    self._conditional_writes[full_path] = remaining
+                else:
+                    self._conditional_writes.pop(full_path, None)
 
     async def list_dir(self, path: str = '', *, with_info: bool = True) -> dict:
         """
@@ -2215,23 +2336,34 @@ class FileStore:
         else:
             # File rename: check both source and destination locks, then
             # check destination existence unless overwrite was requested.
-            if old_full in self._write_locks:
+            if self._has_exclusive_conflict(old_full, deletes=True):
                 raise StorageError(f'Cannot rename file while it is open for writing: {old_path}')
-            if new_full in self._write_locks:
+            if self._has_exclusive_conflict(new_full):
                 raise StorageError(f'Cannot rename onto file that is open for writing: {new_path}')
-            if not overwrite:
-                dest_exists = False
-                try:
-                    info = await self._store.get_file_info(new_full)
-                    dest_exists = bool(info)
-                except StorageError:
-                    # get_file_info raises when the key does not exist — good,
-                    # destination is clear and rename can proceed.
-                    pass
-                if dest_exists:
-                    raise StorageError(f'Destination already exists: {new_path}')
-            # Native move — the destination is untouched until the new content is in place.
-            await self._store.move_file(old_full, new_full)
+            # A conditional write in flight may be creating the destination: the existence check below could pass
+            # before it lands and the move then replace it, so a rename that must not overwrite refuses it
+            if not overwrite and new_full in self._conditional_writes:
+                raise StorageError(f'Cannot rename onto file that is open for writing: {new_path}')
+            locked_paths = (old_full,) if old_full == new_full else (old_full, new_full)
+            for locked in locked_paths:
+                self._write_locks.add(locked)
+            try:
+                if not overwrite:
+                    dest_exists = False
+                    try:
+                        info = await self._store.get_file_info(new_full)
+                        dest_exists = bool(info)
+                    except StorageError:
+                        # get_file_info raises when the key does not exist — good,
+                        # destination is clear and rename can proceed.
+                        pass
+                    if dest_exists:
+                        raise StorageError(f'Destination already exists: {new_path}')
+                # Native move — the destination is untouched until the new content is in place.
+                await self._store.move_file(old_full, new_full)
+            finally:
+                for locked in locked_paths:
+                    self._write_locks.discard(locked)
 
     async def stat(self, path: str) -> dict:
         """
@@ -2323,11 +2455,15 @@ class FileStore:
         rmdir/rename would pull the rug out from under an in-flight handle,
         leading to undefined backend behavior.
         """
+        root = prefix.rstrip('/')
         for locked in self._write_locks:
-            if locked == prefix.rstrip('/') or locked.startswith(prefix):
+            if locked == root or locked.startswith(prefix):
+                raise StorageError(f'Cannot modify: file open for writing under {prefix}')
+        for locked in self._conditional_writes:
+            if locked == root or locked.startswith(prefix):
                 raise StorageError(f'Cannot modify: file open for writing under {prefix}')
         for handle in self._handles.values():
-            if handle.path == prefix.rstrip('/') or handle.path.startswith(prefix):
+            if handle.path == root or handle.path.startswith(prefix):
                 raise StorageError(f'Cannot modify: handle open under {prefix}')
 
     async def _force_close_handle(self, handle_id: str, *, discard: bool = False) -> None:

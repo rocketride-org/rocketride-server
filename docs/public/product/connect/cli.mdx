@@ -234,15 +234,35 @@ a file that cannot be read or parsed is reported as invalid.
 The engine checks structure and component references only: duplicate ids,
 unknown `input`/`control` lanes, dangling `from` references, a `source` that
 names no component. Provider availability and lane compatibility are runtime
-concerns and are not reported here.
+concerns and are not reported here. The server adds what it would refuse to
+publish in the pipeline as a whole: a `source` that is not text (an empty list or
+object, like `false`, counts as no `source`, as at a start, so the one component
+marked `mode: Source` is the source) or whose node is not a source, a `roots` that
+is not a list of team or org paths (in its first 1,000 entries), or a chain of lanes
+deeper than the engine calls. These checks are for the run being validated, so
+`validate` can pass a pipeline that publish refuses: with `--source`, the
+stored `source` is not checked, and the depth of the lanes and the nodes' own
+rules are measured from that one source, where publish measures them from every
+component a start can enter by.
 
 The server also checks the connections a run would need, for the user signed
-in: a node that needs a connection and has none chosen for it (in Settings >
-Agent Connections, for the pipeline's `project_id` and that node) is an error,
-listed beside the other findings, and the file is `invalid`, as a run would be
-refused. The same validate records what the nodes need, so the pipeline then
-appears in Settings > Agent Connections; choose a connection there and validate
-again.
+in. A node that reaches an outside service names its connection in its config
+(`"connection": "<name>"`); the name is looked up as your own connection of the
+node's type, else your home team's, else the workspace's. A node whose name finds
+no connection you may use (none by that name, one disabled or waiting for a
+sign-in, or one that does not allow what the node asks for), or that names none,
+is an error, and the file is `invalid`, as a run would be refused. Under the
+file's `error:` lines, one `connection:` line per such node gives its sentence,
+such as
+`connection: llm: no Anthropic connection called "Anthropic" is available to you`.
+
+Add or fix the connection in Settings > Agent Connections, or change the name the
+node gives, and validate again.
+
+A command the server refuses for want of connections (`TASK_AUTH_REQUIRED`), such
+as `rocketride start`, prints `Error: ...` on stderr, then one line per node:
+`  <node>: <text>`. The CLI has no commands that manage connections; use Settings >
+Agent Connections or the SDKs' `client.credentials`.
 
 ```bash
 # Validate a single pipeline
@@ -754,11 +774,11 @@ Sub-commands:
 | `versions <project>` | List registry versions. |
 | `history <project>` | Show the deploy and publish audit trail. |
 | `publish <project> <version>` | Point a team at a version. |
-| `run <project> <source>` | Run a source now. A request source (webhook, chat, dropper, tools) is refused: its callers start it. |
+| `run <project> <source>` | Run a source now. A request source (webhook, chat, dropper, tools) is refused: its callers start it. So is a component that is not a source. |
 | `artifact <project> <version>` | Print one version's artifact JSON. |
 | `enable <project>`, `disable <project>`, `remove <project>` | Switch a deployment on or off, or remove it. Versions and history survive `remove`. |
 | `delete <project> <version>` | Delete one deployed version from the server (apps and pipes). Refused while a rung pins it, it is in review, or its build runs. Asks for confirmation; `--yes` skips it. The number is never reused. |
-| `schedule set <project> <source> <cron>` | Set a source's schedule (five-field cron), or `none` to clear it. `--ttl <seconds>` sets a fixed run window. A request source takes no schedule; a listener (Telegram, Discord) needs `--ttl`. |
+| `schedule set <project> <source> <cron>` | Set a source's schedule (five-field cron), or `none` to clear it. `--ttl <seconds>` sets a fixed run window. A request source takes no schedule, nor does a component that is not a source; a listener (Telegram, Discord) needs `--ttl`. `none` asks none of this. |
 | `schedule pause <project> <source>`, `schedule resume <project> <source>` | Pause or resume a schedule. |
 | `schedule preview <cron>` | Check a cron expression and list its next firings. |
 | `source-config <project> <source>` | Set a source's run settings, such as `--trace-level`. TypeScript CLI only. |

@@ -699,9 +699,15 @@ class _FakeGlobal:
 
     engine = create_engine('sqlite://', poolclass=NullPool)
 
+    # No read-only login beside the write one: generated queries run on the pipe's connection
+    read_engine = None
+
     def __init__(self, max_attempts=2, explain_error='syntax error near FROM'):
         self.max_validation_attempts = max_attempts
         self._explain_error = explain_error
+
+    def check_databases(self, sql):
+        """Stand in for ``DatabaseGlobalBase.check_databases``: a node with no connection checks nothing."""
 
     def _validateQuery(self, conn, sql):
         """Refuse every plan with the configured error."""
@@ -1194,6 +1200,9 @@ class _RaisingDatabase:
 
     engine = create_engine('sqlite://', poolclass=NullPool)
 
+    # No read-only login beside the write one: generated queries run on the pipe's connection
+    read_engine = None
+
     def __init__(self, exc):
         """Fail every statement with ``exc``.
 
@@ -1201,6 +1210,9 @@ class _RaisingDatabase:
             exc: The exception each statement raises.
         """
         self.exc = exc
+
+    def check_databases(self, sql):
+        """Stand in for ``DatabaseGlobalBase.check_databases``: a node with no connection checks nothing."""
 
     @contextmanager
     def read_only_connection(self, conn):

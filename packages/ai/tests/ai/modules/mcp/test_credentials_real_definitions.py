@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from ai.modules.mcp import credentials as creds
+from ai.modules.mcp.redact import clean_text
 
 #: The repository root: packages/ai/tests/ai/modules/mcp/ is six levels below it.
 REPO_ROOT = Path(__file__).resolve().parents[6]
@@ -303,10 +304,13 @@ def _catalog_reply(spec) -> str:
     )
 
 
-def test_every_source_node_with_a_secret_and_no_block_is_set_on_the_node():
+def test_no_shipped_source_node_takes_its_secret_in_its_own_setting():
+    """No secret is ever a node setting: every shipped node that needs one names a connection, and the catalog's
+    walk agrees with an independent read of the resolved definitions.
+    """
     definitions = _resolved_source_definitions()
     catalog = creds.catalog_from_definitions(definitions)
-    # Read independently of the catalog's walk: a resolved setting flagged secret anywhere in the node
+    # Read independently of the catalog's walk: a resolved setting flagged secret anywhere in a node with no block
     with_block = _with_credentials_block(definitions)
     with_secret = {
         name
@@ -315,17 +319,9 @@ def test_every_source_node_with_a_secret_and_no_block_is_set_on_the_node():
     }
     secret_only = {name for name, spec in catalog.items() if spec.connection is None}
 
-    # Guard against a vacuous pass: some shipped node takes its secret in its own setting
-    assert secret_only, 'the walk found no node that takes its secret in its own setting'
-    assert secret_only == with_secret
-    for name in sorted(secret_only):
-        spec = catalog[name]
-        described = creds.describe_state(spec, creds.evaluate(spec))
-        assert described['status'] == creds.SET_ON_NODE, name
-        settings = described['setup']['settings']
-        assert settings, name
-        assert all(set(row) == {'title', 'path', 'required'} for row in settings), name
-        assert all(isinstance(row['path'], str) and row['path'] for row in settings), name
+    # Guard against a vacuous pass: the walk read the shipped nodes, and some of them take a connection
+    assert with_block, 'the walk found no node that takes a connection'
+    assert secret_only == with_secret == set()
 
 
 @pytest.mark.parametrize('resolved', [False, True], ids=['as_authored', 'resolved'])
@@ -353,3 +349,38 @@ def test_no_engine_resolved_node_reply_holds_a_placeholder():
         assert '${' not in _catalog_reply(spec), name
         if spec.connection is None:
             assert creds.evaluate(spec)['status'] == creds.SET_ON_NODE, name
+
+
+# A secret field whose name alone is an ordinary word. FalkorDB's url and MongoDB Atlas's host hold a
+# login only as ``user:password@``, which clean_text cuts from any URL; Guild's keyId is the key's id,
+# useless without its keySecret.
+_PLAIN_NAMES = {'url', 'host', 'keyId'}
+
+
+def _secret_fields(value: Any, name: str = '') -> set:
+    """The short name of every property flagged ``secret`` in a services file."""
+    if isinstance(value, dict):
+        own = {name.split('.')[-1]} if value.get('secret') is True and name else set()
+        return own.union(*(_secret_fields(item, key) for key, item in value.items()))
+    if isinstance(value, list):
+        return set().union(*(_secret_fields(item, name) for item in value))
+    return set()
+
+
+def test_errors_clean_every_secret_field_a_connection_holds():
+    """Error text that repeats a connection's fields never shows a secret one's value to the model."""
+    strip_jsonc = _strip_jsonc()
+    fields = set()
+    for path in sorted(NODES_DIR.glob('*/services*.json')):
+        fields |= _secret_fields(json.loads(strip_jsonc(path.read_text(encoding='utf-8'))))
+    assert {'serviceAccountKey', 'grant', 'connectionSshKey', 'webhookUrl'} <= fields, fields
+
+    shown = [
+        text
+        for field in sorted(fields - _PLAIN_NAMES)
+        for text in (f'{field}=hunter2zz', f'"{field}": "hunter2zz"', f"{{'{field}': 'hunter2zz'}}")
+        if 'hunter2zz' in clean_text(text)
+    ]
+    assert shown == []
+    for url in ('redis://default:hunter2zz@db.example:6379', 'mongodb+srv://u:hunter2zz@c0.example.net/x'):
+        assert 'hunter2zz' not in clean_text(f'url={url}') and 'hunter2zz' not in clean_text(f'host: "{url}"')

@@ -62,7 +62,7 @@ class _Client(ExecutionMixin, ServicesMixin):
 
     async def request(self, message, timeout=None):
         self.calls.append((message['command'], message['arguments']))
-        return {'success': True, 'body': {'token': 'ctl-1', 'resolved': '@spec'}}
+        return {'success': True, 'body': {'token': 'ctl-1', 'resolved': '@me'}}
 
     @staticmethod
     def did_fail(response):
@@ -103,6 +103,16 @@ def test_validate_sends_app_in_place_of_a_pipeline():
     assert (result['errors'], result['warnings']) == ([], [])
 
 
+def test_validate_sends_app_id_beside_a_pipeline_so_its_connections_are_keyed_in_the_apps_namespace():
+    client = _Client()
+    pipeline = {'schema': 2, 'components': [], 'project_id': 'p'}
+    _run(client.validate(pipeline, app_id='store.viewer'))
+    assert client.calls == [('rrext_validate', {'pipeline': pipeline, 'appId': 'store.viewer'})]
+    # Without it, none is sent: the server keys under the session's developer id
+    _run(client.validate(pipeline))
+    assert 'appId' not in client.calls[1][1]
+
+
 @pytest.mark.parametrize(
     'call, message',
     [
@@ -121,6 +131,7 @@ def test_validate_sends_app_in_place_of_a_pipeline():
         (lambda c: c.submit(app=APP, app_id='store.viewer'), 'takes no app_id'),
         (lambda c: c.validate({'schema': 2, 'components': []}, app=APP), 'exactly one of pipeline or app'),
         (lambda c: c.validate(), 'exactly one of pipeline or app'),
+        (lambda c: c.validate(app=APP, app_id='store.viewer'), 'takes no app_id'),
         (lambda c: c.use(app={'pipe': APP['pipe']}), "needs 'appId' and 'version'"),
         (lambda c: c.submit(app={'pipe': APP['pipe'], 'appId': APP['appId']}), "needs 'appId' and 'version'"),
         (lambda c: c.validate(app={**APP, 'version': True}), "needs 'appId' and 'version'"),
@@ -144,3 +155,20 @@ def test_app_without_a_version_names_what_to_pass_and_claims_no_one_fills_it():
     assert 'a dev preview has no version unless the app names one' in message
     assert 'fills' not in message
     assert client.calls == []
+
+
+def test_use_empty_pipeline_is_forwarded_to_server_matching_typescript():
+    """Empty dict pipeline={} is treated as a supplied pipeline, not omitted."""
+    client = _Client()
+    _run(client.use(pipeline={}))
+    assert client.calls == [('execute', {'args': [], 'pipeline': {}})]
+
+    client_both = _Client()
+    with pytest.raises(ValueError, match='exactly one of pipeline, filepath or app'):
+        _run(client_both.use(pipeline={}, filepath='x.pipe'))
+    assert client_both.calls == []
+
+    client_none = _Client()
+    with pytest.raises(ValueError, match='Pipeline configuration or file path is required'):
+        _run(client_none.use())
+    assert client_none.calls == []

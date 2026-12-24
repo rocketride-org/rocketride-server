@@ -38,6 +38,7 @@ ops stream, never to the next holder of the reused slot.
 """
 
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -64,9 +65,9 @@ class TraceOwner:
         rung: The rung the control resolved on, for the row's key and context.
         team: The audience of the publication that answered (``=user/<uid>``,
             ``=team/<tid>``, ``=org/<oid>`` or ``@public``, composed by
-            ``audience.py``); ``''`` for a dev run. Part of the
+            ``audience.py``); ``''`` for a sent pipeline's run. Part of the
             usage row's key, so two publications never share a row (plan 8.2).
-        version: The artifact version that answered; None for a dev run.
+        version: The artifact version that answered; None for a sent pipeline's run.
         app_id: The app a spec run was started for (``''`` for none): part
             of the usage row's key, and what the account side pays the
             app's publisher from.
@@ -76,6 +77,8 @@ class TraceOwner:
             are delivered to it stamped with this number, which it holds
             from before it sent the request. None for a tree an open
             started: its opener has the id from the open's answer.
+        trace_level: The level the request runs at (``caller_stamp.level_of``),
+            stamped on each event of its tree. ``''`` for a tree claimed without one.
     """
 
     control_key: str
@@ -88,6 +91,7 @@ class TraceOwner:
     version: Optional[int] = None
     app_id: str = ''
     request_seq: Optional[int] = None
+    trace_level: str = ''
 
 
 # ==== The registry ===============================================================
@@ -105,8 +109,11 @@ class TraceOwners:
         """Start empty."""
         # traceId -> owner, for every binding currently open
         self._live: Dict[str, TraceOwner] = {}
-        # traceId -> (owner, released_at) for bindings closed within the grace
-        self._released: Dict[str, tuple] = {}
+        # traceId -> (owner, released_at) in OrderedDict insertion order so
+        # head peek and popitem(last=False) are strictly O(1) without dict tombstones
+        self._released: 'OrderedDict[str, Tuple[TraceOwner, float]]' = OrderedDict()
+        self._last_released_at: float = float('-inf')
+        self._released_ordered: bool = True
 
     def claim(
         self,
@@ -121,6 +128,7 @@ class TraceOwners:
         version: Optional[int] = None,
         app_id: str = '',
         request_seq: Optional[int] = None,
+        trace_level: str = '',
     ) -> None:
         """
         Record that ``trace_id`` belongs to ``control_key``, opened by ``conn_id``, paid by ``billing``.
@@ -132,10 +140,11 @@ class TraceOwners:
             billing: The caller's paying unit for this tree (plan 8.3).
             address: The control's address.
             rung: The control's rung.
-            team: The answering publication's audience slot (``''`` on a dev run).
-            version: The answering artifact version (None on a dev run).
+            team: The answering publication's audience slot (``''`` for a sent pipeline).
+            version: The answering artifact version (None for a sent pipeline).
             app_id: The app the control's spec run was started for (``''`` for none).
             request_seq: The opener's number of a one-frame request (``TraceOwner.request_seq``), else None.
+            trace_level: The level the request runs at.
         """
         if not trace_id:
             return
@@ -153,6 +162,7 @@ class TraceOwners:
                 version=version,
                 app_id=app_id,
                 request_seq=request_seq,
+                trace_level=trace_level,
             ),
         )
 
@@ -167,6 +177,13 @@ class TraceOwners:
         now = time.monotonic() if now is None else now
         owner = self._live.pop(trace_id, None)
         if owner is not None:
+            # Pop before inserting so a re-released trace_id moves to the tail
+            # and preserves monotonic timestamp order across self._released.
+            self._released.pop(trace_id, None)
+            if now < self._last_released_at:
+                self._released_ordered = False
+            else:
+                self._last_released_at = now
             self._released[trace_id] = (owner, now)
         # Every release sweeps what the grace has already retired, so the
         # released set never outgrows one grace window of closes
@@ -204,6 +221,7 @@ class TraceOwners:
             version=owner.version,
             app_id=owner.app_id,
             request_seq=owner.request_seq,
+            trace_level=owner.trace_level,
         )
 
     def sweep(self, now: Optional[float] = None) -> None:
@@ -213,9 +231,23 @@ class TraceOwners:
         Args:
             now: ``time.monotonic()``.
         """
+        if not self._released:
+            return
         now = time.monotonic() if now is None else now
-        for trace_id in [t for t, (_owner, at) in self._released.items() if now - at >= CONST_BINDING_GRACE_SECONDS]:
-            self._released.pop(trace_id, None)
+        if self._released_ordered:
+            while self._released:
+                _trace_id, (_owner, at) = next(iter(self._released.items()))
+                if now - at < CONST_BINDING_GRACE_SECONDS:
+                    break
+                self._released.popitem(last=False)
+        else:
+            for trace_id in [
+                t for t, (_owner, at) in self._released.items() if now - at >= CONST_BINDING_GRACE_SECONDS
+            ]:
+                self._released.pop(trace_id, None)
+        if not self._released:
+            self._last_released_at = float('-inf')
+            self._released_ordered = True
 
     def forget_control(self, control_key: str) -> None:
         """
@@ -228,6 +260,9 @@ class TraceOwners:
             self._live.pop(trace_id, None)
         for trace_id in [t for t, (o, _at) in self._released.items() if o.control_key == control_key]:
             self._released.pop(trace_id, None)
+        if not self._released:
+            self._last_released_at = float('-inf')
+            self._released_ordered = True
 
     def opened_by(self, conn_id: Any) -> List[Tuple[str, TraceOwner]]:
         """

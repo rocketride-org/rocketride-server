@@ -1164,7 +1164,7 @@ def test_a_host_feed_is_tested_as_the_clients_is_another_continuums_event_is_ref
 def test_a_pinned_stream_refuses_on_the_clients_feed_a_body_that_names_no_version():
     # It is another run's: the server stamps every control's copy with its version
     bodies = [
-        _live(1, runKind='deploy', audience='=team/t1', rung='spec'),
+        _live(1, runKind='deploy', audience='=team/t1', rung='me'),
         _live(2, runKind='deploy', audience='=team/t1', rung='team', version=3, pinned=True),
     ]
     assert _taken(bodies, team_id='=team/t1', version=3) == [2]
@@ -1193,7 +1193,7 @@ def test_a_hosts_feed_is_the_streams_own_a_pinned_stream_takes_an_unversioned_bo
 @pytest.mark.full
 def test_a_stamp_sent_as_none_reads_as_absent():
     # A pinned stream refuses a None version as it refuses none, and a None project_id falls back to projectId
-    pinned = [_live(1, runKind='deploy', audience='=team/t1', rung='spec', version=None)]
+    pinned = [_live(1, runKind='deploy', audience='=team/t1', rung='me', version=None)]
     assert _taken(pinned, team_id='=team/t1', version=3) == []
     fallback = [_live(1, project_id=None, projectId=PROJECT), _live(2, project_id=None, projectId='otherPipe')]
     assert _taken(fallback) == [1]
@@ -2024,5 +2024,39 @@ def test_a_scoped_and_pinned_streams_monitor_key_names_its_audience_and_its_vers
         ]
         session.close_event_stream()
         personal.close_event_stream()
+
+    asyncio.run(body())
+
+
+def test_get_chapters_rejects_after_close_without_issuing_rpcs():
+    async def body():
+        # Cold closed session: no chapters RPC sent
+        cold_client = _recorded_run()
+        cold = LogEventStream(cold_client, PROJECT, SOURCE)
+        cold.close_event_stream()
+        with pytest.raises(RuntimeError, match='LogEventStream is closed'):
+            await cold.get_chapters()
+        assert cold_client.read_log == []
+
+        # Warm closed session: cached timeline does not bypass closed guard
+        warm_client = _recorded_run()
+        warm = LogEventStream(warm_client, PROJECT, SOURCE)
+        assert len(await warm.get_chapters()) == 1
+        warm.close_event_stream()
+        with pytest.raises(RuntimeError, match='LogEventStream is closed'):
+            await warm.get_chapters()
+        assert warm_client.read_log == ['chapters']
+
+        # Close during an in-flight refresh: late reply does not populate _timeline and call rejects
+        inflight_client = _recorded_run()
+        release = inflight_client.stall()
+        inflight = LogEventStream(inflight_client, PROJECT, SOURCE)
+        task = asyncio.ensure_future(inflight.get_chapters())
+        await _stalled(inflight_client, task)
+        inflight.close_event_stream()
+        release.set()
+        with pytest.raises(RuntimeError, match='LogEventStream is closed'):
+            await task
+        assert inflight._timeline is None
 
     asyncio.run(body())

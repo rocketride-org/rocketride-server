@@ -51,7 +51,7 @@ from ai.modules.task.address import (
 )
 from ai.modules.task.commands.cmd_misc import MiscCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands, owner_key
-from ai.modules.task.task_control import RESOLVE_ATTACH, TaskControl, mint_control_id
+from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl, mint_control_id
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 from ai.modules.task.types import TaskError
 from ai.modules.task.trace_owner import TraceOwners
@@ -135,8 +135,11 @@ def _control(
     is a run with no caller (a schedule), which no caller's walk answers.
     """
     control = TaskControl()
-    control.run_kind = run_kind
     control.owner_kind = owner_kind or ('team' if run_kind == 'deploy' else 'user')
+    if run_kind == 'deploy':
+        # A publication's run carries the deployment it serves (its run_kind is read from it)
+        owner_id = {'user': user_id, 'team': team_id, 'org': 'org-1'}[control.owner_kind]
+        control.deployment = DeploymentRef('org-1', f'={control.owner_kind}/{owner_id}', f'{developer_id}.{project_id}')
     control.userId = user_id
     control.caller_id = user_id if caller_id is None else caller_id
     control.teamId = team_id
@@ -147,9 +150,7 @@ def _control(
     control.address = build_address(developer_id, project_id, source)
     control.id = control.address
     # The rung is stamped from the audience; these tests stamp the one each owner kind answers on
-    control.rung = rung or (
-        'spec' if run_kind == 'dev' else {'user': 'me', 'team': 'team', 'org': 'org'}[control.owner_kind]
-    )
+    control.rung = rung or {'user': 'me', 'team': 'team', 'org': 'org'}[control.owner_kind]
     control.control_id = control.key = mint_control_id()
     control.task = MagicMock()
     control.task.is_task_complete.return_value = False
@@ -196,16 +197,17 @@ def test_s1_task_server_registers_no_token_authenticator():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('credential', ['tk_0123456789abcdef', 'pk_0123456789abcdef'])
 async def test_s1_legacy_token_strings_are_an_auth_error(credential):
-    """A tk_/pk_ string fails the credential chain outright (hard break, no flag)."""
+    """A tk_/pk_ string fails the credential chain with a retired-token migration hint (no raw token echo)."""
     from ai.web.server import WebServer
 
     web = WebServer.__new__(WebServer)
     web._authenticators = []
     web.account = SimpleNamespace(authenticate=AsyncMock(return_value=None))
 
-    result = await web.authenticate_credential(credential)
+    status, message = await web.authenticate_credential(credential)
 
-    assert result == (401, 'Invalid authorization provided')
+    assert status == 401
+    assert credential not in message and 'retired' in message.lower() and 'rr_' in message
 
 
 def test_s1_control_carries_no_token_fields():
@@ -227,7 +229,7 @@ def test_s4_unscoped_lookup_no_longer_exists():
 
 
 async def test_s4_user_b_never_resolves_user_a_dev_control():
-    """B's resolution of A's @spec address walks B's rungs and finds nothing."""
+    """B's resolution of the address of A's sent run walks B's rungs and finds nothing."""
     ts = _server()
     a_control = _control(ts, user_id='user-a')
 
@@ -265,7 +267,7 @@ async def test_s4_resolution_requires_the_permission_on_every_call():
 
 
 async def test_s4_a_foreign_developer_prefix_is_not_the_callers_dev_rung():
-    """The @spec rung matches only when the address prefix is the caller's developer id."""
+    """The caller's sent run on @me matches only when the address prefix is the caller's developer id."""
     ts = _server()
     control = _control(ts, developer_id='acme')
     with pytest.raises(TaskError):
@@ -331,35 +333,32 @@ async def test_s4_a_store_pointers_deploy_rail_run_never_answers_the_team_rung()
     member = _account(user_id='user-a', team_id='team-1')
     with pytest.raises(TaskError) as err:
         await _attach(ts, store.address, member, 'task.monitor')
-    assert err.value.rungsTried == ['@spec', '@me', '@team', '@org', '@public']
+    assert err.value.rungsTried == ['@me', '@team', '@org', '@public']
     # The team's own deploy of the address still answers on @team
     own = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-1')
     assert await _attach(ts, own.address, member, 'task.monitor') is own
 
 
 async def test_a_root_holds_the_walk_to_one_rung():
-    """A subscription keyed to the caller's dev run never reads their personal deploy of the address, nor the
-    reverse: a root holds the walk to the continuum it names (a live @spec would otherwise answer first),
-    and a rooted walk never falls through.
+    """The caller's sent run is their control on @me: the bare name and ``@me/`` reach it, and a rooted walk
+    never falls through to it from another rung.
     """
     ts = _server()
-    dev = _control(ts, run_kind='dev')
-    me = _control(ts, run_kind='deploy', owner_kind='user')
+    sent = _control(ts, run_kind='dev')
     caller = _account(developer_id='acme')
-    assert await _attach(ts, dev.address, caller, 'task.monitor') is dev
-    assert await _attach(ts, f'@spec/{dev.address}', caller, 'task.monitor') is dev
-    assert await _attach(ts, f'@me/{dev.address}', caller, 'task.monitor') is me
-    assert await _attach(ts, f'@ME/{dev.address}', caller, 'task.monitor') is me
+    assert await _attach(ts, sent.address, caller, 'task.monitor') is sent
+    assert await _attach(ts, f'@me/{sent.address}', caller, 'task.monitor') is sent
+    assert await _attach(ts, f'@ME/{sent.address}', caller, 'task.monitor') is sent
     with pytest.raises(TaskError) as err:
-        await _attach(ts, f'=team/team-1/{dev.address}', caller, 'task.monitor')
+        await _attach(ts, f'=team/team-1/{sent.address}', caller, 'task.monitor')
     assert err.value.code == TaskError.NOT_REGISTERED and err.value.rungsTried == ['=team/team-1']
     with pytest.raises(TaskError) as err:
-        await _attach(ts, f'@public/{dev.address}', caller, 'task.monitor')
+        await _attach(ts, f'@public/{sent.address}', caller, 'task.monitor')
     assert err.value.rungsTried == ['@public']
 
 
 # =============================================================================
-# S4 — live controls answer first; a stopped @spec control ends with its run
+# S4 — live controls answer first; a stopped sent run ends with its run
 # =============================================================================
 
 
@@ -372,22 +371,22 @@ def _finish(control: TaskControl) -> TaskControl:
 
 
 @pytest.mark.asyncio
-async def test_s4_a_stopped_dev_control_does_not_shadow_a_live_team_control():
-    """A dead @spec falls through (plan 3.2): terminate, status and monitor
-    reach the live team run at the same address, never the stopped dev run.
+async def test_s4_a_stopped_sent_control_does_not_shadow_a_live_team_control():
+    """A dead sent run on @me falls through (plan 3.2): terminate, status and monitor
+    reach the live team run at the same address, never the stopped sent run.
     """
     ts = _server()
-    dev_run = _finish(_control(ts, source='webhook_1'))
+    sent_run = _finish(_control(ts, source='webhook_1'))
     team_run = _control(ts, run_kind='deploy', owner_kind='team', source='webhook_1')
     account = _account()
 
     for permission in ('task.control', 'task.data', 'task.monitor'):
         assert await _attach(ts, team_run.address, account, permission) is team_run
 
-    # Terminate lands on the team run; the stopped dev run is left alone.
+    # Terminate lands on the team run; the stopped sent run is left alone.
     await ts.stop_task((await _attach(ts, team_run.address, account, 'task.control')).key)
     team_run.task.stop_task.assert_awaited_once()
-    dev_run.task.stop_task.assert_not_awaited()
+    sent_run.task.stop_task.assert_not_awaited()
 
 
 async def test_s4_a_dead_source_never_makes_a_two_segment_address_ambiguous():
@@ -408,23 +407,29 @@ async def test_s4_a_finished_run_stays_readable_when_nothing_live_answers():
 
 
 @pytest.mark.asyncio
-async def test_s4_terminating_a_dev_control_removes_it_after_teardown():
-    """Stop on @spec removes the control immediately (plan 7.1), once the
-    run's teardown has delivered its final events; a deploy run stays for the
-    cleanup pass.
+async def test_s4_terminating_a_control_removes_it_after_teardown():
+    """A user's stop removes the control immediately, once the run's teardown
+    has delivered its final events, whatever kind of run it is; a ttl stop
+    leaves the ended control to the cleanup pass.
     """
     ts = _server()
     dev_run = _control(ts)
     team_run = _control(ts, run_kind='deploy', owner_kind='team', project_id='nightly')
+    lapsed_run = _control(ts, project_id='lapsed')
 
     await ts.stop_task(dev_run.key)
-    dev_run.task.stop_task.assert_any_await('user')
+    dev_run.task.stop_task.assert_any_await('user', graceful=True)
     dev_run.task.wait_terminated.assert_awaited_once()
     assert dev_run.key not in ts._task_control
 
     await ts.stop_task(team_run.key)
-    team_run.task.wait_terminated.assert_not_awaited()
-    assert team_run.key in ts._task_control
+    team_run.task.wait_terminated.assert_awaited_once()
+    assert team_run.key not in ts._task_control
+
+    await ts.stop_task(lapsed_run.key, reason='ttl')
+    lapsed_run.task.stop_task.assert_any_await('ttl', graceful=True)
+    lapsed_run.task.wait_terminated.assert_not_awaited()
+    assert lapsed_run.key in ts._task_control
 
 
 @pytest.mark.asyncio
@@ -461,7 +466,7 @@ async def test_s4_a_dev_teardown_past_the_timeout_leaves_the_control_for_cleanup
     with patch('ai.modules.task.task_server.CONST_TEARDOWN_WAIT_TIMEOUT', 0.01):
         finished = await asyncio.wait_for(ts.stop_task(stalled_run.key), timeout=5)
 
-    stalled_run.task.stop_task.assert_any_await('user')
+    stalled_run.task.stop_task.assert_any_await('user', graceful=True)
     assert ts._task_control.get(stalled_run.key) is stalled_run
     assert finished is False and stalled_run.stopping == 1
 
@@ -620,7 +625,7 @@ async def test_s6_start_task_returns_the_control_id_in_the_token_slot_and_the_ad
     assert 'publicToken' not in result
     assert result['id'] == 'acme.docBrain.parsePDF'
     assert list(ts._task_control) == [result['token']]
-    assert ts._task_control[result['token']].index_key == 'spec.user-a.acme.docBrain.parsePDF'
+    assert ts._task_control[result['token']].index_key == 'me.user-a.user-a.acme.docBrain.parsePDF'
 
 
 async def _start(ts: TaskServer, request: dict, *, user_id='user-a', developer_id='acme') -> dict:
@@ -665,7 +670,7 @@ async def test_s6_token_overrides_the_pipeline_id_of_the_address():
     assert result['id'] == 'acme.runA.parsePDF'
     assert result['projectId'] == 'runA'
     control = ts._task_control[result['token']]
-    assert [c.index_key for c in ts._task_control.values()] == ['spec.user-a.acme.runA.parsePDF']
+    assert [c.index_key for c in ts._task_control.values()] == ['me.user-a.user-a.acme.runA.parsePDF']
 
     # Step 2: the control records the overridden spec; the caller's object is untouched
     assert control.pipeline['project_id'] == 'runA'
@@ -696,8 +701,8 @@ async def test_s6_different_tokens_on_one_spec_are_two_controls():
     assert second['address'] == 'acme.runB.parsePDF'
     assert first['token'] != second['token']
     assert sorted(c.index_key for c in ts._task_control.values()) == [
-        'spec.user-a.acme.runA.parsePDF',
-        'spec.user-a.acme.runB.parsePDF',
+        'me.user-a.user-a.acme.runA.parsePDF',
+        'me.user-a.user-a.acme.runB.parsePDF',
     ]
 
 
@@ -724,7 +729,7 @@ async def test_s6_token_override_stays_inside_the_callers_namespace():
     )
 
     assert result['address'] == 'globex.runA.parsePDF'
-    assert [c.index_key for c in ts._task_control.values()] == ['spec.user-b.globex.runA.parsePDF']
+    assert [c.index_key for c in ts._task_control.values()] == ['me.user-b.user-b.globex.runA.parsePDF']
 
 
 # =============================================================================
@@ -763,18 +768,17 @@ def test_s10_scoped_key_is_bound_to_its_addresses():
         check_endpoint_scope([], 'acme.docBrain.chat')
 
 
-async def test_s10_scoped_key_skips_the_dev_rung_and_is_refused_elsewhere():
-    """A production webhook key never lands on the owner's Play'd run, and
-    cannot reach any address outside its scope.
+async def test_s10_scoped_key_reaches_its_users_sent_run_and_is_refused_elsewhere():
+    """A scoped (machine) key is no exemption: its call by name reaches its user's sent run on @me like any
+    other credential, and it cannot reach any address outside its scope.
     """
     ts = _server()
-    dev_run = _control(ts, source='chat')
-    me_run = _control(ts, run_kind='deploy', owner_kind='user', source='chat', project_id='docBrain')
+    sent_run = _control(ts, source='chat')
     scoped = _account(endpoints=['acme.docBrain.chat'])
 
-    assert await _attach(ts, 'acme.docBrain.chat', scoped, 'task.data') is me_run
-    assert await _attach(ts, 'acme.docBrain.chat', _account(), 'task.data') is dev_run
-    _control(ts, run_kind='deploy', owner_kind='user', source='parsePDF')
+    assert await _attach(ts, 'acme.docBrain.chat', scoped, 'task.data') is sent_run
+    assert await _attach(ts, 'acme.docBrain.chat', _account(), 'task.data') is sent_run
+    _control(ts, source='parsePDF')
     with pytest.raises(PermissionError):
         await _attach(ts, 'acme.docBrain.parsePDF', scoped, 'task.data')
 
@@ -817,6 +821,66 @@ async def test_s10_scoped_key_receives_no_events_from_runs_outside_its_scope():
 
     await MonitorCommands.send_task_event(conn, EVENT_TYPE.TASK, inside.key, event)
     conn.send_event.assert_awaited_once()
+
+
+def test_s10_scoped_key_permissions_cap_owner_access_on_me_run():
+    """An endpoints-scoped key cannot exceed its own team grants on the owner's user-owned @me run."""
+    ts = _server()
+    me_run = _control(ts, run_kind='deploy', owner_kind='user', source='chat')
+
+    def _scoped(perms):
+        info = _account(endpoints=['acme.docBrain.chat'])
+        info.organization['teams'][0]['permissions'] = list(perms)
+        return info
+
+    data_only = _scoped(['task.data'])
+    assert ts.control_by_id(me_run.control_id, data_only, 'task.data') is me_run
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, data_only, 'task.control')
+
+    monitor_only = _scoped(['task.monitor'])
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, monitor_only, 'task.data')
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, monitor_only, 'task.control')
+
+    empty_perms = _scoped([])
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, empty_perms, 'task.data')
+
+    empty_teams = _account(endpoints=['acme.docBrain.chat'])
+    empty_teams.organization['teams'] = []
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, empty_teams, 'task.data')
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, empty_teams, 'task.control')
+
+    org_admin_no_teams = _account(endpoints=['acme.docBrain.chat'])
+    org_admin_no_teams.organization['permissions'] = ['org.admin']
+    org_admin_no_teams.organization['teams'] = []
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, org_admin_no_teams, 'task.data')
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, org_admin_no_teams, 'task.control')
+
+    org_admin_with_teams = _scoped(['task.data'])
+    org_admin_with_teams.organization['permissions'] = ['org.admin']
+    assert ts.control_by_id(me_run.control_id, org_admin_with_teams, 'task.data') is me_run
+    assert ts.control_by_id(me_run.control_id, org_admin_with_teams, 'task.control') is me_run
+
+    multi_team = _account(endpoints=['acme.docBrain.chat'])
+    multi_team.organization['teams'] = [
+        {'id': 'team-1', 'name': 'Dev', 'permissions': ['task.data']},
+        {'id': 'team-2', 'name': 'Ops', 'permissions': ['task.monitor']},
+    ]
+    assert ts.control_by_id(me_run.control_id, multi_team, 'task.data') is me_run
+    assert ts.control_by_id(me_run.control_id, multi_team, 'task.monitor') is me_run
+    with pytest.raises(PermissionError, match='not your control, or it no longer exists'):
+        ts.control_by_id(me_run.control_id, multi_team, 'task.control')
+
+    # A control-capable scoped key and the unscoped owner still hold task.control.
+    assert ts.control_by_id(me_run.control_id, _scoped(['task.control']), 'task.control') is me_run
+    assert ts.control_by_id(me_run.control_id, _account(), 'task.control') is me_run
 
 
 @pytest.mark.asyncio

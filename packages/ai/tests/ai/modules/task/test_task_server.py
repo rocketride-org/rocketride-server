@@ -35,7 +35,7 @@ from rocketride import EVENT_TYPE
 
 from ai.modules.task import task_server as task_server_module
 from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
-from ai.modules.task.task_control import TaskControl
+from ai.modules.task.task_control import DeploymentRef, TaskControl
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 from ai.modules.task.types import EngineState, TaskError
 from tests.loop_sleep import break_after, patch_module_sleep
@@ -108,7 +108,7 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         id='acme.proj-1.src-1',
         key=key,
         control_id=key,
-        index_key=f'spec.{user_id}.acme.proj-1.src-1',
+        index_key=f'me.{user_id}.{user_id}.acme.proj-1.src-1',
         config_hash='',
         global_key='',
         last_activity=0.0,
@@ -130,6 +130,8 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         registered_at=0.0,
         draining=[],
         task=task or MagicMock(),
+        # Its paying org, as the registry indexes it (TaskControl.billing)
+        billing=SimpleNamespace(org_id='org-1', team_id=team_id, user_id=user_id),
     )
 
 
@@ -619,13 +621,12 @@ def test_verify_control_sys_admin_bypasses():
     assert TaskServer._verify_control(control, account, 'task.data') is control
 
 
-def _seen_run(owner_kind, caller_id, *, team_id='team-1', org_id='org-1', run_kind=None):
+def _seen_run(owner_kind, caller_id, *, team_id='team-1', org_id='org-1'):
     """A run as run_view reads it: its owner, its caller, its ledger team and paying org."""
     owner_id = {'user': caller_id or 'user-a', 'team': team_id, 'org': org_id}[owner_kind]
     return SimpleNamespace(
         owner_kind=owner_kind,
         owner_id=owner_id,
-        run_kind=run_kind or ('dev' if owner_kind == 'user' else 'deploy'),
         caller_id=caller_id,
         teamId=team_id if owner_kind != 'org' else '',
         orgId=org_id,
@@ -652,8 +653,8 @@ def _seer(user_id='user-a', *, team_perms=('task.data',), org_admin=False):
         (_seer('user-a'), _seen_run('org', 'user-a')),
         # team: task.monitor on the run's team
         (_seer('user-z', team_perms=('task.monitor',)), _seen_run('team', 'user-a')),
-        # org: an org admin sees a member's @me run
-        (_seer('user-z', team_perms=(), org_admin=True), _seen_run('user', 'user-a', run_kind='deploy')),
+        # org: an org admin sees a member's own run, sent or of their @me publication
+        (_seer('user-z', team_perms=(), org_admin=True), _seen_run('user', 'user-a')),
     ],
 )
 def test_verify_control_task_monitor_asks_run_view(account, run):
@@ -668,10 +669,9 @@ def test_verify_control_task_monitor_refuses_a_run_the_person_does_not_see():
         TaskServer._verify_control(_seen_run('team', 'user-a'), member, 'task.monitor')
     with pytest.raises(PermissionError, match='no permissions for this task'):
         TaskServer._verify_control(_seen_run('org', 'user-a'), member, 'task.monitor')
-    # A member's personal dev run is theirs: an org admin of the same org is refused it
-    admin = _seer('user-z', team_perms=(), org_admin=True)
+    # A member's own run is not a teammate's to watch
     with pytest.raises(PermissionError):
-        TaskServer._verify_control(_seen_run('user', 'user-a', run_kind='dev'), admin, 'task.monitor')
+        TaskServer._verify_control(_seen_run('user', 'user-a'), member, 'task.monitor')
     # Acting is unchanged: an org run's caller holds task.data on it and no task.control
     with pytest.raises(PermissionError, match="'task.control' denied"):
         TaskServer._verify_control(_seen_run('org', 'user-a'), _seer('user-a'), 'task.control')
@@ -895,7 +895,7 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now=None):
+def _ttl_control(ts, key, *, ttl, idle, trigger='', pipeline_event=None, now=None):
     """
     Register a real TaskControl idle for ``idle`` seconds and schedule its expiry.
 
@@ -904,8 +904,9 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now
         key: The control's registry key.
         ttl: The control's idle ttl (0 = no idle limit).
         idle: Seconds since the control's last activity.
-        run_kind: ``'dev'`` counts the control's own pipeline events as activity.
-        pipeline_event: The control's own last dev pipeline event (monotonic);
+        trigger: What started the run: off the deploy rail (``''``,
+            ``'submit'``) its own pipeline events count as activity.
+        pipeline_event: The control's own last pipeline event (monotonic);
             default: the last activity, never newer (#4235).
         now: Monotonic time of the registration (default: the machine's clock).
 
@@ -914,7 +915,7 @@ def _ttl_control(ts, key, *, ttl, idle, run_kind='dev', pipeline_event=None, now
     """
     task = MagicMock()
     task.is_task_complete = MagicMock(return_value=False)
-    control = TaskControl(id=key, key=key, run_kind=run_kind, ttl=ttl, task=task)
+    control = TaskControl(id=key, key=key, trigger=trigger, ttl=ttl, task=task)
     control.last_activity = (time.monotonic() if now is None else now) - idle
     control.last_pipeline_event = control.last_activity if pipeline_event is None else pipeline_event
     ts._task_control[key] = control
@@ -996,7 +997,7 @@ async def test_remove_task_calls_stop_and_broadcasts():
     task.release.return_value = 0
     # The control's one hold: the engine's last
     task.holds = frozenset({key})
-    # A user-owned dev control (monitor-key cleanup builds the owner-scoped key from it)
+    # A user-owned sent pipeline's control (monitor-key cleanup builds the owner-scoped key from it)
     control = TaskControl(
         id='acme.proj-1.src-1',
         key=key,
@@ -1005,7 +1006,6 @@ async def test_remove_task_calls_stop_and_broadcasts():
         developer_id='acme',
         userId='u1',
         teamId='t1',
-        run_kind='dev',
         task=task,
         project_id='proj-1',
         source='src-1',
@@ -1384,17 +1384,19 @@ async def test_monitor_ttl_spares_a_task_whose_clock_was_reset(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_monitor_ttl_counts_pipeline_events_for_a_dev_control_only(monkeypatch):
-    """A dev run's pipeline events are its activity; a deployment run's ttl is a run window."""
+async def test_monitor_ttl_counts_pipeline_events_off_the_deploy_rail_only(monkeypatch):
+    """A run's own pipeline events are its activity; a scheduled fire's or a run-now's ttl is a run window."""
     ts = _make_server()
     ts.stop_task = AsyncMock()
     busy = time.monotonic()
-    _ttl_control(ts, 'dev', ttl=900, idle=900, pipeline_event=busy)
-    _ttl_control(ts, 'dep', ttl=900, idle=900, run_kind='deploy', pipeline_event=busy)
+    _ttl_control(ts, 'sent', ttl=900, idle=900, pipeline_event=busy)
+    _ttl_control(ts, 'named', ttl=900, idle=900, trigger='submit', pipeline_event=busy)
+    _ttl_control(ts, 'fired', ttl=900, idle=900, trigger='schedule', pipeline_event=busy)
+    _ttl_control(ts, 'run-now', ttl=900, idle=900, trigger='manual', pipeline_event=busy)
 
     await _one_ttl_cycle(monkeypatch, ts)
 
-    ts.stop_task.assert_awaited_once_with('dep', reason='ttl')
+    assert sorted(call.args[0] for call in ts.stop_task.await_args_list) == ['fired', 'run-now']
 
 
 @pytest.mark.asyncio
@@ -1641,7 +1643,7 @@ LAUNCH_IDENTITY = {'client_id': 'user-1', 'user_id': 'user-1', 'team_id': 'team-
 
 # The address, the index key and the control id of a dev launch of ``_launch_pipeline()``.
 LAUNCH_ADDRESS = 'acme.project-1.src'
-LAUNCH_INDEX = f'spec.user-1.{LAUNCH_ADDRESS}'
+LAUNCH_INDEX = f'me.user-1.user-1.{LAUNCH_ADDRESS}'
 LAUNCH_ID = '=control/ab1e5ab1e5ab1e5ab1e5ab1e5ab1e5ab'
 
 
@@ -1656,7 +1658,7 @@ def _seed_running_task(ts):
     task.is_task_complete.return_value = False
     task.dormant_reason = None
     # The engine of the run's own shape: reuse compares the key
-    task.engine_key = content.key(rung='spec', owner_id='user-1')
+    task.engine_key = content.key(owner_id='user-1')
     control = SimpleNamespace(
         id=LAUNCH_ADDRESS,
         key=LAUNCH_ID,
@@ -1674,8 +1676,9 @@ def _seed_running_task(ts):
         owner='=user/user-1',
         roots=(),
         pipeline=_launch_pipeline(),
-        # The launch identity names no org
+        # The launch identity names no org, so no org pays for it
         orgId=None,
+        billing=SimpleNamespace(org_id='', team_id='', user_id='user-1'),
         task=task,
         dormant=False,
         # The spec runs on its own engine (no restart moved it), with no
@@ -1688,6 +1691,34 @@ def _seed_running_task(ts):
         touch=MagicMock(),
         # Started for no app (a control names the app its spec run is for)
         app_id='',
+        # A sent pipeline, not an app's own pipe loaded by reference
+        by_reference=None,
+        # Sent from no app (a run of an app's client records its origin)
+        sent_from=None,
+        # Its parameters map (the pipeline declares none) and its engine's sharing
+        parameters={},
+        isolated=False,
+        # No stop has begun ending it, and no node of it is credentialed
+        stopping=0,
+        caller_id='user-1',
+        credentials={},
+        connections=lambda: {},
+        # What a launch over it checks its spec on: a control with its identity, the dev launch's
+        identity_copy=lambda: TaskControl(
+            id=LAUNCH_ADDRESS,
+            control_id=LAUNCH_ID,
+            key=LAUNCH_ID,
+            client_id='user-1',
+            developer_id='acme',
+            address=LAUNCH_ADDRESS,
+            userId='user-1',
+            teamId='team-1',
+            caller_id='user-1',
+            owner_kind='user',
+            rung='me',
+            project_id='project-1',
+            source='src',
+        ),
     )
     ts._task_control[LAUNCH_ID] = control
     return control
@@ -1772,6 +1803,26 @@ async def test_start_task_refuses_a_token_that_is_not_an_address_segment():
         assert str(excinfo.value) == (
             f'token {bad!r} is not a valid address segment: use only letters, digits, "_" and "-"'
         )
+    assert ts._task_control == {LAUNCH_ID: running}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cred', ['tk_5f299eb90d854905', 'pk_5f299eb90d854905', 'rr_5f299eb90d854905'])
+async def test_start_task_refuses_credential_shaped_token_override(cred):
+    """Credential-prefixed strings (tk_/pk_/rr_) are refused as token overrides without echoing them."""
+    ts = _make_server()
+    running = _seed_running_task(ts)
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'token': cred, 'pipeline': _launch_pipeline()}},
+            conn=MagicMock(),
+            **LAUNCH_IDENTITY,
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'token'
+    assert cred not in str(excinfo.value)
     assert ts._task_control == {LAUNCH_ID: running}
 
 
@@ -1887,11 +1938,42 @@ async def test_start_task_refuses_a_deployment_run_without_its_format_marker_say
         await ts.start_task(
             {'command': 'execute', 'arguments': {'pipeline': pipeline}},
             conn=MagicMock(),
-            run_kind='deploy',
+            owner_kind='team',
+            deployment=DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.project-1'),
             **LAUNCH_IDENTITY,
         )
 
     assert excinfo.value.code == TaskError.INVALID_ARGUMENT
     assert excinfo.value.field == 'pipeline'
     assert str(excinfo.value) == FORMAT_MARKER_MISSING_VERSION
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_build_spec_refuses_retired_engine_env_before_missing_credentials(monkeypatch):
+    """Retired engine env refusals (REDUCTO_BASE_URL, etc.) fire before TASK_AUTH_REQUIRED."""
+    monkeypatch.setenv('REDUCTO_BASE_URL', 'https://reducto.internal')
+    ts = _make_server()
+    pipeline = {
+        'schema': 2,
+        'project_id': 'p-reducto',
+        'source': 'drop_1',
+        'components': [
+            {
+                'id': 'drop_1',
+                'provider': 'rocketride.dropper',
+                'config': {'mode': 'Source', 'type': 'rocketride.dropper'},
+            },
+            {
+                'id': 'reducto_1',
+                'provider': 'rocketride.reducto',
+                'config': {},
+                'input': [{'lane': 'tags', 'from': 'drop_1'}],
+            },
+        ],
+    }
+    with pytest.raises(ValueError, match='REDUCTO_BASE_URL'):
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
+        )
     assert ts._task_control == {}

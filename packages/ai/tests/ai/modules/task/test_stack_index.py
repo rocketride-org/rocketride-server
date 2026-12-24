@@ -196,10 +196,46 @@ def test_the_binding_is_looked_up_never_imported(monkeypatch):
         return {'components': [{'index': 0, 'id': 'b'}], 'hash': 'h'}
 
     monkeypatch.setitem(sys.modules, engine_key.CONST_ENGINE_MODULE, SimpleNamespace(pipelineStack=binding))
-    spec = {'schema': 2, 'components': [{'id': 'b'}, {'id': 'a'}]}
+    spec = {
+        'schema': 2,
+        'avoidMocks': True,
+        'components': [
+            {
+                'id': 'b',
+                'provider': 'rocketride.webhook',
+                'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+                'ui': {'x': 10},
+            },
+            {
+                'id': 'a',
+                'provider': 'rocketride.prompt',
+                'input': [{'from': 'b', 'lane': 'text'}],
+                'control': [{'from': 'b', 'classType': 'tool'}],
+                'config': {'instructions': ['hi']},
+            },
+            'non-dict-entry',
+        ],
+    }
     names = index_map_of(spec, 'b')
-    assert seen == [(spec, 'b')]
-    assert (names.ids, names.stacked, names.engine_indexes, names.shape_hash) == (['b', 'a'], 1, True, 'h')
+    assert seen == [
+        (
+            {
+                'components': [
+                    {'id': 'b', 'provider': 'rocketride.webhook'},
+                    {
+                        'id': 'a',
+                        'provider': 'rocketride.prompt',
+                        'input': [{'from': 'b', 'lane': 'text'}],
+                        'control': [{'from': 'b', 'classType': 'tool'}],
+                    },
+                    'non-dict-entry',
+                ],
+                'avoidMocks': True,
+            },
+            'b',
+        )
+    ]
+    assert (names.ids, names.stacked, names.engine_indexes, names.shape_hash) == (['b', '', 'a'], 1, True, 'h')
 
 
 def test_a_stack_row_without_a_component_keeps_its_slot(monkeypatch):
@@ -249,7 +285,7 @@ def test_engine_content_orders_configs_by_the_engines_stack(stub_binding):
     renamed = engine_content(_renamed(spec), 'hook', facts)
     assert renamed.shape_hash == content.shape_hash
     assert renamed.key_hash == content.key_hash == content.shape_hash
-    assert renamed.key(rung='public', owner_id='user-b') == content.key(rung='public', owner_id='user-a')
+    assert renamed.key(owner_id='user-b') == content.key(owner_id='user-a')
     assert renamed.stored_by_index == content.stored_by_index
     assert renamed.content_hash != content.content_hash
 
@@ -479,15 +515,15 @@ def test_the_engine_refuses_two_components_with_one_id():
 
 
 def test_two_versions_of_a_published_node_never_share_an_engine(stub_binding):
-    """The digest of each published node the spec resolved is part of the key; without one the key is the shape's."""
+    """The digest of each node version the spec resolved is part of the key; without one the key is the shape's."""
 
     def facts(provider, stored):
         return dict(stored), 'request'
 
     content = engine_content(_pipeline(), 'webhook_1', facts)
-    v1 = content.key(rung='public', owner_id='u', nodes={'acme.echo': 'sha-1'})
-    v2 = content.key(rung='public', owner_id='u', nodes={'acme.echo': 'sha-2'})
+    v1 = content.key(owner_id='u', nodes={'acme.echo': 'sha-1'})
+    v2 = content.key(owner_id='u', nodes={'acme.echo': 'sha-2'})
 
     assert v1 != v2
-    assert v1 == content.key(rung='public', owner_id='u', nodes={'acme.echo': 'sha-1'})
-    assert content.key(rung='public', owner_id='u', nodes={}) == content.key(rung='public', owner_id='u')
+    assert v1 == content.key(owner_id='u', nodes={'acme.echo': 'sha-1'})
+    assert content.key(owner_id='u', nodes={}) == content.key(owner_id='u')

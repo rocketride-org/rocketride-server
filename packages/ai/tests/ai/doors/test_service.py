@@ -44,6 +44,9 @@ import pytest
 from ai.account.base import AccountBase, DbDecision
 from ai.account.models import AccountInfo
 from ai.doors.backend import (
+    KIND_OVERFLOW,
+    MAX_REPLY_BYTES,
+    MAX_REQUEST_BYTES,
     DoorConnectFailure,
     DoorMemoryFailure,
     DoorQueryFailure,
@@ -57,6 +60,7 @@ from ai.doors.service import (
     KIND_HANDLE_GONE,
     MAX_BINDING_HANDLES,
     MAX_INSTANCE_HANDLES,
+    REQUEST_TOO_LARGE,
     DoorsService,
     answer,
     door_target,
@@ -300,7 +304,7 @@ def _control(**fields: Any) -> TaskControl:
     values = dict(
         control_id='=control/aaaa',
         key='=control/aaaa',
-        rung='spec',
+        rung='me',
         owner_kind='user',
         userId='alice',
         teamId='team-dev',
@@ -456,7 +460,7 @@ def test_open_resolves_the_scope_and_asks_the_account_with_the_whole_target(tmp_
             'actor_user_id': 'alice',
             'door': 'database',
             'control_id': '=control/aaaa',
-            'rung': '@spec',
+            'rung': '@me',
             'limits': {'kind': 'key_scope', 'team_id': 'team-dev'},
             'owner_kind': 'user',
             'owner_id': 'alice',
@@ -925,6 +929,39 @@ def test_error_replies_carry_their_class_and_never_the_failures_text(tmp_path, o
         body, _ = await rig.ask('e1', f'db.{op}', {'correlationId': 'c1', 'handle': handle})
         assert body == {'error': expected}
         assert 's3cret' not in json.dumps(body)
+
+    asyncio.run(run())
+
+
+def test_a_request_and_a_reply_of_several_mebibytes_pass_and_one_past_its_limit_is_refused(tmp_path):
+    """A request and a reply each hold 16 MiB: several MiB of either pass, and one past its limit is refused in words.
+
+    Fails before this change: both were held to 1 MiB, so a vector upsert of about a hundred 1536-dimension chunks,
+    or an INSERT of a few thousand rows, was refused whole and nothing of it was written.
+    """
+    assert MAX_REQUEST_BYTES == MAX_REPLY_BYTES == 16 * 1024 * 1024
+    several = 4 * 1024 * 1024
+
+    async def run():
+        rig = Rig(tmp_path)
+        handle = await rig.open()
+        arguments = {'correlationId': 'c1', 'handle': handle}
+
+        # 4 MiB of arguments: the operation runs
+        body, _ = await rig.ask('e1', 'db.execute', {**arguments, 'pad': 'x' * several})
+        assert 'error' not in body and rig.made[0].calls[-1][0] == 'execute'
+
+        # Past the request's limit: refused in words naming it, and the backend is never called
+        ran = len(rig.made[0].calls)
+        body, _ = await rig.ask('e1', 'db.execute', {**arguments, 'pad': 'x' * MAX_REQUEST_BYTES})
+        assert body == {'error': {'class': 'refused', 'message': REQUEST_TOO_LARGE}}
+        assert str(MAX_REQUEST_BYTES) in REQUEST_TOO_LARGE and len(rig.made[0].calls) == ran
+
+        # A reply of 4 MiB is answered whole; two rows that together pass the reply's limit are an overflow
+        body, _ = await rig.ask('e1', 'db.execute', {**arguments, 'count': 1, 'width': several})
+        assert len(body['rows'][0]['text']) == several
+        body, _ = await rig.ask('e1', 'db.execute', {**arguments, 'count': 2, 'width': MAX_REPLY_BYTES * 6 // 10})
+        assert body['error']['kind'] == KIND_OVERFLOW and str(MAX_REPLY_BYTES) in body['error']['message']
 
     asyncio.run(run())
 
@@ -1701,7 +1738,7 @@ def test_the_targets_owner_is_the_controls_never_the_scopes_and_empty_when_it_na
     target = door_target(_control(), ALICE, DoorScope('org-1', '=team/team-dev'), '@team', 'database', {})
     assert (target['kind'], target['id']) == ('team', 'team-dev')
     assert (target['owner_kind'], target['owner_id']) == ('user', 'alice')
-    bare = SimpleNamespace(control_id='=control/zzzz', rung='spec', owner_id='someone')
+    bare = SimpleNamespace(control_id='=control/zzzz', rung='me', owner_id='someone')
     target = door_target(bare, ALICE, DoorScope('org-1', '=user/alice'), '', 'database', {})
     assert (target['owner_kind'], target['owner_id']) == ('', '')
 

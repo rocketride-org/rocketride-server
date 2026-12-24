@@ -73,6 +73,7 @@ from .docker import (
     CONST_CONTAINER_DATA_PATH,
     CONST_IMAGE_GID,
     CONST_IMAGE_UID,
+    CONST_SAID_KEPT,
     CONST_TASK_DATA_PORT_CONTAINER,
     LABEL_EAS,
     LABEL_TASK,
@@ -81,7 +82,9 @@ from .docker import (
     add_directory,
     answer_through_cancels,
     engine_version,
+    filter_isolated_task_env,
     is_host_only,
+    masked_said,
     refuse_an_index_offline,
     remove_made_late,
     rewrite_loopback,
@@ -129,6 +132,12 @@ CONST_WATCH_SETTLE = 2.0
 # The values behind the labels, which Kubernetes cuts to 63 plain characters
 ANNOTATION_TASK = 'rocketride.task-id'
 ANNOTATION_EAS = 'rocketride.eas-instance'
+
+# A task's pod is never replaced (backoffLimit 0), so node autoscalers are asked to leave its node alone while it runs
+DEFAULT_POD_ANNOTATIONS: Dict[str, str] = {
+    'karpenter.sh/do-not-disrupt': 'true',
+    'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+}
 
 # One line per watch event: its type, then the pod's name, Job, phase, IPs, exit code, waiting reason and why the
 # container ended
@@ -200,6 +209,7 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'instance': '',
     'node_selector': '',
     'tolerations': '',
+    'pod_annotations': '',
     'node': '',
     'runtime_class': '',
     'start_timeout': '120',
@@ -266,6 +276,31 @@ def tolerations(text: str) -> List[Dict[str, Any]]:
     return value
 
 
+def pod_annotations(text: str) -> Dict[str, str]:
+    """
+    A task pod's annotations: ``DEFAULT_POD_ANNOTATIONS`` with the ``pod_annotations`` setting on top.
+
+    Args:
+        text: A JSON object of strings, or ''.
+
+    Returns:
+        The annotations.
+
+    Raises:
+        ValueError: If it is not a JSON object whose values are strings.
+    """
+    if not text.strip():
+        return dict(DEFAULT_POD_ANNOTATIONS)
+    try:
+        value = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f'k8s.pod_annotations must be a JSON object whose values are strings: {e}') from e
+    if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
+        # Without the text: each task's start raises this to the client that asked for it
+        raise ValueError('k8s.pod_annotations must be a JSON object whose values are strings')
+    return {**DEFAULT_POD_ANNOTATIONS, **value}
+
+
 def label_value(text: str) -> str:
     """
     A string as a label value: at most 63 of ``[A-Za-z0-9._-]``, a letter or digit at both ends.
@@ -290,10 +325,10 @@ def label_value(text: str) -> str:
 
 def job_name(task_id: str) -> str:
     """
-    A new Job name for a task: ``rr-<task id>-<6 hex>``.
+    A new Job name for a task: ``rr-<task id>-<12 hex>``.
 
-    The id is cut to what a DNS label allows; the suffix tells two runs of
-    one task apart.
+    The id is cut to what a DNS label allows; the suffix tells two runs with
+    the same stem apart, with the 48 bits a docker container name has.
 
     Args:
         task_id: The task's id.
@@ -302,7 +337,7 @@ def job_name(task_id: str) -> str:
         The name, short enough for the pod name made from it.
     """
     stem = re.sub(r'[^a-z0-9]+', '-', task_id.lower()).strip('-')[:40].strip('-') or 'task'
-    return f'rr-{stem}-{uuid.uuid4().hex[:6]}'
+    return f'rr-{stem}-{uuid.uuid4().hex[:12]}'
 
 
 def double_dollars(command: Sequence[str]) -> List[str]:
@@ -376,6 +411,7 @@ def k8s_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[st
             raise ValueError(f'k8s.mounts must hold names of variables, not {name!r}')
     node_selector(merged['node_selector'])
     tolerations(merged['tolerations'])
+    pod_annotations(merged['pod_annotations'])
     if merged['node'] == 'same':
         merged['node'] = environ.get('NODE_NAME', '').strip()
         if not merged['node']:
@@ -577,33 +613,38 @@ async def _discard(stream: asyncio.StreamReader) -> None:
         pass
 
 
-async def _tail(stream: asyncio.StreamReader, limit: float) -> str:
+async def _tail(stream: asyncio.StreamReader, limit: float, scrub: Callable[[str], str]) -> str:
     """
     A helper's output up to its end, read for at most ``limit`` seconds: its last 4000 characters.
 
     A process the helper left behind can hold the output open after the helper
-    ended; what came before the deadline or a read error is kept.
+    ended; what came before the deadline or a read error is kept. Only the last
+    ``CONST_SAID_KEPT`` bytes are kept, and masked as ``masked_said`` does.
 
     Args:
         stream: The output.
         limit: Seconds to read.
+        scrub: Masks the output (``LaunchSpec.scrub``), before it is cut to 4000 characters.
 
     Returns:
-        The tail, stripped.
+        The tail, masked and stripped.
     """
     received = bytearray()
+    cut = False
 
     async def read() -> None:
+        nonlocal cut
         while chunk := await stream.read(4096):
             received.extend(chunk)
-            # 4000 characters take at most 16000 bytes
-            del received[:-16000]
+            if len(received) > CONST_SAID_KEPT:
+                del received[:-CONST_SAID_KEPT]
+                cut = True
 
     try:
         await asyncio.wait_for(read(), limit)
     except (asyncio.TimeoutError, OSError):
         pass
-    return received.decode(errors='replace').strip()[-4000:]
+    return masked_said(received, scrub, cut).strip()[-4000:]
 
 
 class KubectlCli:
@@ -1678,7 +1719,7 @@ class K8sLauncher(Launcher):
         Returns:
             The pod's environment.
         """
-        env = {name: value for name, value in spec.env.items() if not is_host_only(name)}
+        env = filter_isolated_task_env(spec.env)
         # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
         # one. Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV
         # lists it
@@ -1729,8 +1770,9 @@ class K8sLauncher(Launcher):
         bootstrap and the engine's argv. Never a second pod (``backoffLimit``
         0), no token of the cluster's API in the task, none of the namespace's
         service addresses in its environment, and what Pod Security
-        ``restricted`` asks for. The root stays writable, as under docker:
-        ``depends()`` installs into the image's tree.
+        ``restricted`` asks for. The pod asks node autoscalers not to evict it.
+        The root stays writable, as under docker: ``depends()`` installs into
+        the image's tree.
 
         Args:
             spec: What to launch.
@@ -1798,7 +1840,10 @@ class K8sLauncher(Launcher):
             'spec': {
                 'backoffLimit': 0,
                 'ttlSecondsAfterFinished': int(cfg['ttl']),
-                'template': {'metadata': {'labels': labels}, 'spec': pod},
+                'template': {
+                    'metadata': {'labels': labels, 'annotations': pod_annotations(cfg['pod_annotations'])},
+                    'spec': pod,
+                },
             },
         }
 
@@ -1834,13 +1879,14 @@ class K8sLauncher(Launcher):
         if not self.forwarded and ':' in pod.ip:
             raise K8sError(f'Pod {pod.name} has no IPv4 address (task pods need IPv4)')
 
-    async def _send(self, process: asyncio.subprocess.Process, payload: bytes) -> None:
+    async def _send(self, process: asyncio.subprocess.Process, payload: bytes, scrub: Callable[[str], str]) -> None:
         """
         Write the start stream to the attached CLI, and leave its stdin open.
 
         Args:
             process: The attached CLI.
             payload: The start stream.
+            scrub: Masks what the CLI said (``LaunchSpec.scrub``).
 
         Raises:
             K8sError: If the CLI does not take it in time, or ends before it has taken it; then with what it said.
@@ -1854,7 +1900,7 @@ class K8sLauncher(Launcher):
         except OSError:
             # A broken pipe says nothing; the attach's stderr says why, a role without pods/attach for one
             await _stop(process)
-            said = await _tail(process.stderr, CONST_LOOK_TIMEOUT)
+            said = await _tail(process.stderr, CONST_LOOK_TIMEOUT, scrub)
             raise K8sError(f'kubectl attach ended before it took the task: {said or "no message"}') from None
 
     async def _forward(self, pod: str, port: int) -> asyncio.subprocess.Process:
@@ -1967,7 +2013,7 @@ class K8sLauncher(Launcher):
                 raise K8sError(f'kubectl create failed (exit {created.returncode}): {detail}')
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
-            await self._send(process, payload)
+            await self._send(process, payload, spec.scrub)
             if pod.vanished:
                 raise K8sError(f'Pod {pod.name} was removed before it took the task')
             if self.forwarded:

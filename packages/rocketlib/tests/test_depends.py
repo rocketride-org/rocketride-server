@@ -6,8 +6,10 @@ without uv, pip, or a network. Every test redirects the "engine executable
 directory" into ``tmp_path`` so nothing touches a real engine cache.
 """
 
+import errno
 import os
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -140,6 +142,22 @@ class TestFindRequirementFiles:
 class TestComputeHash:
     """The constraints cache key: what the files ask for, never where they are or when they were touched."""
 
+    def test_changes_when_a_variable_in_a_line_changes_value(self, tmp_path, monkeypatch):
+        """``alpha>=${MIN}`` asks for another version under another value, so the key (and the node-scope shortcut) changes."""
+        a = _write(tmp_path / 'a.txt', 'alpha>=${RR_TEST_MIN}\n')
+        monkeypatch.delenv('RR_TEST_MIN', raising=False)
+        unset = depends._compute_hash([str(a)], [])
+
+        monkeypatch.setenv('RR_TEST_MIN', '1')
+        one = depends._compute_hash([str(a)], [])
+        monkeypatch.setenv('RR_TEST_MIN', '2')
+        two = depends._compute_hash([str(a)], [])
+
+        assert len({unset, one, two}) == 3
+        # The expanded line is what is keyed: the same request written out is the same key
+        b = _write(tmp_path / 'b.txt', 'alpha>=2\n')
+        assert depends._compute_hash([str(b)], []) == two
+
     def test_stable_for_same_inputs_and_order_independent(self, tmp_path):
         a = _write(tmp_path / 'a.txt', 'one\n')
         b = _write(tmp_path / 'b.txt', 'two\n')
@@ -175,6 +193,22 @@ class TestComputeHash:
         a = _write(tmp_path / 'a.txt', 'mcp>=2\n')
 
         assert depends._compute_hash([str(a)], []) != depends._compute_hash([], [str(a)])
+
+    def test_a_constraint_include_is_not_a_requirement_include(self, tmp_path):
+        """``-c pins.txt`` limits versions and installs nothing; ``-r pins.txt`` installs: the keys must differ."""
+        _write(tmp_path / 'one' / 'pins.txt', 'demo==1.0\n')
+        node = _write(tmp_path / 'one' / 'requirements.txt', 'alpha\n-c pins.txt\n')
+        constrained = depends._compute_hash([str(node)], [])
+
+        node.write_text('alpha\n-r pins.txt\n', encoding='utf-8')
+
+        assert depends._compute_hash([str(node)], []) != constrained
+
+        # Still keyed on what is asked, never where: the same files elsewhere keep the key
+        _write(tmp_path / 'two' / 'pins.txt', 'demo==1.0\n')
+        copy = _write(tmp_path / 'two' / 'requirements.txt', '--constraint=pins.txt\nalpha\n')
+        node.write_text('alpha\n-c pins.txt\n', encoding='utf-8')
+        assert depends._compute_hash([str(copy)], []) == constrained
 
 
 class TestCombineRequirements:
@@ -328,6 +362,79 @@ class TestEngineFolderWithSpace:
         assert '--constraints' in args
         self._assert_list_options_relative(args, cwd, spaced_exe_dir)
 
+    @pytest.mark.parametrize(
+        ('offline', 'returncodes'),
+        [(False, [0]), (False, [1]), (True, [1, 0]), (True, [1, 1])],
+        ids=['resolved', 'failed', 'resolved-with-the-network', 'failed-with-the-network'],
+    )
+    def test_a_compile_that_leaves_packages_out_names_them_in_a_file_beside_its_output_while_uv_runs(
+        self, spaced_exe_dir, monkeypatch, offline, returncodes
+    ):
+        """The names go to uv in a file beside the constraints it writes, relative to its cwd with no space to
+        split on, to its second try with the network too; the file is gone once the compile returns,
+        resolved or not.
+        """
+        seen = []
+        codes = iter(returncodes)
+
+        def run(args, **kwargs):
+            value = args[args.index('--excludes') + 1]
+            with open(os.path.join(kwargs.get('cwd'), value), encoding='utf-8') as f:
+                seen.append((value, f.read()))
+            return SimpleNamespace(returncode=next(codes), stderr='No solution found', stdout='')
+
+        monkeypatch.setattr(depends.subprocess, 'run', run)
+        if offline:
+            monkeypatch.setenv('UV_OFFLINE', '1')
+        else:
+            monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+        cache = spaced_exe_dir / 'run' / 'cache'
+        overrides = _write(cache / 'overrides-combined.txt', '')
+        combined = _write(cache / 'combined.txt', 'pyjwt\n')
+
+        def compile_():
+            depends._compile_constraints(
+                str(cache / 'constraints.txt'), str(combined), str(overrides), excludes=['torch', 'torchvision']
+            )
+
+        if returncodes[-1]:
+            with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+                compile_()
+        else:
+            compile_()
+
+        excludes = (os.path.join('run', 'cache', 'constraints.txt.excludes'), 'torch\ntorchvision\n')
+        assert seen == [excludes] * len(returncodes)
+        assert not any(c.isspace() for c in excludes[0])
+        assert list(cache.glob('*.excludes')) == []
+
+    def test_an_excludes_file_that_cannot_be_removed_leaves_the_compiles_own_failure(self, spaced_exe_dir, monkeypatch):
+        """A file another process holds is only left behind: the caller still gets the failed compile."""
+        monkeypatch.setattr(
+            depends.subprocess,
+            'run',
+            lambda args, **kwargs: SimpleNamespace(returncode=1, stderr='No solution found', stdout=''),
+        )
+        monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+        real_remove = os.remove
+
+        def remove(path):
+            if str(path).endswith('.excludes'):
+                raise PermissionError(errno.EACCES, 'held by another process', path)
+            real_remove(path)
+
+        monkeypatch.setattr(depends.os, 'remove', remove)
+        cache = spaced_exe_dir / 'run' / 'cache'
+        overrides = _write(cache / 'overrides-combined.txt', '')
+        combined = _write(cache / 'combined.txt', 'pyjwt\n')
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends._compile_constraints(
+                str(cache / 'constraints.txt'), str(combined), str(overrides), excludes=['torch']
+            )
+
     def test_a_dry_run_names_its_constraints_overrides_and_excludes_relative(self, spaced_exe_dir, monkeypatch):
         """A dry run names its constraints, overrides and excludes to uv relative to its cwd, with no space to split on."""
         calls = []
@@ -439,7 +546,7 @@ class TestEnsureConstraints:
         """
         calls = []
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             with open(combined_path, encoding='utf-8') as f:
                 requirements = f.read()
             with open(overrides_path, encoding='utf-8') as f:
@@ -506,6 +613,26 @@ class TestEnsureConstraints:
 
         assert self._kinds(compile_calls) == ['base', 'base']
         assert 'requests' in compile_calls[1].requirements
+
+    def test_a_tool_waits_while_an_install_holds_the_engines_lock(self, exe_dir, compile_calls, monkeypatch):
+        """A tool reading the constraints while a build installs: it compiles nothing until the install lets go
+        of install.lock, so it never writes over, or removes, the side files that install is compiling from.
+        """
+        waiting = threading.Event()
+        monkeypatch.setattr(depends, 'monitorStatus', lambda message: message.startswith('Waiting') and waiting.set())
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        returned = []
+        tool = threading.Thread(target=lambda: returned.append(depends.ensure_constraints()), daemon=True)
+
+        with depends.FileLock(str(exe_dir / 'cache' / 'install.lock')):
+            tool.start()
+            assert waiting.wait(timeout=30)
+            assert compile_calls == []
+
+        tool.join(timeout=30)
+        assert not tool.is_alive()
+        assert self._kinds(compile_calls) == ['base']
+        assert returned == [str(exe_dir / 'cache' / 'constraints.txt')]
 
     def test_the_server_names_no_node_and_compiles_the_base_alone_once(self, exe_dir, compile_calls):
         """The server runs no node: it resolves the base set, once, and a node folder under nodes/ changes nothing."""
@@ -584,7 +711,7 @@ class TestEnsureConstraints:
         torch_index = '--extra-index-url https://download.pytorch.org/whl/cu128\n'
         private_index = '--extra-index-url https://private.example.com/simple\n'
 
-        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 if base_path:
                     f.write(index + torch_index + private_index + 'alpha==1.0\n    # via -r combined\n')
@@ -679,7 +806,7 @@ class TestEnsureConstraints:
         monkeypatch.setattr(depends, '_stop_heartbeat', lambda: events.append('stop'))
         monkeypatch.setattr(depends, '_heartbeat_thread', object() if outer else None)
 
-        def compile_(constraints_path, *inputs, attempt=False):
+        def compile_(constraints_path, *inputs, attempt=False, excludes=None):
             events.append('compile')
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 f.write('pyjwt==2.13.0\n')
@@ -702,9 +829,11 @@ class TestEnsureConstraints:
         monkeypatch.setattr(depends, '_start_heartbeat', lambda: events.append('start'))
         monkeypatch.setattr(depends, '_stop_heartbeat', lambda: events.append('stop'))
         monkeypatch.setattr(depends, '_heartbeat_thread', None)
-        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None: None)
+        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None, excludes=None: None)
 
-        def nodes_compile_fails(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def nodes_compile_fails(
+            constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None
+        ):
             # The base compiles; the nodes' compile fails with its side files written
             if base_path:
                 raise RuntimeError('Failed to compile constraints')
@@ -768,7 +897,7 @@ class TestEnsureConstraints:
         # they need not be at the cached paths yet
         compiled = []
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             with open(combined_path, encoding='utf-8') as f:
                 combined = f.read()
             with open(overrides_path, encoding='utf-8') as f:
@@ -818,7 +947,8 @@ class TestEnsureConstraints:
             depends.ensure_constraints()
 
         assert compile_calls == []
-        assert os.listdir(exe_dir / 'cache') == []
+        # The engine's lock, taken before anything is read, is all the cache holds
+        assert os.listdir(exe_dir / 'cache') == ['install.lock']
 
     def test_a_failed_compile_leaves_the_previous_combined_and_overrides_files(self, exe_dir, monkeypatch):
         """Installs read the cached overrides; they must stay beside the constraints they were compiled with.
@@ -830,7 +960,7 @@ class TestEnsureConstraints:
         _write(exe_dir / 'ai' / 'requirements.txt', 'mcp>=2.0.0,<3\n')
         _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2.0.0,<3\n')
 
-        def compile_succeeds(constraints_path, *inputs, attempt=False):
+        def compile_succeeds(constraints_path, *inputs, attempt=False, excludes=None):
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 f.write('mcp==2.1.0\n')
 
@@ -851,7 +981,9 @@ class TestEnsureConstraints:
         self._node(exe_dir, 'agent_crewai', 'crewai\n', overrides='mcp<2\n')
         failed = []
 
-        def compile_fails(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_fails(
+            constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None
+        ):
             failed.append(base_path)
             raise RuntimeError('Failed to compile constraints')
 
@@ -874,7 +1006,7 @@ class TestEnsureConstraints:
         ai_overrides = _write(exe_dir / 'ai' / 'overrides.txt', 'mcp>=2.0.0,<3\n')
         compiled = []
 
-        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             compiled.append(base_path)
             with open(overrides_path, encoding='utf-8') as f:
                 if 'mcp' not in f.read():
@@ -919,7 +1051,7 @@ class TestEnsureConstraints:
         compiled = []
         base_compiles = []
 
-        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             if not base_path:
                 base_compiles.append(constraints_path)
                 with open(constraints_path, 'w', encoding='utf-8') as f:
@@ -1252,7 +1384,10 @@ class TestPreinstallHooks:
 
     def test_finds_hooks_anywhere_the_globs_reach(self, exe_dir):
         _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): pass\n')
-        _write(exe_dir / 'nodes' / 'demo' / '_depends_hooks.py', 'def excludes(packages): pass\n')
+        _write(exe_dir / 'nodes' / 'core' / '_depends_hooks.py', 'def excludes(packages): pass\n')
+        _write(
+            exe_dir / 'nodes' / 'demo' / '_depends_hooks.py', 'def excludes(packages): pass\n'
+        )  # outside core, ignored
         _write(exe_dir / 'ai' / 'common' / 'torch' / '_depends_hooks.py', 'def excludes(packages): pass\n')
         _write(exe_dir / 'ai' / 'common' / 'torch' / 'requirements.txt')  # not a hook: wrong name, ignored
 
@@ -1260,7 +1395,7 @@ class TestPreinstallHooks:
 
         assert found == {
             '_depends_hooks.py',
-            os.path.join('nodes', 'demo', '_depends_hooks.py'),
+            os.path.join('nodes', 'core', '_depends_hooks.py'),
             os.path.join('ai', 'common', 'torch', '_depends_hooks.py'),
         }
 
@@ -1285,7 +1420,7 @@ class TestPreinstallHooks:
         of the requirements file being installed, nor of each other.
         """
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
-        _write(plan.req.parents[1] / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
+        _write(plan.req.parents[1] / 'core' / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
         _write(
             plan.req.parents[2] / 'ai' / 'common' / 'torch' / '_depends_hooks.py',
             'def excludes(packages): return ["torchvision", "torchaudio"]\n',
@@ -1396,7 +1531,7 @@ class TestPreinstallHooks:
     def test_an_install_names_excludes_with_no_relative_form_by_their_full_path(self, plan, exe_dir, monkeypatch):
         """An excludes file on another drive than the engine (relpath raises ValueError) is named whole; the install runs."""
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
-        _write(plan.req.parents[1] / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
+        _write(plan.req.parents[1] / 'core' / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
         plan.pending[:] = ['numpy']
         calls = []
 
@@ -1437,7 +1572,7 @@ class TestPreinstallHooks:
 class TestDepends:
     def test_missing_requirements_file_returns_before_bootstrapping(self, tmp_path, monkeypatch):
         monkeypatch.setattr(depends, 'bootstrap', lambda: pytest.fail('bootstrap must not run'))
-        monkeypatch.setattr(depends, 'ensure_constraints', lambda: pytest.fail('constraints must not run'))
+        monkeypatch.setattr(depends, '_ensure_constraints', lambda *a: pytest.fail('constraints must not run'))
 
         depends.depends(str(tmp_path / 'does-not-exist.txt'))
 
@@ -1704,7 +1839,7 @@ class TestLinkMode:
     def test_the_command_line_install_copies_unless_the_caller_chose(self, exe_dir, monkeypatch, argv, expected):
         ran = []
         monkeypatch.setattr(depends, 'bootstrap', lambda: None)
-        monkeypatch.setattr(depends, 'ensure_constraints', lambda *a, **k: None)
+        monkeypatch.setattr(depends, '_ensure_constraints', lambda *a, **k: None)
         monkeypatch.setattr(depends, '_uv_available', lambda: True)
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
         monkeypatch.setattr(
@@ -1804,7 +1939,7 @@ class TestConflict:
             with open(path, encoding='utf-8') as f:
                 return sorted({line.strip() for line in f if '==' in line and not line.startswith('#')})
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             solved = pins(combined_path)
             kept = pins(base_path) if base_path else None
             compiled.append((solved, kept))
@@ -1923,13 +2058,13 @@ class TestConflict:
         clock = [0.0]
         compile_ = depends._compile_constraints
 
-        def slow_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def slow_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             clock[0] += 50
             return compile_(constraints_path, combined_path, overrides_path, base_path)
 
         monkeypatch.setattr(depends, '_compile_constraints', slow_compile)
-        # depends' own view of the clock only, each compile taking 50s of it
-        monkeypatch.setattr(depends, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+        # depends' own view of the clock only (its lock's too), each compile taking 50s of it
+        monkeypatch.setattr(depends, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
         # raising=False: the case runs, and fails on its assertions, on a depends that has no budget
         monkeypatch.setattr(depends, '_CONFLICT_BUDGET_SECONDS', 100, raising=False)
         self._node(exe_dir, 'store_a', 'shared==1\n')
@@ -1956,7 +2091,7 @@ class TestConflict:
         self._node(exe_dir, 'store_b', 'shared==2\n')
         probed = []
 
-        def probe_cannot_write(req_files, override_files, base_path=None):
+        def probe_cannot_write(req_files, override_files, base_path=None, excludes=None):
             probed.append(base_path)
             raise PermissionError('probe-combined.txt')
 
@@ -2032,7 +2167,9 @@ class TestConflict:
         overrides_seen = []
         compile_ = depends._compile_constraints
 
-        def compile_recording_overrides(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def compile_recording_overrides(
+            constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None
+        ):
             with open(overrides_path, encoding='utf-8') as f:
                 overrides_seen.append('beta==3' in f.read())
             return compile_(constraints_path, combined_path, overrides_path, base_path)
@@ -2125,6 +2262,236 @@ class TestCacheFirst:
 
         assert modes == ['offline', 'online']
 
+    @staticmethod
+    def _dist(site, name, version, requires=(), extras=()):
+        """Write a minimal .dist-info METADATA record for an installed distribution."""
+        lines = ['Metadata-Version: 2.1', f'Name: {name}', f'Version: {version}']
+        lines.extend(f'Provides-Extra: {extra}' for extra in extras)
+        lines.extend(f'Requires-Dist: {req}' for req in requires)
+        _write(site / f'{name.replace("-", "_")}-{version}.dist-info' / 'METADATA', '\n'.join(lines) + '\n')
+
+    def test_compile_skips_uv_when_closure_is_pinned_and_installed(self, exe_dir, monkeypatch):
+        site = exe_dir / 'site'
+        self._dist(site, 'PyYAML', '6.0.5')
+        self._dist(site, 'dep-pkg', '1.2.0', requires=('leaf-pkg>=1.0',))
+        self._dist(site, 'leaf-pkg', '1.4.0')
+        base = _write(
+            exe_dir / 'cache' / 'base-constraints.txt',
+            '--index-url https://pypi.org/simple\npyyaml==6.0.5\ndep-pkg==1.2.0\nleaf-pkg==1.4.0\n',
+        )
+        combined = _write(exe_dir / 'combined.txt', 'pyyaml>=6.0\ndep_pkg\n')
+        overrides = _write(exe_dir / 'overrides.txt', 'mcp>=2.0.0\n')
+        out = exe_dir / 'out.txt'
+
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(site))
+        monkeypatch.setattr(depends.subprocess, 'run', lambda *a, **k: pytest.fail('uv must not be called'))
+
+        depends._compile_constraints(str(out), str(combined), str(overrides), str(base))
+
+        assert out.read_text(encoding='utf-8') == (
+            '--index-url https://pypi.org/simple\ndep-pkg==1.2.0\nleaf-pkg==1.4.0\npyyaml==6.0.5\n'
+        )
+
+    @pytest.mark.parametrize(
+        ('req_text', 'override_text'),
+        [
+            ('pyyaml>=99.0\n', ''),
+            ('missing-pkg\n', ''),
+            ('pyyaml\n', 'pyyaml>=7.0\n'),
+        ],
+    )
+    def test_compile_still_calls_uv_for_conflict_missing_or_override(
+        self, exe_dir, monkeypatch, req_text, override_text
+    ):
+        site = exe_dir / 'site'
+        self._dist(site, 'PyYAML', '6.0.5')
+        base = _write(exe_dir / 'cache' / 'base-constraints.txt', 'pyyaml==6.0.5\n')
+        combined = _write(exe_dir / 'combined.txt', req_text)
+        overrides = _write(exe_dir / 'overrides.txt', override_text)
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            return SimpleNamespace(returncode=1, stderr='No solution found', stdout='')
+
+        monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(site))
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends._compile_constraints(str(exe_dir / 'out.txt'), str(combined), str(overrides), str(base))
+
+        assert len(calls) == 1
+
+    def test_compile_uses_unpinned_installed_package_offline_without_going_online(self, exe_dir, monkeypatch):
+        site = exe_dir / 'site'
+        self._dist(site, 'redis', '7.2.0')
+        base = _write(exe_dir / 'cache' / 'base-constraints.txt', 'pyyaml==6.0.5\n')
+        combined = _write(exe_dir / 'combined.txt', 'redis>=7.1,<8\n')
+        overrides = _write(exe_dir / 'overrides.txt', '')
+        out = exe_dir / 'out.txt'
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(bool(os.environ.get('UV_OFFLINE')))
+            return SimpleNamespace(returncode=1, stderr='Because redis was not found in the cache', stdout='')
+
+        monkeypatch.setenv('UV_OFFLINE', '1')
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(site))
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+
+        depends._compile_constraints(str(out), str(combined), str(overrides), str(base))
+
+        assert calls == [True]
+        assert os.environ.get('UV_OFFLINE') == '1'
+        assert out.read_text(encoding='utf-8') == 'redis==7.2.0\n'
+
+    def test_compile_retries_offline_on_network_error(self, exe_dir, monkeypatch):
+        combined = _write(exe_dir / 'combined.txt', 'redis>=7.1,<8\n')
+        overrides = _write(exe_dir / 'overrides.txt', '')
+        out = exe_dir / 'out.txt'
+        calls = []
+
+        def fake_run(args, **kwargs):
+            offline = '--offline' in args
+            calls.append(offline)
+            if not offline:
+                return SimpleNamespace(
+                    returncode=1, stderr='Caused by: Failed to fetch: `http://127.0.0.1:9/simple/redis/`', stdout=''
+                )
+            with open(args[args.index('--output-file') + 1], 'w', encoding='utf-8') as f:
+                f.write('redis==7.2.0\n')
+            return SimpleNamespace(returncode=0, stderr='', stdout='')
+
+        monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(exe_dir / 'empty-site'))
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+
+        depends._compile_constraints(str(out), str(combined), str(overrides))
+
+        assert calls == [False, True]
+        assert out.read_text(encoding='utf-8') == 'redis==7.2.0\n'
+
+    def test_offline_conflict_then_unreachable_index_is_not_a_network_error(self, exe_dir, monkeypatch):
+        """Offline in a container: the cache says the set conflicts, the retry online cannot reach the index.
+
+        The failure is a plain RuntimeError, so _ensure_constraints still tries its joint resolve from the
+        cache (CI's offline image install of tool_daytona failed when this was raised as _NetworkError).
+        """
+        combined = _write(exe_dir / 'combined.txt', 'daytona==0.140.0\n')
+        overrides = _write(exe_dir / 'overrides.txt', '')
+        calls = []
+
+        def fake_run(args, **kwargs):
+            offline = bool(os.environ.get('UV_OFFLINE'))
+            calls.append(offline)
+            if offline:
+                return SimpleNamespace(
+                    returncode=1, stderr='No solution found when resolving dependencies: websockets conflict', stdout=''
+                )
+            return SimpleNamespace(
+                returncode=1,
+                stderr='Caused by: Failed to fetch: `<url>` Caused by: dns error: failed to lookup address',
+                stdout='',
+            )
+
+        monkeypatch.setenv('UV_OFFLINE', '1')
+        monkeypatch.setattr(depends, '_get_site_packages', lambda: str(exe_dir / 'empty-site'))
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints') as raised:
+            depends._compile_constraints(str(exe_dir / 'out.txt'), str(combined), str(overrides))
+
+        assert not isinstance(raised.value, depends._NetworkError)
+        assert calls == [True, False]
+
+    def test_ensure_constraints_skips_joint_compile_on_network_error(self, exe_dir, monkeypatch):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        env = exe_dir / 'run'
+        node_dir = env / 'nodes' / 'tool_x'
+        _write(node_dir / 'requirements.txt', 'redis>=7.1,<8\n')
+        calls = []
+
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+            calls.append(os.path.basename(combined_path))
+            if os.path.basename(combined_path) == 'base-combined.txt':
+                with open(constraints_path, 'w', encoding='utf-8') as f:
+                    f.write('pyjwt==2.13.0\n')
+                return
+            raise depends._NetworkError('Failed to compile constraints: Caused by: Failed to fetch: `<url>`')
+
+        monkeypatch.setattr(depends, '_compile_constraints', fake_compile)
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, 'error', lambda message: None)
+        monkeypatch.setattr(depends, '_start_heartbeat', lambda: None)
+        monkeypatch.setattr(depends, '_stop_heartbeat', lambda: None)
+        depends.use_environment(str(env))
+        depends.use_node_folders([str(node_dir)])
+
+        with pytest.raises(RuntimeError, match='Failed to fetch'):
+            depends.ensure_constraints()
+
+        assert calls == ['base-combined.txt', 'combined.txt.tmp.nodes']
+
+    def test_install_node_pins_defers_error_logging_until_retries_fail(self, exe_dir, monkeypatch):
+        errors = []
+        cache_dir = exe_dir / 'cache'
+        cache_dir.mkdir()
+        target = exe_dir / 'target'
+        scope = exe_dir / 'scope.txt'
+        _write(scope, 'alpha==1.0\n')
+        offline_succeeds = {'on': True}
+
+        class _FakeProc:
+            def __init__(self, rc, output):
+                self.returncode = rc
+                self.stdout = iter(output.splitlines(True))
+
+            def wait(self):
+                return self.returncode
+
+        def fake_popen(args, **kwargs):
+            if '--offline' not in args:
+                return _FakeProc(1, 'Caused by: Failed to fetch: `http://127.0.0.1:9/simple/alpha/`\n')
+            if offline_succeeds['on']:
+                return _FakeProc(0, 'Installed 1 package\n')
+            return _FakeProc(1, 'No solution found when resolving dependencies\n')
+
+        monkeypatch.setattr(depends, '_node_install_lines', lambda _s, _t: (['alpha==1.0'], ['alpha']))
+        monkeypatch.setattr(depends, '_run_cache_dir', lambda: str(cache_dir))
+        monkeypatch.setattr(depends, '_get_executable_dir', lambda: str(exe_dir))
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends, '_get_overrides_path', lambda: '')
+        monkeypatch.setattr(depends, '_override_args', lambda _e, _o: [])
+        monkeypatch.setattr(depends, '_link_mode_args', lambda: [])
+        monkeypatch.setattr(depends, '_go_online', lambda _why: False)
+        monkeypatch.setattr(depends, '_is_offline', lambda: False)
+        monkeypatch.setattr(depends, 'updateProgress', lambda _msg: None)
+        monkeypatch.setattr(depends, 'error', errors.append)
+        monkeypatch.setattr(depends.subprocess, 'Popen', fake_popen)
+
+        depends._install_node_pins(str(scope), str(target))
+        assert errors == []
+
+        offline_succeeds['on'] = False
+        with pytest.raises(RuntimeError, match="Failed to install the run's node packages"):
+            depends._install_node_pins(str(scope), str(target))
+        assert len(errors) == 1
+
 
 #: The compile itself, for the tests that run it over a stand-in for uv while a fixture records the others
 _REAL_COMPILE_CONSTRAINTS = depends._compile_constraints
@@ -2148,9 +2515,10 @@ class TestRunEnvironment:
         file's closure; 'moved': the moved base packages' closure; 'joint': any other compile given no
         constraints to keep; 'nodes': any other compiled under constraints), the requirements it read, the
         constraints it was given and their text while it ran, whether the engine's install.lock was held
-        and what UV_OFFLINE was. A kind named in ``fail`` does not resolve ('nodes-under-base' fails only
+        (``locked``) and which lock files were (``held``), and what UV_OFFLINE was. A kind named in ``fail`` does not resolve ('nodes-under-base' fails only
         the nodes' compile under the base constraints). Each uv install is recorded with its arguments,
-        the lines of the file it was handed and whether the lock was held.
+        the lines of the file it was handed and whether the lock was held. A compile records too the
+        packages it was told to leave out (``excludes``).
         """
         state = SimpleNamespace(
             env=exe_dir / 'run',
@@ -2170,7 +2538,7 @@ class TestRunEnvironment:
         base_constraints = str(state.cache / 'base-constraints.txt')
         closures = {'base-combined.txt': 'base', 'file-combined.txt': 'file', 'moved-combined.txt': 'moved'}
 
-        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def fake_compile(constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None):
             kind = closures.get(os.path.basename(combined_path)) or ('nodes' if base_path else 'joint')
             with open(combined_path, encoding='utf-8') as f:
                 requirements = f.read()
@@ -2184,7 +2552,9 @@ class TestRunEnvironment:
                     requirements=requirements,
                     base_path=base_path,
                     base_text=base_text,
+                    excludes=excludes,
                     locked=bool(state.held),
+                    held=list(state.held),
                     offline=os.environ.get('UV_OFFLINE'),
                 )
             )
@@ -2260,7 +2630,9 @@ class TestRunEnvironment:
     def test_the_runs_constraints_key_and_combined_files_are_under_its_cache_and_the_shared_cache_keeps_the_base(
         self, run
     ):
-        """With an environment the run's files are written under <env>/cache; the shared cache holds the base files only."""
+        """With an environment the run's files are written under <env>/cache; the shared cache holds the base files
+        only, beside the engine's lock.
+        """
         depends.use_environment(str(run.env))
         node_requirements = self._node(run, 'llm_x')
 
@@ -2277,6 +2649,7 @@ class TestRunEnvironment:
             'base-constraints.txt',
             'base-overrides.txt',
             'base.hash',
+            'install.lock',
         ]
         assert depends.target_dir() == str(run.env / 'site-libs')
         # A node's verdict is the run's; that of a file of no node of the run stays shared
@@ -2405,7 +2778,7 @@ class TestRunEnvironment:
         monkeypatch.setattr(depends, '_uv_available', lambda: True)
         monkeypatch.setattr(depends.subprocess, 'run', fake_uv)
         monkeypatch.setattr(depends, 'error', logged.append)
-        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None: None)
+        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None, excludes=None: None)
         monkeypatch.delenv('UV_OFFLINE', raising=False)
         return logged, failures
 
@@ -2457,7 +2830,7 @@ class TestRunEnvironment:
         run.fail.update({'nodes-under-base', 'joint'})
         probed = []
 
-        def fake_conflict(req_files, override_files, base_path=None):
+        def fake_conflict(req_files, override_files, base_path=None, excludes=None):
             probed.append((req_files, base_path))
             return 'llm_x cannot be installed with the engine: no solution found'
 
@@ -2476,7 +2849,7 @@ class TestRunEnvironment:
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
         run.fail.update({'nodes-under-base', 'joint'})
-        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None: None)
+        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files, base_path=None, excludes=None: None)
 
         with pytest.raises(RuntimeError, match='Failed to compile constraints') as failed:
             depends.install_nodes()
@@ -2484,6 +2857,22 @@ class TestRunEnvironment:
         assert type(failed.value) is RuntimeError
         assert self._kinds(run) == ['base', 'nodes', 'joint']
         assert run.installs == []
+
+    def test_the_probes_after_a_failed_joint_compile_leave_out_what_it_left_out(self, run, exe_dir):
+        """The probe that looks for a node to blame resolves what the joint compile resolved: with torch left
+        out under a model server, or it fails for torch (with no network: its CUDA packages) and blames nothing.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        run.fail.update({'nodes-under-base', 'joint'})
+        _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
+
+        with pytest.raises(RuntimeError, match='Failed to compile constraints'):
+            depends.install_nodes()
+
+        # The joint compile, then the probe of the files of no node alone
+        assert self._kinds(run) == ['base', 'nodes', 'joint', 'joint']
+        assert [call.excludes for call in run.calls] == [None, None, ['torch'], ['torch']]
 
     def test_only_what_the_engine_lacks_is_installed_into_the_runs_own_folder(self, run, exe_dir, monkeypatch):
         """A node's file, when the node asks: its closure is compiled under the run's constraints; a pin the
@@ -2528,14 +2917,16 @@ class TestRunEnvironment:
         assert args[args.index('--index-strategy') + 1] == 'unsafe-best-match'
 
     def test_a_file_whose_packages_the_engine_holds_runs_no_install(self, run):
-        """Every pin of the file's closure is in the engine's site-packages at its version: uv is not run."""
+        """Every pin of the run's node closure is in the engine's site-packages at its version:
+        neither a file closure compile nor uv pip install is run.
+        """
         depends.use_environment(str(run.env))
         node_requirements = self._node(run, 'llm_x')
         self._installed(run.site, 'alpha', '1.0')
 
         depends.depends(str(node_requirements))
 
-        assert self._kinds(run) == ['base', 'nodes', 'file']
+        assert self._kinds(run) == ['base', 'nodes']
         assert run.installs == []
 
     def test_a_file_with_no_requirement_line_compiles_no_closure_and_installs_nothing(self, run):
@@ -2643,11 +3034,13 @@ class TestRunEnvironment:
         assert install.lines == ['pyjwt==2.0.0']
 
     def test_a_nodes_file_installs_the_moved_base_packages_first_then_its_own_closure(self, run):
-        """After a joint resolve, a node's depends() resolves under the run's constraints: the moved base
-        packages, then the file's closure, both into the run's folder and with the engine's lock released.
+        """After a joint resolve, a node's depends() reuses the already-compiled moved-base closure
+        instead of recompiling moved.txt, then resolves its own file closure into the run's folder
+        with the engine's lock released.
         """
         depends.use_environment(str(run.env))
         node_requirements = self._node(run, 'llm_x')
+        second_node = self._node(run, 'llm_y', 'beta>=1.0\n')
         self._installed(run.site, 'pyjwt', '2.13.0')
         run.fail.add('nodes-under-base')
         run.file_pins = 'alpha==2.0\n'
@@ -2656,13 +3049,40 @@ class TestRunEnvironment:
         compiled = len(run.calls)
 
         depends.depends(str(node_requirements))
+        depends.depends(str(second_node))
 
         after = run.calls[compiled:]
-        assert [call.kind for call in after] == ['moved', 'file'], 'the constraints are current: neither is compiled'
+        assert [call.kind for call in after] == ['file', 'file'], 'moved-base closure must not recompile on depends()'
         assert [call.locked for call in after] == [False, False]
-        assert after[1].base_text == self.JOINT_PINS
-        assert [install.lines for install in run.installs] == [['pyjwt==2.0.0'], ['alpha==2.0']]
+        assert after[0].base_text == self.JOINT_PINS
+        assert [install.lines for install in run.installs] == [['pyjwt==2.0.0'], ['alpha==2.0'], ['alpha==2.0']]
         assert run.installs[1].args[run.installs[1].args.index('--target') + 1] == str(run.env / 'site-libs')
+
+    def test_moved_base_recompiles_when_constraints_change(self, run):
+        """If the run's constraints file changes after install_nodes(), _install_moved_base() recompiles."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.13.0')
+        self._installed(run.site, 'requests', '2.32.4')
+        run.fail.add('nodes-under-base')
+        run.base_pins = 'pyjwt==2.13.0\nrequests==2.32.4\n'
+        run.joint_pins = 'pyjwt==2.0.0\nrequests==2.32.4\nalpha==2.0\n'
+        depends.install_nodes()
+        self._installed(run.env / 'site-libs', 'pyjwt', '2.0.0')
+        before = len(run.calls)
+
+        # Unchanged constraints -> no recompile
+        depends._install_moved_base(depends.target_dir())
+        assert len(run.calls) == before
+
+        # Updated constraints moving a second base package -> recompiles moved closure
+        (run.env / 'cache' / 'constraints.txt').write_text(
+            'pyjwt==2.0.0\nrequests==2.31.0\nalpha==2.0\n', encoding='utf-8'
+        )
+        run.moved_pins = 'pyjwt==2.0.0\nrequests==2.31.0\n'
+        depends._install_moved_base(depends.target_dir())
+        assert [c.kind for c in run.calls[before:]] == ['moved']
+        assert run.installs[-1].lines == ['requests==2.31.0']
 
     def test_a_failed_install_is_raised_and_run_again_with_the_network_when_the_run_was_offline(self, run, monkeypatch):
         """A uv failure raises 'Failed to install'; from the wheel cache first, it is run once more with the network."""
@@ -2719,9 +3139,11 @@ class TestRunEnvironment:
         monkeypatch.setenv('UV_OFFLINE', '1')
         recorder = depends._compile_constraints
 
-        def going_online_on_failure(constraints_path, combined_path, overrides_path, base_path=None, attempt=False):
+        def going_online_on_failure(
+            constraints_path, combined_path, overrides_path, base_path=None, attempt=False, excludes=None
+        ):
             try:
-                return recorder(constraints_path, combined_path, overrides_path, base_path)
+                return recorder(constraints_path, combined_path, overrides_path, base_path, excludes=excludes)
             except RuntimeError:
                 # What the real compile leaves behind: its second try, with the network, cleared the variable
                 os.environ.pop('UV_OFFLINE', None)
@@ -2733,6 +3155,36 @@ class TestRunEnvironment:
 
         assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes']
         assert [call.offline for call in run.calls] == ['1', '1', '1', '1']
+
+    def test_the_joint_resolve_alone_leaves_out_what_the_exclude_hooks_leave_out(self, run, exe_dir):
+        """Under a model server torch is never installed, and on Linux its CUDA packages do not resolve from
+        an image's wheel cache: the base files' and the nodes' resolve together leaves out what the hooks
+        exclude. The base set's and the nodes' own resolves leave out nothing.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        run.fail.add('nodes-under-base')
+        _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): return ["torchvision", "torch"]\n')
+
+        depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes']
+        assert [call.excludes for call in run.calls] == [None, None, ['torch', 'torchvision'], None]
+
+    def test_a_hook_that_refuses_the_joint_resolve_is_raised_as_its_refusal(self, run, exe_dir):
+        """A hook that refuses even with no package named fails the run with its own words, not as a resolve."""
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+        run.fail.add('nodes-under-base')
+        _write(
+            exe_dir / '_depends_hooks.py',
+            'def excludes(packages):\n    raise ValueError("never resolved on a hosted engine")\n',
+        )
+
+        with pytest.raises(depends.ExcludeHookRefused, match='never resolved on a hosted engine'):
+            depends.install_nodes()
+
+        assert self._kinds(run) == ['base', 'nodes']
 
     def test_an_exclude_hook_that_refuses_is_not_tried_again_with_the_network(self, run, exe_dir, monkeypatch):
         """A refusal is ExcludeHookRefused, a RuntimeError: one resolve, no second try, and the run stays offline."""
@@ -2923,7 +3375,7 @@ class TestRunEnvironment:
     ):
         """A build syncing ai beside the install: the compile is started again, and the file installs as usual."""
         tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
-        ensure = depends.ensure_constraints
+        ensure = depends._ensure_constraints
         tries = []
 
         def unsettled_twice(requirements=None):
@@ -2933,7 +3385,7 @@ class TestRunEnvironment:
             return ensure(requirements)
 
         installs = []
-        monkeypatch.setattr(depends, 'ensure_constraints', unsettled_twice)
+        monkeypatch.setattr(depends, '_ensure_constraints', unsettled_twice)
         monkeypatch.setattr(depends, '_SETTLE_SECONDS', 0)
         monkeypatch.setattr(depends, '_install_requirements', lambda *a: installs.append(a))
         monkeypatch.setattr(depends, '_adopt_private_environment', lambda: pytest.fail('no folder may be adopted'))
@@ -2985,7 +3437,7 @@ class TestRunEnvironment:
             tries.append(requirements)
             raise depends.InputsUnsettled('Failed to compile constraints: x went away; start again')
 
-        monkeypatch.setattr(depends, 'ensure_constraints', never_settled)
+        monkeypatch.setattr(depends, '_ensure_constraints', never_settled)
         monkeypatch.setattr(depends, '_SETTLE_SECONDS', 0)
         monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('nothing may be installed'))
         monkeypatch.setattr(depends, '_adopt_private_environment', lambda: pytest.fail('no folder may be adopted'))
@@ -3051,6 +3503,139 @@ class TestRunEnvironment:
         assert [install.locked for install in run.installs] == [False]
         assert run.held == []
 
+    def test_with_a_folder_of_its_own_only_the_base_is_compiled_under_the_engines_lock(self, run):
+        """ensure_constraints in a run's folder (the image's warm step): the base set, the shared cache's, is
+        compiled under the engine's install.lock; the nodes are resolved in the run's folder with no lock held.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+
+        depends.ensure_constraints()
+
+        assert self._kinds(run) == ['base', 'nodes']
+        assert [call.held for call in run.calls] == [[str(run.cache / 'install.lock')], []]
+        assert run.held == []
+
+    def test_a_lock_its_thread_holds_already_is_refused_at_once(self, run):
+        """Asked for again by the thread that holds it, install.lock would be waited for forever: it is refused."""
+        lock_path = str(run.cache / 'install.lock')
+
+        with depends.FileLock(lock_path):
+            with pytest.raises(RuntimeError, match='held by this thread already'):
+                depends.ensure_constraints()
+
+        # Released, it is taken as before
+        depends.ensure_constraints()
+        assert self._kinds(run) == ['base']
+        assert run.held == []
+
+    def test_depends_with_no_file_in_a_folder_of_its_own_compiles_under_the_lock_it_holds(self, run):
+        """depends() with no file holds install.lock while the run's constraints are brought up to date: the base is
+        compiled under that lock, not refused as one this thread asks for again.
+        """
+        depends.use_environment(str(run.env))
+        self._node(run, 'llm_x')
+
+        depends.depends()
+
+        assert self._kinds(run) == ['base', 'nodes']
+        assert [call.held for call in run.calls] == [[str(run.cache / 'install.lock')]] * 2
+        assert run.held == []
+
+    @pytest.mark.skipif(
+        os.name == 'nt',
+        reason='on Windows it is tried again for a while: a scanner holding the file fails the open too',
+    )
+    def test_a_lock_file_that_cannot_be_opened_is_raised_not_waited_for(self, tmp_path, monkeypatch):
+        """On Linux and macOS another process's lock never fails the open: one that fails (a folder this process
+        cannot write) is raised at once, where it was waited for forever.
+        """
+
+        def refused(*args, **kwargs):
+            raise PermissionError(13, 'Permission denied')
+
+        monkeypatch.setattr(depends, 'open', refused, raising=False)
+        monkeypatch.setattr(depends, 'monitorStatus', lambda message: pytest.fail(f'waited: {message}'))
+
+        with pytest.raises(PermissionError):
+            with depends.FileLock(str(tmp_path / 'install.lock')):
+                pass
+
+        assert depends._held_locks.paths == set()
+
+    def test_a_lock_call_that_fails_but_for_another_processs_lock_is_raised_not_waited_for(self, tmp_path, monkeypatch):
+        """The lock call refuses another process's lock with one error alone (EACCES from msvcrt.locking,
+        EWOULDBLOCK from flock): another (a file system without locks) is raised at once, where it was waited
+        for forever.
+        """
+
+        def no_locks(*args, **kwargs):
+            raise OSError(errno.ENOLCK, 'No locks available')
+
+        if os.name == 'nt':
+            monkeypatch.setattr(depends.msvcrt, 'locking', no_locks)
+        else:
+            monkeypatch.setattr(depends.fcntl, 'flock', no_locks)
+        monkeypatch.setattr(depends, 'monitorStatus', lambda message: pytest.fail(f'waited: {message}'))
+
+        with pytest.raises(OSError, match='No locks available'):
+            with depends.FileLock(str(tmp_path / 'install.lock')):
+                pass
+
+        assert depends._held_locks.paths == set()
+
+    @pytest.mark.skipif(os.name != 'nt', reason='Windows: a scanner holding the file fails its open')
+    def test_on_windows_a_lock_file_that_cannot_be_opened_is_tried_again_for_a_while_then_raised(
+        self, tmp_path, monkeypatch
+    ):
+        """A file a scanner holds fails the open like one that cannot be written (the same PermissionError):
+        an open that fails a moment is tried again and the lock taken; one that keeps failing is raised once
+        ``_OPEN_RETRY_SECONDS`` have passed.
+        """
+        clock = [0.0]
+        monkeypatch.setattr(
+            depends,
+            'time',
+            SimpleNamespace(
+                monotonic=lambda: clock[0],
+                time=lambda: clock[0],
+                sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
+            ),
+        )
+        waits = []
+
+        def wait(message):
+            # Fails fast where an open that keeps failing is never raised
+            if len(waits) > 100:
+                pytest.fail('never raised')
+            waits.append(message)
+
+        monkeypatch.setattr(depends, 'monitorStatus', wait)
+        lock_path = str(tmp_path / 'install.lock')
+        real_open = open
+        failures = [2]
+
+        def held_by_a_scanner(path, *args, **kwargs):
+            if path == lock_path and failures[0]:
+                failures[0] -= 1
+                raise PermissionError(13, 'Permission denied')
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(depends, 'open', held_by_a_scanner, raising=False)
+        with depends.FileLock(lock_path):
+            assert len(waits) == 2
+
+        failures[0] = -1
+        waits.clear()
+        started = clock[0]
+        with pytest.raises(PermissionError):
+            with depends.FileLock(lock_path):
+                pass
+
+        # Tried once a second for 30 seconds
+        assert (len(waits), clock[0] - started) == (30, 30.0)
+        assert depends._held_locks.paths == set()
+
     def test_a_files_own_install_runs_under_one_heartbeat_started_once_the_lock_is_released(self, run, monkeypatch):
         """depends(<own file>) in an environment: one heartbeat over the resolve, the moved base packages and
         the file's closure, stopped after the last install; no step inside starts or stops another.
@@ -3068,6 +3653,342 @@ class TestRunEnvironment:
         assert depends._heartbeat_thread is None
         assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes', 'moved', 'file']
         assert [install.lines for install in run.installs] == [['pyjwt==2.0.0'], ['alpha==2.0']]
+
+    def test_warm_install_nodes_and_depends_skip_global_install_lock(self, run, tmp_path, monkeypatch):
+        """Once tools are bootstrapped and base-constraints.txt is current, a fresh launch's install_nodes(),
+        _ensure_constraints(), and own depends() all proceed without acquiring install.lock.
+        """
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x')
+        # First launch warms base-constraints.txt under install.lock
+        depends.install_nodes()
+        assert (run.cache / 'base-constraints.txt').exists()
+        assert (run.cache / 'base.hash').exists()
+
+        # Fresh second launch environment with no per-run cache: forces _ensure_constraints() to compile
+        # nodes-constraints.txt while reading the warm base-constraints.txt without install.lock.
+        second_env = tmp_path / 'env2'
+        depends.use_environment(str(second_env))
+        monkeypatch.setattr(depends, '_is_bootstrapped', lambda: True)
+
+        class _NoLock(depends.FileLock):
+            def __enter__(self):
+                raise AssertionError(f'install.lock must not be acquired when base is current: {self.lock_path}')
+
+        monkeypatch.setattr(depends, 'FileLock', _NoLock)
+
+        depends.install_nodes()
+        assert (second_env / 'cache' / 'nodes-constraints.txt').exists()
+        assert (second_env / 'cache' / 'constraints.txt').exists()
+        depends.depends(str(node_requirements))
+
+    def test_file_lock_uses_short_backoff_on_contention(self, tmp_path, monkeypatch):
+        """Contended FileLock retries with short exponential backoff rather than sleeping a full 1.0s each time."""
+        clock = [0.0]
+        sleeps = []
+        statuses = []
+        monkeypatch.setattr(
+            depends,
+            'time',
+            SimpleNamespace(
+                monotonic=lambda: clock[0],
+                time=lambda: clock[0],
+                sleep=lambda s: (sleeps.append(s), clock.__setitem__(0, clock[0] + s)),
+            ),
+        )
+        monkeypatch.setattr(depends, 'monitorStatus', statuses.append)
+
+        attempts = [0]
+
+        def flaky_lock(*args, **kwargs):
+            attempts[0] += 1
+            if attempts[0] <= 3:
+                if os.name == 'nt':
+                    raise PermissionError(errno.EACCES, 'locked')
+                raise BlockingIOError(errno.EWOULDBLOCK, 'locked')
+
+        if os.name == 'nt':
+            monkeypatch.setattr(depends.msvcrt, 'locking', flaky_lock)
+        else:
+            monkeypatch.setattr(depends.fcntl, 'flock', flaky_lock)
+
+        with depends.FileLock(str(tmp_path / 'install.lock')):
+            pass
+
+        assert sleeps == [0.02, 0.04, 0.08]
+        # Throttled to poll_interval (1.0s), so only 1 status message across 0.14s of retries
+        assert len(statuses) == 1
+
+    def test_zero_install_nodes_skip_redundant_file_closure_compiles(self, run):
+        """After install_nodes(), when every pin in nodes-constraints.txt is already satisfied in
+        engine site-packages or site-libs, per-node depends() calls skip _install_closure entirely.
+        """
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n')
+        node_b = self._node(run, 'node_b', 'beta>=2.0\n')
+        node_c = self._node(run, 'node_c', 'gamma>=3.0\n')
+        run.nodes_pins = 'alpha==1.0\nbeta==2.0\ngamma==3.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+        self._installed(run.site, 'beta', '2.0')
+        self._installed(run.env / 'site-libs', 'gamma', '3.0')
+
+        depends.install_nodes()
+        compiled_after_install_nodes = len(run.calls)
+
+        depends.depends(str(node_a))
+        depends.depends(str(node_b))
+        depends.depends(str(node_c))
+
+        assert len(run.calls) == compiled_after_install_nodes
+        assert 'file' not in self._kinds(run)
+        assert run.installs == []
+        assert not (run.env / 'cache' / 'file-constraints.txt').exists()
+
+    def test_zero_install_fast_path_still_runs_exclude_hooks_and_does_not_leak_other_nodes(self, run, exe_dir):
+        """Skipping file closure compile still invokes exclude hooks with [] when everything is installed,
+        and falls back to per-file compile (without passing another node's uninstalled pin to hooks) when
+        nodes-constraints.txt still has uninstalled pins.
+        """
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n')
+        self._node(run, 'node_b', 'forbidden>=1.0\n')
+        run.nodes_pins = 'alpha==1.0\nforbidden==1.0\n'
+        run.file_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+        _write(
+            exe_dir / '_depends_hooks.py',
+            'def excludes(packages):\n'
+            '    if "forbidden" in packages:\n'
+            '        raise ValueError("forbidden blocked")\n'
+            '    return []\n',
+        )
+
+        depends.install_nodes()
+        # node_b's uninstalled 'forbidden' prevents the whole-scope skip, so node_a compiles its own file
+        # closure and hooks only see node_a's missing pins ([]), never node_b's 'forbidden'.
+        depends.depends(str(node_a))
+        assert self._kinds(run)[-1] == 'file'
+        assert run.installs == []
+
+        # Now install forbidden and install an unconditional refusal hook: fast path still raises
+        # without spawning a file closure compile.
+        self._installed(run.site, 'forbidden', '1.0')
+        _write(
+            exe_dir / '_depends_hooks.py',
+            'def excludes(packages):\n    raise ValueError("always refuse")\n',
+        )
+        node_c = self._node(run, 'node_c', 'alpha>=1.0\n')
+        depends.install_nodes()
+        before_calls = len(run.calls)
+        with pytest.raises(depends.ExcludeHookRefused, match='always refuse'):
+            depends.depends(str(node_c))
+        assert len(run.calls) == before_calls
+
+    def test_extra_file_overlapping_uninstalled_base_requirement_rebuilds_nodes_scope_and_installs(self, run, exe_dir):
+        """A non-base requirements file whose requirement line already appears in base_files (e.g. an
+        optional uninstalled ai/ dependency) must still invalidate nodes-constraints.txt via nodes.hash
+        and install into site-libs rather than being skipped by the zero-install fast path.
+        """
+        depends.use_environment(str(run.env))
+        # Base files list an optional package that is NOT installed in engine site-packages
+        _write(run.ai_requirements, 'pyjwt\nfaster-whisper\n')
+        self._node(run, 'node_a', 'alpha>=1.0\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert (run.env / 'cache' / 'nodes.hash').exists()
+
+        # Now a non-base file asks for faster-whisper (same line as base_files, so requirements.hash
+        # of base_files + node_files is unchanged, but node_files's nodes.hash changes).
+        extra_req = _write(exe_dir / 'tool' / 'requirements.txt', 'faster-whisper\n')
+        run.nodes_pins = 'alpha==1.0\nfaster-whisper==1.1.0\n'
+        run.file_pins = 'faster-whisper==1.1.0\n'
+
+        depends.depends(str(extra_req))
+
+        assert [install.lines for install in run.installs] == [['faster-whisper==1.1.0']]
+        assert str(extra_req) in depends._processed
+
+    def test_file_closure_does_not_skip_compile_when_a_constraint_include_becomes_a_requirement(self, run, exe_dir):
+        """A node file whose ``-c pins.txt`` becomes ``-r pins.txt`` now asks for demo: its old scope is not current."""
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n-c pins.txt\n')
+        _write(node_a.parent / 'pins.txt', 'demo==1.0\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert (run.env / 'cache' / 'nodes.hash').exists()
+
+        node_a.write_text('alpha>=1.0\n-r pins.txt\n', encoding='utf-8')
+        assert not depends._node_scope_current(str(node_a))
+
+        run.file_pins = 'demo==1.0\n'
+        depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['demo==1.0']]
+
+    def test_file_closure_does_not_skip_compile_when_a_node_file_has_a_remote_include(self, run, exe_dir):
+        """A remote include cannot be fingerprinted locally, so _node_scope_current refuses the skip shortcut."""
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n-r https://example.com/extra.txt\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert (run.env / 'cache' / 'nodes.hash').exists()
+
+        assert not depends._node_scope_current(str(node_a))
+
+        run.file_pins = 'alpha==1.0\ndemo==1.0\n'
+        depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['demo==1.0']]
+
+    def test_file_closure_tracks_attached_short_includes_and_rewrites_relative_ones(self, run, exe_dir):
+        """Attached -r/-c includes are tracked by _node_scope_current and rewritten by _absolute_include."""
+        depends.use_environment(str(run.env))
+        pins = _write(exe_dir / 'shared' / 'pins.txt', 'alpha>=1.0\n')
+        pins_posix = str(pins).replace('\\', '/')
+        node_a = self._node(run, 'node_a', f'-r{pins_posix}\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert depends._node_scope_current(str(node_a))
+
+        # Updating the attached include invalidates _node_scope_current so the closure recompiles.
+        pins.write_text('alpha>=1.0\ndemo>=1.0\n', encoding='utf-8')
+        assert not depends._node_scope_current(str(node_a))
+
+        run.file_pins = 'alpha==1.0\ndemo==1.0\n'
+        depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['demo==1.0']]
+
+        # Relative attached short forms rewrite cleanly; long-form prefixes without '=' or space are untouched.
+        rewritten = depends._absolute_include('-rpins.txt', str(exe_dir / 'shared'))
+        assert rewritten == f'-r{pins_posix}'
+        assert depends._INCLUDE_DIRECTIVE.match('--requirement-extra pins.txt') is None
+        assert depends._INCLUDE_LINE.match('--requirement-extra pins.txt') is None
+
+    @pytest.mark.skipif(
+        sys.platform == 'win32' or (hasattr(os, 'geteuid') and os.geteuid() == 0),
+        reason='needs POSIX file permissions, not root',
+    )
+    def test_file_closure_does_not_skip_compile_when_a_local_include_is_unreadable(self, run, exe_dir):
+        """An unreadable local include hashes as empty, so _node_scope_current refuses the skip shortcut."""
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n-r extra.txt\n')
+        extra = node_a.parent / 'extra.txt'
+        extra.write_text('')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        assert depends._node_scope_current(str(node_a))
+
+        # The include gains a dependency and can no longer be read: its contents are unknown, not empty
+        extra.write_text('demo>=1.0\n')
+        extra.chmod(0)
+        try:
+            assert not depends._node_scope_current(str(node_a))
+        finally:
+            extra.chmod(0o644)
+
+    def test_file_closure_does_not_skip_compile_when_nodes_hash_is_missing_or_stale(self, run, exe_dir):
+        """_install_file_closure requires a matching nodes.hash before skipping the file compile."""
+        depends.use_environment(str(run.env))
+        node_a = self._node(run, 'node_a', 'alpha>=1.0\n')
+        run.nodes_pins = 'alpha==1.0\n'
+        self._installed(run.site, 'alpha', '1.0')
+
+        depends.install_nodes()
+        nodes_hash_path = run.env / 'cache' / 'nodes.hash'
+        assert nodes_hash_path.exists()
+
+        # Simulate _ensure_constraints detecting mid-compile input change (no nodes.hash saved)
+        # while the old scope still only lists alpha (already installed) and the file now needs beta.
+        node_b = _write(exe_dir / 'tool' / 'requirements.txt', 'beta>=1.0\n')
+        nodes_hash_path.unlink()
+        run.file_pins = 'beta==2.0\n'
+        depends._install_file_closure(str(node_b), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['beta==2.0']]
+
+        # Stale nodes.hash (mismatching current inputs) also refuses the shortcut
+        run.installs.clear()
+        nodes_hash_path.write_text('stale-hash', encoding='utf-8')
+        depends._install_file_closure(str(node_b), str(depends._get_constraints_path()), depends.target_dir())
+        assert [install.lines for install in run.installs] == [['beta==2.0']]
+
+        # Matching nodes.hash with all scope pins installed still takes the fast path
+        run.installs.clear()
+        depends._processed.clear()
+        depends.install_nodes()
+        before_calls = len(run.calls)
+        depends._install_file_closure(str(node_a), str(depends._get_constraints_path()), depends.target_dir())
+        assert len(run.calls) == before_calls
+        assert run.installs == []
+
+    def test_file_closure_compile_tries_offline_cache_first_and_falls_back_online(self, exe_dir, monkeypatch):
+        """_compile_constraints tries --offline first for file-combined.txt closures (succeeding in 1 call
+        on cache hit, falling back online on miss), while non-closure compiles do not pass --offline.
+        """
+        cache = exe_dir / 'cache'
+        combined = _write(cache / 'file-combined.txt', 'alpha\n')
+        overrides = _write(cache / 'overrides.txt', '')
+        base = _write(cache / 'constraints.txt', 'alpha==1.0\n')
+        out = cache / 'file-constraints.txt'
+        monkeypatch.delenv('UV_OFFLINE', raising=False)
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+
+        seen_args = []
+        offline_succeeds = [False]
+
+        def fake_run(args, **kwargs):
+            seen_args.append(list(args))
+            if '--offline' in args and not offline_succeeds[0]:
+                return SimpleNamespace(returncode=1, stdout='', stderr='not cached')
+            with open(args[args.index('--output-file') + 1], 'w', encoding='utf-8') as f:
+                f.write('alpha==1.0\n')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        monkeypatch.setattr(depends.subprocess, 'run', fake_run)
+
+        # (1) Cache miss: tries --offline first, then falls back online
+        depends._compile_constraints(str(out), str(combined), str(overrides), str(base))
+        assert len(seen_args) == 2
+        assert '--offline' in seen_args[0]
+        assert '--offline' not in seen_args[1]
+        assert out.read_text(encoding='utf-8') == 'alpha==1.0\n'
+        assert 'UV_OFFLINE' not in os.environ
+
+        # (2) Cache hit: succeeds in a single --offline call
+        seen_args.clear()
+        offline_succeeds[0] = True
+        depends._compile_constraints(str(out), str(combined), str(overrides), str(base))
+        assert len(seen_args) == 1
+        assert '--offline' in seen_args[0]
+
+        # (3) Non-closure compile (e.g. nodes combined): does not pass --offline
+        seen_args.clear()
+        nodes_combined = _write(cache / 'combined.txt.nodes', 'alpha\n')
+        depends._compile_constraints(str(out), str(nodes_combined), str(overrides), str(base))
+        assert len(seen_args) == 1
+        assert '--offline' not in seen_args[0]
+
+        # (4) Existing constraints file is seeded into the stage before uv runs so uv keeps pin preferences
+        seeded_contents = []
+
+        def inspect_stage(args, **kwargs):
+            stage_file = args[args.index('--output-file') + 1]
+            seeded_contents.append(os.path.isfile(stage_file) and open(stage_file, encoding='utf-8').read())
+            with open(stage_file, 'w', encoding='utf-8') as f:
+                f.write('alpha==1.0\n')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        monkeypatch.setattr(depends.subprocess, 'run', inspect_stage)
+        out.write_text('alpha==1.0\n', encoding='utf-8')
+        depends._compile_constraints(str(out), str(nodes_combined), str(overrides), None)
+        assert seeded_contents == ['alpha==1.0\n']
 
     @staticmethod
     def _track_heartbeat(run, monkeypatch):
@@ -3092,3 +4013,17 @@ class TestRunEnvironment:
         monkeypatch.setattr(depends, '_stop_heartbeat', stop)
         monkeypatch.setattr(depends, 'bootstrap', lambda: events.append(('bootstrap', bool(run.held))))
         return events
+
+
+def test_combine_requirements_strips_leading_utf8_bom(tmp_path):
+    """A leading UTF-8 BOM in a requirements file is stripped so uv never sees mid-file U+FEFF."""
+    req = tmp_path / 'requirements.txt'
+    req.write_bytes(b'\xef\xbb\xbf# comment\nrequests==2.32.0\n')
+    out = tmp_path / 'combined.txt'
+
+    depends._combine_requirements([str(req)], str(out))
+
+    text = out.read_text(encoding='utf-8')
+    assert '\ufeff' not in text
+    assert '# comment\nrequests==2.32.0\n' in text
+    assert depends._file_lines(str(req)) == ['requests==2.32.0']

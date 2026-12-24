@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_gcs'
 
@@ -168,7 +169,9 @@ def _make_instance(*, prefix='data', max_download_bytes=100, blob=None, names=No
         bucket.list_blobs.return_value = [types.SimpleNamespace(name=n) for n in names]
     glb = IGlobal.__new__(IGlobal)
     glb.client = client
-    glb.buckets = ('my-bucket',)
+    glb.connection = StandInServer(
+        {'google_cloud': {}}, scopes={'google_cloud': {'bucketName': ['my-bucket']}}
+    ).credentials('google_cloud')
     inst = IInstance()
     inst.IGlobal = glb
     # This call's settings and the binding's doors (the stubbed base has none of its own)

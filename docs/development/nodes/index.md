@@ -464,7 +464,11 @@ standalone catalog nodes.
    Node code that learned another live call's id on the same engine (a log
    line, a module-level variable, shared memory) could act as that call on
    every door. Never log, store or hand on a request id, and never keep one
-   call's state where another call's code can read it.
+   call's state where another call's code can read it. The same boundary holds
+   for several runs of one user on the same private engine (keyed by shape
+   and that user), such as pipelines they sent: they share one Python process
+   and WebSocket channel, so do not run untrusted node code alongside a run of
+   theirs holding secrets.
 
    **The database, vector and graph doors.** Three doors reach the managed
    database RocketRide keeps for each organization, team and person: one
@@ -551,9 +555,9 @@ standalone catalog nodes.
      and raises `aborted_commit` (nothing was committed); `begin()`
      acknowledges it and opens a new transaction. A statement outside any
      transaction is a unit of its own and is not affected.
-   - **Limits.** `max_rows` above 25,000, or a result over 1 MiB (the most
+   - **Limits.** `max_rows` above 25,000, or a result over 16 MiB (the most
      one door reply holds), fails the call (`overflow`) and rolls back its
-     unit; a request over 1 MiB is refused before it runs. Every operation
+     unit; a request over 16 MiB is refused before it runs. Every operation
      runs 30 seconds at most, whatever `timeout` asks for (the larger
      default of `execute` is cut to it), and past that it is stopped as a
      timeout (inside a transaction, the transaction ends: see above). One
@@ -963,7 +967,9 @@ the first has stopped.
 - **Publish.** `--deploy-to @me` or a team on the upload, or
   `rocketride deploy` later, points a rung at a version, as for a pipe.
   `@public` takes a version only once its review is approved (on a server
-  without reviewers, any version that did not fail).
+  without reviewers, any version that did not fail). No rung takes a seeded
+  version whose files were not all stored (build `seeding` or `failed`), and
+  a run passes over a rung left on one, so the next rung serves.
 - **Catalogue.** The node catalogue and pipeline validation list a published
   node, at the version its rungs serve, only to the people it is published to;
   a node on `@public`, to everyone.
@@ -993,8 +999,11 @@ contract above. In order:
    with the license header only.
 3. **Configuration.** Replace `Config.getNodeConfig(...)` and
    `getMultiProviderConfig(...)` (both deleted) with `self.config` in
-   `IGlobal` and `self.settings` in `IInstance`. A `param`-flagged key is read
-   from `self.settings`; `self.config` refuses it.
+   `IGlobal` and `self.settings` in `IInstance`. Both are read-only properties
+   on the base classes: remove any 1.x class attributes (`config = None`,
+   `settings = None`) that would shadow them, and remove assignments such as
+   `self.config = ...` or `self.config = None` in `beginGlobal`/`endGlobal`.
+   A `param`-flagged key is read from `self.settings`; `self.config` refuses it.
 4. **Validation.** Delete the `OPEN_MODE.CONFIG` guards and move semantic
    checks into an import-light `IValidator.py`. Heavy imports may move to the
    top of `IGlobal.py` and `IInstance.py`.

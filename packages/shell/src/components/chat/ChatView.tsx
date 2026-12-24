@@ -45,16 +45,18 @@ const styles = {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments); `controlsRow` puts the host's
- *   controls in a row of their own above the input; `turn` adds Stop (and Esc) while
+ *   input (reserved for future attachments); `controlsRow` makes the composer
+ *   one box with the host's controls along its bottom edge; `turn` adds Stop (and Esc) while
  *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
- *   the links and buttons of a row's card.
+ *   the links and buttons of a row's card; `renderBody` draws a row's host body;
+ *   `variant="transcript"` draws plain prose with an avatar column (`renderAvatar`, once per agent
+ *   segment); `renderCard` draws a row's card in place of the stock one.
  * @returns The chat view element.
  */
-export const ChatView: React.FC<IChatViewProps> = ({ messages, isTyping, isConnected, onSend, placeholder, emptyTitle, emptyDescription, emptySlot, leadingInputSlot, controlsRow, turn, onCardAction }) => (
+export const ChatView: React.FC<IChatViewProps> = ({ messages, isTyping, isConnected, onSend, placeholder, emptyTitle, emptyDescription, emptySlot, leadingInputSlot, controlsRow, turn, onCardAction, renderBody, variant, renderAvatar, renderCard }) => (
 	<div style={styles.root}>
-		<MessageList messages={messages} isTyping={isTyping} emptyTitle={emptyTitle} emptyDescription={emptyDescription} emptySlot={emptySlot} turn={turn} onCardAction={onCardAction} />
-		<ChatInputField onSend={onSend} disabled={!isConnected} placeholder={placeholder} leadingInputSlot={leadingInputSlot} controlsRow={controlsRow} turn={turn} />
+		<MessageList messages={messages} isTyping={isTyping} emptyTitle={emptyTitle} emptyDescription={emptyDescription} emptySlot={emptySlot} turn={turn} onCardAction={onCardAction} renderBody={renderBody} variant={variant} renderAvatar={renderAvatar} renderCard={renderCard} />
+		<ChatInputField onSend={onSend} disabled={!isConnected} placeholder={placeholder} leadingInputSlot={leadingInputSlot} controlsRow={controlsRow} turn={turn} variant={variant} />
 	</div>
 );
 

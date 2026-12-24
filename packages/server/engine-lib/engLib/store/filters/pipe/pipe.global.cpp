@@ -61,6 +61,10 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
     return {};
 }
 
+IFilterGlobal::~IFilterGlobal() noexcept {
+    engine::python::dropPyObject(m_metrics);
+}
+
 //-------------------------------------------------------------------------
 /// @details
 ///     In the PIPELINE mode, calls the bound `_taskMetricsEnd`. Used to
@@ -69,12 +73,15 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
 ///     Returns an error if the Python interaction fails, or success otherwise.
 //-------------------------------------------------------------------------
 Error IFilterGlobal::endFilterGlobal() noexcept {
+    Error ccode;
     if (m_openMode == OPEN_MODE::PIPELINE) {
         LOGT("Task metrics end");
-        if (auto ccode = callMetrics(&MetricsEntry::taskEnd)) return ccode;
+        ccode = callMetrics(&MetricsEntry::taskEnd);
     }
 
-    return {};
+    engine::python::dropPyObject(m_metrics);
+
+    return ccode;
 }
 
 //-------------------------------------------------------------------------

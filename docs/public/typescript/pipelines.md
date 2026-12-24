@@ -42,12 +42,12 @@ below), and `token`, which overrides the pipeline-id
 segment of the address (the pipeline's `project_id`). Pass the pipeline config
 **as-is** — do not wrap it in `{ pipeline: ... }`; the client sends it to the
 server with no environment values. Nothing fills a `${...}` placeholder: it
-is text like any other in its setting (a setting that takes a number refuses it). A secret is the node's connection (Settings >
-Agent Connections), any other value is written in the node's setting, and a
-per-request value is a pipeline parameter (`params` on `submit()` and `send()`). A
-node that still declares its own key field (`llm_bedrock`'s `accessKey` and
-`secretKey`) takes the key in that setting, so the `.pipe` file holds it. The
-client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` only for its own connection.
+is text like any other in its setting (a setting that takes a number refuses it). A secret is a field of the
+connection the node names in its config (`"connection": "<name>"`; see
+[Connections](/clients/typescript/credentials)), any other value is written in the
+node's setting, and a per-request value is a pipeline parameter (`params` on
+`submit()` and `send()`). No node holds a key in its settings, so the `.pipe` file
+holds none. The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` only for its own connection.
 The config's `project_id` is **required**: a spec without one is refused with
 `invalid_argument` naming the field.
 
@@ -76,37 +76,89 @@ const { token, address } = await client.use({ pipeline, useExisting: true, appId
 // address === 'acme.<project_id>.<source>'
 ```
 
-**One control per spec.** The server keys your control by `project_id` and the
-resolved configuration. A second `use()` of the same spec while the first is live
-resolves to the same control id; a spec whose configuration differs under the same
-`project_id` is a new control (on the same engine), and the earlier one lives until
-you stop it or its idle ttl ends. To run two copies of one spec at once, give the
-copy its own pipeline id: either a different `project_id` in the config, or `token`,
-which does the same without editing the config:
+**One run of yours per pipe.** A pipeline you send runs as your own run, on
+`@me`, like any other run of yours. The server answers each `use()` with what
+already serves that pipe for you:
+
+- **Nothing serves it.** A new run of yours starts. The reply has
+  `converged: 'started'` and `reused: false`.
+- **Your run of the pipe runs the same pipeline.** It answers as it is, and the
+  same control id comes back.
+- **Your run of the pipe runs another pipeline.** Unless it is your Play run
+  (below), it is restarted in place with the one you sent, and takes this call's `ttl` and `pipelineTraceLevel`. It
+  keeps its control id and your monitors, and requests already open finish on
+  what they opened on. If you reached that run by name from a published pipe,
+  it becomes your own run of the pipeline you sent: a later call by name gets
+  it, until it ends and the published version answers again.
+
+In the last two cases the reply has `converged: 'none'` and `reused: true`.
+Only your own run is ever changed by what you send: other people's runs of the
+same pipe, and the published version, are never touched. An admin of your
+organization sees the runs of pipelines you send as they see your published
+ones.
+
+"The same pipeline" compares the resolved configuration, the roots, the
+parameters, the pipeline's shape and the version of every node it uses. The
+name, description, layout, notes, `ttl` and `pipelineTraceLevel` are not
+compared, so changing only those restarts nothing.
+
+To run two copies of one spec at once, give the copy its own pipeline id:
+either a different `project_id` in the config, or `token`, which does the same
+without editing the config:
 
 ```typescript
 const { address } = await client.use({ filepath: './pipeline.pipe', token: 'runB' });
 // address === 'acme.runB.chat_1'
 ```
 
+**Engines are shared.** Runs of the same pipeline shape and node versions share
+one engine, whoever started them; each run is still its own, with its own
+control id. A shared engine runs on standard settings: the `threads` and `args`
+you pass for a run on it are not applied, and the reply lists them in `ignored`. On a shared
+engine your run pays for the CPU its own requests used. A pipeline whose source
+drives itself (a scan or a listener) keeps an engine of its own, paid by its
+owner.
+
+**Play.** The builder's Play runs your pipeline on an engine of its own, where
+the task arguments and thread count apply. While your Play run of a pipe is
+live, it answers your other calls for that pipe as it is, except a call by
+name that names a version: a `use()` that sends another pipeline gets the Play
+run, with `pipeline` in `ignored`. A Play run is
+kept while you watch it (a monitor of yours on it) or profile it; once you stop
+watching, it ends on its idle ttl.
+
+**Credit and limits.** Every start and restart checks your organization's
+credit, whatever started it, and is refused with `OUT_OF_CREDITS` when there is
+none left. An organization's plan also sets how many runs it may have active at
+once. A call that would start a new run past that limit is refused with
+`TASK_ENGINE_UNAVAILABLE`, and the message names the limit; using, restarting
+or attaching to a run that is already yours is never refused for it. An idle
+run counts until its ttl ends, so `terminate()` a run you are done with. Open
+source sets no limit.
+
 The value is one address segment (letters, digits, `_` and `-`); anything else
 is refused the way an invalid `project_id` is. It is a name inside your own
 namespace, not a credential: the developer id and the owner still come from your
 account, and the returned `token` is the control id as always. Terminate a run you
 started this way when you are done with it.
-`getTaskToken({ projectId, source })` returns the control id of your running task
-for that pipe and source (pass `teamId` for the team's deployed run). After an
+`getTaskToken({ projectId, source })` returns the control id of a run for that
+pipe and source and starts nothing: it looks through your rungs in order (`@me`
+first, then your teams, `@org`, `@public`) for a run, a live one before one
+that has just finished (pass `teamId` to look only at that team's deployed
+run). After an
 override the run's pipeline id is the `token` value, so look it up with
 `projectId: 'runB'`; the config's original `project_id` finds the run started
 without an override, if any.
 
-**Check `reused` before trusting the result.** `useExisting` attaches to the
-control already live for that `project_id` whatever its configuration, rather than
-resolving the one you submitted, and the result's `reused` flag is `true` when that
-happened. A reused control keeps the configuration it was created with — the
-pipeline in this call is ignored, edits included — along with whatever state it has
-accumulated. Benchmarks and A/B comparisons are where an unnoticed reuse costs the
-most. Call `restart()` to apply new configuration to a running task: it puts the
+**Check `ignored` before trusting the result.** `useExisting` validates and
+resolves the submitted pipeline first, then attaches to your run that serves
+that `(project_id, source)` as it runs, whatever its configuration, rather than
+applying the one you sent: `reused` is `true`, and `ignored` lists `pipeline`
+when the running pipeline differs. An attached run keeps its configuration (the
+pipeline in this call is not applied, edits included) along with whatever state
+it has accumulated. Benchmarks and A/B comparisons are where an unnoticed attach
+costs the most. Call `restart()` to apply new configuration to a running task
+by its control id: it puts the
 pipeline on the same control, so the control id you hold stays valid. Nothing is
 started by the restart: when the new configuration needs another engine, the
 control's next request starts it (or joins it, when it already runs for another
@@ -123,22 +175,30 @@ nothing else; the address is what names and resolves the pipe.
 
 The data calls (`send()`, `sendFiles()`, `pipe()`, `chat()`) also take an
 address in place of the control id. The open resolves it the way `submit()`
-resolves a name, starting a published rung when nothing is live, and answers
+resolves a name (below), starting a rung's publication where it comes first, and answers
 with the control id that every later frame of the pipe names. This is how the
 webhook door and the chat and dropper apps reach a pipe they know only by name.
 The server tells the two apart by form: a control id always starts with
 `=control/`, which no address can.
 
 An address may start with a **root** that names one rung: `@me/acme.docBrain`
-(your personal deployment), `@spec/acme.docBrain` (your own Play'd run),
+(your personal deployment, or your own run of a pipeline you sent),
 `@public/acme.docBrain` (the store), `@Production/acme.docBrain` (a team of
-yours by name, in any case) or `=team/<tid>/acme.docBrain` (by id, which
-survives a rename). A rooted address walks only that rung and never falls
+yours by name, in any case), `=team/<tid>/acme.docBrain` (by id, which
+survives a rename) or `@org/acme.docBrain` (your active organization). A
+rooted address walks only that rung and never falls
 through: nothing serving there is `TASK_NOT_REGISTERED` naming that one rung.
-A bare address walks the ladder (`@spec`, `@me`, your teams in team order,
-`@public`). There is no per-call `team` option: write the root instead. A
-`:<version>` suffix (`acme.docBrain:12`) and `@org/` parse but are refused as
-not yet supported.
+A bare address is resolved rung by rung, in order: `@me`, your teams in team
+order, `@org`, `@public`. On each rung, your run there answers as it is (on
+`@me`, a pipeline you sent included); if you have none there, that rung's
+publication starts one. A later rung is looked at only when an earlier one has
+neither, so your `@me` publication starts even while you have a live run on a
+team rung. There is no per-call `team` option: write the root instead.
+
+A `:<version>` suffix (`acme.docBrain:12`) asks for that published version,
+and a run of that version always answers it: a pipeline you sent (your Play
+run included) never answers a call that names a version, and is left as it is
+for your calls that name none.
 
 An address without a source (`acme.docBrain`) means the pipe's **default
 source**: the `source` of the version the rung publishes, or its one marked
@@ -147,23 +207,30 @@ starts it. Another source that is running answers only when you name it
 (`acme.docBrain.chat_1`), and the same holds when you monitor or look up a
 run by name. A pipe with several sources and no default needs the source
 named: several live sources are refused with `TASK_SOURCE_REQUIRED`, which
-lists them. Your own Play'd `@spec` runs keep no default, so there one live
-run answers a source-less address and several need the source named. An API
+lists them. A pipeline you sent has no publication and so no default: one live
+run of it answers a source-less address, and several need the source named. An API
 key scoped to a source other than the default reaches its run only by the
 full address: the source-less address means the default, which is outside
 the key's scope, and is refused.
 
 ## Calls from other systems
 
-A webhook caller (Stripe, GitHub, a CI job) authenticates the same way as the
-SDK: with an `rr_` API key in the `Authorization` header, never in the URL. Post
-to `/webhook/<address>` (or `/task/data/<address>`):
+A webhook caller that can set a request header (a CI job, script, n8n, or
+partner system) authenticates the same way as the SDK: with an `rr_` API key in
+the `Authorization` header, never in the URL. Post to `/webhook/<address>` (or
+`/task/data/<address>`):
 
 ```bash
 curl -X POST "https://your-server/webhook/acme.docBrain.parsePDF" \
   -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
   -F "file=@document.pdf"
 ```
+
+A native provider webhook that cannot add a custom `Authorization` header (such
+as Stripe or GitHub, which sign requests with their own secret) needs an HTTPS
+relay (or n8n/Zapier) that verifies the provider's signature, adds the
+endpoint-scoped key, and forwards the request; the server does not check
+provider signatures.
 
 The query string sets the pipeline's public parameters, each value converted
 to the type the parameter declares, a repeated key making a list; see
@@ -227,7 +294,7 @@ sensitive:
 | --- | --- |
 | `summary` | `apaevt_status_update`: the periodic full task status |
 | `task` | `apaevt_task`: start, stop and state changes |
-| `flow` | `apaevt_flow`: the per-component trace; only for a run started with a `pipelineTraceLevel` other than `none` |
+| `flow` | `apaevt_flow`: the per-component trace; only for a run started, or a request sent, with a `pipelineTraceLevel` other than `none` |
 | `output` | console output from the task |
 | `sse` | `apaevt_sse`: progress messages from nodes, such as an agent's steps |
 | `detail` | per-object processing events (`apaevt_status_*`) |
@@ -252,7 +319,7 @@ ends (the `TaskEvent` union). Each `begin` and `end` carries `name`,
 `projectId`, `source` and `controlId`, the control it is about (the
 `TaskEvent` union does not declare `controlId`; read it from the body). Key
 the list by `controlId`: several controls of one `projectId` + `source` can
-run at once (each person's development run, a team's deployed run), so those
+run at once (each person's own run, a team's deployed run), so those
 two name a pipeline, not a control. Add the entry on `begin` and drop the one
 whose `controlId` an `end` names, whatever its `reason`, if it has one (such
 as `'user'`, `'ttl'`, or `'restart'` when a restart moved the control off its
@@ -267,7 +334,10 @@ the `task` monitor and add it again, which sends a new snapshot
 ## Validate before you run
 
 `validate({ pipeline, source? })` checks a pipeline config server-side without
-starting it and returns errors and warnings — cheap insurance before `use()`.
+starting it and returns errors and warnings — cheap insurance before `use()`. Its
+`credentials` lists each node that takes a connection and whether the name it gives
+finds one you may use; see
+[Connections](/clients/typescript/credentials#before-a-run-validation).
 
 ## Stop with `terminate()`
 
@@ -278,9 +348,10 @@ without a `ttl` run until terminated.
 
 `getServices()` returns lightweight **summaries** of every service the server
 supports (plus a deduplicated icon table and the server version). A summary says
-what its node needs to run: `credentials` (the credential type of the connection
-it runs on) or, for a node without one, `secrets` (the settings of its own config
-that hold a secret), so the list alone tells which nodes need a credential. For a
+what its node needs to run: `credentials` (the type of the connection it runs on,
+which its config names, and the `when` under which it takes one) or, for a node
+without one, `secrets` (the settings of its own config that hold a secret), so the
+list alone tells which nodes need a connection. For a
 full definition — the resolved `properties` (every leaf with its stored `path`)
 and the `params` descriptors included — fetch one by name with
 `getService(name)`, which returns a `ServiceDefinition` and **throws** on failure

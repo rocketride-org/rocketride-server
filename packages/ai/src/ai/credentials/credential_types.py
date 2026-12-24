@@ -37,8 +37,9 @@ A resolved type holds:
 - ``type``: its name. ``label`` and ``description``: text for people.
 - ``properties``: the connection's fields, expanded (``name``, ``path``,
   ``type``, ``title``, ``secret``, ``required``, ``format``, ``trim`` ...), in
-  declaration order. A field at ``scopes`` (an array of text items) makes the
-  type one with scopes: what a connection allows (empty allows nothing).
+  declaration order. None is at ``scopes``: what a connection allows is kept
+  beside its fields, by the node settings the type's services scope
+  (``ai.modules.task.connection_scopes``).
 - ``oneOf``: two or more groups of the type's fields, no field in two
   (``[["user"], ["token"]]``): a connection holds exactly one group, every
   field of it non-empty.
@@ -58,11 +59,10 @@ from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Opti
 #: A type's name, as a node's block names it.
 TYPE_NAME = re.compile(r'[a-z0-9_]{1,64}')
 
-#: The top-level field that holds what a connection allows.
-SCOPES_FIELD = 'scopes'
+#: The name no field of a connection's form may have: what a connection allows is kept beside its fields.
+RESERVED_FIELD = 'scopes'
 
-#: The types whose connections log in to a database (its wire protocol is the type's name): a connection's
-#: scopes list holds its tiers, read and write, beside the databases it may log in to.
+#: The types whose connections log in to a database (its wire protocol is the type's name).
 LOGIN_TYPES: FrozenSet[str] = frozenset({'postgres', 'mysql', 'mariadb'})
 
 #: A field whose value is many lines (a PEM key or certificate, a service account's JSON): kept exactly as given.
@@ -113,11 +113,12 @@ class CredentialType:
             account's JSON) and one declaring ``"trim": false`` (a password).
         one_of: The groups of fields a connection holds exactly one of
             (``oneOf``), each by short name; empty when it has none.
-        scoped: Whether a connection of this type holds scopes (a top-level
-            field at ``scopes``): what it allows.
         defaults: The value each field declaring a ``default`` takes when
             none is entered, by short name: what the form fills in, so a
             saved value equal to it was not chosen.
+        unsending: The plain fields declaring ``"sending": false``: they
+            decide nothing about where a key goes or how safely (a database
+            connection's "May write"), so changing one needs no key again.
     """
 
     name: str
@@ -128,8 +129,8 @@ class CredentialType:
     required: FrozenSet[str] = frozenset()
     untrimmed: FrozenSet[str] = frozenset()
     one_of: Tuple[Tuple[str, ...], ...] = ()
-    scoped: bool = False
     defaults: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}), hash=False)
+    unsending: FrozenSet[str] = frozenset()
 
 
 def trimmed_fields(ctype: Optional[CredentialType], values: Mapping[str, Any]) -> Dict[str, Any]:
@@ -160,11 +161,14 @@ def trimmed_fields(ctype: Optional[CredentialType], values: Mapping[str, Any]) -
 
 def sending_fields(ctype: CredentialType) -> FrozenSet[str]:
     """
-    The fields a change to which needs the key entered again: every non-secret field of the form but ``scopes``.
+    The fields a change to which needs the key entered again: every non-secret field of the form but those declaring ``"sending": false``.
 
-    A connection update that changes any non-secret field other than the
-    name and the scopes list needs the key entered again: the node reads
-    every field beside the key, so any of them may decide where the key goes.
+    A connection update that changes any of them needs the key entered
+    again: the node reads every field beside the key, so any of them may
+    decide where the key goes. A field the type declares ``"sending":
+    false`` decides nothing of that (a database connection's "May write",
+    which says only whether a node is handed the write login). The name and
+    what the connection allows are not fields.
 
     Args:
         ctype: The credential type.
@@ -172,21 +176,7 @@ def sending_fields(ctype: CredentialType) -> FrozenSet[str]:
     Returns:
         The fields' short names.
     """
-    return frozenset(name for name in ctype.fields if name not in ctype.secret and name != SCOPES_FIELD)
-
-
-def allowed_scopes(ctype: CredentialType, scopes: Iterable[str]) -> FrozenSet[str]:
-    """
-    What a connection of a type allows: its scopes for a type that has them, nothing for one that has none.
-
-    Args:
-        ctype: The connection's type.
-        scopes: The connection's scopes (``AccountRef.scopes``).
-
-    Returns:
-        The names and targets it allows.
-    """
-    return frozenset(scopes) if ctype.scoped else frozenset()
+    return frozenset(name for name in ctype.fields if name not in ctype.secret and name not in ctype.unsending)
 
 
 def held_fields(values: Mapping[str, Any]) -> FrozenSet[str]:
@@ -319,7 +309,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     if schema.get('type', name) != name:
         raise CredentialTypeError(f'{where} names itself {schema.get("type")!r}')
 
-    # Step 2: its top-level fields: secret, required, kept exactly, and the scopes field
+    # Step 2: its top-level fields: secret, required, kept exactly; none at scopes
     properties = schema.get('properties')
     if not isinstance(properties, list) or not properties:
         raise CredentialTypeError(f"{where}: properties lists the connection's fields")
@@ -327,8 +317,8 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     secret: Set[str] = set()
     required: Set[str] = set()
     untrimmed: Set[str] = set()
+    unsending: Set[str] = set()
     defaults: Dict[str, Any] = {}
-    scoped = False
     for prop in properties:
         if not isinstance(prop, Mapping):
             raise CredentialTypeError(f'{where}: properties lists the expanded fields as objects')
@@ -346,17 +336,12 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
             untrimmed.add(short)
         if 'default' in prop:
             defaults[short] = prop['default']
-        if prop.get('path') == SCOPES_FIELD:
-            # What a connection allows, a list of names, as the server saves it
-            item = prop.get('item')
-            if prop.get('type') != 'array' or (
-                'item' in prop and (not isinstance(item, Mapping) or item.get('type') != 'string')
-            ):
-                raise CredentialTypeError(
-                    f'{where}: its scopes field is a list of names ("type": "array" of "string" items), '
-                    'where a connection lists what it allows'
-                )
-            scoped = True
+        if prop.get('sending') is False and prop.get('secret') is not True:
+            unsending.add(short)
+        if prop.get('path') == RESERVED_FIELD:
+            raise CredentialTypeError(
+                f'{where}: scopes is no field of a connection: what a connection allows is kept beside its fields'
+            )
 
     # Step 3: the groups of fields a connection holds exactly one of
     one_of = _one_of(schema['oneOf'], where, tuple(fields), frozenset(required)) if 'oneOf' in schema else ()
@@ -370,8 +355,8 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         required=frozenset(required),
         untrimmed=frozenset(untrimmed),
         one_of=one_of,
-        scoped=scoped,
         defaults=MappingProxyType(defaults),
+        unsending=frozenset(unsending),
     )
 
 

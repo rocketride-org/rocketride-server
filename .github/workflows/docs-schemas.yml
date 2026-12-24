@@ -39,6 +39,7 @@ on:
       - 'nodes/src/nodes/**/README.md'
       - 'nodes/src/nodes/**/services*.json'
       - 'scripts/validate-node-readme.py'
+      - 'scripts/gen-node-profiles.py'
       - 'scripts/validate-client-docs.py'
       - 'scripts/validate-cli-docs.py'
       - 'scripts/cli-command-tree.js'
@@ -46,6 +47,7 @@ on:
       - 'packages/client-typescript/src/**'
       - 'packages/client-common/**'
       - 'tests/test_validate_node_readme.py'
+      - 'tests/test_gen_node_profiles.py'
       - 'tests/test_validate_cli_docs.py'
       - 'tests/test_mcp_install_links.py'
       - 'pnpm-lock.yaml'
@@ -80,7 +82,7 @@ jobs:
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Install validator test dependencies

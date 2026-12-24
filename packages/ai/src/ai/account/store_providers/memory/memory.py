@@ -38,6 +38,9 @@ class MemoryStore(IStore):
     data is not persisted across instances.
     """
 
+    atomic_conditional_writes = True
+    atomic_conditional_delete = True
+
     def __init__(self) -> None:
         super().__init__('memory://')
         self._files: dict[str, str] = {}
@@ -46,6 +49,11 @@ class MemoryStore(IStore):
     async def write_file(self, filename: str, data: str) -> None:
         filename = _check_path(filename)
         self._files[filename] = data
+        self._versions[filename] = self._versions.get(filename, 0) + 1
+
+    async def append_file(self, filename: str, data: str) -> None:
+        filename = _check_path(filename)
+        self._files[filename] = self._files.get(filename, '') + data
         self._versions[filename] = self._versions.get(filename, 0) + 1
 
     async def read_file(self, filename: str) -> str:

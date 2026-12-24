@@ -2,6 +2,7 @@
 	"title": "File System",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_filesystem://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -79,7 +80,8 @@
 			"type": "array",
 			"optional": true,
 			"minItems": 0,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["filesystem.whitelistPattern"]
 			}

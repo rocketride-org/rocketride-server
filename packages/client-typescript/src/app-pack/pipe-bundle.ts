@@ -46,6 +46,7 @@ import { refuseUnsafeIntegers } from '../client/json-integers.js';
 import { defaultStoreBlock, normalizePosixPath, pipeReadmeStub, pipeStoreFiles, validateStoreBlock } from '../client/pipe-store.js';
 import type { PipeStoreBlock } from '../client/pipe-store.js';
 import { PIPELINE_FORMAT_SCHEMA } from '../client/types/pipeline.js';
+import { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
 import { MAX_ICON_BYTES, MAX_README_IMAGE_BYTES } from './scan.js';
 
 // =============================================================================
@@ -83,6 +84,12 @@ export interface CreatedPipe {
 /** The readme cap (a store page, not a book). */
 export const MAX_PIPE_README_BYTES = 1024 * 1024;
 
+/** Maximum zip entries in a pipe bundle (matches server `_ZIP_MAX_FILES`). */
+export const MAX_PIPE_BUNDLE_FILES = 2000;
+
+/** Maximum total unpacked bytes in a pipe bundle (matches server `_ZIP_MAX_UNPACKED`). */
+export const MAX_PIPE_BUNDLE_BYTES = 100 * 1024 * 1024;
+
 /** Fixed entry timestamp: two packs of one pipe hash the same. */
 const ZIP_EPOCH = new Date(1980, 0, 1, 0, 0, 0);
 
@@ -106,20 +113,49 @@ const PIPE_ID_RE = /^[A-Za-z0-9_-]+$/;
  * @param pipeDir - The pipe file's directory.
  * @param rel - The path relative to it (posix).
  * @param cap - The role's byte cap (readme, icon, or any referenced file).
+ * @param remaining - Remaining unpacked-byte budget for the bundle, if enforced.
  * @returns The bytes.
- * @throws Error naming the path when it is missing, not a file, outside, or over its cap.
+ * @throws Error naming the path when it is missing, not a file, outside, or over its cap (or the bundle's unpacked-byte cap).
  */
-function readContained(pipeDir: string, rel: string, cap: number): Buffer {
+function readContained(pipeDir: string, rel: string, cap: number, remaining?: number): Buffer {
 	if (rel.split('/')[0] === '..') throw new Error(`${rel} resolves outside the pipe file's directory`);
+	if (isEnvFile(rel)) throw new Error(envFileRefusal(rel));
 	const root = fs.realpathSync(pipeDir);
 	const abs = path.join(pipeDir, ...rel.split('/'));
 	if (!fs.existsSync(abs)) throw new Error(`${rel} does not exist beside the pipe`);
 	const real = fs.realpathSync(abs);
 	if (!real.startsWith(root + path.sep)) throw new Error(`${rel} resolves outside the pipe file's directory`);
+	const realRel = path.relative(root, real).split(path.sep).join('/');
+	if (isEnvFile(realRel)) throw new Error(envFileRefusal(realRel));
 	const stat = fs.statSync(real);
 	if (!stat.isFile()) throw new Error(`${rel} is not a file`);
 	if (stat.size > cap) throw new Error(`${rel} exceeds ${cap} bytes`);
-	return fs.readFileSync(real);
+	if (remaining !== undefined && stat.size > remaining) throw new Error(`pipe bundle exceeds the ${MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit`);
+	const data = fs.readFileSync(real);
+	const npmrcName = isNpmrcFile(realRel) ? realRel : isNpmrcFile(rel) ? rel : undefined;
+	if (npmrcName !== undefined && npmrcHoldsToken(data)) throw new Error(npmrcTokenRefusal(npmrcName));
+	return data;
+}
+
+/**
+ * The README as text, refused by name when it is not UTF-8. The three packers
+ * (this one, Python's and the web editor's) refuse the same bytes with the
+ * same sentence. A NUL is valid UTF-8 and never text: it is what UTF-16 looks
+ * like when read as UTF-8. One leading byte-order mark is dropped, so a
+ * `[label]: path` on the first line still counts as a reference.
+ *
+ * @param rel - The path relative to the pipe file's directory, for the error.
+ * @param data - The file's bytes.
+ * @returns The text.
+ * @throws Error when the bytes are not UTF-8 text.
+ */
+function readmeTextOf(rel: string, data: Buffer): string {
+	try {
+		if (!data.includes(0)) return new TextDecoder('utf-8', { fatal: true }).decode(data);
+	} catch {
+		// Not UTF-8: refused below, by name
+	}
+	throw new Error(`${rel} is not UTF-8 text: save it as UTF-8 and deploy again`);
 }
 
 // =============================================================================
@@ -159,7 +195,8 @@ function addedStoreBlock(pipeDir: string): PipeStoreBlock {
  * @returns The pipeline dict, the store block, the zip, and any warnings.
  * @throws Error when the path is not a `.pipe`, the JSON is invalid, the
  *   store block is invalid, a declared or referenced file is missing or
- *   resolves outside the pipe's directory, or a cap is breached.
+ *   resolves outside the pipe's directory, the README is not UTF-8 text, or
+ *   a cap is breached.
  */
 export function packPipe(pipePath: string): PackedPipe {
 	// Step 1: the pipe, parsed (the artifact the server snapshots)
@@ -168,9 +205,10 @@ export function packPipe(pipePath: string): PackedPipe {
 	if (!fs.existsSync(pipePath) || !fs.statSync(pipePath).isFile()) throw new Error(`${pipePath} does not exist`);
 	const pipeDir = path.dirname(pipePath);
 	const pipeBytes = fs.readFileSync(pipePath);
-	const pipeText = pipeBytes.toString('utf8');
+	let pipeText: string;
 	let parsed: unknown;
 	try {
+		pipeText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(pipeBytes);
 		parsed = JSON.parse(pipeText);
 	} catch (err) {
 		throw new Error(`${base} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
@@ -198,18 +236,37 @@ export function packPipe(pipePath: string): PackedPipe {
 	const warnings: string[] = [];
 	if (!store.readme) warnings.push('store.readme is not declared, so the listing has no page');
 
-	// Step 3: the declared files, each under its cap (checked before the read)
+	// Step 3: the declared files, each under its cap (checked before the read),
+	// while enforcing the deploy door's whole-bundle entry and unpacked-byte caps
+	let totalBytes = packedBytes.length;
+	if (totalBytes > MAX_PIPE_BUNDLE_BYTES) throw new Error(`pipe bundle exceeds the ${MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit`);
 	const entries = new Map<string, Buffer>();
+	const stage = (rel: string, cap: number): Buffer => {
+		const existing = entries.get(rel);
+		if (existing === undefined && 1 + entries.size >= MAX_PIPE_BUNDLE_FILES) {
+			throw new Error(`pipe bundle contains too many files (> ${MAX_PIPE_BUNDLE_FILES})`);
+		}
+		const prevSize = existing?.length ?? 0;
+		const remaining = MAX_PIPE_BUNDLE_BYTES - (totalBytes - prevSize);
+		const bytes = readContained(pipeDir, rel, cap, remaining);
+		const newTotal = totalBytes - prevSize + bytes.length;
+		if (newTotal > MAX_PIPE_BUNDLE_BYTES) {
+			throw new Error(`pipe bundle exceeds the ${MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit`);
+		}
+		entries.set(rel, bytes);
+		totalBytes = newTotal;
+		return bytes;
+	};
+
 	const readmeRel = store.readme ? normalizePosixPath(store.readme) : null;
 	let readmeText: string | null = null;
 	if (readmeRel) {
-		const readme = readContained(pipeDir, readmeRel, MAX_PIPE_README_BYTES);
-		entries.set(readmeRel, readme);
-		readmeText = readme.toString('utf8');
+		const readme = stage(readmeRel, MAX_PIPE_README_BYTES);
+		readmeText = readmeTextOf(readmeRel, readme);
 	}
 	if (store.icon) {
 		const iconRel = normalizePosixPath(store.icon);
-		entries.set(iconRel, readContained(pipeDir, iconRel, MAX_ICON_BYTES));
+		stage(iconRel, MAX_ICON_BYTES);
 	}
 
 	// Step 4: the README's references, resolved against the README and laid
@@ -219,12 +276,14 @@ export function packPipe(pipePath: string): PackedPipe {
 	for (const rel of pipeStoreFiles(store, readmeText, readmeRel).referenced) {
 		if (entries.has(rel) || rel === base) continue;
 		if (rel.endsWith('.pipe') && !rel.includes('/')) throw new Error(`${rel} is another pipeline at the root: a README may not reference a sibling .pipe`);
-		entries.set(rel, readContained(pipeDir, rel, MAX_README_IMAGE_BYTES));
+		stage(rel, MAX_README_IMAGE_BYTES);
 	}
 
 	// Step 5: the zip — pipe first, then code-point order (the Python
-	// packer's `sorted()`), fixed timestamps: identical bytes on every pack
-	const zip = new AdmZip();
+	// packer's `sorted()`), fixed timestamps: identical bytes on every pack.
+	// Without `noSort` the library writes the entries in the computer's own
+	// language order, whatever order they were added in
+	const zip = new AdmZip(undefined, { noSort: true });
 	const files: string[] = [];
 	const add = (rel: string, bytes: Buffer): void => {
 		zip.addFile(rel, bytes);
@@ -233,7 +292,8 @@ export function packPipe(pipePath: string): PackedPipe {
 		files.push(rel);
 	};
 	add(base, packedBytes);
-	for (const rel of [...entries.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) add(rel, entries.get(rel) as Buffer);
+	// `<` compares UTF-16 units, which puts an emoji before U+FF5E; the bytes of UTF-8 sort by code point
+	for (const rel of [...entries.keys()].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) add(rel, entries.get(rel) as Buffer);
 	return { pipeline, store, files, data: new Uint8Array(zip.toBuffer()), warnings };
 }
 

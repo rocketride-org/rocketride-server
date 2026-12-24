@@ -45,6 +45,7 @@ import * as path from 'path';
 import { spawn, execSync } from 'child_process';
 import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
+import { AuthenticationException } from '../../client/exceptions/index';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/constants';
 import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
@@ -146,8 +147,8 @@ export function openBrowser(url: string): void {
  * light/dark setting onto these palettes — the web app's own default.
  */
 export const CALLBACK_PALETTES = {
-	dark: { bg: '#080808', paper: '#161616', text: '#ffffff', muted: 'rgba(255,255,255,0.40)', border: 'rgba(255,255,255,0.08)', buttonBg: '#00b9ec', buttonFg: '#ffffff', success: '#229954', error: '#f44336' },
-	light: { bg: '#f0efe9', paper: '#e8e7e1', text: '#0a0a0a', muted: 'rgba(10,10,10,0.62)', border: 'rgba(0,0,0,0.15)', buttonBg: '#00a3d9', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
+	dark: { bg: '#080808', paper: '#161616', text: '#ffffff', muted: 'rgba(255,255,255,0.60)', border: 'rgba(255,255,255,0.09)', buttonBg: '#00b9ec', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
+	light: { bg: '#f0efe9', paper: '#e8e7e1', text: '#0a0a0a', muted: 'rgba(10,10,10,0.62)', border: 'rgba(10,10,10,0.08)', buttonBg: '#00a3d9', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
 } as const;
 
 /** The web app's font stack (the themes' --rr-font-family). */
@@ -399,7 +400,7 @@ interface LoginResult {
  * @param forDeploy - Target the ROCKETRIDE_DEPLOY_* pair instead of dev.
  * @returns The validated pair, or null when the flow could not complete.
  */
-async function runLogin(options: ConnectionOptions, out: Output, forDeploy: boolean): Promise<LoginResult | null> {
+async function runLogin(options: ConnectionOptions, out: Output, forDeploy: boolean, ignoreApikey = false): Promise<LoginResult | null> {
 	const envUriKey = forDeploy ? ENV_DEPLOY_URI : ENV_DEV_URI;
 	const uri = await resolveServerUri(options, out, envUriKey);
 	if (!uri) {
@@ -416,7 +417,7 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 	out.line(`Server ${info.version || '(unknown version)'} — ${isSaas ? 'saas' : 'oss'} mode.`);
 
 	// step: obtain a credential
-	let apikey = typeof options.apikey === 'string' ? options.apikey : '';
+	let apikey = ignoreApikey ? '' : typeof options.apikey === 'string' ? options.apikey : '';
 	if (!apikey) {
 		if (isSaas && DEFAULT_ZITADEL_URL && DEFAULT_CLI_CLIENT_ID) {
 			apikey = await signInSaas(uri, out);
@@ -617,6 +618,7 @@ pair unless --no-deploy.`,
 				let uri = process.env[ENV_DEV_URI] || '';
 				let apikey = process.env[ENV_DEV_APIKEY] || '';
 				let haveCredentials = false;
+				let credentialsRejected = false;
 				if ((uri && apikey) || (typeof options.uri === 'string' && options.uri && typeof options.apikey === 'string' && options.apikey)) {
 					uri = (typeof options.uri === 'string' && options.uri) || uri;
 					apikey = (typeof options.apikey === 'string' && options.apikey) || apikey;
@@ -625,8 +627,14 @@ pair unless --no-deploy.`,
 						await probeClient.disconnect().catch(() => {});
 						haveCredentials = true;
 						out.line(`Using existing credentials for ${uri}.`);
-					} catch {
-						out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+					} catch (err) {
+						if (err instanceof AuthenticationException) {
+							credentialsRejected = true;
+							out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+						} else {
+							const msg = err instanceof Error ? err.message : String(err);
+							out.line(`Could not reach ${uri} (${msg}) — signing in again.`);
+						}
 					}
 				}
 				// step: a reused pair given as flags or exported in the shell is saved only into a
@@ -642,7 +650,7 @@ pair unless --no-deploy.`,
 					}
 				}
 				if (!haveCredentials) {
-					const login = await runLogin(options, out, false);
+					const login = await runLogin(options, out, false, credentialsRejected);
 					if (!login) return 1;
 					uri = login.uri;
 					apikey = login.apikey;

@@ -57,6 +57,7 @@ __all__ = [
     'Outbound',
     'OutboundSettingError',
     'PROXY_VARIABLE',
+    'carries_userinfo',
     'current',
     'httpx_kwargs',
     'normalize_environment',
@@ -115,6 +116,40 @@ class Outbound:
             return self.proxy
         scheme, rest = self.proxy.split('://', 1)
         return f'{scheme}://{self.proxy_auth}@{rest}'
+
+
+def carries_userinfo(value: str, *, schemeless: bool = True) -> bool:
+    """
+    Whether any URL in ``value`` may carry userinfo (``user:password@``).
+
+    Each item (the value split on whitespace and on commas, a uv ``name=``
+    prefix taken off) counts when the text after its ``://``, or, with
+    ``schemeless``, the whole item when it names no scheme (a proxy or a URL
+    field), holds an ``@`` ANYWHERE. A password may hold a raw ``/``, ``?`` or
+    ``#`` that a lenient parser reads past (``http://u:p/a?b#c@host/``), so an
+    authority cannot be cut at the first of them, and an ``@`` in a path cannot
+    be told from one ending userinfo. A path that needs one writes it ``%40``.
+
+    Args:
+        value: Text holding one URL, or several.
+        schemeless: Count an item without ``://`` too (URL-valued environment
+            variables or fields declared ``"format": "url"``); False for other
+            values, which may hold an ``@`` that is not a URL's (such as an
+            email address).
+
+    Returns:
+        True when an item holds an ``@`` after its scheme.
+    """
+    for item in value.replace(',', ' ').split():
+        # Step 1: a uv 'name=' prefix, when the item starts with one (a name holds no ':' or '/')
+        name, equals, rest = item.partition('=')
+        if equals and name and not any(stop in name for stop in ':/@'):
+            item = rest
+        # Step 2: the text after the scheme, or the whole item without one
+        scheme, separator, after = item.partition('://')
+        if '@' in (after if separator else scheme if schemeless else ''):
+            return True
+    return False
 
 
 # =============================================================================

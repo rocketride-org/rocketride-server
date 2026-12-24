@@ -34,6 +34,12 @@ if str(_NODES_SRC) not in sys.path:
 _SERVICES_JSON = _NODES_SRC / 'nodes' / 'tool_google_workspace' / 'services.drive.json'
 
 
+def _services_json() -> dict:
+    """The service's services file as the product reads it: JSON with ``//`` comment lines."""
+    lines = _SERVICES_JSON.read_text(encoding='utf-8').splitlines()
+    return json.loads('\n'.join(line for line in lines if not line.strip().startswith('//')))
+
+
 def _require_str(args, key, *, tool_name=''):
     value = args.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -200,17 +206,22 @@ class FakeDrive:
 def _make(cfg=None, results=None, account_domain=None):
     """Build an IInstance wired to a FakeDrive and a real resolved GoogleAccess."""
     inst = drive_iinstance.IInstance()
-    access = ga.resolve_google_access(cfg or {'access': 'write'}, ga.DRIVE)
+    access = ga.resolve_google_access(cfg or {'driveAccess': 'write'}, ga.DRIVE)
     service = FakeDrive(results or {})
     # The control serves the service of a tier; the binding resolved its access once
     inst.IGlobal = types.SimpleNamespace(
-        service=service, service_for=lambda tier: service, account_domain=account_domain
+        service=service,
+        service_for=lambda tier: service,
+        renew=lambda server: None,
+        server=None,
+        credential=None,
+        account_domain=account_domain,
     )
     inst.__dict__['_google_access'] = access
     return inst
 
 
-_WRITE_FLAGS = {'access': 'write', 'allowPublicSharing': True, 'allowHardDelete': True}
+_WRITE_FLAGS = {'driveAccess': 'write', 'allowPublicSharing': True, 'allowHardDelete': True}
 
 
 # ---------------------------------------------------------------------------
@@ -226,13 +237,13 @@ def test_default_tier_is_write():
 
 
 def test_readonly_tier_no_write():
-    access = ga.resolve_google_access({'access': 'readonly'}, ga.DRIVE)
+    access = ga.resolve_google_access({'driveAccess': 'readonly'}, ga.DRIVE)
     assert access.can_write is False
 
 
 def test_flag_misconfig_string_raises():
     with pytest.raises(ga.GoogleAccessError):
-        ga.resolve_google_access({'access': 'write', 'allowPublicSharing': 'true'}, ga.DRIVE)
+        ga.resolve_google_access({'driveAccess': 'write', 'allowPublicSharing': 'true'}, ga.DRIVE)
 
 
 # ---------------------------------------------------------------------------
@@ -511,7 +522,7 @@ def test_file_update_requires_a_field_to_change():
 
 def test_permission_list():
     inst = _make(
-        cfg={'access': 'readonly'},
+        cfg={'driveAccess': 'readonly'},
         results={'list': {'permissions': [{'id': 'p1', 'type': 'user', 'role': 'writer'}]}},
     )
     out = inst.permission_list({'fileId': 'f1'})
@@ -585,7 +596,7 @@ _WRITE_METHODS = [
 
 @pytest.mark.parametrize('method,args', _WRITE_METHODS)
 def test_readonly_denies_all_writes(method, args):
-    inst = _make(cfg={'access': 'readonly'})
+    inst = _make(cfg={'driveAccess': 'readonly'})
     with pytest.raises(ga.GoogleAccessError):
         getattr(inst, method)(dict(args))
 
@@ -602,45 +613,45 @@ def _perm_inst(cfg, account_domain):
 
 
 def test_share_anyone_gated_when_flag_off():
-    inst = _perm_inst({'access': 'write'}, 'acme.com')
+    inst = _perm_inst({'driveAccess': 'write'}, 'acme.com')
     with pytest.raises(ga.GoogleAccessError) as exc:
         inst.permission_create({'fileId': 'f1', 'type': 'anyone', 'role': 'reader'})
     assert 'allowPublicSharing' in str(exc.value)
 
 
 def test_share_internal_user_passes_flag_off():
-    inst = _perm_inst({'access': 'write'}, 'acme.com')
+    inst = _perm_inst({'driveAccess': 'write'}, 'acme.com')
     inst.permission_create({'fileId': 'f1', 'type': 'user', 'role': 'reader', 'emailAddress': 'bob@acme.com'})
     assert inst.IGlobal.service.call_for('create') is not None
 
 
 def test_share_external_user_gated_flag_off():
-    inst = _perm_inst({'access': 'write'}, 'acme.com')
+    inst = _perm_inst({'driveAccess': 'write'}, 'acme.com')
     with pytest.raises(ga.GoogleAccessError) as exc:
         inst.permission_create({'fileId': 'f1', 'type': 'user', 'role': 'reader', 'emailAddress': 'eve@evil.com'})
     assert 'allowPublicSharing' in str(exc.value)
 
 
 def test_share_domain_same_passes_flag_off():
-    inst = _perm_inst({'access': 'write'}, 'acme.com')
+    inst = _perm_inst({'driveAccess': 'write'}, 'acme.com')
     inst.permission_create({'fileId': 'f1', 'type': 'domain', 'role': 'reader', 'domain': 'acme.com'})
     assert inst.IGlobal.service.call_for('create') is not None
 
 
 def test_share_domain_other_gated_flag_off():
-    inst = _perm_inst({'access': 'write'}, 'acme.com')
+    inst = _perm_inst({'driveAccess': 'write'}, 'acme.com')
     with pytest.raises(ga.GoogleAccessError):
         inst.permission_create({'fileId': 'f1', 'type': 'domain', 'role': 'reader', 'domain': 'other.com'})
 
 
 def test_share_unknown_domain_anyone_and_domain_gated_user_passes():
-    inst = _perm_inst({'access': 'write'}, None)  # UNKNOWN account domain
+    inst = _perm_inst({'driveAccess': 'write'}, None)  # UNKNOWN account domain
     with pytest.raises(ga.GoogleAccessError):
         inst.permission_create({'fileId': 'f1', 'type': 'anyone', 'role': 'reader'})
-    inst2 = _perm_inst({'access': 'write'}, None)
+    inst2 = _perm_inst({'driveAccess': 'write'}, None)
     with pytest.raises(ga.GoogleAccessError):
         inst2.permission_create({'fileId': 'f1', 'type': 'domain', 'role': 'reader', 'domain': 'anything.com'})
-    inst3 = _perm_inst({'access': 'write'}, None)
+    inst3 = _perm_inst({'driveAccess': 'write'}, None)
     inst3.permission_create({'fileId': 'f1', 'type': 'user', 'role': 'reader', 'emailAddress': 'x@whoever.com'})
     assert inst3.IGlobal.service.call_for('create') is not None
 
@@ -671,7 +682,7 @@ def test_share_user_requires_email():
 
 
 def test_file_delete_gated_when_flag_off():
-    inst = _make(cfg={'access': 'write'})
+    inst = _make(cfg={'driveAccess': 'write'})
     with pytest.raises(ga.GoogleAccessError) as exc:
         inst.file_delete({'fileId': 'f1'})
     assert 'allowHardDelete' in str(exc.value)
@@ -685,7 +696,7 @@ def test_file_delete_passes_with_flag_on():
 
 
 def test_file_trash_passes_at_write_without_flag():
-    inst = _make(cfg={'access': 'write'}, results={'update': {'id': 'f1', 'trashed': True}})
+    inst = _make(cfg={'driveAccess': 'write'}, results={'update': {'id': 'f1', 'trashed': True}})
     out = inst.file_trash({'fileId': 'f1'})
     assert out['trashed'] is True
 
@@ -695,35 +706,30 @@ def test_file_trash_passes_at_write_without_flag():
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_account_domain_service_admin_email():
-    assert drive_client.resolve_account_domain('service', {'adminEmail': 'admin@Acme.com'}) == 'acme.com'
+def _signed_in(**claims):
+    """A sign-in as the server serves it, with the account claims given."""
+    from nodes.core.signin import SignIn
 
-
-def test_resolve_account_domain_service_no_admin_is_none():
-    assert drive_client.resolve_account_domain('service', {}) is None
+    return SignIn('google', {'fields': {'grant': json.dumps({'access_token': 'token', **claims})}})
 
 
 def test_resolve_account_domain_treats_consumer_domains_as_unknown():
     # A personal account is not an organisation: gmail.com must never become
     # the "own domain" that waves through grants to other consumer addresses.
-    token = json.dumps({'email': 'someone@gmail.com'})
-    assert drive_client.resolve_account_domain('user', {'userAuth': token}) is None
-    assert drive_client.resolve_account_domain('service', {'adminEmail': 'x@googlemail.com'}) is None
+    assert drive_client.resolve_account_domain(_signed_in(email='someone@gmail.com')) is None
+    assert drive_client.resolve_account_domain(_signed_in(email='x@googlemail.com')) is None
 
 
-def test_resolve_account_domain_user_hd_claim():
-    token = json.dumps({'scope': 'x', 'hd': 'Corp.com'})
-    assert drive_client.resolve_account_domain('user', {'userAuth': token}) == 'corp.com'
+def test_resolve_account_domain_hd_claim():
+    assert drive_client.resolve_account_domain(_signed_in(scope='x', hd='Corp.com')) == 'corp.com'
 
 
-def test_resolve_account_domain_user_email_claim():
-    token = json.dumps({'email': 'me@team.io'})
-    assert drive_client.resolve_account_domain('user', {'userAuth': token}) == 'team.io'
+def test_resolve_account_domain_email_claim():
+    assert drive_client.resolve_account_domain(_signed_in(email='me@team.io')) == 'team.io'
 
 
-def test_resolve_account_domain_user_no_claim_is_none():
-    token = json.dumps({'access_token': 'abc'})
-    assert drive_client.resolve_account_domain('user', {'userAuth': token}) is None
+def test_resolve_account_domain_no_claim_is_none():
+    assert drive_client.resolve_account_domain(_signed_in()) is None
 
 
 # ---------------------------------------------------------------------------
@@ -775,7 +781,7 @@ def test_execute_maps_403_to_actionable_valueerror():
 
 
 def test_services_json_shape():
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
+    data = _services_json()
     assert data['title'] == 'Google Drive'
     assert data['protocol'] == 'rocketride.tool_drive://'
     assert data['classType'] == ['tool']
@@ -784,18 +790,19 @@ def test_services_json_shape():
     assert data['path'] == 'nodes.tool_google_workspace.drive'
     assert data['icon'] == 'drive.svg'
     definitions = data['propertyDefinitions']
-    assert definitions['access']['default'] == 'write'
-    assert [row[0] for row in definitions['access']['enum']] == ['readonly', 'write']
+    assert definitions['driveAccess']['default'] == 'write'
+    assert [row[0] for row in definitions['driveAccess']['enum']] == ['readonly', 'write']
     # Both destructive gate fields present (issue AC), off by default.
     assert definitions['allowPublicSharing']['default'] is False
     assert definitions['allowHardDelete']['default'] is False
-    assert data['properties'] == ['type', 'google.authType', 'access', 'allowPublicSharing', 'allowHardDelete']
-    # OAuth node: no dynamic test block.
+    assert data['properties'] == ['type', 'driveAccess', 'allowPublicSharing', 'allowHardDelete']
+    assert data['credentials']['type'] == 'google'
+    # Sign-in node: no dynamic test block.
     assert 'test' not in data
 
 
 def test_services_json_no_secret_defaults():
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
+    data = _services_json()
     # Credentials come from the shared google.* definitions; the node declares none of its own.
     assert 'preconfig' not in data
     for name, prop in data['propertyDefinitions'].items():
@@ -853,22 +860,11 @@ def test_file_copy_passes_description():
     assert inst.IGlobal.service.call_for('copy')['body']['description'] == 'Canvas code'
 
 
-def test_token_scope_report_covered_missing_absent_and_malformed():
+def test_scope_report_covered_missing_and_absent():
     required = ['https://www.googleapis.com/auth/drive']
-    assert drive_client.token_scope_report({}, required) == (set(), True, [])
-    covered_cfg = {'userAuth': '{"scope": "https://www.googleapis.com/auth/drive"}'}
-    granted, covered, missing = drive_client.token_scope_report(covered_cfg, required)
-    assert covered is True and missing == []
-    other_cfg = {'userAuth': '{"scope": "https://www.googleapis.com/auth/unrelated"}'}
-    granted, covered, missing = drive_client.token_scope_report(other_cfg, required)
-    assert covered is False and missing == required
-    with pytest.raises(ValueError):
-        drive_client.token_scope_report({'userAuth': '{bad'}, required)
-
-
-def test_resolve_account_domain_non_dict_token_degrades_to_unknown():
-    cfg = {'userAuth': '["not", "an", "object"]'}
-    assert drive_client.resolve_account_domain('user', cfg) is None
+    assert drive_client.scope_report(set(), required) == (True, [])
+    assert drive_client.scope_report({'https://www.googleapis.com/auth/drive'}, required) == (True, [])
+    assert drive_client.scope_report({'https://www.googleapis.com/auth/unrelated'}, required) == (False, required)
 
 
 def test_decode_content_tolerates_wrapped_base64():

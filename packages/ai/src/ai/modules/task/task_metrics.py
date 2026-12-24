@@ -30,7 +30,13 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple, Union
 from rocketlib import debug, error, warning
-from ai.llm_usage import llm_model_name_within
+from ai.llm_usage import (
+    count_llm_names,
+    is_llm_model_name,
+    is_llm_overflow_name,
+    is_llm_usage_name,
+    llm_model_name_within,
+)
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
@@ -62,8 +68,8 @@ class TraceUsage:
         billing: Who pays (plan 8.3): the request's caller and their home team.
         address: The control's address (``developerId.pipeId.source``).
         rung: The rung the control resolved on.
-        team: The answering publication's audience slot (``''`` on a dev run).
-        version: The answering artifact version (None on a dev run).
+        team: The answering publication's audience slot (``''`` for a sent pipeline).
+        version: The answering artifact version (None for a sent pipeline).
         app_id: The app a spec run was started for (``''`` for none).
     """
 
@@ -637,9 +643,9 @@ class UsageSink:
         self._refused: List[Dict[str, Any]] = []
         # The outage, while writes fail: when it began (monotonic seconds) and the attempts that failed in it
         self._outage: Optional[Dict[str, float]] = None
-        # The backoff: the flushes the last wait spans, and how many of them are still to be skipped
-        self._backoff: int = 0
-        self._skips: int = 0
+        # Per-increment backoff after a failed write: {increment_id: {'backoff': flushes, 'skips': remaining}}.
+        # Tracked per increment so one row that keeps failing never blocks or backs off other rows.
+        self._retry: Dict[str, Dict[str, int]] = {}
 
     def post(self, usage: 'TraceUsage', tokens: Dict[str, float], requests: int = 0) -> None:
         """
@@ -723,7 +729,7 @@ class UsageSink:
 
     async def flush(self, force: bool = False) -> None:
         """
-        Write what is waiting: first the writes that went unanswered, then the open entries, one ledger row at a time.
+        Write what is waiting: fresh unanswered writes, open entries, then due failed retries, one ledger row at a time.
 
         A write that went unanswered is retried under its SAME increment id:
         the ledger records applied increment ids with the addition in one
@@ -735,12 +741,18 @@ class UsageSink:
         into its open entry, so each row holds at most one of each, however
         long an outage lasts.
 
-        The first write that fails ends the flush (the ledger is down; the
-        rest wait, merged per row) and backs the next attempt off: the next
-        flush, then after 2, 4, 8 ... flushes, up to
-        ``CONST_USAGE_RETRY_MAX_SECONDS``. Its first failure is one error line
-        for the whole outage, and the flush that writes everything waiting is
-        one line saying it recovered. An increment the ledger refuses for good
+        A failed write backs THAT increment off: the next flush, then after 2,
+        4, 8 ... flushes, up to ``CONST_USAGE_RETRY_MAX_SECONDS``, moving it to
+        the back of ``_unconfirmed``. A failed fresh write skips the other
+        fresh writes of the pass, not the due retries; a failed retry ends the
+        pass. Each increment backs off on its own, so during an outage the
+        attempts grow with the number of rows. On later flushes, increments that
+        have not failed yet (fresh unanswered writes and open entries for other
+        rows) are written before due retries, so one row whose write keeps
+        failing cannot block other rows in the sink or in the process-wide
+        carrier. Its first failure is one error line for the whole outage, and
+        the flush that writes every failed increment is one line saying it
+        recovered. An increment the ledger refuses for good
         (``UsageRefusedError``: its validation would refuse every retry) is
         logged once and dropped, for the owner to name on the ops stream
         (``take_refused``). Nothing else is ever dropped: any other exception,
@@ -751,34 +763,71 @@ class UsageSink:
         """
         if not self._pending and not self._unconfirmed:
             return
-        # Step 1: within the backoff, nothing is tried; posts keep merging per row
-        if self._skips > 0 and not force:
-            self._skips -= 1
-            return
         post = self._post
         if post is None:
             from ai.account import account
 
             post = account.apply_usage
 
-        # Step 2: the writes that went unanswered, each under its own id
-        for increment_id, pending in list(self._unconfirmed.items()):
-            if not await self._write(post, increment_id, pending):
-                return
+        async def _drain_pending() -> bool:
+            waiting = {pending['row']['idempotency_key'] for pending in self._unconfirmed.values()}
+            for key in [key for key in self._pending if key not in waiting]:
+                pending = self._pending.pop(key, None)
+                if pending is None:
+                    continue
+                self._unconfirmed[pending['increment_id']] = pending
+                if not await self._write(post, pending['increment_id'], pending):
+                    return False
+            return True
 
-        # Step 3: the open entries, one row at a time, detached then written;
-        # a row whose earlier write is still unanswered keeps merging
-        waiting = {pending['row']['idempotency_key'] for pending in self._unconfirmed.values()}
-        for key in [key for key in self._pending if key not in waiting]:
-            pending = self._pending.pop(key, None)
+        # Snapshot existing retries before fresh writes run so a brand-new failure is not
+        # retried in the same flush, and a failing fresh row does not starve existing retries.
+        prior_retries = set(self._retry)
+        fresh_failed = False
+
+        # Step 1: unanswered writes that have not failed yet (e.g. adopted before an attempt)
+        for increment_id, pending in list(self._unconfirmed.items()):
+            if increment_id in self._retry:
+                continue
+            if not await self._write(post, increment_id, pending):
+                fresh_failed = True
+                break
+
+        # Step 2: open entries for rows with no unanswered write
+        if not fresh_failed and not await _drain_pending():
+            fresh_failed = True
+
+        # Step 3: previously failed writes whose per-increment backoff has elapsed,
+        # in the rotation order maintained by _failed so newer lower-backoff failures
+        # cannot starve older retries with higher backoff
+        due = []
+        for increment_id in list(self._unconfirmed):
+            if increment_id not in prior_retries:
+                continue
+            state = self._retry.get(increment_id)
+            if state is None:
+                continue
+            if state['skips'] > 0 and not force:
+                state['skips'] -= 1
+                continue
+            due.append(increment_id)
+
+        unblocked = False
+        for increment_id in due:
+            pending = self._unconfirmed.get(increment_id)
             if pending is None:
                 continue
-            self._unconfirmed[pending['increment_id']] = pending
-            if not await self._write(post, pending['increment_id'], pending):
+            if not await self._write(post, increment_id, pending):
                 return
+            unblocked = True
 
-        # Step 4: every write went through: an outage is over
-        self._recovered()
+        # Step 4: a retry that just succeeded may have unblocked a row's open entry
+        if unblocked and not await _drain_pending():
+            return
+
+        # Step 5: no increment is still failing: an outage is over
+        if not self._retry:
+            self._recovered()
 
     async def _write(self, post: Callable[..., Any], increment_id: str, pending: Dict[str, Any]) -> bool:
         """
@@ -814,6 +863,7 @@ class UsageSink:
             # ValueError (a decode or a driver's validation error) may come
             # from a transient path, and is retried below with the rest
             self._unconfirmed.pop(increment_id, None)
+            self._retry.pop(increment_id, None)
             self._refused.append(
                 {
                     'key': key,
@@ -834,6 +884,7 @@ class UsageSink:
             self._failed(key, increment_id, e)
             return False
         self._unconfirmed.pop(increment_id, None)
+        self._retry.pop(increment_id, None)
         return True
 
     def _failed(self, key: str, increment_id: str, failure: Exception) -> None:
@@ -845,10 +896,14 @@ class UsageSink:
             increment_id: The increment whose write failed.
             failure: What the write raised.
         """
-        # Step 1: the next wait, in flushes: the next one, then twice the last, up to the cap
+        # Step 1: this increment's next wait, in flushes: the next one, then twice the last, up to the cap;
+        # rotate it to the back so equal-backoff retries take turns instead of head-of-line blocking
         cap = max(1, int(CONST_USAGE_RETRY_MAX_SECONDS // max(CONST_BILLING_REPORT_INTERVAL, 1e-9)))
-        self._backoff = min(max(1, self._backoff * 2), cap)
-        self._skips = self._backoff - 1
+        prev = self._retry.get(increment_id, {'backoff': 0})['backoff']
+        backoff = min(max(1, prev * 2), cap)
+        self._retry[increment_id] = {'backoff': backoff, 'skips': backoff - 1}
+        if increment_id in self._unconfirmed:
+            self._unconfirmed[increment_id] = self._unconfirmed.pop(increment_id)
 
         # Step 2: one error line for the outage (unbilled usage until it ends: an operator must see it)
         if self._outage is None:
@@ -863,14 +918,14 @@ class UsageSink:
         debug(f'[TaskMetrics] Usage ledger still failing (attempt {int(self._outage["failures"])}): {failure}')
 
     def _recovered(self) -> None:
-        """Every waiting write went through: the backoff resets, and an outage that was on is reported over."""
-        self._backoff, self._skips = 0, 0
+        """Every failed increment went through: the backoff resets, and an outage that was on is reported over."""
+        self._retry.clear()
         if self._outage is None:
             return
         outage, self._outage = self._outage, None
         warning(
             f'[TaskMetrics] Usage ledger writes recovered after {int(outage["failures"])} failed attempt(s) over '
-            f'{time.monotonic() - outage["since"]:.0f} s: every waiting increment is written'
+            f'{time.monotonic() - outage["since"]:.0f} s: every failed increment is written'
         )
 
     def take_refused(self) -> List[Dict[str, Any]]:
@@ -899,6 +954,7 @@ class UsageSink:
         """
         taken = len(other._unconfirmed) + len(other._pending)
         self._unconfirmed.update(other._unconfirmed)
+        self._retry.update(other._retry)
         for key, pending in other._pending.items():
             mine = self._pending.get(key)
             if mine is None:
@@ -906,7 +962,7 @@ class UsageSink:
             else:
                 mine['amount'] += pending['amount']
                 mine['request_count'] += pending['request_count']
-        other._unconfirmed, other._pending = {}, {}
+        other._unconfirmed, other._pending, other._retry = {}, {}, {}
         return taken
 
     @property
@@ -1078,14 +1134,11 @@ class TaskMetrics:
                 bindings, a scan's items), so busy CPU while no request holds a
                 pipe is its own work, not a pipe nobody put back: no
                 busy-window line (R106)
-            own_source: A private engine runs its own source's run (a scan):
-                the run is in progress from service-up until it ends, so
-                every sample after service-up is busy, a request in flight or
-                not. False for every engine whose work arrives as requests the
-                server forwards, and for a listener: the bindings a listener
-                opens itself never pass through the server, so neither its
-                loop nor its message handling is busy (the listener switch,
-                ``TaskEngine._runs_own_source``, until Rod rules on listeners)
+            own_source: A private engine runs its own source's run (a scan or
+                a listener, ``TaskEngine._runs_own_source``): the run is in
+                progress from service-up until it ends, so every sample after
+                service-up is busy, a request in flight or not. False for every
+                engine whose work arrives as requests the server forwards
 
         Raises:
             psutil.NoSuchProcess: If process does not exist
@@ -1113,6 +1166,9 @@ class TaskMetrics:
         if sampler is not None:
             self.sample_interval = max(self.sample_interval, sampler.min_interval)
         self._on_update_callback = on_update_callback
+        # Controls whose shown tokens or advisory counts mutated since the last
+        # engine status poll (covers post-completion >MET* and CPU-share settlements).
+        self._dirty_controls: set[str] = set()
 
         # Per-trace accumulators: traceId -> the owning control and its
         # usage. Fresh with every engine start, like everything here.
@@ -1161,8 +1217,8 @@ class TaskMetrics:
         # The LLM counts a tree whose pricing failed already showed on its
         # control, with when (R520): its late copy is claimed as a new tree, and
         # shows only what it adds (_finalize_advisory). Forgotten after the
-        # closed-tree window, as _final_usage is
-        self._advisory_shown: Dict[int, Tuple[float, Dict[str, int]]] = {}
+        # closed-tree window, as _final_usage is (OrderedDict so expired entries pop in O(1))
+        self._advisory_shown: 'OrderedDict[int, Tuple[float, Dict[str, int]]]' = OrderedDict()
         # What the sink has already posted per resource, so the engine owner's
         # cumulative debit never charges a caller's request a second time
         self._attributed: Dict[str, float] = {}
@@ -1213,6 +1269,11 @@ class TaskMetrics:
         # the split like a control, its share reserved until the claim lands
         # or the tree is given up
         self._unclaimed: Dict[int, Dict[str, float]] = {}
+        # Full open buckets (all timers and counters, highest seen) for open
+        # trees that arrived before their claim: dirty-trace snapshots omit
+        # unchanged open traces once written, so adopting them once the claim
+        # lands recovers every timer/counter without waiting for another copy.
+        self._unclaimed_buckets: Dict[int, Dict[str, Any]] = {}
         # On a shared engine, per unclaimed tree: the split timers (thread and
         # child CPU) already weighed in a split, and the share of the split reserved for
         # it (ms), posted to its control when the claim lands. A tree given up
@@ -1222,6 +1283,7 @@ class TaskMetrics:
         # pays for it (_give_up)
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
+        self._reserved_claims: Dict[int, Tuple[ControlUsage, str]] = {}
         # Per tree given up since the last split: the thread and child CPU (ms) it
         # measured that no split weighed. It weighs in the next split only, its
         # share charged to nobody, so the window's other callers never pay it
@@ -1844,6 +1906,16 @@ class TaskMetrics:
         record = self._in_flight.get(control_key)
         return max(0, record.in_flight) if record is not None else 0
 
+    def active_control_keys(self) -> set[str]:
+        """Registry keys of controls that currently have requests in flight."""
+        return {key for key, record in self._in_flight.items() if record.in_flight > 0}
+
+    def drain_dirty_control_keys(self) -> set[str]:
+        """Pop and return registry keys whose shown tokens or advisory counts mutated."""
+        dirty = set(self._dirty_controls)
+        self._dirty_controls.clear()
+        return dirty
+
     @staticmethod
     def _advance(record: InFlightTime, now: float) -> None:
         """
@@ -1928,7 +2000,7 @@ class TaskMetrics:
         """
         return max(0.0, in_flight_ms.get(control_key, 0.0)) * self._cpu_count
 
-    def _headroom(self, control_key: str) -> float:
+    def _headroom(self, control_key: str, now: Optional[float] = None) -> float:
         """
         How much more CPU (ms) a control may be charged on this engine over its life.
 
@@ -1943,6 +2015,7 @@ class TaskMetrics:
 
         Args:
             control_key: The control's registry key.
+            now: Optional ``time.monotonic()`` reading shared across a batch.
 
         Returns:
             Milliseconds, never negative; 0 for a control that never had a request in flight here.
@@ -1950,38 +2023,48 @@ class TaskMetrics:
         record = self._in_flight.get(control_key)
         if record is None:
             return 0.0
-        self._advance(record, time.monotonic())
+        self._advance(record, time.monotonic() if now is None else now)
         return max(0.0, record.in_flight_ms * self._cpu_count - record.charged_ms)
 
     def _bounded(
-        self, shares: Dict[str, float], weights: Dict[str, float], in_flight_ms: Optional[Dict[str, float]] = None
+        self,
+        shares: Dict[str, float],
+        weights: Dict[str, float],
+        in_flight_ms: Optional[Dict[str, float]] = None,
+        spread: bool = True,
     ) -> Dict[str, float]:
         """
-        CPU shares held to the per-control bound, the excess moved to the controls with headroom.
+        CPU shares held to the per-control bound, the excess moved to the controls with headroom or charged to nobody.
 
         Each control keeps what fits its room: for a window's split, the
         window's bound (``_window_room``, given its in-flight time) held to
         what is left of the cumulative one (``_headroom``); for a share
-        settled outside a window, the cumulative one alone. What is over goes to the other controls of the same split
-        that still have room, in proportion to their weights, round after
-        round until it is placed or no control has room left. What no
-        control can take is charged to nobody.
+        settled outside a window, the cumulative one alone. With ``spread``,
+        what is over goes to the other controls of the same split that still
+        have room, in proportion to their weights, via weighted water-filling
+        in O(N log N) until it is placed or no control has room left. What no
+        control can take is charged to nobody, and so is all of the excess
+        without ``spread``.
 
         Args:
             shares: CPU ms per control key, as the split computed them.
             weights: The controls' weights in that split.
             in_flight_ms: The window's in-flight milliseconds per control, for a window's split; None for a
                 share settled outside a window.
+            spread: Whether the excess goes to the split's other controls with room: True for a split of the
+                window by in-flight time, False for shares of each control's own measured CPU, which never
+                carry another control's.
 
         Returns:
             The bounded CPU ms per control key (the same keys).
         """
+        now = time.monotonic()
         if in_flight_ms is not None:
             # The window's bound, and never more than what is left of the bound over the engine's life: a
             # reserved share settled since the last split (_settle_claim) has used part of that already
-            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key)) for key in shares}
+            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key, now)) for key in shares}
         else:
-            room = {key: self._headroom(key) for key in shares}
+            room = {key: self._headroom(key, now) for key in shares}
         bounded: Dict[str, float] = {}
         excess = 0.0
         for key, ms in shares.items():
@@ -1989,24 +2072,39 @@ class TaskMetrics:
             bounded[key] = take
             room[key] -= take
             excess += max(0.0, ms) - take
-        # Each round fills at least one control's headroom or places all of the excess
-        for _round in range(len(shares)):
-            if excess <= 1e-9:
-                break
-            open_weights = {
-                key: weights.get(key, 0.0) for key in shares if room[key] > 1e-9 and weights.get(key, 0.0) > 0
-            }
-            total = sum(open_weights.values())
-            if total <= 0:
-                break
-            left = 0.0
-            for key, weight in open_weights.items():
-                part = excess * weight / total
-                take = min(part, room[key])
-                bounded[key] += take
-                room[key] -= take
-                left += part - take
-            excess = left
+        if spread and excess > 1e-9:
+            # Weighted water-filling in O(N log N): sort open controls by ascending
+            # room / weight (using log difference to avoid float overflow across
+            # extreme weight spans) and precompute right-to-left suffix weight sums
+            # to avoid catastrophic cancellation during redistribution.
+            open_items = [
+                (key, room[key], w)
+                for key in shares
+                if room[key] > 1e-9 and (w := weights.get(key, 0.0)) > 0 and math.isfinite(w)
+            ]
+            if open_items:
+                open_items.sort(key=lambda item: math.log(item[1]) - math.log(item[2]))
+                m = len(open_items)
+                suffix_w = [0.0] * m
+                acc = 0.0
+                for i in range(m - 1, -1, -1):
+                    acc += open_items[i][2]
+                    suffix_w[i] = acc
+                for i in range(m):
+                    if excess <= 1e-9:
+                        break
+                    total = suffix_w[i]
+                    if total <= 0.0:
+                        break
+                    key, r_i, w_i = open_items[i]
+                    if excess * (w_i / total) >= r_i:
+                        bounded[key] += r_i
+                        excess -= r_i
+                    else:
+                        for j in range(i, m):
+                            k_j, r_j, w_j = open_items[j]
+                            bounded[k_j] += min(excess * (w_j / total), r_j)
+                        break
         return bounded
 
     def _prune_controls(self) -> None:
@@ -2037,7 +2135,7 @@ class TaskMetrics:
             key
             for key, record in self._in_flight.items()
             if record.in_flight > 0 or record.window_ms > 0 or record.requests > 0
-        }
+        } | {key for _control, key in self._reserved_claims.values()}
         # And its end, so an entry the split that takes them makes (_known_control) is ended too
         for key in [key for key, ended in self._ended.items() if now - ended >= window and key not in busy]:
             del self._ended[key]
@@ -2113,6 +2211,8 @@ class TaskMetrics:
         for name, tokens in custom.items():
             control.shown_custom[name] = control.shown_custom.get(name, 0.0) + tokens
             self._posted_custom[name] = self._posted_custom.get(name, 0.0) + tokens
+        if fields or custom:
+            self._dirty_controls.add(control.attribution.control_key)
 
     def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float, requests: int = 0) -> None:
         """
@@ -2138,6 +2238,8 @@ class TaskMetrics:
         if has_payer(control.attribution):
             self._shared_cpu_tokens += tokens
             control.shown['cpu_utilization'] = control.shown.get('cpu_utilization', 0.0) + tokens
+            if tokens:
+                self._dirty_controls.add(control.attribution.control_key)
 
     def _post_requests(self, control_key: str, requests: int) -> None:
         """
@@ -2210,8 +2312,7 @@ class TaskMetrics:
         )
         return body
 
-    @staticmethod
-    def _add_advisory(control: ControlUsage, counts: Dict[str, int]) -> None:
+    def _add_advisory(self, control: ControlUsage, counts: Dict[str, int]) -> None:
         """
         Add a tree's LLM token counts to what its control shows as usage not charged (R520).
 
@@ -2225,10 +2326,27 @@ class TaskMetrics:
             control: The tree's control.
             counts: Counts by counter name.
         """
-        for name, count in TaskMetrics._advisory_counts(counts).items():
-            # A model past the control's bound counts under its provider's overflow
-            booked = llm_model_name_within(control.advisory, name)
-            control.advisory[booked] = control.advisory.get(booked, 0) + count
+        advisory_counts = TaskMetrics._advisory_counts(counts)
+        if not advisory_counts:
+            return
+        advisory = control.advisory
+        counts_state: Optional[List[int]] = None
+        for name, count in advisory_counts.items():
+            # Count existing per-model and per-provider overflow names at most once per batch
+            if name not in advisory:
+                if counts_state is None:
+                    m_cnt, o_cnt = count_llm_names(advisory)
+                    counts_state = [m_cnt, o_cnt]
+                booked = llm_model_name_within(advisory, name, held=counts_state[0], overflow_held=counts_state[1])
+                if booked not in advisory:
+                    if is_llm_model_name(booked):
+                        counts_state[0] += 1
+                    elif is_llm_overflow_name(booked):
+                        counts_state[1] += 1
+            else:
+                booked = llm_model_name_within(advisory, name)
+            advisory[booked] = advisory.get(booked, 0) + count
+        self._dirty_controls.add(control.attribution.control_key)
 
     @staticmethod
     def _advisory_counts(counters: Dict[str, Any]) -> Dict[str, int]:
@@ -2244,11 +2362,13 @@ class TaskMetrics:
         Returns:
             Counts by name.
         """
-        # Only a JSON number is a count (R530): text, numeric text included, is skipped
+        # Only a JSON number is a count (R530): text, numeric text included, is skipped.
+        # Only 3-part llm.<kind>:<provider>:<model> names are advisory LLM counts so
+        # arbitrary non-3-part llm.* keys cannot bypass CONST_LLM_MODEL_NAMES_MAX.
         return {
             name: int(number)
             for name, number in _finite_figures(counters, CONST_COUNTER_MAX).items()
-            if name.startswith(CONST_ADVISORY_PREFIXES) and number >= 1
+            if name.startswith(CONST_ADVISORY_PREFIXES) and is_llm_usage_name(name) and number >= 1
         }
 
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
@@ -2343,40 +2463,47 @@ class TaskMetrics:
 
     def _bill_cpu(self) -> None:
         """
-        Charge the engine's CPU since the last report: all to the owner of a private engine, split on a shared one.
+        Charge the engine's CPU since the last report: all to the owner of a private engine, by measure on a shared one.
 
-        What is charged is ``S``, the server's own measurement of the
+        What is charged is at most ``S``, the server's own measurement of the
         window: the engine's process-tree CPU in the samples that were busy
         (``_accumulate_sample``: a request the server forwarded to the engine
-        was in flight, or a private engine runs its own source), from
-        service-up on. Idle samples are never charged, an open pipe with
-        nothing in flight included, and neither is the engine block, which
-        is reported from inside the engine process and feeds the health
-        lines only.
+        was in flight, or a private engine runs its own source, a scan or a
+        listener), from service-up on. Idle samples are never charged, an
+        open pipe with nothing in flight included, and neither is the engine
+        block, which is reported from inside the engine process and feeds the
+        health lines only.
 
-        A private engine's owner pays ``S``. On a shared engine ``S`` is split
-        over the window's controls (and the trees nobody has claimed yet) by
-        their requests' measured CPU, the thread CPU plus the CPU of the
-        programs the request started (``cpu_thread`` + ``cpu_child``,
-        ``_cpu_weight``: ``S`` is the whole process tree, so a request pays
-        for its own children, never its neighbours), in-process figures used
-        as a weight only, and only for a control that had a request in flight
+        A private engine's owner pays all of ``S``. On a shared engine each
+        control pays the CPU its own requests measured in the window: the
+        thread CPU plus the CPU of the programs the request started
+        (``cpu_thread`` + ``cpu_child``, ``_cpu_weight``: ``S`` is the whole
+        process tree, so a request pays for its own children, never its
+        neighbours), counted only for a control that had a request in flight
         in the window (a figure of a control with none is dropped: deltas are
-        taken once, so it never weighs later either): a control with weight
-        ``t`` of a total ``T`` pays ``S * t / T``. That is its own measured
-        ``t`` plus its share of the unmeasured remainder when ``T < S``, and
-        ``t`` scaled down when ``T > S``, so the window's charges total ``S``
-        and never more. A window in which no request measured any CPU
-        is split by each control's in-flight milliseconds in the window, from
-        the server's own records (``request_began``). A control with no
-        weight in the window pays nothing. Each control's charge for the
-        window is bounded by its in-flight wall time in that window times the
-        engine's logical CPU count (``_bounded``, ``_window_room``): the
-        excess goes to the window's other controls with room, by weight, else
-        to nobody, so the window's charges never total more than ``S``. A tree nobody has claimed
-        yet weighs in like a control, its share reserved until its claim
-        lands (``_settle_claim``); a tree given up is charged to nobody
-        (``_give_up``), never to another caller.
+        taken once, so it never weighs later either). With ``t`` a control's
+        measured CPU and ``T`` the window's total (the controls', the trees
+        nobody has claimed yet, and the trees given up since the last
+        split), the control pays ``t * min(1, S / T)``: its own ``t`` when
+        ``T <= S``, scaled down when ``T > S``, never up. What no request
+        measured (``S - T`` when ``T < S``) is charged to nobody.
+
+        A window in which no request measured any CPU is paid by the controls
+        that had a request in flight in it, all of ``S`` split by their
+        in-flight milliseconds in the window from the server's own records
+        (``request_began``); a window with no request in flight is charged to
+        nobody. A control with no weight in the window pays nothing.
+
+        Each control's charge for the window is bounded by its in-flight wall
+        time in that window times the engine's logical CPU count
+        (``_bounded``, ``_window_room``). What is over a share of the
+        control's own measured CPU is charged to nobody; what is over a share
+        of the in-flight split goes to the window's other controls with room,
+        by in-flight time, else to nobody. The window's charges never total
+        more than ``S``. A tree nobody has claimed yet weighs in like a
+        control, its share reserved until its claim lands (``_settle_claim``);
+        a tree given up is charged to nobody (``_give_up``), never to another
+        caller.
 
         At an engine's end that measured no CPU after the loop's last sample
         (a missing reading), ``S`` ends at that sample, and so does each
@@ -2389,8 +2516,7 @@ class TaskMetrics:
         The bindings the server admitted for each control in the window are
         its requests, posted with its CPU share (``requests=n``), or alone
         with no tokens when it has no share (every control of a private
-        engine). The health lines (plan 4.4, and the busy window of R106) are noted
-        for the report to send.
+        engine). The health lines are noted for the report to send.
 
         The window (its busy CPU, in-flight time and admitted bindings) and
         what each control's requests measured in it are read first and taken
@@ -2400,9 +2526,15 @@ class TaskMetrics:
 
         Residuals: on Windows, a child process that starts and exits between
         two samples is not measured, and on Linux a direct child reaped
-        between two samples is not either (both under-charge); and a node can
-        skew the split among one engine's callers through the in-process
-        weights, within the per-control bound.
+        between two samples is not either (both under-charge); a request's
+        thread CPU weighs as of the engine's last snapshot (sent at each
+        object's end and every ``CONST_ENGINE_SNAPSHOT_INTERVAL`` seconds while
+        a request is open), so at a window's edges a share trails the work by
+        up to that, and where the engine cannot read a thread's CPU from
+        another thread (it warns once) a running step weighs at its end only;
+        and a node's in-process figures can raise its own caller's charge,
+        within ``S`` and the per-control bound, and lower its neighbours' when
+        they push ``T`` over ``S``.
         """
         from ai.account import account
 
@@ -2450,7 +2582,7 @@ class TaskMetrics:
         # Step 3: the health lines, diagnostics only, from the engine block
         self._note_health(deltas)
 
-        # Step 4: one payer (a @spec run, a listener, a scan) takes all of the
+        # Step 4: one payer (an isolated run, a listener, a scan) takes all of the
         # window's billable CPU; its requests are counted with no tokens
         if self.debit_remainder:
             commit_window()
@@ -2459,12 +2591,14 @@ class TaskMetrics:
                 self._post_requests(key, count)
             return
 
-        # Step 5: a shared engine: S split by measured CPU, thread and child
-        # (the controls' and the unclaimed trees'). A tree nobody has claimed
-        # yet weighs in by what it measured since it was last weighed: its
-        # share is reserved, posted to its control when the claim lands
-        # (_settle_claim), or charged to nobody when the tree is given up
-        # (_give_up)
+        # Step 5: a shared engine: each control pays what its own requests
+        # measured, thread and child, scaled down when the window's weights
+        # (the controls', the unclaimed trees' and the given-up trees')
+        # together exceed S, never up: what no request measured is charged to
+        # nobody. A tree nobody has claimed yet weighs in by what it measured
+        # since it was last weighed: its share is reserved, posted to its
+        # control when the claim lands (_settle_claim), or charged to nobody
+        # when the tree is given up (_give_up)
         trees = self._unclaimed_trees()
         tree_weights: Dict[int, float] = {}
         tree_weighed: Dict[int, Dict[str, float]] = {}
@@ -2488,18 +2622,28 @@ class TaskMetrics:
             key: _cpu_weight(delta) * measured_share[key] if in_flight_ms.get(key, 0.0) > 0 else 0.0
             for key, delta in deltas.items()
         }
-        if sum(weights.values()) + sum(tree_weights.values()) + given_up <= 0:
+        measured = sum(weights.values()) + sum(tree_weights.values()) + given_up > 0
+        if not measured:
             # No request measured any CPU: the server's in-flight time
-            # names the payers. A tree's request is its control's, so the
-            # trees weigh nothing here
+            # names the payers, and they pay all of S by it. A tree's request
+            # is its control's, so the trees weigh nothing here
             weights = {key: in_flight_ms.get(key, 0.0) for key in deltas}
             tree_weights = {trace_id: 0.0 for trace_id in tree_weights}
         total_weight = sum(weights.values()) + sum(tree_weights.values()) + given_up
-        shares = {
-            key: busy_ms * weight / total_weight for key, weight in weights.items() if weight > 0 and total_weight > 0
-        }
-        # Each control's share held to this window's bound: its in-flight time in the window times the cores
-        shares = self._bounded(shares, weights, in_flight_ms)
+        # The ms charged per ms of weight: each one's own measured CPU, scaled
+        # down only, or S over the window's in-flight time
+        if total_weight <= 0:
+            scale = 0.0
+        elif measured:
+            scale = min(1.0, busy_ms / total_weight)
+        else:
+            scale = busy_ms / total_weight
+        shares = {key: weight * scale for key, weight in weights.items() if weight > 0 and total_weight > 0}
+        # Each control's share held to this window's bound: its in-flight time
+        # in the window times the cores. What is over a measured share is
+        # charged to nobody (it is no other control's measured CPU); over an
+        # in-flight share, it goes to the window's other controls with room
+        shares = self._bounded(shares, weights, in_flight_ms, spread=not measured)
 
         # Step 6: the charges are worked out: the window is taken, then posted
         commit_window()
@@ -2519,7 +2663,7 @@ class TaskMetrics:
         # What each tree holds from this window: its reserved share, posted to
         # its claimer when the claim lands, charged to nobody if it never does
         for trace_id, weight in tree_weights.items():
-            held = busy_ms * weight / total_weight if weight > 0 and total_weight > 0 else 0.0
+            held = weight * scale if weight > 0 else 0.0
             if held > 0:
                 self._reserved[trace_id] = self._reserved.get(trace_id, 0.0) + held
 
@@ -2555,7 +2699,7 @@ class TaskMetrics:
 
         # How much of it the requests measured (their threads and children),
         # on any engine: a shape that measures little does most of its work
-        # where no stopwatch or child link reaches
+        # where no thread frame or child link reaches
         direct = sum(max(0.0, delta['cpu_child']) for delta in deltas.values())
         measured = direct + sum(max(0.0, delta['cpu_thread']) for delta in deltas.values())
         if used > CONST_HEALTH_MIN_ENGINE_MS and measured < used * CONST_HEALTH_MIN_MEASURED:
@@ -2646,6 +2790,9 @@ class TaskMetrics:
         # private engine's owner (the line below), split across the controls
         # of a shared one (posted to their usage rows here)
         try:
+            # Adopt any now-claimable unclaimed/orphan trees and retry any deferred CPU reservations
+            self._adopt_orphans()
+            self._settle_pending_reservations()
             # A tree the server ended whose wait for the engine's last copy is
             # over is final first: its GPU is posted, its figures its control's
             self._settle_trees()
@@ -2656,6 +2803,11 @@ class TaskMetrics:
             self._prune_controls()
         except Exception as e:
             error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
+        finally:
+            # Always prune expired closed-tree records and advisory baselines,
+            # even if billing-rate lookup failed during _bill_cpu().
+            self._prune_closed()
+            self._prune_advisory_shown()
 
         # ── The task's tokens, as this report billed them ───────────────
         # The split moved the billed CPU: the status, the debit's context and
@@ -3027,8 +3179,14 @@ class TaskMetrics:
             # A copy that is not a map carries no figures (R530)
             if not isinstance(bucket, dict):
                 continue
-            if self._take_bucket(trace_id, bucket):
+            try:
+                taken = self._take_bucket(trace_id, bucket)
+            except Exception as e:  # noqa: BLE001 - one failing bucket must not drop later trees in this snapshot
+                error(f'[TaskMetrics] Error ingesting request tree {trace_id}: {e}')
+                continue
+            if taken:
                 self._unclaimed.pop(trace_id, None)
+                self._unclaimed_buckets.pop(trace_id, None)
             elif bucket.get('closed'):
                 # Nobody has claimed the tree yet: its last copy waits for the
                 # claim (a borrowed tool pipe's arrives with the tool
@@ -3042,8 +3200,15 @@ class TaskMetrics:
                 # copy never lowers a figure a split already weighed, and a
                 # figure of the copy that is not a figure leaves the held one
                 earlier = self._orphans.get(trace_id)
-                held = _finite_figures(earlier[0].get('timers')) if earlier else self._unclaimed.get(trace_id, {})
-                held_counts = _finite_figures(earlier[0].get('counters'), CONST_COUNTER_MAX) if earlier else {}
+                earlier_bucket = earlier[0] if earlier else self._unclaimed_buckets.get(trace_id)
+                held = (
+                    _finite_figures(earlier_bucket.get('timers'))
+                    if earlier_bucket
+                    else self._unclaimed.get(trace_id, {})
+                )
+                held_counts = (
+                    _finite_figures(earlier_bucket.get('counters'), CONST_COUNTER_MAX) if earlier_bucket else {}
+                )
                 timers = _finite_figures(bucket.get('timers'))
                 counts = _finite_figures(bucket.get('counters'), CONST_COUNTER_MAX)
                 bucket = {
@@ -3053,13 +3218,24 @@ class TaskMetrics:
                 }
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
+                self._unclaimed_buckets.pop(trace_id, None)
             elif trace_id not in self._orphans:
-                # An open one comes again with the next snapshot; until then
-                # its figures so far are kept, at their highest
+                # Keep the full open bucket (all timers + counters, at their highest)
+                # so once the claim lands it is adopted even if the trace goes idle
+                # and dirty-trace snapshots omit it until close.
                 timers = _finite_figures(bucket.get('timers'))
+                counts = _whole_counts(bucket.get('counters'))
                 held = self._unclaimed.setdefault(trace_id, {})
                 for name in CONST_SPLIT_TIMERS:
                     held[name] = max(timers.get(name, 0.0), held.get(name, 0.0))
+                prev = self._unclaimed_buckets.get(trace_id)
+                prev_timers = prev.get('timers', {}) if prev else {}
+                prev_counts = prev.get('counters', {}) if prev else {}
+                self._unclaimed_buckets[trace_id] = {
+                    'timers': {k: max(timers.get(k, 0.0), prev_timers.get(k, 0.0)) for k in {*timers, *prev_timers}},
+                    'counters': {k: max(counts.get(k, 0), prev_counts.get(k, 0)) for k in {*counts, *prev_counts}},
+                    'closed': False,
+                }
         # The trees the server ended whose final copy is in now
         self._settle_trees()
 
@@ -3084,6 +3260,18 @@ class TaskMetrics:
         if trace_id in self._closed_trees:
             return
         self._ending[trace_id] = max(time.time(), self._ending.get(trace_id, 0.0))
+        # Adopt an open unclaimed bucket if its claim has now landed, so _settle_trees
+        # can finalize it even if no further snapshot carries that idle trace.
+        pending = self._unclaimed_buckets.get(trace_id)
+        if pending is not None:
+            try:
+                self._take_bucket(trace_id, pending)
+            except Exception as e:  # noqa: BLE001 - the binding's close goes on; an operator sees what failed
+                error(f'[TaskMetrics] Error adopting unclaimed request tree {trace_id} at the end of its binding: {e}')
+            finally:
+                if trace_id in self.traces or trace_id in self._closed_trees:
+                    self._unclaimed_buckets.pop(trace_id, None)
+                    self._unclaimed.pop(trace_id, None)
         # Its last copy already in: final now (the rest wait for the next snapshot or report, _settle_trees).
         # The caller is a binding's close (end_binding): a failure here is
         # logged and never interrupts that close
@@ -3139,6 +3327,11 @@ class TaskMetrics:
             return
         control = self._control(usage)
         try:
+            if trace_id in self._reserved:
+                try:
+                    self._settle_claim(trace_id, control, usage.control_key)
+                except Exception as e:  # noqa: BLE001 - keep reservation and attribution for retry
+                    error(f'[TaskMetrics] Error settling reserved CPU for finalized tree {trace_id}: {e}')
             priced = self._trace_priced(usage)
             tokens = self._by_resource(priced)
             self.usage_sink.post(usage, tokens, requests=0)
@@ -3175,10 +3368,7 @@ class TaskMetrics:
         """
         now = time.time()
         # A late copy can arrive only within the closed-tree window: older baselines are forgotten
-        for forgotten in [
-            key for key, (at, _counts) in self._advisory_shown.items() if now - at >= CONST_CLOSED_TREE_SECONDS
-        ]:
-            del self._advisory_shown[forgotten]
+        self._prune_advisory_shown(now)
         counts = self._advisory_counts(usage.counters)
         _at, shown = self._advisory_shown.pop(trace_id, (now, {}))
         self._add_advisory(control, {name: count - shown.get(name, 0) for name, count in counts.items()})
@@ -3296,21 +3486,44 @@ class TaskMetrics:
             key: That control's key.
         """
         # Its totals now count with its control's: what earlier splits
-        # already weighed for it is counted as seen, so it is not weighed twice
+        # already weighed for it is counted as seen once, so retries never weigh it twice
         for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
             control.seen[name] = control.seen.get(name, 0.0) + ms
-        reserved = self._reserved.pop(trace_id, 0.0)
+        reserved = self._reserved.get(trace_id, 0.0)
         if reserved <= 0:
+            self._reserved.pop(trace_id, None)
+            self._reserved_claims.pop(trace_id, None)
             return
-        # At the rate in force now, not the windows' it was reserved in
+        # Retain claim attribution until settlement completes so a finalized tree
+        # whose reservation fails during a rate outage can still retry later.
+        self._reserved_claims[trace_id] = (control, key)
+        # At the rate in force now, not the windows' it was reserved in; keep the
+        # reservation pending if reading billing rates fails so a later report retries it.
         from ai.account import account
 
         # A rate that is no price (_usable_rate) posts nothing: the reserved share goes to nobody
         rate = _usable_rate(account.get_billing_rates().get('cpu_compute'))
         # Held to the control's bound like any share; what it cannot take is charged to nobody
-        reserved = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
-        if rate is not None and reserved > 0:
-            self._post_cpu_share(control, reserved, rate)
+        bounded = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
+        if rate is not None and bounded > 0:
+            self._post_cpu_share(control, bounded, rate)
+        self._reserved.pop(trace_id, None)
+        self._reserved_claims.pop(trace_id, None)
+
+    def _settle_pending_reservations(self) -> None:
+        """Retry CPU reservations whose earlier settlement failed (e.g. billing-rate outage)."""
+        for trace_id in list(self._reserved):
+            usage = self.traces.get(trace_id) or self._final_usage.get(trace_id)
+            if usage is not None:
+                control, key = self._control(usage), usage.control_key
+            elif trace_id in self._reserved_claims:
+                control, key = self._reserved_claims[trace_id]
+            else:
+                continue
+            try:
+                self._settle_claim(trace_id, control, key)
+            except Exception as e:  # noqa: BLE001 - retry remaining reservations and keep this one pending
+                error(f'[TaskMetrics] Error settling pending CPU reservation for trace {trace_id}: {e}')
 
     def _give_up(self, trace_id: int) -> None:
         """
@@ -3347,6 +3560,7 @@ class TaskMetrics:
             self._given_up_weights[trace_id] = self._given_up_weights.get(trace_id, 0.0) + unweighed
         # What was held for it goes; an end the server sent for it is done
         self._reserved.pop(trace_id, None)
+        self._reserved_claims.pop(trace_id, None)
         self._weighed.pop(trace_id, None)
         self._ending.pop(trace_id, None)
         self._engine_final.discard(trace_id)
@@ -3404,8 +3618,11 @@ class TaskMetrics:
             k: max(counters.get(k, 0), int(usage.counters.get(k, 0))) for k in {*counters, *usage.counters}
         }
         control = self._control(usage)
-        if claimed:
-            self._settle_claim(trace_id, control, usage.control_key)
+        if claimed or trace_id in self._reserved:
+            try:
+                self._settle_claim(trace_id, control, usage.control_key)
+            except Exception as e:  # noqa: BLE001 - keep the bucket adopted and reservation pending for retry
+                error(f'[TaskMetrics] Error settling reserved CPU for request tree {trace_id}: {e}')
         # The engine's last copy of the tree (a mark node code can forge: it
         # closes nothing, R327). An open copy after a marked one shows that
         # mark was not the last, so the end waits for the next one; a copy of
@@ -3419,28 +3636,63 @@ class TaskMetrics:
             self._ending[trace_id] = max(self._ending[trace_id], time.time())
         return True
 
+    def _prune_closed(self, now: Optional[float] = None) -> None:
+        """Forget closed-tree records older than ``CONST_CLOSED_TREE_SECONDS``."""
+        if not self._closed_order:
+            return
+        now = time.time() if now is None else now
+        while self._closed_order and now - self._closed_order[0][0] >= CONST_CLOSED_TREE_SECONDS:
+            forgotten = self._closed_order.popleft()[1]
+            self._closed_trees.discard(forgotten)
+            self._final_usage.pop(forgotten, None)
+
+    def _prune_advisory_shown(self, now: Optional[float] = None) -> None:
+        """Forget advisory-shown baselines older than ``CONST_CLOSED_TREE_SECONDS`` in O(1) amortized."""
+        if not self._advisory_shown:
+            return
+        now = time.time() if now is None else now
+        while self._advisory_shown:
+            at = next(iter(self._advisory_shown.values()))[0]
+            if now - at < CONST_CLOSED_TREE_SECONDS:
+                break
+            self._advisory_shown.popitem(last=False)
+
     def _remember_closed(self, trace_id: int) -> None:
         """Remember a tree that is done (final, or given up) while a late copy could still arrive; forget older ones."""
         now = time.time()
         self._closed_trees.add(trace_id)
         self._closed_order.append((now, trace_id))
-        while now - self._closed_order[0][0] >= CONST_CLOSED_TREE_SECONDS:
-            forgotten = self._closed_order.popleft()[1]
-            self._closed_trees.discard(forgotten)
-            self._final_usage.pop(forgotten, None)
+        self._prune_closed(now)
 
     def _adopt_orphans(self) -> None:
-        """Attribute the closed buckets that arrived before their claim; drop those past the grace."""
-        if not self._orphans:
-            return
-        now = time.time()
-        for trace_id, (bucket, arrived) in list(self._orphans.items()):
-            if self._take_bucket(trace_id, bucket):
-                self._orphans.pop(trace_id, None)
-            elif now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
-                # Given up while still held, so what it measured unweighed is read
-                self._give_up(trace_id)
-                self._orphans.pop(trace_id, None)
+        """Attribute closed orphans and open unclaimed buckets whose claims have landed; drop expired closed orphans."""
+        if self._orphans:
+            now = time.time()
+            for trace_id, (bucket, arrived) in list(self._orphans.items()):
+                adopted = False
+                try:
+                    adopted = self._take_bucket(trace_id, bucket)
+                except Exception as e:  # noqa: BLE001 - isolate per-bucket failures so incoming snapshots still ingest
+                    error(f'[TaskMetrics] Error adopting closed orphan request tree {trace_id}: {e}')
+                finally:
+                    if trace_id in self.traces or trace_id in self._closed_trees:
+                        self._orphans.pop(trace_id, None)
+                if adopted:
+                    self._orphans.pop(trace_id, None)
+                elif trace_id in self._orphans and now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
+                    # Given up while still held, so what it measured unweighed is read
+                    self._give_up(trace_id)
+                    self._orphans.pop(trace_id, None)
+        if self._unclaimed_buckets:
+            for trace_id, bucket in list(self._unclaimed_buckets.items()):
+                try:
+                    self._take_bucket(trace_id, bucket)
+                except Exception as e:  # noqa: BLE001 - isolate per-bucket failures so incoming snapshots still ingest
+                    error(f'[TaskMetrics] Error adopting open unclaimed request tree {trace_id}: {e}')
+                finally:
+                    if trace_id in self.traces or trace_id in self._closed_trees:
+                        self._unclaimed_buckets.pop(trace_id, None)
+                        self._unclaimed.pop(trace_id, None)
 
     def tokens_for(self, usage: TraceUsage) -> Dict[str, float]:
         """
@@ -3675,6 +3927,7 @@ class TaskMetrics:
                     self._give_up(trace_id)
                 self._orphans.clear()
                 self._unclaimed.clear()
+                self._unclaimed_buckets.clear()
                 # No later copy can come either: every claimed tree is final now,
                 # whether or not the server ended its binding (R327)
                 self._settle_trees(final=True)

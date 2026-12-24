@@ -43,6 +43,7 @@ from ai.constants import CONST_BINDING_GRACE_SECONDS
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
 from ai.modules.task.task_control import ControlStats, TaskControl
+from ai.modules.task.task_credentials import CredentialDecl
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_server import TaskServer
 from ai.modules.task.trace_owner import TraceOwners
@@ -61,7 +62,7 @@ engines = sharing.engines
 async def _two_holders(ts, *, shared=False):
     """Two controls on ONE engine.
 
-    Private: one owner Plays one shape under two project ids. ``shared``: two
+    Private: one owner Plays one shape isolated under two project ids. ``shared``: two
     users' controls on the published rung hold the shape's one bare-keyed
     engine (plan 7.2), so the routing rules of a shared engine (plan 7.5) are
     exercised on a real one.
@@ -70,8 +71,8 @@ async def _two_holders(ts, *, shared=False):
         a = await _publish(ts, _pipeline(), user='user-a')
         b = await _publish(ts, _pipeline(project_id='docBrainCopy'), user='user-b')
     else:
-        a = await _start(ts, _pipeline(), user='user-a')
-        b = await _start(ts, _pipeline(project_id='docBrainCopy'), user='user-a')
+        a = await _start(ts, _pipeline(), user='user-a', args=['--isolated'])
+        b = await _start(ts, _pipeline(project_id='docBrainCopy'), user='user-a', args=['--isolated'])
     assert a.task is b.task and a.task.shared is shared
     return a, b
 
@@ -117,6 +118,45 @@ def test_a_tree_never_changes_hands_and_a_gone_control_takes_its_trees():
     owners.release('1.1.8', now=5.0)
     owners.forget_control('ctrl-a')
     assert owners.owner('1.1.7') is None and owners.owner('1.1.8', now=5.0) is None and len(owners) == 0
+
+
+def test_trace_owners_sweep_expires_monotonic_prefix_rerelease_and_out_of_order():
+    """sweep() retires expired entries in order, moves re-released ids to tail, and handles out-of-order timestamps."""
+    owners = TraceOwners()
+    # Claim and release 1.1.1 at t=100, 1.1.2 at t=101, then re-release 1.1.1 at t=103
+    owners.claim('1.1.1', 'ctrl-a', 1)
+    owners.release('1.1.1', now=100.0)
+    owners.claim('1.1.2', 'ctrl-a', 1)
+    owners.release('1.1.2', now=101.0)
+    owners.claim('1.1.1', 'ctrl-a', 1)
+    owners.release('1.1.1', now=103.0)
+
+    # At t = 101.0 + grace: 1.1.2 must be swept, while re-released 1.1.1 stays alive
+    t_expire_2 = 101.0 + CONST_BINDING_GRACE_SECONDS
+    owners.sweep(now=t_expire_2)
+    assert '1.1.2' not in owners._released
+    assert owners.owner('1.1.1', now=t_expire_2) is not None
+
+    # Out-of-order synthetic timestamp still sweeps accurately and restores ordered mode when drained
+    owners.claim('1.1.3', 'ctrl-a', 1)
+    owners.release('1.1.3', now=102.0)  # earlier than 103.0
+    assert owners._released_ordered is False
+    owners.sweep(now=102.0 + CONST_BINDING_GRACE_SECONDS)
+    assert '1.1.3' not in owners._released
+    assert '1.1.1' in owners._released
+    owners.sweep(now=103.0 + CONST_BINDING_GRACE_SECONDS)
+    assert not owners._released
+    assert owners._released_ordered is True
+
+    # Sustained steady-state expiration across 2x grace window keeps released set bounded
+    for i in range(40):
+        tid = f'2.1.{i}'
+        owners.claim(tid, 'ctrl-a', 1)
+        owners.release(tid, now=200.0 + i * (CONST_BINDING_GRACE_SECONDS / 10.0))
+    assert len(owners._released) <= 11
+    # Bulk burst expiration drains cleanly
+    owners.sweep(now=200.0 + 10.0 * CONST_BINDING_GRACE_SECONDS)
+    assert not owners._released
 
 
 # =============================================================================
@@ -181,7 +221,9 @@ async def test_an_event_of_a_released_tree_goes_to_ops_on_a_shared_engine_never_
 async def test_on_a_private_engine_an_unowned_binding_is_the_owners(catalog, engines):
     """A scan source's own getPipe has no record: on a (hash, owner) engine its events are the owner's."""
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     assert not control.task.shared
     task_events, ops = _capture(ts)
     _unlogged(control.task)
@@ -213,9 +255,68 @@ async def test_engine_level_output_of_a_shared_engine_is_ops_only(catalog, engin
 
 
 @pytest.mark.asyncio
+async def test_stamped_status_user_on_a_shared_engine_is_ops_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a shared engine go only to ops, never to the holder or its run log."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=True)
+    task_events, ops = _capture(ts)
+
+    appended = []
+
+    class CaptureWriter:
+        last_offered_seq = 0
+        is_live = True
+        seal_scope = ('', '')
+
+        def append(self, event):
+            appended.append(event)
+
+    async def run_log_for(_key):
+        return CaptureWriter()
+
+    a.task._run_log_for = run_log_for
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'internal'}]}},
+    )
+
+    task_events.assert_not_awaited()
+    assert appended == []
+    assert [c.args[1]['body']['kind'] for c in ops.await_args_list] == ['apaevt_status_user']
+
+
+@pytest.mark.asyncio
+async def test_stamped_status_user_on_a_private_engine_routes_to_trace_owner_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a private engine still route only to the owning control."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=False)
+    task_events, ops = _capture(ts)
+    _unlogged(a.task)
+
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {
+            'event': 'apaevt_status_user',
+            'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'owner-only'}]},
+        },
+    )
+
+    assert [c.kwargs['key'] for c in task_events.await_args_list] == [a.key]
+    ops.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_engine_level_output_of_a_private_engine_reaches_its_owners_controls(catalog, engines):
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     task_events, ops = _capture(ts)
     _unlogged(control.task)
 
@@ -301,6 +402,17 @@ def test_project_status_passes_a_private_engines_counts_through_with_the_availab
     control.engine_starting = False
     body = control.project_status({'completedCount': 5, 'errors': ['e']}, shared=False)
     assert body['completedCount'] == 5 and body['errors'] == ['e'] and 'availability' in body['engine']
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared-engine', 'private-engine'])
+def test_project_status_counts_the_controls_own_requests_still_in_flight(shared):
+    control = TaskControl()
+    control.task = SimpleNamespace(dormant_reason=None, state=None, is_live=True)
+    control.engine_starting = False
+    control.stats = ControlStats(totalCount=4, completedCount=2, failedCount=1)
+    assert control.project_status({'totalCount': 99}, shared=shared)['inFlightCount'] == 1
+    control.stats.completedCount += 1
+    assert control.project_status({'totalCount': 99}, shared=shared)['inFlightCount'] == 0
 
 
 def test_project_status_scrubs_a_shared_engines_diagnostics_metrics_and_tokens():
@@ -931,7 +1043,10 @@ async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothi
     from ai.modules.task import credential_scrub, run_log_seal
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    # Isolated: the engine's own output is its owner's, so the holder's run log stores it
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     for log in logs:
@@ -1083,7 +1198,10 @@ async def test_a_value_in_a_node_line_the_engines_sink_cut_reaches_no_reader_on_
             """No reader diagnostics are asserted."""
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    # Isolated: the engine's own output is its owner's, so the holder's run log stores it
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -1143,7 +1261,10 @@ async def test_a_value_ending_in_blanks_printed_last_on_its_line_reaches_no_read
             """No reader diagnostics are asserted."""
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
+    # Isolated: the engine's own output is its owner's, so the holder's run log stores it
+    control = await _start(
+        ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}), args=['--isolated']
+    )
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     credential_scrub.register_values(control.key, [BLANK_ENDED])
@@ -1512,11 +1633,17 @@ async def test_what_a_fetch_hands_out_comes_back_masked_in_that_controls_engine_
         'local_1': SimpleNamespace(account=SimpleNamespace(row_id='row-1', provider='postgres'), scopes=None)
     }
     monkeypatch.setattr(node_credentials, '_control_of', lambda task, arguments: (control, None))
-    monkeypatch.setattr(node_credentials, '_declaration', lambda control, node_id, type_name: (None, {}))
+    monkeypatch.setattr(
+        node_credentials, '_declaration', lambda control, node_id, type_name: (CredentialDecl(type_name), {})
+    )
     monkeypatch.setattr(
         node_credentials,
         '_read_row',
-        lambda row_id, type_name, hosted=False: ({'user': 'svc-writer', 'password': password}, frozenset({'password'})),
+        lambda row_id, type_name, hosted=False: (
+            {'user': 'svc-writer', 'password': password},
+            frozenset({'password'}),
+            {'scopes': {}, 'name': 'Prod', 'level': 'user'},
+        ),
     )
     try:
         reply = await node_credentials._answer(engine, {'node': 'local_1', 'type': 'postgres', 'correlationId': 'c1'})

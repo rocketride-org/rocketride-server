@@ -72,6 +72,7 @@ from rocketride_common.provision import (
     write_if_changed,
 )
 
+from ...core.exceptions import AuthenticationException
 from ..utils.common import connect_client, disconnect_all, prompt_hidden, prompt_line, run_cli_command
 from ..utils.output import Output
 
@@ -169,10 +170,10 @@ CALLBACK_PALETTES = {
         'bg': '#080808',
         'paper': '#161616',
         'text': '#ffffff',
-        'muted': 'rgba(255,255,255,0.40)',
-        'border': 'rgba(255,255,255,0.08)',
+        'muted': 'rgba(255,255,255,0.60)',
+        'border': 'rgba(255,255,255,0.09)',
         'buttonBg': '#00b9ec',
-        'buttonFg': '#ffffff',
+        'buttonFg': '#0a0a0a',
         'success': '#229954',
         'error': '#f44336',
     },
@@ -181,7 +182,7 @@ CALLBACK_PALETTES = {
         'paper': '#e8e7e1',
         'text': '#0a0a0a',
         'muted': 'rgba(10,10,10,0.62)',
-        'border': 'rgba(0,0,0,0.15)',
+        'border': 'rgba(10,10,10,0.08)',
         'buttonBg': '#00a3d9',
         'buttonFg': '#0a0a0a',
         'success': '#229954',
@@ -509,7 +510,7 @@ async def _sign_in_saas(uri: str, out: Output) -> str:
 # =============================================================================
 
 
-async def _run_login(args, out: Output, for_deploy: bool) -> Optional[Dict[str, str]]:
+async def _run_login(args, out: Output, for_deploy: bool, *, ignore_apikey: bool = False) -> Optional[Dict[str, str]]:
     """
     Run the credential flow: resolve server, probe, authenticate,
     validate, and persist the ``.env`` pair(s).
@@ -543,7 +544,7 @@ async def _run_login(args, out: Output, for_deploy: bool) -> Optional[Dict[str, 
     out.line(f'Server {version_display or "(unknown version)"} — {"saas" if is_saas else "oss"} mode.')
 
     # step: obtain a credential
-    apikey = getattr(args, 'apikey', None) or ''
+    apikey = '' if ignore_apikey else (getattr(args, 'apikey', None) or '')
     if not apikey:
         if is_saas and DEFAULT_ZITADEL_URL and DEFAULT_CLI_CLIENT_ID:
             apikey = await _sign_in_saas(uri, out)
@@ -726,15 +727,20 @@ async def run_init(args) -> int:
         uri = getattr(args, 'uri', None) or os.environ.get(ENV_DEV_URI, '')
         apikey = getattr(args, 'apikey', None) or os.environ.get(ENV_DEV_APIKEY, '')
         have_credentials = False
+        credentials_rejected = False
         if uri and apikey:
             try:
                 await connect_client(uri, apikey)
                 await disconnect_all()
                 have_credentials = True
                 out.line(f'Using existing credentials for {uri}.')
-            except Exception:  # noqa: BLE001
+            except AuthenticationException:
                 await disconnect_all()
+                credentials_rejected = True
                 out.line(f'Stored credentials for {uri} were rejected — signing in again.')
+            except Exception as err:  # noqa: BLE001
+                await disconnect_all()
+                out.line(f'Could not reach {uri} ({err}) — signing in again.')
         # step: a reused pair given as flags or exported in the shell is saved only into a
         # .env with no development pair, so the workspace runs without them. A pair the
         # file already holds is never replaced here (that is login's job), and the deploy
@@ -749,7 +755,7 @@ async def run_init(args) -> int:
                     'hold another and were left as they are (`rocketride login` replaces them).'
                 )
         if not have_credentials:
-            login = await _run_login(args, out, False)
+            login = await _run_login(args, out, False, ignore_apikey=credentials_rejected)
             if login is None:
                 return 1
             uri = login['uri']

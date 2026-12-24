@@ -124,9 +124,10 @@ class IInstance(IInstanceBase):
     IGlobal: IGlobal
 
     def _bucket_settings(self) -> tuple[str, str]:
-        """This call's bucket name and object prefix."""
+        """This call's bucket name (the connection's one bucket when the call names none) and object prefix."""
         settings = self.settings
-        return str(settings.bucketName or '').strip(), str(settings.prefix or '').strip()
+        bucket = str(settings.bucketName or '').strip() or str(self.IGlobal.only_bucket() or '')
+        return bucket, str(settings.prefix or '').strip()
 
     def _publish_download(self, data: bytes, object_name: str) -> str:
         """

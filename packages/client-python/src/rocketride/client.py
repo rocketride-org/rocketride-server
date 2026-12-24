@@ -46,6 +46,7 @@ from functools import cached_property
 from .core import DAPClient, CommandException, RocketRideException, CONST_DEFAULT_WEB_CLOUD
 from .account import AccountApi
 from .billing import BillingApi
+from .consent import ConsentApi
 from .credentials import CredentialsApi
 from .database import DatabaseApi
 from .deploy import DeployApi
@@ -408,9 +409,18 @@ class RocketRideClient(
                 covers the whole pipe whichever source is named.
 
         Returns:
-            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'interfaces',
-            'sources', 'parameters'}`` (``name`` is the pipeline's display
-            name, its own ``name``, absent when it has none) where ``interfaces`` is
+            ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'handle'?, 'app'?, 'runKind'?,
+            'interfaces', 'sources', 'permission', 'parameters'}`` (``name`` is the
+            pipeline's display name, its own ``name``, absent when it has
+            none; ``teamId`` and ``handle`` are there when a team's rung
+            answers: the team as a deployment row names it,
+            ``=team/<id>``, passed back unchanged, and the name to show,
+            ``@Development``; ``app`` is ``{'appId', 'pipe', 'version'}`` when
+            your live run of an app's own pipe answers, the app version it was
+            loaded from; ``runKind`` is there when a live run answers:
+            ``deploy`` for a publication's run, a run-now included, whose
+            ``version`` may be None, and ``dev`` for a pipeline you sent)
+            where ``interfaces`` is
             ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
             what each source is, by the source's address,
             ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``
@@ -418,12 +428,16 @@ class RocketRideClient(
             ``listener`` or ``scan``, a service that declares none being a
             scan; ``entry`` is ``tool`` for a source that hosts tools or is
             one, else ``data``; ``lanes`` are those it declares on
-            ``_source``); and ``parameters`` is the pipeline's per-call
-            parameters as a caller sees them, ``[{'name', 'default', 'type'?,
-            'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?,
-            'items'?}]`` (no node or field is told; ``items`` is
-            ``{'type'}``, the item type of a list parameter whose items are
-            single values).
+            ``_source``); ``permission`` is the most the pipeline can do,
+            ``read``, ``write`` or ``destructive``: the most permissive of its
+            nodes' (a node that declares none, one you are not served, and a
+            node a user published count as ``destructive``); and
+            ``parameters`` is the pipeline's per-call parameters as a caller
+            sees them, ``[{'name', 'default', 'tool', 'type'?, 'title'?,
+            'description'?, 'enum'?, 'minimum'?, 'maximum'?, 'items'?}]``
+            (``tool`` says whether an LLM may set it; ``items`` is ``{'type'}``,
+            the item type of a list parameter whose items are single values; no
+            node or field is told).
 
         Raises:
             RuntimeError: No published rung serves you (``TASK_NOT_REGISTERED``),
@@ -447,8 +461,13 @@ class RocketRideClient(
 
     @cached_property
     def credentials(self) -> CredentialsApi:
-        """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, get, update, delete)."""
+        """The signed-in person's connections, which a node names in its config: context, types, test, and managing (create, list, get, update, delete)."""
         return CredentialsApi(self)
+
+    @cached_property
+    def consent(self) -> ConsentApi:
+        """A connection owner's answers to a refused start's question (``DAPException.consent``): answer, request, list, revoke, refuse."""
+        return ConsentApi(self)
 
     @cached_property
     def database(self) -> DatabaseApi:
@@ -478,7 +497,10 @@ class RocketRideClient(
         ``use()`` or ``submit()`` returned stays valid across a restart).
 
         The scope IS the kind: pass ``team_id`` to resolve the team's
-        DEPLOYED run; omit it to resolve your own dev run.
+        DEPLOYED run. Omit it and the first run that answers is resolved:
+        your own run of a pipeline you sent, your own deployment's, your
+        teams' in team order, your organization's, then yours on the store,
+        so it may be a deployment's.
 
         RAISES when there is no such run, and when there is one the caller may
         not see: the server resolves the run and checks ``task.monitor``
@@ -487,9 +509,18 @@ class RocketRideClient(
         read -- a successful answer always carries the control id.
 
         Args:
-            project_id: The project identifier.
+            project_id: The pipeline's own id, or its full name
+                (``developerId.pipelineId``, as a deployment row has it);
+                your run of another publisher's store pipeline is found by
+                the full name only.
             source: The source component identifier.
-            team_id: Address the team's deploy run; empty for your own dev run.
+            team_id: Address the team's deploy run: a deployment row's
+                ``teamId`` passed back unchanged (a row of your
+                organization's place or of the store (``@public``) finds the
+                run there; on the store's, only your own run, and a
+                schedule's or a run-now's run there only on a local install,
+                where you and the organization have one id), or a team id;
+                empty for the first run that answers (above).
 
         Returns:
             The control id.

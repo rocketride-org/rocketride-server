@@ -56,6 +56,7 @@ Usage (Internal):
 import json
 import re
 import asyncio
+import weakref
 from typing import Dict, Any, Union, Optional
 from .constants import (
     CONST_DEFAULT_SERVICE,
@@ -67,6 +68,10 @@ from .constants import (
 )
 
 # Optional dependency handling for websockets library
+# Closing handshake cap in seconds: a frozen peer must not block disconnect()
+# for CONST_SOCKET_TIMEOUT (180 s). Matches _internal_logout()'s 5 s deauth cap.
+_WS_CLOSE_TIMEOUT = 5
+
 try:
     import websockets
     import websockets.exceptions
@@ -82,6 +87,7 @@ except ImportError:
     WebSocket = None
     WebSocketDisconnect = None
 
+from .._json_numbers import dumps_json
 from .redaction import traced
 from .transport import MESSAGE_HANDLER_TRANSPORT, TransportBase
 
@@ -342,7 +348,9 @@ class TransportWebSocket(TransportBase):
         # wait_for_drain tell a delegated attach (`await asyncio.create_task(client.attach())`
         # inside an event handler) from an independent caller: the child is not in _message_tasks,
         # so without this it would wait for a drain that is waiting for its parent.
-        MESSAGE_HANDLER_TRANSPORT.set(self)
+        # Store a weakref so asyncio Context copies captured by long-lived
+        # TimerHandles do not pin closed transports (or TaskData -> TaskEngine).
+        MESSAGE_HANDLER_TRANSPORT.set(weakref.ref(self))
         # Set once the message is parsed: a RecursionError before that is the parse's own (see below)
         json_message = None
         try:
@@ -490,8 +498,15 @@ class TransportWebSocket(TransportBase):
         Exceptions propagate to the caller (accept or _run_receive_task)
         which owns cleanup; on the way out it reports ``on_closing``.
         """
+        message = None
+        data = None
+        task = None
         try:
             while self._connected:
+                # Release references to the previous frame before suspending on the next read
+                message = None
+                data = None
+                task = None
                 if self._is_fastapi_websocket():
                     # FastAPI WebSocket receiving
                     message = await self._websocket.receive()
@@ -518,6 +533,9 @@ class TransportWebSocket(TransportBase):
                             data = message['bytes']
                         else:
                             continue
+                    else:
+                        continue
+                    message = None
 
                 else:
                     # websockets library receiving
@@ -529,9 +547,14 @@ class TransportWebSocket(TransportBase):
 
                 # Dispatch each message in its own task for concurrent processing
                 task = asyncio.create_task(self._receive_data(data))
+                data = None
                 self._message_tasks.add(task)
                 task.add_done_callback(self._on_message_task_done)
+                task = None
         finally:
+            message = None
+            data = None
+            task = None
             # Before the caller drains in-flight handlers, which can take as long as they run
             await self._transport_closing()
 
@@ -610,7 +633,7 @@ class TransportWebSocket(TransportBase):
                 self._uri,
                 ping_interval=CONST_WS_PING_INTERVAL,
                 ping_timeout=CONST_WS_PING_TIMEOUT,
-                close_timeout=CONST_SOCKET_TIMEOUT,
+                close_timeout=_WS_CLOSE_TIMEOUT,
                 open_timeout=effective_open_timeout,
                 max_size=CONST_WS_MAX_SIZE,  # the server's own limit, so no answer it may send is refused
                 compression=None,
@@ -809,7 +832,7 @@ class TransportWebSocket(TransportBase):
                 if isinstance(binary_data, str):
                     binary_data = binary_data.encode('utf-8')
                 elif not isinstance(binary_data, (bytes, bytearray, memoryview)):
-                    binary_data = json.dumps(binary_data).encode('utf-8')
+                    binary_data = dumps_json(binary_data).encode('utf-8')
 
                 # Create debug version for logging (a memoryview's len counts items, not bytes)
                 size = binary_data.nbytes if isinstance(binary_data, memoryview) else len(binary_data)
@@ -820,7 +843,7 @@ class TransportWebSocket(TransportBase):
 
                 # Create DAP binary message: JSON header + newline + binary data, refused
                 # before it is built when it is over what the server takes
-                json_header = json.dumps(message).encode('utf-8')
+                json_header = dumps_json(message).encode('utf-8')
                 self._refuse_over_limit(len(json_header) + 1 + size)
                 combined_message = json_header + b'\n' + binary_data
 
@@ -835,10 +858,10 @@ class TransportWebSocket(TransportBase):
                     self._debug_protocol(traced('SEND', message))
 
                 if self._is_fastapi_websocket():
-                    await self._websocket.send_json(message)
+                    await self._websocket.send_text(dumps_json(message, separators=(',', ':'), ensure_ascii=False))
                 else:
-                    # json.dumps writes ASCII only, so the text's length is its size in bytes
-                    text = json.dumps(message)
+                    # dumps_json writes ASCII only, so the text's length is its size in bytes
+                    text = dumps_json(message)
                     self._refuse_over_limit(len(text))
                     await self._websocket.send(text)
 
@@ -860,6 +883,35 @@ class TransportWebSocket(TransportBase):
             # Restore binary data field if it was modified
             if binary_data:
                 arguments['data'] = binary_data
+
+    async def send_text_raw(self, text: str) -> None:
+        """Send an already-serialized JSON DAP text frame without re-running json.dumps()."""
+        if not self.is_connected():
+            raise ConnectionError('WebSocket not connected. Call connect() or accept() first.')
+
+        if not self._websocket:
+            raise ConnectionError('WebSocket connection lost before send')
+
+        try:
+            if self._is_fastapi_websocket():
+                await self._websocket.send_text(text)
+            else:
+                self._refuse_over_limit(len(text) if text.isascii() else len(text.encode('utf-8')))
+                await self._websocket.send(text)
+
+        except asyncio.TimeoutError:
+            self._connected = False
+            self._debug_message(f'WebSocket send timeout after {CONST_SOCKET_TIMEOUT}s')
+            raise ConnectionError(f'Send timeout after {CONST_SOCKET_TIMEOUT} seconds')
+
+        except (ConnectionResetError, BrokenPipeError) as e:
+            self._connected = False
+            self._debug_message(f'Connection lost during send: {e}')
+            raise ConnectionError(f'Connection lost during send: {e}')
+
+        except Exception as e:
+            self._debug_message(f'Failed to send message: {e}')
+            raise
 
     def _refuse_over_limit(self, size: int) -> None:
         """
