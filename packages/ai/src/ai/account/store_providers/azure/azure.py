@@ -138,6 +138,9 @@ class AzureBlobStore(IStore):
     Uses in-memory buffering for simplicity.
     """
 
+    atomic_conditional_writes = True
+    atomic_conditional_delete = True
+
     # =========================================================================
     # Initialization
     # =========================================================================

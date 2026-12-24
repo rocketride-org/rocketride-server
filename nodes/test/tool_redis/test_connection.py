@@ -344,3 +344,76 @@ def test_the_save_time_check_leaves_the_connections_host_and_tls_to_the_start(mo
     validator.glb = SimpleNamespace(connConfig={}, logicalType='rocketride.tool_redis')
     validator.validateConfig()
     assert warnings == []
+
+
+# ==== The connection's host form =========================================================
+
+
+def test_the_connections_host_field_carries_the_hosts_rule_in_words():
+    """The rule the start holds is the host field's ``pattern`` too, said in words; the form refuses by it."""
+    host = _services()['propertyDefinitions']['tool_redis_connection.host']
+    assert host['pattern'].startswith('^') and host['pattern'].endswith('$')
+    assert host['patternDescription'].startswith('must be a host name or IP address with no port')
+
+
+def test_the_engine_hands_the_connection_form_the_hosts_rule():
+    """The connection screens draw the form from the type the engine resolves: it must keep the pattern and words."""
+    import rocketlib
+
+    host = next(field for field in rocketlib.getCredentialTypes()['redis']['properties'] if field['name'] == 'host')
+    definition = _services()['propertyDefinitions']['tool_redis_connection.host']
+    assert (host['pattern'], host['patternDescription']) == (definition['pattern'], definition['patternDescription'])
+
+
+def test_every_node_declaring_the_redis_type_declares_the_same_host_rule():
+    """The engine refuses differing forms of one type, so a node that declares ``redis`` must carry the same rule."""
+    from ..framework.discovery import _parse_service_json
+
+    declarers = {}
+    for path in sorted(SERVICE.parents[1].glob('*/services.json')):
+        service = _parse_service_json(str(path)) or {}
+        block = service.get('credentials')
+        if isinstance(block, dict) and block.get('type') == 'redis' and 'properties' in block:
+            host = service['propertyDefinitions'][block['properties'][0]]
+            declarers[path.parent.name] = (host.get('pattern'), host.get('patternDescription'))
+    assert 'tool_redis' in declarers
+    assert len(set(declarers.values())) == 1, declarers
+
+
+@pytest.mark.parametrize(
+    ('host', 'words'),
+    [
+        ('redis://redis.example.com', 'not a URL'),
+        ('127.0.0.1/x', 'not a URL'),
+        ('redis host', 'printable ASCII'),
+        ('localhost:6379', 'set the port in the Port field'),
+        ('1:2:3', 'not an IPv6 address'),
+        ('[::1]', 'not a URL'),
+        ('rediss://[v1.localhost]', 'rediss://host:port'),
+        ('rediss://redis.example.com?', 'rediss://host:port'),
+        ('h\u00e9llo.example', 'xn-- form'),
+        ('localhost\u00a0', 'printable ASCII'),
+    ],
+)
+def test_a_connection_host_the_node_cannot_use_is_refused_at_start_before_any_lookup(monkeypatch, hosted, host, words):
+    """Red on the code that took such a host as written and looked it up (or a name read out of it, ``v1.localhost``)."""
+    _serve(monkeypatch, {'redis': {'host': host, 'use_tls': True, 'password': SECRET}})
+    refused = _refusal({}, RedisNodeError)
+    assert words in str(refused) and refused.code == 'invalid_input'
+    assert hosted.lookups == [] and hosted.pools == []
+
+
+@pytest.mark.parametrize(
+    ('host', 'expected'),
+    [
+        ('fe80::1%en0', 'fe80::1%en0'),
+        ('::ffff:10.0.0.1', '::ffff:10.0.0.1'),
+        ('2001:db8::1', '2001:db8::1'),
+        ('rediss://[2001:db8::1]:6380', '2001:db8::1'),
+        ('xn--hllo-bpa.example', 'xn--hllo-bpa.example'),
+    ],
+)
+def test_a_connection_host_the_resolver_reads_still_builds_the_pool(monkeypatch, built, host, expected):
+    _serve(monkeypatch, {'redis': {'host': host}})
+    _node({}).beginGlobal()
+    assert built[-1].host == expected
