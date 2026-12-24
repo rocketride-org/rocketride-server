@@ -439,8 +439,8 @@ class AgentBase(ABC):
 
         Used by drivers like rocketride whose planner expects structured
         JSON output (tool calls, done flags, scratch notes) rather than
-        flat text.  Like `call_llm`, this is one of the only two places
-        in the agent package that builds engine envelopes.
+        flat text.  Like `call_llm` and `call_llm_turn`, this is one of
+        the only places in the agent package that builds engine envelopes.
 
         Args:
             context: The current agent run context.
@@ -463,6 +463,27 @@ class AgentBase(ABC):
 
         result = context.llm.invoke(IInvokeLLM.Ask(question=q))
         return result.getJson()
+
+    def call_llm_turn(self, context: AgentContext, question: Question) -> Any:
+        """
+        Invoke the host LLM with a turn-mode Question and return its Answer.
+
+        The Question carries `messages` and `tools`; the LLM node sends the tools
+        natively (see ai.common.llm_tools) and the Answer holds the model's turn in
+        `message` and `stopReason`. A node without native tool calling refuses before
+        any provider call; the refusal is raised here (see
+        ai.common.llm_tools.is_tools_unsupported).
+
+        Args:
+            context: The current agent run context.
+            question: A turn-mode Question.
+
+        Returns:
+            The Answer the LLM node returned.
+        """
+        from rocketlib.types import IInvokeLLM
+
+        return context.llm.invoke(IInvokeLLM.Ask(question=question))
 
     def call_tool(
         self,

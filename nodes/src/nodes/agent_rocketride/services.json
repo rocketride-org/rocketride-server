@@ -100,11 +100,20 @@
 			"title": "Check arguments",
 			"default": "",
 			"description": "The exact arguments of the check, as a JSON object (e.g. {\"command\": \"npm test\"}). Set this when the check tool can also change things, such as a command runner: then only this exact call counts as a check, and any other call to that tool counts as a change. Leave empty when the check tool only checks."
+		},
+		"native_tools": {
+			"advanced": true,
+			"param": true,
+			"tool": false,
+			"type": "boolean",
+			"title": "Native tool calling",
+			"default": false,
+			"description": "Send the tools to the model through its provider's native tool calling instead of asking for tool calls written as JSON in the reply. An LLM node that does not support native tool calling falls back to JSON tool calls, with a warning in the log. Off by default."
 		}
 	},
 	//
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["type", "agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args"]
+	"properties": ["type", "agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args", "native_tools"]
 }

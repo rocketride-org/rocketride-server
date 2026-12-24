@@ -40,7 +40,7 @@ from ai.common.agent import AgentBase, AgentContext
 from ai.common.agent.types import AgentRunResult
 from ai.common.schema import Question
 
-from ai.common.utils import safe_str
+from ai.common.utils import parse_bool, safe_str
 
 from .planner import plan as plan_wave
 from .executor import execute_wave, resolve_answer_refs
@@ -100,12 +100,15 @@ class WaveSettings:
         verify_tool: The tool that checks the work ('' = no check rule).
         verify_args: The check call's exact arguments, or None (any call to the tool).
         tool_timeout_s: Seconds one tool call may take (0: no limit); None uses the executor's default.
+        native_tools: Send the tools natively (a turn-mode Question) instead of asking
+            for JSON tool calls in the reply.
     """
 
     max_waves: int = _DEFAULT_MAX_WAVES
     verify_tool: str = ''
     verify_args: Optional[Dict[str, Any]] = None
     tool_timeout_s: Optional[float] = None
+    native_tools: bool = False
 
     @classmethod
     def of(cls, settings: Any) -> 'WaveSettings':
@@ -130,6 +133,8 @@ class WaveSettings:
             verify_args=_verify_args(settings.get('verify_args')),
             # Seconds one tool call may take (0: no limit); unset uses the executor's default.
             tool_timeout_s=_tool_timeout(settings.get('tool_timeout')),
+            # Send the tools natively instead of asking for JSON tool calls. Off unless set.
+            native_tools=parse_bool(settings.get('native_tools'), False),
         )
 
     def require_check_tool(self, context: AgentContext) -> None:
@@ -325,6 +330,10 @@ class RocketRideDriver(AgentBase):
         # (remembered memory keys, extracted values, intermediate calculations).
         current_scratch = ''
 
+        # Native tool calling for this run. Turned off for the rest of the run when the
+        # LLM node cannot do it, so the refusal is not asked for again every step.
+        native = wave.native_tools
+
         for wave_num in range(wave.max_waves):
             debug(f'rocketride wave wave_num={wave_num} run_id={run_id}')
             self.sendSSE(context, 'thinking', message=f'Planning step {wave_num + 1}...')
@@ -341,11 +350,14 @@ class RocketRideDriver(AgentBase):
                     current_scratch=current_scratch,
                     verify_tool=wave.verify_tool,
                     verify_args=wave.verify_args,
+                    native=native,
                 )
             except Exception as exc:
                 error(f'rocketride wave plan failed run_id={run_id}: {type(exc).__name__}')
                 trace['stop_reason'] = 'error'
                 trace['error'] = f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}'
+                if getattr(exc, 'native_fallback', ''):
+                    trace['native_fallback'] = sanitize_provider_message(exc.native_fallback, keep_end=True)
                 # A retry that failed after an unusable reply carries that reply's notes.
                 current_scratch = safe_str(getattr(exc, 'wave_scratch', '')) or current_scratch
                 if not waves and not current_scratch:
@@ -361,6 +373,11 @@ class RocketRideDriver(AgentBase):
                     stop_reason='error',
                 )
                 return self._synthesize(question=question, waves=waves, context=context, scratch=current_scratch), trace
+
+            if result.get('native_fallback'):
+                # The planner already logged it; the trace keeps why this run used JSON.
+                native = False
+                trace['native_fallback'] = sanitize_provider_message(result['native_fallback'], keep_end=True)
 
             # Update scratch from the LLM response.  Fall back to the previous
             # scratch if the LLM returned an empty string — we never want to
