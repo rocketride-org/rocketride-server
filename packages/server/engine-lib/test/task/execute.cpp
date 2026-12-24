@@ -110,9 +110,7 @@ TEST_CASE("task::executeTask reports a failed job as Failed") {
 }
 
 TEST_CASE("task::executeTask does not report a stopped job as Failed") {
-    // Set just the flag: globalCancel() also arms a process-exit failsafe
-    util::Guard stopScope{[] { ap::async::globalCancelFlag() = true; },
-                          [] { ap::async::globalCancelFlag() = false; }};
+    TestStop stopScope;
 
     SECTION("the job ends with the stop") {
         g_statusJobError = APERR(Ec::Cancelled);

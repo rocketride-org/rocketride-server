@@ -92,9 +92,7 @@ void checkStopCancel(TextView type) {
     }
 
     SECTION("during a stop") {
-        // Set just the flag: globalCancel() also arms a process-exit failsafe
-        util::Guard stopScope{[] { ap::async::globalCancelFlag() = true; },
-                              [] { ap::async::globalCancelFlag() = false; }};
+        TestStop stopScope;
 
         SECTION("a cancel is kept but not written") {
             auto wait = APERR(Ec::Cancelled, "Condition wait");

@@ -75,6 +75,10 @@ bool scanWarnedNotFound(bool stop) {
     auto config = task["config"];
     auto service = config["service"];
 
+    // Made before this test's monitor takes the suite's place, so it pauses
+    // the suite's; the scanner raises the stop
+    TestStop stopScope{false};
+
     auto capture = makePtr<ScanStopMonitor>(
         _location, engine::monitor::Monitor::FactoryArgs{"scanStopTest"});
     REQUIRE(capture);
@@ -94,11 +98,13 @@ bool scanWarnedNotFound(bool stop) {
     REQUIRE_NO_ERROR(endpoint);
 
     {
-        util::Guard stopScope{[] { ap::async::globalCancelFlag() = false; }};
         ScanStopScanner scanner;
         scanner.stopAtEnd = stop;
         (void)scanner.scan(*endpoint);
     }
+
+    // The stop ends with the scan
+    ap::async::globalCancelFlag() = false;
     REQUIRE_NO_ERROR((*endpoint)->endEndpoint());
 
     for (auto &warning : recorder->warnings())
