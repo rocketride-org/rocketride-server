@@ -402,6 +402,31 @@ def artifact_path(org_id: str, project_id: str, version: int, sha256: str) -> st
     return f'orgs/{org_id}/files/.deployments/{project_id}/v{version:06d}-{sha256[:8]}.json'
 
 
+# Fields of a registry entry or publish row that name where the content lives in
+# the object store. The engine reads them; a caller is never sent them (#3522).
+STORAGE_KEY_FIELDS = ('artifactPath',)
+
+
+def without_storage_keys(value: Any) -> Any:
+    """A registry entry or publish row as a caller may see it, without its storage keys.
+
+    Deploy, build and serving read ``artifactPath`` from the stored entry, so
+    the registry keeps it; only what a response carries leaves it out.
+
+    Args:
+        value: One entry or row (a dict), or a list of them. Anything else is
+            returned as it is.
+
+    Returns:
+        A shallow copy without the ``STORAGE_KEY_FIELDS``; the input is not changed.
+    """
+    if isinstance(value, list):
+        return [without_storage_keys(item) for item in value]
+    if isinstance(value, dict):
+        return {key: item for key, item in value.items() if key not in STORAGE_KEY_FIELDS}
+    return value
+
+
 def artifact_sha256(data: str) -> str:
     """The registry hash of an artifact: sha256 over the exact stored bytes."""
     return hashlib.sha256(data.encode('utf-8')).hexdigest()
@@ -774,8 +799,8 @@ class FileDeploymentBackend:
         line, and a legacy meta without a top-level ``kind`` or ``nextVersion``
         has them persisted from its versions before the entry goes (B37). THEN the
         bytes go: the content tree first, the registry JSON last (the
-        marker). A store failure after the commit is logged and re-raised
-        naming the leftover path; calling again finishes the job — the
+        marker). A store failure after the commit is logged with the leftover
+        path and raised without it; calling again finishes the job — the
         history's delete line rebuilds the paths — and answers
         ``deleted: True`` without a second history line (idempotent).
 
@@ -917,10 +942,11 @@ class FileDeploymentBackend:
                     f'deployments: {project_id} v{version} left the registry but its storage remains at '
                     f'{leftover}: {exc} — run deploy delete again'
                 )
+                # The log names the leftover; the caller is not sent its storage key
                 raise StorageError(
                     f'{project_id} v{version} was removed from the registry but its storage could not be '
-                    f'deleted ({leftover}): {exc}; run deploy delete again'
-                ) from exc
+                    f'deleted; run deploy delete again'
+                ) from None
         return result
 
     # =========================================================================
@@ -2205,7 +2231,16 @@ class FileDeploymentBackend:
         entry = next((v for v in (meta or {}).get('versions', []) if v['version'] == version), None)
         if entry is None:
             raise StorageError(f'{project_id} v{version}: not in the registry')
-        data = await self._store.read_file(entry['artifactPath'])
+        # The store's own errors name the path it read, which is the storage key:
+        # the caller hears which version failed, the log keeps the store's own error
+        try:
+            data = await self._store.read_file(entry['artifactPath'])
+        except StorageNotFoundError as exc:
+            error(f'deployments: {project_id} v{version}: the artifact is missing from the store: {exc}')
+            raise StorageNotFoundError(f'{project_id} v{version}: the artifact is missing from the store') from None
+        except StorageError as exc:
+            error(f'deployments: {project_id} v{version}: the artifact could not be read from the store: {exc}')
+            raise StorageError(f'{project_id} v{version}: the artifact could not be read from the store') from None
         if artifact_sha256(data) != entry['sha256']:
             raise StorageError(f'{project_id} v{version}: artifact sha256 mismatch — refusing to load')
         artifact = json.loads(data)
@@ -2778,10 +2813,12 @@ class FileDeploymentBackend:
 
 __all__ = [
     'FileDeploymentBackend',
+    'STORAGE_KEY_FIELDS',
     'artifact_path',
     'artifact_sha256',
     'audience_display',
     'audience_handle',
     'delete_block_of',
     'upload_lease',
+    'without_storage_keys',
 ]
