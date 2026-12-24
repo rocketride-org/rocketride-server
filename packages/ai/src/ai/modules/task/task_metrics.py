@@ -1291,6 +1291,9 @@ class TaskMetrics:
         # The engine's end measured no CPU since the loop's last sample
         # (_final_sample): its split weighs only what that sample measured
         self._end_unmeasured: bool = False
+        #: What each control's requests had measured when the last sample of a pipeline that
+        #: reported down was through (_close_gate): the time after it takes nothing from that.
+        self._closing_weights: Dict[str, float] = {}
         # The container's running CPU total: its last reading and when that read began (None: the
         # next one is the baseline), the baseline's own two, and what the readings add up to since the gate opened
         self._odo_prev: Optional[float] = None
@@ -1511,12 +1514,39 @@ class TaskMetrics:
             raise
         except Exception as e:  # noqa: BLE001 - the tail is lost at worst, and the gate closes
             debug(f'[TaskMetrics] The last reading before the gate closed failed: {e}')
-        self._close_gate()
+        if not self._billing_gated:
+            self._close_gate(measured=False)
 
-    def _close_gate(self) -> None:
-        """Nothing after this is billed until the pipeline is up again."""
+    def _close_gate(self, measured: bool) -> None:
+        """
+        Nothing after this is billed until the pipeline is up again.
+
+        Args:
+            measured: Whether the last sample measured the CPU up to here. If not, what the controls' requests
+                used since the sample before it is no weight of theirs.
+        """
         self._billing_gated = True
         self._billing_opened_at = None
+        self._closing_weights = self._control_weights() if measured else {}
+
+    def _control_weights(self) -> Dict[str, float]:
+        """What each control's requests measured since the last report, up to now: its split weight (ms) by control key."""
+        opened = self._open_totals()
+        weights: Dict[str, float] = {}
+        for key, control in self._controls.items():
+            running = opened.get(key, {})
+            weights[key] = _cpu_weight(
+                {
+                    name: control.closed.get(name, 0.0) + running.get(name, 0.0) - control.seen.get(name, 0.0)
+                    for name in CONST_SPLIT_TIMERS
+                }
+            )
+        return weights
+
+    @property
+    def _closed(self) -> bool:
+        """Whether the pipeline reported down and its last sample is over: no CPU is measured from there on."""
+        return self._billing_gated and self._billing_closes_at is not None
 
     async def sample_now(self) -> None:
         """
@@ -1548,7 +1578,7 @@ class TaskMetrics:
                 self._last_sample_time = billed_to
                 if closes_at is not None and closes_at == self._billing_closes_at:
                     # Read after the down report: another one queued behind it would bill the shutdown
-                    self._close_gate()
+                    self._close_gate(measured=True)
 
     async def _baseline_read(self) -> None:
         """Wait for a baseline still being read: it is the opening's, and no sample's total may take its place."""
@@ -1651,9 +1681,8 @@ class TaskMetrics:
 
         With a CPU limit from the sampler (a pod's, whose total the task could
         alter), the difference is at most what those cores could do from the
-        start of the last read to the end of this one (or of a window that
-        ends after it), and all of them together at most what
-        they could do since the baseline: the reads' own time, which two
+        start of the last read to the end of this one, and all of them
+        together at most what they could do since the baseline: the reads' own time, which two
         differences share, counts once. Where a window measured outside covers
         the time, both are at most what that window says (``_unused_s``, and
         ``_unused_new_s`` of the time since the last read), so an altered total
@@ -1668,18 +1697,19 @@ class TaskMetrics:
             ended: When its read ended.
 
         Returns:
-            False for a total lower than the last, which is no reading: one that arrived late, or was altered.
+            False for a total lower than the last, or, with a CPU limit, read before it: no reading, it arrived
+            late or was altered.
         """
-        if odo < self._odo_prev:
-            return False
         cores = getattr(self._sampler, 'cpu_limit', None)
+        if odo < self._odo_prev or (cores and began < self._odo_at):
+            return False
         if cores:
-            # A window's unused time counts up to the window's end, so the time it is taken from does too
-            until = max(ended, self._window_end)
+            # A window's unused time counts up to the window's end, which may be after the read's
+            late_s = max(0.0, self._window_end - ended)
             base, base_at = self._odo_base
             most = min(
-                self._odo_prev + (until - self._odo_at) * cores - self._unused_new_s,
-                base + (until - base_at) * cores - self._unused_s,
+                self._odo_prev + (ended - self._odo_at) * cores - max(0.0, self._unused_new_s - late_s * cores),
+                base + (ended - base_at) * cores - max(0.0, self._unused_s - late_s * cores),
             )
             odo = min(odo, max(self._odo_prev, most))
         self._odo_ms += (odo - self._odo_prev) * 1000.0
@@ -1993,8 +2023,8 @@ class TaskMetrics:
         cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
         if busy is None:
             busy = self._take_busy()
-        # The in-flight time so far is time this sample measured the CPU of
-        if self._in_flight:
+        # The in-flight time so far is time this sample measured the CPU of; none is once the last one is through
+        if self._in_flight and not self._closed:
             now = time.monotonic()
             for key, record in self._in_flight.items():
                 self._advance(record, now)
@@ -2307,7 +2337,8 @@ class TaskMetrics:
 
         ``_take_window`` takes them once the report's charges are worked out,
         so a report that fails on the way leaves them for the next one. At an
-        engine's end that measured no CPU since the loop's last sample, a
+        engine's end that measured no CPU since the loop's last sample, and
+        once the last sample of a pipeline that reported down is through, a
         control's in-flight time counts only up to that sample: no CPU in the
         window was measured after it.
 
@@ -2320,7 +2351,8 @@ class TaskMetrics:
         requests: Dict[str, int] = {}
         for key, record in self._in_flight.items():
             self._advance(record, now)
-            window_ms = min(record.window_ms, record.measured_ms) if self._end_unmeasured else record.window_ms
+            unmeasured = self._end_unmeasured or self._closed
+            window_ms = min(record.window_ms, record.measured_ms) if unmeasured else record.window_ms
             if window_ms > 0:
                 in_flight_ms[key] = window_ms
             if record.requests > 0:
@@ -2936,6 +2968,7 @@ class TaskMetrics:
             for key, now in control_seen.items():
                 self._controls[key].seen = now
             self._given_up_weights.clear()
+            self._closing_weights = {}
 
         # Step 2: the window's billable CPU (the busy samples'), and the
         # controls' in-flight time and admitted bindings in it, all from the
@@ -2987,10 +3020,14 @@ class TaskMetrics:
         # A control's measured CPU weighs only in a window it had a request in
         # flight in: a figure a node posts for a control with nothing in
         # flight moves no charge onto it. It weighs in the share of that time
-        # a sample measured: all of it, but at an engine's end with no sample
+        # a sample measured: all of it, but at an engine's end with no sample,
+        # and after the last one of a pipeline that reported down. There it
+        # weighs no less than it did at that sample
         measured_share = {key: min(1.0, ms / self._in_flight[key].window_ms) for key, ms in in_flight_ms.items()}
         weights = {
-            key: _cpu_weight(delta) * measured_share[key] if in_flight_ms.get(key, 0.0) > 0 else 0.0
+            key: max(_cpu_weight(delta) * measured_share[key], self._closing_weights.get(key, 0.0))
+            if in_flight_ms.get(key, 0.0) > 0
+            else 0.0
             for key, delta in deltas.items()
         }
         measured = sum(weights.values()) + sum(tree_weights.values()) + given_up > 0
