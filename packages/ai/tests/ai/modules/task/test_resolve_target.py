@@ -2875,6 +2875,7 @@ async def test_a_newer_version_called_by_name_beside_a_fired_run_never_joins_it(
         control = await _resolve(ts, 'acme.docBrain.prompt_1', _one_user('@me'), 'task.data')
         assert (control.version, _instructions(control)) == (2, ['v2'])
         assert control is not fired and (fired.version, fired.live) == (1, True)
+        assert fired in ts._task_control.values() and _instructions(fired) == ['v1']
         return
 
     with pytest.raises(TaskError) as excinfo:
