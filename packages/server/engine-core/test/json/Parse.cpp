@@ -349,6 +349,23 @@ TEST_CASE("json::parse") {
         REQUIRE(inv.size() == 3);
     }
 
+    SECTION("Error position when the text ends in a carriage return") {
+        // The \n lies outside the view: reading it would move the column to 0
+        _const TextView text = "[1,\r\n"_tv.substr(0, 4);
+        json::Value doc;
+
+        auto error = doc.parse(text);
+        REQUIRE(error);
+        REQUIRE(_ts(error).find("Line 2, Column 1") != Text::npos);
+
+        std::unique_ptr<json::CharReader> reader{
+            json::CharReaderBuilder{}.newCharReader()};
+        JSONCPP_STRING errors;
+        REQUIRE_FALSE(reader->parse(text.data(), text.data() + text.size(),
+                                    &doc, &errors));
+        REQUIRE(errors.find("Line 2, Column 1") != JSONCPP_STRING::npos);
+    }
+
     SECTION("Lvl::Json never logs parsed values") {
         _const TextView sentinel = "SENTINEL-JSON-PARSE-VALUE-9a4e"_tv;
         auto logPath = testPath() / "json-parse-log.txt";
