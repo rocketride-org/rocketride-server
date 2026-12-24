@@ -1664,7 +1664,11 @@ class DockerLauncher(Launcher):
         return mounts, overrides
 
     async def _wait_started(
-        self, container_id: str, process: asyncio.subprocess.Process, scrub: Callable[[str], str], failures: list[str]
+        self,
+        container_id: str,
+        process: asyncio.subprocess.Process,
+        scrub: Callable[[str], str],
+        last_inspect: _LastInspect,
     ) -> None:
         """
         Poll until the daemon has started the container.
@@ -1677,8 +1681,7 @@ class DockerLauncher(Launcher):
             container_id: The container.
             process: The attached CLI, to stop polling if it already died.
             scrub: Masks what the CLI said (``LaunchSpec.scrub``).
-            failures: Filled with why the last inspect failed, and emptied once one answers, for a
-                caller whose timeout cancels the polling.
+            last_inspect: Keeps why the last inspect failed, for a caller whose timeout cancels the polling.
 
         Raises:
             DockerError: If the container does not start; with the daemon's reason when the CLI gave up, and
@@ -1686,7 +1689,7 @@ class DockerLauncher(Launcher):
         """
         for _ in range(200):
             result = await self._cli.run(['inspect', '--format', '{{.State.Status}}', container_id], check=False)
-            _note_inspect(result, failures)
+            last_inspect.note(result)
             status = result.stdout.strip()
             # --rm removes a task that ran and ended and a start the daemon refused alike: the CLI's exit tells which
             if (result.returncode == 0 and status == 'removing') or (
@@ -1704,13 +1707,13 @@ class DockerLauncher(Launcher):
                 _, said = await process.communicate()
                 detail = masked_said(said, scrub).strip()[-4000:]
                 raise DockerError(
-                    f'Container {container_id[:12]} did not start: {detail or "no message"}{_inspect_failure(failures)}'
+                    f'Container {container_id[:12]} did not start: {detail or "no message"}{last_inspect.suffix()}'
                 )
             await asyncio.sleep(0.05)
-        raise DockerError(f'Container {container_id[:12]} did not start{_inspect_failure(failures)}')
+        raise DockerError(f'Container {container_id[:12]} did not start{last_inspect.suffix()}')
 
     async def _container_address(
-        self, container_id: str, process: asyncio.subprocess.Process, failures: list[str]
+        self, container_id: str, process: asyncio.subprocess.Process, last_inspect: _LastInspect
     ) -> str:
         """
         The container's IP on its network, polled until the daemon has started it.
@@ -1718,8 +1721,7 @@ class DockerLauncher(Launcher):
         Args:
             container_id: The container.
             process: The attached CLI, to stop polling if it already died.
-            failures: Filled with why the last inspect failed, and emptied once one answers, for a
-                caller whose timeout cancels the polling.
+            last_inspect: Keeps why the last inspect failed, for a caller whose timeout cancels the polling.
 
         Returns:
             ``ip:5570``.
@@ -1732,7 +1734,7 @@ class DockerLauncher(Launcher):
                 ['inspect', '--format', '{{json .NetworkSettings.Networks}}', container_id],
                 check=False,
             )
-            _note_inspect(result, failures)
+            last_inspect.note(result)
             ip = _network_ip(result.stdout, self.config['network']) if result.returncode == 0 else ''
             if ip:
                 return f'{ip}:{CONST_TASK_DATA_PORT_CONTAINER}'
@@ -1743,8 +1745,8 @@ class DockerLauncher(Launcher):
             raise DockerError(
                 f'Container {container_id[:12]} exited (code {process.returncode}) before its address was read'
             )
-        if failures:
-            raise DockerError(f'Container {container_id[:12]} address could not be read{_inspect_failure(failures)}')
+        if last_inspect.failed:
+            raise DockerError(f'Container {container_id[:12]} address could not be read{last_inspect.suffix()}')
         raise DockerError(
             f'Container {container_id[:12]} has no IPv4 address on network {self.config["network"]} '
             '(task containers need IPv4)'
@@ -1813,23 +1815,22 @@ class DockerLauncher(Launcher):
             )
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             # Why the last inspect failed, if it did: kept here so a timeout can still say
-            failures: list[str] = []
+            last_inspect = _LastInspect()
             try:
                 # Counted looks that each answer slowly would stretch a start without end
                 await asyncio.wait_for(
-                    self._wait_started(container_id, process, spec.scrub, failures), CONST_CLI_TIMEOUT
+                    self._wait_started(container_id, process, spec.scrub, last_inspect), CONST_CLI_TIMEOUT
                 )
                 address = (
                     f'127.0.0.1:{port}'
                     if port
                     else await asyncio.wait_for(
-                        self._container_address(container_id, process, failures), CONST_CLI_TIMEOUT
+                        self._container_address(container_id, process, last_inspect), CONST_CLI_TIMEOUT
                     )
                 )
             except asyncio.TimeoutError:
                 raise DockerError(
-                    f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s'
-                    f'{_inspect_failure(failures)}'
+                    f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s{last_inspect.suffix()}'
                 ) from None
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
@@ -1962,20 +1963,25 @@ async def _start_refusal(process: asyncio.subprocess.Process, scrub: Callable[[s
     return ''
 
 
-def _note_inspect(result: CliResult, failures: list[str]) -> None:
-    """
-    Keep why an inspect failed, and forget it once a later one answers: a message names the last one.
+class _LastInspect:
+    """Why the last ``docker inspect`` of one start failed; '' when it answered, or before the first one."""
 
-    Args:
-        result: The inspect's result.
-        failures: Holds why the last inspect failed, or nothing.
-    """
-    failures[:] = [result.stderr.strip() or f'exit {result.returncode}'] if result.returncode != 0 else []
+    def __init__(self) -> None:
+        """Nothing failed yet."""
+        self.failed = ''
 
+    def note(self, result: CliResult) -> None:
+        """
+        Keep why this inspect failed, or forget the last failure when it answered: a message names the last one.
 
-def _inspect_failure(failures: list[str]) -> str:
-    """``: docker inspect failed: <why>`` when the last inspect failed, else ''."""
-    return f': docker inspect failed: {failures[0]}' if failures else ''
+        Args:
+            result: The inspect's result.
+        """
+        self.failed = (result.stderr.strip() or f'exit {result.returncode}') if result.returncode != 0 else ''
+
+    def suffix(self) -> str:
+        """``: docker inspect failed: <why>`` when the last inspect failed, else ''."""
+        return f': docker inspect failed: {self.failed}' if self.failed else ''
 
 
 def _network_ip(networks_json: str, network: str) -> str:
