@@ -60,6 +60,7 @@ CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seco
 CONST_ENGINE_SNAPSHOT_INTERVAL = 5.0  # seconds between a node engine's snapshots while a request is open (split lag)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
 CONST_METRICS_CLOSING_TIMEOUT = 5.0  # seconds a last CPU reading may take when a task ends (the end waits for it)
+CONST_METRICS_WINDOW_WAIT = 1.0  # seconds a task's last CPU total then waits for the figure measured outside it
 # Usage the ledger could not write is retried with a backoff, never dropped: the longest wait between two
 # retries during an outage (the waits double from one billing report interval up to this)
 CONST_USAGE_RETRY_MAX_SECONDS = 300.0

@@ -2899,11 +2899,12 @@ async def test_a_reading_carries_when_its_window_ended(timestamp, end):
     assert await _sampler(cli).sample() == (pytest.approx(100.0), 2**20, end)
 
 
-async def test_metrics_sampler_adds_up_the_containers():
+async def test_metrics_sampler_reads_the_tasks_cpu_and_the_pods_memory():
+    """Billed by the rate or by the total, the CPU is the task container's: a mesh's sidecar is not in either."""
     cli = FakeKubectl(
         metrics=CliResult(0, _pod_metrics({'cpu': '250m', 'memory': '1Mi'}, {'cpu': '1', 'memory': '1024'}), '')
     )
-    assert await _sampler(cli).sample() == (pytest.approx(125.0), 2**20 + 1024, None)
+    assert await _sampler(cli).sample() == (pytest.approx(25.0), 2**20 + 1024, None)
 
 
 def _exec_answer(total='usage_usec 4000000\nuser_usec 3\n', own='0::/\n', v1=None):
@@ -3210,8 +3211,8 @@ async def test_one_metrics_request_serves_every_task(monkeypatch):
     """Every task reads its own pod out of one list, taken again only once it is older than the interval."""
     listed = {
         'items': [
-            {'metadata': {'name': 'rr-a'}, 'containers': [{'usage': {'cpu': '1', 'memory': '1Mi'}}]},
-            {'metadata': {'name': 'rr-b'}, 'containers': [{'usage': {'cpu': '500m', 'memory': '2Mi'}}]},
+            {'metadata': {'name': 'rr-a'}, 'containers': [{'name': 'task', 'usage': {'cpu': '1', 'memory': '1Mi'}}]},
+            {'metadata': {'name': 'rr-b'}, 'containers': [{'name': 'task', 'usage': {'cpu': '500m', 'memory': '2Mi'}}]},
         ]
     }
     cli = FakeKubectl(metrics=CliResult(0, json.dumps(listed), ''))
@@ -3252,10 +3253,13 @@ async def test_a_pod_that_cannot_be_read_does_not_cost_the_others_their_reading(
     listed = {
         'items': [
             {'metadata': {}, 'containers': [{'usage': {'cpu': '1', 'memory': '1Mi'}}]},
-            {'metadata': {'name': 'rr-x-abc'}, 'containers': [{'usage': {'cpu': '1', 'memory': '1Mi'}}]},
-            {'metadata': {'name': 'rr-bad'}, 'containers': [{'usage': 'unavailable'}]},
-            {'metadata': {'name': 'rr-false'}, 'containers': [{'usage': False}]},
-            {'metadata': {'name': 'rr-unsampled'}, 'containers': [{}]},
+            {
+                'metadata': {'name': 'rr-x-abc'},
+                'containers': [{'name': 'task', 'usage': {'cpu': '1', 'memory': '1Mi'}}],
+            },
+            {'metadata': {'name': 'rr-bad'}, 'containers': [{'name': 'task', 'usage': 'unavailable'}]},
+            {'metadata': {'name': 'rr-false'}, 'containers': [{'name': 'task', 'usage': False}]},
+            {'metadata': {'name': 'rr-unsampled'}, 'containers': [{'name': 'task'}]},
         ]
     }
     cli = FakeKubectl(metrics=CliResult(0, json.dumps(listed), ''))

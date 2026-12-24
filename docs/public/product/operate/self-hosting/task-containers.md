@@ -498,7 +498,11 @@ An engine that runs as a pod needs the same annotations on its own pod
   limit the most. Without the permission (the engine's log says so once),
   without a CPU limit (`RR_K8S_CPUS` of `0`), or in an image without
   `/bin/cat`, the metrics API's readings alone bill, and a task's last seconds
-  are billed only as far as those readings reach.
+  are billed only as far as whole readings reach: one averaged over a window
+  that began before the task was ready adds nothing at the end, so a task of
+  less than about half a minute may be billed for little or no CPU. Only the
+  task's own container is billed for CPU, not one a service mesh adds to the
+  pod.
   `pods/exec` lets its holder run any command in any pod of the task
   namespace: grant it only in a namespace that holds nothing but tasks.
   Before its first task the engine lists the pods' metrics once: without

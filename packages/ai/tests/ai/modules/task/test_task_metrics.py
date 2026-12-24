@@ -7432,6 +7432,52 @@ async def test_a_final_sample_that_hangs_ends_at_the_same_bound(fake_psutil, mon
     tm._report_to_billing_system.assert_called_once()
 
 
+class _Held(_Odometer):
+    """A pod's sampler: a total to hold to a CPU limit, and the metrics API's newest window, listed when ``listed`` is set."""
+
+    cpu_limit = 4.0
+
+    def __init__(self, totals, window=None):
+        """Hand out ``totals`` in turn; ``sample`` reads ``window``."""
+        super().__init__(totals)
+        self.window, self.last_window = window, None
+        self.listed = asyncio.Event()
+        self.listed.set()
+        self.looks = []
+
+    async def sample(self):
+        """The percent of the window, once it is listed."""
+        self.looks.append(asyncio.current_task())
+        await self.listed.wait()
+        self.last_window = self.window
+        return 0.0, 0, self.window[1]
+
+
+@pytest.mark.parametrize('total', [10.0, 11.0], ids=['flat', 'too-little'])
+async def test_the_last_total_is_held_to_a_window_the_loop_has_not_seen(fake_psutil, monkeypatch, total):
+    """A task that prints a smaller total just before its end pays what the metrics API measured by then."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, total], make=_Held)
+    sampler.window = (1001.0, 1016.0, 30.0)
+    clock[0] += 20.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._cpu_seconds == pytest.approx(30.0)
+
+
+async def test_a_metrics_api_that_does_not_answer_does_not_cost_the_last_total(fake_psutil, monkeypatch):
+    """The total waits a moment for the window measured outside, and bills without it; the look is not left running."""
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_WINDOW_WAIT', 0.01)
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0], make=_Held)
+    sampler.listed.clear()
+    clock[0] += 5.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._cpu_seconds == pytest.approx(3.0)
+    assert len(sampler.looks) == 1
+    await asyncio.wait(sampler.looks, timeout=30)
+    assert sampler.looks[0].cancelled()
+
+
 async def test_a_total_read_for_an_earlier_opening_is_no_reading(fake_psutil, monkeypatch):
     """The loop's read began before the gate opened (again) and was applied after: the opening's baseline stands."""
     tm, clock, _ = await _opened(fake_psutil, monkeypatch, [20.0])

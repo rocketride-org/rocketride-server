@@ -43,6 +43,7 @@ from ai.constants import (
     CONST_COUNTER_MAX,
     CONST_METRICS_CLOSING_TIMEOUT,
     CONST_METRICS_STOP_TIMEOUT,
+    CONST_METRICS_WINDOW_WAIT,
     CONST_TIMER_MAX,
     CONST_USAGE_FINAL_FLUSH_SECONDS,
     CONST_USAGE_RETRY_MAX_SECONDS,
@@ -1470,11 +1471,11 @@ class TaskMetrics:
         since the last sample, the tail of the run, was then never billed. Here
         the gate stays open for one reading (``sample_now``), and closes after
         it, so what the engine used up to its own report is billed and what it
-        uses after (shutting down) is not, but for a running total's: it stands
-        at the moment of the read, a fraction of a second later, as the one
-        taken at the opening did. The reading runs on a task:
-        the caller is the engine's stdout reader, which waits for no runtime.
-        ``stop_monitoring`` waits for it. Needs a running event loop.
+        uses after (shutting down) is not, but for what it used until the
+        reading was taken: a fraction of a second as a rule, as at the opening,
+        and never more than ``CONST_METRICS_CLOSING_TIMEOUT``. The reading runs
+        on a task: the caller is the engine's stdout reader, which waits for no
+        runtime. ``stop_monitoring`` waits for it. Needs a running event loop.
         """
         if self._billing_gated or (self._closing_task is not None and not self._closing_task.done()):
             return
@@ -4365,6 +4366,10 @@ class TaskMetrics:
         it, and part of the window may be billed already: only what the whole
         windows add up to beyond what was billed is billed here.
 
+        A total the task could alter (one with a CPU limit to hold it to) is
+        held to the newest window too, one the loop has not seen: it is asked
+        for beside the total, and waited for ``CONST_METRICS_WINDOW_WAIT``.
+
         Args:
             last: Where the interval starts, epoch seconds.
 
@@ -4373,13 +4378,24 @@ class TaskMetrics:
         """
         if self._billing_gated:
             return None
-        began = time.time()
-        odo = await self._read_odometer()
-        if odo is not None and self._odo_prev is not None and self._take_container_cpu(odo, began, None):
-            end = time.time()
-            self._accumulate_sample(self._ready_seconds(last, end))
-            return end
-        reading = await self._sampler.sample()
+        look = None
+        if getattr(self._sampler, 'cpu_limit', None):
+            look = asyncio.ensure_future(self._sampler.sample())
+        try:
+            began = time.time()
+            odo = await self._read_odometer()
+            if odo is not None and self._odo_prev is not None:
+                end = time.time()
+                if look is not None:
+                    await asyncio.wait({look}, timeout=CONST_METRICS_WINDOW_WAIT)
+                    self._note_window()
+                if self._take_container_cpu(odo, began, None):
+                    self._accumulate_sample(self._ready_seconds(last, end))
+                    return end
+            reading = await (self._sampler.sample() if look is None else look)
+        finally:
+            if look is not None:
+                look.cancel()
         if reading is None:
             return None
         self._apply_sampler_reading(reading)

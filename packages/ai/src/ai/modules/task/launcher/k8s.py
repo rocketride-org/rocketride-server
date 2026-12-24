@@ -1266,6 +1266,8 @@ class PodMetrics:
         )
         # Each pod's containers' usage, as last listed, and when
         self._usages: Dict[str, List[Dict[str, Any]]] = {}
+        # The cores each pod's task container used, out of that usage
+        self._cores: Dict[str, float] = {}
         # When the window each pod's usage is averaged over ended, and the window with what the task's
         # container used in it, where the API said
         self._ends: Dict[str, float] = {}
@@ -1295,6 +1297,20 @@ class PodMetrics:
             await asyncio.shield(self._listing)
         return self._usages.get(pod, [])
 
+    def cores(self, pod: str) -> Optional[float]:
+        """
+        The cores a pod's task used, as listed.
+
+        Only the task's own container counts: one a service mesh put beside it is not the task's.
+
+        Args:
+            pod: The pod's name.
+
+        Returns:
+            Cores, or None when the pod has no sample or its CPU cannot be read.
+        """
+        return self._cores.get(pod)
+
     def window_end(self, pod: str) -> Optional[float]:
         """
         When the window of a pod's listed usage ended.
@@ -1309,9 +1325,7 @@ class PodMetrics:
 
     def window(self, pod: str) -> Optional[Tuple[float, float, float]]:
         """
-        The window a pod's listed usage is averaged over, and the CPU its task used in it.
-
-        Only the task's own container counts: one a service mesh put beside it is not the task's.
+        The window a pod's listed usage is averaged over, and the CPU its task used in it (``cores``).
 
         Args:
             pod: The pod's name.
@@ -1377,6 +1391,7 @@ class PodMetrics:
     async def _list(self) -> None:
         """List the pods once; a list that cannot be read leaves every task without a reading until the next one."""
         usages: Dict[str, List[Dict[str, Any]]] = {}
+        used: Dict[str, float] = {}
         ends: Dict[str, float] = {}
         windows: Dict[str, Tuple[float, float, float]] = {}
         started = time.monotonic()
@@ -1389,33 +1404,35 @@ class PodMetrics:
                         continue
                     name = item['metadata']['name']
                     usages[name] = pod
+                    cores = [
+                        parse_quantity(usage.get('cpu'))
+                        for container, usage in zip(containers, pod)
+                        if container.get('name') == CONST_CONTAINER_NAME
+                    ]
+                    if len(cores) == 1 and cores[0] is not None:
+                        used[name] = cores[0]
                     # The usage is an average over [timestamp - window, timestamp]
                     end = parse_time(item.get('timestamp'))
                     if end is not None:
                         ends[name] = end
                         length = parse_duration(item.get('window'))
-                        cores = [
-                            parse_quantity(usage.get('cpu'))
-                            for container, usage in zip(containers, pod)
-                            if container.get('name') == CONST_CONTAINER_NAME
-                        ]
-                        if length is not None and len(cores) == 1 and cores[0] is not None:
-                            windows[name] = (end - length, end, cores[0] * length)
+                        if length is not None and name in used:
+                            windows[name] = (end - length, end, used[name] * length)
                 except (AttributeError, KeyError, TypeError):
                     # One pod that cannot be read does not cost the others their reading
                     continue
         except K8sError as e:
-            usages, ends, windows = {}, {}, {}
+            usages, used, ends, windows = {}, {}, {}, {}
             if not self._refused:
                 # Said once: a cluster without a metrics API, or a role without `list`, answers the same every time
                 self._refused = True
                 debug(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {e}')
         except (OSError, ValueError, AttributeError):
-            usages, ends, windows = {}, {}, {}
+            usages, used, ends, windows = {}, {}, {}, {}
         finally:
             # Whatever happened, the next task that asks starts a new listing. Its age counts from
             # the request, so a task that samples once an interval finds the list due again
-            self._usages, self._ends, self._windows = usages, ends, windows
+            self._usages, self._cores, self._ends, self._windows = usages, used, ends, windows
             self._listed = started
             self._listing = None
 
@@ -1493,7 +1510,7 @@ class K8sMetricsSampler:
 
     async def sample(self) -> Optional[Tuple[float, int, Optional[float]]]:
         """
-        One reading.
+        One reading: the CPU of the task's own container, as its total is, and the pod's memory.
 
         Returns:
             ``(cpu_percent, memory_bytes, window_end)``: the usage is an average
@@ -1502,13 +1519,13 @@ class K8sMetricsSampler:
             of this pod yet.
         """
         usages = await self._metrics.usages(self._pod)
-        cpus = [parse_quantity(usage.get('cpu')) for usage in usages]
+        cores = self._metrics.cores(self._pod)
         memories = [parse_quantity(usage.get('memory')) for usage in usages]
-        if not usages or None in cpus or None in memories:
+        if cores is None or None in memories:
             return None
         self.last_window = self._metrics.window(self._pod)
         # Cores to percent summed over cores, the way psutil reports it
-        return sum(cpus) * 100.0, int(sum(memories)), self._metrics.window_end(self._pod)
+        return cores * 100.0, int(sum(memories)), self._metrics.window_end(self._pod)
 
 
 class K8sLaunch(Launch):
