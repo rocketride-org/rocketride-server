@@ -327,7 +327,10 @@ function makeSyncOutputsAction(options = {}) {
 			// follows a downloaded engine drops the bundle's lists and leaves the jars in dist,
 			// and jars that are there but unlisted would be left out of the next bundle.
 			// The dbgconn jar is the last thing this step lists, after the JRE, the core jar
-			// and its dependencies: listed, every sync before it ran to its end
+			// and its dependencies: listed, every sync before it ran to its end.
+			// The JRE in dist is the pinned release too: a pin change installs another JRE
+			// in build, which changes no java source, and dist would keep the old one
+			await loadPackageJson();
 			const listedToTheEnd = async () => {
 				for (const jar of ['rocketride-dbgconn-2.0-jar-with-dependencies.jar', 'rocketride-dbgconn-2.0.jar']) {
 					if (await isListed(path.join(buildDbgconnDir, jar), { engine: true })) return true;
@@ -339,6 +342,7 @@ function makeSyncOutputsAction(options = {}) {
 				!ctx.javaSourceChanged &&
 				(await exists(distCoreJar)) &&
 				(await exists(distDbgconnJar)) &&
+				(await holdsPinnedRelease(path.join(DIST_DIR, 'jre'))) &&
 				(await isListed(path.join(buildCoreDir, 'rocketride-core-1.0.jar'), { engine: true })) &&
 				(await listedToTheEnd())
 			) {
