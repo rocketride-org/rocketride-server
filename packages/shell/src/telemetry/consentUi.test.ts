@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import React from 'react';
 import { hasPendingOpen, subscribeConsentHost, onOpenConsentBanner, openConsentBanner, shouldMountConsentBanner, takePendingOpen, privacySectionVisible, privacyToggleAction } from './consentUi.ts';
+import { ConsentBanner } from './ConsentBanner';
+import { getConsentState } from './consentState';
+import { setTelemetryConfig } from './config';
+import { loadTransportForTests } from './host';
+import { installFakeDom, propsOf } from '../util/testDom';
 
 // The two listeners the site has: HomeApp's lazy host (mounts the banner, does not take the request) and the
 // mounted banner (takes the request and opens).
@@ -88,4 +95,37 @@ test('subscribeConsentHost: an early request fires once on subscribe and stays p
 	assert.equal(calls, 2, 'no calls after unsubscribe');
 	assert.equal(takePendingOpen(), true);
 	assert.equal(hasPendingOpen(), false, 'clean state for the next test');
+});
+
+test('undecided, "Privacy settings" over the prompt: the banner gains Close and Escape, and Escape decides nothing', () => {
+	const page = installFakeDom();
+	Object.assign(page.window, {
+		location: { hostname: 'x.test' },
+		setTimeout: () => 0,
+		requestAnimationFrame: () => 0,
+		cancelAnimationFrame: () => {},
+		matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+	});
+	setTelemetryConfig({ key: 'k', host: 'https://e.test', consentSource: 'stored' } as never);
+	loadTransportForTests({ bindTransport() {}, transportIdentity: () => ({ setAuthed() {}, setIdentity() {} }), startWebVitals() {}, trackConsentShown() {} } as never);
+	// react-dom reads the document as it loads
+	const { createRoot } = createRequire(import.meta.url)('react-dom/client') as typeof import('react-dom/client');
+	const root = createRoot(page.document.body.appendChild(page.document.createElement('div')) as never);
+	const banner = () => page.document.querySelector('[data-rr-consent-banner]');
+	const closeButton = () => page.document.querySelector('[aria-label="Close"]');
+	try {
+		React.act(() => root.render(React.createElement(ConsentBanner, { signedOut: true })));
+		assert.ok(banner(), 'the prompt is showing');
+		assert.equal(closeButton(), null, 'the prompt has no Close');
+		assert.equal(propsOf(banner()!).onKeyDown, undefined, 'nor Escape');
+
+		React.act(() => openConsentBanner());
+		assert.ok(closeButton(), 'opened from "Privacy settings", it has Close');
+		React.act(() => void propsOf(banner()!).onKeyDown?.({ key: 'Escape' }));
+		assert.equal(banner(), null, 'Escape closes it');
+		assert.equal(getConsentState(), 'undecided');
+	} finally {
+		React.act(() => root.unmount());
+		page.uninstall();
+	}
 });

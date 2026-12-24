@@ -260,7 +260,10 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # transaction, and a commit keeps what it wrote (the rocketride_sql README says the same)
         return (
             'Outside a transaction (a standalone call, or a pipe without begin) the statement is committed when it '
-            'succeeds and rolled back when it fails. After begin on an open pipe it runs in that transaction. A '
+            'succeeds and rolled back when it fails. After begin on an open pipe it runs in that transaction. BEGIN, '
+            'COMMIT and ROLLBACK sent here do what those tools do, and need an open pipe as they do; on PostgreSQL, '
+            'while a transaction is open, a text of several statements one of which starts or ends a transaction '
+            'is refused: send them one call each. A '
             'failed statement inside a transaction rolls nothing back and leaves the transaction open: recover '
             'with rollback, or rollback to savepoint <name>, before sending more work on that pipe. On PostgreSQL '
             'a statement the database refuses leaves the transaction aborted until you do, and commit is refused. '
@@ -642,6 +645,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # since with no read-only user the node holds the main login, which the database would let write
         if not self.IGlobal.may_write and not is_sql_safe(sql):
             raise write_refused(self.IGlobal.connection)
+        # The text is trimmed here, once, so what Step 3 reads is what Step 4 sends
+        sql = sql.strip()
 
         # Step 2: the arguments, checked before anything is sent; a removed session_id is refused, not ignored
         self._refuseSessionId(args)
@@ -651,8 +656,15 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         if row_mode not in ('object', 'array'):
             raise ValueError("\"row_mode\" must be 'object' or 'array'")
 
-        # Step 3: one path whether or not a transaction is open, so a failure reads the same either way
-        result = self._executeRawQuery(sql.strip(), params, row_mode)
+        # Step 3: a transaction's start or end sent as SQL is refused where the begin tool is: this call's binding
+        # ends with the call, so BEGIN would answer success and hold nothing
+        if self._hasTransactions() and not self._onOpenPipe():
+            control = self._sqlSession().transaction_control(sql)
+            if control is not None:
+                raise ValueError(_NEEDS_OPEN_PIPE.format(tool=control[0]))
+
+        # Step 4: one path whether or not a transaction is open, so a failure reads the same either way
+        result = self._executeRawQuery(sql, params, row_mode)
         rows = [self._sanitize_row(row) for row in result['rows']]
         return {'rows': rows, 'affected_rows': result['affected_rows']}
 

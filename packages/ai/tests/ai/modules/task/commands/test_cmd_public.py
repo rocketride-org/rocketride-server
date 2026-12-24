@@ -13,11 +13,14 @@ only the attributes the handler under test reads.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from ai.account import account as live_account
+from ai.modules.shell import data_sources, public_pages
 from ai.modules.task.commands import cmd_public
 from ai.modules.task.commands.cmd_public import PublicCommands
 
@@ -81,6 +84,99 @@ async def test_on_rrext_public_probe_returns_server_info_without_authenticating(
     assert 'platform' in body  # sys.platform is OS-dependent; existence is enough
     assert body['apps'] == [{'id': 'app-1'}]
     account.get_public_apps.assert_awaited_once()
+
+
+def _probe_over(answers, monkeypatch):
+    """``(probe, account)``: each registry read takes the next of ``answers``; probe() returns the app list."""
+    monkeypatch.setattr(cmd_public, 'getVersion', lambda: '9.9.9')
+    account = SimpleNamespace(capabilities=[], get_public_apps=AsyncMock(side_effect=answers))
+    server = MagicMock()
+    server._server = SimpleNamespace(account=account)
+    conn = _make_conn(server=server)
+
+    async def probe():
+        return (await PublicCommands.on_rrext_public_probe(conn, {}))['body']['apps']
+
+    return probe, account
+
+
+@pytest.mark.asyncio
+async def test_probe_reads_the_public_apps_once_and_gives_each_caller_its_own_copy(monkeypatch):
+    probe, account = _probe_over([[{'id': 'a', 'tags': []}], [{'id': 'b'}]], monkeypatch)
+
+    first, second = await asyncio.gather(probe(), probe())
+    first[0]['tags'].append('changed by a caller')
+
+    assert second == await probe() == [{'id': 'a', 'tags': []}]
+    assert account.get_public_apps.await_count == 1
+
+    monkeypatch.setattr(data_sources, 'PUBLIC_APPS_SECONDS', 0)
+    assert await probe() == [{'id': 'b'}]
+
+
+@pytest.mark.asyncio
+async def test_probe_reads_again_once_a_version_it_named_is_refused(monkeypatch):
+    """Another process moved the app on: the old version is a 404, so the held list must not outlive the first one."""
+    old, new = [{'id': 'a', 'registryVersion': 7}], [{'id': 'a', 'registryVersion': 8}]
+    probe, _ = _probe_over([old, new], monkeypatch)
+    assert await probe() == old
+    data_sources.drop_public_apps_naming('a', 7)
+    assert await probe() == old, 'a list just read stands, so repeated refusals cannot force a walk each'
+    monkeypatch.setattr(data_sources, 'REFUSAL_SECONDS', 0)
+    data_sources.drop_public_apps_naming('a', 99)
+    assert await probe() == old
+    data_sources.drop_public_apps_naming('a', 7)
+    assert await probe() == new
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'change',
+    [lambda: public_pages.app_changed('acme.app'), lambda: data_sources.invalidate('plans')],
+    ids=['deployment', 'price'],
+)
+async def test_probe_shows_a_deployment_or_price_change_at_once(monkeypatch, change):
+    probe, _ = _probe_over([[{'id': 'old'}], [{'id': 'new'}]], monkeypatch)
+    assert await probe() == [{'id': 'old'}]
+    change()
+    assert await probe() == [{'id': 'new'}]
+
+
+@pytest.mark.asyncio
+async def test_probe_keeps_neither_a_failed_nor_an_empty_app_list(monkeypatch):
+    """A registry that did not answer reads as an empty list: it must not blank the site for a minute."""
+    probe, _ = _probe_over([RuntimeError('down'), [], [{'id': 'a'}]], monkeypatch)
+    with pytest.raises(RuntimeError):
+        await probe()
+    assert await probe() == []
+    assert await probe() == [{'id': 'a'}]
+
+
+@pytest.mark.asyncio
+async def test_probe_does_not_keep_a_list_missing_an_app_it_could_not_read(monkeypatch):
+    """One failed artifact read leaves its app out of that answer only: the next probe reads again."""
+    rows = [
+        {
+            'appId': app_id,
+            'version': 1,
+            'orgId': 'local',
+            'state': 'enabled',
+            'audience': {'type': 'public', 'id': ''},
+            'artifactState': 'ready',
+            'artifactBuild': 'ok',
+        }
+        for app_id in ('acme.site', 'acme.other')
+    ]
+    artifact = {'kind': 'app', 'appVersion': '1.0.0'}
+    reads = AsyncMock(side_effect=[RuntimeError('storage blip'), artifact, artifact, artifact])
+    monkeypatch.setattr(live_account, 'publish_list', AsyncMock(return_value=rows), raising=False)
+    monkeypatch.setattr(live_account, 'deployments_artifact', reads, raising=False)
+    probe, _ = _probe_over(live_account.get_public_apps, monkeypatch)
+
+    assert [app['id'] for app in await probe()] == ['acme.other']
+    assert [app['id'] for app in await probe()] == ['acme.site', 'acme.other']
+    await probe()
+    assert reads.await_count == 4, 'a complete list is held'
 
 
 @pytest.mark.asyncio

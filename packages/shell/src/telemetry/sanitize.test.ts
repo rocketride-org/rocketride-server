@@ -406,3 +406,20 @@ test('sanitizeEvent: a URL nested inside a free-form property object or array is
 	assert.equal(deep.l1.l2.l3.l4.url, 'https://z.test/?utm_source=s', 'within the cap a URL is reduced as at the top level');
 	assert.equal('l5' in deep.l1.l2.l3.l4, false);
 });
+
+test('sanitizeEvent: a recording is sent as made and the live SDK config in it is not edited; the event\'s own addresses are still reduced', () => {
+	const config = { api_host: 'https://e.test', session_recording: { maskAllInputs: true, compress_events: true }, autocapture: { dom_event_allowlist: ['click'] } };
+	const compressed = '\x1f\x8b\x08ab?c=d';
+	const out = sanitizeEvent({
+		event: '$snapshot',
+		properties: {
+			$snapshot_data: [{ type: 5, data: { tag: '$posthog_config', payload: { config } } }, { type: 2, data: compressed }],
+			$current_url: 'https://x.test/?code=secret&utm_source=s',
+		},
+		$set_once: { $initial_current_url: 'https://x.test/?code=secret' },
+	} as unknown as CaptureLike)!;
+	assert.deepEqual(config, { api_host: 'https://e.test', session_recording: { maskAllInputs: true, compress_events: true }, autocapture: { dom_event_allowlist: ['click'] } });
+	assert.equal((out.properties as { $snapshot_data: Array<{ data: unknown }> }).$snapshot_data[1].data, compressed);
+	assert.equal((out.properties as Record<string, unknown>).$current_url, 'https://x.test/?utm_source=s');
+	assert.equal(JSON.stringify(out.$set_once).includes('secret'), false);
+});

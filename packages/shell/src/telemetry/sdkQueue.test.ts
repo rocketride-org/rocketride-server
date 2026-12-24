@@ -201,7 +201,7 @@ function memoryStorage(): HoldStorage & { map: Map<string, string> } {
 }
 
 /** A harness with an injected storage + clock: `storage` persists across harnesses like a tab's sessionStorage. */
-function heldHarness(storage: HoldStorage | null, now: () => number, initThrows = false) {
+function heldHarness(storage: HoldStorage | null, now: () => number, initThrows = false, mayStore?: () => boolean) {
 	const calls: Call[] = [];
 	const sdk = {
 		capture: (event: string, props?: Record<string, unknown> | null, options?: unknown) => {
@@ -228,9 +228,23 @@ function heldHarness(storage: HoldStorage | null, now: () => number, initThrows 
 		onFailure: () => {},
 		storage,
 		now,
+		mayStore,
 	};
 	return { queue: new SdkQueue(deps), calls };
 }
+
+test('a withdrawal before the start removes the mirror at the next capture, and the queue still delivers', () => {
+	const storage = memoryStorage();
+	let allowed = true;
+	const h = heldHarness(storage, () => 1_000_000, false, () => allowed);
+	h.queue.capture('cta:click', {});
+	assert.ok(storage.getItem(HOLD_STORAGE_KEY));
+	allowed = false;
+	h.queue.capture('consent:decision', {});
+	assert.equal(storage.getItem(HOLD_STORAGE_KEY), null);
+	h.queue.start();
+	assert.deepEqual(h.calls.filter((c) => c.kind === 'capture').map((c) => (c as { event: string }).event), ['cta:click', 'consent:decision']);
+});
 
 test('a capture held before the start is reduced before it is mirrored: no raw callback query reaches storage', () => {
 	const storage = memoryStorage();
