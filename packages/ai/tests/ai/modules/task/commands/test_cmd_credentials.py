@@ -1815,7 +1815,8 @@ async def test_url_userinfo_in_a_plain_field_is_refused_never_stored_in_the_clea
     q['properties'][0]['format'] = 'url'
     pg = login('postgres')
     sec_url = bearer(names=('apikey',))
-    sec_url['properties'].append({**field('connUrl'), 'format': 'url', 'secret': True})
+    # FalkorDB's connection URL field (``url``): a falkor:// URL is one its form accepts
+    sec_url['properties'].append({**field('url'), 'format': 'url', 'secret': True})
     schemas = {
         'qdrant': {**q, 'type': 'qdrant'},
         'postgres': {**pg, 'type': 'postgres'},
@@ -1888,7 +1889,7 @@ async def test_url_userinfo_in_a_plain_field_is_refused_never_stored_in_the_clea
             type='falkordb',
             name='fk',
             fields={},
-            secretFields={'apikey': APIKEY, 'connUrl': f'falkor://default:{secret_pw}@fk.example.com:6379'},
+            secretFields={'apikey': APIKEY, 'url': f'falkor://default:{secret_pw}@fk.example.com:6379'},
         ),
     )
     assert len(keyring.created) == 3
@@ -5517,3 +5518,186 @@ async def test_credentials_list_reads_rows_and_used_from_one_snapshot_when_a_del
 
     # The next list() sees the committed delete
     assert (await _call(conn, 'list'))['credentials'] == []
+
+
+# =============================================================================
+# URL FIELD FORMAT VALIDATION
+# =============================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'bad_url',
+    [
+        'not a url',
+        '${ROCKETRIDE_OPENAI_BASE}',
+        'ftp://127.0.0.1/v1',
+        '127.0.0.1:5899/v1',
+        'http://',
+        'https://${HOST}/v1',
+        'http://example.com:99999',
+    ],
+)
+async def test_format_url_fields_refuse_invalid_urls_on_create_and_update(keyring, monkeypatch, bad_url):
+    """format:url fields reject non-URLs, wrong schemes, missing hosts, and ${...} placeholders without echoing them."""
+    _all_fixture_types(monkeypatch)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            _conn(),
+            'create',
+            type='openai_compatible',
+            scope='user',
+            name='bad-url',
+            fields={'url': bad_url},
+            secretFields={'apikey': APIKEY},
+        )
+    expected = 'url must be a valid URL starting with http:// or https://'
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert str(refused.value) == expected
+
+    _held(keyring, 'own-oai', 'openai_compatible', {'url': 'https://api.example.com/v1'})
+    with pytest.raises(TaskError) as update_refused:
+        await _call(
+            _conn(),
+            'update',
+            credentialId='own-oai',
+            fields={'url': bad_url},
+            secretFields={'apikey': ROTATED},
+            destination={'url': bad_url},
+        )
+    assert (update_refused.value.code, update_refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+    assert str(update_refused.value) == expected
+
+
+@pytest.mark.asyncio
+async def test_format_url_special_schemes_and_multi_endpoints(keyring, monkeypatch):
+    """Non-HTTP(S) URL types and comma-separated cluster endpoints accept their declared schemes and refuse bad ones."""
+    _all_fixture_types(monkeypatch)
+
+    # ArangoDB comma-separated HTTP(S) cluster endpoints
+    arango = await _call(
+        _conn(),
+        'create',
+        type='arangodb',
+        scope='user',
+        name='arango-cluster',
+        fields={'endpoint': 'http://h1:8529, https://h2:8529', 'user': 'root'},
+        secretFields={'password': 'secret-password'},
+    )
+    assert arango['status'] == 'active'
+    with pytest.raises(TaskError) as bad_arango:
+        await _call(
+            _conn(),
+            'create',
+            type='arangodb',
+            scope='user',
+            name='arango-bad',
+            fields={'endpoint': 'http://h1:8529, not-a-url', 'user': 'root'},
+            secretFields={'password': 'secret-password'},
+        )
+    assert (bad_arango.value.code, bad_arango.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+
+    # Neo4j Bolt URI
+    neo = await _call(
+        _conn(),
+        'create',
+        type='neo4j',
+        scope='user',
+        name='neo-aura',
+        fields={'uri': 'neo4j+s://abc.databases.neo4j.io'},
+        secretFields={'password': 'secret-password'},
+    )
+    assert neo['status'] == 'active'
+
+    # Tenki WebSocket gateway URL
+    tenki = await _call(
+        _conn(),
+        'create',
+        type='tenki',
+        scope='user',
+        name='tenki-ws',
+        fields={'base_url': 'https://api.luxor.ai', 'gateway_url': 'wss://gw.example.com'},
+        secretFields={'apikey': APIKEY},
+    )
+    assert tenki['status'] == 'active'
+
+    # Secret URL fields (Atlas & FalkorDB): accept declared schemes, refuse bad ones without leaking the secret value
+    atlas = await _call(
+        _conn(),
+        'create',
+        type='atlas',
+        scope='user',
+        name='atlas-ok',
+        fields={},
+        secretFields={'host': 'mongodb+srv://user:pass@cluster.abc.mongodb.net/?retryWrites=true'},
+    )
+    assert atlas['status'] == 'active'
+
+    atlas_seed_list = await _call(
+        _conn(),
+        'create',
+        type='atlas',
+        scope='user',
+        name='atlas-seed-list',
+        fields={},
+        secretFields={'host': 'mongodb://u:p@db1.example.com:27017,db2.example.com:27017/db?replicaSet=rs0'},
+    )
+    assert atlas_seed_list['status'] == 'active'
+
+    for bad_seed in (
+        'mongodb://u:p@db1.example.com:27017,db2.example.com:99999/db?replicaSet=rs0',
+        'mongodb://u:p@db1.example.com:27017,db2.example.com:notaport/db',
+        'mongodb://u:p@db1.example.com:27017,/db',
+        'mongodb://u:p@db1.example.com:27017,u2:p2@db2.example.com:27017/db',
+    ):
+        with pytest.raises(TaskError) as bad_atlas:
+            await _call(
+                _conn(),
+                'create',
+                type='atlas',
+                scope='user',
+                name='atlas-bad-seed',
+                fields={},
+                secretFields={'host': bad_seed},
+            )
+        assert (bad_atlas.value.code, bad_atlas.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
+
+    secret_bad = 'ftp://leaked-secret-user:leaked-pass@evil.example.com'
+    with pytest.raises(TaskError) as bad_secret:
+        await _call(
+            _conn(),
+            'create',
+            type='falkordb',
+            scope='user',
+            name='falkor-bad',
+            fields={},
+            secretFields={'url': secret_bad},
+        )
+    assert (bad_secret.value.code, bad_secret.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
+    assert 'leaked-secret-user' not in str(bad_secret.value)
+    assert 'leaked-pass' not in str(bad_secret.value)
+
+    # OpenSearch accepts schemeless host[:port] (normalized to https:// by the node) while rejecting bad schemes
+    opensearch = await _call(
+        _conn(),
+        'create',
+        type='opensearch',
+        scope='user',
+        name='os-schemeless',
+        fields={'url': 'search.example.com:9200', 'username': 'admin'},
+        secretFields={'password': APIKEY},
+    )
+    assert opensearch['status'] == 'active'
+
+    with pytest.raises(TaskError) as bad_os:
+        await _call(
+            _conn(),
+            'create',
+            type='opensearch',
+            scope='user',
+            name='os-bad-scheme',
+            fields={'url': 'ftp://search.example.com:9200', 'username': 'admin'},
+            secretFields={'password': APIKEY},
+        )
+    assert (bad_os.value.code, bad_os.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')

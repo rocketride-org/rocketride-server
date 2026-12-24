@@ -26,6 +26,7 @@
 namespace engine::monitor {
 bool setShowExitCode(bool showCode) noexcept;
 bool getShowExitCode() noexcept;
+bool isStopCancel(const Error &ccode) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details

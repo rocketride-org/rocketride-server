@@ -2753,6 +2753,59 @@ def test_a_full_trace_carries_the_tool_calls_input_and_output():
     assert _tool_payloads(sent) == [{'apiKey': 'sk-secret'}, {'rows': ['private']}]
 
 
+def test_broadcast_tool_candidates_follow_pipeline_order_over_sorted_chain():
+    """With empty node_id, tool_order sorts candidates into author pipeline order instead of engine chain order."""
+    # Chain built in canonical id-sorted order: chat_1 -> aa_db -> zz_db -> extra_1
+    extra = MagicMock(next=None)
+    extra.pipeType.id = 'extra_1'
+    zz_db = MagicMock(next=extra)
+    zz_db.pipeType.id = 'zz_db'
+    aa_db = MagicMock(next=zz_db)
+    aa_db.pipeType.id = 'aa_db'
+    chat = MagicMock(next=aa_db)
+    chat.pipeType.id = 'chat_1'
+
+    # Author pipeline placed zz_db before aa_db
+    ordered = DataConn._tool_candidates(chat, '', ('chat_1', 'zz_db', 'aa_db'))
+    assert [n.pipeType.id for n in ordered] == ['chat_1', 'zz_db', 'aa_db', 'extra_1']
+
+    # Without tool_order, chain order is preserved
+    default = DataConn._tool_candidates(chat, '')
+    assert [n.pipeType.id for n in default] == ['chat_1', 'aa_db', 'zz_db', 'extra_1']
+
+    # Explicit node_id still targets that node directly
+    pinned = DataConn._tool_candidates(chat, 'aa_db', ('chat_1', 'zz_db', 'aa_db'))
+    assert [n.pipeType.id for n in pinned] == ['aa_db']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'caller, expected',
+    [
+        ({'toolOrder': ['chat_1', 'zz_db', 'aa_db']}, ('chat_1', 'zz_db', 'aa_db')),
+        ({'toolOrder': ['zz_db', 123, '', 'aa_db']}, ('zz_db', 'aa_db')),
+        ({'toolOrder': 'not-a-list'}, ()),
+        (None, ()),
+    ],
+)
+async def test_tool_extracts_caller_tool_order_into_tool_call(caller, expected):
+    """DataConn._tool plumbs valid _caller['toolOrder'] entries onto ToolCall.tool_order for broadcast calls."""
+    captured = []
+    conn = DataConn.__new__(DataConn)
+    conn._pipe_sem = asyncio.Semaphore(1)
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._tool_call = lambda call, conn_pipe, c: captured.append(call) or ({'ok': True}, 42)
+    conn.build_response = lambda req, body=None: {'body': body}
+
+    args = {'tool': 'db_query', 'nodeId': '', 'input': {'sql': 'select 1'}}
+    if caller is not None:
+        args['_caller'] = caller
+    response = await conn._tool({'seq': 1}, args)
+
+    assert response == {'body': {'result': {'ok': True}, 'traceId': 42}}
+    assert len(captured) == 1 and captured[0].tool_order == expected
+
+
 def test_a_failed_tool_call_below_full_says_it_failed_without_its_input():
     """The error text is metadata, as on the engine's invoke trace; the input still stays out."""
 
@@ -3029,3 +3082,106 @@ def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncio
         data_conn._size_worker_pool(loop, not_a_count)
 
     assert loop.sizes == [28, 128]
+
+
+@pytest.mark.asyncio
+async def test_failed_open_counts_failure_closes_trace_and_reports_error(monkeypatch):
+    """R15-C11-01-b2: a node raising in pipe.open() counts failed, closes the opened trace, and emits monitorError."""
+    pipe = MagicMock(pipeId=7, traceId=41)
+    pipe.open.side_effect = ValueError('qa_startfail: widget setting missing')
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    entry = MagicMock(hasSize=True, size=128)
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: entry)
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(ValueError, match='widget setting missing'):
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(object={'name': 'q0.txt'}),
+        )
+
+    assert failed_sizes == [128]
+    pipe.emitTrace.assert_called_once_with(
+        'END',
+        'q0.txt',
+        {'result': 'error', 'error': 'qa_startfail: widget setting missing'},
+    )
+    assert emitted_errors == ['qa_startfail: widget setting missing']
+    target.putPipe.assert_called_once_with(pipe)
+
+
+@pytest.mark.asyncio
+async def test_failure_before_pipe_open_counts_failure_without_stray_end_trace(monkeypatch):
+    """R15-C11-01-b2: a failure before pipe.open() still counts failed and does not emit an orphan END trace."""
+    pipe = MagicMock(pipeId=7, traceId=42)
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    conn._determine_lane = MagicMock(side_effect=ValueError('unsupported mime'))
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(ValueError, match='unsupported mime'):
+        await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+
+    assert failed_sizes == [0]
+    pipe.emitTrace.assert_not_called()
+    assert emitted_errors == []
+    target.putPipe.assert_called_once_with(pipe)
+
+
+@pytest.mark.asyncio
+async def test_failed_open_prefers_entry_file_name_for_end_trace(monkeypatch):
+    """R15-C11-01-b2: synthetic END trace prefers entry.fileName over a generated obj['name']."""
+    pipe = MagicMock(pipeId=7, traceId=43)
+    pipe.open.side_effect = ValueError('open refused')
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    entry = MagicMock(hasSize=False, fileName='report.pdf')
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: entry)
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(ValueError, match='open refused'):
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(object={'name': 'random-uuid-name', 'url': 'file:///tmp/report.pdf'}),
+        )
+
+    assert failed_sizes == [0]
+    pipe.emitTrace.assert_called_once_with(
+        'END',
+        'report.pdf',
+        {'result': 'error', 'error': 'open refused'},
+    )
+    assert emitted_errors == ['open refused']
+    target.putPipe.assert_called_once_with(pipe)
+
+
+@pytest.mark.asyncio
+async def test_failure_after_pipe_open_skips_synthetic_end_trace(monkeypatch):
+    """R15-C11-01-b2: if _begin() raises after pipe.open() succeeded, putPipe closes the trace instead of a duplicate END."""
+    pipe = MagicMock(pipeId=7, traceId=44)
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    conn._begin = MagicMock(side_effect=RuntimeError('begin failed'))
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(RuntimeError, match='begin failed'):
+        await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+
+    assert failed_sizes == [0]
+    pipe.open.assert_called_once()
+    pipe.emitTrace.assert_not_called()
+    assert emitted_errors == ['begin failed']
+    target.putPipe.assert_called_once_with(pipe)

@@ -41,6 +41,8 @@ import { commonStyles } from 'shell';
 import type { ProfileThreadInfo, ProfileThreadsResponse, ProfileTreeNode, ProfileTreeResponse, VizStyle } from './visualizations/types';
 import type { ProfilerAction, ProfilerControlsState, ProfilerFrameChannel } from '../profilerBridge';
 import type { ProfilerEngine } from '../engine';
+import { extractProfilerError, formatStatusLine } from '../profilerStatus';
+import type { CProfileStatus } from '../profilerStatus';
 import ReportText from './visualizations/ReportText';
 import FlameGraph from './visualizations/FlameGraph';
 import SunburstChart from './visualizations/SunburstChart';
@@ -49,15 +51,6 @@ import StatsTable from './visualizations/StatsTable';
 // =============================================================================
 // TYPES
 // =============================================================================
-
-/** Status response from rrext_cprofile_status. */
-interface CProfileStatus {
-	active: boolean;
-	owner: string | null;
-	session: string | null;
-	runtime: number | null;
-	has_report?: boolean;
-}
 
 /** A running task entry from rrext_get_tasks. */
 interface TaskEntry {
@@ -331,6 +324,7 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	const [tasks, setTasks] = useState<TaskEntry[]>([]);
 	const [target, setTarget] = useState<string | null>(null);
 	const [error, setError] = useState<string>('');
+	const [statusError, setStatusError] = useState<string>('');
 
 	// Viz state — snakeviz controls
 	const [vizStyle, setVizStyle] = useState<VizStyle>('sunburst');
@@ -404,6 +398,7 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 		rehydratedTargetRef.current = undefined;
 		clearReportData();
 		setStatus(null);
+		setStatusError('');
 		setError('');
 		setShowReportModal(false);
 	}, [clearReportData]);
@@ -437,8 +432,14 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 			statusAppliedIdRef.current = id;
 			statusGenRef.current = gen;
 			setStatus(result);
+			setStatusError('');
 		} catch (err) {
 			console.log('[ProfilerView] Status fetch failed:', err);
+			if (gen !== targetGenRef.current || id < statusAppliedIdRef.current) return;
+			statusAppliedIdRef.current = id;
+			statusGenRef.current = gen;
+			setStatus(null);
+			setStatusError(extractProfilerError(err, 'Failed to fetch profiling status'));
 		}
 	}, [engine, target]);
 
@@ -644,7 +645,7 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 			await fetchStatus();
 		} catch (err: unknown) {
 			if (targetGenRef.current !== gen) return;
-			setError(err instanceof Error ? err.message : 'Failed to start profiling');
+			setError(extractProfilerError(err, 'Failed to start profiling'));
 		}
 	};
 
@@ -668,7 +669,7 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 			await fetchStatus();
 		} catch (err: unknown) {
 			if (targetGenRef.current !== gen) return;
-			setError(err instanceof Error ? err.message : 'Failed to stop profiling');
+			setError(extractProfilerError(err, 'Failed to stop profiling'));
 		}
 	};
 
@@ -690,22 +691,19 @@ const ProfilerView: React.FC<ProfilerViewProps> = ({ channel, engine }) => {
 	// Publish the session-controls state on every relevant change. The channel
 	// replays the latest snapshot to a late-attaching panel.
 	useEffect(() => {
-		const statusLine = !status
-			? ''
-			: isActive
-				? `Profiling "${status.session}" (owned by ${status.owner}, ${status.runtime?.toFixed(1)}s)`
-				: `Idle${status.has_report ? ' (report available)' : ''}`;
+		const statusLine = formatStatusLine(status);
 		const state: ProfilerControlsState = {
 			connected: isConnected,
 			active: isActive,
+			ownedByOther: isActive && status?.owned === false,
 			statusLine,
 			hasReport: status?.has_report === true,
-			error,
+			error: error || statusError,
 			targets: tasks.map((t) => ({ token: t.token, label: `${t.name} (${t.status})` })),
 			target: target ?? '',
 		};
 		channel.publishState(state);
-	}, [channel, isConnected, isActive, status, error, tasks, target]);
+	}, [channel, isConnected, isActive, status, error, statusError, tasks, target]);
 
 	// Apply panel actions. The subscription is stable per channel; the handler
 	// ref always sees the latest closures (start/stop/fetch bind live state).

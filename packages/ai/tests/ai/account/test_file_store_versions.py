@@ -1153,20 +1153,18 @@ async def test_many_reads_of_one_file_at_once_all_answer_promptly():
 
 @pytest.mark.asyncio
 async def test_read_file_with_metadata_maps_unlinked_after_exists_to_not_found(tmp_path, monkeypatch):
-    """If a file vanishes while waiting for its shared lock, read_file_with_metadata raises StorageNotFoundError."""
+    """If a file vanishes after its existence check (before it is opened), read_file_with_metadata raises StorageNotFoundError."""
     istore = FilesystemStore(f'filesystem://{tmp_path}')
     await istore.write_object('lock.json', b'{"token": "a"}')
     target = tmp_path / 'lock.json'
-    # The read takes its lock in its worker thread (_run_with_lock -> _lock_blocking), not through _acquire_lock
-    from ai.account.store_providers.filesystem import filesystem as fs_mod
 
-    real_lock = fs_mod._lock_blocking
-
-    def unlink_while_waiting(lock_fd, shared=False, filename='', cancel=None):
-        real_lock(lock_fd, shared=shared, filename=filename, cancel=cancel)
+    # Between the existence check and the open: the read lock is taken there (Windows) or skipped (POSIX, a
+    # read-only root), so the file vanishing at that step is the race on every platform
+    def unlink_then_skip_lock(full_path):
         if target.exists():
             target.unlink()
+        return None
 
-    monkeypatch.setattr(fs_mod, '_lock_blocking', unlink_while_waiting)
+    monkeypatch.setattr(istore, '_try_open_read_lock', unlink_then_skip_lock)
     with pytest.raises(StorageNotFoundError):
         await istore.read_file_with_metadata('lock.json')

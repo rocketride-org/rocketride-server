@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { pageDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, withProviderIds } = require('../../scripts/lib/gather.js');
+const { pageDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, withProviderIds, rewriteExampleRefs } = require('../../scripts/lib/gather.js');
 
 describe('pageDescription', () => {
 	it('prefers an inline front-matter description, stripping surrounding quotes', () => {
@@ -209,5 +209,38 @@ describe('gather — top-level docs/ root mounts', () => {
 		assert.doesNotMatch(staged, /Export source for docs:export/, 'README.md content not staged as the mount page');
 		const entry = manifest.find((m) => m.source && m.source.endsWith('README.md'));
 		assert.equal(entry, undefined, 'no manifest entry sourced from README.md');
+	});
+});
+
+describe('rewriteExampleRefs', () => {
+	const nodeRel = 'nodes/src/nodes/tool_guild';
+
+	it('rewrites relative repo-root .pipe links to GitHub blob URLs instead of leaving relative asset paths', () => {
+		const md = 'Example: [`examples/guild-agent.pipe`](../../../../examples/guild-agent.pipe)\n';
+		const out = rewriteExampleRefs(md, nodeRel);
+		assert.equal(
+			out,
+			'Example: [`examples/guild-agent.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/guild-agent.pipe)\n'
+		);
+	});
+
+	it('rewrites bare example.png and example.pipe refs and leaves markdown links or out-of-repo paths untouched', () => {
+		const md = [
+			'![img](example.png)',
+			'[pipe](example.pipe)',
+			'[doc](../other/README.md)',
+			'[dir](../v1.0/)',
+			'[outside](../../../../../outside.pipe)',
+			'[pinned](../../../../examples/guild-agent.pipe?plain=1#L10)',
+			'<img src="../core/icon.svg" />',
+		].join('\n');
+		const out = rewriteExampleRefs(md, nodeRel);
+		assert.match(out, /https:\/\/raw\.githubusercontent\.com\/rocketride-org\/rocketride-server\/develop\/nodes\/src\/nodes\/tool_guild\/example\.png/);
+		assert.match(out, /https:\/\/github\.com\/rocketride-org\/rocketride-server\/blob\/develop\/nodes\/src\/nodes\/tool_guild\/example\.pipe/);
+		assert.match(out, /\[doc\]\(\.\.\/other\/README\.md\)/);
+		assert.match(out, /\[dir\]\(\.\.\/v1\.0\/\)/);
+		assert.match(out, /\[outside\]\(\.\.\/\.\.\/\.\.\/\.\.\/\.\.\/outside\.pipe\)/);
+		assert.match(out, /\[pinned\]\(https:\/\/github\.com\/rocketride-org\/rocketride-server\/blob\/develop\/examples\/guild-agent\.pipe\?plain=1#L10\)/);
+		assert.match(out, /src="https:\/\/raw\.githubusercontent\.com\/rocketride-org\/rocketride-server\/develop\/nodes\/src\/nodes\/core\/icon\.svg"/);
 	});
 });

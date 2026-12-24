@@ -33,6 +33,7 @@ active, spooled-only segments still readable).
 """
 
 import json
+import os
 import shutil
 import tempfile
 
@@ -45,11 +46,13 @@ from ai.account.store_providers.filesystem import FilesystemStore
 from .test_run_log import (
     CLIENT,
     OWNER,
+    SCOPE_ID,
     KIND,
     PROJECT,
     SEED,
     SOURCE,
     STORE_PREFIX,
+    STREAM,
     make_file_store,
     make_stamp,
     open_writer,
@@ -274,6 +277,160 @@ class TestRead:
 
         body = await reader.read(from_seq=1)
         assert body.get('truncatedAtSeq', 0) > 0
+
+    @pytest.mark.asyncio
+    async def test_unreadable_segment_raises_and_warns_instead_of_silent_gap(self, istore, spool_root, monkeypatch):
+        """R14-C11-04-b3: store read errors and missing catalogued segments fail explicitly and log a warning."""
+        from ai.account.store import StorageError, StorageNotFoundError
+
+        reader = await seed_stream(istore, spool_root, monkeypatch)
+        # Clear spool so reads must hit the store
+        for name in os.listdir(spool_root):
+            if name.startswith(f'{SCOPE_ID}.{STREAM}.'):
+                os.remove(os.path.join(spool_root, name))
+
+        chapters = await reader.chapters()
+        seg_id = int(chapters['segments'][1]['id'])
+        target_path = reader._segment_path(seg_id)
+        real_read = reader._store.read
+        warnings_logged = []
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings_logged.append(msg))
+
+        # 1. Transient/permission store failure raises on both read() and segment_raw()
+        async def deny_segment(path, *args, **kwargs):
+            if path == target_path:
+                raise StorageError('permission denied')
+            return await real_read(path, *args, **kwargs)
+
+        monkeypatch.setattr(reader._store, 'read', deny_segment)
+        with pytest.raises(StorageError, match='permission denied'):
+            await reader.read(from_seq=0)
+        with pytest.raises(StorageError, match='permission denied'):
+            await reader.segment_raw(seg_id)
+        assert len(warnings_logged) == 2
+
+        # 2. Catalogued segment missing from store raises StorageNotFoundError on read()
+        warnings_logged.clear()
+
+        async def missing_segment(path, *args, **kwargs):
+            if path == target_path:
+                raise StorageNotFoundError(path)
+            return await real_read(path, *args, **kwargs)
+
+        monkeypatch.setattr(reader._store, 'read', missing_segment)
+        with pytest.raises(StorageNotFoundError):
+            await reader.read(from_seq=0)
+        assert len(warnings_logged) == 1
+        # segment_raw preserves FileNotFoundError without warning for missing/evicted segments
+        warnings_logged.clear()
+        with pytest.raises(FileNotFoundError):
+            await reader.segment_raw(seg_id)
+        assert warnings_logged == []
+
+    @pytest.mark.asyncio
+    async def test_dead_spool_active_segment_does_not_break_reading_uploaded_history(
+        self, istore, spool_root, monkeypatch
+    ):
+        """R14-C11-04-b3: an un-uploaded crashed-process active/spooled entry with missing spool stays readable."""
+        reader = await seed_stream(istore, spool_root, monkeypatch)
+        ctrl_path = reader._control_path()
+        ctrl = json.loads((await reader._store.read(ctrl_path)).decode('utf-8'))
+        next_id = int(ctrl.get('nextSegmentId', 99))
+        ctrl['segments'].append({'id': next_id, 'seq': 99990, 'startTime': 1.0, 'endTime': 2.0, 'state': 'spooled'})
+        ctrl['active'] = {'id': next_id + 1, 'seq': 99995, 'startTime': 2.0}
+        await reader._store.put_bytes(ctrl_path, json.dumps(ctrl).encode('utf-8'))
+
+        body = await reader.read(from_seq=0)
+        assert body['events'], 'prior uploaded segments remain readable despite lost ephemeral spool'
+
+    @pytest.mark.asyncio
+    async def test_unreadable_local_spool_without_store_copy_raises_spool_error(self, istore, spool_root, monkeypatch):
+        """R14-C11-04-b3: unreadable local spool file with no store copy re-raises OSError instead of silent empty."""
+        import builtins
+
+        reader = await seed_stream(istore, spool_root, monkeypatch)
+        ctrl_path = reader._control_path()
+        ctrl = json.loads((await reader._store.read(ctrl_path)).decode('utf-8'))
+        seg_id = int(ctrl.get('nextSegmentId', 99))
+        ctrl['active'] = {'id': seg_id, 'seq': 99995, 'startTime': 2.0}
+        await reader._store.put_bytes(ctrl_path, json.dumps(ctrl).encode('utf-8'))
+
+        local_path = reader._spool_path(seg_id)
+        with open(local_path, 'w', encoding='utf-8') as f:
+            f.write('{"event":"output","body":{"logSeq":99995,"eventTime":2.0,"output":"hi"}}\n')
+
+        real_open = builtins.open
+
+        def deny_spool(file, *args, **kwargs):
+            if os.fspath(file) == local_path:
+                raise PermissionError('permission denied')
+            return real_open(file, *args, **kwargs)
+
+        warnings_logged = []
+        monkeypatch.setattr(builtins, 'open', deny_spool)
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings_logged.append(msg))
+        with pytest.raises(PermissionError):
+            await reader.read(from_seq=0)
+        with pytest.raises(PermissionError):
+            await reader.segment_raw(seg_id)
+        assert len(warnings_logged) == 2
+
+    @pytest.mark.asyncio
+    async def test_corrupt_jsonl_line_skips_warns_and_reports_gap(self, istore, spool_root, monkeypatch):
+        """A torn/corrupt JSONL line is skipped with a warning and surfaced via corruptLines so the run stays readable."""
+        reader = await seed_stream(istore, spool_root, monkeypatch)
+        baseline = await reader.read(from_seq=0)
+        for name in os.listdir(spool_root):
+            if name.startswith(f'{SCOPE_ID}.{STREAM}.'):
+                os.remove(os.path.join(spool_root, name))
+
+        seg_id = int((await reader.chapters())['segments'][0]['id'])
+        seg_path = reader._segment_path(seg_id)
+        existing = await reader._store.read(seg_path)
+        lines = existing.splitlines(keepends=True)
+        # Insert a corrupt mid-segment fragment (simulating ENOSPC followed by another append)
+        mid = len(lines) // 2
+        corrupted = b''.join(lines[:mid]) + b'{not valid json\n' + b''.join(lines[mid:])
+        await reader._store.put_bytes(seg_path, corrupted)
+
+        warnings_logged = []
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings_logged.append(msg))
+        page = await reader.read(from_seq=0)
+        assert len(page['events']) == len(baseline['events'])
+        assert page['corruptLines'] == 1
+        assert len(warnings_logged) == 1
+
+    @pytest.mark.asyncio
+    async def test_truncated_last_line_in_spool_segment_stays_readable(self, istore, spool_root, monkeypatch):
+        """A spool segment whose last line is cut mid-JSON (OOM/SIGKILL) still returns prior events and reports the gap."""
+        reader = await seed_stream(istore, spool_root, monkeypatch)
+        baseline = await reader.read(from_seq=0)
+        ctrl_path = reader._control_path()
+        ctrl = json.loads((await reader._store.read(ctrl_path)).decode('utf-8'))
+        seg_id = int(ctrl.get('nextSegmentId', 99))
+        base_seq = int(ctrl.get('lastSeq', 100)) + 1
+        ctrl['active'] = {'id': seg_id, 'seq': base_seq, 'startTime': 10.0}
+        await reader._store.put_bytes(ctrl_path, json.dumps(ctrl).encode('utf-8'))
+
+        local_path = reader._spool_path(seg_id)
+        good_1 = json.dumps({'event': 'output', 'body': {'logSeq': base_seq, 'eventTime': 10.0, 'output': 'before-1'}})
+        good_2 = json.dumps(
+            {'event': 'output', 'body': {'logSeq': base_seq + 1, 'eventTime': 10.1, 'output': 'before-2'}}
+        )
+        full_3 = json.dumps(
+            {'event': 'output', 'body': {'logSeq': base_seq + 2, 'eventTime': 10.2, 'output': 'cut-mid-write'}}
+        )
+        cut_last = full_3[: len(full_3) // 2]
+        with open(local_path, 'w', encoding='utf-8') as f:
+            f.write(f'{good_1}\n{good_2}\n{cut_last}')
+
+        warnings_logged = []
+        monkeypatch.setattr(run_log, 'warning', lambda msg: warnings_logged.append(msg))
+        page = await reader.read(from_seq=0)
+        assert len(page['events']) == len(baseline['events']) + 2
+        assert [e['body']['output'] for e in page['events'][-2:]] == ['before-1', 'before-2']
+        assert page['corruptLines'] == 1
+        assert len(warnings_logged) == 1
 
 
 # =============================================================================

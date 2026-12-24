@@ -2140,6 +2140,171 @@ async def test_the_same_user_in_another_org_is_another_caller(catalog, engines, 
 
 
 @pytest.mark.asyncio
+async def test_a_failed_close_records_the_error_in_status_and_output_without_leaking_on_shared(
+    catalog, engines, monkeypatch
+):
+    """Failed close/process records on private status.errors + output, and on shared routes only to the owning control."""
+    from rocketride import EVENT_TYPE
+
+    from ai.modules.task.commands.cmd_data import record_object_error
+
+    ts = _server()
+    task_events = []
+    server_events = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        server_events.append((event_type, event))
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # A private engine: engines are shared unless the run asks for its own (#4551)
+    control = await _start(ts, _pipeline(), args=['--isolated'])
+    conn = _conn_as(ts, control, _caller('user-a'), 1)
+
+    mode = {'kind': 'close_err'}
+
+    async def send_data(self, data, *, stream=False):
+        sub = data['arguments']['subcommand']
+        if sub == 'open':
+            return {'body': {'pipeId': 1, 'traceId': '1.1.7'}}
+        if sub == 'close':
+            if mode['kind'] == 'cancelled':
+                raise TaskError(TaskError.CANCELLED, 'Request cancelled')
+            return {'body': {'name': 'doc', 'error': {'message': '1 validation error for Doc'}, 'traceId': '1.1.7'}}
+        if sub == 'process':
+            if mode['kind'] == 'process_exc':
+                raise RuntimeError('node failed in process')
+            return {'body': {'name': 'doc', 'error': {'message': 'process object error'}, 'traceId': '1.1.99'}}
+        return {'body': {}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send_data)
+
+    # 1. Private engine close with error body: status.errors + live output event delivered to control
+    slot = await _opened(ts, conn)
+    await _frame(conn, **_attached('close', slot, '1.1.7'))
+    assert control.stats.failedCount == 1
+    assert any('1 validation error for Doc' in e for e in control.task._status.errors)
+    assert control.task._status_updated is True
+    assert any(
+        ev_type == EVENT_TYPE.OUTPUT
+        and key == control.key
+        and '1 validation error for Doc' in (ev.get('body') or {}).get('output', '')
+        for ev_type, key, ev in task_events
+    )
+    assert not any(ev_type == EVENT_TYPE.OPS for ev_type, _ in server_events)
+
+    # 2. TaskError(CANCELLED) on close is NOT recorded as a pipeline error
+    task_events.clear()
+    control.task._status.errors.clear()
+    mode['kind'] = 'cancelled'
+    slot_c = await _opened(ts, conn)
+    with pytest.raises(TaskError):
+        await _frame(conn, **_attached('close', slot_c, '1.1.7'))
+    assert control.task._status.errors == []
+    assert not any(ev_type == EVENT_TYPE.OUTPUT for ev_type, _, _ in task_events)
+
+    # 3. subcommand='process' plain RuntimeError records on private status + output
+    task_events.clear()
+    mode['kind'] = 'process_exc'
+    with pytest.raises(RuntimeError, match='node failed in process'):
+        await _frame(conn, subcommand='process', token=control.control_id, data=b'x')
+    assert any('node failed in process' in e for e in control.task._status.errors)
+    assert any(
+        ev_type == EVENT_TYPE.OUTPUT and 'node failed in process' in (ev.get('body') or {}).get('output', '')
+        for ev_type, _, ev in task_events
+    )
+
+    # 4. Shared engine real _forward_task_event/_route isolation with two controls:
+    #    never writes _status.errors, delivers ONLY to failing control (not other holder, not OPS),
+    #    and prefers claimed trace even if engine returns a different traceId ('1.1.99')
+    other = await _start(ts, _pipeline(), user='user-b')
+    control.task.shared = True
+    control.task._holds[other.key] = True
+    other.task = control.task
+    control.task._status.errors.clear()
+    task_events.clear()
+    server_events.clear()
+    mode['kind'] = 'process_body_err'
+    await _frame(conn, subcommand='process', token=control.control_id, data=b'x')
+    assert control.task._status.errors == []
+    outputs = [(key, ev) for ev_type, key, ev in task_events if ev_type == EVENT_TYPE.OUTPUT]
+    assert len(outputs) == 1 and outputs[0][0] == control.key
+    assert 'process object error' in (outputs[0][1].get('body') or {}).get('output', '')
+    assert not any(ev_type == EVENT_TYPE.OPS for ev_type, _ in server_events)
+
+    # 5. Unowned trace on shared engine emits nothing to OPS, and draining private engine does not mutate status.errors
+    task_events.clear()
+    server_events.clear()
+    await record_object_error(ts, control, control.task, 'orphan error', '1.1.9999')
+    assert task_events == [] and server_events == []
+
+    control.task.shared = False
+    control.task._status.errors.clear()
+    control.task._status_updated = False
+    monkeypatch.setattr(control.task, '_runs_here', lambda _k: False)
+    await record_object_error(ts, control, control.task, 'draining error', '')
+    assert control.task._status.errors == []
+    assert control.task._status_updated is False
+    assert server_events == []
+
+
+def test_caller_stamp_mint_carries_pipeline_tool_order_for_tool_subcommand():
+    """Tool frames carry the author's component order in _caller.toolOrder; non-tool frames do not."""
+    control = SimpleNamespace(
+        control_id='=control/1',
+        global_key='gk-1',
+        env_team='team-1',
+        orgId='org-1',
+        address='acme.p.chat_1',
+        rung='spec',
+        trace_level='none',
+        parameters={},
+        pipeline={'components': [{'id': 'chat_1'}, {'id': 'zz_db'}, {'id': 'aa_db'}]},
+        caller_config=lambda: [],
+    )
+    info = _caller('user-a')
+
+    standalone = caller_stamp.mint(info, control, correlation_id='c1', subcommand='tool', pipe_id=None)
+    attached = caller_stamp.mint(info, control, correlation_id='c2', subcommand='tool', pipe_id=7)
+    opened = caller_stamp.mint(info, control, correlation_id='c3', subcommand='open', pipe_id=None)
+
+    assert standalone['toolOrder'] == ['chat_1', 'zz_db', 'aa_db']
+    assert attached['toolOrder'] == ['chat_1', 'zz_db', 'aa_db']
+    assert 'toolOrder' not in opened
+
+
+def test_caller_stamp_mint_translates_tool_order_for_shared_engine():
+    """Under C.23 engine sharing, toolOrder translates author ids to the held engine's ids in author order."""
+    from ai.modules.task.engine_key import IndexMap
+    from ai.modules.task.task_control import TaskControl
+
+    # Engine was started with ids [chat_1, db_1, db_2] in canonical stack order
+    engine = SimpleNamespace(index_map=IndexMap(['chat_1', 'db_1', 'db_2'], stacked=3, engine_indexes=True))
+    # Sibling control wrote [chat_1, zz_db, aa_db] whose canonical stack puts aa_db at 1 (db_1) and zz_db at 2 (db_2)
+    control = TaskControl(
+        control_id='=control/2',
+        global_key='gk-2',
+        env_team='team-1',
+        orgId='org-1',
+        address='acme.p2.chat_1',
+        rung='spec',
+        trace_level='none',
+        pipeline={'components': [{'id': 'chat_1'}, {'id': 'zz_db'}, {'id': 'aa_db'}]},
+        task=engine,
+    )
+    control.index_cache = IndexMap(['chat_1', 'aa_db', 'zz_db'], stacked=3, engine_indexes=True)
+    info = _caller('user-a')
+
+    stamped = caller_stamp.mint(info, control, correlation_id='c1', subcommand='tool', pipe_id=None)
+
+    assert stamped['toolOrder'] == ['chat_1', 'db_2', 'db_1']
+
+
+@pytest.mark.asyncio
 async def test_protocol_1_pipe_opened_by_address_routes_followup_frames_and_clears_on_close(
     catalog, engines, engine_log
 ):

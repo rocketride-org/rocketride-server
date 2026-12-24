@@ -525,6 +525,45 @@ async def _credential_get(task: 'TaskEngine', arguments: Dict[str, Any], data: O
         raise _refused('internal', 'the credential could not be read') from None
 
 
+async def _report_refusal(
+    task: 'TaskEngine',
+    control: 'TaskControl',
+    node_id: str,
+    type_name: str,
+    refusal: ChannelRefused,
+    correlation_id: Any,
+) -> None:
+    """
+    Record a credential refusal where the run is watched (status errors on private engines, output + run log).
+
+    Best-effort: never alters the ``ChannelRefused`` raised to the node, never mutates a shared engine's status,
+    and never leaks a refusal to another holder or to OPS.
+    """
+    if not callable(getattr(task, 'report_to_owner', None)):
+        return
+    try:
+        reason = str(refusal)
+        prefix = f'{COMMAND}: '
+        if reason.startswith(prefix):
+            reason = reason[len(prefix) :]
+        message = f'Node "{node_id}" ({type_name}): {reason}'
+
+        trace_id = ''
+        if isinstance(correlation_id, str) and correlation_id:
+            bindings = getattr(task, '_bindings', None)
+            binding = bindings.get(correlation_id) if isinstance(bindings, dict) else None
+            if (
+                binding is not None
+                and getattr(binding, 'trace_id', None) is not None
+                and callable(getattr(task, 'trace_ref', None))
+            ):
+                trace_id = task.trace_ref(binding.trace_id)
+
+        await task.report_to_owner(getattr(control, 'key', None), message, trace_id=trace_id)
+    except Exception as e:
+        debug(f'Task {getattr(task, "id", "?")}: {COMMAND} refusal report failed: {type(e).__name__}')
+
+
 async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelReply:
     """The steps of :func:`_credential_get`."""
     node_id, type_name = arguments.get('node'), arguments.get('type')
@@ -545,66 +584,70 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     # control's own
     node_id = _author_node(task, control, node_id)
 
-    # Step 2: the node's declaration, from the control's own pipeline
-    decl, stored = _declaration(control, node_id, type_name)
-
-    # Step 3: the row: the connection the control's start found for its own caller, the node's name looked up
-    # again on any other caller's own levels
-    entry = (control.credentials or {}).get(node_id)
-    if entry is None or entry.account.provider != type_name:
-        raise _refused(*_NO_CONNECTION)
-    own = _speaks_for_control(control, caller)
-    if not own and not _platform_node(control, node_id):
-        raise _refused(*_NOT_YOURS_HERE)
-    account = entry.account if own else await _callers_account(control, caller, node_id, decl, stored, entry.scopes)
-
-    # Step 4: the row's fields as stored, read now; the hosted server's TLS rule for a login applied
-    from .task_engine import _is_saas_engine
-
-    # Another caller's own row is recorded on the control BEFORE the read, so a write of it that lands while the row
-    # is read still reaches the IGlobal built here (TaskServer.connection_changed); a read that is then refused leaves
-    # a record whose release does nothing. The control's own row is the one its start found, which that reaches
-    # anyway.
-    # A control that keeps no such record is served the same
-    if not own and isinstance(getattr(control, 'caller_rows', None), set):
-        control.caller_rows.add(account.row_id)
-    # The engine keeps the row too, for the same reason and as early: its controls go when it stops, and one a
-    # stop left running still holds the secret (TaskServer.connection_changed signals its stop again on a
-    # revocation). A read that is then refused leaves a record whose revocation at most signals a stop again
-    task.handed_rows.add(account.row_id)
-    from ai.credentials.credentials_file import CredentialsError
-
     try:
-        read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
-    except CredentialsError:
-        # The keyring cannot be read now, which says nothing of the connection: this fetch alone is refused
-        raise _refused('unavailable', 'the connection cannot be read now') from None
-    if read is None:
-        # The control's own connection is gone or off: every request it takes would be refused here, so the runs
-        # on it end, as a write through the credentials command ends them (one this process never heard of)
-        if own:
-            _revoked(task, account.row_id, publish=False)
-        raise _refused('unavailable', 'the connection is gone, inactive or of another type now')
-    fields, secret_names, allowed = read
+        # Step 2: the node's declaration, from the control's own pipeline
+        decl, stored = _declaration(control, node_id, type_name)
 
-    # Step 4a: a sign-in connection (signin.serve_grant): its grant refreshed when its token nears its expiry, and
-    # served as its access part alone. A grant the provider refuses leaves the connection needing a new sign-in
-    from ai.credentials import signin
+        # Step 3: the row: the connection the control's start found for its own caller, the node's name looked up
+        # again on any other caller's own levels
+        entry = (control.credentials or {}).get(node_id)
+        if entry is None or entry.account.provider != type_name:
+            raise _refused(*_NO_CONNECTION)
+        own = _speaks_for_control(control, caller)
+        if not own and not _platform_node(control, node_id):
+            raise _refused(*_NOT_YOURS_HERE)
+        account = entry.account if own else await _callers_account(control, caller, node_id, decl, stored, entry.scopes)
 
-    if signin.is_sign_in_type(type_name):
-        organization = (getattr(caller, 'organization', None) or {}) if not own else {}
-        row_org = str(control.orgId or '') if own else str(organization.get('id') or '')
+        # Step 4: the row's fields as stored, read now; the hosted server's TLS rule for a login applied
+        from .task_engine import _is_saas_engine
+
+        # Another caller's own row is recorded on the control BEFORE the read, so a write of it that lands while the row
+        # is read still reaches the IGlobal built here (TaskServer.connection_changed); a read that is then refused leaves
+        # a record whose release does nothing. The control's own row is the one its start found, which that reaches
+        # anyway.
+        # A control that keeps no such record is served the same
+        if not own and isinstance(getattr(control, 'caller_rows', None), set):
+            control.caller_rows.add(account.row_id)
+        # The engine keeps the row too, for the same reason and as early: its controls go when it stops, and one a
+        # stop left running still holds the secret (TaskServer.connection_changed signals its stop again on a
+        # revocation). A read that is then refused leaves a record whose revocation at most signals a stop again
+        task.handed_rows.add(account.row_id)
+        from ai.credentials.credentials_file import CredentialsError
+
         try:
-            fields = await asyncio.to_thread(signin.serve_grant, account.row_id, row_org, fields)
-        except signin.SignInNeeded:
-            # The connection is signed out now, by this fetch: no command made the write, so this fetch tells
-            # every server process, and the runs on it end
-            _revoked(task, account.row_id, publish=True)
-            raise _refused('sign_in_needed', 'the connection needs signing in again') from None
-        except signin.SignInUnavailable:
-            # The provider could not renew the grant now: the grant is kept and no other run ends, only this fetch
-            # is refused
-            raise _refused('unavailable', signin.UNREACHABLE) from None
+            read = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
+        except CredentialsError:
+            # The keyring cannot be read now, which says nothing of the connection: this fetch alone is refused
+            raise _refused('unavailable', 'the connection cannot be read now') from None
+        if read is None:
+            # The control's own connection is gone or off: every request it takes would be refused here, so the runs
+            # on it end, as a write through the credentials command ends them (one this process never heard of)
+            if own:
+                _revoked(task, account.row_id, publish=False)
+            raise _refused('unavailable', 'the connection is gone, inactive or of another type now')
+        fields, secret_names, allowed = read
+
+        # Step 4a: a sign-in connection (signin.serve_grant): its grant refreshed when its token nears its expiry, and
+        # served as its access part alone. A grant the provider refuses leaves the connection needing a new sign-in
+        from ai.credentials import signin
+
+        if signin.is_sign_in_type(type_name):
+            organization = (getattr(caller, 'organization', None) or {}) if not own else {}
+            row_org = str(control.orgId or '') if own else str(organization.get('id') or '')
+            try:
+                fields = await asyncio.to_thread(signin.serve_grant, account.row_id, row_org, fields)
+            except signin.SignInNeeded:
+                # The connection is signed out now, by this fetch: no command made the write, so this fetch tells
+                # every server process, and the runs on it end
+                _revoked(task, account.row_id, publish=True)
+                raise _refused('sign_in_needed', 'the connection needs signing in again') from None
+            except signin.SignInUnavailable:
+                # The provider could not renew the grant now: the grant is kept and no other run ends, only this fetch
+                # is refused
+                raise _refused('unavailable', signin.UNREACHABLE) from None
+    except ChannelRefused as refused:
+        await _report_refusal(task, control, node_id, type_name, refused, arguments.get('correlationId'))
+        raise
 
     # Precompute the scrub forms off the event loop before re-checking the binding, so no await sits between the
     # binding check and registration
