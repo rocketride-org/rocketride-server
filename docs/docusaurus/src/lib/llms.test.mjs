@@ -93,6 +93,7 @@ describe('buildIndex', () => {
 		assert.match(index, /pip install rocketride/);
 		assert.match(index, /rocketride\.io/);
 		assert.match(index, /llms-start\.txt/);
+		assert.match(index, /https:\/\/docs\.rocketride\.ai\/auth\.md/);
 	});
 
 	it('keeps every llms-start.txt id in the spine', () => {

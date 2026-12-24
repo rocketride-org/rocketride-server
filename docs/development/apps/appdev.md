@@ -1,3 +1,7 @@
+---
+description: "Contributor notes on the App Builder in the VS Code extension: the contracts its develop, preview and deploy surfaces expose."
+---
+
 # App Builder (app development surface)
 
 The VS Code extension hosts the **App Builder** — the surface for developing,

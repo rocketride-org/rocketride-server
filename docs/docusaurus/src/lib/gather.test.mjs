@@ -4,9 +4,10 @@ import { createRequire } from 'node:module';
 import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { pageDescription, stampLastUpdate, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS, withProviderIds } = require('../../scripts/lib/gather.js');
+const { pageDescription, nodeDescription, stampLastUpdate, stampSourcePath, pngSize, sizeExampleImages, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS, withProviderIds } = require('../../scripts/lib/gather.js');
 
 describe('pageDescription', () => {
 	it('uses the same paragraph finder as the meta description', () => {
@@ -106,6 +107,19 @@ describe('pageDescription', () => {
 
 	it('returns an empty string when the page has no leading prose', () => {
 		assert.equal(pageDescription('---\ntitle: T\n---\n\n# T\n\n```js\ncode();\n```\n'), '');
+	});
+});
+
+describe('nodeDescription', () => {
+	const readme = '# webhook\n\nA source-node directory offering HTTP intake and browser chat.\n\n## What it does\n';
+	it('uses the README summary for a node whose first service does not stand for it', () => {
+		assert.equal(nodeDescription('webhook', readme, 'A web-based chat experience.'), 'A source-node directory offering HTTP intake and browser chat.');
+	});
+	it('keeps the first service description for any other node', () => {
+		assert.equal(nodeDescription('llm_openai', '# llm_openai\n\nSummary.\n', 'From services.'), 'From services.');
+	});
+	it('falls back to the service description when the README has no summary', () => {
+		assert.equal(nodeDescription('webhook', '# webhook\n\n## What it does\n', 'From services.'), 'From services.');
 	});
 });
 
@@ -288,5 +302,78 @@ describe('gather — top-level docs/ root mounts', () => {
 		assert.doesNotMatch(staged, /Export source for docs:export/, 'README.md content not staged as the mount page');
 		const entry = manifest.find((m) => m.source && m.source.endsWith('README.md'));
 		assert.equal(entry, undefined, 'no manifest entry sourced from README.md');
+	});
+});
+
+describe('stampSourcePath', () => {
+	// A file inside the repo, so the path comes out repo-relative.
+	const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'docs', 'public', 'x.md');
+	const REL = 'docs/public/x.md';
+
+	it('creates a front-matter block when the page has none', () => {
+		assert.equal(stampSourcePath('# Body\n', SRC), `---\nsource_path: ${REL}\n---\n\n# Body\n`);
+	});
+
+	it('merges into an existing front-matter block', () => {
+		assert.equal(stampSourcePath('---\ntitle: Hi\n---\n\n# Body\n', SRC), `---\ntitle: Hi\nsource_path: ${REL}\n---\n\n# Body\n`);
+	});
+
+	it('is a no-op when the page already declares source_path', () => {
+		const already = '---\nsource_path: elsewhere.md\n---\n\n# Body\n';
+		assert.equal(stampSourcePath(already, SRC), already);
+	});
+});
+
+describe('pngSize and sizeExampleImages', () => {
+	const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
+	const rawBase = 'https://raw.githubusercontent.com/rocketride-org/rocketride-server/develop';
+	const badgeUrl = 'https://img.shields.io/badge/example.pipe-Download-41b6e6?style=for-the-badge';
+	let dir;
+	let nodeRel;
+
+	// A PNG header is enough: 8-byte signature, then the IHDR chunk with width and height.
+	function tinyPng(width, height) {
+		const buf = Buffer.alloc(33);
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+		buf.writeUInt32BE(13, 8);
+		buf.write('IHDR', 12, 'latin1');
+		buf.writeUInt32BE(width, 16);
+		buf.writeUInt32BE(height, 20);
+		return buf;
+	}
+
+	before(async () => {
+		dir = await mkdtemp(path.join(os.tmpdir(), 'rr-png-'));
+		nodeRel = path.relative(repoRoot, dir).split(path.sep).join('/');
+		await writeFile(path.join(dir, 'example.png'), tinyPng(640, 480));
+		await writeFile(path.join(dir, 'notpng.png'), Buffer.from('not a png file at all, just text'));
+	});
+
+	after(async () => {
+		await rm(dir, { recursive: true, force: true });
+	});
+
+	it('reads width and height from the PNG header', () => {
+		assert.deepEqual(pngSize(path.join(dir, 'example.png')), { width: 640, height: 480 });
+	});
+
+	it('returns null for a missing file or a file that is not a PNG', () => {
+		assert.equal(pngSize(path.join(dir, 'missing.png')), null);
+		assert.equal(pngSize(path.join(dir, 'notpng.png')), null);
+	});
+
+	it('adds width and height to the example image and the Download badge', () => {
+		const body = `![Example](${rawBase}/${nodeRel}/example.png)\n\n![Download](${badgeUrl})\n`;
+		const out = sizeExampleImages(body, nodeRel);
+		assert.ok(out.includes(`<img src="${rawBase}/${nodeRel}/example.png" alt="Example" width="640" height="480" />`));
+		assert.ok(out.includes(`<img src="${badgeUrl}" alt="Download" width="212" height="28" />`));
+	});
+
+	it('leaves the screenshot as markdown when the PNG is missing, but still sizes the badge', () => {
+		const rel = `${nodeRel}/nowhere`;
+		const body = `![Example](${rawBase}/${rel}/example.png)\n\n![Download](${badgeUrl})\n`;
+		const out = sizeExampleImages(body, rel);
+		assert.ok(out.includes(`![Example](${rawBase}/${rel}/example.png)`));
+		assert.ok(out.includes('width="212" height="28"'));
 	});
 });

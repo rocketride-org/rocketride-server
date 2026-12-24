@@ -1,5 +1,7 @@
 ---
-title: App Builder
+title: "App Builder in VS Code"
+sidebar_label: App Builder
+description: "The App Builder in the RocketRide VS Code extension: create, design, package and deploy apps that run inside the RocketRide shell."
 sidebar_position: 4
 ---
 

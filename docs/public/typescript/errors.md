@@ -1,5 +1,6 @@
 ---
-title: Error Handling
+title: "Error Handling (TypeScript SDK)"
+sidebar_label: Error Handling
 sidebar_position: 9
 description: "What the RocketRide TypeScript SDK throws and when: authentication, connection, pipe and command errors, plus the exception hierarchy."
 ---

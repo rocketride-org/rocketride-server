@@ -1,5 +1,6 @@
 ---
 title: Tasks in Containers
+description: "Run each pipeline task in its own container instead of a child process on a self-hosted RocketRide engine, with --runtime=docker."
 ---
 
 # Run Each Task in Its Own Container

@@ -1,3 +1,7 @@
+---
+description: "Condensed pipeline rules for wiring the graph: lane types, the lane transform table, and the structural and control-plane rules."
+---
+
 # Pipeline Rules Summary
 
 **Load this when:** wiring the DAG — lane types, the lane-transform table, and the structural +
