@@ -925,14 +925,16 @@ def _shipped(folder):
 
 
 @pytest.mark.asyncio
-async def test_a_node_the_engine_has_from_its_folder_is_uploaded_and_checked_under_a_stand_in_name(served):
+async def test_a_node_the_engine_has_from_its_folder_is_uploaded_and_checked_under_a_stand_in_name(served, monkeypatch):
     """
     A server started ``--nodes=<folder>`` has the node: the upload is checked under ``<node>.upload``, against the
     folder's form of its type, as ``task-containers.md`` has an operator upload it to use it in a task container.
+    The folder here is one the platform does not seed (an upload may not take a seeded node's name).
     """
     from rocketlib import getServiceDefinition
 
     assert getServiceDefinition('rocketride.tool_pipedrive') is not None
+    monkeypatch.setattr('ai.account.seed_nodes.seeded_node_ids', lambda: frozenset())
     services = {key: value for key, value in _shipped('tool_pipedrive').items() if key != 'icon'}
     services['path'] = 'nodes.rocketride__tool_pipedrive'
     conn = _conn(developer_id='rocketride')
