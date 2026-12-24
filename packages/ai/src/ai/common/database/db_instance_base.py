@@ -1358,10 +1358,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         # _insertData expects.
         rows = [dict(zip(headers, row)) for row in items]
 
-        try:
-            self._insertData(rows)
-        except Exception as e:
-            error(f'Error inserting table data: {e}')
+        self._insertData(rows)
 
     def writeAnswers(self, answer: Answer) -> None:
         """Handle incoming structured answer data — extract JSON rows and insert."""
@@ -1371,10 +1368,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             debug('No items to insert.')
             return
 
-        try:
-            self._insertData(items)
-        except Exception as e:
-            error(f'Error in writeAnswers: {e}')
+        self._insertData(items)
 
     # ------------------------------------------------------------------
     # Data insertion
@@ -1394,7 +1388,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         Raises:
             CredentialRefused: The node's connection does not let it write (code ``not_allowed``).
             TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
-            RuntimeError: The table could not be created, or the database refused the batch.
+            RuntimeError: The table could not be created, the database refused the batch, or a database failure
+                nothing had worded (a failed connect, for one), raised with its text left in the server log.
         """
         # Step 1: nothing to insert, nothing to connect
         if not items:
@@ -1405,5 +1400,14 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         if not self.IGlobal.may_write:
             raise write_refused(self.IGlobal.connection)
 
-        # Step 2: the session runs the whole batch, held from its table check to its insert
-        self._sqlSession().insert_rows(self.IGlobal.table, items)
+        # Step 2: the session runs the whole batch, held from its table check to its insert; a failure fails the lane
+        table = self.IGlobal.table
+        try:
+            self._sqlSession().insert_rows(table, items)
+        except Exception as e:
+            error(f'Error on the insert lane for "{table}": {e}')
+            if not _isDbFailure(e):
+                # Already worded for the caller: raised as it is
+                raise
+            # A database failure nothing has worded (a failed connect, for one): its text stays in the log
+            raise RuntimeError(f'Insert into "{table}" failed; the server log names the cause') from None
