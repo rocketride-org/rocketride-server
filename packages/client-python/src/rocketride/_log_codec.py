@@ -216,3 +216,74 @@ def normalize_stamps(msg):
     if not isinstance(body.get('logSeq'), int) and isinstance(msg.get('seq'), int):
         body['logSeq'] = msg['seq']
     return msg
+
+
+STATUS_COUNT_FIELDS = (
+    'totalSize',
+    'totalCount',
+    'completedSize',
+    'completedCount',
+    'failedSize',
+    'failedCount',
+    'wordsSize',
+    'wordsCount',
+)
+
+STATUS_HISTORY_LIMIT = 1000
+
+STATUS_DELTA_EVENTS = frozenset(
+    {
+        'apaevt_status_counts',
+        'apaevt_status_message',
+        'apaevt_status_download',
+        'apaevt_status_object',
+        'apaevt_status_error',
+        'apaevt_status_warning',
+        'apaevt_status_state',
+    }
+)
+
+
+def fold_status_event(status: Optional[Dict[str, Any]], ev: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Fold one full status snapshot or status delta event into the reconstructed status dict."""
+    body = ev.get('body')
+    if not isinstance(body, dict):
+        return status
+    event = ev.get('event')
+    if event == 'apaevt_status_update':
+        return dict(body) if body else status
+    if status is None:
+        return None
+    if event == 'apaevt_status_counts':
+        for field_name in STATUS_COUNT_FIELDS:
+            if field_name in body:
+                status[field_name] = body[field_name]
+    elif event == 'apaevt_status_message':
+        if 'message' in body:
+            status['status'] = '' if body['message'] is None else str(body['message'])
+    elif event == 'apaevt_status_download':
+        info = body.get('info')
+        raw_name = info.get('name') if isinstance(info, dict) else None
+        name = 'unknown' if raw_name is None else raw_name
+        status['status'] = f'Downloading "{name}"'
+    elif event == 'apaevt_status_object':
+        if 'object' in body:
+            status['currentObject'] = body['object']
+        if 'size' in body:
+            status['currentSize'] = body['size']
+    elif event == 'apaevt_status_error':
+        if 'message' in body:
+            existing = status.get('errors')
+            errors = list(existing) if isinstance(existing, list) else []
+            errors.append('' if body['message'] is None else str(body['message']))
+            status['errors'] = errors[-STATUS_HISTORY_LIMIT:]
+    elif event == 'apaevt_status_warning':
+        if 'message' in body:
+            existing = status.get('warnings')
+            warnings = list(existing) if isinstance(existing, list) else []
+            warnings.append('' if body['message'] is None else str(body['message']))
+            status['warnings'] = warnings[-STATUS_HISTORY_LIMIT:]
+    elif event == 'apaevt_status_state':
+        if 'service' in body:
+            status['serviceUp'] = bool(body['service'])
+    return status

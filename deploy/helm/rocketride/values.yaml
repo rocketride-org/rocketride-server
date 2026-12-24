@@ -113,10 +113,6 @@ engine:
 
   # -- Extra environment variables for engine pods (key-value pairs added to ConfigMap)
   env:
-    # -- Log level (debug, info, warn, error)
-    LOG_LEVEL: 'info'
-    # -- Number of worker threads
-    WORKER_THREADS: '4'
     # -- Account file store backend. REQUIRED for any multi-replica deployment:
     # left unset, the chart sets it to filesystem://<engine.store.mountPath>,
     # the store volume of each pod, so each pod gets its own private copy and
@@ -125,6 +121,7 @@ engine:
     #   azureblob://container/prefix   (azure://container/prefix is an accepted alias)
     #   filesystem://path           (single replica only; a path on a mounted volume)
     # RR_STORE_URL: 's3://my-bucket/rocketride'
+    # -- Optional non-secret engine settings (e.g. RR_BASE_URL, RR_SWITCH_INTERVAL_MS)
 
   # -- Acknowledge that RR_STORE_URL is supplied outside this chart's view
   # (e.g. through engine.existingSecret). The chart can read engine.env but not
@@ -268,19 +265,7 @@ ingress:
   #    hosts:
   #      - rocketride.local
 # -- External services
-# This chart does NOT bundle databases or vector stores. Use managed services
-# (e.g. AWS RDS, Cloud SQL, Aiven) or deploy them separately.
-# See deploy/helm/examples/ for configuration examples.
-#
-# To connect to external PostgreSQL, set environment variables via engine.env:
-#   POSTGRES_HOST, POSTGRES_PORT, POSTGRES_USER, POSTGRES_DB
-# and store POSTGRES_PASSWORD in engine.secrets or engine.existingSecret.
-#
-# To connect to external ChromaDB, set CHROMA_HOST and CHROMA_PORT via engine.env.
-#
-# For Milvus, add the official Milvus Helm chart as a subchart dependency:
-#   dependencies:
-#     - name: milvus
-#       version: "4.x.x"
-#       repository: https://zilliztech.github.io/milvus-helm
-#       condition: milvus.enabled
+# This chart does NOT bundle databases or vector stores. Provision them separately
+# (e.g. AWS RDS, Cloud SQL, Chroma Cloud, or dedicated Helm charts) and configure
+# their endpoints and credentials in Settings > Agent Connections (or each node's
+# pipeline settings) — no pipeline reads engine.env or engine.secrets.
