@@ -4570,12 +4570,7 @@ class TaskMetrics:
             self._apply_sampler_reading(reading)
             if self._has_odometer() and len(reading) > 2:
                 # A pod's, with no window too: nothing says then which time its average is of
-                if self._odo_prev is None and not closing:
-                    # With no total to add from, the loop goes on by the percent, and would bill this window
-                    # again: the closing sample bills what is left of it
-                    self._track_peaks()
-                    return None
-                billed = self._bill_windows(last, end)
+                billed = self._bill_windows(last, end, closing)
                 return end.at if billed else None
             if self._ends_outside_run(reading):
                 self._track_peaks()
@@ -4597,7 +4592,8 @@ class TaskMetrics:
             if odo is not None and self._odo_prev is not None:
                 billed = self._bill_total(last, end, odo, began)
             if not billed and listed and look.result() is not None:
-                billed = self._bill_windows(last, end)
+                # Dropped because the pipeline is up again, it is not the last one any more
+                billed = self._bill_windows(last, end, closing and closes_at == self._billing_closes_at)
             if billed:
                 self._last_sample_time = end.at
             raise
@@ -4629,18 +4625,26 @@ class TaskMetrics:
         self._accumulate_sample(self._ready_seconds(last, end.at), end.busy, end.in_flight)
         return True
 
-    def _bill_windows(self, last: float, end: SampleEnd) -> bool:
+    def _bill_windows(self, last: float, end: SampleEnd, closing: bool) -> bool:
         """
         Bill the interval ``[last, end]`` without a total: what the windows measured outside have beyond what was billed.
+
+        With no total to add from, the loop bills by the percent, and would
+        bill the same window again: then only the last sample bills what the
+        windows have left.
 
         Args:
             last: Where the interval starts, epoch seconds.
             end: The sample's end.
+            closing: Whether no sample is billed after this one.
 
         Returns:
             Whether there was anything to bill; when not, the values are kept in the peaks only, as in the loop.
         """
         self._note_window()
+        if self._odo_prev is None and not closing:
+            self._track_peaks()
+            return False
         self._sample_cpu_ms = self._unbilled_ms()
         self._billed_ms += self._sample_cpu_ms
         if not self._sample_cpu_ms:

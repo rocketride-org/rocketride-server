@@ -7638,6 +7638,41 @@ async def test_a_stops_sample_leaves_a_window_to_the_loop_that_bills_by_the_perc
     assert tm._cpu_seconds == pytest.approx(60.0)
 
 
+async def test_a_window_a_stops_sample_saw_is_not_lost_to_the_next_one(fake_psutil, monkeypatch):
+    """The metrics API keeps the newest window only: the closing sample still bills the one the stop's sample read."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None] * 5, make=_Held)
+    sampler.window = (1000.0, 1015.0, 60.0)
+    clock[0] += 22.0
+    await tm.sample_now()
+    assert tm._cpu_seconds == 0.0
+    sampler.window = (1015.0, 1030.0, 0.0)
+    clock[0] += 10.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._cpu_seconds == pytest.approx(60.0)
+
+
+async def test_a_last_sample_dropped_for_a_pipeline_up_again_leaves_the_window_to_the_loop(fake_psutil, monkeypatch):
+    """No total was ever read, and the window was listed when the pipeline came back: the loop's percent bills it."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None] * 5, make=_Held)
+    sampler.window = (1000.0, 1015.0, 60.0)
+    sampler.hold = asyncio.Event()
+    clock[0] += 22.0
+    tm.close_billing()
+    closing = tm._closing_task
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert sampler.looks[-1].done() and not closing.done()
+    tm.set_service_up(True)
+    await asyncio.wait({closing})
+    assert (tm._cpu_seconds, tm._billing_gated) == (0.0, False)
+    sampler.hold.set()
+    clock[0] += 1.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._cpu_seconds == pytest.approx(60.0)
+
+
 async def test_one_reading_after_the_down_report_closes_the_bill(fake_psutil, monkeypatch):
     """Stops' samples are queued ahead of the closing one: the first read after the report is the last that bills."""
     tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [10.0, 13.0, 14.0, 18.0])
