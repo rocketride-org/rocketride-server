@@ -27,6 +27,8 @@ Usage:
 import base64
 import contextlib
 import importlib.util
+import io
+import json
 import sys
 import types
 from pathlib import Path
@@ -212,7 +214,47 @@ class TestDocumentsLane:
         assert txtdoc.type == 'Document'
         assert txtdoc.page_content == 'extracted'
 
+    def test_documents_out_is_declared(self) -> None:
+        """The canvas can wire only the declared outputs; services.json has whole-line // comments."""
+        text = (_iinstance_path.parent / 'services.json').read_text(encoding='utf-8')
+        service = json.loads('\n'.join(line for line in text.splitlines() if not line.strip().startswith('//')))
+
+        assert 'documents' in service['lanes']['documents']
+
     def test_rejects_non_image_documents(self) -> None:
         node = _make()
         with pytest.raises(ValueError, match='must be "image"'):
             node.writeDocuments([Doc(type='Document', page_content='')])
+
+
+def _with_table(node) -> list:
+    """Give the node a table OCR path whose img2table finds one table; returns the images img2table was fed."""
+    images = []
+    cell = types.SimpleNamespace(value='a', bbox=types.SimpleNamespace(x1=0, y1=0, x2=10, y2=10))
+
+    def img2table(stream):
+        images.append(stream)
+        return types.SimpleNamespace(extract_tables=lambda ocr: [types.SimpleNamespace(content={0: [cell]})])
+
+    node.IGlobal.table_ocr, node.IGlobal.io, node.IGlobal.Img2TableImage = object(), io, img2table
+    return images
+
+
+class TestTableLane:
+    def test_no_table_listener_skips_extraction(self) -> None:
+        node = _make(lanes=('text',))
+        images = _with_table(node)
+        node.writeDocuments([_doc()])
+
+        assert images == [], 'img2table ran with nothing on the table lane'
+
+    def test_table_lane_error_reaches_the_engine(self) -> None:
+        node = _make(lanes=('table',))
+        _with_table(node)
+
+        def boom(table) -> None:
+            raise RuntimeError('boom')
+
+        node.instance.writeTable = boom
+        with pytest.raises(RuntimeError, match='boom'):
+            node.writeDocuments([_doc()])
