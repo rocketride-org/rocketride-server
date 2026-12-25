@@ -146,9 +146,12 @@
 		// ----------------------------------------------------------------------
 		// Anthropic — Claude models
 		//
+		// The models API gives each model's window (max_input_tokens) and completion
+		// limit (max_tokens), and those win over litellm and OpenRouter.
+		//
 		// WARNING: litellm swaps max_output_tokens with the context window for
 		// Anthropic models (e.g. reports 64000 for claude-sonnet-4-6 instead of
-		// 1000000). All token_limit_overrides below are intentionally active.
+		// 1000000). The token_limit_overrides below stay commented out.
 		// ----------------------------------------------------------------------
 		"llm_anthropic": {
 			"handler": "cloud",
@@ -181,7 +184,11 @@
 					"claude-fable-latest",
 					"claude-3-haiku",
 					"claude-opus-4",
-					"claude-sonnet-4"
+					"claude-sonnet-4",
+					// Dated ids of claude-haiku-4-5 and claude-opus-4-5, which the node keeps as
+					// deprecated branches: adding them would offer both again.
+					"claude-haiku-4-5-20251001",
+					"claude-opus-4-5-20251101"
 				]
 			},
 			// Authoritative context windows (from https://docs.anthropic.com/en/docs/about-claude/models/overview):
@@ -232,7 +239,14 @@
 				"models/gemini-2.5-flash": 1048576,
 				"models/gemini-2.5-flash-lite": 1048576,
 				"models/gemini-2.5-flash-image": 65536,
-				"models/gemini-3.1-pro-preview-customtools": 1048576
+				"models/gemini-3.1-pro-preview-customtools": 1048576,
+				// Google's model pages (aistudio.google.com/docs/models/<model>) give these
+				// windows; the models API reports other figures for some of them.
+				"models/gemini-3-pro-image": 65536,
+				"models/gemini-3.1-flash-image": 131072,
+				"models/gemini-nano-banana-2.1": 131072,
+				"models/gemini-nano-banana-3": 131072,
+				"models/gemini-3.1-flash-lite-image": 65536
 			}
 		},
 		// ----------------------------------------------------------------------
@@ -264,7 +278,14 @@
 				// own API accepts both. Protect so the OpenRouter fallback path can't
 				// deprecate them.
 				["devstral-medium-2507", "2026-10-09"],
-				["devstral-small-2507", "2026-10-09"]
+				["devstral-small-2507", "2026-10-09"],
+				// On docs.mistral.ai/models (Large 4 generally available, 5 Flash and 5 Nano in
+				// public preview) but absent from the /v1/models listing our key sees (it gets
+				// 402 for other paid models), so a run would deprecate them.
+				// mistral-large-4-0 is the node's default.
+				["mistral-large-4-0", "2027-06-24"],
+				["mistral-5-flash", "2027-06-24"],
+				["mistral-5-nano", "2027-06-24"]
 			],
 			"model_filter": {
 				// All Mistral model families — needed for OpenRouter fallback mode where the
@@ -326,12 +347,14 @@
 				// "ministral-3b-2410": 131072,
 				// "ministral-3b-latest": 131072
 				// Mistral's model cards write these windows as "256K" and "128K"
-				// (docs.mistral.ai/models/<model>); the vision node pins the same figures
+				// (docs.mistral.ai/models/<model>); llm_vision_mistral pins the same figures
 				"mistral-large-2512": 256000,
 				"mistral-medium-2508": 128000,
 				"mistral-small-2506": 128000,
+				"mistral-medium-3-5": 256000,
 				"ministral-14b-2512": 256000,
 				"ministral-8b-2512": 256000,
+				"ministral-3b-2512": 256000,
 				"mistral-small-2603": 256000
 			}
 		},
@@ -812,6 +835,24 @@
 				"exclude_prefixes": [],
 				"exclude_patterns": ["embedding", "aqa", "attribution", "tts", "audio", "live", "computer-use", "robotics"],
 				"require_capabilities": ["vision"]
+			},
+			// See llm_gemini: a model id has one window in both nodes.
+			"token_limit_overrides": {
+				"models/gemini-3.1-pro-preview": 1048576,
+				"models/gemini-3.1-flash-image-preview": 131072,
+				"models/gemini-3.1-flash-lite-preview": 1048576,
+				"models/gemini-3-flash-preview": 1048576,
+				"models/gemini-3-pro-image-preview": 65536,
+				"models/gemini-2.5-pro": 1048576,
+				"models/gemini-2.5-flash": 1048576,
+				"models/gemini-2.5-flash-lite": 1048576,
+				"models/gemini-2.5-flash-image": 65536,
+				"models/gemini-3.1-pro-preview-customtools": 1048576,
+				"models/gemini-3-pro-image": 65536,
+				"models/gemini-3.1-flash-image": 131072,
+				"models/gemini-nano-banana-2.1": 131072,
+				"models/gemini-nano-banana-3": 131072,
+				"models/gemini-3.1-flash-lite-image": 65536
 			}
 		},
 		// accessibility_describe describes camera images for blind users with Gemini.
@@ -827,7 +868,8 @@
 			"model_filter": {
 				"include_prefixes": ["gemini-"],
 				"exclude_prefixes": [],
-				"exclude_patterns": ["embedding", "aqa", "attribution", "tts", "audio", "live", "computer-use", "robotics", "image"],
+				// "nano-banana": Google's image generation models whose ids do not say "image".
+				"exclude_patterns": ["embedding", "aqa", "attribution", "tts", "audio", "live", "computer-use", "robotics", "image", "nano-banana"],
 				"require_capabilities": ["vision"]
 			}
 		},
@@ -840,6 +882,13 @@
 			"auth_prefix": "Bearer",
 			"smoke_test": "vision",
 			"require_api_key": true,
+			// See llm_mistral: absent from the listing our key sees.
+			"protected_profiles": [
+				["custom", "2126-04-09"],
+				["mistral-large-4-0", "2027-06-24"],
+				["mistral-5-flash", "2027-06-24"],
+				["mistral-5-nano", "2027-06-24"]
+			],
 			"model_filter": {
 				// Mistral reports capabilities.vision itself; the prefixes only keep
 				// the chat families, and "latest" drops the moving aliases of the
@@ -848,6 +897,17 @@
 				"exclude_prefixes": [],
 				"exclude_patterns": ["latest", "embed", "moderation", "ocr", "voxtral", "realtime", "transcribe", "tts"],
 				"require_capabilities": ["vision"]
+			},
+			// See llm_mistral: a model id has one window in both nodes.
+			"token_limit_overrides": {
+				"mistral-large-2512": 256000,
+				"mistral-medium-2508": 128000,
+				"mistral-small-2506": 128000,
+				"mistral-medium-3-5": 256000,
+				"ministral-14b-2512": 256000,
+				"ministral-8b-2512": 256000,
+				"ministral-3b-2512": 256000,
+				"mistral-small-2603": 256000
 			}
 		}
 	},

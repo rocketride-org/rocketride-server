@@ -212,6 +212,37 @@ class TestProviderWiring:
         assert held == set()
 
 
+class TestChatAndVisionNodesAgree:
+    """
+    A chat node and its vision node carry the same token_limit_overrides.
+
+    nodes/test/test_model_windows_agree.py checks the written files; this checks
+    the config the sync writes them from, so a window pinned for one node only
+    is caught before a run.
+    """
+
+    _PAIRS = [
+        ('llm_openai', 'llm_vision_openai'),
+        ('llm_gemini', 'llm_vision_gemini'),
+        ('llm_mistral', 'llm_vision_mistral'),
+    ]
+
+    @pytest.mark.parametrize('chat, vision', _PAIRS)
+    def test_both_nodes_pin_the_same_windows(self, config, chat, vision):
+        """The two nodes' token_limit_overrides are the same."""
+        providers = config['providers']
+
+        assert providers[vision].get('token_limit_overrides', {}) == providers[chat].get('token_limit_overrides', {})
+
+    def test_every_vision_node_with_a_text_sibling_is_checked(self, config):
+        """A new llm_vision_<name> beside an llm_<name> must join the pairs above."""
+        providers = config['providers']
+        vision = [name for name in providers if name.startswith('llm_vision_')]
+        pairs = {(name.replace('llm_vision_', 'llm_', 1), name) for name in vision}
+
+        assert {pair for pair in pairs if pair[0] in providers} == set(self._PAIRS)
+
+
 class TestRoutingAliases:
     """
     OpenRouter's routing variants must never become profiles.
@@ -356,6 +387,43 @@ class TestAnthropicHaikuLatest:
 # ---------------------------------------------------------------------------
 # Provider handlers
 # ---------------------------------------------------------------------------
+
+
+class TestAnthropic:
+    """The window and the completion limit Anthropic's models API gives."""
+
+    # Named as in anthropic.types.ModelInfo, which has no context_window.
+    _MODELS = [
+        types.SimpleNamespace(id='claude-opus-5-6', max_input_tokens=1000000, max_tokens=128000),
+        types.SimpleNamespace(id='claude-haiku-4-5', max_input_tokens=200000, max_tokens=64000),
+        types.SimpleNamespace(id='claude-no-limits', max_input_tokens=None, max_tokens=None),
+    ]
+
+    def test_both_limits_are_read_from_the_model_object(self):
+        """max_input_tokens is the window and max_tokens the completion limit."""
+        assert AnthropicProvider({}).fetch_models(_client(self._MODELS)) == [
+            {'id': 'claude-opus-5-6', 'context_window': 1000000, 'max_output_tokens': 128000},
+            {'id': 'claude-haiku-4-5', 'context_window': 200000, 'max_output_tokens': 64000},
+            {'id': 'claude-no-limits'},
+        ]
+
+    def test_the_api_limits_win_over_litellm(self, monkeypatch):
+        """With both limits from the API, a new branch takes them, not litellm's 128000 for both."""
+        monkeypatch.setattr(merger, '_litellm_info', lambda model_id: (128000, 128000))
+        listed = AnthropicProvider({}).fetch_models(_client(self._MODELS[:1]))
+
+        updated, _ = merger.merge(
+            current_profiles={},
+            api_models=listed,
+            title_mappings={},
+            token_overrides={},
+            output_token_overrides={},
+            model_sources=['provider', 'litellm'],
+            output_limit_below_context=True,
+        )
+
+        assert updated['claude-opus-5-6']['modelTotalTokens'] == 1000000
+        assert updated['claude-opus-5-6']['modelOutputTokens'] == 128000
 
 
 class TestMistral:
