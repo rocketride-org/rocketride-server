@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import os
 import urllib.parse
 import urllib.request
@@ -173,6 +174,8 @@ async def execute_tool(
             binary_data = f.read()
     except OSError:
         return {'error': 'Unable to read filepath', 'status': 400}
+    guessed_type, encoding = mimetypes.guess_type(resolved_path)
+    mimetype = guessed_type if (guessed_type and encoding is None) else 'application/octet-stream'
 
     if convenience_tool:
         # A private one-shot run: the bundled pipeline carries no project_id,
@@ -191,6 +194,7 @@ async def execute_tool(
                         convenience_token,
                         binary_data,
                         objinfo={'name': filename, 'filepath': resolved_path},
+                        mimetype=mimetype,
                     )
                     break
                 except RuntimeError as e:
@@ -210,6 +214,7 @@ async def execute_tool(
             pipeline_token,
             binary_data,
             objinfo={'name': filename, 'filepath': resolved_path},
+            mimetype=mimetype,
         )
 
     return {'status': 200, 'result': result, 'name': name, 'filepath': resolved_path}

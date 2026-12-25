@@ -52,6 +52,7 @@ Usage:
 """
 
 import os
+import json
 import time
 import asyncio
 import mimetypes
@@ -78,6 +79,10 @@ from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
 # cycles plus one short backoff, roughly 3.2s, before `open()` raises.
 _PIPE_OPEN_RETRY_ATTEMPTS = 2
 _PIPE_OPEN_RETRY_BACKOFF_SECONDS = 0.25
+
+# The trace id and token sizes a write's header is sized for (client.ts WRITE_HEADER_*_BYTES)
+_WRITE_HEADER_TRACE_ID_BYTES = 64
+_WRITE_HEADER_TOKEN_BYTES = 64
 
 
 def _is_transient_pipe_open_error(message: str) -> bool:
@@ -1005,6 +1010,50 @@ class DataMixin(DAPClient):
                     pass  # Ignore cleanup errors
             raise
 
+    def _max_json_upload_bytes(self, token: str) -> int:
+        """
+        The largest ``.json`` file ``send_files`` sends: it goes in one write (``client.ts``'s ``maxJsonBytes``).
+
+        A server that takes streamed writes takes one value up to the transport limit; any other
+        takes one WebSocket message, so the write's header comes off that limit.
+
+        Args:
+            token: The task token the write carries.
+
+        Returns:
+            int: The size limit in bytes.
+        """
+        if self._streams():
+            return constants.CONST_WS_MAX_SIZE
+        largest = 2**53 - 1
+        header = json.dumps(
+            {
+                'type': 'request',
+                'seq': largest,
+                'command': 'rrext_process',
+                'arguments': {
+                    'subcommand': 'write',
+                    'pipeId': largest,
+                    'traceId': 'x' * _WRITE_HEADER_TRACE_ID_BYTES,
+                    'token': token.ljust(_WRITE_HEADER_TOKEN_BYTES, 'x'),
+                },
+            }
+        ).encode('utf-8')
+        return constants.CONST_WS_MAX_SIZE - len(header) - 1
+
+    def _refuse_oversized_json(self, filepath: str, size: int, token: str) -> None:
+        """
+        Refuse a ``.json`` upload over ``_max_json_upload_bytes`` before anything is sent.
+
+        Raises:
+            ValueError: The file is over the limit; the error names both sizes.
+        """
+        limit = self._max_json_upload_bytes(token)
+        if size > limit:
+            raise ValueError(
+                f'JSON upload "{filepath}" is {size} bytes; maximum supported JSON upload size is {limit} bytes'
+            )
+
     def _streams(self) -> bool:
         """
         Whether the connected server takes streamed writes (``write_streamed``).
@@ -1258,6 +1307,24 @@ class DataMixin(DAPClient):
                 # Get file size for progress tracking
                 file_size = os.path.getsize(filepath)
 
+                # A .json file goes in one write (Step 3): one the transport would refuse is refused
+                # here, before any pipe opens or byte is sent, as client.ts sendFiles does
+                is_json = mimetype.split(';', 1)[0].strip().lower() == 'application/json'
+                payload = b''
+                if is_json:
+                    self._refuse_oversized_json(filepath, file_size, token)
+                    # Read the bytes now, at most one past the limit, so a file that grew since
+                    # its size was read is refused before its pipe opens and is never read whole
+                    limit = self._max_json_upload_bytes(token)
+                    with open(filepath, 'rb') as f:
+                        payload = f.read(limit + 1)
+                        if len(payload) > limit:
+                            self._refuse_oversized_json(
+                                filepath, max(len(payload), os.fstat(f.fileno()).st_size), token
+                            )
+                    # The pipe's size and the progress events give the bytes that go out
+                    file_size = len(payload)
+
                 # Step 1: Create and open pipe (waits for server to allocate)
                 pipe = await self.pipe(token, self._objinfo_with_size(objinfo, file_size), mimetype)
                 self.debug_message(f'Opening pipe for {filepath}')
@@ -1273,17 +1340,17 @@ class DataMixin(DAPClient):
                     }
                 )
 
-                # Step 3: Transfer data in chunks
-                with open(filepath, 'rb') as f:
-                    while True:
-                        chunk = f.read(chunk_size)
-                        if not chunk:
-                            break
-
-                        await pipe.write(chunk)
-                        bytes_sent += len(chunk)
-
-                        # Send progress event
+                # Step 3: Transfer data. JSON is one value: the server's json
+                # lane parses each write on its own, so a .json file goes in one
+                # write (a stream of frames on a server that takes them), never
+                # in chunk_size pieces; one over the transport limit is refused
+                if is_json:
+                    if payload:
+                        if self._streams() and len(payload) > constants.STREAM_CHUNK:
+                            await pipe.write_streamed(payload)
+                        else:
+                            await pipe.write(payload)
+                        bytes_sent += len(payload)
                         await send_upload_event(
                             {
                                 'action': 'write',
@@ -1292,6 +1359,25 @@ class DataMixin(DAPClient):
                                 'file_size': file_size,
                             }
                         )
+                else:
+                    with open(filepath, 'rb') as f:
+                        while True:
+                            chunk = f.read(chunk_size)
+                            if not chunk:
+                                break
+
+                            await pipe.write(chunk)
+                            bytes_sent += len(chunk)
+
+                            # Send progress event
+                            await send_upload_event(
+                                {
+                                    'action': 'write',
+                                    'filepath': filepath,
+                                    'bytes_sent': bytes_sent,
+                                    'file_size': file_size,
+                                }
+                            )
 
                 # Step 4: Close pipe and get result
                 await send_upload_event(
@@ -1309,6 +1395,12 @@ class DataMixin(DAPClient):
             except Exception as e:
                 file_exception = e
                 self.debug_message(f'Error uploading {filepath}: {e}')
+                # A write the server or the transport refused leaves the pipe open: close it
+                if pipe is not None and pipe.is_opened:
+                    try:
+                        await pipe.close()
+                    except Exception:
+                        pass  # Ignore cleanup errors
 
             # Calculate upload time
             upload_time = time.time() - start_time

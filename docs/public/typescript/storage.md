@@ -128,7 +128,7 @@ means EOF.
 ## Direct URLs
 
 `fsGetUrl(path, expiresIn?, downloadName?)` returns a time-limited HTTP(S) URL for
-direct browser access (`expiresIn` in seconds, default 3600). Cloud backends
+direct browser access (`expiresIn` must be an integer in seconds: 1 to 3600, default 3600). Cloud backends
 (S3/Azure) return a presigned/SAS URL; the local filesystem backend returns a
 JWT-signed `/task/fetch` URL. Served **inline** by default — right for
 `<img>`/`<video>`/`<audio>` sources:

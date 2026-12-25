@@ -262,6 +262,7 @@ def _server() -> TaskServer:
     ts._engine_ids = itertools.count(1)
     ts._node_id = 1
     ts._engine_restarts = {}
+    ts._pending_listener_restarts = set()
     ts._restart_tasks = set()
     ts._release_tasks = set()
     ts._ttl_stops = set()
@@ -2010,6 +2011,218 @@ async def test_a_crash_before_running_is_not_retried(catalog, engines, monkeypat
     assert control.engine_state == 'stopped'
     assert await ts.ensure_engine(control) is failed
     assert _listed(await TaskCommands.on_rrext_get_tasks(_lister(ts, 'user-a'), {})) == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_restart_of_a_dormant_control_rolls_back_to_dormant(catalog, engines, monkeypatch):
+    """A dormant control whose restarted engine dies before confirming running stays dormant so the next request retries."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
+    crashed = control.task
+    await _crash(crashed)
+    assert control.dormant and control.task is crashed
+
+    # The restarted engine enters STARTING and then crashes before confirming running
+    normal_start = TaskEngine.start_task
+
+    async def start_without_running(self):
+        self.state = EngineState.STARTING
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start_without_running)
+    restarted = await ts.ensure_engine(control)
+    assert restarted is not crashed and control.task is restarted and restarted.state is EngineState.STARTING
+
+    await _crash(restarted, exit_code=1)
+
+    # Rolled back to the dormant engine, out of the pool, and ready for the next request
+    assert restarted.state is EngineState.FAILED and restarted.engine_key not in ts._engines
+    assert control.task is crashed and control.dormant and control.live
+    assert control.key in crashed.holds and control.key not in restarted.holds
+
+    monkeypatch.setattr(TaskEngine, 'start_task', normal_start)
+    recovered = await ts.ensure_engine(control)
+    assert recovered is not crashed and recovered is not restarted
+    assert recovered.state is EngineState.RUNNING and control.task is recovered and not control.dormant
+
+
+@pytest.mark.asyncio
+async def test_failed_restart_teardown_does_not_send_final_summary_to_rolled_back_control(
+    catalog, engines, monkeypatch
+):
+    """A failed engine's teardown sends no final summary to a control already rolled back to its previous engine."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
+    crashed = control.task
+    await _crash(crashed)
+    assert control.dormant and control.task is crashed
+
+    async def start_without_running(self):
+        self.state = EngineState.STARTING
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start_without_running)
+    restarted = await ts.ensure_engine(control)
+    assert control.task is restarted
+
+    broadcasts: List[Any] = []
+    real_broadcast = ts.broadcast_task_event
+
+    async def capture_broadcast(*, event_type, key, event, **kwargs):
+        broadcasts.append((key, event))
+        return await real_broadcast(event_type=event_type, key=key, event=event, **kwargs)
+
+    monkeypatch.setattr(ts, 'broadcast_task_event', capture_broadcast)
+    await _crash(restarted, exit_code=1)
+
+    assert control.task is crashed and control.key not in restarted.holds
+    failed_summaries = [
+        ev
+        for key, ev in broadcasts
+        if key == control.key
+        and ev.get('event') == 'apaevt_status_update'
+        and ev.get('body', {}).get('engineKey') == restarted.engine_key
+        and (ev.get('body', {}).get('final') or ev.get('body', {}).get('completed'))
+    ]
+    assert failed_summaries == []
+
+
+@pytest.mark.asyncio
+async def test_failed_restart_rollback_emits_lifecycle_end_when_begin_was_announced(catalog, engines, monkeypatch):
+    """A rolled-back failed start suppresses final summaries but sends a scoped lifecycle end for its announced begin."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
+    crashed = control.task
+    await _crash(crashed)
+    assert control.dormant and control.task is crashed
+
+    async def start_without_running(self):
+        self.state = EngineState.STARTING
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start_without_running)
+    restarted = await ts.ensure_engine(control)
+    assert control.task is restarted
+
+    await ts.broadcast_task_event(
+        event_type=EVENT_TYPE.TASK,
+        key=control.key,
+        event={'event': 'apaevt_task', 'body': {'action': 'begin'}},
+        engine=restarted,
+    )
+    assert control.run_engine is restarted and control.run_ended is False
+
+    fanned: List[Any] = []
+    real_fan_out = ts._fan_out_task_event
+
+    async def capture_fan_out(event_type, key, event, opener):
+        fanned.append((key, event))
+        return await real_fan_out(event_type, key, event, opener)
+
+    monkeypatch.setattr(ts, '_fan_out_task_event', capture_fan_out)
+    await _crash(restarted, exit_code=1)
+
+    assert control.task is crashed and control.key not in restarted.holds
+    assert control.run_ended is True
+    failed_summaries = [
+        ev
+        for key, ev in fanned
+        if key == control.key
+        and ev.get('event') == 'apaevt_status_update'
+        and ev.get('body', {}).get('engineKey') == restarted.engine_key
+        and (ev.get('body', {}).get('final') or ev.get('body', {}).get('completed'))
+    ]
+    assert failed_summaries == []
+    ends = [
+        ev
+        for key, ev in fanned
+        if key == control.key and ev.get('event') == 'apaevt_task' and ev.get('body', {}).get('action') == 'end'
+    ]
+    assert len(ends) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_restart_rollback_lifecycle_end_cannot_end_newer_engine(catalog, engines, monkeypatch):
+    """A late rollback end scoped to the failed engine is dropped if a newer engine already began."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
+    failed = control.task
+    newer = MagicMock()
+
+    await ts.broadcast_task_event(
+        event_type=EVENT_TYPE.TASK,
+        key=control.key,
+        event={'event': 'apaevt_task', 'body': {'action': 'begin'}},
+        engine=newer,
+    )
+    assert control.run_engine is newer and control.run_ended is False
+
+    fanned: List[Any] = []
+    real_fan_out = ts._fan_out_task_event
+
+    async def capture_fan_out(event_type, key, event, opener):
+        fanned.append((key, event))
+        return await real_fan_out(event_type, key, event, opener)
+
+    monkeypatch.setattr(ts, '_fan_out_task_event', capture_fan_out)
+    await ts.announce_failed_start_ended(control.key, failed)
+
+    assert fanned == []
+    assert control.run_ended is False and control.run_engine is newer
+
+
+@pytest.mark.asyncio
+async def test_a_failed_listener_restart_reschedules_backoff_once(catalog, engines, monkeypatch):
+    """A crashed listener whose restart fails (async STARTING death or sync start_task) schedules one retry, not two."""
+    real_sleep = asyncio.sleep
+    waiters: List[asyncio.Event] = []
+    slept: List[float] = []
+
+    async def gated_sleep(seconds):
+        slept.append(seconds)
+        e = asyncio.Event()
+        waiters.append(e)
+        await e.wait()
+
+    monkeypatch.setattr(asyncio, 'sleep', gated_sleep)
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', ttl=0)
+    crashed = control.task
+    await _crash(crashed)
+    await real_sleep(0)
+    assert len(ts._engine_restarts[control.key]) == 1 and len(ts._restart_tasks) == 1
+
+    # 1. Async death in STARTING after start_task() returns
+    async def start_without_running(self):
+        self.state = EngineState.STARTING
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start_without_running)
+    first_tasks = list(ts._restart_tasks)
+    waiters.pop(0).set()
+    await asyncio.gather(*first_tasks)
+    restarted = control.task
+    assert restarted is not crashed and restarted.state is EngineState.STARTING and not ts._restart_tasks
+
+    await _crash(restarted, exit_code=1)
+    await real_sleep(0)
+    assert control.task is crashed and control.dormant
+    assert len(ts._engine_restarts[control.key]) == 2 and len(ts._restart_tasks) == 1
+
+    # 2. Synchronous start_task() failure that invokes _terminated() before re-raising
+    async def sync_fail_after_terminated(self):
+        self.state = EngineState.STARTING
+        self._start_failed = True
+        await _crash(self, exit_code=1)
+        raise RuntimeError('start failed')
+
+    monkeypatch.setattr(TaskEngine, 'start_task', sync_fail_after_terminated)
+    second_tasks = list(ts._restart_tasks)
+    waiters.pop(0).set()
+    await asyncio.gather(*second_tasks)
+    await real_sleep(0)
+    assert control.task is crashed and control.dormant
+    assert len(ts._engine_restarts[control.key]) == 3 and len(ts._restart_tasks) == 1
+    assert slept == [5, 10, 20]
+    for t in list(ts._restart_tasks):
+        t.cancel()
+    await asyncio.gather(*list(ts._restart_tasks), return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -4312,3 +4525,256 @@ async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refus
         await _resolve(ts, 'acme.docBrain', data_only, 'task.data')
 
     assert list(ts._task_control) == [] and ts._engines == {}
+
+
+@pytest.mark.asyncio
+async def test_releasing_one_holder_of_shared_engine_ends_only_its_run_log(catalog, engines):
+    """Releasing one holder of a live engine closes only its own run-log chapter and respects shared continua."""
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='proj-a'), user='user-a')
+    second = await _start(ts, _pipeline(project_id='proj-b'), user='user-a')
+    third = await _start(ts, _pipeline(project_id='proj-c'), user='user-a')
+    engine = first.task
+    assert second.task is engine and third.task is engine and engine.is_live
+
+    writer_a = MagicMock(key='=user/user-a/proj-a.webhook_1.dev')
+    writer_a.end_run = AsyncMock(return_value=True)
+    writer_b = MagicMock(key='=user/user-a/proj-b.webhook_1.dev')
+    writer_b.end_run = AsyncMock(return_value=True)
+    writer_c = MagicMock(key='=user/user-a/proj-c.webhook_1.dev')
+    writer_c.end_run = AsyncMock(return_value=True)
+    engine._run_logs[first.key] = writer_a
+    engine._run_logs[second.key] = writer_b
+    engine._run_logs[third.key] = writer_c
+
+    # User terminate closes second's chapter with cancelled/user and empty exit text (engine did not exit)
+    engine.shared = True
+    await ts.release_hold(engine, second, 'user')
+
+    assert second.key not in engine._run_logs
+    writer_b.mark_ending.assert_called_once()
+    writer_b.end_run.assert_awaited_once_with('cancelled', '', reason='user')
+    writer_a.end_run.assert_not_awaited()
+    assert await engine._run_log_for(second.key) is None
+
+    # TTL expiry closes third's chapter with ok/ttl
+    await ts.release_hold(engine, third, 'ttl')
+    writer_c.end_run.assert_awaited_once_with('ok', '', reason='ttl')
+
+    # Another holder on the same continuum (even without a _run_logs entry yet) keeps the shared writer open.
+    # One caller has one control per pipe, so the holder is another pipe whose stream the writer stands for
+    same_continuum = await _start(ts, _pipeline(project_id='proj-d'), user='user-a')
+    assert same_continuum.task is engine and same_continuum.key not in engine._run_logs
+    writer_a.key = engine._continuum_key_for(same_continuum.key)
+    await ts.release_hold(engine, first, 'user')
+
+    assert first.key not in engine._run_logs
+    assert engine._run_logs.get(same_continuum.key) is writer_a
+    writer_a.end_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_end_control_run_log_does_not_abandon_writer(catalog, engines):
+    """Cancelling end_control_run_log while waiting on writer.end_run() still completes the writer close."""
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='proj-a'), user='user-a')
+    second = await _start(ts, _pipeline(project_id='proj-b'), user='user-a')
+    engine = first.task
+    assert second.task is engine and engine.is_live
+
+    started = asyncio.Event()
+    allow_finish = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def slow_end_run(outcome, exit_text, *, reason=None):
+        started.set()
+        await allow_finish.wait()
+        finished.set()
+        return True
+
+    writer_b = MagicMock(key='=user/user-a/proj-b.webhook_1.dev')
+    writer_b.end_run = AsyncMock(side_effect=slow_end_run)
+    engine._run_logs[second.key] = writer_b
+
+    engine.shared = True
+    release_task = asyncio.create_task(ts.release_hold(engine, second, 'user'))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    release_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await release_task
+
+    assert second.key not in engine._run_logs
+    assert len(engine._ending_run_logs) == 1
+    allow_finish.set()
+    await asyncio.wait_for(finished.wait(), timeout=5)
+    await asyncio.sleep(0)
+    assert len(engine._ending_run_logs) == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelling_end_control_run_log_while_waiting_for_lock_still_closes_writer(catalog, engines):
+    """Cancelling release_hold while end_control_run_log awaits _run_log_open_lock still closes the writer."""
+    ts = _server()
+    first = await _start(ts, _pipeline(project_id='proj-a'), user='user-a')
+    second = await _start(ts, _pipeline(project_id='proj-b'), user='user-a')
+    engine = first.task
+    assert second.task is engine and engine.is_live
+
+    finished = asyncio.Event()
+
+    async def mark_finished(outcome, exit_text, *, reason=None):
+        finished.set()
+        return True
+
+    writer_b = MagicMock(key='=user/user-a/proj-b.webhook_1.dev')
+    writer_b.end_run = AsyncMock(side_effect=mark_finished)
+    engine._run_logs[second.key] = writer_b
+    engine.shared = True
+
+    async with engine._run_log_open_lock:
+        release_task = asyncio.create_task(ts.release_hold(engine, second, 'user'))
+        await asyncio.sleep(0)
+        assert len(engine._ending_run_logs) == 1
+
+        release_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await release_task
+
+    await asyncio.wait_for(finished.wait(), timeout=5)
+    await asyncio.sleep(0)
+    assert second.key not in engine._run_logs
+    writer_b.end_run.assert_awaited_once_with('cancelled', '', reason='user')
+    assert len(engine._ending_run_logs) == 0
+
+
+@pytest.mark.asyncio
+async def test_overlapping_upload_attachments_do_not_terminate_until_last_releases(catalog, engines):
+    """Creator releasing while another overlapping upload holds an attachment keeps the control alive until both release."""
+    ts = _server()
+    conn1 = MagicMock()
+    conn1.get_connection_id.return_value = 101
+    conn2 = MagicMock()
+    conn2.get_connection_id.return_value = 102
+    pipeline = _pipeline(project_id='upload-shared')
+
+    r1 = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=conn1,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    r2 = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=conn2,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    assert r1['converged'] == 'started' and r2['converged'] == 'none' and r1['token'] == r2['token']
+    control = ts.control_by_key(r1['token'])
+
+    # Creator finishes first: borrower is still attached, so control stays running
+    assert await ts.release_task_attachment(control, 101, created=True) is False
+    assert r1['token'] in ts._task_control and control.task.is_live
+
+    # Borrower finishes second: no attachments or open pipes remain, so control stops cleanly
+    assert await ts.release_task_attachment(control, 102, created=False) is True
+    assert r1['token'] not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_upload_release_leaves_persistent_start_control_running(catalog, engines):
+    """A control started by a connection that disconnected without releasing stays alive after an upload releases."""
+    ts = _server()
+    start_conn = MagicMock()
+    start_conn.get_connection_id.return_value = 201
+    start_conn._authenticated = True
+    start_conn._account_info = SimpleNamespace(userId='user-a')
+    start_conn._client_info = {}
+    upload_conn = MagicMock()
+    upload_conn.get_connection_id.return_value = 202
+    pipeline = _pipeline(project_id='upload-persistent')
+
+    r_start = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=start_conn,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    await ts._dapbase_on_disconnected(start_conn)
+
+    r_upload = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=upload_conn,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    assert r_upload['converged'] == 'none' and r_upload['token'] == r_start['token']
+    control = ts.control_by_key(r_start['token'])
+
+    assert await ts.release_task_attachment(control, 202, created=False) is False
+    assert r_start['token'] in ts._task_control and control.task.is_live
+
+
+@pytest.mark.asyncio
+async def test_upload_release_does_not_stop_control_while_open_pipe_is_active(catalog, engines):
+    """A creator releasing while an open pipe is active leaves the control running."""
+    ts = _server()
+    conn = MagicMock()
+    conn.get_connection_id.return_value = 301
+    pipeline = _pipeline(project_id='upload-open-pipe')
+
+    res = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=conn,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    control = ts.control_by_key(res['token'])
+    control.open_pipes[1] = [MagicMock()]
+
+    assert await ts.release_task_attachment(control, 301, created=True) is False
+    assert res['token'] in ts._task_control and control.task.is_live
+
+    # When the last open pipe closes and settle_drains runs, the deferred release stops the control automatically.
+    control.open_pipes.clear()
+    await ts.settle_drains(control)
+    assert res['token'] not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_release_task_attachment_returns_stop_task_false_when_teardown_is_pending(catalog, engines, monkeypatch):
+    """#4993915550: release_task_attachment returns False when stop_task returns False (pending teardown)."""
+    ts = _server()
+    conn = MagicMock()
+    conn.get_connection_id.return_value = 401
+    pipeline = _pipeline(project_id='upload-slow-stop')
+
+    res = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': pipeline}},
+        conn=conn,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-a',
+        org_id='org-a',
+        developer_id='acme',
+    )
+    control = ts.control_by_key(res['token'])
+    monkeypatch.setattr(ts, 'stop_task', AsyncMock(return_value=False))
+
+    assert await ts.release_task_attachment(control, 401, created=True) is False

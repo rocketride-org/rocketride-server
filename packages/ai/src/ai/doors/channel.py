@@ -835,7 +835,15 @@ async def _fs_rename(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 
 
 async def _fs_geturl(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
-    """A link that fetches the file without a session: ``{url}``."""
+    """
+    A link that fetches the file without a session: ``{url}``.
+
+    Unlike the client-facing ``rrext_store`` and MCP ``store_get_url`` doors
+    (which refuse ``expires_in`` above ``MAX_URL_EXPIRES_IN``), this node-side
+    door deliberately clamps overlong lifetimes through ``FileStore.get_url``
+    so a node requesting a longer TTL receives an hour-bounded bearer link
+    rather than aborting its pipeline binding.
+    """
     # Step 1: the scope's store, the path and the link's life
     store, (path,) = await _files(task, arguments, 'fs_geturl', ('path', True))
     expires_in = arguments.get('expires_in')

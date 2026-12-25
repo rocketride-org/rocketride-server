@@ -3462,6 +3462,68 @@ def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncio
     assert loop.sizes == [28, 128]
 
 
+def test_close_sync_surfaces_error_when_pipe_close_raises_without_object_failed():
+    """A node close() that raises without setting objectFailed still marks the object failed and returns error."""
+    conn = _make_conn()
+    conn_pipe = _text_pipe_on_conn(conn)
+    conn_pipe.entry.objectFailed = False
+    _kept_outcome(conn_pipe.entry)
+    conn_pipe.entry.response.toDict.return_value = {'text': ['passed']}
+    conn_pipe.pipe.close.side_effect = RuntimeError('qa close failed')
+
+    results = conn._close_sync(conn_pipe)
+
+    assert conn_pipe.has_failed is True
+    assert conn_pipe.entry.objectFailed is True
+    assert results['error'] == {'message': 'qa close failed'}
+    assert results['objectId'] == conn_pipe.entry.objectId
+
+
+def test_close_sync_fails_object_before_close_when_end_raises():
+    """When _end() raises, objectFailed is set before pipe.close() runs and a second close error does not overwrite it."""
+    conn = _make_conn()
+    conn_pipe = _text_pipe_on_conn(conn)
+    conn_pipe.lane = 'raw'
+    conn_pipe.entry.objectFailed = False
+    _kept_outcome(conn_pipe.entry)
+    conn_pipe.entry.response.toDict.return_value = {}
+    conn_pipe.pipe.writeTagEndStream.side_effect = RuntimeError('end failed')
+    seen_failed_in_close = []
+
+    def close_raises():
+        seen_failed_in_close.append(conn_pipe.entry.objectFailed)
+        raise RuntimeError('close failed after end')
+
+    conn_pipe.pipe.close.side_effect = close_raises
+
+    results = conn._close_sync(conn_pipe)
+
+    assert seen_failed_in_close == [True]
+    assert conn_pipe.has_failed is True
+    assert conn_pipe.entry.completionCode.call_count == 1
+    assert results['error'] == {'message': 'end failed'}
+
+
+@pytest.mark.asyncio
+async def test_abort_close_never_commits_without_prior_cancel(monkeypatch):
+    """A close with abort=True cancels and fails the object even if no prior cancel frame reached DataConn."""
+    from ai.constants import CONST_TASK_CANCELLED_CODE
+    from ai.modules.data.data_conn import RequestCancelled
+
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    engine = _two_pass_close(conn_pipe)
+    await conn._write({}, {'pipeId': 1, 'data': b'{"k": 1}'})
+
+    with pytest.raises(RequestCancelled) as err:
+        await conn._close({}, {'pipeId': 1, 'abort': True})
+
+    assert err.value.code == CONST_TASK_CANCELLED_CODE
+    assert engine.commits == [False]
+    assert failed == [len(b'{"k": 1}')] and completed == []
+    assert 1 not in conn._closing
+
+
 @pytest.mark.asyncio
 async def test_failed_open_counts_failure_closes_trace_and_reports_error(monkeypatch):
     """R15-C11-01-b2: a node raising in pipe.open() counts failed, closes the opened trace, and emits monitorError."""

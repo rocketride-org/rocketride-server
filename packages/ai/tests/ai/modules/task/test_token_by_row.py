@@ -126,6 +126,8 @@ def _conn(cls, server, account):
     conn._account_info, conn._server, conn._session_epoch, conn._connection_id = account, server, 0, 1
     conn._authenticated = True
     conn._monitors, conn._task_order, conn._client_info = {}, asyncio.Lock(), {'name': 'test'}
+    # MonitorCommands.__init__ is skipped: the monitors a project wildcard keeps live across runs start empty
+    conn._continuum_monitors = set()
     conn.build_response = lambda request, body=None: {'body': body}
     conn.debug_message = MagicMock()
     conn.send_event = AsyncMock()

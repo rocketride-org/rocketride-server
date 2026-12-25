@@ -38,6 +38,7 @@ import asyncio
 import sys
 import threading
 import time
+from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -396,6 +397,26 @@ def test_azure_probe_refuses_an_identity_that_may_not_write_the_container(code):
         _probe(store)
     assert exc.value.missing is False
     assert exc.value.reason.endswith(f'{code}: This request is not authorized.')
+
+
+def test_azure_probe_unwraps_storage_error_code_enum():
+    """Azure SDK hands known error_code values as ``(str, Enum)`` whose ``str()`` is ``Enum.MEMBER`` on Python 3.12."""
+
+    class _Code(str, Enum):
+        CONTAINER_NOT_FOUND = 'ContainerNotFound'
+        AUTHORIZATION_FAILURE = 'AuthorizationFailure'
+
+    store, _clients, _service = _azure_store(_AzureError('Container missing.', _Code.CONTAINER_NOT_FOUND, None))
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(store)
+    assert exc.value.missing is True
+
+    store, _clients, _service = _azure_store(_AzureError('Not authorized.', _Code.AUTHORIZATION_FAILURE, 403))
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(store)
+    assert exc.value.missing is False
+    assert exc.value.reason.endswith('AuthorizationFailure: Not authorized.')
+    assert '_Code.' not in exc.value.reason
 
 
 def test_azure_probe_sends_every_request_with_short_timeouts_and_no_retry():

@@ -4,6 +4,7 @@ import asyncio
 import functools
 import json
 import uuid
+from enum import Enum
 from fnmatch import fnmatch
 from typing import Any, Optional
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
@@ -58,6 +59,14 @@ def _never_sent(error: BaseException) -> bool:
     except ImportError:
         return False
     return isinstance(error, ServiceRequestError)
+
+
+def _error_code(error: BaseException) -> str:
+    """Azure's error code string, unwrapping ``StorageErrorCode`` ``(str, Enum)`` members."""
+    code = getattr(error, 'error_code', None)
+    if isinstance(code, Enum):
+        code = code.value
+    return str(code or '')
 
 
 #: The per-request option that turns off the Azure SDK's own retries (azure-core's ``retry_total``). Every MUTATING
@@ -251,7 +260,7 @@ class AzureBlobStore(IStore):
                 what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
             ) from None
         except Exception as e:  # noqa: BLE001 - every failure is classed below
-            code = str(getattr(e, 'error_code', '') or '')
+            code = _error_code(e)
 
             # Only the first request tells a missing container: a 404 later is the blob, not the container
             if step['first'] and (code == 'ContainerNotFound' or getattr(e, 'status_code', None) == 404):
@@ -516,7 +525,7 @@ class AzureBlobStore(IStore):
                 await asyncio.to_thread(lambda: blob_client.upload_blob(bytes(data), overwrite=False, **NO_SDK_RETRY))
             except Exception as e:
                 # 2. A blob with the name is left as it is
-                if getattr(e, 'error_code', None) == 'BlobAlreadyExists' or 'BlobAlreadyExists' in str(e):
+                if _error_code(e) == 'BlobAlreadyExists' or 'BlobAlreadyExists' in str(e):
                     return False
                 # 3. Any other failure is the store's; a transport failure after which the upload may have been
                 # stored is never replayed (_retried): a replay would find this call's own blob and answer False
@@ -569,7 +578,7 @@ class AzureBlobStore(IStore):
                 )
             except Exception as e:
                 # 2. Another ETag, or no blob at all: refused, nothing written
-                text = f'{getattr(e, "error_code", "")} {e}'
+                text = f'{_error_code(e)} {e}'
                 if any(
                     word in text
                     for word in ('ConditionNotMet', 'PreconditionFailed', 'BlobNotFound', 'ResourceNotFound')

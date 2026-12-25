@@ -83,6 +83,8 @@ export function ensureWorkspaceFile(workspaceRoot: string, log: VendorLog = sile
 			'# RocketRide app workspace — one root install links every app under apps/.',
 			'packages:',
 			"  - 'apps/*'",
+			'allowBuilds:',
+			'  core-js: false',
 			'',
 		].join('\n'));
 		log(`wrote ${yamlPath} (pnpm workspace claiming apps/*)`);

@@ -766,6 +766,84 @@ async def test_send_files_feeds_an_inline_run_files_read_as_the_caller_from_thei
     assert bob.pipes == [] and len(alice.pipes) == 1
 
 
+class JsonPipe(FakePipe):
+    """A request that records each write it was given, and a streamed write as one."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.writes = []
+
+    async def write(self, data):
+        self.writes.append(('write', len(data)))
+        await super().write(data)
+
+    async def write_streamed(self, data):
+        self.writes.append(('write_streamed', len(data)))
+        await super().write(data)
+
+    async def close(self):
+        return {'received': len(self.data)}
+
+
+class JsonSDK(PipeSDK):
+    """A caller whose store holds JSON files, on a server that does (or does not) take streamed writes."""
+
+    def __init__(self, files, streams=False, limit=64 * 1024 * 1024):
+        super().__init__(files=files)
+        self.streams, self.limit = streams, limit
+
+    def _streams(self):
+        return self.streams
+
+    def _max_json_upload_bytes(self, token):
+        return self.limit
+
+    async def pipe(self, token, objinfo=None, mimetype=None, params=None):
+        return JsonPipe(self, token, objinfo, mimetype, params)
+
+
+def _send_files(*files):
+    return _function('send_files', {'token': INLINE, 'files': list(files)})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('streams', [False, True])
+async def test_send_files_sends_a_json_file_in_one_write_and_other_files_in_chunks(streams):
+    """The json lane parses each write on its own: a JSON file over the runner's chunk goes in one write."""
+    from ai.modules.mcp import runs
+
+    big = b'"' + b'x' * (runs._CHUNK + 10) + b'"'
+    sdk = JsonSDK({'in/big.json': big, 'in/big.bin': big, 'in/big.json.gz': big}, streams=streams)
+    server = build_mcp_server(lambda: FakeEngine(sdk), local_engine=False)
+    async with Client(server) as client:
+        sent = _payload(
+            await client.call_tool('execute_write', _send_files('in/big.json', 'in/big.bin', 'in/big.json.gz'))
+        )
+
+    assert sent['result']['status'] == 'completed', sent
+    as_json, as_bin, as_gz = sdk.pipes
+    assert as_json.mimetype == 'application/json' and as_json.data == big
+    assert as_json.writes == [('write_streamed' if streams else 'write', len(big))]
+    assert as_json.objinfo['size'] == len(big)
+    # any other file goes a chunk at a time, and a compressed .json is not sent as JSON
+    assert as_bin.writes == [('write', runs._CHUNK), ('write', len(big) - runs._CHUNK)]
+    assert as_gz.mimetype == 'application/octet-stream' and len(as_gz.writes) == 2
+
+
+@pytest.mark.asyncio
+async def test_send_files_refuses_a_json_file_over_the_limit_before_its_pipe_opens():
+    sdk = JsonSDK({'in/a.json': b'[1, 2, 3]', 'in/b.json': b'[' + b'1,' * 20 + b'1]'}, limit=16)
+    server = build_mcp_server(lambda: FakeEngine(sdk), local_engine=False)
+    async with Client(server) as client:
+        refused = _payload(await client.call_tool('execute_write', _send_files('in/a.json', 'in/b.json')))
+
+    assert (
+        refused['error_type'] == 'TooLarge' and 'in/b.json' in refused['message'] and '16 bytes' in refused['message']
+    )
+    # the file under the limit went; the one over it opened no pipe
+    assert [p.objinfo['name'] for p in sdk.pipes] == ['a.json']
+
+
 def _reaching(token):
     """Every function that feeds or acts on a run, given ``token``, with the execute tool that runs it."""
     return {

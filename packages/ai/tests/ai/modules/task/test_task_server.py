@@ -1691,6 +1691,10 @@ def _seed_running_task(ts):
         touch=MagicMock(),
         # Started for no app (a control names the app its spec run is for)
         app_id='',
+        # The execute-attachment bookkeeping of a sent pipeline's control (rrext_release_task)
+        release_on_empty=False,
+        persistent=False,
+        attached_conns={},
         # A sent pipeline, not an app's own pipe loaded by reference
         by_reference=None,
         # Sent from no app (a run of an app's client records its origin)

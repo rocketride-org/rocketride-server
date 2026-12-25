@@ -287,6 +287,7 @@ def _monitor(ts, number: int) -> MonitorCommands:
     listener._task_order = asyncio.Lock()
     listener._server = ts
     listener._monitors = {}
+    listener._continuum_monitors = set()
     listener._account_info = rules._account('user-a')
     listener._session_epoch = 0
     listener._client_info = {}

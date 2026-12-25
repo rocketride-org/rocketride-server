@@ -1571,7 +1571,11 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
             # Another org's app: the publisher's rail is not the caller's to
             # browse — only versions serving on caller-visible rows appear
             # (exactly what the desktop version selector needs).
-            rows = [r for r in await _visible_rows_of(conn, account, org_id, app_id) if r.get('orgId') == home]
+            rows = [
+                r
+                for r in await _visible_rows_of(conn, account, org_id, app_id)
+                if r.get('orgId') == home and r.get('state') == 'enabled'
+            ]
             # Read the version list ONCE and index it — _registry_entry_of
             # re-reads the whole list per call, so looking each version up
             # through it was an O(N) full-metadata read per visible version.
@@ -1590,6 +1594,8 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
                 rail.append(_rail_entry(entry, artifact))
         by_version: Dict[int, List[str]] = {}
         for row in rows:
+            if row.get('state') != 'enabled':
+                continue
             by_version.setdefault(int(row.get('version', 0)), []).append(row['audience']['type'])
         for rail_row in rail:
             rail_row['rungs'] = by_version.get(int(rail_row['registryVersion']), [])

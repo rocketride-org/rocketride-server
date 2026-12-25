@@ -37,6 +37,7 @@ from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 import mcp.types as types
 from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+from rocketride.core.constants import STREAM_CHUNK
 
 from ai.common.close_body import object_failed
 
@@ -313,7 +314,8 @@ class Runs:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - a lost connection is raised by normalize_error
-            payload = {**normalize_error(exc), **encode(result)}
+            refusal = exc.envelope() if isinstance(exc, ToolError) else normalize_error(exc)
+            payload = {**refusal, **encode(result)}
         await _save(sdk, run.output_path, payload)
         return payload
 
@@ -464,8 +466,19 @@ async def _send(
         raise
 
 
+def _file_mimetype(path: str) -> str:
+    """The type a store file is sent as: its extension's, unless it is compressed (``a.json.gz``)."""
+    guessed, encoding = mimetypes.guess_type(path)
+    return guessed if guessed and encoding is None else 'application/octet-stream'
+
+
 async def _send_file(sdk: Any, token: str, path: str, params: Dict[str, Any]) -> Any:
-    """One request carrying a file from the caller's store, streamed a chunk at a time."""
+    """One request carrying a file from the caller's store, streamed a chunk at a time.
+
+    A ``.json`` file is one value: the engine's json lane parses each write on its own, so it goes
+    in one write (a stream of frames on a server that takes them), as the SDK's ``send_files``
+    sends it, and one over the transport's limit is refused before its pipe opens.
+    """
     opened = await sdk.fs_open(path, 'r')
     handle = opened['handle']
 
@@ -477,10 +490,47 @@ async def _send_file(sdk: Any, token: str, path: str, params: Dict[str, Any]) ->
 
     try:
         objinfo = {'name': posixpath.basename(path), 'size': max(int(opened.get('size') or 0), 1)}
-        mimetype = mimetypes.guess_type(path)[0] or 'application/octet-stream'
-        return await _send(sdk, token, chunks(), objinfo, mimetype, params)
+        mimetype = _file_mimetype(path)
+        if mimetype != 'application/json':
+            return await _send(sdk, token, chunks(), objinfo, mimetype, params)
+        limit = sdk._max_json_upload_bytes(token)
+        data = bytearray()
+        # At most one byte past the limit, so a file over it is never read whole
+        while len(data) <= limit and (
+            chunk := await sdk.fs_read(handle, len(data), min(_CHUNK, limit + 1 - len(data)))
+        ):
+            data += chunk
+        if len(data) > limit:
+            raise ToolError(
+                'TooLarge',
+                f'JSON file "{path}" is over {limit} bytes, the most one JSON input can be.',
+                'A JSON file is sent as one value: split it into smaller files, or send it as JSON lines (.jsonl).',
+            )
+        return await _send_whole(sdk, token, bytes(data), {**objinfo, 'size': max(len(data), 1)}, mimetype, params)
     finally:
         await sdk.fs_close(handle, 'r')
+
+
+async def _send_whole(
+    sdk: Any, token: str, data: bytes, objinfo: Dict[str, Any], mimetype: str, params: Dict[str, Any]
+) -> Any:
+    """One request carrying ``data`` in one write, streamed as frames when the server takes them."""
+    pipe = await sdk.pipe(token, objinfo, mimetype, params=params or None)
+    await pipe.open()
+    try:
+        if sdk._streams() and len(data) > STREAM_CHUNK:
+            await pipe.write_streamed(data)
+        elif data:
+            await pipe.write(data)
+        return await pipe.close()
+    except BaseException as exc:
+        try:
+            if isinstance(exc, asyncio.CancelledError):
+                await pipe.cancel()
+            await pipe.close()
+        except Exception:  # noqa: BLE001 - the request's own failure is the one to report
+            pass
+        raise
 
 
 async def _save(sdk: Any, path: str, payload: Dict[str, Any]) -> None:

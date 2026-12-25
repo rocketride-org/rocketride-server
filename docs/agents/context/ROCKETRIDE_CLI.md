@@ -144,9 +144,9 @@ rocketride upload files/*.csv --token TASK_TOKEN           # upload into an alre
 rocketride stop --token TASK_TOKEN                         # terminate a task
 ```
 
-- `start` options: `--pipeline <file>` (or `ROCKETRIDE_PIPELINE`; required), `--token <id>` (overrides the pipeline-id segment of the run's address, the pipeline's `project_id`, so one pipe can run twice at once; one segment of letters, digits, `_` and `-`; not a credential, and not read from `ROCKETRIDE_TOKEN`, which names an existing task), `--threads <num>` (default 4), `--args <args...>`
-- `upload --pipeline` runs its own private task under a fresh pipeline id and terminates it when the upload ends
-- `upload` options: `--pipeline <file>` or `--token <token>` (one required), `--threads <num>` (default 4), `--max-concurrent <num>` (default 5), `--args <args...>`
+- `start` options: `--pipeline <file>` (or `ROCKETRIDE_PIPELINE`; required), `--token <id>` (overrides the pipeline-id segment of the run's address, the pipeline's `project_id`, so one pipe can run twice at once; one segment of letters, digits, `_` and `-`; not a credential, and not read from `ROCKETRIDE_TOKEN`, which names an existing task), `--threads <num>` (default: server policy), `--args <args...>`
+- `upload --pipeline` runs the pipeline under its `project_id` (falling back to a fresh `upload-<uuid>` id when `project_id` is omitted), releasing its attachment when the upload ends so a control it created stops once no overlapping upload or open pipe remains
+- `upload` options: `--pipeline <file>` or `--token <token>` (one required), `--threads <num>` (default: server policy), `--max-concurrent <num>` (default 5), `--args <args...>`
 - `upload` arguments are files, folders or wildcards; one that matches no file stops the command with an error naming it, before anything is uploaded. A folder leaves out hidden files and folders (names starting with `.`) and the folders under it that cannot be read, and says on stderr how many of each; a hidden file named explicitly is uploaded
 
 A start (or upload) the server refuses because a node's connection cannot

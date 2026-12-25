@@ -321,3 +321,29 @@ async def test_a_path_the_caller_may_not_read_is_refused_as_before_with_no_versi
     _, version = await trusted.get_json_with_version(FOREIGN)
     assert all(version not in str(e) for e in refusals)
     assert await trusted.get_json(FOREIGN) == {'secret': True}, 'nothing written or deleted'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('bad_expires', [0, -1, 3601, 86400, 10**15, True, False, '60', 60.5])
+async def test_fs_geturl_rejects_invalid_or_overlong_expires_in(store, monkeypatch, bad_expires):
+    """rrext_store fs_geturl rejects expires_in outside 1..3600 instead of silently capping."""
+    monkeypatch.setenv('RR_BASE_URL', 'https://rr.example')
+    monkeypatch.setenv('RR_SIGNING_KEY', 'test-signing-key-of-thirty-two-bytes')
+    tab = _conn(store)
+
+    res = await _store(tab, 'fs_geturl', path='reports/q1.csv', expires_in=bad_expires)
+    assert res['success'] is False
+    assert 'between 1 and 3600' in res['message']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('expires_in', [None, 1, 60, 3600])
+async def test_fs_geturl_accepts_valid_and_default_expires_in(store, monkeypatch, expires_in):
+    """rrext_store fs_geturl accepts 1..3600 and defaults None to 3600."""
+    monkeypatch.setenv('RR_BASE_URL', 'https://rr.example')
+    monkeypatch.setenv('RR_SIGNING_KEY', 'test-signing-key-of-thirty-two-bytes')
+    tab = _conn(store)
+
+    res = await _store(tab, 'fs_geturl', path='reports/q1.csv', expires_in=expires_in)
+    assert res['success'] is True
+    assert res['body']['url'].startswith('https://rr.example/task/fetch?token=')

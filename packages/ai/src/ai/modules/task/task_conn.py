@@ -1048,6 +1048,7 @@ class TaskConn(
         # past it would keep receiving: a '*' monitor would get every server
         # event (no account left to scope it)
         self._monitors.clear()
+        self._continuum_monitors.clear()
 
         # Step 4: close the data pipes the session opened (R324), before the
         # first await. Their records live on the callers' controls, not on the

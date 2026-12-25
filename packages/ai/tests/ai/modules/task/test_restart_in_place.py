@@ -988,6 +988,7 @@ def _task_listener(ts) -> MonitorCommands:
     """A connection of user-a subscribed to every run's task channel only, as a list of running pipelines is."""
     # The real subscription routing: '*' with the task bit, nothing else
     listener = MonitorCommands.__new__(MonitorCommands)
+    listener._continuum_monitors = set()
     listener._task_order = asyncio.Lock()
     listener._server = ts
     listener._monitors = {'*': EVENT_TYPE.TASK}
@@ -2722,6 +2723,33 @@ async def test_a_refused_restart_looks_no_connection_up_and_names_none(catalog, 
 
 
 @pytest.mark.asyncio
+async def test_owners_restart_keeps_threads_and_arguments_when_omitted(catalog, engines):
+    """Owner's restart without threads/args keeps the isolated (Play) run's engine options, in place and across moves."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', threads=8, args=['--isolated', '--trace=debugOut'])
+    engine = control.task
+    assert engine._threads == 8 and engine._launch_args.get('args') == ['--isolated', '--trace=debugOut']
+
+    same = await _restart(ts, control, _pipeline(), user='user-a')
+    assert same['engineKey'] == engine.engine_key and control.task is engine and not control.moved
+
+    rewired = _rewired()
+    moved = await _restart(ts, control, rewired, user='user-a')
+    assert moved['engineKey'] != engine.engine_key and control.moved
+    assert control.moved_to.threads == 8 and control.moved_to.launch_args.get('args') == [
+        '--isolated',
+        '--trace=debugOut',
+    ]
+
+    override = await _restart(ts, control, rewired, user='user-a', threads=16)
+    assert override['engineKey'] != moved['engineKey']
+    assert control.moved_to.threads == 16 and control.moved_to.launch_args.get('args') == [
+        '--isolated',
+        '--trace=debugOut',
+    ]
+
+
+@pytest.mark.asyncio
 async def test_another_persons_restart_keeps_the_runs_threads(catalog, engines):
     """user-a's isolated @spec run on 8 threads, restarted by sys.admin asking for 2: it stays on its engine of 8."""
     ts = _server()
@@ -2939,6 +2967,37 @@ async def test_a_version_whose_source_drives_itself_as_built_is_not_repointed_by
 
     assert reason == 'superseded'
     assert control.version == 1 and resolve_tests._instructions(control) == ['v1'] and control.restarting is None
+
+
+@pytest.mark.asyncio
+async def test_overlapping_owner_restart_refuses_stale_inherited_threads(catalog, engines, monkeypatch):
+    """An isolated run's owner restart whose inherited threads changed while it awaited _build_spec is refused."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', threads=4, args=['--isolated'])
+    build = task_server_module.TaskServer._build_spec
+    entered, gate = asyncio.Event(), asyncio.Event()
+    held_once = False
+
+    async def hold_first(self, candidate, launch_args, **kwargs):
+        nonlocal held_once
+        if not held_once and launch_args.get('threads') == 4:
+            held_once = True
+            entered.set()
+            await gate.wait()
+        return await build(self, candidate, launch_args, **kwargs)
+
+    monkeypatch.setattr(task_server_module.TaskServer, '_build_spec', hold_first)
+    first = asyncio.ensure_future(_restart(ts, control, _pipeline(), user='user-a'))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+
+    await _restart(ts, control, _pipeline(), user='user-a', threads=8)
+    assert control.moved_to.threads == 8
+    gate.set()
+
+    with pytest.raises(TaskError) as err:
+        await asyncio.wait_for(first, timeout=5)
+    assert err.value.code == TaskError.ENGINE_UNAVAILABLE
+    assert control.moved_to.threads == 8
 
 
 @pytest.mark.asyncio

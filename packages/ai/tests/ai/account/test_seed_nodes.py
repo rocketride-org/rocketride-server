@@ -28,9 +28,12 @@ writes them under ``seed/nodes`` with ``seed/nodes.json`` beside them.
 """
 
 import asyncio
+import contextlib
 import glob
+import io
 import json
 import os
+import sys
 import time
 import types
 
@@ -128,13 +131,50 @@ def env(tmp_path, monkeypatch):
     Store.reset()
 
 
-def _boot():
-    """One server start: new store singleton, new account, the real boot seed of the nodes."""
+class _Tee(io.StringIO):
+    """Keeps what is written to it and passes it on, so a test's own capsys still sees it."""
+
+    def __init__(self, passthrough):
+        super().__init__()
+        self._passthrough = passthrough
+
+    def write(self, text):
+        self._passthrough.write(text)
+        return super().write(text)
+
+
+def _boot(*, may_fail=False):
+    """
+    One server start: new store singleton, new account, the real boot seed of the nodes.
+
+    The boot seeds under real wall-clock leases: a runner stalled past the 60 s lease (CI once took ~100 s for
+    one test) loses them all and every node fails its seed. No boot here is about leases, so each gets one no
+    stall outlasts, and a boot that still failed a node says so here unless the test means it to (``may_fail``).
+    """
     Store.reset()
     account = Account.__new__(Account)
     account._deployments_backend = None
-    asyncio.run(account._seed_nodes())
+    ttl = seed_nodes._SEED_LOCK_TTL
+    seed_nodes._SEED_LOCK_TTL = 3600.0
+    err = _Tee(sys.stderr)
+    try:
+        with contextlib.redirect_stderr(err):
+            asyncio.run(account._seed_nodes())
+    finally:
+        seed_nodes._SEED_LOCK_TTL = ttl
+    if not may_fail:
+        assert 'seed FAILED' not in err.getvalue()
     return account
+
+
+def _expire_seed_locks(store_dir):
+    """Age out the seed locks a stopped start left behind, as a dead process's lease runs out, for the next start to reclaim."""
+    for path in glob.glob(os.path.join(store_dir, 'orgs', 'local', 'files', '.deployments', '.seed-*.lock')):
+        with open(path, encoding='utf-8') as handle:
+            lock = json.load(handle)
+        lock['expiresAt'] = 0
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump(lock, handle)
 
 
 def _project_dir(store_dir, node_id):
@@ -339,7 +379,7 @@ def test_a_binding_left_on_an_older_seed_version_is_moved_to_the_current_one_wit
     # The start that mints v2 fails to move the binding: v2 is complete, v1 stays bound
     with monkeypatch.context() as patched:
         patched.setattr(Account, 'publish_set', refused)
-        _boot()
+        _boot(may_fail=True)
     _raw, meta = _meta(store_dir, ECHO)
     assert [v['version'] for v in meta['versions']] == [1, 2]
     assert meta['publishes']['@public']['version'] == 1
@@ -399,6 +439,8 @@ def test_a_start_stopped_before_a_versions_files_are_stored_never_binds_that_ver
         with pytest.raises(Stopped):
             _boot()
     assert [v['version'] for v in _meta(store_dir, CAL)[1]['versions']] == [1]
+    # The stop can leave a node's seed lock held; _boot()'s long lease would outlast the next start's wait
+    _expire_seed_locks(store_dir)
 
     account = _boot()
 
@@ -514,7 +556,7 @@ def test_a_definition_the_engine_refuses_fails_that_nodes_seed_and_the_rest_are_
     # The old node format: no "properties"; the engine refuses it, naming why
     (seed / 'nodes' / 'echo' / 'services.json').write_text('{"title": "Echo", "protocol": "echo://", "shape": []}')
 
-    _boot()
+    _boot(may_fail=True)
 
     assert not os.path.exists(_project_dir(store_dir, ECHO))
     for node_id in (MAIL, CAL):
@@ -554,7 +596,7 @@ def test_a_block_that_breaks_a_server_rule_fails_that_nodes_seed_and_the_rest_ar
     store_dir, seed = env
     (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with(block))
 
-    _boot()
+    _boot(may_fail=True)
 
     assert not os.path.exists(_project_dir(store_dir, ECHO))
     for node_id in (MAIL, CAL):
@@ -573,7 +615,7 @@ def test_a_block_broken_after_a_good_seed_keeps_the_good_version_bound(env, bloc
     assert [v['version'] for v in meta['versions']] == [1] and meta['publishes']['@public']['version'] == 1
 
     (seed / 'nodes' / 'echo' / 'services.json').write_text(_echo_with(block))
-    _boot()
+    _boot(may_fail=True)
 
     _raw, meta = _meta(store_dir, ECHO)
     assert [v['version'] for v in meta['versions']] == [1]
@@ -662,6 +704,153 @@ def test_a_row_seeded_in_an_older_shape_is_seeded_again(env):
     newest = next(v for v in asyncio.run(account.deployments_versions('local', ECHO)) if v['version'] == 3)
     assert newest['metadata']['node']['summary']['protocol'] == 'echo://'
     assert 'services' not in newest['metadata']['node']
+
+
+@pytest.mark.parametrize('damage', ['missing', 'corrupt', 'other-node'])
+def test_a_seeded_node_whose_stored_package_is_missing_or_damaged_is_reseeded(env, tmp_path, damage):
+    store_dir, _seed = env
+    _boot()
+
+    pkg_path = os.path.join(_content_dir(store_dir, ECHO, 1), node_deploy.PACKAGE_FILE)
+    if damage == 'missing':
+        os.remove(pkg_path)
+    elif damage == 'corrupt':
+        with open(pkg_path, 'wb') as handle:
+            handle.write(b'not-a-zip-package')
+    else:
+        other_pkg = os.path.join(_content_dir(store_dir, MAIL, 1), node_deploy.PACKAGE_FILE)
+        with open(other_pkg, 'rb') as src, open(pkg_path, 'wb') as dst:
+            dst.write(src.read())
+
+    account = _boot()
+
+    _raw, meta = _meta(store_dir, ECHO)
+    assert [v['version'] for v in meta['versions']] == [1, 2]
+    assert meta['publishes']['@public']['version'] == 2
+    assert [v['version'] for v in _meta(store_dir, MAIL)[1]['versions']] == [1]
+
+    newest = next(v for v in asyncio.run(account.deployments_versions('local', ECHO)) if v['version'] == 2)
+    node = newest['metadata']['node']
+    package = asyncio.run(node_deploy.read_package({**node, 'orgId': 'local', 'artifactPath': newest['artifactPath']}))
+    folder = node_packages.unpack(node['module'], package, node['sha256'], str(tmp_path / 'nodes'))
+    assert node_packages.digest_of(folder) == node['sha256']
+
+    # A subsequent unchanged start is a no-op again
+    before = _meta(store_dir, ECHO)[0]
+    _boot()
+    assert _meta(store_dir, ECHO)[0] == before
+
+
+def test_a_transient_store_error_checking_a_package_does_not_mint_a_duplicate(env, monkeypatch):
+    from ai.account.seed_apps import SYSTEM_ACTOR
+    from ai.account.store import StorageError
+
+    store_dir, _seed = env
+    account = _boot()
+
+    async def outage(node):
+        raise StorageError('temporary store outage')
+
+    monkeypatch.setattr(node_deploy, 'read_package', outage)
+    summary = asyncio.run(account.seed_nodes_from_manifest('local', SYSTEM_ACTOR))
+
+    assert summary['failed'] == summary['total'] and summary['seeded'] == 0
+    assert [v['version'] for v in _meta(store_dir, ECHO)[1]['versions']] == [1]
+
+
+def test_package_matches_rejects_conflicting_directory_entry_and_keeps_valid_dirs():
+    """A zip with a conflicting directory like echo/IGlobal.py/ is rejected, while valid ancestor dirs pass."""
+    import io
+    import zipfile
+
+    files = {'IGlobal.py': b'class IGlobal: pass\n', 'sub/helper.py': b'x = 1\n'}
+
+    good = io.BytesIO()
+    with zipfile.ZipFile(good, 'w', zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr('echo/', b'')
+        zf.writestr('echo/sub/', b'')
+        for rel, body in files.items():
+            zf.writestr(f'echo/{rel}', body)
+    assert seed_nodes._package_matches(good.getvalue(), 'echo', files) is True
+
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, 'w', zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr('echo/IGlobal.py/', b'')
+        for rel, body in files.items():
+            zf.writestr(f'echo/{rel}', body)
+    assert seed_nodes._package_matches(bad.getvalue(), 'echo', files) is False
+
+
+def test_damaged_package_repair_preserves_binding_disabled_between_read_and_write(env, monkeypatch):
+    """If an admin disables the public binding after bind_seed_public reads it, repair still writes it disabled."""
+    store_dir, _seed = env
+    _boot()
+
+    pkg_path = os.path.join(_content_dir(store_dir, ECHO, 1), node_deploy.PACKAGE_FILE)
+    with open(pkg_path, 'wb') as handle:
+        handle.write(b'corrupt-zip')
+
+    real_publish_get = Account.publish_get
+    raced = False
+
+    async def disable_after_read(self, org_id, kind, app_id, audience):
+        nonlocal raced
+        row = await real_publish_get(self, org_id, kind, app_id, audience)
+        if not raced and app_id == ECHO and row is not None and row.get('state') == 'enabled':
+            raced = True
+            await self.publish_set_state(org_id, kind, app_id, audience, 'disabled', ADMIN)
+        return row
+
+    monkeypatch.setattr(Account, 'publish_get', disable_after_read)
+    account = _boot()
+
+    assert raced is True
+    bound = asyncio.run(account.publish_get('local', 'node', ECHO, seed_nodes.PUBLIC_AUDIENCE))
+    assert (bound['version'], bound['state']) == (2, 'disabled')
+
+
+def test_seed_nodes_from_manifest_checks_packages_concurrently_within_bound(env, monkeypatch):
+    """Current-seed package verification runs concurrently under the semaphore bound."""
+    from ai.account.seed_apps import SYSTEM_ACTOR
+
+    _store_dir, _seed = env
+    # _boot() seeds under a lease no stall outlasts and fails on a seed FAILED, so the walk below checks
+    # every package instead of minting the ones a stalled boot lost
+    account = _boot()
+
+    real_read = node_deploy.read_package
+    in_flight = 0
+    max_in_flight = 0
+    reads = 0
+    two_in_flight = asyncio.Event()
+
+    async def tracked_read(node):
+        nonlocal in_flight, max_in_flight, reads
+        reads += 1
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        if in_flight >= 2:
+            two_in_flight.set()
+        try:
+            # Each read holds its slot until a second one is in flight beside it: concurrent checks meet
+            # here at once, however slow the runner; sequential ones never do, and run out this generous
+            # wait to leave max_in_flight at 1
+            try:
+                await asyncio.wait_for(two_in_flight.wait(), timeout=30.0)
+            except asyncio.TimeoutError:
+                pass
+            return await real_read(node)
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(node_deploy, 'read_package', tracked_read)
+    monkeypatch.setattr(seed_nodes, '_SEED_CONCURRENCY', 2)
+    summary = asyncio.run(account.seed_nodes_from_manifest('local', SYSTEM_ACTOR))
+
+    assert (summary['seeded'], summary['failed'], summary['skipped']) == (0, 0, summary['total'])
+    # Every package was checked, two at once and never more than the bound of 2
+    assert reads == summary['total'] == 3
+    assert max_in_flight == 2
 
 
 def test_concurrent_seeds_mint_one_version_per_node_and_reclaim_expired_lock(env, monkeypatch):

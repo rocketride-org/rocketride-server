@@ -1328,6 +1328,36 @@ def test_report_tree_without_data_has_no_functions():
     assert result['truncated'] is False
 
 
+def test_is_project_code_keeps_env_nodes_and_drops_bundled_stdlib_and_site_packages():
+    """include_system=False keeps per-run node code, ai, rocketride, rocketlib, and engLib while dropping stdlib/site-packages."""
+    from ai.common.cprofile_manager import _is_project_code
+
+    for kept in (
+        './envs/67302/1/nodes/response/IInstance.py',
+        './nodes/response/IInstance.py',
+        './ai/modules/task/task_engine.py',
+        './rocketride/client.py',
+        './rocketride_common/models.py',
+        './rocketlib/filters.py',
+        './lib/python3.12/rocketlib/__init__.py',
+        './Lib/rocketlib/__init__.py',
+        'engLib',
+        'engLib:filter',
+    ):
+        assert _is_project_code(kept), kept
+
+    for dropped in (
+        './lib/python3.12/asyncio/base_events.py',
+        './lib/python3.12/threading.py',
+        './Lib/selectors.py',
+        './lib/python3.12/site-packages/uvicorn/main.py',
+        './envs/67302/1/lib/python3.12/site-packages/pkg/nodes/x.py',
+        './envs/67302/1/site-libs/pkg/nodes/x.py',
+        './<system>',
+    ):
+        assert not _is_project_code(dropped), dropped
+
+
 def _count_non_root_nodes(root: dict) -> int:
     """Count all nodes strictly below the synthetic '<root>' wrapper."""
     return len(_paths(root)) - 1

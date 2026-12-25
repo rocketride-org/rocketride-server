@@ -2275,6 +2275,11 @@ class DataConn(DAPConn):
             try:
                 # End the pipe (sends END action to finalize streams)
                 self._end(conn_pipe)
+            except Exception as e:
+                entry = conn_pipe.entry
+                if entry is not None and not conn_pipe.cancelled and not entry.objectFailed:
+                    entry.completionCode(Ec.Failed, str(e))
+                raise
             finally:
                 # Close the pipe to finalize all processing, even when
                 # END failed (a node's END handler may raise). Its
@@ -2286,9 +2291,14 @@ class DataConn(DAPConn):
                 pipe.close()
 
         except Exception as e:
-            # Pipeline error during end/close — log it but continue
-            # to extract results so the error info reaches the client
+            # Pipeline error during end/close — log it, ensure the object is
+            # marked failed when the engine did not already set a completionCode
+            # (e.g. a Python node's close() raised), and continue to extract
+            # results so the error info reaches the client
             conn_pipe.has_failed = True
+            entry = conn_pipe.entry
+            if entry is not None and not conn_pipe.cancelled and not entry.objectFailed:
+                entry.completionCode(Ec.Failed, str(e))
             close_error = e
             self.debug_message(f'Error in close_sync end/close: {e}')
 
@@ -2974,6 +2984,14 @@ class DataConn(DAPConn):
         self._binding_for(pipe_id, args, 'Close')
         conn_pipe = self._pop_binding(pipe_id)
         self._closing[pipe_id] = conn_pipe
+
+        # An abandoned-pipe close (session end or retiring control) must never
+        # turn an unconfirmed cancel into a normal END/flush/commit.
+        if args.get('abort') and not conn_pipe.cancelled:
+            if conn_pipe.pipe is not None:
+                conn_pipe.pipe.cancel()
+            conn_pipe.cancelled = True
+            self._stream_fail(conn_pipe, RequestCancelled(f'Pipe {pipe_id}: the request was cancelled'))
 
         # Whether the object went to the engine's close: from then on the
         # engine decides what becomes of it, and this close fails nothing

@@ -149,6 +149,38 @@ async def test_proxy_is_activity_of_the_resolved_control():
 
 
 @pytest.mark.asyncio
+async def test_proxy_settles_a_released_control_once_its_request_ends():
+    """The ended request may have been the last open on a control its creator released: it settles then."""
+    control = _running_control()
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {'target': TARGET}})
+
+    server.settle_drains_soon.assert_called_once_with(control)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', [TimeoutError('silent'), RuntimeError('send failed')], ids=['wait', 'send'])
+async def test_proxy_settles_a_released_control_when_its_request_fails(monkeypatch, failure):
+    """A failed wait for running or a failed send still ends the request and settles; the failure is raised as is."""
+    control = _running_control()
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server)
+    if isinstance(failure, TimeoutError):
+        monkeypatch.setattr(cmd_cprofile, 'wait_running', AsyncMock(side_effect=failure))
+    else:
+        control.task._send_data = AsyncMock(side_effect=failure)
+
+    with pytest.raises(type(failure)) as err:
+        await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {'target': TARGET}})
+
+    assert err.value is failure
+    control.end_request.assert_called_once_with()
+    server.settle_drains_soon.assert_called_once_with(control)
+
+
+@pytest.mark.asyncio
 async def test_proxy_cross_team_target_denied_before_forwarding():
     """A denied target lookup aborts BEFORE anything reaches the engine
     subprocess — the cross-team profiling hole this closes.

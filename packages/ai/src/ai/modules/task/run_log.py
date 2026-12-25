@@ -2140,8 +2140,9 @@ class RunLogWriter:
         self._active_start_seq: Optional[int] = None
         self._active_has_chapter_start = False
 
-        # Status sampling + lifecycle.
-        self._last_status_logged = 0.0
+        # Status sampling + lifecycle (status keyed by controlId so sibling controls on one stream do not
+        # starve each other; counts are engine-wide and carry no controlId, so one clock covers them).
+        self._last_status_logged: Dict[str, float] = {}
         self._last_counts_logged = 0.0
         self._open = False
         self._pending_prev: Optional['RunLogWriter'] = None
@@ -2798,14 +2799,19 @@ class RunLogWriter:
         if event_type == 'apaevt_status_update':
             body = message.get('body') if isinstance(message.get('body'), dict) else {}
             now = body.get('eventTime') or time.time()
+            control_id = str(body.get('controlId') or '')
+            last = self._last_status_logged.get(control_id)
             prev = self._kf_folded_status if self._kf_folded_status is not None else self._kf_prev_status
             state_changed = isinstance(prev, dict) and (
                 body.get('state') != prev.get('state') or body.get('serviceUp') != prev.get('serviceUp')
             )
             if not body.get('final') and not state_changed:
-                if now - self._last_status_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:
+                if last is not None and now - last < CONST_LOG_STATUS_SAMPLE_SECONDS:
                     return
-            self._last_status_logged = now
+            if len(self._last_status_logged) > 64:
+                cutoff = now - CONST_LOG_STATUS_SAMPLE_SECONDS
+                self._last_status_logged = {cid: ts for cid, ts in self._last_status_logged.items() if ts > cutoff}
+            self._last_status_logged[control_id] = now
         elif event_type == 'apaevt_status_counts':
             now = (message.get('body') or {}).get('eventTime') or time.time()
             if now - self._last_counts_logged < CONST_LOG_STATUS_SAMPLE_SECONDS:

@@ -56,11 +56,15 @@
 
 import asyncio
 import hashlib
+import inspect
+import io
 import json
 import os
 import sys
 import time
 import uuid
+import zipfile
+import zlib
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, FrozenSet, List, Optional
@@ -92,6 +96,19 @@ _PYCACHE = '__pycache__'
 
 # The marker at the top of a packed node: ``{"name": <folder>}``.
 MARKER_FILE = '.rrnode'
+
+# Bounded concurrency for the startup manifest walk (remote store GETs + zip checks).
+_SEED_CONCURRENCY = 16
+
+
+def _supports_kwarg(fn: Any, name: str) -> bool:
+    """Whether ``fn`` accepts keyword argument ``name`` (or arbitrary ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
 
 # Cross-process seed lock lease, wait bound, and poll interval (seconds).
 _SEED_LOCK_TTL = 60.0
@@ -531,6 +548,71 @@ def _seed_is_current(row: Dict[str, Any], entry: Dict[str, Any], digest: str) ->
     return seed_build_current(row, digest)
 
 
+def _package_matches(data: bytes, module_id: str, files: Dict[str, bytes]) -> bool:
+    """Whether ``data`` is a valid zip rooted at ``module_id/`` holding ``files`` unchanged."""
+    prefix = f'{module_id}/'
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            if any(not entry.filename.startswith(prefix) for entry in entries):
+                return False
+            expected_dirs = {prefix}
+            for rel in files:
+                parts = rel.split('/')[:-1]
+                for idx in range(1, len(parts) + 1):
+                    expected_dirs.add(f'{prefix}{"/".join(parts[:idx])}/')
+            file_entries = []
+            for entry in entries:
+                if entry.is_dir():
+                    if entry.filename not in expected_dirs or entry.flag_bits & 0x1:
+                        return False
+                else:
+                    file_entries.append(entry)
+            if len(file_entries) != len(files):
+                return False
+            seen = set()
+            for entry in file_entries:
+                rel = entry.filename[len(prefix) :]
+                expected = files.get(rel)
+                if (
+                    expected is None
+                    or rel in seen
+                    or entry.flag_bits & 0x1
+                    or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                    or entry.file_size != len(expected)
+                ):
+                    return False
+                with archive.open(entry) as stream:
+                    if stream.read(len(expected) + 1) != expected:
+                        return False
+                seen.add(rel)
+            return len(seen) == len(files)
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        zlib.error,
+        EOFError,
+        KeyError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        NotImplementedError,
+    ):
+        return False
+
+
+async def _stored_package_intact(org_id: str, row: Dict[str, Any], module_id: str, files: Dict[str, bytes]) -> bool:
+    """Whether a seed row's stored ``package.rrnode`` exists and holds ``files`` intact."""
+    from ai.account.node_deploy import read_package
+    from ai.account.store import StorageNotFoundError
+
+    try:
+        data = await read_package({'orgId': org_id, 'artifactPath': row.get('artifactPath')})
+    except (StorageNotFoundError, FileNotFoundError, ValueError):
+        return False
+    return await asyncio.to_thread(_package_matches, data, module_id, files)
+
+
 class SeedLeaseLostError(RuntimeError):
     """Raised when a seeder's lease expired or was reclaimed before a registry or binding write."""
 
@@ -765,14 +847,26 @@ async def bind_seed_public(
         # its lease finds the newer binding another seeder made, and leaves it
         written = await guarded_set(org_id, kind, name, PUBLIC_AUDIENCE, version, snapshot, actor, guard)
         return written is not None
+    # An account without the guarded write: the check reads first, and a binding disabled after that read
+    # still stays disabled where its publish_set can keep it so inside the write
     state = await guard(await account.publish_get(org_id, kind, name, PUBLIC_AUDIENCE))
     if state is None:
         return False
-    await account.publish_set(org_id, kind, name, PUBLIC_AUDIENCE, version, snapshot, actor, state=state)
+    kwargs: Dict[str, Any] = {'state': state}
+    if _supports_kwarg(account.publish_set, 'preserve_disabled'):
+        kwargs['preserve_disabled'] = True
+    await account.publish_set(org_id, kind, name, PUBLIC_AUDIENCE, version, snapshot, actor, **kwargs)
     return True
 
 
-async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict[str, Any]) -> bool:
+async def seed_manifest_node(
+    account: Any,
+    org_id: str,
+    entry: Dict[str, Any],
+    actor: Dict[str, Any],
+    *,
+    files_cache: Optional[Dict[str, Dict[str, bytes]]] = None,
+) -> bool:
     """
     Register one nodes.json entry: a rail version and its public binding.
 
@@ -804,8 +898,14 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
     node_id = str(entry['id'])
     module_id = str(entry['moduleId'])
 
-    # Step 1: the folder this build seeds from
-    files = local_node_files(module_id)
+    # Step 1: the folder this build seeds from (shared across definitions of one folder during a walk)
+    if files_cache is not None:
+        files = files_cache.get(module_id)
+        if files is None:
+            files = local_node_files(module_id)
+            files_cache[module_id] = files
+    else:
+        files = local_node_files(module_id)
     digest = node_digest(files)
     if digest is None:
         warning(f'[seed_nodes] no node folder at {_local_node_root(module_id)}: {node_id} is not seeded (rebuild)')
@@ -817,11 +917,13 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
         except Exception as exc:
             raise RuntimeError(f'{node_id}: version lookup failed, refusing to seed') from exc
 
-    # Fast path (no lock): already current and bound on steady-state starts
+    # Fast path (no lock): already current, bound, and its stored package intact on steady-state starts
     rows = await _load_rows()
     seed = newest_seed(rows)
     if seed is not None and _seed_is_current(seed, entry, digest):
-        if await seed_public_current(account, org_id, KIND, node_id, rows, int(seed.get('version', 1))):
+        if await seed_public_current(
+            account, org_id, KIND, node_id, rows, int(seed.get('version', 1))
+        ) and await _stored_package_intact(org_id, seed, module_id, files):
             return False
 
     artifact = seed_artifact_of(entry, digest)
@@ -830,14 +932,20 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
         rows = await _load_rows()
         seed = newest_seed(rows)
         if seed is not None and _seed_is_current(seed, entry, digest):
-            # The version is there. A pointer that is not on it (none at all, or one an earlier seed left on an
-            # older seed version when its move failed) is bound to it, a disabled binding staying disabled
-            version = int(seed.get('version', 1))
-            snapshot = manifest_snapshot(seed, artifact)
-            if not await bind_seed_public(account, org_id, KIND, node_id, rows, version, snapshot, actor, lease=lease):
-                return False
-            debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
-            return True
+            if await _stored_package_intact(org_id, seed, module_id, files):
+                # The version is there. A pointer that is not on it (none at all, or one an earlier seed left on
+                # an older seed version when its move failed) is bound to it, a disabled binding staying disabled
+                version = int(seed.get('version', 1))
+                snapshot = manifest_snapshot(seed, artifact)
+                if not await bind_seed_public(
+                    account, org_id, KIND, node_id, rows, version, snapshot, actor, lease=lease
+                ):
+                    return False
+                debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
+                return True
+            warning(
+                f'[seed_nodes] {node_id} v{seed.get("version")} package is missing or damaged; seeding a fresh version'
+            )
 
         # Step 3: mint the version
         registered = await seed_node(account, org_id, entry, actor, files, digest)
@@ -880,25 +988,30 @@ async def seed_nodes_from_manifest(account: Any, org_id: str, actor: Dict[str, A
 
     from ai.common.node_summary import NotOffered
 
-    seeded = 0
-    skipped = 0
-    failed = 0
-    for entry in entries:
-        try:
-            if await seed_manifest_node(account, org_id, entry, actor):
-                seeded += 1
-            else:
-                skipped += 1
-        except NotOffered as exc:
-            # A node this engine does not offer (a debug-only node in a release engine) is not put on the
-            # rail, as it was never in this engine's catalogue: left out, and no failure of the seed
-            skipped += 1
-            debug(f'[seed_nodes] {entry.get("id", "?")} is not offered by this engine and is not seeded: {exc}')
-        except Exception as exc:
-            failed += 1
-            debug(f'[seed_nodes] FAILED to seed {entry.get("id", "?")}: {exc}')
-            # Where the operator who ran the seed is looking
-            print(f'seed FAILED: {entry.get("id", "?")}: {exc}', file=sys.stderr)
+    files_cache: Dict[str, Dict[str, bytes]] = {}
+    sem = asyncio.Semaphore(_SEED_CONCURRENCY)
+
+    async def _seed_one(entry: Dict[str, Any]) -> str:
+        async with sem:
+            try:
+                if await seed_manifest_node(account, org_id, entry, actor, files_cache=files_cache):
+                    return 'seeded'
+                return 'skipped'
+            except NotOffered as exc:
+                # A node this engine does not offer (a debug-only node in a release engine) is not put on the
+                # rail, as it was never in this engine's catalogue: left out, and no failure of the seed
+                debug(f'[seed_nodes] {entry.get("id", "?")} is not offered by this engine and is not seeded: {exc}')
+                return 'skipped'
+            except Exception as exc:
+                debug(f'[seed_nodes] FAILED to seed {entry.get("id", "?")}: {exc}')
+                # Where the operator who ran the seed is looking
+                print(f'seed FAILED: {entry.get("id", "?")}: {exc}', file=sys.stderr)
+                return 'failed'
+
+    outcomes = await asyncio.gather(*(_seed_one(entry) for entry in entries))
+    seeded = outcomes.count('seeded')
+    skipped = outcomes.count('skipped')
+    failed = outcomes.count('failed')
 
     debug(f'[seed_nodes] seeded {seeded} node(s), {skipped} already on the rail or not offered, {failed} failed')
     # Once for the walk, when it wrote anything: the servers running meanwhile fetch their node lists again

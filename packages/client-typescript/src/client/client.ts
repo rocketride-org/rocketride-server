@@ -24,7 +24,7 @@
 
 import { normalizeSignupProperties } from './signup.js';
 import type { PkceCredential } from './types/signup.js';
-import { TransportWebSocket } from './core/TransportWebSocket.js';
+import { TransportWebSocket, WS_MAX_MESSAGE_BYTES } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { observeRejection } from './core/DAPBase.js';
@@ -40,6 +40,7 @@ import { CredentialsApi } from './credentials.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
 import { refuseNonFinite, refuseUnsafeIntegers } from './json-integers.js';
+import { guessMimeType } from './mime.js';
 import { LogApi } from './log.js';
 import { AuthenticationException, CommandException, ConnectionException, DAPException, LoginAttemptCancelledError, type LoginAttemptCancellationReason, PipeException } from './exceptions/index.js';
 
@@ -91,6 +92,12 @@ const MONITOR_RESTORE_FINAL_CODES: ReadonlySet<string> = new Set(['TASK_PERMISSI
  * attempt limit, then reported as one that ran out.
  */
 const MONITOR_CONTROL_KEY_PREFIX = 't:=control/';
+
+/** Widest request-tree id a pipe's open answers with, as the JSON upload budget counts it. */
+const WRITE_HEADER_TRACE_ID_BYTES = 64;
+
+/** Widest token a JSON upload's write header carries (a control id is 41), as the budget counts it. */
+const WRITE_HEADER_TOKEN_BYTES = 64;
 
 /**
  * Whether two monitor type lists hold the same types, in any order.
@@ -3128,11 +3135,41 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 
-			const finalMimetype = mimetype || file.type || 'application/octet-stream';
+			const finalMimetype = mimetype || file.type || guessMimeType(file.name);
+			const mimeBase = finalMimetype.split(';', 1)[0].trim().toLowerCase();
+			const isJsonUpload = mimeBase === 'application/json';
+			// The header of the one write DataPipe.write sends, at its widest: the
+			// token rides in arguments (buildRequest), the open may answer with
+			// another token and adds the request tree (traceId), and seq and pipeId
+			// may take any width. One newline separates it from the data
+			const minWriteHeaderBytes =
+				new TextEncoder().encode(
+					JSON.stringify({
+						type: 'request',
+						seq: Number.MAX_SAFE_INTEGER,
+						command: 'rrext_process',
+						arguments: {
+							subcommand: 'write',
+							pipeId: Number.MAX_SAFE_INTEGER,
+							traceId: 'x'.repeat(WRITE_HEADER_TRACE_ID_BYTES),
+							token: token.padEnd(WRITE_HEADER_TOKEN_BYTES, 'x'),
+						},
+					})
+				).length + 1;
+			const maxJsonBytes = this._streams ? WS_MAX_MESSAGE_BYTES : WS_MAX_MESSAGE_BYTES - minWriteHeaderBytes;
 
 			try {
+				if (isJsonUpload && fileSize > maxJsonBytes) {
+					throw new RangeError(`JSON upload "${file.name}" is ${fileSize} bytes; maximum supported JSON upload size is ${maxJsonBytes} bytes`);
+				}
+				const jsonPayload = isJsonUpload ? new Uint8Array(await file.arrayBuffer()) : undefined;
+				if (jsonPayload && jsonPayload.length > maxJsonBytes) {
+					throw new RangeError(`JSON upload "${file.name}" is ${jsonPayload.length} bytes; maximum supported JSON upload size is ${maxJsonBytes} bytes`);
+				}
+
 				// Step 1: Create and open pipe (waits for server to allocate)
-				pipe = await this.pipe(token, this._objinfoWithSize({ name: file.name, ...objinfo }, fileSize), finalMimetype);
+				const effectiveSize = jsonPayload ? jsonPayload.length : fileSize;
+				pipe = await this.pipe(token, this._objinfoWithSize({ name: file.name, ...objinfo }, effectiveSize), finalMimetype);
 				await pipe.open();
 
 				// Step 2: Send status update AFTER we have the pipe
@@ -3140,99 +3177,114 @@ export class RocketRideClient extends DAPClient {
 					action: 'open',
 					filepath: file.name,
 					bytes_sent: 0,
-					file_size: fileSize,
+					file_size: effectiveSize,
 					upload_time: 0,
 				});
 
-				// Step 3: Transfer data in ~1 MiB chunks (matching Python send_files()).
-				// Slice oversized chunks (e.g. Node File.stream() yielding the whole buffer at once)
-				// and coalesce tiny chunks (e.g. 64 KiB stream reads) so every pipe.write() is <= 1 MiB.
-				const writeChunk = async (chunk: Uint8Array): Promise<void> => {
-					await pipe!.write(chunk);
-					bytesUploaded += chunk.length;
-
-					// Send progress updates during transfer
+				// Step 3: Transfer data. Keep application/json as one logical value (writeStreamed
+				// over STREAM_CHUNK when supported, or one pipe.write when it fits the transport
+				// limit; oversized JSON was refused above). Everything else goes in ~1 MiB chunks
+				// (matching Python send_files()): slice oversized chunks (e.g. Node File.stream()
+				// yielding the whole buffer at once) and coalesce tiny ones (e.g. 64 KiB stream
+				// reads) so every pipe.write() is <= 1 MiB.
+				const emitWriteProgress = (): void => {
 					sendUploadEvent({
 						action: 'write',
 						filepath: file.name,
 						bytes_sent: bytesUploaded,
-						file_size: fileSize,
+						file_size: effectiveSize,
 						upload_time: (Date.now() - startTime) / 1000,
 					});
 				};
-
-				const flushPending = async (parts: Uint8Array[], totalBytes: number): Promise<void> => {
-					if (totalBytes === 0) return;
-					if (parts.length === 1) {
-						await writeChunk(parts[0]!);
-						return;
-					}
-					const merged = new Uint8Array(totalBytes);
-					let pos = 0;
-					for (const part of parts) {
-						merged.set(part, pos);
-						pos += part.length;
-					}
-					await writeChunk(merged);
+				const writeChunk = async (chunk: Uint8Array): Promise<void> => {
+					await pipe!.write(chunk);
+					bytesUploaded += chunk.length;
+					emitWriteProgress();
 				};
-
-				const reader = file.stream().getReader();
-				let streamDone = false;
-				let pendingParts: Uint8Array[] = [];
-				let pendingBytes = 0;
-				try {
-					while (true) {
-						const { done, value } = await reader.read();
-						if (done) {
-							streamDone = true;
-							break;
+				if (jsonPayload) {
+					if (jsonPayload.length > 0) {
+						if (this._streams && jsonPayload.length > STREAM_CHUNK) {
+							await pipe.writeStreamed(jsonPayload);
+						} else {
+							await pipe.write(jsonPayload);
 						}
-						if (!value || value.length === 0) continue;
+						bytesUploaded += jsonPayload.length;
+						emitWriteProgress();
+					}
+				} else {
+					const flushPending = async (parts: Uint8Array[], totalBytes: number): Promise<void> => {
+						if (totalBytes === 0) return;
+						if (parts.length === 1) {
+							await writeChunk(parts[0]!);
+							return;
+						}
+						const merged = new Uint8Array(totalBytes);
+						let pos = 0;
+						for (const part of parts) {
+							merged.set(part, pos);
+							pos += part.length;
+						}
+						await writeChunk(merged);
+					};
 
-						let offset = 0;
+					const reader = file.stream().getReader();
+					let streamDone = false;
+					let pendingParts: Uint8Array[] = [];
+					let pendingBytes = 0;
+					try {
+						while (true) {
+							const { done, value } = await reader.read();
+							if (done) {
+								streamDone = true;
+								break;
+							}
+							if (!value || value.length === 0) continue;
 
-						// Top off any partial chunk buffered from earlier small reads.
-						if (pendingBytes > 0) {
-							const take = Math.min(UPLOAD_CHUNK_SIZE - pendingBytes, value.length);
-							pendingParts.push(take === value.length ? value : value.subarray(0, take));
-							pendingBytes += take;
-							offset += take;
-							if (pendingBytes === UPLOAD_CHUNK_SIZE) {
-								const partsToFlush = pendingParts;
-								const bytesToFlush = pendingBytes;
-								pendingParts = [];
-								pendingBytes = 0;
-								await flushPending(partsToFlush, bytesToFlush);
+							let offset = 0;
+
+							// Top off any partial chunk buffered from earlier small reads.
+							if (pendingBytes > 0) {
+								const take = Math.min(UPLOAD_CHUNK_SIZE - pendingBytes, value.length);
+								pendingParts.push(take === value.length ? value : value.subarray(0, take));
+								pendingBytes += take;
+								offset += take;
+								if (pendingBytes === UPLOAD_CHUNK_SIZE) {
+									const partsToFlush = pendingParts;
+									const bytesToFlush = pendingBytes;
+									pendingParts = [];
+									pendingBytes = 0;
+									await flushPending(partsToFlush, bytesToFlush);
+								}
+							}
+
+							// Emit full 1 MiB slices directly without copying.
+							while (value.length - offset >= UPLOAD_CHUNK_SIZE) {
+								const slice = offset === 0 && value.length === UPLOAD_CHUNK_SIZE ? value : value.subarray(offset, offset + UPLOAD_CHUNK_SIZE);
+								await writeChunk(slice);
+								offset += UPLOAD_CHUNK_SIZE;
+							}
+
+							// Keep any trailing < 1 MiB remainder for coalescing with the next read or EOF.
+							if (offset < value.length) {
+								const rem = offset === 0 ? value : value.subarray(offset);
+								pendingParts.push(rem);
+								pendingBytes += rem.length;
 							}
 						}
 
-						// Emit full 1 MiB slices directly without copying.
-						while (value.length - offset >= UPLOAD_CHUNK_SIZE) {
-							const slice = offset === 0 && value.length === UPLOAD_CHUNK_SIZE ? value : value.subarray(offset, offset + UPLOAD_CHUNK_SIZE);
-							await writeChunk(slice);
-							offset += UPLOAD_CHUNK_SIZE;
+						if (pendingBytes > 0) {
+							const partsToFlush = pendingParts;
+							const bytesToFlush = pendingBytes;
+							pendingParts = [];
+							pendingBytes = 0;
+							await flushPending(partsToFlush, bytesToFlush);
 						}
-
-						// Keep any trailing < 1 MiB remainder for coalescing with the next read or EOF.
-						if (offset < value.length) {
-							const rem = offset === 0 ? value : value.subarray(offset);
-							pendingParts.push(rem);
-							pendingBytes += rem.length;
+					} finally {
+						if (!streamDone) {
+							await reader.cancel().catch(() => {});
 						}
+						reader.releaseLock();
 					}
-
-					if (pendingBytes > 0) {
-						const partsToFlush = pendingParts;
-						const bytesToFlush = pendingBytes;
-						pendingParts = [];
-						pendingBytes = 0;
-						await flushPending(partsToFlush, bytesToFlush);
-					}
-				} finally {
-					if (!streamDone) {
-						await reader.cancel().catch(() => {});
-					}
-					reader.releaseLock();
 				}
 
 				// Step 4: Close pipe and get result
@@ -3240,13 +3292,21 @@ export class RocketRideClient extends DAPClient {
 					action: 'close',
 					filepath: file.name,
 					bytes_sent: bytesUploaded,
-					file_size: fileSize,
+					file_size: effectiveSize,
 					upload_time: (Date.now() - startTime) / 1000,
 				});
 
 				result = await pipe.close();
 			} catch (err) {
 				error = err instanceof Error ? err.message : String(err);
+				// A write the server or the transport refused leaves the pipe open: close it
+				if (pipe?.isOpened) {
+					try {
+						await pipe.close();
+					} catch {
+						// Ignore cleanup errors
+					}
+				}
 			}
 
 			// Send final status
@@ -4888,7 +4948,7 @@ export class RocketRideClient extends DAPClient {
 	 * `<audio>`, and `<iframe>` elements for native browser streaming.
 	 *
 	 * @param path - Relative path within the account store (a leading `/` or `\` is refused before anything is sent)
-	 * @param expiresIn - URL validity in seconds (default 3600)
+	 * @param expiresIn - URL validity in seconds (1 to 3600, default 3600)
 	 * @param downloadName - If set, the URL forces a browser download with this
 	 *   filename (`Content-Disposition: attachment`). This is the only reliable
 	 *   way to control the download filename for cross-origin cloud URLs, where
@@ -5105,9 +5165,11 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @param appId - App id
 	 * @returns Pin rows ({rung, handle, audience, version, appVersion, state, deployedAt}): show `handle`,
-	 *          pass `audience` back unchanged as the publish/remove target
+	 *          pass `audience` back unchanged as the publish/remove target. A server that reports
+	 *          serving adds `enabled` (the binding is not disabled), `serving` plus `reason` ('' when
+	 *          serving, else why not) and `servesYou` (the one pin the caller's own resolution picks)
 	 */
-	async whereApp(appId: string): Promise<Array<{ rung: string; handle: string; audience: string; version: number; appVersion: string; state: string; deployedAt?: number }>> {
+	async whereApp(appId: string): Promise<Array<{ rung: string; handle: string; audience: string; version: number; appVersion: string; state: string; deployedAt?: number; enabled?: boolean; serving?: boolean; reason?: string; servesYou?: boolean }>> {
 		const body = await this.call('rrext_deploy_app', { subcommand: 'where', appId });
 		return (body as any)?.pins ?? [];
 	}

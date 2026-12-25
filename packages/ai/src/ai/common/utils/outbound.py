@@ -208,7 +208,7 @@ def _ca_pem(path: str) -> str:
             than MAX_CA_BYTES of certificates, or one does not load.
     """
     try:
-        with open(path, 'r', encoding='ascii') as f:
+        with open(path, 'r', encoding='utf-8-sig') as f:
             text = f.read()
     except (OSError, UnicodeDecodeError) as e:
         raise OutboundSettingError(
@@ -229,7 +229,7 @@ def _ca_pem(path: str) -> str:
         )
     try:
         ssl.create_default_context().load_verify_locations(cadata=pem)
-    except (ssl.SSLError, ValueError) as e:
+    except (ssl.SSLError, ValueError, TypeError) as e:
         raise OutboundSettingError(
             f'{CA_FILE_VARIABLE} names a file whose certificates do not load ({type(e).__name__})'
         ) from None

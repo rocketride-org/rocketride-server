@@ -78,7 +78,28 @@ def _instance(glb):
 
 
 # Listed here, not read from RESERVED_RESULT_KEYS, so that dropping a key from the node fails this test
-_KEYS_THE_RESULT_ALREADY_HOLDS = ('result_types', 'name', 'path', 'metadata', 'objectId', 'error', 'status', 'tokens')
+_KEYS_THE_RESULT_ALREADY_HOLDS = (
+    'result_types',
+    'name',
+    'path',
+    'metadata',
+    'objectId',
+    'error',
+    'status',
+    'tokens',
+    'controlId',
+    'address',
+    'traceId',
+    'token',
+    'resolved',
+    'engineKey',
+    'converged',
+    'ignored',
+    'team',
+    'version',
+    'appId',
+    'credentials',
+)
 
 
 @pytest.mark.parametrize('key', _KEYS_THE_RESULT_ALREADY_HOLDS)

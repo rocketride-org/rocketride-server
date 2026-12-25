@@ -614,6 +614,36 @@ async def test_a_failed_wait_for_running_ends_its_request_and_the_control_still_
     assert engines == [(engine, 'ttl')] and not control.live
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', [TimeoutError('silent'), asyncio.CancelledError()])
+async def test_a_failed_wait_for_running_stops_a_control_its_creator_released_meanwhile(
+    catalog, engines, deployments, data_path, monkeypatch, failure
+):
+    """The creator released during the wait; the wait's failure is raised as is and the ttl=0 control still stops."""
+    # A sent pipeline's control with no idle expiry (ttl=0), after one request that ran
+    ts = _server()
+    conn = _conn(ts, _caller())
+    first = await _submit(conn, pipeline=_pipeline(), data=b'a', ttl=0)
+    control = ts._task_control[first['token']]
+
+    # A name-based request's wait: the creator releases meanwhile (the request
+    # in flight keeps the control running), then the wait fails
+    async def released_then_failed(task):
+        assert await ts.release_task_attachment(control, ts._conn_id_of(conn), created=True) is False
+        assert ts._task_control.get(control.key) is control and control.release_on_empty
+        raise failure
+
+    monkeypatch.setattr(cmd_submit, 'wait_running', released_then_failed)
+    with pytest.raises(type(failure)) as err:
+        await _submit(conn, name=ADDRESS, data=b'b')
+    assert err.value is failure and control.inflight == 0
+
+    # The ended request was the last one open: the released control stops
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert control.key not in ts._task_control
+
+
 # =============================================================================
 # SPEC CALLS
 # =============================================================================
@@ -635,6 +665,32 @@ async def test_a_spec_call_creates_then_reuses_the_spec_control(catalog, engines
     # A name call by the owner attaches to the same control
     named = await _submit(conn, name=ADDRESS)
     assert (named['resolved'], named['token']) == ('@me', first['token'])
+
+
+@pytest.mark.asyncio
+async def test_a_submit_in_flight_when_its_creator_released_stops_the_control_when_it_ends(
+    catalog, engines, deployments, monkeypatch
+):
+    """A creator's release during a submit's round trip defers; the round trip's end stops the control."""
+    ts = _server()
+    conn = _conn(ts, _caller())
+    released: List[bool] = []
+
+    async def send(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        arguments = request['arguments']
+        if arguments['subcommand'] == 'process':
+            (control,) = list(ts._task_control.values())
+            released.append(await ts.release_task_attachment(control, conn.get_connection_id(), created=True))
+            tree = self.trace_ref(arguments['_caller']['traceId'])
+            return {'body': {'objects': 1, 'answer': 'ok', 'traceId': tree}}
+        return {'body': {}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+
+    body = await _submit(conn, pipeline=_pipeline(), data=b'a', ttl=0)
+
+    assert released == [False]
+    assert body['token'] not in ts._task_control
 
 
 @pytest.mark.asyncio

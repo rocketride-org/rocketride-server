@@ -366,6 +366,8 @@ class MonitorCommands(DAPConn):
         # Initialize the monitor subscription registry
         # Format: "apikey:token" -> EVENT_TYPE mapping
         self._monitors: Dict[str, EVENT_TYPE] = {}
+        # Keys subscribed by project_id+source (continuum-scoped): survive run termination
+        self._continuum_monitors: set = set()
 
         # Held while this connection is sent its task-channel snapshot
         # (``running``) or one task-lifecycle event (begin, end, restart), so
@@ -728,6 +730,8 @@ class MonitorCommands(DAPConn):
         project_id: str = None,
         source: str = None,
         epoch: Optional[int] = None,
+        wildcard_key: Optional[str] = None,
+        wildcard_version: Optional[int] = None,
     ) -> None:
         """
         Send immediate catch-up events for newly enabled subscription bits.
@@ -785,15 +789,52 @@ class MonitorCommands(DAPConn):
             still_the_session()
             try:
                 if control:
-                    # Task is running: send current status, under the same
-                    # permission as a live status update
-                    if self._may_monitor(control):
-                        # The same view polled status and task lists read (handles moved controls)
-                        await self.send_event(
-                            event='apaevt_status_update',
-                            id=control.id,
-                            body=control.status_view(),
+                    targets = [control]
+                elif wildcard_key:
+                    endpoints = getattr(self._account_info, 'endpoints', None)
+                    targets = [
+                        target
+                        for _k, target in self._server._task_control.items()
+                        if target.task is not None
+                        and (
+                            (
+                                wildcard_version is None
+                                and owner_wildcard_key(target.run_kind, target.owner_id, target.project_id)
+                                == wildcard_key
+                            )
+                            or (
+                                wildcard_version is not None
+                                and target.pinned_version is not None
+                                and owner_key(
+                                    target.run_kind, target.owner_id, target.project_id, '*', target.pinned_version
+                                )
+                                == wildcard_key
+                            )
                         )
+                        and not target.run_ended
+                        and self._may_monitor(target)
+                        and in_endpoint_scope(endpoints, target.address)
+                    ]
+                else:
+                    targets = []
+
+                if targets:
+                    # Task(s) running: send current status for each matching control,
+                    # under the same permission as a live status update
+                    for target in targets:
+                        still_the_session()
+                        endpoints = getattr(self._account_info, 'endpoints', None)
+                        if (
+                            (control is not None or not target.run_ended)
+                            and self._may_monitor(target)
+                            and in_endpoint_scope(endpoints, target.address)
+                        ):
+                            # The same view polled status and task lists read (handles moved controls)
+                            await self.send_event(
+                                event='apaevt_status_update',
+                                id=target.id,
+                                body=target.status_view(),
+                            )
                 elif project_id is not None and source is not None:
                     # Task is not running: send empty state so client shows "not running"
                     empty_status = TASK_STATUS(
@@ -807,6 +848,8 @@ class MonitorCommands(DAPConn):
                         id=f'{project_id}.{source}',
                         body=empty_status.model_dump(),
                     )
+            except SessionChanged:
+                raise
             except Exception:
                 pass
 
@@ -1113,6 +1156,7 @@ class MonitorCommands(DAPConn):
             raise ValueError('You must specifiy either token or project_id/source')
 
         # If a pipe_id is specified, narrow the key to that specific pipe
+        wildcard_key = event_key if (project_id and source == ENDPOINT_ANY_SOURCE and pipe_id is None) else None
         if pipe_id is not None and event_key != '*':
             event_key = f'{event_key}.{pipe_id}'
             filter_name = f'{filter_name}.pipe{pipe_id}'
@@ -1126,6 +1170,7 @@ class MonitorCommands(DAPConn):
             if type == EVENT_TYPE.NONE:
                 # Unsubscribe: remove from monitor registry
                 self._monitors.pop(event_key, None)
+                self._continuum_monitors.discard(event_key)
                 self.debug_message(f'Removed monitoring for "{filter_name}"')
 
                 await self._server.broadcast_server_event(
@@ -1150,6 +1195,8 @@ class MonitorCommands(DAPConn):
 
                 # Subscribe or update: add/modify registry entry
                 self._monitors[event_key] = type
+                if project_id and source and pipe_id is None:
+                    self._continuum_monitors.add(event_key)
                 self.debug_message(f'Set "{filter_name}" monitoring to {type}')
 
                 await self._server.broadcast_server_event(
@@ -1174,7 +1221,16 @@ class MonitorCommands(DAPConn):
                 # broadcast's await had the subscription cleared with it, and
                 # is sent nothing of the previous session's run
                 require_session(self, epoch, session_changed)
-                await self._send_updates(control, prev, type, project_id=project_id, source=source, epoch=epoch)
+                await self._send_updates(
+                    control,
+                    prev,
+                    type,
+                    project_id=project_id,
+                    source=source,
+                    epoch=epoch,
+                    wildcard_key=wildcard_key,
+                    wildcard_version=version,
+                )
 
             # The change is done (a removal stays removed), but its completion
             # (the event id, the success reply) goes only to the session that

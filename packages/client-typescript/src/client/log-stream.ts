@@ -1415,7 +1415,7 @@ export class LogEventStream {
 				// catalog than the one the walk used: it may list a segment the
 				// walk never saw. The walk goes on, over that catalog
 				if (this.timelineStored !== walked) continue;
-				if (this.timeline?.completed === false || this.keepWatching) {
+				if (this.timeline?.completed === false || this.keepWatching || this.pinned) {
 					// An arrival that landed in the bucket during the awaits
 					// above is delivered by the loop, in its turn and after
 					// whatever the disk holds before it: the walk goes on

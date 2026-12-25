@@ -764,6 +764,7 @@ class OpenPipe:
     trace_id: str
     correlation_id: str
     opener: Tuple[str, str, str]
+    version: Optional[int] = None
     bytes: int = 0
     stream_high: int = -1
     stream_bracket: Any = None
@@ -1238,6 +1239,15 @@ class TaskControl:
 
     # The engine whose run the control's listeners last heard begin
     run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
+
+    # Live connections whose execute call created or reused this sent-pipeline control (conn_id -> attach count)
+    attached_conns: Dict[int, int] = field(default_factory=dict, repr=False, compare=False)
+
+    # True once an ephemeral creator (upload --pipeline) released its attachment; cleared if another caller persists it
+    release_on_empty: bool = field(default=False, repr=False, compare=False)
+
+    # True once a connection attached to this control disconnected without releasing (e.g. `rocketride start`)
+    persistent: bool = field(default=False, repr=False, compare=False)
 
     # The version of the run the control's listeners last heard begin or restart
     run_version: Optional[int] = field(default=None, repr=False, compare=False)
@@ -2299,3 +2309,27 @@ class TaskControl:
 
         now = time.monotonic() if now is None else now
         return max(0.0, now - last)
+
+
+def control_identity_stamps(control: 'TaskControl', version: Optional[int]) -> Dict[str, Any]:
+    """
+    Build the shared ``resolved`` / ``team`` / ``version`` / ``appId`` identity stamps for a control response.
+
+    Shared by ``cmd_data._stamp_control`` (which stamps the publication version
+    that served the pipe/frame) and ``cmd_submit._stamps`` (which stamps
+    ``control.version``).
+    """
+    stamps: Dict[str, Any] = {}
+    rung = control.rung
+    if isinstance(rung, str) and rung:
+        stamps['resolved'] = f'@{rung}'
+        if rung == 'team':
+            owner_id = control.owner_id
+            if isinstance(owner_id, str) and owner_id:
+                stamps['team'] = owner_id
+    if isinstance(version, int) and not isinstance(version, bool):
+        stamps['version'] = version
+    app_id = control.app_id
+    if isinstance(app_id, str) and app_id:
+        stamps['appId'] = app_id
+    return stamps

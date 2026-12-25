@@ -121,10 +121,22 @@ SENSITIVE_PARAM_SUFFIXES: Tuple[str, ...] = (
     'signature',
 )
 
+
+def _pct_literal(text: str) -> str:
+    """Regex matching ``text`` with any character optionally percent-encoded (case-insensitive hex)."""
+    parts = []
+    for ch in text:
+        hex_pat = ''.join(f'[{d}{d.upper()}]' if d.isalpha() else d for d in f'{ord(ch):02x}')
+        parts.append(f'(?:{re.escape(ch)}|%{hex_pat})')
+    return ''.join(parts)
+
+
 # The token segment of a directory-capability URL (fetch.handle_fetch_dir). Not
 # anchored: an absolute-form target has the scheme and host in front of the path.
-_FETCH_PATH_TOKEN = re.compile(r'(/task/fetch/)[^/?]+')
-_UPLOAD_PATH_NONCE = re.compile(r'(/mcp/upload/)[^/?]+')
+# Matches percent-encoded forms of ``/task/fetch/`` and ``/mcp/upload/`` (and ``%2F``
+# ending the token) because uvicorn logs raw_path while Starlette routes on the decoded path.
+_FETCH_PATH_TOKEN = re.compile(rf'({_pct_literal("/task/fetch/")})(?:[^/?#%]|%(?!2[fF]))+')
+_UPLOAD_PATH_NONCE = re.compile(rf'({_pct_literal("/mcp/upload/")})(?:[^/?#%]|%(?!2[fF]))+')
 
 # ``user:password@`` after the scheme of an absolute URL, plain or as h11 logs it
 # (``http%3A//user%3Apass%40host``), is found in three steps, each of which reads

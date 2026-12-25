@@ -1423,15 +1423,22 @@ class AccountBase(ABC):
         snapshot: dict,
         actor: dict,
         state: str = 'enabled',
+        *,
+        preserve_disabled: bool = False,
     ) -> dict:
         """Create or repoint one audience's binding (pure pointer).
 
         `state` is the binding state the write lands with: 'enabled' (the
         default; a repoint re-enables) or 'disabled', for a caller that must
         carry a prior disabled state through a version bump in ONE write.
+        `preserve_disabled` asks the backend to keep an existing 'disabled'
+        binding disabled atomically inside the write.
         """
+        kwargs: Dict[str, Any] = {'state': state}
+        if preserve_disabled:
+            kwargs['preserve_disabled'] = True
         return await self._deployment_backend().publish_set(
-            org_id, kind, app_id, audience, version, snapshot, actor, state=state
+            org_id, kind, app_id, audience, version, snapshot, actor, **kwargs
         )
 
     async def deployments_publish_guarded(

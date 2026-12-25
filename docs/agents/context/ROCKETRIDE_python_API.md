@@ -721,7 +721,7 @@ Every account has a private server-side file store. The `fs_*` methods give hand
 - `async fs_rmdir(path: str, *, recursive: bool = False) -> None` — remove a directory. `recursive=True` deletes contents; otherwise a non-empty directory raises `RuntimeError`.
 - `async fs_stat(path: str) -> Dict[str, Any]` — metadata: `{'exists', 'type' ('file'|'dir'), 'size' (files), 'modified' (files)}`.
 - `async fs_rename(old_path: str, new_path: str) -> None` — rename a file or directory (on object stores implemented as copy + delete; directories move recursively).
-- `async fs_get_url(path: str, expires_in: int = 3600, download_name: str = None) -> str` — direct HTTP(S) URL for a file (presigned/SAS on cloud backends, signed server URL locally), usable in browsers for streaming or embedding. Pass `download_name` to force a browser download with that filename; leave `None` for inline serving.
+- `async fs_get_url(path: str, expires_in: int = 3600, download_name: str = None) -> str` — direct HTTP(S) URL for a file (presigned/SAS on cloud backends, signed server URL locally), valid `expires_in` seconds (1 to 3600, default 3600), usable in browsers for streaming or embedding. Pass `download_name` to force a browser download with that filename; leave `None` for inline serving.
 - `async fs_read_many(paths: List[str]) -> List[Dict[str, Any]]` — batch-read many small files in one round trip (max 256 paths per call; 32 MiB total server-side). Missing/unreadable files are per-entry results, never a call failure. Returns one dict per requested path IN ORDER: `{'path': str, 'ok': bool, 'data': bytes | None, 'error': str | None}`.
 
 ### Convenience Wrappers

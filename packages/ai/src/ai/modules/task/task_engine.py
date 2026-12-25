@@ -156,6 +156,7 @@ from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAU
 from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, wait_through_cancels
 from .engine_key import (
     IndexMap,
+    avoid_mocks_flag,
     index_map_of,
     key_control,
     pipeline_stack,
@@ -2623,6 +2624,10 @@ class TaskEngine(DAPBase):
         # confirmed running. Its holds stay, and the next request through any
         # of them starts a new engine under the same key (plan 7.2)
         self.dormant_reason: Optional[str] = None
+        # Rollback targets for controls that woke onto this engine from dormancy or a restart move
+        self._wake_rollbacks: Dict[str, Tuple['TaskEngine', Optional[Any], Any]] = {}
+        # Control keys rolled back and released on failed start that still need a scoped lifecycle end
+        self._rolled_back_released: List[str] = []
 
         # The lifecycle state the engine owns (plan 7.2): NEW until start_task,
         # STARTING until the pipeline reports its service up (the signal
@@ -2810,6 +2815,7 @@ class TaskEngine(DAPBase):
         # Set once the teardown starts ending this run's writers: nothing more is logged and no writer is opened
         # until the next start, so none is left open that the teardown's clear would drop unended
         self._run_logs_ending = False
+        self._ending_run_logs: set = set()
         self._run_kind: str = run_kind
         # Owner scope of the starting control: 'user' (a sent pipeline, a
         # personal @me deploy), 'team' (a @team deploy) or 'org'. Every start
@@ -4561,6 +4567,7 @@ class TaskEngine(DAPBase):
         # completed goes with the final state, so a status sent during the
         # cleanup above reads Stopping, not completed
         self._status.completed = True
+        rolled_back: List[str] = []
         listener_restart: Optional[Dict[str, Any]] = None
         if stop_reason is not None:
             self._status.status = 'Stopped'
@@ -4609,6 +4616,13 @@ class TaskEngine(DAPBase):
                     listener_restart = self._server.engine_crashed(self)
                 except Exception as e:
                     self.debug_message(f'Error reporting the engine crash: {e}')
+            else:
+                try:
+                    rolled = self._server.engine_start_failed(self)
+                    if isinstance(rolled, list):
+                        rolled_back = rolled
+                except Exception as e:
+                    self.debug_message(f'Error reporting the failed engine start: {e}')
 
         if isinstance(listener_restart, dict):
             await self._emit_listener_restart_notice(listener_restart)
@@ -4684,6 +4698,14 @@ class TaskEngine(DAPBase):
                 EVENT_TYPE.TASK,
                 task_message,
             )
+
+            released_rollbacks = list(self._rolled_back_released)
+            self._rolled_back_released.clear()
+            for key in released_rollbacks:
+                try:
+                    await self._server.announce_failed_start_ended(key, self, reason=stop_reason)
+                except Exception as e:
+                    self.debug_message(f'Failed-start rollback end broadcast failed for {key}: {e}')
 
             # Notify dashboard of task errors (non-zero exit)
             if self._status.exitCode and self._status.exitCode != 0:
@@ -4769,6 +4791,13 @@ class TaskEngine(DAPBase):
                     self.debug_message(f'Run-log close failed for {key}: {e}')
             self._run_logs.clear()
             self._run_logs_left.clear()
+
+        ending = list(self._ending_run_logs)
+        if ending:
+            await asyncio.gather(*ending, return_exceptions=True)
+
+        for key in rolled_back:
+            self.release(key)
 
         self.debug_message('Resource cleanup completed successfully')
 
@@ -6169,6 +6198,9 @@ class TaskEngine(DAPBase):
                 writer = self._run_logs.get(key)
                 if writer is not None or key in self._run_log_failed:
                     return writer
+                # A control whose hold already ended opens no new chapter on a racing event
+                if key not in self._holds:
+                    return None
                 # The engine a dormant control held may still have its
                 # writer open on the continuum while this one starts: append
                 # through it rather than open a competitor (one writer per
@@ -6316,6 +6348,80 @@ class TaskEngine(DAPBase):
     def _owns_writer(self, writer: Any) -> bool:
         """Whether ``writer`` is one this engine opened or took: a control's now, or one a control left."""
         return writer in self._run_logs.values() or writer in self._run_logs_left.values()
+
+    async def end_control_run_log(self, control_key: str, reason: Optional[str] = None) -> None:
+        """
+        Close ``control_key``'s run-log chapter when it releases its hold on an engine that keeps running.
+
+        Teardown ends every writer when the engine stops; when another control
+        still holds this engine, releasing one holder must end its own
+        continuum here unless another remaining holder on this engine shares
+        the same writer.
+
+        Args:
+            control_key: The releasing control's registry key.
+            reason: Why the control released its hold (e.g. ``'user'``, ``'ttl'``, ``'restart'``).
+        """
+        if self._run_logs_ending or not self.is_live:
+            return
+        if not self._run_log_open_lock.locked() and control_key not in self._run_logs:
+            self._run_log_failed.discard(control_key)
+            # A borrowed writer is another engine's to end: only this control's claim on it goes
+            self._run_logs_borrowed.pop(control_key, None)
+            self._run_log_streams.pop(control_key, None)
+            return
+
+        outcome = 'ok' if reason == 'ttl' else 'cancelled'
+
+        async def _finish() -> None:
+            async with self._run_log_open_lock:
+                if self._run_logs_ending or not self.is_live:
+                    return
+                writer = self._run_logs.pop(control_key, None)
+                self._run_log_streams.pop(control_key, None)
+                self._run_logs_borrowed.pop(control_key, None)
+                self._run_log_failed.discard(control_key)
+                if writer is None or any(other is writer for other in self._run_logs.values()):
+                    return
+                # A writer another control left to its earlier trees (_leave_moved_stream) still records them
+                if any(other is writer for other in self._run_logs_left.values()):
+                    return
+                # A remaining holder on the same continuum may have joined without yet opening a _run_logs entry
+                for holder_key in self._holds:
+                    if holder_key in self._run_logs:
+                        continue
+                    if self._continuum_key_for(holder_key) == writer.key:
+                        self._run_logs[holder_key] = writer
+                        self._run_logs_borrowed.pop(holder_key, None)
+                        holder_stream = self._stream_of(holder_key)
+                        if holder_stream is not None:
+                            self._run_log_streams[holder_key] = holder_stream
+                        return
+                writer.mark_ending()
+            try:
+                await writer.end_run(outcome, '', reason=reason)
+            except Exception as e:
+                self.debug_message(f'Run-log close failed for {control_key}: {e}')
+
+        ending = self._ending_run_logs
+        close_task = asyncio.create_task(_finish())
+        ending.add(close_task)
+        close_task.add_done_callback(ending.discard)
+        await asyncio.shield(close_task)
+
+    def _continuum_key_for(self, key: str) -> Optional[str]:
+        """The run-log continuum key of ``key``, or None when unavailable or malformed."""
+        try:
+            control = self._server.control_by_key(key)
+            return run_log.continuum_key(
+                control.owner,
+                control.project_id or self.project_id,
+                control.source or self.source,
+                control.run_kind,
+                control.pinned_version,
+            )
+        except Exception:
+            return None
 
     async def _shared_run_log(self, key: str) -> Optional[RunLogWriter]:
         """
@@ -6862,6 +6968,7 @@ class TaskEngine(DAPBase):
         self._status.state = TASK_STATE.RUNNING.value
         if self.state in (EngineState.NEW, EngineState.STARTING):
             self.state = EngineState.RUNNING
+            self._wake_rollbacks.clear()
 
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""
@@ -7671,7 +7778,7 @@ class TaskEngine(DAPBase):
             subprocess_env = await self._build_subprocess_env()
 
             # avoidMocks: strip RR_MOCK so node.py loads real libraries
-            if self._pipeline.get('avoidMocks'):
+            if avoid_mocks_flag(self._pipeline):
                 subprocess_env.pop('RR_MOCK', None)
 
             # A stop that arrived during the awaits above (building the

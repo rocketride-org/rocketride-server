@@ -440,6 +440,34 @@ describe('LogEventStream.play', () => {
 		expect(got).toEqual([1, 2, 3, 4, 5, 6]);
 		session.closeEventStream();
 	});
+
+	it('keeps watching when started live on an idle stream or after a live run completes', async () => {
+		const client = recordedRun();
+		const session = new LogEventStream(client as unknown as RocketRideClient, STREAM);
+		const got: number[] = [];
+		await session.seek('live');
+		await session.play(undefined, 0, (item) => got.push(item.event.body.logSeq));
+		await settle();
+
+		client.push('output', live(7, { output: 'next run\n' }));
+		expect(got).toEqual([7]);
+		session.closeEventStream();
+
+		const client2 = recordedRun();
+		client2.timeline = { ...client2.timeline, completed: false };
+		const session2 = new LogEventStream(client2 as unknown as RocketRideClient, STREAM);
+		const got2: number[] = [];
+		await session2.seek('live');
+		await session2.play(undefined, 0, (item) => got2.push(item.event.body.logSeq));
+		await settle();
+		client2.timeline = { ...client2.timeline, completed: true };
+		(session2 as unknown as { catchUp(fresh: boolean): void }).catchUp(true);
+		await settle();
+
+		client2.push('output', live(7, { output: 'after end\n' }));
+		expect(got2).toEqual([7]);
+		session2.closeEventStream();
+	});
 });
 
 // =============================================================================

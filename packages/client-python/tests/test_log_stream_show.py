@@ -494,6 +494,36 @@ def test_play_still_pauses_where_a_finished_recording_ends():
     asyncio.run(body())
 
 
+@pytest.mark.full
+def test_play_from_live_keeps_watching_across_idle_and_completed_runs():
+    async def body():
+        # Case A: seek('live') + play(None, ...) on an idle (completed) stream delivers the next run
+        client = _recorded_run()
+        session, items = LogEventStream(client, PROJECT, SOURCE), []
+        await session.seek('live')
+        await session.play(None, 0, items.append)
+        await _settle()
+        client.push('output', _live(7, output='next run\n'))
+        assert _seqs(items) == [7]
+        session.close_event_stream()
+
+        # Case B: pinned to a live run, remains live after the run completes and delivers the following run
+        client2 = _recorded_run()
+        client2.timeline['completed'] = False
+        session2, items2 = LogEventStream(client2, PROJECT, SOURCE), []
+        await session2.seek('live')
+        await session2.play(None, 0, items2.append)
+        await _settle()
+        client2.timeline['completed'] = True
+        session2._catch_up(fresh=True)
+        await _settle()
+        client2.push('output', _live(7, output='after end\n'))
+        assert _seqs(items2) == [7]
+        session2.close_event_stream()
+
+    asyncio.run(body())
+
+
 # =============================================================================
 # OWNERSHIP: THE LAST TRANSPORT CALL WINS (the matrix in the class docstring)
 # =============================================================================

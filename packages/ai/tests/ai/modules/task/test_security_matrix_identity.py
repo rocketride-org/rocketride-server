@@ -559,7 +559,8 @@ async def test_s6_terminating_one_source_leaves_the_others_monitors():
             owner_key('dev', 'user-a', 'docBrain', 'parsePDF') + '.3': 1,
             owner_key('dev', 'user-a', 'docBrain', 'webhook_1'): 1,
             owner_key('dev', 'user-a', 'docBrain', 'webhook_1') + '.7': 1,
-        }
+        },
+        _continuum_monitors=set(),
     )
     ts._connections = {1: conn}
 
@@ -570,6 +571,23 @@ async def test_s6_terminating_one_source_leaves_the_others_monitors():
         owner_key('dev', 'user-a', 'docBrain', 'webhook_1') + '.7',
     }
     assert webhook.key in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_s6_continuum_monitor_survives_run_termination():
+    """A project_id+source monitor recorded in _continuum_monitors survives run termination while pipe/token monitors clear."""
+    ts = _server()
+    webhook = _control(ts, source='webhook_1')
+    key = owner_key('dev', 'user-a', 'docBrain', 'webhook_1')
+    conn = SimpleNamespace(
+        _monitors={key: 1, key + '.7': 1},
+        _continuum_monitors={key},
+    )
+    ts._connections = {1: conn}
+
+    await ts.remove_task(webhook.key)
+
+    assert set(conn._monitors) == {key}
 
 
 def test_s6_address_parses_on_exact_segments():
