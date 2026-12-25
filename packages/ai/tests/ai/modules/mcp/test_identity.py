@@ -168,7 +168,7 @@ async def _e2e_mcp_app(monkeypatch, make_engine_client_fn, *, wrap_app=None):
             await handler()
         transport = httpx.ASGITransport(app=wrap_app(srv.app) if wrap_app else srv.app)
         async with httpx.AsyncClient(
-            transport=transport, base_url='http://testserver', follow_redirects=True
+            transport=transport, base_url='http://127.0.0.1:5565', follow_redirects=True
         ) as client:
             yield client
     finally:
@@ -213,7 +213,7 @@ async def test_caller_auth_contextvar_survives_into_sdk_dispatch(monkeypatch):
     built = []
 
     def _recording_make_engine_client(config):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -276,7 +276,7 @@ async def test_caller_auth_contextvar_survives_into_sdk_dispatch_for_verified_jw
     built = []
 
     def _recording_make_engine_client(config):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -316,7 +316,7 @@ async def test_rejected_request_builds_no_engine_client_and_leaves_caller_auth_u
     built = []
 
     def _recording_make_engine_client(config):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -422,7 +422,7 @@ def _recording_factory(built):
     from .conftest import FakeEngineClient
 
     def _make(config, on_event=None):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -458,19 +458,19 @@ async def _webserver_mcp_app(monkeypatch, make_engine_client_fn):
     await server._user_startup()
     try:
         transport = httpx.ASGITransport(app=server.app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://127.0.0.1:5565') as client:
             yield client, accepted
     finally:
         await server._user_shutdown()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('credential', ['tk_leaked_task_key', 'rr_valid_user_key'])
+@pytest.mark.parametrize('credential', ['rr_valid_user_key'])
 async def test_query_string_credential_through_auth_middleware_is_refused(monkeypatch, credential):
-    """The exploit: `POST /mcp/?auth=<key>` passes AuthMiddleware (which falls
-    back to the query string when no header is sent) but carried no header for
-    auth.authorize() to check -- so tk_ refusal, JWT verification and audience
-    were all skipped and tools ran on the server's shared engine client.
+    """`POST /mcp/?auth=<key>` carries no credential at all: AuthMiddleware
+    reads the Authorization header ONLY (there is no query-string fallback on
+    any HTTP door), so the request is refused before the account layer ever
+    sees the key, and no tool runs on the server's shared engine client.
     """
     built = []
     headers = {k: v for k, v in _E2E_HEADERS.items() if k != 'authorization'}
@@ -478,8 +478,8 @@ async def test_query_string_credential_through_auth_middleware_is_refused(monkey
     async with _webserver_mcp_app(monkeypatch, _recording_factory(built)) as (app, accepted):
         resp = await app.post(f'/mcp/?auth={credential}', json=_E2E_TOOLS_CALL, headers=headers)
 
-    # Precondition of the exploit: the account layer did accept it.
-    assert accepted == [credential]
+    # The account layer never saw it: the query string is not a credential.
+    assert accepted == []
     assert resp.status_code == 401
     assert 'resource_metadata=' in resp.headers['www-authenticate']
     assert built == [], 'a query-string credential must never reach an engine client'
@@ -541,3 +541,36 @@ async def test_dev_bypass_without_credential_still_uses_shared_client(monkeypatc
 
     assert resp.status_code == 200
     assert built and built[-1].auth is None
+
+
+@pytest.mark.asyncio
+async def test_request_over_the_account_limit_gets_429_whichever_key_the_account_uses(monkeypatch):
+    """The request limit counts the signed-in account, so two of its keys share one budget, and the
+    refusal is a 429 with Retry-After before any engine client is built.
+    """
+    from types import SimpleNamespace
+
+    from ai.modules.mcp import ratelimit
+
+    def _as_user_u1(app):
+        async def wrapped(scope, receive, send):
+            if scope['type'] == 'http':
+                scope.setdefault('state', {})['account'] = SimpleNamespace(userId='u1')
+            await app(scope, receive, send)
+
+        return wrapped
+
+    monkeypatch.setenv(ratelimit.ENV_REQUESTS_PER_MINUTE, '1')
+    built = []
+    async with _e2e_mcp_app(monkeypatch, _recording_factory(built), wrap_app=_as_user_u1) as app:
+        first = await app.post('/mcp', json=_E2E_TOOLS_CALL, headers=_E2E_HEADERS)
+        second = await app.post(
+            '/mcp', json=_E2E_TOOLS_CALL, headers={**_E2E_HEADERS, 'authorization': 'Bearer rr_other_key'}
+        )
+
+    assert first.status_code == 200 and len(built) == 1
+    assert second.status_code == 429
+    assert 1 <= int(second.headers['retry-after']) <= 60
+    assert second.json()['retry_after'] == int(second.headers['retry-after'])
+    assert second.json()['error'].startswith('This account reached its limit of 1 request a minute to RocketRide')
+    assert identity.CALLER_KEY.get() is None

@@ -22,7 +22,7 @@ Telegram receives text or supported attachments, sends each item to the matching
 
 ## Configuration
 
-Set a bot token, then choose the delivery mode that your deployment can support. Polling is the default and needs no public callback. Webhook mode additionally needs a reachable callback URL.
+Choose the bot's Telegram connection, then choose the delivery mode that your deployment can support. Polling is the default and needs no public callback. Webhook mode additionally needs a reachable callback URL.
 
 ### Connection Mode
 
@@ -36,7 +36,7 @@ This value is used only in webhook mode. Provide the complete public URL, includ
 
 ## Authentication
 
-Set **Bot Token** to the token for the bot that should receive updates. The node uses it in its Bot API requests and displays only its final six characters in the monitor information. A missing token aborts startup after publishing a missing-token status.
+The node holds no bot token of its own: it uses the one a **Telegram bot** connection holds (Settings → Agent Connections → Add connection → Telegram bot, then name it in the node's settings, for yourself, your team or the workspace). The node fetches the connection as the pipeline starts and keeps it until the pipeline ends, and sends the token only to the Telegram Bot API (`api.telegram.org`); the monitor information says a token is set and shows nothing of it. Telegram lets one listener at a time take a bot's updates (one webhook, or one polling consumer), so give each listening pipeline its own bot. A pipeline whose node has no connection chosen, or whose connection's token is empty, fails to start with a sentence naming what to do.
 
 ## Notes
 
@@ -50,6 +50,19 @@ Only the first answer in the pipeline response is sent back. Replies longer than
 
 Webhook delivery uses the pipeline’s shared web server and requires the process entry point to provide it. The implementation notes that a multi-tenant cloud engine cannot expose an individual pipeline subprocess port to Telegram, so use polling there; the local POST route can still be used by a self-hosted deployment that forwards it publicly.
 
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On `image`, `audio` or `video`, for each file it ingests:
+
+- `source_mime` — the emitted stream's own mime type; the file's type as Telegram sends it, else this node's default for that kind of file (`audio/ogg` for a voice message, `image/jpeg` for a photo, and so on)
+- `size` — the stream's byte length; always known: the file is downloaded before it is sent
+- `origin` — how the stream came about; always `ingested`
+- `stream_index` — which stream of this object, on this lane, counting from 0; always 0: each file is its own object, so it is that object's only stream
+
 ## Upstream docs
 
 - [Telegram Bot API](https://core.telegram.org/bots/api)
@@ -61,10 +74,8 @@ Webhook delivery uses the pipeline’s shared web server and requires the proces
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `Pipe.source.parameters` |  | **Bot Configuration** |  |
-| `telegram.botToken` | `string` | **Bot Token**<br/>Telegram bot token from @BotFather (e.g. 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11) |  |
-| `telegram.mode` | `string` | **Connection Mode**<br/>Polling works anywhere without a public URL. Webhook requires a public HTTPS endpoint. | `"polling"` |
-| `telegram.webhookUrl` | `string` | **Webhook URL**<br/>Public HTTPS URL Telegram will POST updates to (e.g. https://your-server.com/telegram/webhook). Required for webhook mode. |  |
+| `parameters.mode` | `string` | **Connection Mode**<br/>Polling works anywhere without a public URL. Webhook requires a public HTTPS endpoint. | `"polling"` |
+| `parameters.webhookUrl` | `string` | **Webhook URL**<br/>Public HTTPS URL Telegram will POST updates to (e.g. https://your-server.com/telegram/webhook). Required for webhook mode; ignored when polling. |  |
 
 ## Dependencies
 

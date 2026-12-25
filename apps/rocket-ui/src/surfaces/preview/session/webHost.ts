@@ -43,7 +43,12 @@ import { ConnectionManager } from 'shell';
 import type { RocketRideClient, PrefsStore } from 'shell';
 import { createBusAppBuilderHost, projectListing, applyListing, probePackage, runListingPreflight } from 'shared/tools/appdev';
 import type { IAppBuilderHost } from 'shared/tools/appdev';
-import { appFileExists, readAppImageDataUri, readAppPackage, readAppText, writeAppPackage } from './appStore';
+import { watchPlace } from '../../../agent/watch';
+import { isStageOn } from '../../mode/stagePlace';
+import { getWorkspace } from '../../workspace/vfs/workspace';
+import { appFileExists, readAppImageDataUri, readAppPackage, readAppText, writeAppFile, writeAppPackage } from './appStore';
+import { openWorkspaceFile } from '../../workspace/vfs/openWorkspaceFile';
+import { pickLocalFile } from '../../../utils/pickLocalFile';
 import { packAppSource } from './pack';
 import type { WebDevSession } from './devSession';
 
@@ -74,6 +79,39 @@ export interface WebHostOptions {
 	/** Toggle session inheritance for the preview (the Inherit Auth
 	 *  checkbox) — the provider owns the session answer. */
 	onSetInheritAuth: (inherit: boolean) => void;
+}
+
+// =============================================================================
+// LISTING WRITE QUEUE
+// =============================================================================
+
+/**
+ * The pending listing write per app folder. Each read-patch-write of
+ * package.json starts after the previous one for the same folder settles, so
+ * an Identity save and an Assets save that overlap never read the same
+ * manifest and drop each other's patch. The tail lives at module level, not
+ * on the host: the provider rebuilds the host whenever the preview URL or the
+ * dev session changes, and a save on the new host must still wait for the
+ * old host's in-flight write. Folders queue independently of each other.
+ */
+const listingWrites = new Map<string, Promise<void>>();
+
+/**
+ * Runs one listing write after the folder's pending one.
+ *
+ * @param folder - The app's folder under .appdev.
+ * @param work - The read-patch-write.
+ * @returns The write's own settlement; a failure is the caller's to report, the queue goes on.
+ */
+function enqueueListingWrite(folder: string, work: () => Promise<void>): Promise<void> {
+	const write = (listingWrites.get(folder) ?? Promise.resolve()).then(work);
+	const tail = write.catch(() => undefined);
+	listingWrites.set(folder, tail);
+	// Step: the entry goes once it is the settled tail, so the map only ever holds in-flight folders
+	void tail.then(() => {
+		if (listingWrites.get(folder) === tail) listingWrites.delete(folder);
+	});
+	return write;
 }
 
 // =============================================================================
@@ -108,6 +146,8 @@ export function createWebAppBuilderHost(o: WebHostOptions): IAppBuilderHost {
 		subscribeErrors: session ? (listener) => session.subscribeErrors(listener) : undefined,
 		subscribeWatch: session ? (listener) => session.subscribeWatch(listener) : undefined,
 		reloadPreview: onReloadPreview,
+		// The agent's copy of this app while it uses it, over the Design preview: the same store as the chat's live view.
+		agentWatch: watchPlace({ kind: 'design', appId }),
 		getPreviewUrl: () => previewUrl,
 		// Inherit Auth (parity with the VS Code panel): presence of this
 		// member is what makes the shared DesignView render the checkbox.
@@ -122,14 +162,22 @@ export function createWebAppBuilderHost(o: WebHostOptions): IAppBuilderHost {
 		// synchronous off the mirror, as getPref's contract requires.
 		getPref: (key: string) => prefs.get(key),
 		setPref: (key: string, value: unknown) => prefs.set(key, value),
+		subscribePrefs: (listener: () => void) => prefs.subscribe(listener),
 
 		// ── Deploy — the one SDK member that stays host-specific here:
 		// DEPLOY = pack the STORE-VFS source, upload bytes; the server builds
 		// the one true bundle (auto-enqueued on receipt). Progress streams
 		// back through apaevt_build into the Console pane. ────────────────
 		deploy: async (message) => {
+			// asked now, so a switch of mode while the files are packed changes nothing
+			const fromBuilder = isStageOn();
 			session?.pushConsole('log', '[deploy] packing source...');
 			const data = await packAppSource(client, folder);
+			// Builder's Publish sends what the person saw running; an edit can still land, or a build start or fail, with its screen open or while the files are packed
+			const state = fromBuilder ? session?.watch.state : undefined;
+			if (fromBuilder && session?.hasUnbuiltChanges) throw new Error('The app changed since you last ran it. Go back to the app, press Run changes, then publish.');
+			if (state === 'error') throw new Error('The app did not build, so it was not published. Go back to the app to see why, fix it, then publish.');
+			if (state === 'building' || state === 'installing') throw new Error('The app is still building. Publish once it is up.');
 			session?.pushConsole('log', `[deploy] uploading ${(data.byteLength / 1024).toFixed(0)} KB...`);
 			await client.deploy.add({ kind: 'app', data, comment: message });
 			session?.pushConsole('log', '[deploy] accepted — server build queued.');
@@ -143,10 +191,14 @@ export function createWebAppBuilderHost(o: WebHostOptions): IAppBuilderHost {
 				return null;
 			}
 		},
-		saveListing: async (draft) => {
-			const pkg = await readAppPackage(folder);
-			applyListing(pkg, draft);
-			await writeAppPackage(folder, pkg);
+		saveListing: (draft) => {
+			// step: a read that ends after a team switch still writes in the workspace the save started in
+			const view = getWorkspace().view;
+			return enqueueListingWrite(folder, async () => {
+				const pkg = await readAppPackage(folder, view);
+				applyListing(pkg, draft);
+				await writeAppPackage(folder, pkg, undefined, view);
+			});
 		},
 		runPreflight: async () => {
 			// The SHARED tiered bar (one implementation for every host), fed
@@ -164,9 +216,15 @@ export function createWebAppBuilderHost(o: WebHostOptions): IAppBuilderHost {
 				probeDependency: (name, range) => probePackage({ name, version: range }),
 			});
 		},
-		// Manifest-asset previews ride the store VFS. The native pickers stay
-		// unimplemented — a store-backed file picker is Phase 2 UI.
+		// PACKAGE › Assets rides the store VFS: text through the view, images
+		// and dropped bytes through the byte escape hatch, the picker is the
+		// browser's own dialog, and "Open in editor" is the workspace file tab.
 		readAppTextFile: async (relPath) => await readAppText(folder, relPath),
-		readAppImageDataUri: async (relPath) => await readAppImageDataUri(client, folder, relPath),
+		readAppImageDataUri: async (relPath) => await readAppImageDataUri(folder, relPath),
+		writeAppFile: async (relPath, data) => await writeAppFile(folder, relPath, data),
+		pickAssetFile: pickLocalFile,
+		openAppFile: async (relPath) => {
+			if (!(await openWorkspaceFile(`apps/${folder}/${relPath.replace(/^\.\//, '')}`))) throw new Error(`No editor opens ${relPath} in this workspace.`);
+		},
 	};
 }

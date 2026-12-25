@@ -2,13 +2,12 @@
   "components": [
     {
       "id": "webhook_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "name": "Webhook",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "webhook"
+        "type": "rocketride.webhook"
       },
       "ui": {
         "position": {
@@ -25,19 +24,14 @@
     },
     {
       "id": "tool_guild_1",
-      "provider": "tool_guild",
+      "provider": "rocketride.tool_guild",
       "name": "Guild.ai",
       "config": {
-        "type": "tool_guild",
-        "baseUrl": "https://app.guild.ai",
-        "apiKeyId": "${ROCKETRIDE_GUILD_KEY_ID}",
-        "apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
-        "owner": "${ROCKETRIDE_GUILD_OWNER}",
-        "workspace": "${ROCKETRIDE_GUILD_WORKSPACE}",
-        "agent": "${ROCKETRIDE_GUILD_AGENT}",
+        "connection": "Guild",
+        "type": "rocketride.tool_guild",
+        "agent": "your-agent",
         "resultMode": "wait",
-        "timeout": 300,
-        "parameters": {}
+        "timeout": 300
       },
       "input": [
         {
@@ -60,7 +54,7 @@
     },
     {
       "id": "response_text_1",
-      "provider": "response_text",
+      "provider": "rocketride.response_text",
       "name": "Return Text",
       "config": {
         "laneName": "text"
@@ -91,5 +85,6 @@
     "y": 0,
     "zoom": 1
   },
+  "schema": 2,
   "version": 1
 }

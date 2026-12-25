@@ -12,7 +12,7 @@ Use this node when an agent must make and follow up on an AI-powered outbound ph
 
 ## As a tool
 
-The server name defaults to `bland`, registering the following functions as `bland.make_call`, `bland.get_call`, and `bland.analyze_call`.
+The node registers the following functions under its server name, which defaults to `bland`: `bland.make_call`, `bland.get_call`, and `bland.analyze_call`. Pipeline agents address them as `<node id>.<server name>.<function>`, where the node id is this node's id in the pipeline (for example `tool_bland_ai_1.bland.make_call` for a node with id `tool_bland_ai_1`).
 
 | Function | Description |
 |---|---|
@@ -34,11 +34,11 @@ The server name defaults to `bland`, registering the following functions as `bla
 
 ## Configuration
 
-Supply the API key, then set defaults that should apply to every `make_call` invocation. Per-call voice and duration can override their defaults; recording and language remain node-level settings.
+Choose a Bland AI connection for the node (see Authentication), then set defaults that should apply to every `make_call` invocation. Per-call voice and duration can override their defaults; recording and language remain node-level settings.
 
 ### Server name
 
-This hidden field controls the tool namespace and defaults to `bland`. Change it only when multiple Bland AI nodes share an agent and their names must differ.
+This hidden field is the middle part of each function's name (`<node id>.bland.make_call`) and defaults to `bland`. Several Bland AI nodes on one agent never collide, since each name starts with its node's id.
 
 ### Default Voice and Language
 
@@ -54,7 +54,19 @@ This boolean defaults to enabled and is sent on every `make_call` request. Set i
 
 ## Authentication
 
-Provide a Bland AI API key in **API Key**. The node does not initialize without a non-empty key.
+The node has no `apikey` field and holds no key. Its service declares a `bland`
+credential, so the key is the one held by an **Agent Connections** connection of the
+Bland AI type: add one in Settings → Agent Connections with your Bland AI API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its
+key when the pipeline starts. A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
+
+## Notes
+
+### Requests
+
+Each request keeps its own timeout: 30 seconds to place or analyze a call, 15 seconds to
+read one. The node follows no redirect: a 3xx answer is raised as an error, where its
+former `requests` calls followed it.
 
 ## Upstream docs
 
@@ -67,16 +79,14 @@ Provide a Bland AI API key in **API Key**. The node does not initialize without 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `bland_ai.apikey` | `string` | **API Key**<br/>Bland AI API key (org_xxx). Get one at https://www.bland.ai | `""` |
-| `bland_ai.language` | `string` | **Language** | `"en"` |
-| `bland_ai.maxDuration` | `integer` | **Max Call Duration (minutes)**<br/>Maximum call length in minutes (positive integer) | `5` |
-| `bland_ai.record` | `boolean` | **Record Calls** | `true` |
-| `bland_ai.serverName` | `string` | **Server name**<br/>Namespace prefix for the tools: <serverName>.make_call, <serverName>.get_call, <serverName>.analyze_call | `"bland"` |
-| `bland_ai.voice` | `string` | **Default Voice**<br/>Default AI voice for calls | `"June"` |
+| `voice` | `string` | **Default Voice**<br/>Default AI voice for calls | `"June"` |
+| `maxDuration` | `integer` | **Max Call Duration (minutes)**<br/>Maximum call length in minutes (positive integer) | `5` |
+| `language` | `string` | **Language** | `"en"` |
+| `record` | `boolean` | **Record Calls** | `true` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

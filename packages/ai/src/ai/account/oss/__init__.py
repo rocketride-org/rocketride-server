@@ -23,7 +23,7 @@
 # =============================================================================
 # OPEN-SOURCE ACCOUNT
 # Used when the `account/auth/` SaaS subpackage is not present.
-# Single shared secret from ROCKETRIDE_APIKEY — no database, no OAuth.
+# Single shared secret from RR_APIKEY — no database, no OAuth.
 # =============================================================================
 
 """
@@ -32,8 +32,9 @@ OSS (open-source) Account implementation.
 This module provides a minimal ``Account`` class used when the proprietary
 ``account/auth/`` subpackage has not been overlaid by a SaaS build.
 
-Authentication is performed against the ``ROCKETRIDE_APIKEY`` environment
-variable using a constant-time comparison to prevent timing attacks.  All
+Authentication is performed against the ``RR_APIKEY`` environment variable,
+the server's own setting (``ROCKETRIDE_APIKEY`` is the key a CLIENT sends;
+see ``ai.common.server_env``).  All
 account-management methods (user profile, API keys, organisations, teams,
 billing) raise ``NotImplementedError`` because they require the SaaS backend.
 
@@ -41,108 +42,105 @@ The single authenticated identity is a local "Developer" user who belongs to
 a synthetic ``local`` organisation and team with full admin permissions.
 """
 
+import asyncio
+import hmac
 import os
+import time
 from depends import depends as _depends
 
 # Install any OSS-specific Python dependencies declared in the sibling
 # requirements.txt before importing anything else from this module.
 _depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
-import tempfile
+import ipaddress
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from rocketlib import debug
+from rocketlib import debug, warning
 
-from ..base import ENV_MASK, AccountBase, env_changes
+from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE, server_api_key
+
+from ..base import STORED_ENV_REMOVED, AccountBase, InventoryUnavailableError
+
+# The web server's bind address when none is configured (ai.constants
+# CONST_DEFAULT_WEB_HOST); kept literal so this module imports nothing more
+_DEFAULT_BIND_HOST = 'localhost'
 
 
-def _env_line(name: str, value: str) -> str:
+def _is_loopback(host: str) -> bool:
     """
-    A .env line that load_dotenv reads back as the same value.
+    Whether a bind address only accepts connections from this machine.
 
-    Single quotes keep '#', spaces and double quotes literal; inside them a
-    backslash and a single quote are escaped. '${' is refused before this.
+    ``localhost`` and loopback IPs (127.0.0.0/8, ::1) do. Anything else,
+    including an empty host, 0.0.0.0, :: and other hostnames, is treated as
+    reachable from the network.
     """
-    escaped = value.replace('\\', '\\\\').replace("'", "\\'")
-    return f"{name}='{escaped}'\n"
+    host = (host or '').strip().strip('[]')
+    if host.lower() == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
-def _env_changes(args: Dict[str, Any]) -> Tuple[Dict[str, Optional[str]], Optional[str]]:
+# The account commands and subcommands that read, wrote or listed stored
+# environment variables; each is refused with STORED_ENV_REMOVED
+_STORED_ENV_COMMANDS = ('rrext_account_me', 'rrext_account_teams', 'rrext_account_org')
+_STORED_ENV_SUBCOMMANDS = ('get_env', 'set_env', 'update_env', 'env_keys')
+
+
+# The ONE developer id (address namespace) of a standalone server: every
+# task address and every published artifact on this install lives under it.
+CONST_DEVELOPER_ID = 'rocketride'
+
+# The ONE org of a standalone server, the synthetic org every sign-in belongs to.
+LOCAL_ORG_ID = 'local'
+
+# The ONE person of a standalone server: every sign-in is this person, a member of LOCAL_ORG_ID.
+LOCAL_USER_ID = 'local'
+
+# The permissions the standalone org's one team grants: all of them.
+_LOCAL_TEAM_PERMISSIONS = (
+    'team.admin',
+    'task.control',
+    'task.data',
+    'task.monitor',
+    'task.debug',
+    'task.store',
+    'app.publish',
+    'pipeline.publish',
+    'node.publish',
+)
+
+
+def _local_teams() -> List[Dict[str, Any]]:
     """
-    The changes an ``update_env`` / ``set_env`` request asks for.
+    The teams of the standalone org, a fresh copy each call: its one team, ``local``.
 
-    Args:
-        args: The request arguments: ``env`` (name to value) and ``delete`` (names).
+    The sign-in's session and ``Account.person_teams`` both list these, so the
+    teams a session names and the teams a callerless run may name are one list.
 
     Returns:
-        The changes (a name to its value, None to delete) and None, or an
-        empty dict and the error text when a name or value is refused.
+        ``[{'id', 'name', 'permissions'}]``.
     """
-    try:
-        changes = env_changes(args)
-    except ValueError as e:
-        return {}, str(e)
-    # A .env line ends at a line break, the environment at a NUL, and
-    # load_dotenv expands '${', quoted or not
-    if any(v is not None and (any(c in v for c in '\0\r\n') or '${' in v) for v in changes.values()):
-        return {}, (
-            "Environment values cannot contain a line break, NUL or '${' (the .env loader expands it); nothing was saved."
-        )
-    return changes, None
+    return [{'id': 'local', 'name': 'Development', 'permissions': list(_LOCAL_TEAM_PERMISSIONS)}]
 
 
-def _merged_env(changes: Dict[str, Optional[str]], fold_case: bool) -> Tuple[Dict[str, str], Optional[str]]:
-    """
-    The ROCKETRIDE_* environment once ``changes`` are merged into the stored one.
+# The later incomplete-deploy pass runs this many seconds after the row it waits for is due, and a pass that
+# failed outright is tried again after _RECOVERY_RECHECK_RETRY
+_RECOVERY_RECHECK_MARGIN = 1.0
+_RECOVERY_RECHECK_RETRY = 60.0
 
-    Args:
-        changes:   From ``_env_changes``: a value sets, None deletes, the mask keeps.
-        fold_case: True on Windows, where the environment lists every name
-                   upper-cased: a sent name then addresses the stored one.
-
-    Returns:
-        The merged names and values and None, or an empty dict and the error
-        text when the mask names nothing stored, one variable is sent under
-        two names that differ only in case (fold_case), or the locale cannot
-        hold a name or value.
-    """
-    env = {k: v for k, v in os.environ.items() if k.startswith('ROCKETRIDE_')}
-    if fold_case:
-        folded: Dict[str, List[str]] = {}
-        for k in changes:
-            folded.setdefault(k.upper(), []).append(k)
-        # Two sent names that differ only in case are one variable here, stored or new
-        twice = sorted(name for sent in folded.values() if len(sent) > 1 for name in sent)
-        if twice:
-            return {}, (
-                'One variable sent under more than one name: ' + ', '.join(twice) + '. Send it once; nothing was saved.'
-            )
-        changes = {(k.upper() if k.upper() in env else k): v for k, v in changes.items()}
-    unmasked = sorted(k for k, v in changes.items() if v == ENV_MASK and k not in env)
-    if unmasked:
-        return {}, 'No stored value to keep for: ' + ', '.join(unmasked) + '. Send a value; nothing was saved.'
-    for name, value in changes.items():
-        if value is None:
-            env.pop(name, None)
-        elif value != ENV_MASK:
-            env[name] = value
-
-    # A name or value the process environment cannot hold (a non-ASCII
-    # one under an ASCII locale) is refused before anything is written
-    try:
-        for name, value in env.items():
-            os.environ.encodekey(name)
-            os.environ.encodevalue(value)
-    except UnicodeError:
-        return {}, "A name or value cannot be held in this engine's environment (its locale); nothing was saved."
-    return env, None
+# A server with the client's key name and not its own: configured for a key,
+# so it neither starts nor accepts a login until the operator names the key.
+_CLIENT_KEY_ONLY = CLIENT_KEY_ONLY_MESSAGE
 
 
 class Account(AccountBase):
     """
     Open-source authentication and account management.
 
-    Authentication:   ROCKETRIDE_APIKEY environment variable.
+    Authentication:   RR_APIKEY environment variable.
     Account mgmt:     Not available — all methods raise NotImplementedError.
     """
 
@@ -153,13 +151,16 @@ class Account(AccountBase):
     # gate; the 'failed'/built gates still apply).
     review_ladder = False
 
+    # The pending later pass of the incomplete-deploy recovery (``_recheck_incomplete_deploys``), or None
+    _recovery_recheck_task: Optional[asyncio.Task] = None
+
     # =========================================================================
     # AUTH
     # =========================================================================
 
-    async def authenticate(self, credential: str) -> Union[Any, Tuple[int, str]]:
+    async def authenticate(self, credential: str, *, include_apps: bool = True) -> Union[Any, Tuple[int, str]]:
         """
-        Authenticate a credential against the ``ROCKETRIDE_APIKEY`` environment variable.
+        Authenticate a credential against the ``RR_APIKEY`` environment variable.
 
         Uses ``hmac.compare_digest`` for a constant-time comparison that avoids
         leaking the secret key length or content via timing side-channels.
@@ -171,28 +172,56 @@ class Account(AccountBase):
             AccountInfo: A fully-populated AccountInfo for the local developer
                 identity if the credential matches.
             Tuple[int, str]: A ``(401, message)`` error tuple if authentication
-                fails or no key has been configured.
+                fails, or when only the client's ``ROCKETRIDE_APIKEY`` is set
+                (``init_account`` refuses that start; this refuses it again).
         """
-        # Import AccountInfo here (not at module level) to avoid a circular
-        # import because ai.account.__init__ imports this module.
-        from ai.account.models import AccountInfo
+        # Step 1: the server's key, without the whitespace around it (a line
+        # break from a .env or a secret file is never part of what a client
+        # sends); empty means authentication is not configured and every
+        # credential is accepted. Never fall open on the client's spelling: a
+        # server that has only ROCKETRIDE_APIKEY was configured for a key and
+        # must not start accepting anyone
+        oss_key = server_api_key()
+        if not oss_key and os.environ.get('ROCKETRIDE_APIKEY'):
+            return (401, _CLIENT_KEY_ONLY)
 
-        # Read the expected key from the environment; empty string means
-        # authentication has not been configured at all.
-        oss_key = os.environ.get('ROCKETRIDE_APIKEY', '')
-
-        # OSS is a lot looser on the key -- whatever is specified in ROCKETRIDE_APIKEY
-        # on the server env is what we expect. Up to 3rd part and key rotation
-        if oss_key and oss_key != credential:
-            # Key is configured but the credential doesn't match — reject.
+        # Step 2: a configured key must match, compared in constant time.
+        # RR_APIKEY, trimmed, is the key; rotation is the operator's
+        if oss_key and not hmac.compare_digest(oss_key.encode('utf-8'), (credential or '').encode('utf-8')):
             return (401, 'Invalid API key')
 
-        # Credential matched — synthesise a local AccountInfo that grants the
-        # connecting developer full admin access to the single 'local' team.
+        if include_apps:
+            with self._deployments_read_snapshot():
+                # The app list: a registry that cannot answer must never block
+                # sign-in — the connect proceeds with no apps (the shell has nothing
+                # to register), and the desktop is NOT seeded from the outage.
+                try:
+                    apps = await self._assemble_apps()
+                except InventoryUnavailableError:
+                    apps = []
+
+                info = self._build_local_info(credential, apps)
+                # The desktop's agents (plan 9.1, Step 6b.4): the pipe addresses on
+                # the stored list, each as this identity reaches it now. Resolved
+                # with the identity itself (the one resolver needs the caller), so
+                # appended once it exists; never fails the sign-in.
+                tiles = await self.desktop_pipe_tiles(info)
+                if tiles:
+                    info.apps = [*info.apps, *tiles]
+            return info
+        return self._build_local_info(credential, [])
+
+    async def authenticate_headless(self, credential: str) -> Union[Any, Tuple[int, str]]:
+        """Authenticate an OSS credential without scanning the deployment registry for UI apps."""
+        return await self.authenticate(credential, include_apps=False)
+
+    def _build_local_info(self, credential: str, apps: List[Dict]) -> Any:
+        from ai.account.models import AccountInfo
+
         return AccountInfo(
             auth=credential,
             userToken=credential,
-            userId='local',
+            userId=LOCAL_USER_ID,
             displayName='RocketRide Developer',
             givenName='',
             familyName='',
@@ -203,44 +232,15 @@ class Account(AccountBase):
             phoneNumberVerified=False,
             locale='',
             devTeam='local',
-            # Single synthetic organisation with org.admin so that
-            # resolve_team_permissions expands to the full permission set.
+            teamOrder=['local'],
             organization={
-                'id': 'local',
+                'id': LOCAL_ORG_ID,
                 'name': 'Local',
-                # Standalone publishes under the shared platform namespace:
-                # anyone running the OSS server can deploy modified
-                # rocketride.* apps to any of their own server's rungs —
-                # including @public, which publishes directly here
-                # (review_ladder=False above; no review on a
-                # single-operator server). Upstreaming a change to the
-                # common apps still happens via PR, and every rung is local
-                # to this install, so the namespace grant never leaves it.
-                'developerId': 'rocketride',
+                'developerId': CONST_DEVELOPER_ID,
                 'permissions': ['org.admin'],
-                'teams': [
-                    {
-                        'id': 'local',
-                        'name': 'Development',
-                        'permissions': [
-                            'team.admin',
-                            'read',
-                            'write',
-                            'execute',
-                            'task.control',
-                            'task.data',
-                            'task.monitor',
-                            'task.debug',
-                            'task.store',
-                        ],
-                    }
-                ],
+                'teams': _local_teams(),
             },
-            # OSS: all apps are on the desktop and free — return full manifest
-            # entries so the shell can register MF remotes after auth. The
-            # scope walk resolves EVERY app (built-ins are seeded registry
-            # rows) so the INITIAL connect sees them, not just refreshes.
-            apps=await self._assemble_apps(),
+            apps=apps,
             capabilities=self.capabilities,
         )
 
@@ -252,26 +252,43 @@ class Account(AccountBase):
         apps.json: every app — seeded or user-published — resolves through
         the ONE scope walk over the publish bindings. Dev previews are
         LOCAL-FIRST (client-side registration in the preview page) — no
-        server-side overlay exists. OSS decoration: everything is free and
-        on the desktop.
+        server-side overlay exists. OSS decoration (``decorate_desktop``):
+        everything is free; ``onDesktop`` is the local user's stored desktop,
+        seeded with this whole inventory on the first sign-in.
+
+        Raises:
+            InventoryUnavailableError: The registry did not answer. Distinct
+                from an empty inventory so no caller seeds a desktop from an
+                outage; the first successful assembly seeds.
         """
         from ai.account.app_deploy import resolve_app_pins
 
         try:
-            entries = await resolve_app_pins('local', 'local', ['local'])
+            # strict: the resolver's own publish_list guard answers [] to
+            # every other caller; here an outage must stay distinguishable
+            # from an empty inventory (the desktop seeds from this list).
+            entries = await resolve_app_pins('local', 'local', ['local'], strict=True)
+        except InventoryUnavailableError:
+            raise
         except Exception as exc:
-            # A broken publish store must never block sign-in — but say so.
+            # A broken publish store must never block sign-in — but say so,
+            # and say it as a failure, never as "no apps".
             debug(f'[oss] app pin resolution failed: {exc}')
-            entries = []
-        apps: List[Dict] = []
-        for entry in entries:
-            if not entry.get('id'):
-                # Skip ONE malformed pin, not the whole set.
-                continue
-            entry['appStatus'] = 'free'
-            entry['onDesktop'] = True
-            apps.append(entry)
-        return apps
+            raise InventoryUnavailableError(str(exc)) from exc
+        # Skip ONE malformed pin, not the whole set. A genuinely empty
+        # inventory still seeds (an empty desktop is a real answer).
+        apps: List[Dict] = [entry for entry in entries if entry.get('id')]
+        try:
+            return await self.decorate_desktop('local', 'local', apps)
+        except Exception as exc:
+            # A desktop store that cannot be read must not block sign-in
+            # either: the inventory is shown, nothing is marked on the
+            # desktop, and the next read seeds again.
+            debug(f'[oss] desktop read failed: {exc}')
+            for entry in apps:
+                entry['appStatus'] = 'free'
+                entry['onDesktop'] = False
+            return apps
 
     # =========================================================================
     # INIT — seed built-ins into the registry (apps.json is the seed)
@@ -279,20 +296,137 @@ class Account(AccountBase):
 
     async def init_account(self, server) -> None:
         """
-        OSS startup: seed the built-in apps from apps.json into the registry.
+        OSS startup: refuse a keyless start that is not safe, then seed the built-in apps.
+
+        Without ``RR_APIKEY``, ``authenticate`` accepts any credential as the
+        full-admin local developer. That is only safe when nothing but this
+        machine can connect, so an engine bound to any other address
+        (``--host=0.0.0.0``, as the Docker image does) refuses to start until
+        a key is set. The SaaS account refuses to start without Zitadel in the
+        same way.
 
         Single process, so seeding rides the init sequence directly (SaaS
         runs the shared seeder from its pod-deploy tool instead — many pods
-        must not race at boot). Failures never block startup: the engine is
-        useful without the app rail.
+        must not race at boot). Seeding failures never block startup: the
+        engine is useful without the app rail.
 
         Args:
-            server: ``WebServer`` instance (unused by OSS).
+            server: ``WebServer`` instance; its ``config['host']`` is the bind address.
+
+        Raises:
+            SystemExit: ``ROCKETRIDE_APIKEY`` is set and ``RR_APIKEY`` is not,
+                or the bind address is not loopback and ``RR_APIKEY`` is unset;
+                either way the server would accept every credential. Like the
+                other startup refusals in eaas.py, it exits with code 1 and the
+                message, without a traceback.
         """
+        # Step 1: a key configured under the client's name is the one start
+        # this server refuses; serving would accept everyone. A key of
+        # whitespace alone is no key, as authenticate reads it
+        if not server_api_key() and os.environ.get('ROCKETRIDE_APIKEY'):
+            raise SystemExit(_CLIENT_KEY_ONLY)
+
+        # Step 2: no key is the local developer mode, for loopback only
+        # the same default as WebServer.run; an empty host binds every interface
+        host = (getattr(server, 'config', None) or {}).get('host', _DEFAULT_BIND_HOST)
+        if not server_api_key() and not _is_loopback(host):
+            raise SystemExit(
+                f'Refusing to listen on {host!r} without RR_APIKEY: without a key the engine '
+                'accepts any credential as an admin. Set RR_APIKEY, or bind to 127.0.0.1.'
+            )
+
+        # Step 3: fail any pipe/node/app version left 'private' by a killed deploy
+        try:
+            await self._recover_incomplete_deploys()
+        except Exception as exc:
+            debug(f'[oss] incomplete deploy recovery failed: {exc}')
+
+        # Step 4: the built-in apps
         try:
             await self._seed_builtin_apps()
         except Exception as exc:
-            debug(f'[oss] built-in app seeding failed: {exc}')
+            warning(f'[oss] built-in app seeding failed: {exc}')
+
+        # Step 5: the seeded nodes
+        try:
+            await self._seed_nodes()
+        except Exception as exc:
+            warning(f'[oss] seeded node seeding failed: {exc}')
+
+        # Step 6: the platform's pipelines, checked against the nodes just seeded
+        try:
+            await self._seed_pipes()
+        except Exception as exc:
+            warning(f'[oss] platform pipeline seeding failed: {exc}')
+
+    async def _recover_incomplete_deploys(self) -> None:
+        """Fail pipe/node/app versions left ``'private'`` by a killed deploy (OSS promotes every finished one to ``'ready'``)."""
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        backend = self._deployment_backend()
+        recovered = await backend.fail_incomplete_deploys(LOCAL_ORG_ID, SYSTEM_ACTOR)
+        if recovered:
+            debug(f'[oss] marked {recovered} interrupted deploy version(s) failed')
+        # A row left for later (a peer's live upload lease, a recent leaseless row, a cleanup that failed)
+        # gets another pass once it is due, so an upload whose process died inside its lease is still failed
+        if backend.recovery_recheck_at is not None and self._recovery_recheck_task is None:
+            self._recovery_recheck_task = asyncio.create_task(self._recheck_incomplete_deploys())
+
+    async def _recheck_incomplete_deploys(self) -> None:
+        """Run the incomplete-deploy recovery again each time the previous pass said a row is due."""
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        backend = self._deployment_backend()
+        try:
+            while backend.recovery_recheck_at is not None:
+                await asyncio.sleep(max(0.0, backend.recovery_recheck_at - time.time()) + _RECOVERY_RECHECK_MARGIN)
+                try:
+                    recovered = await backend.fail_incomplete_deploys(LOCAL_ORG_ID, SYSTEM_ACTOR)
+                except Exception as exc:
+                    debug(f'[oss] incomplete deploy recheck failed: {exc}')
+                    backend.recovery_recheck_at = time.time() + _RECOVERY_RECHECK_RETRY
+                    continue
+                if recovered:
+                    debug(f'[oss] marked {recovered} interrupted deploy version(s) failed on a later pass')
+        finally:
+            self._recovery_recheck_task = None
+
+    async def _seed_nodes(self) -> None:
+        """
+        Seed the seeded nodes that are absent, and version-march the changed ones.
+
+        The shared seeder decides per node (``seed_nodes.seed_manifest_node``):
+        no seed version gives version 1 with its public binding, a version that
+        matches the build is left alone, and a changed definition or folder
+        gives the next version with the public binding moved to it. A build
+        with no ``seed/nodes.json`` seeds nothing.
+        """
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        summary = await self.seed_nodes_from_manifest('local', SYSTEM_ACTOR)
+        if summary.get('error'):
+            debug(f'[oss] node seed skipped: {summary["error"]}')
+        elif summary.get('seeded') or summary.get('failed'):
+            debug(f'[oss] seeded/updated {summary.get("seeded", 0)} seeded node(s), {summary.get("failed", 0)} failed')
+
+    async def _seed_pipes(self) -> None:
+        """
+        Seed the platform's pipelines that are absent, and version-march the changed ones.
+
+        The shared seeder decides per pipeline (``seed_pipes.seed_manifest_pipe``),
+        under the org ``local``, whose developer id ``rocketride`` names them:
+        no seed version gives one with its public binding, a version that
+        matches the build is left alone, and a changed folder gives the next
+        version with the public binding moved to it. A build with no
+        ``seed/pipes.json`` seeds nothing.
+        """
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        summary = await self.seed_pipes_from_manifest('local', SYSTEM_ACTOR)
+        if summary.get('error'):
+            debug(f'[oss] pipeline seed skipped: {summary["error"]}')
+        elif summary.get('seeded') or summary.get('failed'):
+            debug(f'[oss] seeded/updated {summary.get("seeded", 0)} pipeline(s), {summary.get("failed", 0)} failed')
 
     async def _seed_builtin_apps(self) -> None:
         """
@@ -320,14 +454,15 @@ class Account(AccountBase):
             SYSTEM_ACTOR,
             bundle_digest,
             load_manifest_entries,
+            manifest_changed,
             public_serves_user_deploy,
             seed_manifest_app,
         )
 
         try:
             entries = load_manifest_entries()
-        except FileNotFoundError as exc:
-            debug(f'[oss] app seed skipped: {exc}')
+        except (OSError, ValueError) as exc:
+            warning(f'[oss] app seed skipped: {exc}')
             return
         seeded = 0
         for entry in entries:
@@ -346,9 +481,11 @@ class Account(AccountBase):
                         force = True
                     else:
                         metadata = seeds[0].get('metadata') if isinstance(seeds[0].get('metadata'), dict) else {}
-                        stored = ((metadata or {}).get('manifest') or {}).get('version')
-                        shipped = entry.get('version')
-                        version_moved = bool(shipped) and str(stored or '') != str(shipped)
+                        # The manifest trigger: the build wrote a manifest that
+                        # differs from the seeded one (a version bump, and also an
+                        # app turned free, repriced or renamed, which changes no
+                        # bundle file)
+                        manifest_moved = manifest_changed(metadata, entry)
                         # The digest trigger: an upgrade that rebuilt the
                         # bundle without bumping the manifest version must
                         # still march. No local bundle = nothing to compare
@@ -357,7 +494,7 @@ class Account(AccountBase):
                         build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
                         local = bundle_digest(str(app_id))
                         digest_changed = local is not None and build.get('bundleSha256') != local
-                        if version_moved or digest_changed:
+                        if manifest_moved or digest_changed:
                             # Neither trigger may repoint a public rung that
                             # serves someone's deliberate deploy (the same
                             # guard bundle_changed honors).
@@ -370,6 +507,64 @@ class Account(AccountBase):
                 debug(f'[oss] seed failed for {app_id}: {exc}')
         if seeded:
             debug(f'[oss] seeded/updated {seeded} built-in app(s)')
+
+    # =========================================================================
+    # DOORS — a person's teams for a run with no caller
+    # =========================================================================
+
+    async def person_teams(self, org_id: str, user_id: str) -> List[Dict[str, Any]]:
+        """
+        A person's teams in an org, as their session lists them: the standalone org's one team.
+
+        Overrides ``AccountBase.person_teams`` (which raises ``NoAccountCheck``).
+        A standalone server has one person, an org admin of its one org, so a
+        person's run with no caller may name that org's team, the same list
+        a sign-in's session carries (``_local_teams``).
+
+        Args:
+            org_id: The org of the run; only the standalone org has teams.
+            user_id: The person whose run it is (unused: there is one).
+
+        Returns:
+            The standalone org's teams for its own org id, ``[]`` for any other.
+        """
+        if org_id != LOCAL_ORG_ID:
+            return []
+        return _local_teams()
+
+    async def is_org_member(self, org_id: str, user_id: str) -> bool:
+        """
+        Whether a person is a member of an org: the standalone server's one person of its one org, nobody else.
+
+        Overrides ``AccountBase.is_org_member`` (which raises ``NoAccountCheck``).
+
+        Args:
+            org_id: The org of the run.
+            user_id: The publisher.
+
+        Returns:
+            True for :data:`LOCAL_USER_ID` in :data:`LOCAL_ORG_ID`, False for any other pair.
+        """
+        return org_id == LOCAL_ORG_ID and user_id == LOCAL_USER_ID
+
+    async def member_home_team(self, org_id: str, user_id: str) -> str:
+        """
+        A member's home team in an org now: the standalone org's one team, for its one person.
+
+        Overrides ``AccountBase.member_home_team`` (which raises ``NoAccountCheck``). The same team a sign-in's
+        session carries first in its team order (``_local_teams``).
+
+        Args:
+            org_id: The org of the run.
+            user_id: The publisher.
+
+        Returns:
+            The standalone team's id for :data:`LOCAL_USER_ID` in :data:`LOCAL_ORG_ID`, '' for any other pair.
+        """
+        if not (org_id == LOCAL_ORG_ID and user_id == LOCAL_USER_ID):
+            return ''
+        teams = _local_teams()
+        return str(teams[0]['id']) if teams else ''
 
     # =========================================================================
     # ACCOUNT MANAGEMENT  (not available in OSS)
@@ -398,7 +593,10 @@ class Account(AccountBase):
     async def update_user(self, user_id: str, display_name: str):
         self._saas_only()
 
-    async def set_dev_team(self, user_id: str, team_id: str):
+    async def set_team_order(self, user_id: str, order: List[str]):
+        self._saas_only()
+
+    async def set_home_team(self, user_id: str, team_id: str):
         self._saas_only()
 
     async def list_keys(self, user_id: str) -> List:
@@ -412,6 +610,10 @@ class Account(AccountBase):
 
     async def get_organization(self, org_id: str) -> Optional[Dict]:
         self._saas_only()
+
+    async def get_developer_id(self, org_id: str) -> Optional[str]:
+        """The fixed standalone namespace — there is one org and it is this one."""
+        return CONST_DEVELOPER_ID
 
     async def update_organization(self, org_id: str, name: str):
         self._saas_only()
@@ -467,7 +669,7 @@ class Account(AccountBase):
     # audit() is inherited from AccountBase as a no-op — OSS has no database.
 
     # resolve_db_dsn is inherited from AccountBase: env-gated broker call
-    # (ROCKETRIDE_DB_BROKER_URL/_TOKEN); raises NotImplementedError when
+    # (RR_DB_BROKER_URL/_TOKEN); raises NotImplementedError when
     # the environment is not configured — the open-source default.
 
     # =========================================================================
@@ -490,11 +692,17 @@ class Account(AccountBase):
         from ai.account.app_deploy import resolve_app_pins
 
         try:
-            # Snapshot 'public' flags live on the binding rows; the walk
-            # output does not carry them, so read both and subtract.
-            rows = await self.publish_list('local', 'app', [{'type': 'public', 'id': ''}])
-            hidden = {r.get('appId') for r in rows if (r.get('snapshot') or {}).get('public', True) is False}
-            entries = [e for e in await resolve_app_pins('local', None, []) if e.get('id') not in hidden]
+            # Snapshot 'public' flags live on the binding rows; fetch once for
+            # both the hidden filter and the pin walk.
+            audiences = [{'type': 'public', 'id': ''}, {'type': 'org', 'id': 'local'}]
+            rows = await self.publish_list('local', 'app', audiences)
+            hidden = {
+                r.get('appId')
+                for r in rows
+                if (r.get('audience') or {}).get('type') == 'public'
+                and (r.get('snapshot') or {}).get('public', True) is False
+            }
+            entries = [e for e in await resolve_app_pins('local', None, [], rows=rows) if e.get('id') not in hidden]
         except Exception as exc:
             debug(f'[oss] public app resolution failed: {exc}')
             entries = []
@@ -506,7 +714,8 @@ class Account(AccountBase):
 
         Registry-only: the SAME single scope walk as the login assembly —
         built-ins are seeded rows, so there is no static merge and the two
-        paths can never disagree.
+        paths can never disagree. Raises ``InventoryUnavailableError`` when
+        the registry did not answer (callers decorate without seeding).
 
         Args:
             user_id:       Internal user ID (always 'local' in OSS).
@@ -518,18 +727,20 @@ class Account(AccountBase):
         return await self._assemble_apps()
 
     # =========================================================================
-    # HANDLE ACCOUNT — env-only support for OSS
+    # HANDLE ACCOUNT — the commands OSS answers
     # =========================================================================
 
     async def handle_account(self, conn, request):
         """
-        Handle ``rrext_account_me`` for env subcommands only.
+        Refuse the stored-environment subcommands and answer the empty publication breakdown.
 
-        OSS supports ``get_env`` (the ROCKETRIDE_* names in os.environ, values
-        masked) and ``update_env`` (merges into os.environ and the .env file: a
-        value is set, None deletes, the mask keeps what is stored). ``set_env``
-        is the same merge, for clients that predate ``update_env``.
-        All other account commands raise NotImplementedError.
+        ``get_env``, ``set_env``, ``update_env`` and ``env_keys`` on
+        ``rrext_account_me``, ``rrext_account_teams`` and ``rrext_account_org``
+        answer an error carrying ``STORED_ENV_REMOVED``: nothing reads stored
+        variables, so none is read, written or listed.
+        ``rrext_account_billing`` ``usage_by_publication`` answers the base's
+        empty breakdown (no ledger standalone). All other account commands
+        raise NotImplementedError.
 
         Args:
             conn:    TaskConn instance.
@@ -539,92 +750,13 @@ class Account(AccountBase):
         args = request.get('arguments', {})
         sub = args.get('subcommand', '')
 
-        if command == 'rrext_account_me':
-            if sub == 'get_env':
-                env = {k: ENV_MASK for k in os.environ if k.startswith('ROCKETRIDE_')}
-                return conn.build_response(request, body={'env': env})
+        if command in _STORED_ENV_COMMANDS and sub in _STORED_ENV_SUBCOMMANDS:
+            return conn.build_error(request, STORED_ENV_REMOVED)
 
-            # The SDKs send update_env, which a server with the old full-replacement
-            # set_env refuses as unknown instead of wiping what it was not sent
-            if sub in ('set_env', 'update_env'):
-                changes, error = _env_changes(args)
-                if error:
-                    return conn.build_error(request, error)
-                env, error = _merged_env(changes, os.name == 'nt')
-                if error:
-                    return conn.build_error(request, error)
-
-                # Step 1: Persist to the .env file first, so a file that cannot be
-                # read or written leaves memory as it was. Use sys.executable
-                # (engine.exe path) — must match the load_dotenv path in server.py.
-                import sys
-
-                exec_dir = os.path.dirname(sys.executable)
-                try:
-                    self._write_env_file(os.path.join(exec_dir, '.env'), env)
-                except (OSError, UnicodeError) as e:
-                    return conn.build_error(request, f'The .env file could not be updated ({e}); nothing was saved.')
-
-                # Step 2: Replace the ROCKETRIDE_* keys in os.environ, so deleted
-                # keys don't linger and get_env reflects the change without a restart.
-                for k in [k for k in os.environ if k.startswith('ROCKETRIDE_')]:
-                    del os.environ[k]
-                os.environ.update(env)
-                return conn.build_response(request, body={'updated': True})
-
-            if sub == 'env_keys':
-                keys = sorted(k for k in os.environ if k.startswith('ROCKETRIDE_'))
-                return conn.build_response(request, body={'keys': keys})
+        # Served by publication answers its local shape: OSS keeps no ledger,
+        # so the breakdown is the base's empty list, never an edition error
+        if command == 'rrext_account_billing' and sub == 'usage_by_publication':
+            rows = await self.get_usage_by_publication(args.get('orgId', ''))
+            return conn.build_response(request, body={'usage': rows})
 
         raise NotImplementedError('Account management requires SaaS mode')
-
-    @staticmethod
-    def _write_env_file(path: str, env: Dict[str, str]) -> None:
-        """
-        Merge ROCKETRIDE_* entries into a .env file.
-
-        Preserves non-ROCKETRIDE lines and comments. Replaces existing
-        ROCKETRIDE_* lines and appends new ones.
-
-        Args:
-            path: Absolute path to the .env file.
-            env:  Key-value dict to write.
-        """
-        lines: List[str] = []
-        written_keys: set = set()
-        try:
-            with open(path, 'r', encoding='utf-8') as f:
-                for line in f:
-                    stripped = line.strip()
-                    if stripped and not stripped.startswith('#') and '=' in stripped:
-                        key = stripped.split('=', 1)[0].strip()
-                        if key.startswith('ROCKETRIDE_'):
-                            if key in env:
-                                lines.append(_env_line(key, env[key]))
-                                written_keys.add(key)
-                            continue
-                    lines.append(line)
-        except FileNotFoundError:
-            pass
-
-        for k, v in sorted(env.items()):
-            if k not in written_keys:
-                lines.append(_env_line(k, v))
-
-        # A symlinked .env is swapped at its target, so the link survives
-        path = os.path.realpath(path)
-
-        # Written whole to a temporary file, then swapped in: a failed write
-        # leaves the old .env as it was
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.env.')
-        try:
-            with open(fd, 'w', encoding='utf-8') as f:
-                f.writelines(lines)
-            if os.path.exists(path):
-                os.chmod(tmp, os.stat(path).st_mode & 0o777)
-            os.replace(tmp, path)
-        except BaseException:
-            os.unlink(tmp)
-            raise
-
-    # generate_token is inherited from AccountBase.

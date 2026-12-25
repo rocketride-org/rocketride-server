@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,101 +24,139 @@
 """
 GoHighLevel tool node - global (shared) state.
 
-Reads the sub-account Private Integration Token, the location id it is scoped to,
-the read-only flag, the published tool groups, and the raw-request switch from config.
+Holds the control's session on the node's GoHighLevel connection and the location id
+the connection's token is scoped to (a field of the connection's). The read-only flag, the
+published tool groups (message sending among them) and the raw-request switch are the
+node's configuration too, read here once, so a call cannot widen what the token may do.
 """
 
 from __future__ import annotations
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+from typing import Any
 
-from .tool_groups import DEFAULT_GROUPS, normalize_groups, unknown_groups
+from rocketlib import IGlobalBase
 
-#: Every Private Integration Token observed so far carries this prefix. It is not a
-#: documented guarantee, so a token without it is warned about and still used.
-TOKEN_PREFIX = 'pit-'
+from .tool_groups import normalize_groups, unknown_groups
+
+#: GoHighLevel's v2 API
+GOHIGHLEVEL_API = 'https://services.leadconnectorhq.com'
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_gohighlevel."""
+    """Global state for tool_gohighlevel: the session on the token of the node's ``gohighlevel`` connection."""
 
-    token: str = ''
+    #: The control's ``requests`` session, carrying the connection's Private Integration Token.
+    session: Any = None
+
+    #: GoHighLevel's API, under which every path is addressed.
+    base_url: str = ''
+
+    #: The sub-account every tool addresses: the location id of the node's connection.
     location_id: str = ''
-    read_only: bool = False
-    tool_groups: frozenset = DEFAULT_GROUPS
-    allow_raw_request: bool = True
+
+    #: Whether every call is refused writes and sees no write tool (the node's setting)
+    read_only: bool = True
+
+    #: The tool groups every call publishes, message_sending among them (the node's setting)
+    tool_groups: frozenset = frozenset()
+
+    #: Whether every call publishes the raw ``request`` tool (the node's setting)
+    allow_raw_request: bool = False
 
     def beginGlobal(self) -> None:
-        """Read the node config and fail early when the node cannot reach an account.
+        """Read the tool surface, then the location id and token of the node's connection, and build the control's session.
+
+        The location id is the connection's, as its token is (the token is opaque, so the
+        location cannot be derived from it, and without a location id GoHighLevel answers
+        403 with a message that blames the token). The write gate, the tool groups and the
+        raw-request switch are the node's settings, not a call's, so no call can widen them.
 
         Raises:
-            Exception: If the token or the location id is missing. Both are required:
-                the token is opaque, so the location cannot be derived from it, and
-                without a location id GoHighLevel answers 403 with a message that
-                blames the token rather than the missing parameter.
-            ValueError: If ``toolGroups`` is configured but names no group this node
-                implements. Falling back to the defaults there would publish more
-                tools than the operator asked for; see ``normalize_groups``.
+            Exception: If the connection's location id is blank after stripping, or the tool
+                groups are not a list of groups this node implements.
         """
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
-
         from depends import load_depends
 
         load_depends(__file__)
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        self.token = str((cfg.get('privateIntegrationToken') or '')).strip()
-        self.location_id = str((cfg.get('locationId') or '')).strip()
-        self.read_only = bool(cfg.get('readOnly', False))
-        self.tool_groups = normalize_groups(cfg.get('toolGroups'))
-        self.allow_raw_request = bool(cfg.get('allowRawRequest', True))
+        config = self.config
 
-        # A wholly unknown toolGroups value raised in normalize_groups above. A partially
-        # unknown one narrows to the names that matched, which is what the operator asked
-        # for minus the typo, so it runs, but the dropped names go to the job log: the
-        # editor warning in validateConfig is invisible to a deployed pipeline.
-        dropped = unknown_groups(cfg.get('toolGroups'))
-        if dropped:
-            warning(
-                f'tool_gohighlevel: ignoring unknown tool group(s): {", ".join(dropped)}. '
-                f'Publishing: {", ".join(sorted(self.tool_groups))}'
+        # The write gate, the tool groups and the raw-request switch are the node's settings: a call
+        # cannot widen them (_call_switches says what an absent value reads as)
+        self.read_only, self.allow_raw_request = self._call_switches(config)
+        self.tool_groups = self._tool_groups(config.get('toolGroups'))
+
+        creds = self.server.credentials('gohighlevel')
+        location_id = str(creds.fields.get('locationId') or '').strip()
+        if not location_id:
+            raise Exception(
+                "tool_gohighlevel: the connection has no location id (the sub-account the connection's token is scoped to)"
             )
+        self.location_id = location_id
+        self.base_url = GOHIGHLEVEL_API
+        # deferred: an engine-path import; the session this caller shares keeps no cookies, inside
+        # a redirect chain as well as across its calls
+        from ai.common.utils import no_cookie_session
 
-        if not self.token:
-            raise Exception('tool_gohighlevel: privateIntegrationToken is required')
-        if not self.location_id:
-            raise Exception('tool_gohighlevel: locationId is required (the sub-account this token is scoped to)')
+        # The session reads nothing from the environment (no_cookie_session): a .netrc entry would replace the
+        # connection's token, and the address the key goes to and the roots it trusts are the node's, its
+        # connection's and the operator's outbound setting alone
+        self.session = no_cookie_session()
+        self.session.headers['Authorization'] = f'Bearer {creds.fields["apikey"]}'
 
-    def validateConfig(self) -> None:
-        """Surface config problems in the editor without starting the backend."""
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            token = str((cfg.get('privateIntegrationToken') or '')).strip()
-            if not token:
-                warning('privateIntegrationToken is required')
-            elif not token.startswith(TOKEN_PREFIX):
-                warning(
-                    'privateIntegrationToken does not start with "pit-": agency tokens, OAuth access tokens '
-                    'and v1 API keys are not accepted by this node'
-                )
-            if not str((cfg.get('locationId') or '')).strip():
-                warning('locationId is required (the sub-account this Private Integration Token is scoped to)')
-            unknown = unknown_groups(cfg.get('toolGroups'))
-            if unknown:
-                warning(f'unknown tool group(s): {", ".join(unknown)}')
-            try:
-                normalize_groups(cfg.get('toolGroups'))
-            except ValueError:
-                warning('toolGroups matches no known group, so the pipeline will fail to start')
-        except Exception as e:
-            warning(str(e))
+    @staticmethod
+    def _call_switches(config) -> tuple:
+        """The write gate and the raw-request switch, from the control's configuration.
+
+        At start the configuration is the resolved view, which gives a switch the stored config
+        leaves absent or None the schema's default: ``readOnly`` false (writes on) and
+        ``allowRawRequest`` true (the raw tool published). Writes are off for anything but
+        exactly false, and the raw tool is on only for exactly true, so a non-boolean value
+        keeps each closed, as does an absent or None one for a direct caller that passes a
+        plain mapping.
+
+        Args:
+            config: The control's configuration (the resolved view at start).
+
+        Returns:
+            ``(read_only, allow_raw_request)``.
+        """
+        return config.get('readOnly') is not False, config.get('allowRawRequest') is True
+
+    @staticmethod
+    def _tool_groups(raw) -> frozenset:
+        """The tool groups the node publishes, from its ``toolGroups`` setting.
+
+        At start an absent or None setting reads as the schema's default, the empty list, which is the
+        default set, as an empty one is. Anything else must be a list of groups this node implements
+        (or ``all``); a value that is not fails the start with a sentence that names the setting,
+        never its value.
+
+        Args:
+            raw: The configured ``toolGroups`` value.
+
+        Returns:
+            The set of group names every call publishes.
+        Raises:
+            Exception: If the value is not a list of names, or names a group this node does not implement.
+        """
+        refused = 'tool_gohighlevel: toolGroups must list tool groups this node implements, or "all"'
+        if raw is None:
+            return normalize_groups(None)
+        # A blank entry is no group this node implements: refused, as Pipedrive refuses it, never read as absent
+        if not isinstance(raw, (list, tuple)) or not all(isinstance(name, str) and name.strip() for name in raw):
+            raise Exception(refused)
+        if unknown_groups(raw):
+            raise Exception(refused)
+        return normalize_groups(raw)
 
     def endGlobal(self) -> None:
-        """Release shared state, wiping the credential."""
-        self.token = ''
+        """Close the control's session and let it go."""
+        session, self.session = self.session, None
+        self.base_url = ''
         self.location_id = ''
-        self.read_only = False
-        self.tool_groups = DEFAULT_GROUPS
-        self.allow_raw_request = True
+        self.read_only = True
+        self.tool_groups = frozenset()
+        self.allow_raw_request = False
+        if session is not None:
+            session.close()

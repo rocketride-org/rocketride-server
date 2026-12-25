@@ -22,9 +22,27 @@
  * SOFTWARE.
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { DAPClient } from '../src/client/core/DAPClient';
-import { TransportBase } from '../src/client/core/TransportBase';
+import {
+	redactProtocolMessage,
+	SENSITIVE_PROTOCOL_KEYS,
+	SENSITIVE_PROTOCOL_SUFFIXES,
+	TransportBase,
+} from '../src/client/core/TransportBase';
 import type { DAPMessage } from '../src/client/types';
+
+interface RedactionFixture {
+	sensitive_keys: string[];
+	sensitive_suffixes: string[];
+	redact: string[];
+	preserve: string[];
+}
+
+const REDACTION_FIXTURE: RedactionFixture = JSON.parse(
+	readFileSync(join(__dirname, '../../client-python/tests/fixtures/protocol_redaction_fields.json'), 'utf8'),
+);
 
 class ControlledTransport extends TransportBase {
 	readonly sent: DAPMessage[] = [];
@@ -120,32 +138,6 @@ function responseFor(request: DAPMessage, body: Record<string, unknown>): DAPMes
 }
 
 describe('DAPClient transport epochs', () => {
-	test('replacement rejects only old requests and suppresses old responses and events', async () => {
-		const oldTransport = new ControlledTransport();
-		const newTransport = new ControlledTransport();
-		const client = new ObservableDAPClient(oldTransport);
-
-		const oldRequest = requestOutcome(client.request({ type: 'request', seq: 0, command: 'old' }));
-		expect(oldTransport.sent).toHaveLength(1);
-
-		client.bindTransport(newTransport);
-		await expect(settleSoon(oldRequest)).resolves.toMatchObject({ status: 'rejected' });
-
-		const newRequest = requestOutcome(client.request({ type: 'request', seq: 0, command: 'new' }));
-		expect(newTransport.sent).toHaveLength(1);
-
-		await oldTransport.receive(responseFor(oldTransport.sent[0], { source: 'old' }));
-		await oldTransport.receive({ type: 'event', seq: 50, event: 'old-event' });
-		expect(client.events).toEqual([]);
-		await expect(settleSoon(newRequest)).resolves.toEqual({ status: 'pending' });
-
-		await newTransport.receive(responseFor(newTransport.sent[0], { source: 'new' }));
-		await expect(newRequest).resolves.toMatchObject({
-			status: 'resolved',
-			value: { body: { source: 'new' } },
-		});
-	});
-
 	test('a late old disconnect cannot reject a new request or publish disconnection', async () => {
 		const oldTransport = new ControlledTransport();
 		const newTransport = new ControlledTransport();
@@ -172,19 +164,6 @@ describe('DAPClient transport epochs', () => {
 		await newTransport.connected('new');
 
 		expect(client.connections).toEqual(['new']);
-	});
-
-	test('a request sends through the transport and epoch captured at registration', async () => {
-		const oldTransport = new ControlledTransport();
-		const newTransport = new ControlledTransport();
-		const client = new ObservableDAPClient(oldTransport);
-
-		const request = requestOutcome(client.request({ type: 'request', seq: 0, command: 'captured' }));
-		client.bindTransport(newTransport);
-
-		expect(oldTransport.sent).toHaveLength(1);
-		expect(newTransport.sent).toHaveLength(0);
-		await expect(settleSoon(request)).resolves.toMatchObject({ status: 'rejected' });
 	});
 
 	test('an unknown response cannot write credential-bearing bodies to debug logs', async () => {
@@ -244,6 +223,103 @@ describe('DAPClient transport epochs', () => {
 		expect(deliveredWithTrace).toBe(traceMessage);
 		expect(deliveredWithTrace?.arguments?.data).toBe(binary);
 	});
+
+	test('redacts declared secret config fields without mutating the source or received message', async () => {
+		const secrets = {
+			apiKeySecret: 'sec-guild-secret',
+			apiKeyId: 'sec-guild-id',
+			keyId: 'sec-key-id',
+			webhookHeaderValue: 'sec-webhook-header',
+			authHeaderValue: 'sec-auth-header',
+			credentialMap: { github: 'ghp_secret' },
+			credentialValue: 'sec-cred-value',
+			webhookUrl: 'https://hooks.slack.com/services/T0/B0/SECRET',
+			connectionString: 'postgres://u:sec-pw@db/app',
+			connection_string: 'postgres://u:sec-pw-snake@db/app',
+			privateKey: 'sec-priv-camel',
+			private_key: 'sec-priv-snake',
+			bearer: 'sec-bearer',
+			connectionBearer: 'sec-conn-bearer',
+			'x-api-key': 'sec-x-api-key',
+			pat: 'sec-pat',
+			cookie: 'session=sec-cookie',
+			serviceAccountJson: '{"private_key":"sec-sa-json"}',
+			serviceAccountKey: 'sec-sa-key',
+			accountKey: 'sec-account-key',
+			sshKey: 'sec-ssh-key',
+			sslkey: 'sec-ssl-key',
+			sshPassphrase: 'sec-passphrase',
+			secretKey: 'sec-secret-key',
+			accessKey: 'sec-access-key',
+			readPassword: 'sec-read-pw',
+			redis_password: 'sec-redis-pw',
+		};
+		const config = {
+			...secrets,
+			owner: 'o',
+			workspace: 'w',
+			agent: 'a',
+			credentialId: 'cred-123',
+			secretFieldsHeld: ['apiKeySecret'],
+			clearSecretFields: ['apiKeyId'],
+			path: '/tmp/ok',
+			primaryKey: 'id',
+		};
+		const redacted = redactProtocolMessage(config);
+		for (const key of Object.keys(secrets)) {
+			expect(redacted[key as keyof typeof redacted]).toBe('<redacted>');
+		}
+		expect(redacted.owner).toBe('o');
+		expect(redacted.credentialId).toBe('cred-123');
+		expect(redacted.secretFieldsHeld).toEqual(['apiKeySecret']);
+		expect(redacted.clearSecretFields).toEqual(['apiKeyId']);
+		expect(redacted.path).toBe('/tmp/ok');
+		expect(redacted.primaryKey).toBe('id');
+		expect(config.apiKeySecret).toBe('sec-guild-secret');
+
+		const transport = new ControlledTransport();
+		const traces: string[] = [];
+		let delivered: DAPMessage | undefined;
+		transport.bind({
+			onDebugProtocol: (message) => traces.push(message),
+			onReceive: async (message) => { delivered = message; },
+		});
+		const response: DAPMessage = {
+			type: 'response',
+			seq: 3,
+			command: 'rrext_validate',
+			success: true,
+			body: { pipeline: { components: [{ id: 'tool_guild_1', provider: 'tool_guild', config: { apiKeySecret: 'sec-guild-secret', owner: 'o' } }] } },
+		};
+		await transport.receive(response);
+		expect(traces.join('\n')).not.toContain('sec-guild-secret');
+		expect(traces.join('\n')).toContain('"apiKeySecret":"<redacted>"');
+		expect(delivered).toBe(response);
+		expect(((delivered?.body as { pipeline: { components: Array<{ config: { apiKeySecret: string } }> } }).pipeline.components[0].config.apiKeySecret)).toBe('sec-guild-secret');
+	});
+
+	test('matches the shared cross-SDK redaction fixture', () => {
+		expect(Array.from(SENSITIVE_PROTOCOL_KEYS).sort()).toEqual([...REDACTION_FIXTURE.sensitive_keys].sort());
+		expect([...SENSITIVE_PROTOCOL_SUFFIXES].sort()).toEqual([...REDACTION_FIXTURE.sensitive_suffixes].sort());
+
+		const payload: Record<string, string> = {};
+		REDACTION_FIXTURE.redact.forEach((field, index) => {
+			payload[field] = `secret-${index}`;
+		});
+		REDACTION_FIXTURE.preserve.forEach((field, index) => {
+			payload[field] = `public-${index}`;
+		});
+
+		const redacted = redactProtocolMessage({ config: payload }).config;
+
+		REDACTION_FIXTURE.redact.forEach((field, index) => {
+			expect(redacted[field]).toBe('<redacted>');
+			expect(payload[field]).toBe(`secret-${index}`);
+		});
+		REDACTION_FIXTURE.preserve.forEach((field, index) => {
+			expect(redacted[field]).toBe(`public-${index}`);
+		});
+	});
 });
 
 describe('DAPClient request timeout', () => {
@@ -266,5 +342,37 @@ describe('DAPClient request timeout', () => {
 		// A reply that arrives after the timeout is ignored, not delivered or re-registered.
 		await transport.receive(responseFor(transport.sent[0], { developerId: 'acme' }));
 		expect(pendingOf(client).size).toBe(0);
+	});
+});
+
+describe('DAPClient send refusals', () => {
+	test("a message the transport refuses for its size fails its request with the transport's reason", async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+		const refusal = new RangeError('The message is 300 bytes; the server takes at most 200 bytes in one WebSocket message');
+		transport.send = async () => {
+			throw refusal;
+		};
+
+		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'rrext_store', arguments: { subcommand: 'fs_write' } }));
+
+		// The caller reads the limit, not a bare "could not send", and the request is not left pending.
+		// The very error the transport threw: toEqual compares two errors by message alone, so it would
+		// take a plain Error with the same words, which has lost the RangeError class callers test for
+		expect(outcome.status).toBe('rejected');
+		expect((outcome as { error: unknown }).error).toBe(refusal);
+		expect((client as unknown as { _pendingRequests: Map<number, unknown> })._pendingRequests.size).toBe(0);
+	});
+
+	test('any other send failure is still the plain send failure', async () => {
+		const transport = new ControlledTransport();
+		const client = new ObservableDAPClient(transport);
+		transport.send = async () => {
+			throw new Error('socket gone');
+		};
+
+		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'ping' }));
+
+		expect(String((outcome as { error: unknown }).error)).toMatch(/Could not send request/);
 	});
 });

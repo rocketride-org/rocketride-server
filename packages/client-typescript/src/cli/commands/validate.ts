@@ -47,6 +47,7 @@ import * as glob from 'glob';
 import { Command } from 'commander';
 import { addConnectionOptions, connectClient, runCliCommand } from '../common';
 import { Output } from '../output';
+import { refuseUnsafeIntegers } from '../../client/json-integers';
 
 /** One file's validation outcome. `processed` = the server returned a verdict. */
 export interface FileValidationResult {
@@ -55,6 +56,8 @@ export interface FileValidationResult {
 	errors: unknown[];
 	warnings: unknown[];
 	processed: boolean;
+	/** The server's `credentials` entries: one per node that needs a connection now (printed, never in the JSON report). */
+	credentials?: unknown[];
 }
 
 /** One file's load outcome: a parsed config, or the per-file error text. */
@@ -110,16 +113,21 @@ export function loadPipelineFile(file: string): ValidateFileLoad {
 		return { file, error: `File not found: ${file}` };
 	}
 
-	let content: string;
+	let raw: Buffer;
 	try {
-		content = fs.readFileSync(file, 'utf-8');
+		raw = fs.readFileSync(file);
 	} catch (error) {
 		return { file, error: `Cannot read ${file}: ${error instanceof Error ? error.message : error}` };
 	}
 
 	let parsed: unknown;
 	try {
+		const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
 		parsed = JSON.parse(content);
+		// A number JSON.parse cannot read back as written (1e400 becomes Infinity and is sent as null,
+		// 1e-400 becomes 0, a long integer is rounded) is refused here, as the Python CLI refuses
+		// the first two, rather than validating a pipeline other than the file's
+		refuseUnsafeIntegers(content, 'the file');
 	} catch (error) {
 		return { file, error: `Invalid JSON in ${file}: ${error instanceof Error ? error.message : error}` };
 	}
@@ -152,6 +160,19 @@ export function formatValidationIssue(issue: unknown): string {
 		return record.id ? `${message} (${record.id})` : message;
 	}
 	return String(issue);
+}
+
+/**
+ * Render one node's connection verdict as a display line: its node and the
+ * server's sentence saying why it cannot run on the connection it names.
+ *
+ * @param entry - One `credentials` entry of a validation (a `CredentialBinding`), or anything else.
+ * @returns `<node>: <message>`, or undefined for an entry with no sentence (a node whose connection serves it).
+ */
+export function formatConnectionIssue(entry: unknown): string | undefined {
+	if (!entry || typeof entry !== 'object') return undefined;
+	const { node, message } = entry as Record<string, unknown>;
+	return typeof node === 'string' && typeof message === 'string' && message ? `${node}: ${message}` : undefined;
 }
 
 /**
@@ -210,7 +231,7 @@ export async function executeValidate(
 		try {
 			client = await connectClient(options);
 		} catch (err) {
-			console.error(`Error: Failed to connect to ${options.uri ?? 'server'}: ${err instanceof Error ? err.message : err}`);
+			if (!Output.silenced) console.error(`Error: Failed to connect to ${options.uri ?? 'server'}: ${err instanceof Error ? err.message : err}`);
 			return 2;
 		}
 	}
@@ -226,7 +247,8 @@ export async function executeValidate(
 			const result = await client!.validate({ pipeline: entry.config, source: options.source });
 			const errors = Array.isArray(result.errors) ? result.errors : [];
 			const warnings = Array.isArray(result.warnings) ? result.warnings : [];
-			results.push({ file: entry.file, valid: errors.length === 0, errors, warnings, processed: true });
+			const credentials = Array.isArray(result.credentials) ? result.credentials : [];
+			results.push({ file: entry.file, valid: errors.length === 0, errors, warnings, processed: true, credentials });
 		} catch (err) {
 			// The server rejected the request for this file — reported
 			// per-file, but it does NOT count as processed.
@@ -244,6 +266,11 @@ export async function executeValidate(
 		}
 		for (const issue of entry.warnings) {
 			out.line(`    warning: ${formatValidationIssue(issue)}`);
+		}
+		// Which node needs which connection: each node whose connection does not serve it, by its sentence
+		for (const binding of entry.credentials ?? []) {
+			const line = formatConnectionIssue(binding);
+			if (line) out.line(`    connection: ${line}`);
 		}
 	}
 	out.line('');
@@ -273,14 +300,9 @@ export function registerValidateCommands(program: Command): void {
 				'     (no file received a server validation verdict)',
 		)
 		.action(async (files: string[], options) => {
-			await runCliCommand(options, (out) => executeValidate(files, options, out));
+			// The files it reads, globs expanded, are the inputs a --json=FILE must not name
+			await runCliCommand(options, expandFilePatterns(files), (out) => executeValidate(files, options, out));
 		});
-
-	// Usage errors (e.g. missing <files...>) must exit with code 2 — commander's
-	// default would be 1, which the CI contract reserves for "invalid pipeline".
-	validateCmd.exitOverride((err) => {
-		process.exit(err.exitCode === 0 ? 0 : 2);
-	});
 
 	addConnectionOptions(validateCmd);
 }

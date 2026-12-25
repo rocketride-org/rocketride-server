@@ -47,13 +47,15 @@ from ai.account.app_build import (
     AppBuildWorker,
     BuildFailure,
     BuildInfraFailure,
+    _bundle_argv,
     _drift_of,
     _emit_config,
     _lockfile_importer_pins,
     _patched_workspace_yaml,
     _safe_asset_rel,
 )
-from ai.account.store import Store
+from ai.account.store import StorageNotFoundError, Store
+from ai.account.store_providers.memory import MemoryStore
 
 # =============================================================================
 # WORKSPACE YAML SURGERY — the ONE deliberate edit + the alias guard
@@ -137,11 +139,39 @@ def test_canonical_config_keeps_rsbuild_public_dir_copy(tmp_path):
     config ever sets ``publicDir`` / ``copy`` or relocates the dist root, those
     snapshots silently stop reaching the store and the pages vanish.
     """
-    config_path = _emit_config(str(tmp_path / '.build'), str(tmp_path / 'app'), str(tmp_path / '.out'), 'acme_x')
+    out_dir = str(tmp_path / '.out')
+    config_path = _emit_config(str(tmp_path / '.build'), str(tmp_path / 'app'), out_dir, 'acme_x')
     text = open(config_path, encoding='utf-8').read()
-    # Blank the interpolated (json.dumps) path strings so only config KEYS are matched.
-    text = re.sub(r'"(?:[^"\\]|\\.)*"', '""', text)
-    assert not re.search(r'(?:^|[{,])\s*(?:publicDir|copy|copyOnBuild|server)\s*:', text, re.MULTILINE)
+    # The dist root is the harvest tree, exactly.
+    roots = re.findall(r'distPath:\s*\{\s*root:\s*("(?:[^"\\]|\\.)*")\s*\}', text)
+    assert [json.loads(root) for root in roots] == [out_dir]
+
+    def copy_keys(source):
+        # Blank the string VALUES (the interpolated json.dumps paths), so only
+        # config keys are matched, quoted or not.
+        source = re.sub(r'(:\s*)"(?:[^"\\]|\\.)*"', r'\1""', source)
+        return re.search(r'(?:^|[{,])\s*(["\']?)(?:publicDir|copy|copyOnBuild|server)\1\s*:', source, re.MULTILINE)
+
+    assert not copy_keys(text)
+    # A quoted key is a key too.
+    assert copy_keys('  "server": {"publicDir": false},') and copy_keys("  'copy': [],")
+
+
+def test_bundle_command_disables_env_file_loading(tmp_path):
+    """The rsbuild CLI loads .env, .env.local, .env.<mode> and .env.<mode>.local
+    by default and folds PUBLIC_* keys into the bundle; the bundle command turns
+    that off with the CLI's own ``--no-env`` switch, and the generated
+    config never re-points the env load (no envDir / loadEnv key).
+    """
+    config_path = _emit_config(str(tmp_path / '.build'), str(tmp_path / 'app'), str(tmp_path / '.out'), 'acme_x')
+    argv = _bundle_argv('node', 'rsbuild.js', config_path)
+    assert argv[:3] == ['node', 'rsbuild.js', 'build']
+    assert '--no-env' in argv
+    assert argv[argv.index('--config') + 1] == config_path
+    # Nothing re-enables or re-points the load.
+    assert not any(a.startswith(('--env-dir', '--env-mode')) for a in argv)
+    text = open(config_path, encoding='utf-8').read()
+    assert 'envDir' not in text and 'loadEnv' not in text
 
 
 # =============================================================================
@@ -335,18 +365,22 @@ class _FakeExec:
     def __init__(self):
         self.calls: List[Dict[str, Any]] = []
         self.install_hook = None  # optional callable(cwd) run at install
+        self.install_exit = 0
         self.typecheck_exit = 0
         self.typecheck_out = ''
+        self.bundle_exit = 0
 
     async def __call__(self, argv: List[str], cwd: str, timeout: int, on_line=None) -> 'tuple[int, str]':
         self.calls.append({'argv': list(argv), 'cwd': cwd, 'timeout': timeout})
         if 'install' in argv:
             if self.install_hook:
                 self.install_hook(cwd)
-            return 0, 'install ok'
+            return self.install_exit, '' if self.install_exit < 0 else 'install ok'
         if any('tsc' in str(a) for a in argv):
-            return self.typecheck_exit, self.typecheck_out or 'typecheck ok'
+            return self.typecheck_exit, self.typecheck_out or ('' if self.typecheck_exit < 0 else 'typecheck ok')
         if 'build' in argv:
+            if self.bundle_exit < 0:
+                return self.bundle_exit, 'Rsbuild v2.0.15\n'
             # The bundler writes the out tree: --config <jobdir>/.build/... ->
             # the out dir is the jobdir's .out (the emitted config's distPath).
             config = argv[argv.index('--config') + 1]
@@ -416,6 +450,9 @@ async def test_job_builds_end_to_end(monkeypatch, build_store, toolchain):
         assert flag in install['argv']
     assert '--prod' not in install['argv']
     assert install['argv'][install['argv'].index('--filter') + 1] == './apps/brandy-ui'
+    # The bundle never loads a .env file.
+    bundle = next(c for c in fake.calls if 'build' in c['argv'])
+    assert '--no-env' in bundle['argv']
 
     # The materialized workspace: forced overrides, placed tgzs, inert postcss,
     # and the canonical config OUTSIDE the app dir with the moduleId literal.
@@ -554,6 +591,38 @@ async def test_job_infra_failure_requeues_then_exhausts(monkeypatch, build_store
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('phase', ('install', 'typecheck', 'bundle'))
+async def test_job_signal_killed_tool_requeues_then_fails_reasoned(monkeypatch, build_store, toolchain, phase):
+    """A signal-killed toolchain process (negative exit code, e.g. OOM SIGKILL)
+    is a platform failure: requeued while attempts remain, then failed with the
+    signal named in build.log rather than blamed on the user's code.
+    """
+    import signal
+
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    setattr(fake, f'{phase}_exit', -signal.SIGKILL if os.name != 'nt' else -9)
+    monkeypatch.setattr(app_build, '_exec', fake)
+    worker = AppBuildWorker(server=None)
+
+    for _ in range(app_build._MAX_ATTEMPTS - 1):
+        assert await worker._run_job('org1', 'acme.brandy', 1) is True
+        assert (rail.stamps[-1]['status'], rail.stamps[-1]['phase']) == ('queued', phase)
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False
+    final = rail.stamps[-1]
+    assert (final['status'], final['phase'], final['attempt']) == ('failed', phase, app_build._MAX_ATTEMPTS)
+    assert 'errors' not in final
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    log_text = (home / 'build.log').read_text(encoding='utf-8')
+    assert 'signal 9' in log_text and 'exit -9' in log_text
+    if os.name != 'nt':
+        assert 'SIGKILL' in log_text
+    assert 'no output captured' not in log_text
+
+
+@pytest.mark.asyncio
 async def test_job_unexpected_exception_never_strands_building(monkeypatch, build_store, toolchain):
     """An UNEXPECTED error (not a Build*Failure) rides the infra path —
     requeued while attempts remain, then a reasoned 'failed'. A row must
@@ -608,6 +677,150 @@ async def test_job_rejects_unsafe_zip_entry_at_materialize(monkeypatch, build_st
     assert 'unsafe path' in (home / 'build.log').read_text(encoding='utf-8')
     # Nothing escaped: no evil.txt anywhere under the scratch root.
     assert not list(toolchain['scratch'].rglob('evil.txt'))
+
+
+@pytest.mark.asyncio
+async def test_job_refuses_a_retained_zip_carrying_a_env_file(monkeypatch, build_store, toolchain):
+    """A transport zip retained before the deploy door refused .env files
+    fails the build at 'materialize' by the same rule, naming the
+    entry, and the env file never reaches the scratch workspace.
+    """
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as archive:
+        archive.writestr('package.json', '{"name": "x", "private": true}')
+        archive.writestr('apps/brandy-ui/.env.production', 'OPENAI_API_KEY=sk-secret')
+    rail = _FakeRail(buf.getvalue(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    monkeypatch.setattr(app_build, '_exec', _FakeExec())
+
+    worker = AppBuildWorker(server=None)
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False  # user-flavored: no requeue
+    final = rail.stamps[-1]
+    assert (final['status'], final['phase']) == ('failed', 'materialize')
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    log = (home / 'build.log').read_text(encoding='utf-8')
+    assert 'apps/brandy-ui/.env.production is a .env file' in log
+    assert 'sk-secret' not in log
+    assert not list(toolchain['scratch'].rglob('.env.production'))
+
+
+@pytest.mark.asyncio
+async def test_job_refuses_a_retained_zip_carrying_a_token_npmrc(monkeypatch, build_store, toolchain):
+    """A transport zip retained before the deploy door read .npmrc contents
+    fails the build at 'materialize' when its .npmrc holds a registry
+    credential, naming the entry, and the file never reaches the scratch
+    workspace.
+    """
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as archive:
+        archive.writestr('package.json', '{"name": "x", "private": true}')
+        archive.writestr('apps/brandy-ui/.npmrc', '//registry.npmjs.org/:_authToken=npm_secret\n')
+    rail = _FakeRail(buf.getvalue(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    monkeypatch.setattr(app_build, '_exec', _FakeExec())
+
+    worker = AppBuildWorker(server=None)
+    assert await worker._run_job('org1', 'acme.brandy', 1) is False  # user-flavored: no requeue
+    final = rail.stamps[-1]
+    assert (final['status'], final['phase']) == ('failed', 'materialize')
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    log = (home / 'build.log').read_text(encoding='utf-8')
+    assert 'apps/brandy-ui/.npmrc holds a registry credential' in log
+    assert 'npm_secret' not in log
+    assert not list(toolchain['scratch'].rglob('.npmrc'))
+
+
+class _TextBlobStore(MemoryStore):
+    """A blob backend with Azure's text semantics, in memory.
+
+    Blobs hold bytes. ``write_file`` stores its text as UTF-8 and
+    ``read_file`` decodes the blob as UTF-8; the handle API and
+    ``write_object`` move the bytes as given; ``read_bytes`` and
+    ``write_bytes`` are the base pair (Latin-1 through ``read_file`` /
+    ``write_file``). A blob written raw that is not valid UTF-8 therefore
+    cannot come back through ``read_bytes`` whole.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.blobs: Dict[str, bytes] = {}
+
+    def _put(self, filename: str, data: bytes) -> None:
+        self.blobs[filename] = bytes(data)
+        self._files[filename] = ''  # listed and versioned as the memory store does
+        self._versions[filename] = self._versions.get(filename, 0) + 1
+
+    async def write_file(self, filename: str, data: str) -> None:
+        self._put(filename, data.encode('utf-8'))
+
+    async def read_file(self, filename: str) -> str:
+        if filename not in self.blobs:
+            raise StorageNotFoundError(f'File not found: {filename}')
+        return self.blobs[filename].decode('utf-8')
+
+    async def write_object(self, filename: str, data: bytes) -> None:
+        self._put(filename, data)
+
+    async def close_write(self, filename: str, context: Any) -> None:
+        self._put(filename, bytes(context['buffer']))
+
+    async def open_read(self, filename: str) -> dict:
+        if filename not in self.blobs:
+            raise StorageNotFoundError(f'File not found: {filename}')
+        data = self.blobs[filename]
+        return {'context': {'buf': io.BytesIO(data)}, 'size': len(data)}
+
+
+@pytest.mark.asyncio
+async def test_job_reads_the_transport_zip_as_the_deploy_wrote_it_on_a_text_backend(monkeypatch, toolchain):
+    """The deploy writes the transport zip through the file store's handle
+    API (bytes as given); on a backend whose read_file decodes UTF-8 and
+    whose read_bytes is the base Latin-1 default (Azure's), the build must
+    read it through the same layer, or a zip holding bytes >= 0x80 fails to
+    decode. Here it materializes byte-identical and the build ends 'ok'.
+    """
+    from ai.account.models import RequestContext
+    from ai.account.roots import KIND_ORG, format_root
+
+    payload = bytes(range(256))
+    buf = io.BytesIO()
+    source = zipfile.ZipFile(io.BytesIO(_app_source_zip()))
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as archive:
+        for name in source.namelist():
+            archive.writestr(name, source.read(name))
+        archive.writestr('apps/brandy-ui/src/blob.bin', payload)
+    zip_bytes = buf.getvalue()
+    with pytest.raises(UnicodeDecodeError):
+        zip_bytes.decode('utf-8')
+
+    backend = _TextBlobStore()
+    monkeypatch.setattr(Store, '_instance', Store(backend))
+    # The last attempt: a failure is terminal and build.log names its reason.
+    rail = _FakeRail(zip_bytes, {'status': 'queued', 'attempt': app_build._MAX_ATTEMPTS - 1})
+    rail.install(monkeypatch)
+    # The deploy's own write: the internal file store, at its =org path form.
+    home = format_root(KIND_ORG, 'org1', by_id=True, rest='.deployments/acme.brandy/v000001-abcdef12')
+    deploy_fs = Store.file_store(RequestContext.internal('app-deploy'), client_id='u1')
+    await deploy_fs.write(f'{home}/bundle/acme.brandy-v000001.zip', zip_bytes)
+    stored_home = 'orgs/org1/files/.deployments/acme.brandy/v000001-abcdef12'
+    assert backend.blobs[f'{stored_home}/bundle/acme.brandy-v000001.zip'] == zip_bytes
+
+    fake = _FakeExec()
+    seen: Dict[str, bytes] = {}
+    fake.install_hook = lambda cwd: seen.update(
+        blob=open(os.path.join(cwd, 'apps', 'brandy-ui', 'src', 'blob.bin'), 'rb').read()
+    )
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    worker = AppBuildWorker(server=None)
+    requeue = await worker._run_job('org1', 'acme.brandy', 1)
+    final = rail.stamps[-1]
+    log = backend.blobs.get(f'{stored_home}/build.log', b'')
+    assert final['status'] == 'ok', log.decode('utf-8')
+    assert requeue is False
+    assert seen['blob'] == payload
 
 
 def test_rmtree_clears_trees_past_windows_max_path(tmp_path):

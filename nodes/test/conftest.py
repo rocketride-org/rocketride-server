@@ -38,7 +38,40 @@ import contextlib
 import pytest
 import pytest_asyncio
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional, Set
+
+
+# A store of the run's own. Without RR_STORE_URL the server code keeps its store under the
+# user's home (~/.rocketlib/store), the developer's own. The same lines sit in the conftest.py
+# of every pytest root, since no module is importable from all of them: packages/ai/tests,
+# nodes/test, packages/client-python/tests, packages/client-mcp/tests,
+# packages/rocketlib/tests, tools/contract_checks/test,
+# tools/sync_models/test and tests/.
+def _own_store() -> str:
+    """Name a fresh, empty store for the run when the runner named none; return it, or '' when the runner did.
+
+    Set in os.environ as this conftest loads, before xdist starts its workers, so the
+    workers and every process a test starts inherit it. A value the runner set is kept.
+    """
+    import os
+    import tempfile
+
+    if os.environ.get('RR_STORE_URL'):
+        return ''
+    os.environ['RR_STORE_URL'] = 'filesystem://' + Path(tempfile.mkdtemp(prefix='rr-test-store-')).as_posix()
+    return os.environ['RR_STORE_URL']
+
+
+_OWN_STORE = _own_store()
+
+
+@pytest.hookimpl(trylast=True, specname='pytest_configure')
+def pytest_configure_own_store(config: pytest.Config) -> None:
+    """Say once, at the top of the run, which store it uses when this conftest named it."""
+    reporter = config.pluginmanager.get_plugin('terminalreporter')
+    if _OWN_STORE and reporter is not None:
+        reporter.write_line(f'RR_STORE_URL={_OWN_STORE} (a fresh store of this run; set RR_STORE_URL to name another)')
+
 
 # Derive paths from the engine executable (dist/server/engine.exe)
 # so they resolve correctly whether rocketride-server is standalone or a submodule.
@@ -55,18 +88,13 @@ except ImportError:
     pass  # dotenv is optional
 
 
-# The sys.modules isolation guard (see #1640) lives in _sys_modules_guard so it is
-# unit-testable in isolation; importing the hooks registers them with pytest.
+# The sys.modules guard: each test, and each test module's import, leaves the node packages, the libraries and
+# SDKs it stands in for and the engine's own packages as it found them; numpy, depends and engLib are imported
+# here, once, when the guard is built. A plugin object, registered in pytest_configure below.
 # Imported package-relative on purpose: putting this directory on sys.path would let
 # its node-named subpackages (text_output/, response/, telegram/, ...) shadow the real
 # node packages under src/nodes (see #1687).
-from ._sys_modules_guard import (  # noqa: E402,F401
-    pytest_collectreport,
-    pytest_collectstart,
-    pytest_runtest_teardown,
-    pytest_sessionfinish,
-    pytest_terminal_summary,
-)
+from . import _sys_modules_watch  # noqa: E402
 
 
 # =============================================================================
@@ -163,6 +191,26 @@ def test_config():
     return TEST_CONFIG
 
 
+@pytest.fixture(autouse=True)
+def _reset_node_channel():
+    """Start and end every test with no node channel installed.
+
+    A node's doors (``self.state``, ``self.files``, ``self.database``, ``self.vector`` and ``self.graph``) send
+    over the one channel the engine's data server installs (``rocketlib.setNodeChannel``). A test that stands in
+    a channel of its own installs it the same way; none is left for the next test.
+    """
+    try:
+        from rocketlib import setNodeChannel
+    except ImportError:
+        # Outside the engine environment there is no rocketlib to reset
+        yield
+        return
+
+    setNodeChannel(None)
+    yield
+    setNodeChannel(None)
+
+
 # =============================================================================
 # Test Markers
 # =============================================================================
@@ -170,6 +218,8 @@ def test_config():
 
 def pytest_configure(config):
     """Register custom markers, resolve the hardware snapshot, enable collect-only modes."""
+    # The sys.modules guard for the watched names: registered here, after the options it reads exist
+    _sys_modules_watch.GUARD.register(config)
     config.addinivalue_line('markers', 'requires_server: mark test as requiring a running server')
     config.addinivalue_line('markers', 'node(name): mark test as testing a specific node')
     config.addinivalue_line(
@@ -202,6 +252,14 @@ def pytest_configure(config):
         mode = _WarmupMode(config) if warmup_mode else _SkipReportMode(config)
         config.pluginmanager.register(mode, 'rocketride-collect-mode')
 
+    only = config.getoption('only_nodes', None)
+    if only is not None:
+        config.stash[_NODES] = scope.node_names(_NODES_SRC_DIR)
+        try:
+            config.stash[_ONLY_NODES] = scope.parse_only_nodes(only, config.stash[_NODES])
+        except ValueError as exc:
+            raise pytest.UsageError(str(exc)) from exc
+
 
 # =============================================================================
 # Dynamic Node Test Framework
@@ -209,7 +267,8 @@ def pytest_configure(config):
 
 from ai.common.utils.hardware import HardwareSnapshot  # noqa: E402
 
-from .framework import discover_testable_nodes, gate, warmup, NodeTestConfig, NodeTestRunner  # noqa: E402
+from .framework import discover_testable_nodes, gate, scope, warmup, NodeTestConfig, NodeTestRunner  # noqa: E402
+from .framework.runner import connection_group  # noqa: E402
 
 
 @pytest.fixture(scope='session')
@@ -286,10 +345,17 @@ SKIP_NODES = {
 
 _SNAPSHOT = pytest.StashKey[HardwareSnapshot]()
 _PLAN = pytest.StashKey[gate.Plan]()
+#: The nodes --only-nodes names (None: every node), and the node folders a test may belong to.
+_ONLY_NODES = pytest.StashKey[Optional[Set[str]]]()
+_NODES = pytest.StashKey[Set[str]]()
+#: This folder, and the node sources discovery reads (framework.discovery's default).
+_TESTS_DIR = Path(__file__).resolve().parent
+_NODES_SRC_DIR = _TESTS_DIR.parent / 'src' / 'nodes'
 
 
 def pytest_addoption(parser):
     """Register the collect-only modes."""
+    _sys_modules_watch.GUARD.add_options(parser)
     group = parser.getgroup('rocketride', 'RocketRide node tests')
     group.addoption(
         '--warmup-models',
@@ -313,6 +379,39 @@ def pytest_addoption(parser):
         default=None,
         help='Also write the --warmup-models / --list-skipped report to PATH (the builder prints it at the end).',
     )
+    group.addoption(
+        '--tasks-only',
+        action='store_true',
+        default=False,
+        help='Run only the tests that reach the test server, the ones that can start a task; deselect the rest.',
+    )
+    group.addoption(
+        '--only-nodes',
+        metavar='NODE,...',
+        default=None,
+        help='Run only the tests of these nodes ("none": of no node) and the tests that belong to no node; '
+        'deselect the rest (framework/scope.py says which node a test belongs to).',
+    )
+
+
+# The fixtures a test reaches the test server through: this file's ``client`` (named by the ``server_available``
+# it depends on, since several test files have a ``client`` of their own that is no server client) and all built
+# on it; ``rig``, the doors' and the vector tools' own connection; ``engine``, the live Discord tests' session.
+_SERVER_FIXTURES = frozenset({'server_available', 'rig', 'engine'})
+
+
+def _reaches_the_server(item) -> bool:
+    """Whether a test can start a task: it uses a server fixture, or is marked ``requires_server``."""
+    if _SERVER_FIXTURES.intersection(getattr(item, 'fixturenames', ())):
+        return True
+    return item.get_closest_marker('requires_server') is not None
+
+
+def _needs_the_test_doors_node(item) -> bool:
+    """Whether a test builds its pipeline from the ``test_doors`` node: one under ``test_doors`` with a ``rig``."""
+    if 'rig' not in getattr(item, 'fixturenames', ()):
+        return False
+    return 'test_doors' in Path(str(item.path)).parts
 
 
 def _worker_count(config) -> int:
@@ -358,6 +457,9 @@ def _params(config, test_key: str):
     Marks are applied here, not in `pytest_collection_modifyitems`, because xdist
     reads `xdist_group` during its own collection pass. Heavy tests share lanes
     (`hwN` groups) so that, under `--dist loadgroup`, each lane runs serially.
+    The tests of a node that takes a connection share one group per connection
+    type (`connection_group`), so two never add one name at once; a heavy one
+    keeps its lane.
     """
     plan = _plan(config)
     suite_timeout = _suite_timeout(config)
@@ -368,10 +470,13 @@ def _params(config, test_key: str):
             marks.append(pytest.mark.skip(reason=spec.skip))
         if spec.fail:
             marks.append(pytest.mark.hardware_unmet(reason=spec.fail, strict=spec.fail_strict))
+        group = connection_group(spec.config)
         if spec.heavy:
             marks.append(pytest.mark.xdist_group(f'hw{plan.lanes.get(spec.key, 0)}'))
             if spec.runnable:
                 marks.append(pytest.mark.requires_hardware(device=spec.device, need_gb=spec.need_gb))
+        elif group:
+            marks.append(pytest.mark.xdist_group(group))
         # Group timeouts only extend the suite limit; they never shorten it.
         if suite_timeout and spec.timeout and spec.timeout > suite_timeout:
             marks.append(pytest.mark.timeout(spec.timeout))
@@ -502,7 +607,7 @@ class _CollectMode:
         config.hook.pytest_deselected(items=selected)
         items[:] = []
 
-    def pytest_sessionfinish(self, session, exitstatus):  # noqa: F811 - plugin-object hook, not the conftest one
+    def pytest_sessionfinish(self, session, exitstatus):
         """Report success (running no tests is the point) and write the report file, if asked."""
         if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
             session.exitstatus = pytest.ExitCode.OK
@@ -511,7 +616,7 @@ class _CollectMode:
             heading = self.title[:1].upper() + self.title[1:]
             Path(report).write_text('\n'.join([heading, *self.lines]) + '\n', encoding='utf-8')
 
-    def pytest_terminal_summary(self, terminalreporter):  # noqa: F811 - plugin-object hook, not the conftest one
+    def pytest_terminal_summary(self, terminalreporter):
         """Print the accumulated report as its own section."""
         if self.lines:
             terminalreporter.section(self.title)
@@ -529,8 +634,13 @@ class _SkipReportMode(_CollectMode):
         super().__init__(config)
         self.collect_skips = []
 
-    def pytest_collectreport(self, report):  # noqa: F811 - plugin-object hook, not the conftest one
-        """Record a module skipped at collection (``pytest.skip(allow_module_level=True)``)."""
+    def pytest_collectreport(self, report):
+        """Record a module skipped at collection (``pytest.skip(allow_module_level=True)``).
+
+        With ``--only-nodes``, only a module of a named node or of no node: the others' tests are not selected.
+        """
+        if not _module_selected(self.config, report.nodeid):
+            return
         if report.skipped and isinstance(report.longrepr, tuple):
             category, text = gate.split_reason(str(report.longrepr[2]))
             self.collect_skips.append((report.nodeid, category, text, None))
@@ -598,3 +708,100 @@ class _WarmupMode(_CollectMode):
         self.lines.append(summary)
         if not_ready:
             self.lines.append(f'{not_ready} model(s) not ready; their tests will fail when they load them.')
+
+
+def pytest_collection_modifyitems(config, items):
+    """Leave the door tests out, and skip the cases of nodes that work on the server's files, when nodes:test runs its
+    tasks in containers or pods.
+
+    Every door test under ``test_doors`` runs through a ``rig`` fixture, which builds its pipeline from the
+    ``test_doors`` node (a ``rig`` elsewhere, the vector tools' one, builds from nodes the image holds). A test
+    node (a folder named ``test_*``) is left out of the node image, so a task in a container answers "The service
+    test_doors was not found". They are deselected, not skipped: no such test can run there, so the run's counts
+    are of tests a container can run. The doors themselves work there: they go over the task's connection to the
+    engine. A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts.
+
+    With ``--only-nodes``, first deselect the tests of every other node (``_deselect_other_nodes``).
+
+    With ``--tasks-only``, then deselect every test that does not reach the test server: where the tasks run
+    cannot change the result of a test that starts none (container:test, after nodes:test ran them all).
+    """
+    _deselect_other_nodes(config, items)
+    if config.getoption('tasks_only', False):
+        dropped = [item for item in items if not _reaches_the_server(item)]
+        if dropped:
+            items[:] = [item for item in items if _reaches_the_server(item)]
+            config.hook.pytest_deselected(items=dropped)
+
+    runtime = os.environ.get('RR_TEST_TASK_RUNTIME', '')
+    if runtime not in ('docker', 'k8s'):
+        return
+    refused = pytest.mark.skip(
+        reason=f"--runtime={runtime}: a node that works on the server's files is refused in a container or a pod"
+    )
+    absent = [item for item in items if _needs_the_test_doors_node(item)]
+    if absent:
+        items[:] = [item for item in items if not _needs_the_test_doors_node(item)]
+        config.hook.pytest_deselected(items=absent)
+    for item in items:
+        params = getattr(getattr(item, 'callspec', None), 'params', {})
+        node = params.get('node_test_config') or params.get('node_fulltest_config')
+        if node and 'filesystem' in node[0].capabilities:
+            item.add_marker(refused)
+
+
+def _node_of(item, nodes, files) -> Optional[str]:
+    """The node a test belongs to (framework/scope.py), or None: its dynamic test's node, else its file's.
+
+    ``files`` keeps each test file's node, so a file of many tests is read once.
+    """
+    params = getattr(getattr(item, 'callspec', None), 'params', {})
+    dynamic = params.get('node_test_config') or params.get('node_fulltest_config')
+    if dynamic:
+        return dynamic[0].node_name
+    path = str(item.path)
+    if path not in files:
+        files[path] = _node_of_path(path, nodes)
+    return files[path]
+
+
+def _node_of_path(path, nodes) -> Optional[str]:
+    """The node a test file, or a node's test folder, under nodes/test belongs to (framework/scope.py), or None."""
+    full = Path(path).resolve()
+    try:
+        parts = full.relative_to(_TESTS_DIR).parts
+    except ValueError:
+        parts = ()
+    if len(parts) == 1 and full.is_dir():
+        return parts[0] if parts[0] in nodes else None
+    return scope.node_of(parts, nodes)
+
+
+def _module_selected(config, nodeid) -> bool:
+    """Whether ``--only-nodes`` keeps the tests of the module a collection node id names."""
+    only = config.stash.get(_ONLY_NODES, None)
+    if only is None:
+        return True
+    node = _node_of_path(Path(config.rootpath, nodeid.split('::')[0]), config.stash[_NODES])
+    return node is None or node in only
+
+
+def _deselect_other_nodes(config, items) -> None:
+    """With ``--only-nodes``, deselect the tests that belong to a node it does not name.
+
+    A test that belongs to no node stays: it is not about one node (the framework's own tests, the contracts, the
+    checks over every node), and the CI selection that names the nodes runs it whatever changed.
+    """
+    only = config.stash.get(_ONLY_NODES, None)
+    if only is None:
+        return
+    nodes = config.stash[_NODES]
+    files = {}
+    dropped = []
+    kept = []
+    for item in items:
+        node = _node_of(item, nodes, files)
+        (dropped if node is not None and node not in only else kept).append(item)
+    if dropped:
+        items[:] = kept
+        config.hook.pytest_deselected(items=dropped)

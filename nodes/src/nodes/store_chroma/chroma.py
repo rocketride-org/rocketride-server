@@ -27,16 +27,12 @@ from depends import depends
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import List, Dict, Any, Callable, cast
+from typing import List, Dict, Any, Callable, Mapping, cast
 import chromadb
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from ai.common.config import Config
-from nodes.store_chroma.mode import is_local
-from rocketlib import debug
 import uuid
 import numpy as np
-import sys
 import re
 
 
@@ -65,17 +61,15 @@ def _check_server_version(version: str) -> None:
 
 
 class Store(DocumentStoreBase):
-    apikey: str | None = None
     node: str = 'chroma'
     collection: str = ''
-    host: str = ''
-    port: int = 0
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
     payload_limit: int = 32 * 1024 * 1024
-    similarity: str = 'Cosine'
+    similarity: str = 'cosine'
     top_k: int | None = None
-    client: chromadb.HttpClient
+    # The control's client (IGlobal), shared by every store it opens; never closed here
+    client: Any = None
     collectionObj: chromadb.Collection | None = None
 
     # Upper bound for the configured top_k. Generous enough for reranker
@@ -84,121 +78,48 @@ class Store(DocumentStoreBase):
     # into a full-collection scan.
     MAX_TOP_K: int = 1000
 
-    @staticmethod
-    def _coerceBool(value: Any) -> bool:
-        """Read a boolean that may arrive as a string from an env-var placeholder."""
-        if isinstance(value, bool):
-            return value
-        text = str(value).strip().lower()
-        if text in ('false', '0', 'no', 'off'):
-            return False
-        # An unresolved '${...}' placeholder is not a deliberate 'off', so it
-        # keeps the safe default rather than silently dropping TLS.
-        return True
-
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
         """
-        Initialize the chroma vector store.
+        Initialize the chroma vector store on the control's client.
+
+        Args:
+            provider: The node's logical type.
+            config: The call's settings (defaults applied, keys by their short name).
+            bag: The endpoint's shared bag.
+            client: The caller's Chroma client (``client.connect``), opened on
+                the caller's own connection for the node's tenant and
+                database, and shared by every store that caller opens.
         """
         # Init the base
-        super().__init__(provider, connConfig, bag)
-
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        super().__init__(provider, config, bag)
 
         # Save our parameters
-        self.collection = config.get('collection')
-
-        # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-        self.host = re.sub(r'^https?://', '', config.get('host', 'localhost').strip()).rstrip('/')
-        self.port = self._coercePort(config.get('port', 8000))
-        self.threshold_search = config.get('score', 0.5)
+        self.collection = config['collection']
+        self.threshold_search = config['score']
 
         # Optional per-node retrieval limit. When set, it controls how many
         # candidate documents are fetched from Chroma before score filtering,
         # overriding the incoming DocFilter default (25). Left unset it falls
         # back to the caller-supplied limit, so existing pipelines are unchanged.
-        self.top_k = self._coerceTopK(config.get('top_k', None))
+        self.top_k = self._coerceTopK(config.get('top_k'))
 
-        # Strip API key also
-        self.apikey = config.get('apikey', None)
-        if self.apikey is not None:
-            self.apikey = self.apikey.strip()
+        # The metric is pinned for new collections: Chroma accepts l2, ip or
+        # cosine (hnsw:space); a collection created before the pin keeps its
+        # own space, which _distanceSpace reads back for the score rescaling
+        self.similarity = 'cosine'
 
-        # Chroma Cloud multi-tenancy - both are required by Chroma Cloud
-        # accounts and optional for self-hosted servers
-        self.tenant = (config.get('tenant') or '').strip() or None
-        self.database = (config.get('database') or '').strip() or None
-
-        # TLS for the cloud/remote profile. Defaults on, since Chroma Cloud is
-        # HTTPS-only; a self-hosted server behind plain HTTP turns it off.
-        self.ssl = self._coerceBool(config.get('ssl', True))
-
-        self.renderChunkSize = config.get('renderChunkSize', self.renderChunkSize)
-        self.payload_limit = config.get('payloadLimit', self.payload_limit)
-
-        # Read the same way as the key check (IGlobal._credentials), so the key is
-        # checked exactly when it is sent.
-        local = is_local(config)
-
-        # check if the similarity matches qdrant configuration options
-        similarity = config.get('similarity', 'cosine')
-        supported = ('cosine', 'l2', 'ip')
-        if similarity in supported:
-            self.similarity = similarity
-        else:
-            raise Exception(
-                f'Chroma: unsupported similarity {similarity!r}. Set "similarity" to: {", ".join(supported)}.'
-            )
-
-        # The Chroma client connects eagerly (identity/tenant validation on construction),
-        # so an incompatible/old server surfaces here as a cryptic error (e.g.
-        # KeyError('_type')). Wrap it so the user gets an actionable message instead of a
-        # silent failure.
-        try:
-            if local:
-                self.client = chromadb.HttpClient(host=self.host, port=self.port)
-            else:
-                # Cloud / remote server. Chroma Cloud only serves HTTPS, and a
-                # plain HTTP request against the TLS port hangs or is rejected
-                # with "illegal request line" -- so TLS is the default. It stays
-                # configurable because this profile also covers a self-hosted
-                # server reached over plain HTTP with token auth, which the
-                # removed Settings path supported and which would otherwise lose
-                # its only working configuration.
-                # The API key travels in the x-chroma-token header, and Chroma
-                # Cloud additionally requires the tenant and database.
-                kwargs: Dict[str, Any] = {}
-                if self.tenant:
-                    kwargs['tenant'] = self.tenant
-                if self.database:
-                    kwargs['database'] = self.database
-                self.client = chromadb.HttpClient(
-                    host=self.host,
-                    port=self.port,
-                    ssl=self.ssl,
-                    headers={'x-chroma-token': self.apikey} if self.apikey else None,
-                    **kwargs,
-                )
-        except Exception as e:
-            self.client = None
-            floor = f'{_MIN_CHROMA_VERSION[0]}.{_MIN_CHROMA_VERSION[1]}'
-            raise Exception(
-                f'Failed to connect to Chroma at {self.host}:{self.port}. This may be due to '
-                f'network/connectivity issues, invalid host/port/credentials, or an '
-                f'incompatible/too-old Chroma server (RocketRide requires Chroma server '
-                f'>= {floor}). Original error: {e}'
-            ) from e
+        # The control's client: where the server is, its token and TLS are the
+        # node's connection's, and its tenant and database the node's scopes
+        self.client = client
 
         self._enforceServerVersion()
         return
 
     def __del__(self):
         """
-        Deinitialize the chroma client.
+        Deinitialize the chroma store. The client is the control's: it is let go, never closed here.
         """
         # Deinit everything we did
-        self.apikey = None
         self.collection = ''
         self.renderChunkSize = 0
         self.similarity = 'cosine'
@@ -206,55 +127,15 @@ class Store(DocumentStoreBase):
         self.collectionObj = None
 
     @staticmethod
-    def _coercePort(value: Any, default: int = 8000) -> int:
-        """
-        Coerce a configured port to an int for the chromadb HTTP client.
-
-        The port schema accepts both a number and a string so env-var
-        interpolation (which always yields a string, e.g.
-        '${ROCKETRIDE_CHROMA_PORT}') validates. Normalize here: pass ints and
-        whole-number floats through, parse numeric strings, reject values
-        outside the valid TCP port range 1-65535, and fall back to ``default``
-        for anything unparseable, such as an unresolved placeholder, rather than
-        crashing the client, which requires an int.
-        """
-        if isinstance(value, bool):
-            return default
-        if isinstance(value, int):
-            parsed = value
-        elif isinstance(value, float):
-            # A JSON 'number' may arrive as a float (e.g. 8443.0). Accept
-            # whole-number floats; a fractional port is invalid, so fall back.
-            if not value.is_integer():
-                debug(f'chroma: port {value!r} is not a whole number; using default {default}')
-                return default
-            parsed = int(value)
-        elif isinstance(value, str):
-            try:
-                parsed = int(value.strip())
-            except ValueError:
-                debug(f'chroma: port {value!r} is not numeric (unresolved env var?); using default {default}')
-                return default
-        else:
-            return default
-        if not 1 <= parsed <= 65535:
-            debug(f'chroma: port {parsed} is out of range 1-65535; using default {default}')
-            return default
-        return parsed
-
-    @staticmethod
     def _coerceTopK(value: Any) -> int | None:
         """
         Validate the configured top_k and coerce it to a positive int, or None.
 
         Accepts an int, a whole-number float, or an integer string, rejecting
-        bool. Like the port field, the schema accepts both a number and a
-        string because env-var interpolation always yields a string (e.g.
-        '${ROCKETRIDE_TOP_K}').
+        bool. A stored config may hold the value as text.
 
         Returns None -- meaning "no override", so retrieval falls back to the
-        incoming DocFilter limit -- for an unset/blank value and for a still
-        unresolved '${...}' placeholder. Falling back to the *absence of an
+        incoming DocFilter limit -- for an unset/blank value. Falling back to the *absence of an
         override* is the correct answer here rather than a hardcoded 25: the
         whole design is that an unset top_k means "use the caller's limit".
 
@@ -289,12 +170,6 @@ class Store(DocumentStoreBase):
         elif isinstance(value, str):
             text = value.strip()
             if not text:
-                return None
-            # An unresolved '${...}' placeholder is not a limit the author
-            # chose, so it falls back to the caller's limit rather than
-            # failing the node -- the same fallback _coercePort makes.
-            if re.fullmatch(r'\$\{[^{}]+\}', text):
-                debug("chroma: top_k contains an unresolved env var; using the caller's DocFilter.limit")
                 return None
             try:
                 parsed = int(text)
@@ -338,8 +213,8 @@ class Store(DocumentStoreBase):
 
         An unknown version is not a rejection (see _getServerVersion). When the floor does
         reject, the handle is cleared first so a caller that survives the raise cannot keep
-        issuing calls against a server we just declared incompatible — matching the
-        connect-failure path above.
+        issuing calls against a server we just declared incompatible. The client itself
+        is the control's, and stays open for the next store's own check.
         """
         server_version = self._getServerVersion()
         if not server_version:
@@ -429,6 +304,20 @@ class Store(DocumentStoreBase):
         else:
             return None
 
+    def _distanceSpace(self) -> str:
+        """
+        Return the distance space the open collection was created in.
+
+        New collections take the pinned cosine space. A collection created
+        while the metric was still a setting keeps the l2 or ip space it was
+        built in, and Chroma returns its distances in that space, so the
+        rescaling must follow the collection, not the pin.
+        """
+        metadata = getattr(self.collectionObj, 'metadata', None)
+        if isinstance(metadata, dict) and isinstance(metadata.get('hnsw:space'), str):
+            return metadata['hnsw:space']
+        return self.similarity
+
     def _convertToDocs(self, results: Dict) -> List[Doc]:
         """
         Convert ChromaDB results to a list of Docs.
@@ -441,6 +330,9 @@ class Store(DocumentStoreBase):
             results['distances'] = results['distances'][0]
             results['documents'] = results['documents'][0]
 
+        # The space the distances were computed in decides their rescaling
+        space = self._distanceSpace()
+
         # Now, add the documents to the results
         for i in range(len(results['ids'])):
             # Get the payload content and meadata
@@ -448,8 +340,11 @@ class Store(DocumentStoreBase):
             content = results['documents'][i]
 
             if results.get('distances', None) is not None:
-                if self.similarity == 'cosine':
-                    score = (results['distances'][i] + 1) / 2
+                if space == 'cosine':
+                    # Chroma's cosine distance is 1 - cosine similarity, in
+                    # [0, 2] with 0 for identical vectors; map it to a [0, 1]
+                    # score where 1 is the closest match
+                    score = 1.0 - results['distances'][i] / 2
                 else:
                     score = float(1.0 / (1.0 + np.exp(results['distances'][i] / -100)))
 
@@ -657,7 +552,6 @@ class Store(DocumentStoreBase):
                 documents.clear()
 
         sum_size = 0
-        cur_size = 0
 
         for chunk in chunks:
             embedding = chunk.embedding
@@ -667,20 +561,17 @@ class Store(DocumentStoreBase):
                 raise Exception('No embedding in document')
 
             metadata = {k: v for k, v in chunk.metadata.toDict().items() if v is not None}
+            cur_size = self.estimatePayloadBytes(chunk.page_content, metadata, embedding)
+
+            if ids and (len(ids) >= 500 or sum_size + cur_size > self.payload_limit):
+                flush()
+                sum_size = 0
 
             ids.append(str(uuid.uuid4()))
             embeddings.append(embedding)
             metadatas.append(metadata)
             documents.append(chunk.page_content)
-
-            tmp_struct = {'content': chunk.page_content, 'meta': metadata, 'vector': embedding}
-            cur_size = sys.getsizeof(tmp_struct)
             sum_size += cur_size
-
-            if len(ids) >= 500 or (sum_size + cur_size > self.payload_limit):
-                flush()
-                cur_size = 0
-                sum_size = 0
 
         flush()
 
@@ -801,7 +692,11 @@ class Store(DocumentStoreBase):
                     },
                 ]
             }
-            results = self.collectionObj.get(where=filter, include=['documents'], limit=self.renderChunkSize)
+            # The chunk's place is in its metadata, so both are asked for:
+            # Chroma returns only what include names (R350)
+            results = self.collectionObj.get(
+                where=filter, include=['metadatas', 'documents'], limit=self.renderChunkSize
+            )
             # Create a renderChunkSize array with empty
             # entries. This will allow us to join even when
             # a chunk doesn't come back
@@ -811,7 +706,7 @@ class Store(DocumentStoreBase):
                 # Get the info
                 metadata = results['metadatas'][i]
                 content = results['documents'][i]
-                chunk = metadata.chunkId
+                chunk = metadata['chunkId']
 
                 # Should never happen since we gave it an offset
                 if chunk < offset:

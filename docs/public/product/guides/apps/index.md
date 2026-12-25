@@ -1,5 +1,6 @@
 ---
 title: Shell API
+description: "The Shell API guide for developers building micro-frontend apps on the RocketRide Cloud platform, from architecture to getting started."
 ---
 
 # Shell API
@@ -17,7 +18,7 @@ A complete guide for developers building micro-frontend applications for the Roc
 5. [Shell Props: What Your App Receives](#shell-props-what-your-app-receives)
 6. [Screen Zones](#screen-zones)
 7. [Shell Hooks & APIs](#shell-hooks--apis)
-8. [The Connection Manager (connectionManager)](#the-connection-manager-connectionmanager)
+8. [The Connection Manager (`ConnectionManager`)](#the-connection-manager-connectionmanager)
 9. [The Documents System](#the-documents-system)
 10. [The Virtual File System (IVirtualFileSystem)](#the-virtual-file-system-ivirtualfilesystem)
 11. [DocExplorer: File Tree Component](#docexplorer-file-tree-component)
@@ -75,8 +76,12 @@ RocketRide server, which builds and serves it.
 mkdir my-app && cd my-app
 npm init -y
 npm install rocketride react react-dom
+npx rocketride init --no-install
 npm install -D @rsbuild/core @rsbuild/plugin-react @module-federation/rsbuild-plugin typescript
+npm install -D ./.rocketride/shell/shell.tgz
 ```
+
+`npx rocketride init --no-install` downloads the server-matched `shell.tgz` (containing `shell.d.ts`) into `.rocketride/shell/shell.tgz` without requiring `pnpm`. Installing it as a devDependency gives TypeScript local type declarations for `import { ... } from 'shell'` while Module Federation (`import: false` in `rsbuild.config.ts`) supplies the runtime singleton from the shell host. Because `rocketride init` adds `.rocketride/` to `.gitignore`, on a fresh checkout run `npx rocketride init --no-install` (using a global or `npx` RocketRide CLI) before `npm install` so `.rocketride/shell/shell.tgz` exists on disk.
 
 ### 2. Project structure
 
@@ -176,9 +181,10 @@ export default defineConfig(() => ({
       exposes: { './AppDescriptor': './src/AppDescriptor.ts' },
       dts: false,
       shared: {
-        react:              { singleton: true, eager: true, requiredVersion: '^18.2.0' },
-        'react-dom':        { singleton: true, eager: true, requiredVersion: '^18.2.0' },
-        'rocketride/app-sdk': { singleton: true, requiredVersion: false },
+        react:       { singleton: true, eager: true, requiredVersion: '^18.2.0' },
+        'react-dom': { singleton: true, eager: true, requiredVersion: '^18.2.0' },
+        'shell':     { singleton: true, requiredVersion: false, import: false },
+        'rocketride': { singleton: true, requiredVersion: false, import: false },
       },
     }),
   ],
@@ -190,7 +196,30 @@ export default defineConfig(() => ({
 }));
 ```
 
-### 8. Build and deploy
+### 8. tsconfig.json
+
+The server build runs `tsc --noEmit` automatically before bundling whenever `tsconfig.json` is present at the app root (unless `appManifest.typecheck` is set to `false`). Without `tsconfig.json`, server-side typechecking is skipped.
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "exclude": ["node_modules", "dist"]
+}
+```
+
+### 9. Build and deploy
 
 ```bash
 npx rsbuild build
@@ -202,39 +231,44 @@ A local build only checks that the app compiles. Nothing serves `./dist/`, and h
 
 ## The App Manifest
 
-Declared in `package.json` under the `appManifest` key. This metadata is available at boot without loading the app bundle, used for the app store, authentication gating, and settings.
+Declared in `package.json` under the `appManifest` key. This metadata is available at boot without loading the app bundle, used for the app store, authentication gating, and settings. It has no status-bar or header switch: the status bar is the `<AppLayout showStatus>` prop, and a `publisher`, `showHeader` or `showStatusBar` key written here is not read.
 
 ```typescript
 interface AppManifest {
-  /** Stable unique identifier (e.g. 'rocketride.myApp'). */
+  /** The app's slug (e.g. 'myApp'). The deploying organization's developer id is attached at deploy
+      ('acme.myApp'); a prefix written here is discarded. The store derives the publisher from it. */
   id: string;
-  /** Publisher name shown in the app store (e.g. 'My Company'). */
-  publisher?: string;
   /** Display name shown in the app switcher. */
   name: string;
   /** Short description for the app store. */
   description?: string;
   /** Path to icon file (e.g. './src/icon.svg'). */
   icon?: string;
-  /** Markdown readme for the app detail page. */
+  /** Path to markdown readme file for the app detail page (e.g. './README.md'). */
   readme?: string;
   /** Categories for filtering (e.g. ['tools', 'ai']). */
   categories?: string[];
   /** Shell editions the app serves ('saas' | 'oss' | 'vscode'). Absent: every shell. */
   shells?: string[];
+  /** Monetization model ('free' | 'paywall' | 'subscription'). Default: 'free'. */
+  mode?: 'free' | 'paywall' | 'subscription';
+  /** Permission names required to access the app in SaaS (e.g. ['app.use']). */
+  requiredPermissions?: string[];
   /** When false, the app runs without authentication. Default: true. */
   authenticated?: boolean;
-  /** When false, the shell header (app name/icon in the sidebar) is hidden. Default: true. */
-  showHeader?: boolean;
-  /** When false, the status bar is hidden for this app. Default: true. */
-  showStatusBar?: boolean;
+  /** When false, hides a published app from unauthenticated (pre-auth) listings. Default: true. */
+  public?: boolean;
   /** Settings contribution (VSCode `contributes.configuration` shape). Shown in the shell's Settings overlay. */
   contributes?: { configuration?: AppConfiguration };
-  /** Internal: MF module identifier (derived from id). */
+  /** Additional workspace folders packaged with the app for server builds. */
+  include?: string[];
+  /** Set to false to skip the server build's `tsc --noEmit` check. Default: true (runs when `tsconfig.json` is present at the app root). */
+  typecheck?: boolean;
+  /** Server-computed: MF module identifier (derived from id). */
   moduleId?: string;
-  /** App lifecycle status (e.g. 'auth', 'free', 'unsubscribed', 'subscribed', 'trialing', 'past_due', 'canceled'). */
+  /** Server-computed: app lifecycle status (e.g. 'auth', 'free', 'unsubscribed', 'subscribed', 'trialing', 'past_due', 'canceled'). */
   appStatus?: string;
-  /** Whether the app is available on the desktop (non-cloud) platform. */
+  /** Server-computed: whether this app is on the user's desktop. */
   onDesktop?: boolean;
   /** Platform apps only: public pages on the app origin (see Public pages). */
   publicPages?: PublicPage[];
@@ -643,17 +677,16 @@ The `vscode`/`cursor` choices apply only to apps that declare `sidebarViews`
 
 ## Shell Hooks & APIs
 
-`rocketride/app-sdk` is a subpath export of the `rocketride` package: at build
-time it gives your app types and IntelliSense, and at runtime Module
-Federation's shared singleton mechanism replaces its stubs with the real
-implementations from the shell host itself, published as the `shell`
-package, which is why in-workspace code generated by the app scaffold
-imports the same hooks directly from `'shell'`.
+Runtime hooks, classes, and components are provided by the shell host through
+the `'shell'` Module Federation shared singleton (declared with `import: false`
+in `rsbuild.config.ts`, alongside `'rocketride'` for SDK classes and constants).
+`rocketride/app-sdk` is a type-only subpath export (`import type { ... } from 'rocketride/app-sdk'`)
+and exports no runtime values.
 
-Import everything from `'rocketride/app-sdk'`:
+Import runtime hooks and APIs from `'shell'`:
 
 ```typescript
-import { useShellConnection, useShellApiConfig, useWorkspace, connectionManager } from 'rocketride/app-sdk';
+import { useShellConnection, useShellApiConfig, useWorkspace, ConnectionManager } from 'shell';
 ```
 
 ### Telemetry
@@ -761,14 +794,16 @@ const apiKey = settings.MY_API_KEY;
 
 ---
 
-## The Connection Manager (connectionManager)
+## The Connection Manager (`ConnectionManager`)
 
-A typed, module-level event bus singleton. Works from React components, hooks, plain functions, anywhere.
+A typed, module-level event bus singleton accessed via `ConnectionManager.getInstance()`. Works from React components, hooks, plain functions, anywhere.
 
 ### Basic usage
 
 ```typescript
-import { connectionManager } from 'rocketride/app-sdk';
+import { ConnectionManager } from 'shell';
+
+const connectionManager = ConnectionManager.getInstance();
 
 // Emit an event
 connectionManager.emit('shell:loginRequest', { appId: 'rocketride.myApp' });
@@ -803,7 +838,7 @@ useEffect(() => {
 | `shell:logout` | `{}` | Shell → Apps | User logged out |
 | `shell:loginRequest` | `{ appId?: string; register?: boolean; auto?: boolean; signupProperties?: SignupProperties }` | Apps → Shell | Request OAuth login (optionally targeting an app); `register` marks a sign-up intent; `auto` is set only by the shell's own auth gate, apps leave it unset |
 | `shell:logoutRequest` | `{}` | Apps → Shell | Request logout |
-| `shell:switchApp` | `{ appId: string }` | Apps → Shell | Switch the active app |
+| `shell:switchApp` | `{ appId: string; params?: Record<string, string> }` | Apps → Shell | Switch the active app; `params` are written into the URL before the app mounts (an agent tile opens its host app as `{ appId: hostAppId, params: { pipe } }`) |
 | `shell:subscribe` | `{ app: AppManifestEntry, plan?: CheckoutPlan }` | Apps → Shell | Open subscription checkout for an app; optional `plan` preselects a tier and skips the picker (straight to payment) |
 | `shell:myApps` | `{}` | Apps → Shell | Navigate to My Apps |
 | `shell:accountUpdate` | `ConnectResult` | Server → Shell | Server-pushed account/subscription change |
@@ -826,36 +861,29 @@ The shell reports its own product facts on its own reporter, stamped with app `s
 
 `connectionManager.drainTelemetry()` and the `shell:telemetry` event are deprecated. Nothing feeds them any more: `drainTelemetry()` always returns an empty list and `shell:telemetry` is never emitted. They stay typed only for compatibility with the frozen v8/v9 floor. Do not subscribe to them or forward from them; your own events go through `useReport()` as described in [Telemetry](#telemetry).
 
-### Extending the event map
+### App-private events
 
-Add custom events via TypeScript module augmentation:
-
-```typescript
-declare module 'rocketride/app-sdk' {
-  interface ShellEventMap {
-    'myapp:dataUpdated': { recordId: string; timestamp: number };
-    'myapp:exportComplete': { fileUrl: string };
-  }
-}
-
-// Now type-safe:
-connectionManager.emit('myapp:dataUpdated', { recordId: '123', timestamp: Date.now() });
-```
+`ShellEventMap` (exported from `'shell'`) is a closed catalog of shared platform events, and the shipped `shell.d.ts` declares fixed overloads for those events on `ConnectionManager.emit` and `ConnectionManager.on`. Keep app-private messages in app-owned state, React context, or an app-local event emitter rather than augmenting `ShellEventMap`.
 
 ### Debug logging
 
 All events are automatically captured in a circular buffer (500 entries) visible in the Debug Panel (ALT+D).
 
 ```typescript
-import { getDebugLog, clearDebugLog, onAny } from 'rocketride/app-sdk';
+import { ConnectionManager } from 'shell';
+
+const cm = ConnectionManager.getInstance();
 
 // Get all captured events
-const log = getDebugLog(); // DebugLogEntry[]
+const log = cm.getDebugLog(); // DebugLogEntry[]
 
 // Listen to ALL events (for custom logging)
-const unsub = onAny((event, payload) => {
+const unsub = cm.onAny((event, payload) => {
   console.log(`[${event}]`, payload);
 });
+
+// Clear the buffer
+cm.clearDebugLog();
 ```
 
 ---
@@ -880,7 +908,7 @@ Create a `Documents` instance in your App component, passing an `IVirtualFileSys
 
 ```typescript
 // src/docs.ts — shared instance for your app
-import { Documents } from 'rocketride/app-sdk';
+import { Documents } from 'shell';
 import type { IVirtualFileSystem } from 'rocketride/app-sdk';
 
 let _docs: Documents | null = null;
@@ -1147,10 +1175,10 @@ Features:
 
 ## DesktopView: The Shared Desktop Page
 
-`DesktopView` renders the RocketRide desktop content — a time-aware greeting, a rotating quote, and the responsive app-card grid (launch, version switcher, remove/unsubscribe, subscription badges). It is the one desktop implementation shared by the OSS and SaaS home apps; a launcher app renders it and supplies only the app list and chrome (nav, footer, padding).
+`DesktopView` renders the RocketRide desktop content — a time-aware greeting, a rotating quote, and the responsive app-card grid (launch, version switcher, remove/unsubscribe, subscription badges). It is the one desktop implementation shared by the OSS and SaaS home apps (hello-ui and home-ui), the only apps that mount a Desktop. It is not part of the shell API: it lives in the in-repo shared library (`apps/shared/src/components/desktop`), beside the Catalog and the notifications bell (`shared/components/bell`). Any app reaches Settings and the checkout from the shell; the Desktop is the launcher's. A launcher app renders it and supplies only the app list and chrome (nav, footer, padding).
 
 ```tsx
-import { DesktopView } from 'shell';     // or getShellApi().DesktopView
+import { DesktopView } from 'shared/components/desktop';
 
 <DesktopView
 	apps={apps}                            // AppManifestEntry[], pre-filtered/sorted
@@ -1162,7 +1190,7 @@ Server interactions (version rails, session overrides, desktop remove, unsubscri
 
 | Prop | Purpose |
 |---|---|
-| `onLaunch` | Replace the default launch (`shell:switchApp`) |
+| `onLaunch` | Replace the default launch of an app tile (`shell:switchApp`); an agent tile always opens its host app bound to its pipe |
 | `greetingName` / `greetingOverride` | Personalize or pin the greeting |
 | `showQuote` | Hide the rotating quote column (default shown) |
 | `allowRemove` | Disable the hover X + remove/unsubscribe popover |
@@ -1171,7 +1199,7 @@ Server interactions (version rails, session overrides, desktop remove, unsubscri
 | `popoverBoundarySelector` | Host sticky-header selector for drop-list placement |
 | `emptyMessage` | Zero-apps text |
 
-Types: `DesktopViewProps`, `DesktopAdapter`, `DesktopQuote`, `DesktopVersionRow`, `DesktopVersionOverride`. Animations (card cascade, greeting reveal, icon fade) honor `prefers-reduced-motion`. Theming uses the standard `--rr-*` CSS variables.
+Types (from `shared/components/desktop`): `DesktopViewProps`, `DesktopAdapter`, `DesktopQuote`, `DesktopVersionRow`, `DesktopVersionOverride`. Animations (card cascade, greeting reveal, icon fade) honor `prefers-reduced-motion`. Theming uses the standard `--rr-*` CSS variables.
 
 ### Dev Tools
 
@@ -1239,7 +1267,7 @@ const rows = client ? await client.listTasks({}) : [];
 const handle = await createMyOpsClient(channel).acquire(id);
 ```
 
-**Why two readiness hooks exist.** `useShellConnection().isConnected` is *this realm's* connection truth — the mirrored state of the one socket the realm client rides; gate engine calls on it. `useConnectionReady(channel)` reads the `host:connection` system topic — the **controller realm's** reachability, published by the host (never by a tool) and retained on the channel. Today both describe the same single socket; they stay distinct because hosts are growing *multiple connections* (the VS Code dev/deploy slots — see `host.envSlots`), where "my realm's client can reach the engine" and "the controller's connection is up" stop being the same question. Gate frame↔controller coordination on `useConnectionReady`, engine calls on your own realm's state. `useConnectionReady` is tri-state: `undefined` means no `host:connection` snapshot has arrived yet (unknown — render a waiting state, never a "disconnected" claim), `false` means the host said disconnected, `true` means ready; a plain `if (!ready)` guard treats the initial `undefined` like `false`, which is safe for gating but wrong for *displaying* a disconnect.
+**Why two readiness hooks exist.** `useShellConnection().isConnected` is *this realm's* connection truth — the mirrored state of the one socket the realm client rides; gate engine calls on it. `useConnectionReady(channel)` reads the `host:connection` system topic — the **controller realm's** reachability, published by the host (never by a tool) and retained on the channel. Today both describe the same single socket; they stay distinct because hosts are growing *multiple connections* (the VS Code dev/deploy slots), where "my realm's client can reach the engine" and "the controller's connection is up" stop being the same question. Gate frame↔controller coordination on `useConnectionReady`, engine calls on your own realm's state. `useConnectionReady` is tri-state: `undefined` means no `host:connection` snapshot has arrived yet (unknown — render a waiting state, never a "disconnected" claim), `false` means the host said disconnected, `true` means ready; a plain `if (!ready)` guard treats the initial `undefined` like `false`, which is safe for gating but wrong for *displaying* a disconnect.
 
 There is no theme prop: dev-tool components are themed by the ambient `--rr-*` CSS custom properties of the document they mount into (the active shell theme in a browser; the editor-variable mapping in VS Code) — style exclusively with `var(--rr-*)` tokens. The tab icon hosts show comes from the manifest `icon`; the descriptor is loaded only when the tool is opened.
 
@@ -1282,7 +1310,7 @@ When the shell loads your AppDescriptor, all components referenced in `component
 Use `useAppComponent()`, it lazy-loads the target app's descriptor if needed and returns the component once available:
 
 ```typescript
-import { useAppComponent } from 'rocketride/app-sdk';
+import { useAppComponent } from 'shell';
 
 const MyComponent: React.FC = () => {
   const Chart = useAppComponent('rocketride.otherApp', 'SpecialChart');
@@ -1325,8 +1353,10 @@ The shell manages themes via CSS custom properties. Your app should use `--rr-*`
 ### Responding to theme changes
 
 ```typescript
+import { ConnectionManager } from 'shell';
+
 useEffect(() => {
-  return connectionManager.on('shell:themeChange', ({ tokens }) => {
+  return ConnectionManager.getInstance().on('shell:themeChange', ({ tokens }) => {
     // tokens is a Record<string, string> of all --rr-* values
     console.log('New theme:', tokens['--rr-brand']);
   });
@@ -1342,7 +1372,7 @@ See the [Getting Started](#getting-started) section for the complete `rsbuild.co
 Key points:
 - The MF container `name` is derived automatically from `appManifest.id` in `package.json`
 - Always expose `./AppDescriptor` as the single MF entry point
-- `rocketride/app-sdk` must be a shared singleton so your app and the shell agree on one instance
+- `shell` and `rocketride` must be shared singletons with `import: false` so your app consumes the host's runtime instances
 - React and react-dom must be shared singletons to avoid duplicate instances
 
 ---

@@ -41,17 +41,16 @@ only when **Allow direct query execution** is enabled.
 
 ## As a tool
 
-The functions are registered under the `neo4j` service prefix: for example,
-`neo4j.get_data`. There is no configurable tool-server-name field.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `graph_neo4j_1.get_data` for a node with id `graph_neo4j_1`).
 
 | Function | Description |
 | --- | --- |
-| `neo4j.get_data` | Turn a natural-language request into a read-only Cypher query, run it, and return rows. |
-| `neo4j.get_schema` | Return the reflected labels, properties, and relationship types. |
-| `neo4j.get_query` | Return generated read-only Cypher without executing it. |
-| `neo4j.execute` | Run raw Cypher only when direct execution is enabled. |
-| `neo4j.dialect` | Return `{"dialect": "neo4j"}`. |
-| `neo4j.get_cypher` | Deprecated compatibility alias for `get_query`; it also includes the statement under `cypher`. |
+| `get_data` | Turn a natural-language request into a read-only Cypher query, run it, and return rows. |
+| `get_schema` | Return the reflected labels, properties, and relationship types. |
+| `get_query` | Return generated read-only Cypher without executing it. |
+| `execute` | Run raw Cypher only when direct execution is enabled. |
+| `dialect` | Return `{"dialect": "neo4j"}`. |
+| `get_cypher` | Deprecated compatibility alias for `get_query`; it also includes the statement under `cypher`. |
 
 `get_data`, `get_query`, and `get_cypher` require a non-empty `question` and
 accept an optional integer `limit`; absent or invalid limits resolve to 250 and
@@ -71,20 +70,29 @@ executable query, and `get_cypher` preserves those outcomes while adding
 
 ## Configuration
 
-Start with a working Bolt URI and authentication method, then describe the
+Start with a Neo4j connection (see Authentication below), then describe the
 graph so the LLM has useful domain context. The generated schema below lists
-the fields; these settings control connection validation, generated-query
-quality, and the intentionally restricted direct-execution path.
+the fields; these settings control the database, generated-query quality, and
+the intentionally restricted direct-execution path.
 
-### Connection URI and database
+### Database
 
-**Connection URI** defaults to `neo4j://localhost:7687`; use the `neo4j://` or
-`bolt://` forms for plaintext connections and the `neo4j+s://` or `bolt+s://`
-forms for TLS. **Database name** defaults to `neo4j`. Change either to point at
-the instance and database containing the graph the node should query. At
-startup and when saving configuration, the driver verifies connectivity and
-runs `RETURN 1` against that specific database, so a wrong database name or
-missing access surfaces before the first question.
+**Database name** has no default. Set it to the database on the connection's
+server that holds the graph the node should query, or leave it empty to use the
+one database the connection allows. The connection says which databases it may
+reach: a database the node names must be one of them, and a node that names
+none on a connection that allows several, a pattern, or none is refused at
+startup naming the connection. One published pipeline so reaches each caller's
+own database through that caller's connection. While the connection allows
+only some databases, a statement that may hold a `USE` clause (which runs it on
+another database) is refused before it is sent: every bare word `use` outside
+strings, comments and back-quoted names counts as one, wherever it stands,
+unless it is clearly a name: right after `.`, `$`, `:`, `(` or an alias's `AS`,
+or right before the end or a sign such as `:`, `.`, `,`, `)` or `}`. So
+`MATCH (use:Person) RETURN use` runs, while `RETURN use ORDER BY use` is
+refused; write such a variable back-quoted, `` `use` ``. At startup, the driver
+verifies connectivity and runs `RETURN 1` against that specific database, so a
+wrong database name or missing access surfaces before the first question.
 
 ### Graph description
 
@@ -99,7 +107,7 @@ actual schema.
 
 **Max validation attempts** controls how many times a rejected generated query
 is repaired after Neo4j rejects it under `EXPLAIN`. The setting defaults to 5;
-the runtime clamps it to 1–10. Increase it only if valid requests routinely
+the runtime clamps it to 1–20. Increase it only if valid requests routinely
 need additional repair attempts, since each retry calls the LLM and delays the
 answer. When all attempts fail, the node returns the database error rather than
 running the last rejected query.
@@ -111,21 +119,42 @@ agent and lane traffic: generated reads pass the Cypher safety gate and use a
 READ access-mode session. Turn it on only for a trusted caller that must issue
 raw Cypher through `execute` or `QuestionType.EXECUTE`, because that path skips
 both LLM translation and the read-only gate and can write to the database.
-Raw execution is still limited to 25,000 returned rows; exceeding that limit
+It is the node's setting, not a per-call parameter, so a call cannot turn it on.
+Raw execution is still limited to **Max execute rows**; exceeding that limit
 raises an error and rolls the statement back, so nothing is saved and a retry
 is safe. Batched statements are the exception: `CALL { ... } IN TRANSACTIONS`
 and, on Neo4j 4, `USING PERIODIC COMMIT`. Neo4j commits each batch as it runs,
 so a retry after the error can repeat writes; keep what these statements
 return under the limit.
 
+### Max execute rows
+
+**Max execute rows** caps the rows one raw Cypher call returns. It defaults to
+25,000, which is also its maximum; lower it to keep a trusted caller's results
+small. This node has no separate read limit, so the same number caps generated
+reads: `get_data` clamps its `limit` to it and flags a cut result as
+`truncated`, and a `questions` lane query returns at most that many rows.
+
 ## Authentication
 
-Choose **Username & Password** (the default) to send the configured user and
-password to the driver; a blank user resolves to `neo4j`. Choose **Bearer
-Token** to use the configured token through `neo4j.bearer_auth`. The save-time
-probe reports authentication, connectivity, and Neo4j errors as warnings;
-pipeline startup then fails fast if the configured server or database cannot
-be verified.
+The node always signs in with a Neo4j connection, chosen in Settings > Agent
+Connections. The connection holds the server's Bolt URI, a user (empty is
+`neo4j`), and one of a password or a bearer token (sent through
+`neo4j.bearer_auth`). For a server with authentication off, turn on the
+connection's **No authentication** switch and leave the password and the token
+empty: the node then signs in with no login. A connection holding both, or
+neither without the switch, is refused when the node starts. A login written
+into the URI (`neo4j://user:password@host`) is refused too: it belongs in the
+connection's user and password. Use the `neo4j://` or `bolt://` forms of the URI for
+plaintext connections and the `neo4j+s://` or `bolt+s://` forms for TLS. With
+`RR_OUTBOUND_CA_FILE` set on the engine, a `+s` URI also trusts that file's CA
+beside the system's roots, still checking the host name.
+
+The node fetches the connection once when it starts and sends the login only to
+the connection's URI; its **Database name** is its own, narrowed by the
+connection (see [Database](#database)). Saving the node does
+not connect: pipeline startup fails fast if the connection's server or the
+database cannot be verified.
 
 ## Limitations
 
@@ -176,16 +205,11 @@ label changes reported by the Neo4j result summary.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `graph_neo4j.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
-| `graph_neo4j.auth_method` | `string` | **Authentication** | `"userpass"` |
-| `graph_neo4j.database` | `string` | **Database name**<br/>Name of the Neo4J database to connect to. Use 'neo4j' for the default database. | `"neo4j"` |
-| `graph_neo4j.db_description` | `string` | **Graph description**<br/>What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries. | `""` |
-| `graph_neo4j.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query | `5` |
-| `graph_neo4j.password` | `string` | **Password**<br/>Password to authenticate with the Neo4J instance. |  |
-| `graph_neo4j.profile` | `string` |  | `"default"` |
-| `graph_neo4j.token` | `string` | **Bearer token**<br/>Bearer token for token-based authentication (e.g. Neo4J Aura cloud). |  |
-| `graph_neo4j.uri` | `string` | **Connection URI**<br/>Bolt URI for the Neo4J instance. Use neo4j:// or bolt:// for plaintext, neo4j+s:// or bolt+s:// for TLS (e.g. Neo4J Aura cloud) | `"neo4j://localhost:7687"` |
-| `graph_neo4j.user` | `string` | **User**<br/>Username to authenticate with the Neo4J instance. | `"neo4j"` |
+| `db_description` | `string` | **Graph description**<br/>What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries. | `""` |
+| `database` | `string` | **Database name**<br/>Name of the Neo4J database to connect to. The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query | `5` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit QuestionType.EXECUTE callers to run raw Cypher without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
+| `max_execute_rows` | `integer` | **Max execute rows**<br/>Upper cap on rows returned by raw Cypher execution (the execute tool and QuestionType.EXECUTE). A result over the cap fails and its statement is rolled back, so nothing of it is saved; Neo4J commits a batched statement (CALL { ... } IN TRANSACTIONS) batch by batch, so the cap cannot undo it. Generated read queries are cut at this cap too. | `25000` |
 
 ## Dependencies
 

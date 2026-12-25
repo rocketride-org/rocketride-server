@@ -181,9 +181,18 @@ name and one row per exposed function.
 - This section is the agent-facing contract — it has the highest accuracy
   bar in the file.
 
-## 6. `## Profiles` — CONDITIONAL
+## 6. `## Profiles` — CONDITIONAL (allowed, never required)
 
-**Trigger:** `preconfig.profiles` contains ≥ 2 entries other than `custom`.
+**Trigger:** the service's first root-level selector (a `properties` entry
+whose `enum` is a dict of branches) has ≥ 2 branches other than `custom`. The
+section is then **allowed**, not required: a README may instead describe the
+selector under `## Configuration` (for example as a `### Models` table). It is
+forbidden otherwise: when the service has no root-level selector, or when its
+first selector has fewer than 2 branches other than `custom`. When present, the
+branches are the profiles: the branch key is the profile key, the selector's
+`default` is the default profile, and a profile's metadata is its branch
+`title`, the branch key under the selector's name (a `model` selector's key is
+the model id), and the `constant` values the branch declares.
 
 Every declared profile appears exactly once.
 
@@ -233,22 +242,22 @@ tables use the same columns):
 ```markdown
 ## Profiles
 
-Default: **GPT-5.2** (`openai-5-2`).
+Default: **GPT-5.5** (`gpt-5-5`).
 
 | Profile | Model | Context | Output |
 | ------- | ----- | ------- | ------ |
-| `openai-5-2` **(default)** | `gpt-5.2` | 400,000 | 128,000 |
+| `gpt-5-5` **(default)** | `gpt-5.5` | 1,050,000 | 128,000 |
 | `gpt-5-6-sol` | `gpt-5.6-sol` | 1,050,000 | 128,000 |
 | `gpt-5-6-terra` | `gpt-5.6-terra` | 1,050,000 | 128,000 |
 | `gpt-5-6-luna` | `gpt-5.6-luna` | 1,050,000 | 128,000 |
-| `gpt-5-5` | `gpt-5.5` | 1,050,000 | 128,000 |
+| `gpt-6-luna` | `gpt-6-luna` | 1,050,000 | 128,000 |
 
 <details>
 <summary><strong>View 2 more models</strong></summary>
 
 | Profile | Model | Context | Output |
 | ------- | ----- | ------- | ------ |
-| `openai-5-4` | `gpt-5.4` | 400,000 | 128,000 |
+| `gpt-5-4-mini` | `gpt-5.4-mini` | 400,000 | 128,000 |
 | `custom` | _(user-specified)_ | editable | editable |
 
 </details>
@@ -262,6 +271,31 @@ deprecated, because the default must be visible while those profiles must be
 collapsed; correct inconsistent metadata rather than changing the documented
 default.
 
+**Generated tables.** A node in the one-table layout may have its default
+sentence and table written by `scripts/gen-node-profiles.py` from `services.json`.
+Put the markers where they go and the script fills what is between them; prose
+around the markers stays hand-written:
+
+```markdown
+## Profiles
+
+<!-- ROCKETRIDE:GENERATED:PROFILES START -->
+<!-- ROCKETRIDE:GENERATED:PROFILES END -->
+```
+
+The model sync workflow runs the script after every sync, so a sync PR keeps
+its table in step with the model list. After editing a node's profiles by hand,
+run `python scripts/gen-node-profiles.py` (or `--check` to only report). The
+script does not generate the two-table layout of an `llm` node with more than
+six profiles, because choosing the newest release groups is a judgement.
+
+Opting in narrows the contract: the script writes a profile title only as plain
+text (one line, no link, HTML, MDX, code, emphasis, `(default)` or e-mail) and
+uses the profile key in the table otherwise. The default title also goes into the
+intro, where the validator needs it unchanged, so a default title that is not
+plain text is refused. To leave the generated layout, delete the two markers and
+write the section by hand.
+
 Profile counts and row parity in a multi-service directory use the combined
 profiles from all protocol-bearing `services*.json` entries. `###` service
 labels may be added when useful, but the combined profile set is validated
@@ -271,7 +305,7 @@ once for the directory.
 is a separate node to the engine — a branded preset (`llm_openai_api`'s Nebius
 service), a second provider (`cloud_tts`'s OpenAI and ElevenLabs), or a second
 backend (`store_elasticsearch`'s Elasticsearch and OpenSearch) — so its
-`preconfig.default` is a fact about that service, not a competing claim about
+selector `default` is a fact about that service, not a competing claim about
 the primary one. In a combined table, mark **every** service's default row and
 name each one in the introduction:
 

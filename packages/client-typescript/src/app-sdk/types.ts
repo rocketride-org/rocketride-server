@@ -170,8 +170,10 @@ export interface AppManifestEntry {
 	id: string;
 	/** Module Federation container name (derived from id). */
 	moduleId: string;
-	/** Publisher name shown in the app store. */
+	/** The publisher's developer id, derived by the server from the id's namespace. */
 	publisher?: string;
+	/** The publishing organization's display name, shown in the app store; absent when unknown (show `publisher` then). */
+	publisherName?: string;
 	/** Display name shown in the app switcher. */
 	name: string;
 	/** Short description shown in the app store. */
@@ -192,16 +194,8 @@ export interface AppManifestEntry {
 	version?: string;
 	/** Registry version number the entry resolves to (the scope-walk winner). */
 	registryVersion?: number;
-	/** True when the entry is a dev-overlay override (live watch build). */
+	/** True on a local dev app the shell registers itself (a live watch build); the server never sends it. */
 	dev?: boolean;
-	/**
-	 * Every live dev-server registration for this app — one per editor
-	 * session, newest first; `entry` already carries the newest. Pages
-	 * launched from a specific editor carry that editor's session nonce
-	 * and prefer its registration, so several editors can dev-serve the
-	 * same app concurrently.
-	 */
-	devEntries?: Array<{ url: string; session?: string; registeredAt?: number }>;
 	/** When false, the app runs without authentication. Default: true. */
 	authenticated?: boolean;
 	/** When false, the status bar is hidden for this app. Default: true. */
@@ -224,12 +218,71 @@ export interface ShellBrandingConfig {
 	logo?: React.ReactNode;
 	/** Compact logo rendered in the collapsed sidebar header. */
 	logoCollapsed?: React.ReactNode;
+	/** Whether to keep the announcements ticker out of this app's sidebar. */
+	hideAnnouncements?: boolean;
+	/**
+	 * Theme-aware icon for the sidebar header.
+	 * The shell picks iconDark on dark palettes, iconLight on light palettes.
+	 * Falls back to the manifest `icon` SVG, then to a 2-letter monogram.
+	 */
+	iconDark?: React.ReactNode;
+	/** Light-palette variant of the sidebar header icon. */
+	iconLight?: React.ReactNode;
+	/** Single icon used when iconDark/iconLight are not provided. */
+	icon?: React.ReactNode;
 	/** Logo rendered on the welcome/loading screen. */
 	welcomeLogo?: React.ReactNode;
 	/** Title text on the welcome/loading screen. */
 	welcomeTitle?: string;
 	/** Subtitle text on the welcome/loading screen. */
 	welcomeSubtitle?: string;
+}
+
+/** Unsubscribe handle for a dev-tool channel subscription. */
+export type ToolChannelUnsubscribe = () => void;
+
+/** Per-call options for a dev-tool channel op call. */
+export interface IToolCallOptions {
+	/** Timeout override in milliseconds. */
+	timeoutMs?: number;
+}
+
+/**
+ * The typed channel between a dev tool's controller (`devToolSidebar`) and its
+ * document views (`devToolFrame` mounts).
+ */
+export interface ToolChannel {
+	/** Controller only: publish a retained state snapshot for a topic. */
+	publishState(topic: string, snapshot: unknown): void;
+	/** Subscribe to a state topic (replays retained snapshot synchronously if present). */
+	onState(topic: string, cb: (snapshot: unknown) => void): ToolChannelUnsubscribe;
+	/** Send a fire-and-forget event to the other side. */
+	sendEvent(name: string, payload?: unknown): void;
+	/** Subscribe to an event by name. */
+	onEvent(name: string, cb: (payload: unknown) => void): ToolChannelUnsubscribe;
+	/** Frame side: invoke a controller op and await its result. */
+	call(op: string, args?: unknown, opts?: IToolCallOptions): Promise<unknown>;
+	/** Controller side: serve an op by name. */
+	serveOp(op: string, handler: (params: unknown) => unknown): ToolChannelUnsubscribe;
+}
+
+/**
+ * Props every dev-tool component (`devToolFrame` / `devToolSidebar`) receives from its host workbench.
+ */
+export interface DevToolProps {
+	/** Channel connecting this tool's frame and sidebar mounts. */
+	channel: ToolChannel;
+	/** Multi-document host controls (present on hosts supporting multiple tool tabs). */
+	documents?: {
+		/** Opens (or focuses) the tool document for one key. */
+		open(docKey: string, title: string): void;
+		/** Closes the tool document for one key. */
+		close(docKey: string): void;
+	};
+	/** Document key this frame mount serves, when opened via `documents.open`. */
+	docKey?: string;
+	/** Active document key fronted in the host editor area (sidebar mounts on multi-doc hosts). */
+	activeDocKey?: string | null;
 }
 
 /**
@@ -261,6 +314,8 @@ export interface AppDescriptor {
 	 * status bar — declared as props from the app's single tree).
 	 */
 	app: React.ComponentType<ShellAppProps>;
+	/** How this app prefers the shell's sidebar to open (`'expanded' | 'collapsed'`). */
+	sidebar?: 'expanded' | 'collapsed';
 	/**
 	 * Optional cross-app component catalog. Never mounted by the shell —
 	 * entries are loadable by other apps via `useAppComponent()`.
@@ -268,6 +323,10 @@ export interface AppDescriptor {
 	components?: {
 		[key: string]: React.ComponentType<any> | undefined;
 	};
+	/** Dev-tool main surface mounted directly by a host workbench. */
+	devToolFrame?: React.ComponentType<DevToolProps>;
+	/** Dev-tool sidebar controller mounted in the host workbench sidebar. */
+	devToolSidebar?: React.ComponentType<DevToolProps>;
 }
 
 // =============================================================================
@@ -542,7 +601,13 @@ export interface ShellEventMap {
 	 */
 	'shell:telemetry': TelemetryFact;
 	'shell:logoutRequest': Record<string, never>;
-	'shell:switchApp': { appId: string };
+	/**
+	 * Optional `params` are query parameters the app reads from its location
+	 * at mount: the shell writes them into the URL before it mounts the app.
+	 * Keys a previous switch wrote are dropped. An app already on screen is
+	 * not remounted: the URL changes, the app does not.
+	 */
+	'shell:switchApp': { appId: string; params?: Record<string, string> };
 	'shell:subscribe': { app: AppManifestEntry; plan?: CheckoutPlan };
 	'shell:myApps': Record<string, never>;
 	'shell:accountUpdate': ConnectResult;

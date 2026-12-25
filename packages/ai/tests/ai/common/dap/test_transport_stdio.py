@@ -13,10 +13,13 @@ Each test asserts the **dispatched event payload**, not the internal regex.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import inspect
 import json
 
 import pytest
 
+from ai.common.dap import transport_stdio
 from ai.common.dap.transport_stdio import TransportStdio
 
 
@@ -39,6 +42,7 @@ class _Stub(TransportStdio):
         self.events: list = []
         self.disconnects: list = []
         self._process = None
+        self._exit_judging = None
 
     async def _transport_receive(self, message):
         """Capture a dispatched event for assertion."""
@@ -52,7 +56,23 @@ class _Stub(TransportStdio):
         """No-op; tests do not assert on debug output."""
 
 
-async def _drive(message, *, channel='stdout'):
+class _Process:
+    """The slice of an asyncio Process an exit line reads: its return code and wait()."""
+
+    def __init__(self, returncode=None):
+        """A process that has exited with ``returncode``, or is still running when it is None."""
+        self.returncode = returncode
+        self.waited = 0
+
+    async def wait(self):
+        """Return at once when the process has exited; otherwise never (the bound ends the wait)."""
+        self.waited += 1
+        if self.returncode is None:
+            await asyncio.Event().wait()
+        return self.returncode
+
+
+async def _drive(message, *, channel='stdout', process=None):
     """
     Construct a stub, run ``_process_message`` against ``message``, and return
     the (events, disconnects) tuple captured during the call.
@@ -61,12 +81,17 @@ async def _drive(message, *, channel='stdout'):
         message: protocol line to parse.
         channel: 'stdout' or 'stderr' — currently unused by the parser but
             forwarded to keep tests honest if the signature ever changes.
+        process: the stub's process (a ``_Process``), read by an exit line.
 
     Returns:
         tuple[list[dict], list[dict]]: dispatched events and disconnect calls.
     """
     stub = _Stub()
+    stub._process = process
     await TransportStdio._process_message(stub, channel, message)
+    # An exit line is judged on a task of its own (the reader goes on): its outcome is in once that task is done
+    if stub._exit_judging is not None:
+        await stub._exit_judging
     return stub.events, stub.disconnects
 
 
@@ -258,9 +283,44 @@ async def test_usr_message_empty_payload_defaults_to_empty_list():
     assert 'Malformed USR message' in event['body']['output']
 
 
+@pytest.mark.asyncio
+async def test_usr_message_parses_stamped_object_with_trace_id():
+    """Stamped USR object preserves traceId and notes in apaevt_status_user (R14-C01-18-b2)."""
+    notes = [{'nodeId': 'probe_1', 'note': 'A-only'}]
+    events, _ = await _drive('>USR*' + json.dumps({'traceId': 7, 'notes': notes}))
+    event = _single_event(events)
+    assert event['event'] == 'apaevt_status_user'
+    assert event['body'] == {'notes': notes, 'traceId': 7}
+
+
+@pytest.mark.asyncio
+async def test_usr_message_rejects_object_with_non_list_notes():
+    """Stamped USR object with missing or non-list notes is reported as malformed."""
+    for bad in ({'traceId': 7, 'notes': 'bad'}, {'traceId': 7}):
+        events, _ = await _drive('>USR*' + json.dumps(bad))
+        event = _single_event(events)
+        assert event['event'] == 'output'
+        assert 'Malformed USR message' in event['body']['output']
+
+
 # ---------------------------------------------------------------------------
 # >MET — metrics JSON
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['DL', 'USR', 'MET', 'INF'])
+async def test_a_json_line_nested_too_deeply_is_reported_as_malformed(kind):
+    """json.loads raises RecursionError, not ValueError, past its depth limit: the line is malformed all the same."""
+    depth = 10_000
+    try:
+        events, _ = await _drive(f'>{kind}*' + '[' * depth + ']' * depth)
+    except RecursionError:
+        events = None
+    assert events is not None, f'a deeply nested {kind} line escaped the parser'
+    event = _single_event(events)
+    assert event['event'] == 'output'
+    assert f'Malformed {kind} message' in event['body']['output']
 
 
 @pytest.mark.asyncio
@@ -336,26 +396,35 @@ async def test_dbg_message_parses_all_fields():
     """A well-formed DBG line decodes op + ids + JSON trace.
 
     Dict-equality pins the body shape: a new key added on the source side
-    without updating this expected dict will make the test fail.
+    without updating this expected dict will make the test fail. No
+    totalPipes: the engine does not report its pipe count to a holder.
     """
     trace = {'frame': 1}
-    raw = '>DBG*EVAL*A*B*pipe-1*' + json.dumps(trace)
+    raw = '>DBG*ENTER*A*prompt_1*1F*' + json.dumps(trace)
     events, _ = await _drive(raw)
     event = _single_event(events)
     assert event['event'] == 'apaevt_trace'
     assert event['body'] == {
-        'op': 'eval',  # lowercased by the parser
-        'id': 0xA,
-        'total_pipes': 0xB,
-        'pipe_id': 'pipe-1',
+        'op': 'enter',  # lowercased by the parser
+        'pipeId': 0xA,
+        'componentId': 'prompt_1',
+        'traceId': 0x1F,
         'trace': trace,
     }
 
 
 @pytest.mark.asyncio
+async def test_dbg_message_has_no_snake_keys():
+    """The trace body is camelCase end to end: no id / pipe_id / trace_id survive."""
+    events, _ = await _drive('>DBG*BEGIN*0*file.txt*5*{}')
+    body = _single_event(events)['body']
+    assert not {'id', 'pipe_id', 'trace_id'} & set(body)
+
+
+@pytest.mark.asyncio
 async def test_dbg_message_invalid_trace_json_is_dropped_silently():
     """If the trace blob is not valid JSON, trace is replaced with {}."""
-    raw = '>DBG*STEP*A*B*pipe-1*not-json'
+    raw = '>DBG*LEAVE*A*prompt_1*1F*not-json'
     events, _ = await _drive(raw)
     event = _single_event(events)
     assert event['event'] == 'apaevt_trace'
@@ -365,7 +434,7 @@ async def test_dbg_message_invalid_trace_json_is_dropped_silently():
 @pytest.mark.asyncio
 async def test_dbg_message_too_few_fields_is_malformed():
     """Fewer than six '*'-separated fields hits the malformed-DBG output path."""
-    events, _ = await _drive('>DBG*STEP')
+    events, _ = await _drive('>DBG*STEP*A*B*{}')
     event = _single_event(events)
     assert event['event'] == 'output'
     assert 'Malformed DBG message' in event['body']['output']
@@ -377,48 +446,155 @@ async def test_dbg_message_too_few_fields_is_malformed():
 
 
 @pytest.mark.asyncio
-async def test_exit_message_with_three_parts_dispatches_event_and_disconnect():
-    """A 3-part EXIT yields apaevt_exit + a disconnect callback."""
-    events, disconnects = await _drive('>EXIT*0*ok')
+async def test_exit_message_of_a_process_that_exited_dispatches_event_and_disconnect():
+    """An EXIT line from a process that exited 0 yields apaevt_exit with its code + a clean disconnect."""
+    events, disconnects = await _drive('>EXIT*0*ok', process=_Process(0))
     event = _single_event(events)
     assert event['event'] == 'apaevt_exit'
-    assert event['body'] == {'exitCode': 0, 'message': 'ok'}
+    assert event['body'] == {'exitCode': 0, 'message': 'ok', 'crash': False}
     assert len(disconnects) == 1
     assert disconnects[0]['has_error'] is False
 
 
+@pytest.mark.parametrize(
+    'line, returncode',
+    [
+        # The text claims success; the process failed
+        ('>EXIT*0*ok', 3),
+        # The text claims a failure; the process exited 0
+        ('>EXIT*FF*failed', 0),
+        ('>EXIT*CANCELLED*user stop*x', 0),
+        ('>EXIT*WHAT*broken', 7),
+    ],
+)
 @pytest.mark.asyncio
-async def test_exit_message_non_zero_code_marks_disconnect_as_error():
-    """A non-zero exit code marks the disconnect callback with has_error=True."""
-    events, disconnects = await _drive('>EXIT*FF*failed')
-    assert events[0]['body']['exitCode'] == 0xFF
+async def test_exit_message_code_is_the_operating_systems_never_the_text(line, returncode):
+    """The exit code and whether the disconnect is an error come from the process's return code."""
+    events, disconnects = await _drive(line, process=_Process(returncode))
+    assert events[0]['body']['exitCode'] == returncode
+    assert disconnects == [{'reason': disconnects[0]['reason'], 'has_error': returncode != 0}]
+
+
+@pytest.mark.asyncio
+async def test_exit_message_crash_marks_a_crash_only_when_the_process_failed():
+    """The Crash code labels a crash, with its console line, only when the return code is a failure."""
+    events, disconnects = await _drive('>EXIT*Crash*boom*place', process=_Process(0xC0000005))
+    assert events[0]['body'] == {'exitCode': 0xC0000005, 'message': 'boom', 'crash': True}
+    assert events[1]['body']['output'] == 'Unexpected termination: boom\n'
     assert disconnects[0]['has_error'] is True
 
-
-@pytest.mark.asyncio
-async def test_exit_message_cancelled_code_maps_to_one():
-    """In 4-field form, CANCELLED, a code name no engine error has, is no stop: exit code 1."""
-    events, disconnects = await _drive('>EXIT*CANCELLED*user stop*x')
-    assert events[0]['body']['exitCode'] == 1
-    assert disconnects[0]['has_error'] is True
-
-
-@pytest.mark.asyncio
-async def test_exit_message_three_fields_unknown_token_maps_to_one():
-    """In 3-field form, unparseable codes (not hex) map to exit code 1."""
-    events, disconnects = await _drive('>EXIT*WHAT*broken')
-    assert events[0]['body']['exitCode'] == 1
-    assert disconnects[0]['has_error'] is True
+    events, disconnects = await _drive('>EXIT*Crash*boom*place', process=_Process(0))
+    assert _single_event(events)['body'] == {'exitCode': 0, 'message': 'boom', 'crash': False}
+    assert disconnects[0]['has_error'] is False
 
 
 @pytest.mark.asyncio
 async def test_exit_message_too_short_dispatches_incomplete_event_and_disconnect():
     """'>EXIT*' (matches the prefix but lacks fields) hits the incomplete-exit branch."""
-    events, disconnects = await _drive('>EXIT*')
+    events, disconnects = await _drive('>EXIT*', process=_Process(1))
     event = _single_event(events)
     assert event['event'] == 'apaevt_exit'
     assert event['body']['message'] == 'Incomplete exit message'
     assert disconnects[0]['has_error'] is True
+
+
+@pytest.mark.parametrize('line', ['>EXIT*0*bye', '>EXIT*Crash*boom*x', '>EXIT*'])
+@pytest.mark.asyncio
+async def test_exit_message_of_a_running_process_is_ignored_after_the_bound(monkeypatch, line):
+    """A process still running after the bound did not send the line: reported, no exit, no disconnect."""
+    monkeypatch.setattr(transport_stdio, 'CONST_EXIT_FRAME_WAIT_SECONDS', 0.05)
+    process = _Process(None)
+    events, disconnects = await _drive(line, channel='stderr', process=process)
+    assert process.waited == 1
+    assert events == [{'type': 'event', 'event': 'apaevt_exit_ignored', 'body': {'channel': 'stderr'}}]
+    assert disconnects == []
+
+
+@pytest.mark.asyncio
+async def test_exit_message_with_no_process_known_is_ignored():
+    """No process to ask: the line cannot be believed."""
+    events, disconnects = await _drive('>EXIT*0*bye')
+    assert [e['event'] for e in events] == ['apaevt_exit_ignored'] and disconnects == []
+
+
+async def _judged_with_a_late_source(monkeypatch, process):
+    """A stub whose exit source (a pod's launch) has no code past the bound, after it judged an exit line."""
+    monkeypatch.setattr(transport_stdio, 'CONST_EXIT_FRAME_WAIT_SECONDS', 0.05)
+    stub = _Stub()
+    stub._process = process
+    source = _Process(None)
+    stub.set_exit_source(source)
+    await TransportStdio._process_message(stub, 'stdout', '>EXIT*Crash*boom*x')
+    await stub._exit_judging
+    return stub, source
+
+
+@pytest.mark.parametrize(
+    'code, bodies',
+    [
+        (
+            139,
+            [
+                {'exitCode': 139, 'message': 'boom', 'crash': True},
+                {'category': 'console', 'output': 'Unexpected termination: boom\n'},
+            ],
+        ),
+        (None, []),
+    ],
+    ids=['code-came', 'code-never-came'],
+)
+@pytest.mark.asyncio
+async def test_an_exit_line_whose_process_ended_before_its_sources_code_is_kept_for_that_code(
+    monkeypatch, code, bodies
+):
+    """The process carrying the stdio has ended, its exit source's code is late: kept, then told with the code, once."""
+    stub, source = await _judged_with_a_late_source(monkeypatch, _Process(0))
+    # Nothing yet, and no disconnect: the end of the output ends the run
+    assert stub.events == [] and stub.disconnects == []
+
+    source.returncode = code
+    await stub.settle_exit()
+    await stub.settle_exit()
+    assert [e['body'] for e in stub.events] == bodies and stub.disconnects == []
+
+
+@pytest.mark.asyncio
+async def test_an_exit_line_whose_process_still_runs_is_ignored_with_an_exit_source_too(monkeypatch):
+    """A late exit source keeps no line of a process still running: a node printed it."""
+    stub, source = await _judged_with_a_late_source(monkeypatch, _Process(None))
+    assert stub.events == [{'type': 'event', 'event': 'apaevt_exit_ignored', 'body': {'channel': 'stdout'}}]
+
+    source.returncode = 0
+    await stub.settle_exit()
+    assert len(stub.events) == 1 and stub.disconnects == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_an_exit_line_never_stalls_the_reader_and_one_is_judged_at_a_time(monkeypatch):
+    """A forged line from a running process returns at once; repeats while one is judged start nothing new."""
+    monkeypatch.setattr(transport_stdio, 'CONST_EXIT_FRAME_WAIT_SECONDS', 0.5)
+    stub = _Stub()
+    stub._process = _Process(None)
+
+    # Step 1: the reader is handed back at once, long before the bound
+    started = asyncio.get_running_loop().time()
+    await TransportStdio._process_message(stub, 'stdout', '>EXIT*0*bye')
+    assert asyncio.get_running_loop().time() - started < 0.2
+    first = stub._exit_judging
+    await asyncio.sleep(0)  # the judgement starts waiting for the process
+    assert first is not None and not first.done()
+
+    # Step 2: more forged lines meanwhile are dropped; the next ordinary line is read at once
+    for _ in range(5):
+        await TransportStdio._process_message(stub, 'stdout', '>EXIT*0*again')
+    assert stub._exit_judging is first and stub._process.waited == 1
+    await TransportStdio._process_message(stub, 'stdout', '>USR*["still read"]')
+    assert [e['event'] for e in stub.events] == ['apaevt_status_user']
+
+    # Step 3: the one judgement ends as forged, with no disconnect
+    await first
+    assert [e['event'] for e in stub.events] == ['apaevt_status_user', 'apaevt_exit_ignored'] and stub.disconnects == []
 
 
 # ---------------------------------------------------------------------------
@@ -429,7 +605,7 @@ async def test_exit_message_too_short_dispatches_incomplete_event_and_disconnect
 @pytest.mark.asyncio
 async def test_sse_message_parses_json_payload():
     """SSE yields apaevt_sse with the decoded JSON body."""
-    payload = {'pipe_id': 1, 'message': 'hello', 'data': {}}
+    payload = {'pipeId': 1, 'traceId': 7, 'message': 'hello', 'data': {}}
     events, _ = await _drive('>SSE*' + json.dumps(payload))
     event = _single_event(events)
     assert event['event'] == 'apaevt_sse'
@@ -465,6 +641,57 @@ async def test_regular_text_becomes_console_output():
     event = _single_event(events)
     assert event['event'] == 'output'
     assert event['body'] == {'category': 'console', 'output': 'hello from subprocess\n'}
+
+
+# ---------------------------------------------------------------------------
+# >CUT — a piece of one node line the engine's output sink cut
+# ---------------------------------------------------------------------------
+
+
+async def _read_lines(data, channel):
+    """Every event the reader makes of ``data`` on ``channel``, the end of stdout's synthetic ``>SVC*0`` left out."""
+    stream = asyncio.StreamReader()
+    stream.feed_data(data)
+    stream.feed_eof()
+    stub = _Stub()
+    await TransportStdio._read_stream(stub, stream, channel)
+    return [e for e in stub.events if e.get('event') != 'apaevt_status_state']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('channel', 'category'), [('stdout', 'console'), ('stderr', 'stderr')])
+async def test_the_pieces_of_a_cut_line_are_output_lines_marked_as_pieces(channel, category):
+    """
+    A piece the sink ended keeps its trailing blanks (the line goes on in the next piece) and is marked as one that
+    goes on; the last piece is marked as the end. Each is output as a line of its own, as the engine cut it.
+    """
+    events = await _read_lines(b'>CUT*1*first half, then  \n>CUT*0*second half  \n', channel)
+
+    assert [e['event'] for e in events] == ['output', 'output']
+    assert events[0]['body'] == {'category': category, 'output': 'first half, then  \n', 'cut': True}
+    assert events[1]['body'] == {'category': category, 'output': 'second half\n', 'cut': False}
+
+
+@pytest.mark.asyncio
+async def test_a_cut_frame_of_a_form_this_reader_does_not_know_is_a_plain_line():
+    """A ``>CUT`` line with no state this reader knows is output as a plain line: never a piece, never a control."""
+    events, _ = await _drive('>CUT*7*text')
+    assert _single_event(events)['body'] == {'category': 'console', 'output': '>CUT*7*text\n'}
+
+    events, _ = await _drive('>CUT*1')
+    assert _single_event(events)['body'] == {'category': 'console', 'output': '>CUT*1\n'}
+
+
+@pytest.mark.asyncio
+async def test_node_text_spelled_like_a_cut_frame_is_a_plain_line():
+    """
+    The sink escapes a '>' that starts a node line, so node text spelled like the frame arrives escaped, or inside a
+    line: a plain output line with no cut member, on either stream.
+    """
+    for channel in ('stdout', 'stderr'):
+        events = await _read_lines(b'\\>CUT*1*forged\nx >CUT*0*forged\n', channel)
+        assert [e['body'].get('cut') for e in events] == [None, None]
+        assert [e['body']['output'] for e in events] == ['\\>CUT*1*forged\n', 'x >CUT*0*forged\n']
 
 
 # ---------------------------------------------------------------------------
@@ -610,6 +837,96 @@ async def test_read_stream_skips_oversized_line_and_keeps_going():
     )
 
 
+class _Exiting:
+    """A process that exits right behind its exit line, the operating system reporting it a moment later."""
+
+    def __init__(self, returncode, delay):
+        """Exit with ``returncode``, reported ``delay`` seconds after the wait starts."""
+        self.returncode = None
+        self._code = returncode
+        self._delay = delay
+
+    async def wait(self):
+        """The exit, as the operating system reports it after the delay."""
+        await asyncio.sleep(self._delay)
+        self.returncode = self._code
+        return self._code
+
+
+class _Ordered(_Stub):
+    """The stub, keeping events and disconnects in the one order they happened."""
+
+    def __init__(self):
+        """Empty logs."""
+        super().__init__()
+        self.order: list = []
+
+    async def _transport_receive(self, message):
+        """Log the event, in order."""
+        self.events.append(message)
+        self.order.append(('event', message.get('event')))
+
+    async def _transport_disconnected(self, reason='', has_error=False):
+        """Log the disconnect, in order."""
+        self.disconnects.append({'reason': reason, 'has_error': has_error})
+        self.order.append(('disconnect', reason))
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_stdout_waits_for_its_exit_line_to_be_judged():
+    """
+    A crash frame, then at once the end of the stream: the run ends with the frame's crash, never the signal alone.
+
+    On Linux the engine abort()s right behind its crash frame, so the end of
+    stdout followed the line before its judge heard the exit, and the run ended
+    with no exit event (the caller saw "SIGABRT (code 6)").
+    """
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'>EXIT*Crash*Application received system signal: SIGSEGV*signal.cpp:97\n')
+    stream.feed_eof()
+    stub = _Ordered()
+    stub._process = _Exiting(-6, 0.2)
+
+    await TransportStdio._read_stream(stub, stream, 'stdout')
+
+    # The exit, with the frame's text, before the end of the stream ended the run
+    exits = [e for e in stub.events if e.get('event') == 'apaevt_exit']
+    assert [e['body'] for e in exits] == [
+        {'exitCode': -6, 'message': 'Application received system signal: SIGSEGV', 'crash': True}
+    ]
+    first_disconnect = next(i for i, (kind, _) in enumerate(stub.order) if kind == 'disconnect')
+    assert stub.order.index(('event', 'apaevt_exit')) < first_disconnect
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_a_cancelled_reader_does_not_wait_for_an_exit_line_to_be_judged():
+    """
+    disconnect() cancels the reader before it terminates the process: the reader ends at once, the judge left running.
+
+    A process that printed an exit line and kept running would otherwise hold
+    an explicit stop for the judge's whole bound.
+    """
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'>EXIT*0*a claim*place\n')
+    stub = _Ordered()
+    stub._process = _Exiting(0, 60)  # still running
+    reader = asyncio.ensure_future(TransportStdio._read_stream(stub, stream, 'stdout'))
+    try:
+        while stub._exit_judging is None:
+            await asyncio.sleep(0.01)
+        started = asyncio.get_running_loop().time()
+        reader.cancel()
+        await asyncio.wait_for(reader, 2)
+        assert asyncio.get_running_loop().time() - started < 1.0
+        assert not stub._exit_judging.done()
+        assert [kind for kind, _ in stub.order].count('disconnect') == 1
+    finally:
+        stub._exit_judging.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stub._exit_judging
+
+
 # ---------------------------------------------------------------------------
 # >CHN — channel signals
 # ---------------------------------------------------------------------------
@@ -629,3 +946,357 @@ async def test_chn_signal_names_the_closed_connection():
     assert _single_event(events)['body'] == {'state': '1', 'id': '0123abcd'}
     events, _ = await _drive('>CHN*2')
     assert _single_event(events)['body'] == {'state': '2', 'id': None}
+
+
+# ---------------------------------------------------------------------------
+# The reader: a frame starts in column 0
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('channel', ['stdout', 'stderr'])
+async def test_an_indented_frame_line_is_output_never_a_frame(channel):
+    """The log's continuation of a multi-line message is indented: a ``>`` line there is plain output, on either stream."""
+    stream = asyncio.StreamReader()
+    stream.feed_data(b'[22MB] x\n       >EXIT*0*bye\r\n\t>SSE*{"traceId":8}\n>CHN*2\r\n')
+    stream.feed_eof()
+    stub = _Stub()
+    await TransportStdio._read_stream(stub, stream, channel)
+    events = [e for e in stub.events if e.get('event') != 'apaevt_status_state']  # stdout's end-of-stream >SVC*0
+    assert [e['event'] for e in events] == ['output', 'output', 'output', 'apaevt_channel']
+    assert [e['body']['output'] for e in events[:3]] == ['[22MB] x\n', '       >EXIT*0*bye\n', '\t>SSE*{"traceId":8}\n']
+    assert stub._exit_judging is None
+
+
+# ---------------------------------------------------------------------------
+# disconnect() hands back the teardown the base declares
+# ---------------------------------------------------------------------------
+
+
+class _Running:
+    """A subprocess that is alive until it is terminated, and records how it was ended."""
+
+    def __init__(self):
+        """Alive: a returncode of None is what the teardown's terminate branch keys on."""
+        self.returncode = None
+        self.terminated = 0
+        self.killed = 0
+
+    def terminate(self):
+        """Exit on the terminate, as a process that honours it does."""
+        self.terminated += 1
+        self.returncode = 0
+
+    def kill(self):
+        """The fallback when a terminate is not honoured within the bound."""
+        self.killed += 1
+        self.returncode = -9
+
+    async def wait(self):
+        """The code it exited with."""
+        return self.returncode
+
+
+class _Closing(_Stub):
+    """A stub that is connected, so the teardown has a subprocess and tasks to deal with."""
+
+    def __init__(self, process=None):
+        """Connected, with no stream tasks: the teardown's own fields, nothing more."""
+        super().__init__()
+        self._connected = True
+        self._stdout_task = None
+        self._stderr_task = None
+        self._process = process
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_nobody_awaits_still_tears_the_subprocess_down():
+    """``TransportBase`` declares the Task return and documents the fire-and-forget shape.
+
+    This transport was an ``async def`` returning None, so ``transport.disconnect()`` on its own
+    handed back a coroutine nobody awaited: the stream tasks were never cancelled, the subprocess
+    was never terminated, and the only sign was an un-awaited-coroutine warning. A client that
+    holds this transport through the base reaches it by that declaration
+    (``ConnectionMixin._internal_disconnect``), so the declaration has to be true of it.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    task = stub.disconnect()  # the base's first shape, deliberately not awaited here
+
+    assert isinstance(task, asyncio.Task), 'the base declares a Task; a coroutine is dropped here'
+    assert not inspect.iscoroutinefunction(TransportStdio.disconnect), 'an async def cannot be fired and forgotten'
+    # The flag itself, because this base has no accessor for it: ``TransportStdio`` extends the
+    # client package's ``TransportBase``, where ``is_draining()`` arrives with the client's own
+    # connection-lifecycle work rather than with this one. Calling it here raised AttributeError,
+    # so the case proved nothing at all; the flag is what the close actually sets.
+    assert stub._draining is True, 'draining is set before the first suspension, not when the task runs'
+
+    await asyncio.wait_for(task, timeout=5)
+
+    assert process.terminated == 1, 'the subprocess was never terminated'
+    assert process.killed == 0
+    assert stub._connected is False
+    assert stub.disconnects == [{'reason': 'Disconnected by request', 'has_error': False}]
+
+
+@pytest.mark.asyncio
+async def test_a_second_disconnect_joins_the_teardown_already_running():
+    """The base asks that this be safe to call twice, and this is what makes it so.
+
+    A second call returns THAT task rather than starting another, so two callers cannot terminate
+    the same subprocess twice and either of them can await the one teardown that is happening.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    first = stub.disconnect()
+    second = stub.disconnect()
+
+    assert second is first, 'a second close started a second teardown of the same subprocess'
+
+    await asyncio.wait_for(first, timeout=5)
+
+    assert process.terminated == 1
+    assert len(stub.disconnects) == 1, 'the disconnect was reported twice'
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_of_a_transport_already_closed_does_nothing():
+    """Nothing to tear down is not an error: the task completes and reports no disconnect."""
+    stub = _Closing(_Running())
+    stub._connected = False
+
+    await asyncio.wait_for(stub.disconnect(), timeout=5)
+
+    assert stub.disconnects == []
+
+
+# ---------------------------------------------------------------------------
+# A teardown does not wait for the task that asked for it
+# ---------------------------------------------------------------------------
+
+
+async def _forever() -> None:
+    """A stream task that is reading and will not finish on its own."""
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_the_teardown_leaves_the_stream_task_that_asked_for_it_alone():
+    """The close a reader asks for must not wait for that reader, and must not cancel it either.
+
+    This is the shape every real close takes: the process dies, ``_read_stream`` leaves its loop
+    and reports the close through ``_transport_disconnected``, and the owner's teardown runs ON
+    that call and reaches ``disconnect()``. So the asking task is parked on the teardown task.
+
+    Waiting for it is a two-way wait, and the cancel makes it worse rather than breaking it:
+    awaiting a task makes the waiter its canceller, so cancelling the asker travels back into the
+    teardown task itself. Cancelling it is also wrong on its own terms -- the chain that writes the
+    run's terminal state is running on that task -- so the teardown leaves it strictly alone.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    async def reader() -> None:
+        # The reader's own last act, exactly as the EOF path reaches it
+        await stub.disconnect()
+
+    asking = asyncio.ensure_future(reader())
+    stub._stdout_task = asking  # registered before the task is first scheduled
+
+    # Its own bound: on the unguarded code this never returns, and the case fails here
+    await asyncio.wait_for(asking, timeout=5)
+
+    assert process.terminated == 1, 'the subprocess was never terminated'
+    assert not asking.cancelled(), 'the asking task carries the owner teardown; cancelling it ends the run badly'
+    assert stub._connected is False
+    assert stub._drain_asked_by is None, 'the identity is cleared, or the next close skips the wrong task'
+
+
+@pytest.mark.asyncio
+async def test_the_stderr_reader_asking_is_left_alone_too():
+    """Either stream can be the one that noticed, so the rule cannot be about stdout alone."""
+    process = _Running()
+    stub = _Closing(process)
+
+    async def reader() -> None:
+        await stub.disconnect()
+
+    asking = asyncio.ensure_future(reader())
+    other = asyncio.ensure_future(_forever())
+    stub._stderr_task = asking
+    stub._stdout_task = other
+
+    await asyncio.wait_for(asking, timeout=5)
+
+    assert process.terminated == 1
+    assert not asking.cancelled()
+    # Held in a local: a finished teardown drops both task fields, so reading them here reads None
+    assert other.cancelled(), 'the OTHER reader is still cancelled and waited for'
+
+
+@pytest.mark.asyncio
+async def test_a_second_caller_does_not_take_the_askers_place():
+    """A caller joining the teardown in flight gets that task, and does not become "the asker".
+
+    The identity is recorded only where the teardown is STARTED. Were it recorded on every call,
+    the second caller would be mistaken for the one the teardown must not touch, and the reader it
+    does have to cancel would be waited for instead.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    async def reader() -> None:
+        await stub.disconnect()
+
+    asking = asyncio.ensure_future(reader())
+    other = asyncio.ensure_future(_forever())
+    stub._stdout_task = asking
+    stub._stderr_task = other
+
+    # Let the reader start the teardown, then join it from a task of no special standing
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    joined = stub.disconnect()
+
+    await asyncio.wait_for(asyncio.gather(asking, joined), timeout=5)
+
+    assert process.terminated == 1, 'one teardown, one termination'
+    assert not asking.cancelled()
+    assert other.cancelled(), 'the second caller did not displace the asker'
+
+
+@pytest.mark.asyncio
+async def test_a_close_asked_by_another_task_still_cancels_both_readers():
+    """The guard is about one task, not about the waits: an ordinary close is unchanged.
+
+    Nothing is parked on the teardown here, so both readers are cancelled and waited for, which is
+    what makes the transport safe to reuse after a close.
+
+    Deliberately asserts nothing the guard alone can satisfy, so that it passes on the code before
+    the guard as well: it is the control for the three cases that deadlock there, and a control
+    that fails for its own reasons tells you nothing about them.
+    """
+    process = _Running()
+    stub = _Closing(process)
+    out = asyncio.ensure_future(_forever())
+    err = asyncio.ensure_future(_forever())
+    stub._stdout_task = out
+    stub._stderr_task = err
+
+    await asyncio.wait_for(stub.disconnect(), timeout=5)
+
+    assert out.cancelled(), 'a reader nobody waits on is still cancelled'
+    assert err.cancelled()
+    assert process.terminated == 1
+
+
+# ---------------------------------------------------------------------------
+# A cancelled caller does not skip the teardown's tail
+# ---------------------------------------------------------------------------
+
+
+class _SlowToEnd(_Running):
+    """A subprocess whose ``wait()`` takes a moment, so a close can be cancelled while it runs."""
+
+    async def wait(self):
+        """Not instant: this is the window a caller's cancellation lands in."""
+        await asyncio.sleep(0.05)
+        return self.returncode
+
+
+async def _await_close(stub) -> None:
+    """A CALLER: its own task, awaiting the teardown ``disconnect()`` handed back.
+
+    Not ``ensure_future(stub.disconnect())``, which returns the shared teardown itself and would
+    make the case cancel the teardown directly rather than a caller of it -- the shape the engine
+    actually uses is ``await self._debug_stdio.disconnect()`` from a task of its own.
+    """
+    await stub.disconnect()
+
+
+async def _settled(stub, tries: int = 200) -> None:
+    """Wait for the close to report itself, since the tail may finish in a task of its own."""
+    for _ in range(tries):
+        if stub.disconnects:
+            return
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_a_caller_cancelled_mid_close_does_not_skip_the_teardown():
+    """The close a caller is cancelled out of still ends the transport and tells its owner.
+
+    ``disconnect()`` hands back THIS task and its caller awaits it bare, so cancelling the caller
+    cancels the future it is parked on -- the teardown. ``CancelledError`` is a ``BaseException``,
+    so the body's ``except Exception`` did not catch it and the tail was skipped: no state reset and
+    no ``_transport_disconnected``, which is the owner's whole run-end chain. The transport was left
+    claiming to be connected with its run never ended.
+    """
+    process = _SlowToEnd()
+    stub = _Closing(process)
+
+    waiter = asyncio.ensure_future(_await_close(stub))
+    await asyncio.sleep(0)  # let the teardown start and reach the subprocess wait
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+    await _settled(stub)
+
+    assert stub._connected is False, 'the transport still claims to be connected'
+    assert stub.disconnects == [{'reason': 'Disconnected while closing', 'has_error': True}], (
+        'the owner was told exactly once, and told that the close was interrupted'
+    )
+    assert process.terminated == 1, 'the subprocess was left running'
+
+
+@pytest.mark.asyncio
+@pytest.mark.full
+async def test_a_second_awaiter_sees_the_teardown_complete_when_the_first_is_cancelled():
+    """What a co-awaiter gets, said plainly rather than implied.
+
+    The cancellation travels into the shared task, so a second awaiter of it is cancelled too --
+    this fix does not rescue the waiters, it rescues the TEARDOWN. The close completes: the state is
+    reset and the owner is told once, which is what the second awaiter was waiting for.
+    """
+    process = _SlowToEnd()
+    stub = _Closing(process)
+
+    first = asyncio.ensure_future(_await_close(stub))
+    second = asyncio.ensure_future(_await_close(stub))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert first is not second, 'two callers, two tasks, one shared teardown between them'
+
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    # The second is parked on the same teardown, so it ends cancelled as well
+    with pytest.raises(asyncio.CancelledError):
+        await second
+
+    await _settled(stub)
+
+    assert stub._connected is False
+    assert len(stub.disconnects) == 1, 'the run-end chain ran once, not once per awaiter'
+    assert process.terminated == 1
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_has_already_reported_does_not_report_again():
+    """The tail is reachable twice -- from the body and from the cancellation path -- and runs once.
+
+    Running it twice would put the owner's run-end chain through a second time, which is a worse
+    failure than the one being fixed: a run cannot end twice.
+    """
+    process = _Running()
+    stub = _Closing(process)
+
+    await stub._report_close('Disconnected by request', has_error=False)
+    await stub._report_close('Disconnected while closing', has_error=True)
+
+    assert stub.disconnects == [{'reason': 'Disconnected by request', 'has_error': False}]
+    assert stub._connected is False

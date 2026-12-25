@@ -11,7 +11,7 @@ rules, multi-statement input, and the clauses that make a SELECT write.
 
 import pytest
 
-from ai.common.database.sql_safety import is_sql_safe
+from ai.common.database.sql_safety import _normalize_glued_numbers, is_sql_safe
 
 
 # ---------------------------------------------------------------------------
@@ -266,6 +266,8 @@ def test_into_inside_string_does_not_false_positive():
         'SELECT 1 -- x\r; DROP TABLE t',
         # MySQL reads --1 as minus minus one, not a comment
         "SELECT 1--1 INTO OUTFILE '/tmp/f'",
+        # ... and -- before a non-ASCII space is not one either
+        'SELECT a --  FOR UPDATE',
         # MySQL runs the body of /*! */ and /*M! */, and a /*+ */ hint can lift the time limit
         "SELECT 1 /*! INTO OUTFILE '/tmp/f' */",
         "SELECT 1 /*M! INTO OUTFILE '/tmp/f' */",
@@ -309,50 +311,6 @@ def test_select_that_writes_or_locks_is_rejected(sql):
 @pytest.mark.parametrize(
     'sql',
     [
-        'SELECT 1 SETTINGS max_execution_time = 0',
-        'select count() from t settings max_threads=1, max_execution_time=0',
-        'SELECT * FROM (SELECT 1 SETTINGS max_execution_time = 0)',
-        'SELECT 1 SETTINGS\n  max_execution_time\n  = 0',
-        'SELECT 1 SETTINGS/* x */max_execution_time = 0',
-        'SELECT 1 SETTINGS `max_execution_time` = 0',
-        'SELECT 1 SETTINGS "max_execution_time" = 0',
-        'EXPLAIN SELECT 1 SETTINGS max_execution_time = 0',
-    ],
-)
-def test_a_clickhouse_settings_clause_is_rejected(sql):
-    """ClickHouse's SETTINGS clause lets a readonly=2 user lift the time limit the node sets.
-
-    Args:
-        sql: The SQL under test.
-    """
-    assert is_sql_safe(sql) is False
-
-
-@pytest.mark.parametrize(
-    'sql',
-    [
-        'SELECT settings FROM t',
-        "SELECT * FROM settings WHERE name = 'x'",
-        'SELECT * FROM settings s WHERE s.id = 1',
-        'SELECT a FROM t JOIN settings ON t.id = settings.id',
-        'SELECT a FROM t WHERE settings = 1',
-        "SELECT 'SETTINGS max_execution_time = 0' AS q",
-        'SELECT 1 -- SETTINGS max_execution_time = 0',
-        'SELECT my_settings x FROM t',
-    ],
-)
-def test_the_word_settings_alone_is_not_a_settings_clause(sql):
-    """A table, column or text named settings is not the clause.
-
-    Args:
-        sql: The SQL under test.
-    """
-    assert is_sql_safe(sql) is True
-
-
-@pytest.mark.parametrize(
-    'sql',
-    [
         "SELECT 'it''s' AS q",
         "SELECT E'it's' AS q",
         "SELECT $$'$$ AS q",
@@ -366,6 +324,109 @@ def test_the_word_settings_alone_is_not_a_settings_clause(sql):
 )
 def test_ordinary_reads_with_quotes_and_comments_pass(sql):
     """Quoted text, identifiers and comments that only look like a clause do not reject a read.
+
+    Args:
+        sql: The SQL under test.
+    """
+    assert is_sql_safe(sql) is True
+
+
+# ---------------------------------------------------------------------------
+# Numeric literals glued to keywords (R09-C06-10-b1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        "SELECT 1.0INTO OUTFILE '/tmp/x'",
+        "SELECT 1.0into outfile '/tmp/x'",
+        "SELECT 1e0INTO DUMPFILE '/tmp/x'",
+        "SELECT 1E0into dumpfile '/tmp/x'",
+        'SELECT 1.5e+1INTO @v',
+        'SELECT 1.5e-2INTO @v',
+        'SELECT .5INTO @v',
+        'SELECT 1.INTO @v',
+        'SELECT 1INTO @v',
+        'SELECT 0x1INTO @v',
+        'SELECT 0x1aINTO @v',
+        'SELECT 0b1INTO @v',
+        'SELECT * FROM t WHERE id=1.0FOR SHARE',
+        'SELECT * FROM t WHERE id=1.0for share',
+        'SELECT * FROM t WHERE id=1e0FOR SHARE',
+        'SELECT * FROM t WHERE id=1.0FOR KEY SHARE',
+        'SELECT * FROM t WHERE id=1.0FOR UPDATE',
+        'SELECT * FROM t WHERE id=1.0FOR NO KEY UPDATE',
+        'SELECT * FROM t WHERE id=1FOR UPDATE',
+        'SELECT * FROM t WHERE id=1e0LOCK IN SHARE MODE',
+        'SELECT * FROM t WHERE id=0x1LOCK IN SHARE MODE',
+        'SELECT * FROM t WHERE id=0b01FOR SHARE',
+        'EXPLAIN SELECT 1.0INTO @v',
+        "SELECT 1.0UNION SELECT 2INTO OUTFILE '/tmp/x'",
+        # Underscore-separated numeric literals glued to writing/locking clauses
+        'SELECT 1_000INTO @v',
+        'SELECT * FROM t WHERE id=1_000FOR SHARE',
+        'SELECT 1.0_0INTO @v',
+        'SELECT 1e1_0INTO @v',
+        'SELECT 0x1_aINTO @v',
+        'SELECT 0b1_0INTO @v',
+    ],
+)
+def test_number_glued_to_writing_or_locking_clause_is_rejected(sql):
+    """MySQL ends a numeric literal before a keyword even with no space; ``is_sql_safe`` must still reject it.
+
+    Args:
+        sql: The SQL under test.
+    """
+    assert is_sql_safe(sql) is False
+
+
+@pytest.mark.parametrize(
+    ('raw', 'expected'),
+    [
+        # Ordinary un-glued literals and identifiers must remain untouched
+        ('0xdeadbeef', '0xdeadbeef'),
+        ('0x1', '0x1'),
+        ('0b101', '0b101'),
+        ('1e0', '1e0'),
+        ('1.5e-2', '1.5e-2'),
+        ('1_000', '1_000'),
+        ('café1into', 'café1into'),
+        ('١.٠INTO', '١.٠INTO'),
+        # Glued literals must be separated
+        ('1.0INTO', '1.0 INTO'),
+        ('1.INTO', '1. INTO'),
+        ('1e0INTO', '1e0 INTO'),
+        ('1.2eINTO', '1.2 eINTO'),
+        ('0x1aINTO', '0x1a INTO'),
+        ('1_000INTO', '1_000 INTO'),
+        ('0x1_aINTO', '0x1_a INTO'),
+        ('0b1_0INTO', '0b1_0 INTO'),
+    ],
+)
+def test_normalize_glued_numbers_preserves_ordinary_literals(raw, expected):
+    """Glued-number normalization must split only when an ASCII letter or underscore trails the full literal.
+
+    Args:
+        raw: Input SQL fragment.
+        expected: Expected normalized fragment.
+    """
+    assert _normalize_glued_numbers(raw) == expected
+
+
+@pytest.mark.parametrize(
+    'sql',
+    [
+        'SELECT col1into, t1.c2for FROM t1 WHERE id = 1.5e+2 AND v1 = 0x1a',
+        'SELECT col1, t1, v2, foo2bar, user1_for, a.b1, col$1into FROM t',
+        'SELECT café1into FROM t',
+        'SELECT 1.0, .5, 1e0, 1.5e-2, 1., 0x41, 0xdeadbeef, 0b101 FROM t',
+        "SELECT '1.0INTO OUTFILE' AS s",
+        'SELECT `1.0INTO` FROM t',
+    ],
+)
+def test_identifiers_with_digits_and_ordinary_numbers_still_pass(sql):
+    """Digits inside identifiers, ordinary numeric literals, and quoted text must not trigger a false positive.
 
     Args:
         sql: The SQL under test.

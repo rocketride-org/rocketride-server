@@ -1,6 +1,8 @@
 {
 	"title": "Guild.ai",
-	"protocol": "tool_guild://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_guild://",
+	"permission": "destructive",
 	"classType": ["data", "tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",
@@ -9,78 +11,73 @@
 	"prefix": "guild",
 	"icon": "guild.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_guild",
-	"description": ["Run Guild.ai agents from a RocketRide pipeline or an agent.", "As a pipeline step, lane input is sent to a configured Guild agent as a session and its answer flows downstream; as a tool, an agent can start Guild sessions and inspect their status and transcript.", "Guild is the control plane for AI agents — RocketRide prepares the data, a governed Guild agent performs the action."],
+	"description": ["Run Guild.ai agents from a RocketRide pipeline or an agent.", "As a pipeline step, lane input is sent to a configured Guild agent as a session and its answer flows downstream; as a tool, an agent can start Guild sessions and inspect their status and transcript.", "Guild is the control plane for AI agents: RocketRide prepares the data, a governed Guild agent performs the action."],
 	"tile": ["Guild${parameters.tool_guild.agent ? ': ' + parameters.tool_guild.agent : ''}"],
 	"lanes": {
 		"text": ["text", "answers", "table"],
 		"questions": ["answers", "text", "table"],
 		"documents": ["documents", "text", "table"]
 	},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Guild.ai",
-				"baseUrl": "https://app.guild.ai",
-				"apiKeyId": "",
-				"apiKeySecret": "",
-				"owner": "",
-				"workspace": "",
-				"agent": "",
-				"resultMode": "wait",
-				"timeout": 300,
-				"maxSessions": 10,
-				"verifyTls": true
-			}
-		}
-	},
-	"fields": {
-		"tool_guild.baseUrl": {
-			"type": "string",
-			"title": "Guild Base URL",
-			"default": "https://app.guild.ai",
-			"description": "Base URL of the Guild API. Leave as the default for Guild Cloud; override only for an enterprise or self-hosted deployment."
-		},
-		"tool_guild.apiKeyId": {
+	"propertyDefinitions": {
+		"tool_guild_connection.keyId": {
 			"type": "string",
 			"title": "API Key ID",
-			"default": "",
-			"description": "The id half of a Guild trigger API key. Guild authenticates with HTTP Basic — the key id is the username. Create a key on the trigger's page in the Guild app.",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"description": "The id half of a Guild trigger API key (the HTTP Basic username). Create a key on the trigger's page in the Guild app.",
+			"secret": true,
+			"required": true
 		},
-		"tool_guild.apiKeySecret": {
+		"tool_guild_connection.keySecret": {
 			"type": "string",
 			"title": "API Key Secret",
-			"default": "",
-			"description": "The secret half of the Guild trigger API key (the Basic auth password). Shown once when the key is created.",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"description": "The secret half of the Guild trigger API key (the HTTP Basic password). Shown once when the key is created.",
+			"secret": true,
+			"required": true
 		},
-		"tool_guild.owner": {
+		"tool_guild_connection.endpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "An enterprise or self-hosted Guild: its base URL. Empty, Guild Cloud (https://app.guild.ai). The node sends the key only to this endpoint.",
+			"format": "url"
+		},
+		"tool_guild_connection.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Guild server's own certificate, for a self-hosted Guild behind a private CA (its address set as the Custom endpoint). It is trusted beside the usual trusted roots, never instead of them.",
+			"format": "textarea",
+			"role": "ca"
+		},
+		"tool_guild_connection.verifyTls": {
+			"type": "boolean",
+			"title": "Verify TLS certificate",
+			"default": true,
+			"description": "Leave on. Turn it off only for a self-hosted Guild served with a self-signed certificate (its CA certificate above is the better way): the node then sends the key to whatever answers at the endpoint, unchecked.",
+			"enum": [
+				[true, "Yes"],
+				[false, "No"]
+			]
+		},
+		"tool_guild_connection.owner": {
 			"type": "string",
 			"title": "Workspace owner",
-			"default": "",
-			"description": "The owner name that the workspace lives under, as it appears in the Guild app URL (app.guild.ai/<owner>/<workspace>)."
+			"description": "The owner name that the workspace lives under, as it appears in the Guild app URL (app.guild.ai/<owner>/<workspace>). Sessions are started at /api/workspaces/<owner>/<workspace>.",
+			"required": true
 		},
-		"tool_guild.workspace": {
+		"tool_guild_connection.workspace": {
 			"type": "string",
 			"title": "Workspace",
-			"default": "",
-			"description": "The Guild workspace holding the agent to run, as it appears in the app URL."
+			"description": "The Guild workspace holding the agent to run, as it appears in the app URL.",
+			"required": true
 		},
 		"tool_guild.agent": {
+			"param": true,
 			"type": "string",
 			"title": "Agent",
 			"default": "",
-			"description": "Agent to run as the pipeline step, and the default for the run_agent tool. Required for the pipeline step; an agent may override it per call.",
+			"description": "Agent to run as the pipeline step, and the default for the run_agent tool. Required for the pipeline step; an agent calling <node-id>.run_agent may pass an agent per call.",
 			"optional": true
 		},
 		"tool_guild.resultMode": {
+			"param": true,
 			"type": "string",
 			"title": "Result mode",
 			"default": "wait",
@@ -88,15 +85,16 @@
 				["wait", "Wait for the session result"],
 				["start", "Start the session and return immediately"]
 			],
-			"description": "Guild runs agents asynchronously; 'wait' polls the session until it finishes. 'start' returns the session id without waiting — useful for fire-and-forget tool calls, but the pipeline step always waits (a session id is of no use downstream)."
+			"description": "Guild runs agents asynchronously; 'wait' polls the session until it finishes. 'start' returns the session id without waiting, useful for fire-and-forget tool calls, but the pipeline step always waits (a session id is of no use downstream)."
 		},
 		"tool_guild.timeout": {
+			"param": true,
 			"type": "integer",
 			"title": "Session timeout (seconds)",
 			"default": 300,
 			"minimum": 5,
 			"maximum": 3600,
-			"description": "Max seconds to wait for a session to finish before raising. Guild's own turn timeout is 3600s; a timeout here does NOT cancel the session on Guild's side — the session id is reported so the run stays traceable."
+			"description": "Max seconds to wait for a session to finish before raising. Guild's own turn timeout is 3600s; a timeout here does NOT cancel the session on Guild's side: the session id is reported so the run stays traceable."
 		},
 		"tool_guild.maxSessions": {
 			"type": "integer",
@@ -105,21 +103,13 @@
 			"minimum": 1,
 			"maximum": 1000,
 			"description": "Cap on Guild sessions this node may start in one pipeline run. Guild bills per automation (the free tier allows 100/month), so this bounds a runaway agent loop."
-		},
-		"tool_guild.verifyTls": {
-			"type": "boolean",
-			"title": "Verify TLS certificate",
-			"default": true,
-			"description": "Leave ON. Disable only for a self-hosted Guild served with a self-signed certificate.",
-			"enum": [
-				[true, "Yes"],
-				[false, "No"]
-			]
 		}
 	},
+	"properties": ["type", "tool_guild.agent", "tool_guild.resultMode", "tool_guild.timeout", "tool_guild.maxSessions"],
 	"test": {
 		"requires": ["ROCKETRIDE_GUILD_KEY_ID", "ROCKETRIDE_GUILD_KEY_SECRET", "ROCKETRIDE_GUILD_OWNER", "ROCKETRIDE_GUILD_WORKSPACE", "ROCKETRIDE_GUILD_AGENT"],
 		"profiles": ["default"],
+		"connection": { "fields": { "owner": "${ROCKETRIDE_GUILD_OWNER}", "workspace": "${ROCKETRIDE_GUILD_WORKSPACE}" }, "secretFields": { "keyId": "${ROCKETRIDE_GUILD_KEY_ID}", "keySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}" } },
 		"cases": [
 			{
 				"name": "Run agent smoke test (needs a live Guild workspace + trigger API key)",
@@ -130,16 +120,10 @@
 			}
 		]
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Guild.ai",
-			"properties": ["type", "tool_guild.baseUrl", "tool_guild.apiKeyId", "tool_guild.apiKeySecret", "tool_guild.owner", "tool_guild.workspace", "tool_guild.agent", "tool_guild.resultMode", "tool_guild.timeout", "tool_guild.maxSessions", "tool_guild.verifyTls"],
-			"ui": {
-				"ui:options": {
-					"compactDescriptions": true
-				}
-			}
-		}
-	]
+	"credentials": {
+		"type": "guild",
+		"label": "Guild",
+		"description": "The Guild API (Guild Cloud, or an enterprise or self-hosted Guild at the connection's custom endpoint), with the workspace it runs agents in (its owner and name) and a trigger API key: its id and secret, sent as HTTP Basic, and whether the endpoint's TLS certificate is checked. The node sends the key only to that endpoint.",
+		"properties": ["tool_guild_connection.owner", "tool_guild_connection.workspace", "tool_guild_connection.keyId", "tool_guild_connection.keySecret", "tool_guild_connection.endpoint", "tool_guild_connection.caCertificate", "tool_guild_connection.verifyTls"]
+	}
 }

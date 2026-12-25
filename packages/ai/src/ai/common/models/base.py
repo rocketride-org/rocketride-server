@@ -31,17 +31,91 @@ get_model_server_address() reads --modelserver=<addr> from sys.argv and
 returns the raw string — no parsing or URL construction.
 """
 
-import contextlib
-import threading
 import hashlib
 import json
-import sys
 import asyncio
+import os
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Set, Tuple, Union
 
+import hosting
 from rocketride import RocketRideClient
+from rocketride.core import DAPClient as _DAPClient, TransportWebSocket as _TransportWebSocket
+from rocketride.core.transport import transport_is_draining as _transport_is_draining
 from ai import node as ai_node
+
+
+# =============================================================================
+# A MODEL REPOSITORY'S OWN CODE
+# =============================================================================
+
+#: The operator's setting naming the models whose own repository code the sentence-transformers and transformers
+#: loaders (the embedding and named-entity nodes) may run (``trust_remote_code``): a comma-separated list of exact
+#: model ids, no wildcard and no prefix. Unset, none. A model needs it when its config's ``auto_map`` names classes of
+#: its own; none of the models those nodes ship with does. A hosted or shared-host engine refuses the setting
+#: (task_engine ``subprocess_env_refusals``). The vision loaders (caption, background removal) do not read it: they
+#: run their pinned model's repository code on every engine.
+CONST_TRUSTED_MODEL_CODE = 'RR_TRUSTED_MODEL_CODE'
+
+
+def trusted_model_code(environ: Optional[Mapping[str, str]] = None) -> FrozenSet[str]:
+    """
+    The model ids the operator lets run their own repository code (``RR_TRUSTED_MODEL_CODE``).
+
+    Args:
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        The exact ids named, empty when the setting is unset.
+    """
+    environ = os.environ if environ is None else environ
+    return frozenset(
+        part.strip() for part in str(environ.get(CONST_TRUSTED_MODEL_CODE) or '').split(',') if part.strip()
+    )
+
+
+def remote_code_allowed(model_name: Optional[str], environ: Optional[Mapping[str, str]] = None) -> bool:
+    """
+    Whether a loader may pass ``trust_remote_code=True`` for ``model_name``: only an id the operator names exactly.
+
+    A caller's own ``trust_remote_code`` is never read: the loaders set it from this alone.
+
+    Args:
+        model_name: The model id as loaded.
+        environ: The environment to read (default: this process's).
+
+    Returns:
+        True when the id is named in ``RR_TRUSTED_MODEL_CODE``.
+    """
+    return bool(model_name) and str(model_name) in trusted_model_code(environ)
+
+
+@contextmanager
+def refusing_remote_code(model_name: Optional[str]) -> Iterator[None]:
+    """
+    Turn the library's refusal of a model that needs its repository's code into the sentence a person acts on.
+
+    transformers and sentence-transformers refuse such a model, with ``trust_remote_code`` off, with a
+    ``ValueError`` that asks for the flag; any other error passes as it is.
+
+    Args:
+        model_name: The model id being loaded.
+
+    Raises:
+        ValueError: Naming the model, the node's Model setting and the operator's setting.
+    """
+    try:
+        yield
+    except ValueError as error:
+        if 'trust_remote_code' not in str(error):
+            raise
+        raise ValueError(
+            f'The model {model_name} needs to run code from its own repository, which is not allowed: choose '
+            "another model in the node's Model setting. On a self-hosted engine, its operator can allow this "
+            f'model by naming it in {CONST_TRUSTED_MODEL_CODE}'
+        ) from None
 
 
 # =============================================================================
@@ -239,11 +313,7 @@ def get_model_server_address() -> Optional[str]:
     Returns:
         Address string if --modelserver is set, None otherwise.
     """
-    for arg in sys.argv:
-        if arg.startswith('--modelserver='):
-            value = arg.split('=', 1)[1]
-            return value if value else None
-    return None
+    return hosting.model_server_address()
 
 
 def is_model_server_enabled() -> bool:
@@ -259,18 +329,25 @@ def is_model_server_enabled() -> bool:
     return bool(get_model_server_address())
 
 
-def make_device_lock() -> contextlib.AbstractContextManager:
-    """Return the device-access guard for the current run mode.
+def _resolve_configured_model_server_uri() -> Optional[str]:
+    """Normalize the startup ``--modelserver`` address to its ``/models`` WebSocket URI, or ``None``."""
+    configured = hosting.model_server_address()
+    if not configured:
+        return None
+    try:
+        return RocketRideClient._get_websocket_uri(configured, '/models')
+    except ValueError:
+        return None
 
-    Local in-process GPU inference must serialize, so this returns a real
-    ``threading.Lock``. In proxy mode the model server batches and the DAP transport
-    multiplexes concurrent requests, so a node-side lock would only throttle it —
-    returns a no-op ``contextlib.nullcontext`` instead.
 
-    Returns:
-        A context manager — ``threading.Lock`` locally, ``nullcontext`` when proxying.
-    """
-    return contextlib.nullcontext() if is_model_server_enabled() else threading.Lock()
+# Snapshot once at import (before node code runs) so mutating sys.argv later cannot redirect trust.
+_CONFIGURED_MODEL_SERVER_URI: Optional[str] = _resolve_configured_model_server_uri()
+_CURRENT_WIRE_PERF: ContextVar[Optional[List[Dict[Any, Any]]]] = ContextVar('_model_client_wire_perf', default=None)
+
+
+def _is_configured_model_server(uri: str) -> bool:
+    """True when ``uri`` matches the startup ``--modelserver`` WebSocket URI."""
+    return _CONFIGURED_MODEL_SERVER_URI is not None and uri == _CONFIGURED_MODEL_SERVER_URI
 
 
 # =============================================================================
@@ -301,6 +378,9 @@ class ModelClient(RocketRideClient):
                      understands (e.g. "5590", "localhost:5590",
                      "model.rocketride.dev:443", "wss://host:443").
         """
+        self._command_seqs: Set[int] = set()
+        self._wire_perf: Dict[int, Tuple[Dict[str, Any], Dict[Any, Any]]] = {}
+        self._trusted_transport: Optional[Any] = None
         super().__init__(uri=address, module='MODEL_CLIENT', ws_path='/models')
         self.model_id: Optional[str] = None
         self.metadata: Dict = {}
@@ -308,6 +388,53 @@ class ModelClient(RocketRideClient):
         self._model_type: Optional[str] = None
         self._loader_options: Optional[dict] = None
         self._connect_lock = asyncio.Lock()
+
+    async def _connect_a_transport(self, timeout: Optional[float] = None) -> None:
+        """Open a transport and trust it only when created here for the configured model server."""
+        if self.is_attached():
+            return
+        if self._transport is None or _transport_is_draining(self._transport):
+            self._authenticated = False
+            self._connect_result = None
+            uri = self._uri
+            transport = _TransportWebSocket(uri=uri)
+            self._trusted_transport = transport if _is_configured_model_server(uri) else None
+            self._transport = transport
+            self._bind_transport(transport)
+        await _DAPClient.connect(self, timeout)
+
+    def _bind_transport(self, transport: Any) -> None:
+        """Bind transport callbacks so only wire-delivered responses can record ``perf``."""
+        if transport is not self._trusted_transport:
+            self._trusted_transport = None
+        super()._bind_transport(transport)
+
+        async def received(message: Dict[str, Any]) -> None:
+            await self._on_transport_receive(transport, message)
+
+        transport.bind(on_receive=received)
+
+    async def _on_transport_receive(self, transport: Any, message: Dict[str, Any]) -> None:
+        """Snapshot wire-delivered ``perf`` for an in-flight command before dispatching to ``DAPClient``."""
+        if (
+            transport is not None
+            and transport is self._transport
+            and transport is self._trusted_transport
+            and isinstance(message, dict)
+            and message.get('type') == 'response'
+        ):
+            request_seq = message.get('request_seq')
+            if isinstance(request_seq, int) and not isinstance(request_seq, bool) and request_seq in self._command_seqs:
+                pending = self._pending_requests.get(request_seq)
+                body = message.get('body')
+                perf = body.get('perf') if isinstance(body, dict) else None
+                if pending is not None and not pending.done() and isinstance(perf, dict) and perf:
+                    self._wire_perf[request_seq] = (message, dict(perf))
+        await super().on_receive(message)
+
+    async def on_receive(self, message: Dict[str, Any]) -> None:
+        """Refuse direct calls; responses are only accepted from the bound transport."""
+        raise RuntimeError('ModelClient.on_receive cannot be called directly')
 
     def load_model(
         self,
@@ -466,8 +593,9 @@ class ModelClient(RocketRideClient):
 
         Used for inference and other commands (not model loading).
         If the response contains a ``perf`` dict (server-reported timing
-        breakdown), it is automatically recorded into the metrics singleton
-        via ``metrics.add_time()``.
+        breakdown) and this client targets the engine's configured model
+        server (``--modelserver``), it is automatically recorded into the
+        metrics singleton via ``metrics._add_engine_time()``.
 
         Args:
             command: Command name
@@ -482,20 +610,50 @@ class ModelClient(RocketRideClient):
         """
         # Run async command on global event loop
         future = asyncio.run_coroutine_threadsafe(
-            self._send_command_async(command, arguments, retry_on_error), ai_node.server_loop
+            self._send_command_with_perf(command, arguments, retry_on_error), ai_node.server_loop
         )
-        body = future.result()  # Block until complete
+        body, perf = future.result()  # Block until complete
 
         # Record server-reported perf counters (preprocess, gpu, postprocess,
         # queue_wait, latency) into the metrics singleton — one call covers
-        # all model wrappers that go through ModelClient
-        perf = body.get('perf') if isinstance(body, dict) else None
-        if perf:
-            from ai.web.metrics import metrics
+        # all model wrappers that go through ModelClient. Only trust replies
+        # delivered over the bound transport from the operator-configured model
+        # server; a node pointing ModelClient at its own address or injecting
+        # frames into on_receive cannot book engine-only GPU metrics.
+        if perf and _is_configured_model_server(self._uri):
+            # The engine's own reference: rebinding the public name redirects nothing (R389)
+            from ai.web.metrics import _metrics
 
-            metrics.add_time(perf)
+            _metrics._add_engine_time(perf)
 
         return body
+
+    async def _send_command_with_perf(
+        self, command: str, arguments: Dict[str, Any], retry_on_error: bool
+    ) -> Tuple[Any, Optional[Dict[Any, Any]]]:
+        """Run ``_send_command_async`` and return its body with any verified wire ``perf`` snapshot."""
+        slot: List[Dict[Any, Any]] = []
+        token = _CURRENT_WIRE_PERF.set(slot)
+        try:
+            body = await self._send_command_async(command, arguments, retry_on_error)
+        finally:
+            _CURRENT_WIRE_PERF.reset(token)
+        return body, (slot[0] if slot else None)
+
+    async def _request_command(self, request: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Dict[Any, Any]]]:
+        """Send one command request and return ``(response, wire_perf)`` from the bound transport."""
+        seq = request.get('seq') if isinstance(request, dict) else None
+        tracked = isinstance(seq, int) and not isinstance(seq, bool)
+        if tracked:
+            self._command_seqs.add(seq)
+        try:
+            response = await super().request(request)
+        finally:
+            record = self._wire_perf.pop(seq, None) if tracked else None
+            if tracked:
+                self._command_seqs.discard(seq)
+        wire_perf = record[1] if record is not None and record[0] is response else None
+        return response, wire_perf
 
     async def _send_command_async(self, command: str, arguments: Dict[str, Any], retry_on_error: bool) -> Any:
         """
@@ -510,7 +668,7 @@ class ModelClient(RocketRideClient):
             # Send the DAP request over WebSocket.  Transport-level failures
             # (connection dropped, WebSocket error) raise here and are caught
             # by the except below for retry.
-            response = await super().request(
+            response, wire_perf = await self._request_command(
                 self.build_request(command, arguments={**arguments, 'model_id': self.model_id})
             )
         except BaseException as e:
@@ -526,7 +684,7 @@ class ModelClient(RocketRideClient):
             # Retry the command once after successful reconnection
             print(f'[MODEL_CLIENT] Retrying command "{command}" with model_id={self.model_id}')
             try:
-                response = await super().request(
+                response, wire_perf = await self._request_command(
                     self.build_request(command, arguments={**arguments, 'model_id': self.model_id})
                 )
             except BaseException as retry_error:
@@ -537,5 +695,10 @@ class ModelClient(RocketRideClient):
         if not response.get('success', True):
             error_msg = response.get('message', 'Unknown error')
             raise RuntimeError(f'Command failed: {error_msg}')
+
+        if wire_perf is not None:
+            slot = _CURRENT_WIRE_PERF.get()
+            if slot is not None:
+                slot.append(wire_perf)
 
         return response.get('body', {})

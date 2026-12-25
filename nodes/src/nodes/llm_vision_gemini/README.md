@@ -6,9 +6,9 @@ A RocketRide filter node that sends images to Google Gemini vision-capable model
 
 Sends images to Google Gemini vision models and returns text analysis: image description, OCR, visual understanding, and scene description. Accepts either a single streamed image (via the `image` lane) or a stream of image documents such as frames from a frame grabber (via the `documents` lane). Metadata such as frame number and timestamp is preserved on the `documents` output.
 
-Uses the **google-genai** SDK (`>=1.14.0`). Each inference call runs in its own client and worker thread with a **30-second hard timeout**, plus one automatic retry with exponential backoff for transient errors (timeouts, connection failures, 5xx responses). If no analysis prompt is configured, the node defaults to `Describe this image in detail.`
+Uses the **google-genai** SDK (`>=2`). Each inference call runs in its own client and worker thread with a **30-second hard timeout**, plus one automatic retry with exponential backoff for transient errors (timeouts, connection failures, 5xx responses). The **Prompt** field defaults to `Describe this image in detail.`
 
-Most profiles support a 1 million token context window, making this node well-suited for high-volume frame analysis pipelines where many images are processed in sequence. The exception is Gemini 3.1 Flash Image Preview, which has a 131,072-token limit.
+Most models support a 1 million token context window, making this node well-suited for high-volume frame analysis pipelines where many images are processed in sequence. The exception is Gemini 3.1 Flash Image Preview, which has a 131,072-token limit.
 
 When both lanes are connected for the same frame, the node calls Gemini once and reuses the cached answer for the second lane, so you are not billed twice per image.
 
@@ -19,29 +19,72 @@ When both lanes are connected for the same frame, the node calls Gemini once and
 | `image`     | `text`      | Analyze a single streamed image, receive the model's text response               |
 | `documents` | `documents` | Analyze image documents, return text analysis with original metadata preserved   |
 
-## Profiles
-
-Default: **Gemini 2.5 Flash - Fast Vision (1M tokens)** (`gemini-2_5-flash`).
-
-| Profile | Model | Context tokens |
-| ------- | ----- | -------------- |
-| `gemini-2_5-flash` **(default)** | `models/gemini-2.5-flash` | 1,048,576 |
-| `gemini-2_5-pro` | `models/gemini-2.5-pro` | 1,048,576 |
-| `gemini-2_5-flash-lite` | `models/gemini-2.5-flash-lite` | 1,048,576 |
-| `gemini-3_1-pro-preview` | `models/gemini-3.1-pro-preview` | 1,048,576 |
-| `gemini-3_1-flash-image-preview` | `models/gemini-3.1-flash-image-preview` | 131,072 |
-
-### Choosing a profile
-
-- **Flash Lite**: fastest and cheapest; good for high-throughput frame pipelines where speed matters more than detail
-- **Flash**: balanced speed and quality; the recommended default for most vision tasks
-- **Pro**: highest quality analysis; use when accuracy is critical and latency is acceptable
-- **3.1 Pro Preview / Flash Image Preview**: latest generation previews; expect higher capability but potential instability as models are still in preview
-
 ## Configuration
 
-Choose a vision profile, then provide the API key and prompts for the analysis task.
-The profile supplies the model identifier and context limit.
+Choose a vision model from the **Model** selector, choose a connection (see Authentication),
+and set the prompts for the analysis task. Each listed model pins its model id and context limit. The
+default is **Gemini Helium** (`models/gemini-helium`).
+
+The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which keeps one connection and sends each request on the call's model. The call's output limit is sent to the provider as the request's output cap. A caller may choose the model and its limits; an LLM may not, through a tool call.
+
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
+| Gemini Helium **(default)** | `models/gemini-helium` | 1,048,576 | 65,536 |
+| Gemini Neon | `models/gemini-4-neon` | 1,048,576 | 65,536 |
+| Gemini Hydrogen | `models/gemini-4-hydrogen` | 1,048,576 | 65,536 |
+| Gemini Carbon | `models/gemini-4-carbon` | 1,048,576 | 65,536 |
+| Gemini 3.8 Flash | `models/gemini-3.8-flash` | 1,048,576 | 65,536 |
+| Gemini 3.6 Flash | `models/gemini-3.6-flash` | 1,048,576 | 65,536 |
+| Gemini 3.5 Flash-Lite | `models/gemini-3.5-flash-lite` | 1,048,576 | 65,536 |
+| Gemini 2.5 Flash-Lite | `models/gemini-2.5-flash-lite` | 1,048,576 | 65,536 |
+| Gemini 3.1 Flash-Lite | `models/gemini-3.1-flash-lite` | 1,048,576 | 65,536 |
+| Gemini 3.1 Flash Image Preview | `models/gemini-3.1-flash-image-preview` | 131,072 | — |
+| Gemini 3.1 Pro | `models/gemini-3.1-pro-preview` | 1,048,576 | 65,536 |
+| Gemini 2.5 Pro | `models/gemini-2.5-pro` | 1,048,576 | — |
+| Gemini 2.5 Flash | `models/gemini-2.5-flash` | 1,048,576 | — |
+| Custom model | _(user-specified)_ | editable | editable |
+
+Deprecated models: `models/gemini-3.1-flash-lite`, `models/gemini-3.1-flash-image-preview`,
+`models/gemini-3.1-pro-preview`, `models/gemini-2.5-pro` and `models/gemini-2.5-flash`.
+The settings form does not offer them for a new choice. A pipeline that already uses one
+keeps it, and the form shows it marked deprecated. Move such pipelines to a current
+model, for example `models/gemini-3.8-flash` in place of `models/gemini-2.5-flash`,
+`models/gemini-helium` or `models/gemini-4-neon` in place of `models/gemini-2.5-pro` and
+`models/gemini-3.1-pro-preview`, or `models/gemini-3.5-flash-lite` in place of
+`models/gemini-3.1-flash-lite`.
+
+Every current model pins its whole output window (65,536 tokens): Gemini counts a
+model's thinking against the output cap, and the Gemini 3 and 4 models think before
+they answer.
+
+#### Choosing a model
+
+- **Gemini Helium**: Google's general-purpose model; fast, with strong reasoning
+- **Gemini Neon / Gemini Carbon**: deepest reasoning, at a higher price and latency
+- **Flash**: balanced speed and quality
+- **Flash-Lite**: fastest and cheapest; good for high-throughput frame pipelines where speed matters more than detail
+
+### Custom model
+
+Select **Custom model** to enter a Gemini model id such as `models/gemini-3.6-flash`, its
+total context length in tokens (default 1,048,576), and optionally its output token
+limit (at least 1,024). Choose a model that accepts image input. The output limit is
+sent to Gemini as each request's output cap; the node lowers it to the context
+limit, requires at least 1,024, and reports it to nodes that ask for the model's
+output length.
+
+When the output limit is empty (a retired model, or a Custom model left empty), each request carries
+an output cap of 4,096 tokens and a longer reply stops there; choose **Custom model**
+and set a higher output limit when you expect long answers. The output cap and the
+input (the image and the prompt) share the context window: keep the output limit
+below the context length, leaving room for the input, or the provider refuses the
+request. A reasoning model counts its thinking against the same cap, so even a short
+answer can come back cut off or empty: for a reasoning model, set the output limit
+well above the reply you expect.
+
+### Documents and images
 
 On the `documents` lane, each incoming `Image` document is replaced by a `Text`
 document containing the model's answer, carrying the original metadata. The document
@@ -53,18 +96,28 @@ warning.
 If inference fails for a document, the node logs a warning and continues with the next
 one: a single bad frame does not stop the pipeline.
 
-### System Instructions and Analysis Prompt
+### System prompt and Prompt
 
-Use **System Instructions** to define the model's role; the node sends that value as
-Gemini's `system_instruction` on every request. Use **Analysis Prompt** for the task to
-perform on each image. When the analysis prompt is empty, the node uses
+Use **System prompt** to define the model's role; when it is set, the node sends that
+value as Gemini's `system_instruction` on every request. Use **Prompt** for the task
+to perform on each image. The **Prompt** field defaults to
 `Describe this image in detail.`
 
 ## Authentication
 
-Get a key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Keys are free for development use and grant access to all Gemini models listed above.
+The node has no `apikey` field and holds no key. Its service declares a `google`
+credential in its **API key** credential mode, so the key is the Gemini API key held by
+an **Agent Connections** connection of the **Google** type in that mode: add one in
+Settings → Agent Connections, choose **API key** as its credential and enter your Gemini
+API key from Google AI Studio (get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes its default name, `Google API key` (the type's standard name then the title of the one mode this node takes), when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its
+key when the pipeline starts. The node takes only the API key mode: a Google connection
+in another mode (signed in as a user, or a service account) is refused when the pipeline
+starts. A pipeline
+started while the node names no connection is refused with `TASK_AUTH_REQUIRED`
+naming the node ("has no connection yet: pick one in its settings, or add one").
 
-The node validates the key format at startup: keys beginning with `sk-` are rejected immediately with a clear message indicating that the key appears to be an OpenAI key. When the configuration is saved, the node also runs a minimal API probe against the selected model and surfaces any provider error (invalid key, missing model, quota exceeded, etc.) as a warning. The probe is skipped while the key is still blank.
+When the configuration is saved, it is checked against the node's schema. It no longer
+sends a probe request to Gemini: a connection's key is tested in Agent Connections.
 
 ## Notes
 
@@ -73,12 +126,6 @@ The node validates the key format at startup: keys beginning with `sk-` are reje
 API errors are mapped to user-friendly messages: authentication failures, rate limits, billing and quota issues, safety-filter blocks, model unavailability, timeouts, and 5xx service errors each produce a clear explanation instead of a raw stack trace.
 
 Retry behavior: one retry for transient errors (timeout, connection, `500`/`502`/`503`/`504`, service unavailable) with exponential backoff starting at 1 second. Repeated timeouts are not retried beyond the second attempt, so a hung request costs at most two 30-second waits before the error is surfaced.
-
-### Model sync
-
-Profiles are maintained by the `sync_models` tooling (`llm_vision_gemini` provider, `ROCKETRIDE_GEMINI_KEY`). The Gemini API does not say which models accept images, so the sync asks OpenRouter first, then LiteLLM, and takes the first answer it gets: a model is added only when that answer is yes, and a `no` from OpenRouter settles it without asking LiteLLM. Each new model is then verified with a real image; TTS, audio and embedding variants are filtered out before that.
-
-The sync runs **only** with that key, and is skipped without it, leaving this file untouched — see [Why some providers need their own key](https://github.com/rocketride-org/rocketride-server/blob/develop/tools/sync_models/README.md#why-some-providers-need-their-own-key).
 
 ## Upstream docs
 
@@ -95,16 +142,16 @@ The sync runs **only** with that key, and is skipped without it, leaving this fi
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `image_vision_gemini.apikey` | `string` | **API Key**<br/>Google AI API key. Get one at https://aistudio.google.com/apikey |  |
-| `image_vision_gemini.profile` | `string` | **Vision Model**<br/>Select the Gemini vision model to use | `"gemini-2_5-flash"` |
-| `model` | `string` | **Model**<br/>Gemini Vision model |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |
-| `vision.prompt` | `string` | **Analysis Prompt**<br/>Describe what you want to analyze or extract from the image |  |
-| `vision.systemPrompt` | `string` | **System Instructions**<br/>Define the model's role and behavior for image analysis |  |
+| `model` | `string (selector)` | **Model**<br/>Select the Gemini vision model to use<br/>One of: `models/gemini-helium`, `models/gemini-4-neon`, `models/gemini-4-hydrogen`, `models/gemini-4-carbon`, `models/gemini-3.8-flash`, `models/gemini-3.6-flash`, `models/gemini-3.5-flash-lite`, `models/gemini-2.5-flash-lite`, `models/gemini-3.1-flash-lite`, `models/gemini-3.1-flash-image-preview`, `models/gemini-3.1-pro-preview`, `models/gemini-2.5-pro`, `models/gemini-2.5-flash`, `custom` | `"models/gemini-helium"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `1048576` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
+| `systemPrompt` | `string` | **System prompt**<br/>Instructions that frame how the model describes images. | `""` |
+| `prompt` | `string` | **Prompt**<br/>The question asked about every image. | `"Describe this image in detail."` |
 
 ## Dependencies
 
-- `google-genai` `>=1.14.0`
+- `google-genai` `>=2,<3`
 
 ## Source
 

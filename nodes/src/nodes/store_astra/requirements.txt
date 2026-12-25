@@ -1,1 +1,4 @@
-astrapy
+# Pinned: store_astra closes the httpx client inside each handle's _api_commander, an
+# internal of this version (its Database and Collection handles have no close()). A newer
+# astrapy is taken on purpose, with that checked.
+astrapy==2.3.2

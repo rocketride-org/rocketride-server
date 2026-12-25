@@ -19,12 +19,12 @@ The node buffers each completed image stream, runs the selected detector, and ca
 
 ## Profiles
 
-Default: **RF-DETR — Common Objects (COCO, 80 classes, default)** (`rfdetr`).
+Default: **RF-DETR - Common Objects (COCO, 80 classes, default)** (`rfdetr`).
 
 | Profile | Backend | Use |
 | --- | --- | --- |
-| RF-DETR — Common Objects (COCO, 80 classes, default) **(default)** | `rfdetr` | Closed-set common-object detection. |
-| MM-Grounding-DINO — Open-Vocabulary (any prompt) | `mmgdino` | Prompt-driven open-vocabulary detection. |
+| RF-DETR - Common Objects (COCO, 80 classes, default) **(default)** | `rfdetr` | Closed-set common-object detection. |
+| MM-Grounding-DINO - Open-Vocabulary (any prompt) | `mmgdino` | Prompt-driven open-vocabulary detection. |
 
 ## Configuration
 
@@ -36,7 +36,7 @@ The RF-DETR profile is the default and supplies the `rfdetr` engine. The MM-Grou
 
 ### Detection prompt
 
-This field is required for the prompt-driven MM-Grounding-DINO backend: startup fails when that backend has no non-empty prompt. It accepts period- or comma-separated terms, such as `person . car . dog`; the runtime splits either separator into the classes it passes to the detector. Use it to name objects or describe attributes such as `red car` or `person in a hat`. The field description explicitly warns that spatial relationships are not supported, so a prompt such as `the car on the left` can return all cars rather than only the left one.
+This field is required for the prompt-driven MM-Grounding-DINO backend. The prompt and the threshold are per-call parameters, so a caller may pass its own; the node checks the call's prompt when the call begins, and a call whose prompt names no class fails with an error that tells the caller to pass a prompt naming at least one class (or, on the configured prompt, to set one in the UI and restart the pipeline). It accepts period- or comma-separated terms, such as `person . car . dog`; the runtime splits either separator into the classes it passes to the detector. Use it to name objects or describe attributes such as `red car` or `person in a hat`. The field description explicitly warns that spatial relationships are not supported, so a prompt such as `the car on the left` can return all cars rather than only the left one.
 
 ### Confidence threshold
 
@@ -51,6 +51,27 @@ With a model server configured, detection runs there. Otherwise it runs locally 
 ### Output and failures
 
 The image output draws lime rectangles and labels containing each detection's label and score. If a frame cannot be decoded, or detection or writing the outputs fails, the node raises an error that names the cause, and the engine marks the object as failed: the image, or the whole video the frame came from. The task goes on with the next object. Output already written is not withdrawn, such as the detections JSON when only the annotated image fails, or other frames of the same video.
+
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `image` lane, for the annotated image, as JPEG:
+
+- `source_mime` — the emitted stream's own mime type; the mime this node encodes to
+- `size` — the stream's byte length; always known: the image is encoded before it is sent
+- `origin` — how the stream came about; always `extracted`
+- `stream_index` — one more than the number the inbound stream carried, because this node forwards that stream on and emits its own beside it. It is NOT a count of this lane's streams: with inbound streams 0 and 1 the lane carries 0 and 1 forwarded and 1 and 2 emitted, so the number 1 appears twice and a consumer cannot use it alone to tell two streams apart. When the inbound stream named no number — nothing requires it to — this node falls back to a count of its own, which counts only the streams it had to number this way: an inbound 0 followed by an unnumbered stream gives 1 and then 0
+- `width` — pixel width; best-effort, read from the bytes
+- `height` — pixel height; best-effort, read from the bytes
+- `name` — a name for this output; the input's name, kept; else derived from the object
+
+A description this node received is nested under `source`, exactly as its producer sent
+it: nothing is filtered out of it. The chain goes as deep as the pipeline is long, and
+a key in there is that producer's statement about its own stream, not this node's. A
+stream that arrived with no description, or with an empty one, gets no `source` key at all.
 
 ## Upstream docs
 

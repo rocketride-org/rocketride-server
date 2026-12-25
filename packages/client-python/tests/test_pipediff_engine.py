@@ -59,7 +59,7 @@ def _node(component_id, provider, config=None, inputs=None, control=None, ui=Non
 
 def _pipe(components, version=1, viewport=None):
     """Build a top-level pipe dict."""
-    pipe = {'components': components, 'project_id': 'p', 'version': version}
+    pipe = {'schema': 2, 'components': components, 'project_id': 'p', 'version': version}
     if viewport is not None:
         pipe['viewport'] = viewport
     return pipe
@@ -69,7 +69,7 @@ def _sample_pipe():
     """A small but representative two-node RAG-ish pipeline."""
     return _pipe(
         [
-            _node('webhook_1', 'webhook', {'mode': 'Source', 'type': 'webhook'}),
+            _node('webhook_1', 'webhook', {'mode': 'Source', 'type': 'rocketride.webhook'}),
             _node(
                 'parse_1',
                 'parse',
@@ -279,9 +279,39 @@ def test_control_edges_are_diffed():
     diff = diff_pipes(old, new)
 
     removed = [e for e in diff.edge_changes if e.kind == 'removed']
-    assert removed == [EdgeChange(from_id='agent_1', lane='tool', to_id='tool_1', kind='removed')]
+    assert removed == [EdgeChange(from_id='agent_1', lane='tool', to_id='tool_1', kind='removed', wire='control')]
     # The surviving llm control wire produces no change.
     assert not [e for e in diff.edge_changes if e.kind == 'added']
+
+
+def test_wire_moved_between_input_and_control_is_detected():
+    ctrl = _pipe(
+        [
+            _node('agent_1', 'agent_llamaindex'),
+            _node('llm_1', 'llm_anthropic', control=[{'classType': 'llm', 'from': 'agent_1'}]),
+        ]
+    )
+    inp = _pipe(
+        [
+            _node('agent_1', 'agent_llamaindex'),
+            _node('llm_1', 'llm_anthropic', inputs=[{'lane': 'llm', 'from': 'agent_1'}]),
+        ]
+    )
+    both = copy.deepcopy(ctrl)
+    both['components'][1]['input'] = [{'lane': 'llm', 'from': 'agent_1'}]
+
+    d_ctrl_to_inp = diff_pipes(ctrl, inp)
+    assert d_ctrl_to_inp.has_semantic_changes is True
+    assert d_ctrl_to_inp.edge_changes == [
+        EdgeChange(from_id='agent_1', lane='llm', to_id='llm_1', kind='added', wire='input'),
+        EdgeChange(from_id='agent_1', lane='llm', to_id='llm_1', kind='removed', wire='control'),
+    ]
+
+    d_both = diff_pipes(ctrl, both)
+    assert d_both.has_semantic_changes is True
+    assert d_both.edge_changes == [
+        EdgeChange(from_id='agent_1', lane='llm', to_id='llm_1', kind='added', wire='input'),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -342,15 +372,16 @@ def test_equal_int_version_is_still_not_a_change():
 
 
 def test_unknown_top_level_keys_are_ignored():
-    # `diff_pipes` reads exactly three top-level keys: `components`, `version`,
-    # and `viewport`. Everything else a .pipe carries -- `project_id`,
-    # `isLocked`, and any key a future schema adds -- is ignored, because none
-    # of it changes what the pipeline does.
+    # Top-level keys that no run reads are ignored: the canvas lock, the display
+    # name and description, the store listing, the deploy kind, and any key a
+    # future schema adds. None of it changes what the pipeline does.
     old = _pipe([_node('a', 'src')], viewport={'x': 0, 'y': 0, 'zoom': 1})
     new = copy.deepcopy(old)
-    new['project_id'] = 'a-different-project'
     new['isLocked'] = not old.get('isLocked', False)
     new['name'] = 'renamed in the editor'
+    new['description'] = 'described again'
+    new['store'] = {'tagline': 'new tagline'}
+    new['kind'] = 'pipe'
     new['someFutureKey'] = {'nested': [1, 2, 3]}
 
     for include_layout in (False, True):
@@ -359,8 +390,95 @@ def test_unknown_top_level_keys_are_ignored():
         assert diff.edge_changes == []
         assert diff.version_change is None
         assert diff.viewport_changes == []
+        assert render_json(diff)['pipeline'] == []
         assert diff.layout_changed is False
         assert diff.has_semantic_changes is False
+
+
+# Each top-level key a run reads, with an old and a new value: the format marker
+# the server refuses a pipeline without, the entry component, the identity the
+# control hangs off, the storage roots the run must reach, the public parameter
+# map, and the flag that strips mocks from the engine's environment.
+_RUNTIME_TOP_LEVEL_EDITS = [
+    ('schema', 2, None, 'removed'),
+    ('schema', 2, 3, 'changed'),
+    ('source', None, 'webhook_1', 'added'),
+    ('source', 'webhook_1', 'chat_1', 'changed'),
+    ('project_id', 'p', 'q', 'changed'),
+    ('roots', None, ['@team/docs'], 'added'),
+    ('parameters', None, {'q': 'a.query'}, 'added'),
+    ('avoidMocks', None, True, 'added'),
+]
+
+
+def _with_top_level(pipe, key, value):
+    """Return a copy of ``pipe`` with top-level ``key`` set to ``value``, or removed when ``value`` is None."""
+    pipe = copy.deepcopy(pipe)
+    if value is None:
+        pipe.pop(key, None)
+    else:
+        pipe[key] = value
+    return pipe
+
+
+@pytest.mark.parametrize('key,old_value,new_value,kind', _RUNTIME_TOP_LEVEL_EDITS)
+def test_top_level_keys_a_run_reads_are_semantic_changes(key, old_value, new_value, kind):
+    """A top-level edit that changes whether or how the pipeline runs is reported and gates the exit."""
+    base = _pipe([_node('webhook_1', 'webhook'), _node('chat_1', 'chat')])
+    old = _with_top_level(base, key, old_value)
+    new = _with_top_level(base, key, new_value)
+
+    diff = diff_pipes(old, new)
+    doc = render_json(diff)
+
+    assert diff.has_semantic_changes is True
+    assert doc['summary']['has_semantic_changes'] is True
+    assert doc['pipeline'] == [{'path': key, 'kind': kind, 'old': old_value, 'new': new_value}]
+    assert doc['summary']['pipeline_changes'] == 1
+
+
+def test_a_removed_format_marker_reads_as_a_change_in_every_report():
+    """The marker's removal is what the server refuses, so no report may call it no change."""
+    from rocketride.pipediff import render_human, render_markdown
+
+    old = _sample_pipe()
+    new = copy.deepcopy(old)
+    del new['schema']
+
+    diff = diff_pipes(old, new)
+    human = render_human(diff, use_color=False)
+    markdown = render_markdown(diff)
+
+    assert human != 'No semantic changes.'
+    assert '- schema = 2' in human
+    assert '1 pipeline field changed' in human
+    assert '`schema`' in markdown and '1 pipeline field changed' in markdown
+
+
+def test_a_changed_source_reads_as_a_change_in_every_report():
+    """The entry component decides which flow runs, so changing it is a change."""
+    from rocketride.pipediff import render_human, render_markdown
+
+    old = _with_top_level(_sample_pipe(), 'source', 'webhook_1')
+    new = _with_top_level(old, 'source', 'parse_1')
+
+    diff = diff_pipes(old, new)
+
+    assert '~ source: webhook_1 -> parse_1' in render_human(diff, use_color=False)
+    assert '`webhook_1` → `parse_1`' in render_markdown(diff)
+
+
+def test_a_nested_top_level_value_is_diffed_into_paths():
+    """A parameter map edit names the one entry that changed, as a config edit does."""
+    old = _with_top_level(_sample_pipe(), 'parameters', {'q': 'parse_1.query', 'k': 'parse_1.top'})
+    new = _with_top_level(old, 'parameters', {'q': 'parse_1.text', 'k': 'parse_1.top'})
+
+    diff = diff_pipes(old, new)
+
+    assert diff.has_semantic_changes is True
+    assert render_json(diff)['pipeline'] == [
+        {'path': 'parameters.q', 'kind': 'changed', 'old': 'parse_1.query', 'new': 'parse_1.text'}
+    ]
 
 
 def test_version_is_compared_but_viewport_only_under_include_layout():
@@ -644,17 +762,17 @@ def test_load_pipe_missing_components_raises():
 
 def test_load_pipe_components_not_a_list_raises():
     with pytest.raises(PipeDiffError, match="missing a 'components' list"):
-        load_pipe({'components': {'id': 'x'}})
+        load_pipe({'schema': 2, 'components': {'id': 'x'}})
 
 
 def test_load_pipe_component_missing_id_raises():
     with pytest.raises(PipeDiffError, match="index 0 is missing a string 'id'"):
-        load_pipe({'components': [{'provider': 'webhook'}]})
+        load_pipe({'schema': 2, 'components': [{'provider': 'rocketride.webhook'}]})
 
 
 def test_load_pipe_component_not_object_raises():
     with pytest.raises(PipeDiffError, match='index 0 is not an object'):
-        load_pipe({'components': ['not-a-dict']})
+        load_pipe({'schema': 2, 'components': ['not-a-dict']})
 
 
 def test_load_pipe_duplicate_component_id_raises():
@@ -663,11 +781,12 @@ def test_load_pipe_duplicate_component_id_raises():
     with pytest.raises(PipeDiffError, match="duplicate component id 'a' at index 2"):
         load_pipe(
             {
+                'schema': 2,
                 'components': [
                     {'id': 'a', 'provider': 'src'},
                     {'id': 'b', 'provider': 'src'},
                     {'id': 'a', 'provider': 'other'},
-                ]
+                ],
             }
         )
 
@@ -679,7 +798,7 @@ def test_load_pipe_rejects_unsupported_type():
 
 def test_load_pipe_invalid_utf8_raises_pipediff_error(tmp_path):
     path = tmp_path / 'bad-utf8.pipe'
-    path.write_bytes(b'\xff\xfe{"components": []}')
+    path.write_bytes(b'\xff\xfe{"schema": 2, "components": []}')
     with pytest.raises(PipeDiffError, match='not valid UTF-8'):
         load_pipe(str(path))
 
@@ -687,7 +806,9 @@ def test_load_pipe_invalid_utf8_raises_pipediff_error(tmp_path):
 @pytest.mark.parametrize('literal', ['NaN', 'Infinity', '-Infinity', '1e309', '-1e309', '1e-400', '-1e-400'])
 def test_load_pipe_rejects_unsupported_json_numbers_with_file_context(tmp_path, literal):
     path = tmp_path / 'numeric.pipe'
-    path.write_text('{"components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8')
+    path.write_text(
+        '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8'
+    )
 
     with pytest.raises(PipeDiffError, match='Invalid JSON') as error:
         load_pipe(path)
@@ -699,7 +820,7 @@ def test_load_pipe_rejects_unsupported_json_numbers_with_file_context(tmp_path, 
 @pytest.mark.parametrize('field', ['version', 'viewport', 'project_id'])
 def test_load_pipe_rejects_nonfinite_numbers_outside_config(tmp_path, field):
     path = tmp_path / 'numeric.pipe'
-    path.write_text('{"components": [], "' + field + '": 1e309}', encoding='utf-8')
+    path.write_text('{"schema": 2, "components": [], "' + field + '": 1e309}', encoding='utf-8')
     with pytest.raises(PipeDiffError, match='finite float range'):
         load_pipe(path)
 
@@ -707,7 +828,9 @@ def test_load_pipe_rejects_nonfinite_numbers_outside_config(tmp_path, field):
 @pytest.mark.parametrize('literal', ['0e9999', '-0.0e-9999', '5e-324', '-5e-324', '1.7976931348623157e308'])
 def test_load_pipe_preserves_supported_finite_float_values(tmp_path, literal):
     path = tmp_path / 'finite.pipe'
-    path.write_text('{"components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8')
+    path.write_text(
+        '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8'
+    )
     pipe = load_pipe(path)
     assert pipe['components'][0]['config']['value'] == float(literal)
     json.dumps(pipe, allow_nan=False)
@@ -716,7 +839,7 @@ def test_load_pipe_preserves_supported_finite_float_values(tmp_path, literal):
 @pytest.mark.parametrize('number', [float('nan'), float('inf'), float('-inf')], ids=['nan', 'inf', '-inf'])
 @pytest.mark.parametrize('field', ['config', 'ui', 'viewport', 'version', 'project_id'])
 def test_load_pipe_dict_rejects_nonfinite_numbers_in_all_fields(number, field):
-    pipe = {'components': [{'id': 'a', 'config': {}}]}
+    pipe = {'schema': 2, 'components': [{'id': 'a', 'config': {}}]}
     if field in ['config', 'ui']:
         pipe['components'][0][field] = {'nested': [{'value': number}]}
     else:
@@ -734,7 +857,7 @@ def test_load_pipe_dict_numeric_validation_handles_deep_nesting_without_recursio
     for _ in range(2000):
         nested = [nested]
     with pytest.raises(PipeDiffError, match='non-finite number'):
-        load_pipe({'components': [{'id': 'a', 'config': {'nested': nested}}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'config': {'nested': nested}}]})
 
 
 def _wide_deep_config(depth=200, siblings=50, key_length=200):
@@ -744,7 +867,7 @@ def _wide_deep_config(depth=200, siblings=50, key_length=200):
         for sibling in range(siblings - 1):
             current[f'{sibling:03d}' + 'k' * (key_length - 3)] = 1
         current['n' * key_length] = current = {}
-    return {'components': [{'id': 'a', 'provider': 'p', 'config': root}], 'version': 1}
+    return {'schema': 2, 'components': [{'id': 'a', 'provider': 'p', 'config': root}], 'version': 1}
 
 
 @pytest.mark.parametrize('source', ['dict', 'file'])
@@ -779,7 +902,10 @@ def test_load_pipe_validation_memory_grows_linearly_with_depth():
 
 
 def test_load_pipe_dict_nonfinite_error_names_the_full_path():
-    pipe = {'components': [{'id': 'a', 'provider': 'p', 'config': {'outer': [{'x': 1}, {'inner': float('nan')}]}}]}
+    pipe = {
+        'schema': 2,
+        'components': [{'id': 'a', 'provider': 'p', 'config': {'outer': [{'x': 1}, {'inner': float('nan')}]}}],
+    }
     with pytest.raises(
         PipeDiffError, match=r'<dict>: non-finite number at \$\.components\[0\]\.config\.outer\[1\]\.inner'
     ):
@@ -794,12 +920,12 @@ def test_diff_pipes_reports_unsupported_nesting_as_pipediff_error(shape):
         if shape == 'cyclic':
             config = {'leaf': leaf}
             config['self'] = config
-            return {'components': [{'id': 'a', 'provider': 'p', 'config': config}]}
+            return {'schema': 2, 'components': [{'id': 'a', 'provider': 'p', 'config': config}]}
         config = current = {}
         for _ in range(5000):
             current['n'] = current = {}
         current['leaf'] = leaf
-        return {'components': [{'id': 'a', 'provider': 'p', 'config': config}]}
+        return {'schema': 2, 'components': [{'id': 'a', 'provider': 'p', 'config': config}]}
 
     with pytest.raises(PipeDiffError, match='too deep'):
         diff_pipes(load_pipe(build(1)), load_pipe(build(2)))
@@ -919,7 +1045,9 @@ def test_a_shared_value_counts_at_every_depth_it_is_reached_from():
 def test_load_pipe_reports_unparseably_deep_json_file_as_pipediff_error(tmp_path):
     # The JSON scanner gives up with a RecursionError long before 100,000 levels.
     path = tmp_path / 'deep.pipe'
-    path.write_text('{"components": [{"id": "a", "config": ' + '[' * 100_000 + ']' * 100_000 + '}]}', encoding='utf-8')
+    path.write_text(
+        '{"schema": 2, "components": [{"id": "a", "config": ' + '[' * 100_000 + ']' * 100_000 + '}]}', encoding='utf-8'
+    )
     with pytest.raises(PipeDiffError, match='Invalid JSON') as error:
         load_pipe(path)
     assert str(path) in str(error.value)
@@ -931,7 +1059,9 @@ def test_load_pipe_reports_unparseably_deep_json_file_as_pipediff_error(tmp_path
 def test_load_pipe_reports_an_integer_beyond_the_decoder_limit_as_pipediff_error(tmp_path):
     path = tmp_path / 'huge.pipe'
     digits = sys.get_int_max_str_digits() + 1
-    path.write_text('{"components": [{"id": "a", "config": {"value": ' + '1' * digits + '}}]}', encoding='utf-8')
+    path.write_text(
+        '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + '1' * digits + '}}]}', encoding='utf-8'
+    )
     with pytest.raises(PipeDiffError, match='Invalid JSON') as error:
         load_pipe(path)
     assert str(path) in str(error.value)
@@ -939,14 +1069,16 @@ def test_load_pipe_reports_an_integer_beyond_the_decoder_limit_as_pipediff_error
 
 def test_load_pipe_dict_preserves_large_exact_integers():
     value = 10**400
-    pipe = {'components': [{'id': 'a', 'config': {'value': value}}]}
+    pipe = {'schema': 2, 'components': [{'id': 'a', 'config': {'value': value}}]}
     assert load_pipe(pipe)['components'][0]['config']['value'] == value
 
 
 def test_load_pipe_keeps_normal_binary64_rounding(tmp_path):
     old_path, new_path = tmp_path / 'old.pipe', tmp_path / 'new.pipe'
     for path, literal in [(old_path, '0.1'), (new_path, '0.10000000000000001')]:
-        path.write_text('{"components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8')
+        path.write_text(
+            '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + literal + '}}]}', encoding='utf-8'
+        )
     assert diff_pipes(load_pipe(old_path), load_pipe(new_path)).has_semantic_changes is False
 
 
@@ -956,7 +1088,7 @@ def test_a_repeated_json_key_means_its_last_value(tmp_path):
     # compares exactly what the engine would run.
     path = tmp_path / 'repeated.pipe'
     path.write_text(
-        '{"components": [{"id": "a", "provider": "x", "provider": "y", "config": {"k": 1, "k": 2}}]}',
+        '{"schema": 2, "components": [{"id": "a", "provider": "x", "provider": "y", "config": {"k": 1, "k": 2}}]}',
         encoding='utf-8',
     )
     component = load_pipe(str(path))['components'][0]
@@ -971,50 +1103,51 @@ def test_a_repeated_json_key_means_its_last_value(tmp_path):
 
 def test_load_pipe_input_not_a_list_raises():
     with pytest.raises(PipeDiffError, match="field 'input' must be a list"):
-        load_pipe({'components': [{'id': 'a', 'input': {'from': 'b', 'lane': 'text'}}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': {'from': 'b', 'lane': 'text'}}]})
 
 
 def test_load_pipe_control_not_a_list_raises():
     with pytest.raises(PipeDiffError, match="field 'control' must be a list"):
-        load_pipe({'components': [{'id': 'a', 'control': 'llm_1'}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'control': 'llm_1'}]})
 
 
 def test_load_pipe_wire_not_an_object_raises():
     with pytest.raises(PipeDiffError, match=r'input\[0\] is not an object'):
-        load_pipe({'components': [{'id': 'a', 'input': ['b']}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': ['b']}]})
 
 
 def test_load_pipe_wire_missing_from_raises():
     with pytest.raises(PipeDiffError, match=r"input\[0\] is missing a string 'from'"):
-        load_pipe({'components': [{'id': 'a', 'input': [{'lane': 'text'}]}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': [{'lane': 'text'}]}]})
 
 
 def test_load_pipe_wire_from_is_a_list_raises():
     with pytest.raises(PipeDiffError, match=r"input\[0\] is missing a string 'from'"):
-        load_pipe({'components': [{'id': 'a', 'input': [{'from': ['b'], 'lane': 'text'}]}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'input': [{'from': ['b'], 'lane': 'text'}]}]})
 
 
 def test_load_pipe_wire_missing_lane_raises():
     with pytest.raises(PipeDiffError, match=r"input\[1\] is missing a string 'lane'"):
         load_pipe(
             {
+                'schema': 2,
                 'components': [
                     {
                         'id': 'a',
                         'input': [{'from': 'b', 'lane': 'text'}, {'from': 'c'}],
                     }
-                ]
+                ],
             }
         )
 
 
 def test_load_pipe_control_wire_missing_classtype_raises():
     with pytest.raises(PipeDiffError, match=r"control\[0\] is missing a string 'classType'"):
-        load_pipe({'components': [{'id': 'a', 'control': [{'from': 'b'}]}]})
+        load_pipe({'schema': 2, 'components': [{'id': 'a', 'control': [{'from': 'b'}]}]})
 
 
 def test_load_pipe_accepts_absent_wire_collections():
-    pipe = {'components': [{'id': 'a'}, {'id': 'b', 'input': [], 'control': []}]}
+    pipe = {'schema': 2, 'components': [{'id': 'a'}, {'id': 'b', 'input': [], 'control': []}]}
     assert load_pipe(pipe) is pipe
 
 
@@ -1050,7 +1183,12 @@ def _child(component_id, provider, parent, x=20, **kwargs):
 
 
 def _grouped_pipe(
-    child_x=20, lane='questions', provider='llm_openai', child_config=None, extra_children=(), group_config=None
+    child_x=20,
+    lane='questions',
+    provider='rocketride.llm_openai',
+    child_config=None,
+    extra_children=(),
+    group_config=None,
 ):
     """A source node feeding an llm that lives inside ``group_1``."""
     llm = _child(
@@ -1089,11 +1227,11 @@ def test_grouped_child_wiring_is_diffed_as_edges():
 
 
 def test_grouped_child_provider_and_config_changes_are_reported_on_the_child():
-    old = _grouped_pipe(provider='llm_openai', child_config={'model': 'a'})
-    new = _grouped_pipe(provider='llm_anthropic', child_config={'model': 'b'})
+    old = _grouped_pipe(provider='rocketride.llm_openai', child_config={'model': 'a'})
+    new = _grouped_pipe(provider='rocketride.llm_anthropic', child_config={'model': 'b'})
     diff = diff_pipes(old, new)
     assert [(c.id, c.provider_old, c.provider_new) for c in _changes_by_kind(diff, 'provider')] == [
-        ('llm_1', 'llm_openai', 'llm_anthropic')
+        ('llm_1', 'rocketride.llm_openai', 'rocketride.llm_anthropic')
     ]
     assert [(c.id, [f.path for f in c.field_changes]) for c in _changes_by_kind(diff, 'config')] == [
         ('llm_1', ['config.model'])
@@ -1160,7 +1298,7 @@ def test_deeply_nested_groups_do_not_hit_the_recursion_limit():
         node = _child('leaf', 'llm_openai', 'g2999', x=x)
         for level in reversed(range(3000)):
             node = _group(f'g{level}', [node])
-        return {'components': [node], 'version': 1}
+        return {'schema': 2, 'components': [node], 'version': 1}
 
     diff = diff_pipes(load_pipe(build(20)), load_pipe(build(60)))
     assert diff.has_semantic_changes is False
@@ -1192,8 +1330,8 @@ def test_control_wiring_of_a_grouped_child_is_diffed_as_edges():
     diff = diff_pipes(build('llm'), build('tool'))
     assert diff.node_changes == []
     assert diff.edge_changes == [
-        EdgeChange(from_id='llm_1', lane='tool', to_id='agent_1', kind='added'),
-        EdgeChange(from_id='llm_1', lane='llm', to_id='agent_1', kind='removed'),
+        EdgeChange(from_id='llm_1', lane='tool', to_id='agent_1', kind='added', wire='control'),
+        EdgeChange(from_id='llm_1', lane='llm', to_id='agent_1', kind='removed', wire='control'),
     ]
 
 

@@ -8,8 +8,9 @@
 With ``laneName: result_types`` the node wrote its ``result_types`` dict under the
 lane's key and then called ``.append`` on it, which raised ``AttributeError``;
 ``name``, ``path``, ``metadata``, ``objectId``, ``error`` and ``status`` were
-overwritten instead. The node now refuses such a key when it starts, and warns
-when the config is validated. Drives the real ``IGlobal`` and ``IInstance``.
+overwritten instead. The node now refuses such a key when it starts, and the
+validator warns when the config is checked. Drives the real ``IGlobal``,
+``IValidator`` and ``IInstance`` through the engine-resolved schema.
 """
 
 import importlib.util
@@ -18,7 +19,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from rocketlib import OPEN_MODE
 
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
 DISCOVERY_PY = Path(__file__).parent.parent / 'framework' / 'discovery.py'
@@ -26,16 +26,14 @@ while str(NODES_SRC) in sys.path:
     sys.path.remove(str(NODES_SRC))
 sys.path.insert(0, str(NODES_SRC))
 
-from response.IGlobal import IGlobal  # noqa: E402
+from rocketlib import ConfigError, IGlobalBase  # noqa: E402
 from response.IInstance import IInstance  # noqa: E402
+from response.IValidator import IValidator  # noqa: E402
 from ai.common.schema import Answer  # noqa: E402
-
-# The package exports the IGlobal class under the module's name, so reach the module itself
-response_global = sys.modules[IGlobal.__module__]
 
 
 class _Obj:
-    """Minimal engine currentObject: a response dict plus the flags close() reads."""
+    """Minimal engine currentObject: a response dict plus the flags flush() reads."""
 
     def __init__(self):
         """Start with an empty response and no name, path or metadata."""
@@ -46,27 +44,27 @@ class _Obj:
         self.hasPath = False
 
 
-def _global(config, open_mode=None):
-    """Build the node's IGlobal for ``config`` without starting it.
+def _global(config, logical_type='rocketride.response_text', cls=IGlobalBase):
+    """Build the control (the framework IGlobal: the node has none of its own) or the IValidator for ``config``.
 
     Args:
-        config: The connConfig.
-        open_mode: The endpoint's open mode; a run mode when not given.
+        config: The connConfig, in the service's path-addressed shape.
+        logical_type: The service: ``response_text`` declares ``laneName``, ``response`` declares ``lanes``.
+        cls: The class to build.
 
     Returns:
-        The IGlobal.
+        The IGlobal or IValidator.
     """
-    glb = IGlobal()
-    glb.glb = SimpleNamespace(connConfig=config, logicalType='response')
-    glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=open_mode or OPEN_MODE.SOURCE))
+    glb = cls()
+    glb.glb = SimpleNamespace(connConfig=config, logicalType=logical_type)
     return glb
 
 
 def _instance(glb):
-    """Build an IInstance on a started IGlobal, with an empty result object.
+    """Build an IInstance bound to one call of the control, with an empty result object.
 
     Args:
-        glb: The started IGlobal.
+        glb: The control.
 
     Returns:
         The IInstance.
@@ -74,6 +72,7 @@ def _instance(glb):
     inst = IInstance()
     inst.IGlobal = glb
     inst.instance = SimpleNamespace(currentObject=_Obj())
+    inst.beginInstance()
     inst.open(None)
     return inst
 
@@ -84,9 +83,9 @@ _KEYS_THE_RESULT_ALREADY_HOLDS = ('result_types', 'name', 'path', 'metadata', 'o
 
 @pytest.mark.parametrize('key', _KEYS_THE_RESULT_ALREADY_HOLDS)
 def test_a_reserved_lane_name_stops_the_node_with_a_clear_error(key):
-    """Every reserved key is refused as the single-lane ``laneName``."""
+    """Every reserved key is refused as the single-lane ``laneName`` when the call begins."""
     with pytest.raises(ValueError, match=f"Result key '{key}' is reserved"):
-        _global({'laneName': key}).beginGlobal()
+        _instance(_global({'laneName': key}))
 
 
 def test_a_reserved_key_in_the_lanes_mapping_is_refused_too():
@@ -99,46 +98,62 @@ def test_a_reserved_key_in_the_lanes_mapping_is_refused_too():
         ]
     }
     with pytest.raises(ValueError, match="Result key 'result_types', 'status' is reserved"):
-        _global(config).beginGlobal()
+        _instance(_global(config, 'rocketride.response'))
 
 
-def test_the_config_dialog_warns_instead_of_failing(monkeypatch):
-    """Opened for configuration the node starts, and validateConfig reports the key."""
-    warnings = []
-    monkeypatch.setattr(response_global, 'warning', warnings.append)
-    glb = _global({'laneName': 'result_types'}, OPEN_MODE.CONFIG)
-
-    glb.beginGlobal()
-    glb.validateConfig()
-
-    assert len(warnings) == 1
-    assert "'result_types' is reserved" in warnings[0]
+@pytest.mark.parametrize('key', ['metadata', 'status'])
+def test_saving_a_reserved_key_is_refused(key):
+    """The validator refuses a reserved key: a node saved with one would fail every call."""
+    with pytest.raises(ConfigError, match=f"'{key}' is reserved"):
+        _global({'laneName': key}, cls=IValidator).validateConfig()
 
 
-def test_valid_keys_raise_no_warning(monkeypatch):
-    """An ordinary custom key validates silently."""
-    warnings = []
-    monkeypatch.setattr(response_global, 'warning', warnings.append)
+def test_saving_a_reserved_key_in_the_lanes_mapping_is_refused():
+    config = {'lanes': [{'laneId': 'text', 'laneName': 'metadata'}]}
+    with pytest.raises(ConfigError, match="'metadata' is reserved"):
+        _global(config, 'rocketride.response', cls=IValidator).validateConfig()
 
-    _global({'laneName': 'my_answers'}).validateConfig()
 
-    assert warnings == []
+def test_a_lane_listed_twice_is_judged_by_its_last_entry_as_the_node_reads_it():
+    """
+    Failing first: the rule judged every entry of ``lanes``, while the node keeps the last complete entry per lane
+    (configured_keys), so a lane remapped from a reserved key to an ordinary one was refused at save and at each call.
+    The services file declares ``lanes`` keyed by ``laneId`` (itemKey), so the rule now judges the entries the node
+    uses, read through the engine's own services loader here.
+    """
+    remapped = {'lanes': [{'laneId': 'text', 'laneName': 'metadata'}, {'laneId': 'text', 'laneName': 'my_text'}]}
+    _global(remapped, 'rocketride.response', cls=IValidator).validateConfig()
+    _instance(_global(remapped, 'rocketride.response'))
+
+    reversed_ = {'lanes': [{'laneId': 'text', 'laneName': 'my_text'}, {'laneId': 'text', 'laneName': 'metadata'}]}
+    with pytest.raises(ConfigError, match="'metadata' is reserved"):
+        _global(reversed_, 'rocketride.response', cls=IValidator).validateConfig()
+    with pytest.raises(ValueError, match="'metadata' is reserved"):
+        _instance(_global(reversed_, 'rocketride.response'))
+
+
+def test_valid_keys_validate_silently():
+    """An ordinary custom key validates, and the shape-only check never looks at the key."""
+    _global({'laneName': 'my_answers'}, cls=IValidator).validateConfig()
+    _global({'laneName': 'status'}, cls=IValidator).validateConfig(syntaxOnly=True)
 
 
 def test_a_custom_key_still_collects_every_lane():
     """A valid custom key gets a list for each lane, and result_types maps it back."""
+    # One call of a control whose lanes all write under the key 'out'
     glb = _global({'laneName': 'out'})
-    glb.beginGlobal()
     inst = _instance(glb)
     answer = Answer()
     answer.setAnswer('42')
 
+    # One write on each lane; the text is written into the result by the flush
     inst.writeTable('| a |')
     inst.writeAnswers(answer)
     inst.writeJson({'k': 1})
     inst.writeText('hello')
-    inst.close()
+    inst.flush()
 
+    # Every lane under the one key, in the order written
     response = inst.instance.currentObject.response
     assert response['out'] == ['| a |', '42', {'k': 1}, 'hello\n\n']
     assert response['result_types'] == {'out': 'text'}
@@ -146,8 +161,7 @@ def test_a_custom_key_still_collects_every_lane():
 
 def test_unmapped_lanes_use_their_lane_type():
     """With no key configured, each lane keeps its own name, as before."""
-    glb = _global({'lanes': [{'laneId': 'table', 'laneName': 'grid'}]})
-    glb.beginGlobal()
+    glb = _global({'lanes': [{'laneId': 'table', 'laneName': 'grid'}]}, 'rocketride.response')
     inst = _instance(glb)
 
     inst.writeTable('| a |')
@@ -165,7 +179,7 @@ def _default_lane_names():
     Read with the repo's JSONC reader: the services files have comments and trailing commas.
 
     Returns:
-        The pairs, sorted by file name.
+        ``(services file, logical type, default laneName)`` triples, sorted by file name.
     """
     spec = importlib.util.spec_from_file_location('_response_discovery', DISCOVERY_PY)
     discovery = importlib.util.module_from_spec(spec)
@@ -174,9 +188,9 @@ def _default_lane_names():
     for path in sorted((NODES_SRC / 'response').glob('services*.json')):
         service = discovery._parse_service_json(str(path))
         assert service is not None, f'{path.name} did not parse'
-        default = service.get('fields', {}).get('laneName', {}).get('default')
+        default = service.get('propertyDefinitions', {}).get('laneName', {}).get('default')
         if default:
-            found.append((path.name, default))
+            found.append((path.name, service['protocol'].replace('://', ''), default))
     return found
 
 
@@ -189,10 +203,11 @@ def test_the_services_still_set_defaults_to_check():
 
 
 @pytest.mark.parametrize(
-    ('services_file', 'lane_name'), _DEFAULT_LANE_NAMES, ids=[name for name, _ in _DEFAULT_LANE_NAMES]
+    ('services_file', 'logical_type', 'lane_name'),
+    _DEFAULT_LANE_NAMES,
+    ids=[name for name, _, _ in _DEFAULT_LANE_NAMES],
 )
-def test_no_service_default_result_key_is_reserved(services_file, lane_name):
+def test_no_service_default_result_key_is_reserved(services_file, logical_type, lane_name):
     """A service's default key must stay usable: reserving it would stop every pipeline that keeps the default."""
-    glb = _global({'laneName': lane_name})
-    glb.beginGlobal()
-    assert glb.laneName == lane_name
+    inst = _instance(_global({}, logical_type))
+    assert inst._lane_name == lane_name

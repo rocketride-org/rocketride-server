@@ -1,13 +1,12 @@
 {
   "name": "@rocketride/aparavi-ui",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Aparavi AQL Chat — natural-language query interface for Aparavi data",
   "license": "MIT",
   "appManifest": {
-    "id": "rocketride.aparavi",
+    "id": "aparavi",
     "projectId": "f448d405-a1bc-4490-9eb3-598663ea2473",
-    "publisher": "Aparavi Software AG",
     "name": "Aparavi AQL",
     "description": "Chat with your Aparavi data using natural language",
     "readme": "./README.md",
@@ -32,12 +31,6 @@
             "type": "string",
             "required": true,
             "description": "User ID for authenticating with the Aparavi API."
-          },
-          "rocketride.aparavi.password": {
-            "type": "string",
-            "format": "rocketride.envkey",
-            "required": true,
-            "description": "Variable holding the Aparavi password. The value is the name of a Variable; the secret itself is stored encrypted on the server."
           }
         }
       }

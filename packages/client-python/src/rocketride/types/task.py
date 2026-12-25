@@ -77,7 +77,7 @@ Usage:
 
 from typing import List, Dict, Optional, Union
 from enum import Enum
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 
 class TASK_STATE(Enum):
@@ -207,6 +207,7 @@ class TASK_METRICS(BaseModel):
     - CPU Utilization: Percentage (0-100%, normalized per-process)
     - CPU Memory: Megabytes (MB, process RAM usage)
     - GPU Memory: Megabytes (MB, process VRAM usage)
+    - GPU Utilization: Percentage (0-100%, the device's own, absent when there is no reading)
     """
 
     # Current snapshot
@@ -214,7 +215,14 @@ class TASK_METRICS(BaseModel):
         default=0.0, description='Current CPU utilization percentage (normalized 0-100%, per-process)'
     )
     cpu_memory_mb: float = Field(default=0.0, description='Current CPU memory (RAM) usage in megabytes (per-process)')
-    gpu_memory_mb: float = Field(default=0.0, description='Current GPU memory (VRAM) usage in megabytes (per-process)')
+    gpu_memory_mb: float = Field(
+        default=0.0,
+        description='Deprecated: the server no longer samples the GPU, so this is always 0. GPU usage is billed from the model timers, not from this field',
+    )
+    gpu_percent: Optional[float] = Field(
+        default=None,
+        description='Deprecated: the server no longer samples the GPU, so this is always None. GPU usage is billed from the model timers, not from this field',
+    )
 
     # Peak values
     peak_cpu_percent: float = Field(default=0.0, description='Peak CPU utilization percentage during task execution')
@@ -222,16 +230,24 @@ class TASK_METRICS(BaseModel):
         default=0.0, description='Peak CPU memory usage in megabytes during task execution'
     )
     peak_gpu_memory_mb: float = Field(
-        default=0.0, description='Peak GPU memory usage in megabytes during task execution'
+        default=0.0,
+        description='Deprecated: the server no longer samples the GPU, so this is always 0. GPU usage is billed from the model timers, not from this field',
     )
 
     # Average values
-    avg_cpu_percent: float = Field(default=0.0, description='Average CPU utilization percentage over task lifetime')
+    avg_cpu_percent: float = Field(
+        default=0.0,
+        description='Not computed by the server (always 0): status bodies carry counts and bytes only, '
+        'never server-side averages or rates; derive from samples client-side',
+    )
     avg_cpu_memory_mb: float = Field(
-        default=0.0, description='Average CPU memory usage in megabytes over task lifetime'
+        default=0.0,
+        description='Not computed by the server (always 0): status bodies carry counts and bytes only, '
+        'never server-side averages or rates; derive from samples client-side',
     )
     avg_gpu_memory_mb: float = Field(
-        default=0.0, description='Average GPU memory usage in megabytes over task lifetime'
+        default=0.0,
+        description='Deprecated: the server no longer samples the GPU, so this is always 0. GPU usage is billed from the model timers, not from this field',
     )
 
 
@@ -399,6 +415,12 @@ class TASK_STATUS(BaseModel):
 
     rateCount: int = Field(default=0, description='Current processing rate in items per second (instantaneous)')
 
+    requestsInFlight: int = Field(
+        default=0,
+        description='Requests sent to the task that it has not answered yet: the work running in it now. '
+        '0 when it is idle, and in its final status',
+    )
+
     # Service Health and Operational State
     serviceUp: bool = Field(
         default=False, description='Service operational status - true when ready to process requests'
@@ -423,6 +445,18 @@ class TASK_STATUS(BaseModel):
     # Token Usage (user-facing billing - cumulative tokens from task start)
     tokens: TASK_TOKENS = Field(
         default_factory=TASK_TOKENS, description='Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00)'
+    )
+
+    # Usage measured and not charged: counts only, never tokens
+    advisoryUsage: Dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            'Counts measured for this caller and not charged, by counter name: the LLM tokens reported by '
+            'the model calls of its requests, llm.<kind>:<provider>:<model> (kind: input, output, cache_read, '
+            'cache_write; provider: the node that made the call). A caller who does not own the pipe (a '
+            'shared agent) gets llm.<kind>:<provider>, the model folded away. A request adds its counts when '
+            "it ends; they are kept for the run. Only the caller's own control, never an engine-wide total"
+        ),
     )
 
     # Run analytics (server-accumulated from trace events while tracing is
@@ -455,6 +489,49 @@ class TASK_STATUS(BaseModel):
     idleLongestAt: float = Field(
         default=0.0, description='Epoch when the longest unused stretch began (0 while none is recorded)'
     )
+
+    # Control and engine projection fields stamped by rrext_get_task_status
+    # and status_view() (omitted when None so server-side defaults stay lean)
+    address: Optional[str] = Field(
+        default=None,
+        description='Run address (developerId.pipelineId[.source])',
+    )
+
+    controlId: Optional[str] = Field(
+        default=None,
+        description='Opaque control id (=control/<32 hex>) of the control this status describes',
+    )
+
+    engine: Optional[Dict[str, str]] = Field(
+        default=None,
+        description="Engine availability projection (e.g. {'availability': 'running' | 'starting' | 'stopped'})",
+    )
+
+    engineState: Optional[str] = Field(
+        default=None,
+        description="Engine availability ('starting', 'running', or 'stopped')",
+    )
+
+    # Restart signal: true only on the status of a control a restart moved off
+    # its engine; left out of every other status (``_omit_unset_optional_fields``)
+    awaitingRequestAfterRestart: Optional[bool] = Field(
+        default=None,
+        description=(
+            'True when a restart moved this control off its engine and no request has started or joined the '
+            'engine of its new pipeline yet: the status reads stopped (state CANCELLED, completed, status '
+            '"Stopped", no start time) because nothing of the new pipeline has run, and its next request (or '
+            'Play) starts it. Absent from every other status'
+        ),
+    )
+
+    @model_serializer(mode='wrap')
+    def _omit_unset_optional_fields(self, handler):
+        """Leave unset optional wire-stamped fields out of dumps, so server defaults stay lean."""
+        data = handler(self)
+        for key in ('awaitingRequestAfterRestart', 'address', 'controlId', 'engine', 'engineState'):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class TASK_STATUS_COMPONENT_STAT(BaseModel):

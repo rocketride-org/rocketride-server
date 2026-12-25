@@ -33,20 +33,25 @@ and response normalisation. All tool methods in IInstance call through here.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Any, Callable
 from email.utils import parsedate_to_datetime
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
 import datetime
 import functools
 import json
 import math
 import re
+import threading
 import time
 
 import jwt
 import requests
+from requests.utils import requote_uri
 from tenacity import RetryCallState, Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential
+
+from ai.common.utils import no_cookie_session
 
 from .graphql_guard import mutation_refusal
 
@@ -81,9 +86,9 @@ class RateLimitError(Exception):
 
 
 class CredentialError(ValueError):
-    """No credential can serve a call: no credentialMap entry matches, or no GitHub App installation is found.
+    """The connection's GitHub App cannot serve a call: no installation is found for its repository.
 
-    The message names the repository (or owner) and never a credential or the map, so
+    The message names the repository (or owner) and never a credential, so
     the envelope tools return it as their failure message.
     """
 
@@ -176,7 +181,101 @@ def _raise_github_error(resp: requests.Response) -> None:
     raise GitHubAPIError(resp.status_code, msg, headers=resp.headers, body=body)
 
 
-BASE_URL = 'https://api.github.com'
+#: GitHub.com's REST API: the API URL a GitHub connection's form starts with.
+GITHUB_COM_API_URL = 'https://api.github.com'
+#: The path a request names to reach the connection's GraphQL endpoint (``Api.url``).
+GRAPHQL_PATH = '/graphql'
+#: The path a GitHub Enterprise Server REST base ends with; its GraphQL endpoint is ``/api/graphql`` beside it.
+_ENTERPRISE_REST_SUFFIX = '/api/v3'
+#: The port each scheme is reached on when a URL writes none
+_DEFAULT_PORTS = {'https': 443, 'http': 80}
+
+
+def _normal_url(url: str) -> str:
+    """``url`` with its scheme and host lower-cased and its scheme's own port dropped; the path kept as written.
+
+    ``https://API.GITHUB.COM:443/x`` and ``https://api.github.com/x`` name the same place, and this writes both
+    the second way. A URL whose port does not parse is returned as given.
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return url
+    scheme = parts.scheme.lower()
+    host = parts.hostname or ''
+    host = f'[{host}]' if ':' in host else host
+    netloc = host if port is None or port == _DEFAULT_PORTS.get(scheme) else f'{host}:{port}'
+    return urlunsplit((scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+@dataclass(frozen=True)
+class Api:
+    """
+    The GitHub a connection reaches: its REST API base and its GraphQL endpoint.
+
+    Built from the connection's API URL (``Api.of``) and held by the control for
+    the run, so every request it sends -- a tool call, a token mint, an
+    installation lookup -- starts at that GitHub (a redirect is followed only to
+    an https URL, ``_refuse_insecure_redirect``): GitHub.com
+    (``https://api.github.com``, GraphQL at ``https://api.github.com/graphql``),
+    GitHub Enterprise Cloud with data residency (``https://api.<name>.ghe.com``,
+    the same shape), or GitHub Enterprise Server (``https://<host>/api/v3``,
+    GraphQL at ``https://<host>/api/graphql``).
+
+    Attributes:
+        rest: The REST API's base URL, with no trailing slash; a request's path is appended to it.
+        graphql: The GraphQL endpoint's URL.
+    """
+
+    rest: str
+    graphql: str
+
+    @classmethod
+    def of(cls, api_url: str) -> Api:
+        """
+        The API of a connection's API URL, already checked (``node_config.read_api_url``).
+
+        The GraphQL endpoint is found from the REST base the way GitHub lays them
+        out: a GitHub Enterprise Server base ends in ``/api/v3`` and its GraphQL
+        endpoint is ``/api/graphql``; every other base serves GraphQL at
+        ``/graphql`` beneath it.
+
+        Args:
+            api_url: The REST API's base URL.
+
+        Returns:
+            The API, its REST base without a trailing slash, in one normal form (``_normal_url``): scheme and
+            host lower-cased, the scheme's own port dropped, the path (an Enterprise Server's ``/api/v3``) as
+            written.
+        """
+        rest = _normal_url(api_url.rstrip('/'))
+        if rest.endswith(_ENTERPRISE_REST_SUFFIX):
+            return cls(rest, rest[: -len('/v3')] + GRAPHQL_PATH)
+        return cls(rest, rest + GRAPHQL_PATH)
+
+    def url(self, path: str) -> str:
+        """The URL of ``path``: the GraphQL endpoint for ``GRAPHQL_PATH``, else ``path`` under the REST base."""
+        return self.graphql if path == GRAPHQL_PATH else self.rest + path
+
+    def repository(self, repository_url: str) -> str:
+        """
+        The ``owner/repo`` of a repository's REST URL under this API, as GitHub names one (``repository_url``).
+
+        Both sides are compared in the normal form (``_normal_url``), so a base written ``https://API.GITHUB.COM``
+        or with ``:443`` still matches GitHub's ``https://api.github.com/repos/acme/app``.
+
+        Args:
+            repository_url: The URL GitHub gave.
+
+        Returns:
+            ``owner/repo``, or the URL as given when it is not under this API's ``/repos/``.
+        """
+        prefix = f'{self.rest}/repos/'
+        normal = _normal_url(repository_url)
+        return normal[len(prefix) :] if normal.startswith(prefix) else repository_url
+
+
 _CALL_TRANSPORT_FAILURE = 'GitHub request failed before an answer arrived. Check connectivity and retry.'
 DEFAULT_TIMEOUT = 30
 
@@ -184,13 +283,105 @@ DEFAULT_TIMEOUT = 30
 APP_JWT_TTL_SECONDS = 570
 
 
+#: The headers every GitHub API request sends: media type and API version.
+_API_HEADERS = {
+    'Accept': 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+}
+
+
+class _Bearer(requests.auth.AuthBase):
+    """
+    The token as the request's own auth, so requests never reads a .netrc in its place.
+
+    requests consults a .netrc only when a request names no auth; one there for the connection's
+    GitHub host would otherwise replace the token's Authorization header with the engine host's own login.
+    """
+
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    def __call__(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
+        request.headers['Authorization'] = f'Bearer {self._token}'
+        return request
+
+
 def _auth_headers(token: str) -> dict:
-    """The headers every GitHub API request sends: bearer auth, media type, API version."""
-    return {
-        'Authorization': f'Bearer {token}',
-        'Accept': 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-    }
+    """The headers a request sent directly to GitHub carries: bearer auth, media type, API version."""
+    return {'Authorization': f'Bearer {token}', **_API_HEADERS}
+
+
+class RedirectRefused(requests.RequestException):
+    """GitHub answered an https request with a redirect to a URL that is not https; it was not followed.
+
+    A ``requests`` error, so every caller reports it as the transport failure it already reports, with its
+    own fixed words. The message names neither the URL nor anything in it (a query can hold a credential).
+    """
+
+
+def _refuse_insecure_redirect(response: requests.Response, *args, **kwargs) -> requests.Response:
+    """A response hook: refuse a redirect off https before ``requests`` follows it.
+
+    ``requests`` runs a request's response hooks on every response, a redirect's included, before it
+    resolves that redirect, so raising here sends nothing to the redirect's target. A 307 or 308 would
+    resend the method and the body (a file's content, GraphQL variables) as they are; ``requests`` drops
+    the Authorization header on that hop, but not the body. The ``Location`` is read as ``requests``
+    reads it: requoted first (``requote_uri``, which turns ``%68ttp://`` into ``http://``), then, when
+    relative or scheme-relative, joined to the request's own URL. A redirect from a plain http
+    request is left alone: the connection's API URL is https only (``node_config.read_api_url``), so
+    every chain starts on https and each hop this lets through is https too.
+
+    Raises:
+        RedirectRefused: The redirect leaves https; the response is closed, and nothing is sent.
+    """
+    if response.is_redirect and urlsplit(response.url).scheme.lower() == 'https':
+        target = urljoin(response.url, requote_uri(response.headers.get('Location') or ''))
+        if urlsplit(target).scheme.lower() != 'https':
+            response.close()
+            raise RedirectRefused(
+                'GitHub answered with a redirect to a URL that is not https; it was not followed, and nothing '
+                'was sent there'
+            )
+    return response
+
+
+def _guarded(session):
+    """``session`` with ``_refuse_insecure_redirect`` among its response hooks, added once; returned for the send.
+
+    On the session rather than on each request, so every request it sends carries the hook -- the redirect's
+    own included, which ``requests`` sends with the session's hooks -- and no request's arguments change.
+    """
+    hooks = session.hooks.setdefault('response', [])
+    if _refuse_insecure_redirect not in hooks:
+        hooks.append(_refuse_insecure_redirect)
+    return session
+
+
+def _send(token: str, method: str, path: str, session=None, *, api: Api, **kwargs) -> requests.Response:
+    """Send one request to the connection's GitHub with ``token`` as its bearer, through ``session``.
+
+    ``api`` is the connection's GitHub (``Api``), and it has no default: a request that names
+    none is refused before anything is sent, so a token for a GitHub Enterprise Server never
+    reaches GitHub.com because a caller forgot to say where it goes.
+
+    A call with no session went through ``requests.request``, which builds a session for that one
+    request with the environment read and the default cookie policy, and throws it away -- so the
+    engine's proxy decided where a token went, and a redirect's cookie travelled with it. There is
+    nowhere to set either rule on a session that exists for one call, so the caller's own session
+    is passed in; where there is no caller (reading a connection's config, say) one is built for
+    the call by the shared helper, which holds both rules, and closed again.
+
+    Raises:
+        TypeError: ``api`` is not an ``Api``; nothing is sent.
+    """
+    if not isinstance(api, Api):
+        raise TypeError("tool_github: a GitHub request must name the connection's API; nothing was sent")
+    url = api.url(path)
+    # Both paths carry the hook that refuses a redirect off https before it is followed
+    if session is not None:
+        return _guarded(session).request(method, url, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
+    with closing(no_cookie_session()) as own:
+        return _guarded(own).request(method, url, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
 
 
 def load_app_private_key(pem_text: str):
@@ -216,19 +407,27 @@ def sign_app_jwt(app_id: str, private_key_pem: str) -> str:
     return jwt.encode(claims, key, algorithm='RS256')
 
 
-def mint_installation_token(app_id: str, private_key_pem: str, installation_id: str) -> tuple[str, float]:
+def mint_installation_token(
+    app_id: str, private_key_pem: str, installation_id: str, session=None, *, api: Api
+) -> tuple[str, float]:
     """Mint a short-lived GitHub App installation token.
 
-    POSTs to ``/app/installations/{installation_id}/access_tokens`` authenticated
-    with a freshly-signed App JWT. Returns ``(token, expiry_epoch_seconds)``.
+    POSTs to ``/app/installations/{installation_id}/access_tokens`` on the connection's
+    GitHub (``api``), authenticated with a freshly-signed App JWT. Returns
+    ``(token, expiry_epoch_seconds)``.
+
+    The App JWT this sends is a credential, so it goes through ``session``: the caller's own where
+    there is a caller, and one the shared helper builds for this call where there is not.
     """
     jwt_token = sign_app_jwt(app_id, private_key_pem)
-    headers = _auth_headers(jwt_token)
     try:
-        resp = requests.request(
+        # _send builds the same bearer headers this used to build for itself
+        resp = _send(
+            jwt_token,
             'POST',
-            f'{BASE_URL}/app/installations/{installation_id}/access_tokens',
-            headers=headers,
+            f'/app/installations/{installation_id}/access_tokens',
+            session,
+            api=api,
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException as exc:
@@ -264,20 +463,26 @@ def mint_installation_token(app_id: str, private_key_pem: str, installation_id: 
     return token, expiry
 
 
-def find_repo_installation(app_id: str, private_key_pem: str, repo: str) -> str:
+def find_repo_installation(app_id: str, private_key_pem: str, repo: str, session=None, *, api: Api) -> str:
     """Return the ID of the App's installation on ``repo`` (``GET /repos/{repo}/installation``, App JWT).
+
+    The lookup goes to the connection's GitHub (``api``).
 
     ``repo`` must already be a valid ``owner/repo``. Raises ``CredentialError`` naming the
     repository when the App is not installed there (404), GitHub refuses the JWT, the
     answer is not an installation, or GitHub cannot be reached. The message never holds the
     JWT or the response text.
+
+    The App JWT goes through ``session``, as every credential this node sends does.
     """
     jwt_token = sign_app_jwt(app_id, private_key_pem)
     try:
-        resp = requests.request(
+        resp = _send(
+            jwt_token,
             'GET',
-            BASE_URL + _checked_path(f'/repos/{repo}/installation'),
-            headers=_auth_headers(jwt_token),
+            _checked_path(f'/repos/{repo}/installation'),
+            session,
+            api=api,
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException:
@@ -315,13 +520,17 @@ def call(
     *,
     params: dict | None = None,
     body: dict | None = None,
+    session=None,
+    api: Api,
 ) -> Any:
     """Make an authenticated GitHub API call and return the parsed JSON body.
 
     Raises ``ValueError`` with a human-readable message on HTTP errors.
-    Returns an empty dict for 204 No Content responses.
+    Returns an empty dict for 204 No Content responses. ``session`` is the caller's own, which
+    reads nothing from the environment and keeps no cookie through a redirect; ``api`` is the
+    connection's GitHub, which the request goes to.
     """
-    resp = _exchange(token, method, path, params=params, body=body)
+    resp = _exchange(token, method, path, params=params, body=body, session=session, api=api)
     if resp.status_code == 204:
         return {}
     try:
@@ -341,6 +550,8 @@ def _exchange(
     *,
     params: dict | None = None,
     body: dict | None = None,
+    session=None,
+    api: Api,
 ) -> requests.Response:
     """Send one authenticated request with the node's retry policy and return a 2xx response.
 
@@ -348,16 +559,16 @@ def _exchange(
     A rate limit is retried (at most three attempts with bounded waits); any other
     non-2xx answer raises ``GitHubAPIError``, and a transport failure ``ValueError``.
     """
-    headers = _auth_headers(token)
-
-    url = BASE_URL + _checked_path(path)
+    checked = _checked_path(path)
 
     def _attempt() -> requests.Response:
         try:
-            resp = requests.request(
+            resp = _send(
+                token,
                 method.upper(),
-                url,
-                headers=headers,
+                checked,
+                session,
+                api=api,
                 params={k: v for k, v in (params or {}).items() if v is not None},
                 json=body,
                 timeout=DEFAULT_TIMEOUT,
@@ -489,7 +700,9 @@ def shape_failure(result: dict, expected: str) -> dict:
     return failure
 
 
-def _error_message(status: int | None, body: Any, secrets: tuple[str, ...] = ()) -> str:
+def _error_message(
+    status: int | None, body: Any, secrets: tuple[str, ...] = (), redactor: Redactor | None = None
+) -> str:
     """Compose a public message from the parsed error body, never from raw response text.
 
     The secrets are redacted before the cap, so a credential GitHub echoed across the
@@ -501,7 +714,7 @@ def _error_message(status: int | None, body: Any, secrets: tuple[str, ...] = ())
     errors = body.get('errors')
     if isinstance(errors, list) and errors:
         message = f'{message}: ' + '; '.join(_error_detail(error) for error in errors)
-    return redact_result(message, secrets)[:MAX_MESSAGE_LENGTH]
+    return redact_result(message, secrets, redactor)[:MAX_MESSAGE_LENGTH]
 
 
 def _error_detail(error) -> str:
@@ -510,28 +723,147 @@ def _error_detail(error) -> str:
     return detail if isinstance(detail, str) else str(error)
 
 
-@functools.lru_cache(maxsize=32)
 def _secret_pattern(secrets: frozenset[str]) -> re.Pattern[str]:
-    """One compiled alternation of every secret, built once per secret set.
+    """One compiled alternation of every secret.
 
-    Longest first, so a secret that contains another is replaced whole. The set grows
-    over a run (every minted installation token joins it), and a new set compiles once.
+    Longest first, so a secret that contains another is replaced whole.
+
+    Compiling this leaves a copy of the pattern's text -- which for an alternation of
+    secrets is the secrets -- in the regular expression library's own cache, keyed by that
+    text, for as long as that cache keeps it. Nothing a node owns can reach it; the only
+    call that empties it is ``re.purge()``, which would discard every compiled pattern in
+    the engine and is not a node's to make. So this is called only where the saving pays
+    for that: once per secret set of a caller that is scrubbing whole trees. A caller with
+    no store compiles nothing and goes through ``_redact_one_by_one`` instead.
     """
     ordered = sorted(secrets, key=lambda secret: (-len(secret), secret))
     return re.compile('|'.join(re.escape(secret) for secret in ordered))
 
 
-def redact_result(value: Any, secrets: tuple[str, ...]) -> Any:
+class Redactor:
+    """The compiled redaction patterns of ONE caller, built as its secret sets appear.
+
+    A caller's secret set grows over a run (every minted installation token joins it), and
+    compiling an alternation of many secrets is worth doing once per set rather than once
+    per call: a long run holds many tokens and a tree walk holds up to a million strings.
+
+    One of these belongs to one control's IGlobal, which drops it in ``endGlobal``. It is
+    deliberately NOT a module-level cache: a cache in module scope is shared by every
+    caller in the engine process, so two controls' secret sets sit in one place and either
+    one's end empties the other's.
+
+    What this store does and does not hold, exactly, because the difference matters to a
+    reader checking where a secret can be found. The store is this caller's alone: no
+    other caller reads it, and ``endGlobal`` empties it. What it holds is the compiled
+    patterns, keyed by the caller's own secret sets. What it does NOT control is the copy
+    the regular expression library keeps: compiling an alternation of secrets puts that
+    alternation's text into a cache belonging to the process, and emptying this store does
+    not remove it -- see ``_secret_pattern``. So a secret this caller compiled a pattern
+    for is out of this node's reach while that library cache keeps it, bounded by that
+    cache's own size and read by nothing outside the library. Making the stronger claim
+    true needs a multi-pattern matcher of our own, which would compile no secret into any
+    pattern text at all; that belongs in ``ai.common``, not here.
+    """
+
+    #: How many secret sets of one caller are kept; past it the oldest goes.
+    BOUND = 8
+
+    def __init__(self) -> None:
+        self._patterns: dict[frozenset[str], re.Pattern[str]] = {}
+        # One control can have several requests in flight on one IGlobal, and the engine serializes
+        # none of a node's methods: the look-up, the eviction and the insertion are one step, or two
+        # threads evict the same entry and the second raises
+        self._lock = threading.Lock()
+
+    def pattern(self, secrets: frozenset[str]) -> re.Pattern[str]:
+        """The compiled pattern for ``secrets``, compiled on this caller's first use of that set.
+
+        Args:
+            secrets: The secrets to redact, none of them empty.
+
+        Returns:
+            The pattern, the same object for the same set until it is dropped.
+        """
+        with self._lock:
+            found = self._patterns.get(secrets)
+            if found is None:
+                if len(self._patterns) >= self.BOUND:
+                    self._patterns.pop(next(iter(self._patterns)))
+                found = self._patterns[secrets] = _secret_pattern(secrets)
+            return found
+
+    def clear(self) -> None:
+        """Drop this caller's compiled patterns and the secret sets they are keyed by.
+
+        That is the whole of what this store holds. It is not a promise that the secrets
+        are gone from the process: the regular expression library still holds the text of
+        every pattern compiled here, which is those secrets, until its own cache evicts
+        them. See ``_secret_pattern``.
+        """
+        with self._lock:
+            self._patterns.clear()
+
+    def __len__(self) -> int:
+        """How many secret sets this caller is holding a pattern for."""
+        return len(self._patterns)
+
+
+def _redact_one_by_one(value: Any, secrets: frozenset[str]) -> Any:
+    """
+    Replace every secret by hand, longest first, compiling nothing.
+
+    ``re.compile`` keeps what it compiled in a cache belonging to the process, keyed by the
+    pattern's own text -- which, for an alternation of secrets, IS the secrets. A caller that
+    passes no store would otherwise leave them there for the process's life, which no
+    ``clear()`` reaches. Longest first, so a secret that contains another goes whole.
+
+    Args:
+        value: The result, error text or body to scrub.
+        secrets: The secrets, none of them empty.
+
+    Returns:
+        The same shape with every secret replaced.
+    """
+    ordered = sorted(secrets, key=lambda secret: (-len(secret), secret))
+
+    def scrub(item: Any) -> Any:
+        if isinstance(item, str):
+            for secret in ordered:
+                if secret in item:
+                    item = item.replace(secret, '[REDACTED]')
+            return item
+        if isinstance(item, dict):
+            return {scrub(key): scrub(entry) for key, entry in item.items()}
+        if isinstance(item, list):
+            return [scrub(entry) for entry in item]
+        return item
+
+    return scrub(value)
+
+
+def redact_result(value: Any, secrets: tuple[str, ...], redactor: Redactor | None = None) -> Any:
     """Remove configured credentials from public read results, including errors.
 
     Every string, dict key and list item is scanned once by one compiled pattern, so the
     cost per string does not grow with the number of secrets: a tree walk result holds
     up to a million entries, and a long run holds many minted tokens.
+
+    Args:
+        value: The result, error text or body to scrub.
+        secrets: The caller's credentials; empty ones are ignored.
+        redactor: The caller's own pattern store, which keeps the compiled pattern for a
+            secret set it has seen before. WITHOUT one nothing is compiled at all: the
+            secrets are replaced one by one, longest first, because re.compile keeps the
+            pattern it is given -- which here holds the secrets -- in a cache of the
+            process's own that no caller can clear. The one caller that passes no store
+            scrubs a single message (the App JWT's own error path).
     """
     present = frozenset(secret for secret in secrets if secret)
     if not present:
         return value
-    substitute = functools.partial(_secret_pattern(present).sub, '[REDACTED]')
+    if redactor is None:
+        return _redact_one_by_one(value, present)
+    substitute = functools.partial(redactor.pattern(present).sub, '[REDACTED]')
 
     def scrub(item: Any) -> Any:
         if isinstance(item, str):
@@ -567,7 +899,7 @@ _GRAPHQL_UNKNOWN_OUTCOME = (
     'GitHub did not return a usable response. The mutation may already have been applied. '
     'Check its current state before retrying to avoid duplicate changes.'
 )
-AUTH_FAILURE = 'GitHub authentication failed. Check the node credentials and installation access.'
+AUTH_FAILURE = 'GitHub authentication failed. Check the GitHub connection and its installation access.'
 
 # A token, or a function that returns the token to send; a function is called before
 # every attempt, so a token refreshed (or a JWT signed again) during a wait is used.
@@ -632,11 +964,24 @@ class Handed:
     ``get_result`` and ``graphql_result`` redact with ``tokens``. ``IInstance._with_credentials``
     passes one in, so the node and the client read the same list and nothing counts a
     handed-out token twice.
+
+    It also carries the caller's ``redactor``, since this is the object every client
+    function is already given: the compiled patterns then belong to one control and are
+    dropped with it, rather than living in module scope for the process. The caller's
+    ``session`` rides here for the same reason -- it is the one object every request already
+    has in hand, so no signature between here and the send has to grow one -- and so does
+    ``api``, the connection's GitHub, which every request is sent to. A provider with no
+    ``api`` sends nothing (``_send``).
     """
 
-    def __init__(self, credential: Credential) -> None:
+    def __init__(
+        self, credential: Credential, redactor: Redactor | None = None, session=None, api: Api | None = None
+    ) -> None:
         self._credential = credential
         self.tokens: list[str] = []
+        self.redactor = redactor
+        self.session = session
+        self.api = api
 
     @classmethod
     def of(cls, credential: Credential | Handed) -> Handed:
@@ -662,6 +1007,9 @@ def request_with_backoff(
     budget: CallBudget | None = None,
 ) -> tuple[requests.Response, bytes | None]:
     """Send a request, waiting out rate limits within ``retry``, and return ``(response, body)``.
+
+    The request goes to ``credential.api`` (a ``Handed`` carries the connection's GitHub)
+    through ``credential.session``; ``GRAPHQL_PATH`` is the GraphQL endpoint.
 
     See ``_rate_limit`` for what counts as a rate limit. A wait GitHub names
     (``Retry-After``, or ``X-RateLimit-Reset`` once ``X-RateLimit-Remaining`` is 0;
@@ -693,7 +1041,14 @@ def request_with_backoff(
     while True:
         token = credential() if callable(credential) else credential
         try:
-            resp = requests.request(method.upper(), BASE_URL + path, headers=_auth_headers(token), **kwargs)
+            resp = _send(
+                token,
+                method.upper(),
+                path,
+                getattr(credential, 'session', None),
+                api=getattr(credential, 'api', None),
+                **kwargs,
+            )
             content = _read_body(resp, max_bytes)
         except requests.RequestException:
             raise ValueError('GitHub request failed') from None
@@ -851,15 +1206,17 @@ def _with_retry_after(result: dict, exc: RateLimitExhausted) -> dict:
     return result
 
 
-def _graphql_error(status: int, headers, body: Any, secrets: tuple[str, ...] = ()) -> dict:
+def _graphql_error(
+    status: int, headers, body: Any, secrets: tuple[str, ...] = (), redactor: Redactor | None = None
+) -> dict:
     """Shape a GraphQL failure from its parsed body, never from raw response text."""
     body = body if isinstance(body, dict) else {}
     errors = body.get('errors')
     if isinstance(body.get('message'), str):
-        message = _error_message(status, body, secrets)
+        message = _error_message(status, body, secrets, redactor)
     else:
         details = '; '.join(_error_detail(error) for error in errors) if isinstance(errors, list) else ''
-        message = redact_result(details, secrets)[:MAX_MESSAGE_LENGTH]
+        message = redact_result(details, secrets, redactor)[:MAX_MESSAGE_LENGTH]
         message = message or f'GitHub returned HTTP {status} without a JSON error body.'
     result = failure_result(message, status, headers)
     result['next_page'] = None
@@ -926,14 +1283,17 @@ def request_result(
         # credential the cap cuts leaves no prefix. The rest of the result is redacted
         # once, by the tool wrapper.
         hidden = (*handed.tokens, *secrets)
-        result = failure_result(_error_message(exc.status_code, exc.body, hidden), exc.status_code, exc.headers)
+        result = failure_result(
+            _error_message(exc.status_code, exc.body, hidden, handed.redactor), exc.status_code, exc.headers
+        )
         if isinstance(exc.body, dict) and isinstance(exc.body.get('documentation_url'), str):
-            result['documentation_url'] = redact_result(exc.body['documentation_url'], hidden)
+            result['documentation_url'] = redact_result(exc.body['documentation_url'], hidden, handed.redactor)
         if isinstance(exc, RateLimitExhausted):
             _with_retry_after(result, exc)
     except AuthenticationFailed:
         result = failure_result(AUTH_FAILURE)
     except UnsafePathError as exc:
+        # Not sent to GitHub: a write's outcome is known (not applied)
         result = failure_result(str(exc))
     except (ValueError, requests.RequestException):
         result = failure_result(_TRANSPORT_FAILURE if method.upper() == 'GET' else _WRITE_TRANSPORT_FAILURE)
@@ -953,7 +1313,8 @@ def graphql_result(
 ) -> dict:
     """POST a GraphQL document and return GitHub's ``data`` and ``errors`` in the envelope.
 
-    GraphQL errors arrive with HTTP 200 and are returned in ``data.errors``, never
+    The document goes to the connection's GraphQL endpoint (``Api.graphql``), which is
+    not under the REST base on GitHub Enterprise Server. GraphQL errors arrive with HTTP 200 and are returned in ``data.errors``, never
     raised. A non-2xx answer, or a rate limit that outlasts the retry policy, is a
     failure result carrying any GraphQL ``errors`` GitHub sent. A JSON answer of
     another shape keeps its status and counters; only a body that is not JSON has
@@ -977,7 +1338,7 @@ def graphql_result(
         resp, content = request_with_backoff(
             handed,
             'POST',
-            '/graphql',
+            GRAPHQL_PATH,
             body=payload,
             retry=retry,
             max_bytes=max_bytes,
@@ -985,7 +1346,7 @@ def graphql_result(
             budget=budget,
         )
     except RateLimitExhausted as exc:
-        error = _graphql_error(exc.status_code, exc.headers, exc.body, (*handed.tokens, *secrets))
+        error = _graphql_error(exc.status_code, exc.headers, exc.body, (*handed.tokens, *secrets), handed.redactor)
         result = _with_retry_after(error, exc)
     except AuthenticationFailed:
         result = failure_result(AUTH_FAILURE)
@@ -993,9 +1354,14 @@ def graphql_result(
         result = failure_result(_graphql_transport_failure(may_write))
     else:
         result = _graphql_answer(
-            resp, content, max_bytes=max_bytes, may_write=may_write, secrets=(*handed.tokens, *secrets)
+            resp,
+            content,
+            max_bytes=max_bytes,
+            may_write=may_write,
+            secrets=(*handed.tokens, *secrets),
+            redactor=handed.redactor,
         )
-    return redact_result(result, (*handed.tokens, *secrets))
+    return redact_result(result, (*handed.tokens, *secrets), handed.redactor)
 
 
 def _graphql_transport_failure(may_write: bool) -> str:
@@ -1004,7 +1370,13 @@ def _graphql_transport_failure(may_write: bool) -> str:
 
 
 def _graphql_answer(
-    resp: requests.Response, content: bytes | None, *, max_bytes: int, may_write: bool, secrets: tuple[str, ...]
+    resp: requests.Response,
+    content: bytes | None,
+    *,
+    max_bytes: int,
+    may_write: bool,
+    secrets: tuple[str, ...],
+    redactor: Redactor | None = None,
 ) -> dict:
     """Shape GitHub's answer to a GraphQL request as a result; ``content`` is ``None`` once it passed the cap."""
     if content is None:
@@ -1017,7 +1389,7 @@ def _graphql_answer(
         return failure_result(over_cap, None, resp.headers)
     body, is_json = _decode_json(content)
     if not resp.ok:
-        result = _graphql_error(resp.status_code, resp.headers, body, secrets)
+        result = _graphql_error(resp.status_code, resp.headers, body, secrets, redactor)
         if may_write and resp.status_code >= 500:
             result['message'] = f'{result["message"].rstrip()} {_GRAPHQL_UNKNOWN_OUTCOME}'
         return result
@@ -1030,7 +1402,7 @@ def _graphql_answer(
     # JSON of the wrong shape: keep the status and counters, and GitHub's message if any.
     result = shape_failure(envelope(resp.status_code, resp.headers, None), 'a JSON object with data or errors')
     if isinstance(body, dict) and isinstance(body.get('message'), str):
-        result['message'] = _error_message(resp.status_code, body, secrets)
+        result['message'] = _error_message(resp.status_code, body, secrets, redactor)
         documentation_url = body.get('documentation_url')
         result['documentation_url'] = documentation_url if isinstance(documentation_url, str) else None
     if may_write:

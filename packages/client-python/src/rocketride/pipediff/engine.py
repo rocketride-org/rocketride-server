@@ -26,7 +26,8 @@ The semantic diff engine for RocketRide ``.pipe`` pipeline files.
 This module is the pure, network-free core of ``rocketride diff``. It loads and
 validates pipeline JSON, then computes the semantic difference between two
 pipelines: added/removed/re-provisioned/reconfigured nodes, added/removed edges,
-version changes, and a coarse layout-changed flag. Nothing here touches the
+version changes, changes to the top-level fields a run reads, and a coarse
+layout-changed flag. Nothing here touches the
 RocketRide engine, a server, or the network — it is deliberately restricted to
 local file and in-memory JSON work.
 
@@ -38,6 +39,10 @@ Semantic model (see :mod:`rocketride.pipediff.model` for the shapes):
     - **Edges** are the set of directed wires reconstructed from every
       component's ``input[]`` (data lanes) and ``control[]`` (agent orchestration
       lanes); added and removed wires are reported as a set difference.
+    - **Top-level fields a run reads** (``schema``, ``source``, ``project_id``,
+      ``roots``, ``parameters``, ``avoidMocks``) are deep-diffed into paths that
+      start with the field name and always count; the remaining top-level keys
+      are editor, display or deploy metadata and are ignored.
     - **Layout** — each component's ``ui`` block and the top-level ``viewport``
       are ignored by default and summarised by ``layout_changed``. When
       ``include_layout`` is set, ``ui`` differences are additionally enumerated
@@ -70,7 +75,7 @@ from collections.abc import Iterable, Iterator
 from typing import Any, NamedTuple
 
 from ._pipejson import PipeDiffError, group_children, iter_components, json_equal, parse_pipe_json, validate_pipe
-from .model import EdgeChange, FieldChange, NodeChange, PipeDiff
+from .model import EdgeChange, EdgeWire, FieldChange, NodeChange, PipeDiff
 
 # The entry points and the error they raise; the other names imported from the
 # shared private module are not engine API.
@@ -83,6 +88,18 @@ _TOO_DEEP = 'Pipeline nesting is too deep to compare'
 # diff carries it into every report (see :func:`_require_reportable`).
 _CYCLIC_VALUE = 'Pipeline contains a value that refers to itself, which cannot be reported'
 _TOO_DEEP_TO_REPORT = 'Pipeline contains a value nested too deeply to report'
+
+# The top-level fields, besides ``components`` and ``version``, that a run reads, so
+# an edit to any of them changes whether or how the pipeline runs:
+#   schema      the format marker, a whole number of at least 2 (written ``2``); the server refuses a pipeline without one
+#   source      the entry component, which picks the flow that runs
+#   project_id  the pipeline's identity; the control and its address hang off it
+#   roots       the team/org storage the run's owner must reach for it to start
+#   parameters  the public parameter map callers set config values through
+#   avoidMocks  strips the test-mock modules from the engine's environment
+# Every other top-level key (``isLocked``, ``name``, ``description``, ``store``,
+# ``kind``) is editor, display or deploy metadata that no run reads.
+_RUNTIME_TOP_LEVEL_KEYS = ('schema', 'source', 'project_id', 'roots', 'parameters', 'avoidMocks')
 
 
 def load_pipe(path_or_obj: str | os.PathLike[str] | dict) -> dict:
@@ -240,10 +257,13 @@ def diff_pipes(old: dict, new: dict, *, include_layout: bool = False) -> PipeDif
     ``include_layout`` is set, enumerated as ``ui.*`` field changes per node plus
     ``viewport.*`` changes on the diff itself.
 
-    Exactly three top-level keys are read -- ``components``, ``version``, and
-    ``viewport``. Every other top-level key a ``.pipe`` carries (``project_id``,
-    ``isLocked``, and anything a later schema adds) is ignored, because it is
-    editor/session metadata rather than pipeline behaviour.
+    Besides ``components``, ``version`` and ``viewport``, the top-level fields a
+    run reads (``schema``, ``source``, ``project_id``, ``roots``, ``parameters``
+    and ``avoidMocks``) are deep-diffed into ``PipeDiff.pipeline_changes`` and
+    always count. Every other top-level key a ``.pipe`` carries (``isLocked``,
+    ``name``, ``description``, ``store``, ``kind``, and anything a later schema
+    adds) is ignored, because it is editor, display or deploy metadata rather
+    than pipeline behaviour.
 
     Args:
         old: The previous pipeline (already loaded/validated via ``load_pipe``).
@@ -256,8 +276,8 @@ def diff_pipes(old: dict, new: dict, *, include_layout: bool = False) -> PipeDif
             is computed either way.
 
     Returns:
-        A :class:`PipeDiff` describing every node, edge, version, and layout
-        difference between ``old`` and ``new``.
+        A :class:`PipeDiff` describing every node, edge, version, top-level
+        field, and layout difference between ``old`` and ``new``.
 
     Raises:
         PipeDiffError: If the pipelines nest too deeply to compare, including a
@@ -333,9 +353,9 @@ def _diff_pipes(old: dict, new: dict, include_layout: bool) -> PipeDiff:
     new_edges = new_index.edges
     edge_changes: list[EdgeChange] = []
     for edge in sorted(new_edges - old_edges, key=_edge_sort_key):
-        edge_changes.append(EdgeChange(from_id=edge[0], lane=edge[1], to_id=edge[2], kind='added'))
+        edge_changes.append(EdgeChange(from_id=edge[0], lane=edge[1], to_id=edge[2], kind='added', wire=edge[3]))
     for edge in sorted(old_edges - new_edges, key=_edge_sort_key):
-        edge_changes.append(EdgeChange(from_id=edge[0], lane=edge[1], to_id=edge[2], kind='removed'))
+        edge_changes.append(EdgeChange(from_id=edge[0], lane=edge[1], to_id=edge[2], kind='removed', wire=edge[3]))
 
     version_change: tuple[Any, Any] | None = None
     old_version = old.get('version')
@@ -344,6 +364,10 @@ def _diff_pipes(old: dict, new: dict, include_layout: bool) -> PipeDiff:
     # and ``True == 1``.
     if not json_equal(old_version, new_version):
         version_change = (old_version, new_version)
+
+    # The top-level fields a run reads are compared like a config: a field present
+    # on one side only is added or removed, and nested values diff into paths.
+    pipeline_changes = _diff_mapping(_runtime_fields(old), _runtime_fields(new), '')
 
     layout_changed = _layout_changed(old, new, old_components, new_components, old_ids & new_ids)
 
@@ -358,7 +382,7 @@ def _diff_pipes(old: dict, new: dict, include_layout: bool) -> PipeDiff:
 
     # A value present on one side only is stored whole, not compared, so nothing
     # above has walked it. Make sure what the diff hands back can be serialised.
-    _require_reportable(_reported_values(node_changes, version_change, viewport_changes))
+    _require_reportable(_reported_values(node_changes, version_change, viewport_changes + pipeline_changes))
 
     return PipeDiff(
         node_changes=node_changes,
@@ -366,7 +390,24 @@ def _diff_pipes(old: dict, new: dict, include_layout: bool) -> PipeDiff:
         version_change=version_change,
         layout_changed=layout_changed,
         viewport_changes=viewport_changes,
+        pipeline_changes=pipeline_changes,
     )
+
+
+def _runtime_fields(pipe: dict) -> dict:
+    """
+    Select the top-level fields of ``pipe`` that a run reads (see :data:`_RUNTIME_TOP_LEVEL_KEYS`).
+
+    An explicit ``null`` is kept as a value, so ``null`` against an absent field
+    is reported as the edit it is.
+
+    Args:
+        pipe: A pipeline dict.
+
+    Returns:
+        A new dict holding only those of the fields that ``pipe`` carries.
+    """
+    return {key: pipe[key] for key in _RUNTIME_TOP_LEVEL_KEYS if key in pipe}
 
 
 # ---------------------------------------------------------------------------
@@ -378,7 +419,7 @@ class _PipeIndex(NamedTuple):
     """What a comparison needs to know about one pipeline's components."""
 
     components: dict[str, dict]
-    edges: set[tuple[Any, Any, Any]]
+    edges: set[tuple[Any, Any, Any, EdgeWire]]
 
 
 def _index_pipe(pipe: dict) -> _PipeIndex:
@@ -405,16 +446,16 @@ def _index_pipe(pipe: dict) -> _PipeIndex:
         The components keyed by id, and the set of ``(from, lane, to)`` triples.
     """
     components: dict[str, dict] = {}
-    edges: set[tuple[Any, Any, Any]] = set()
+    edges: set[tuple[Any, Any, Any, EdgeWire]] = set()
     for component, _parent, _index in iter_components(pipe):
         to_id = component['id']
         components[to_id] = component
         for wire in component.get('input') or []:
             if isinstance(wire, dict):
-                edges.add((wire.get('from'), wire.get('lane'), to_id))
+                edges.add((wire.get('from'), wire.get('lane'), to_id, 'input'))
         for wire in component.get('control') or []:
             if isinstance(wire, dict):
-                edges.add((wire.get('from'), wire.get('classType'), to_id))
+                edges.add((wire.get('from'), wire.get('classType'), to_id, 'control'))
     return _PipeIndex(components, edges)
 
 
@@ -428,16 +469,16 @@ def _changed_values(changes: Iterable[FieldChange]) -> Iterator[Any]:
 def _reported_values(
     node_changes: Iterable[NodeChange],
     version_change: tuple[Any, Any] | None,
-    viewport_changes: Iterable[FieldChange],
+    top_level_changes: Iterable[FieldChange],
 ) -> Iterator[Any]:
-    """Yield every value a diff stores whole: providers, field-change sides and the version."""
+    """Yield every value a diff stores whole: providers, field-change sides (per node and top-level) and the version."""
     for node_change in node_changes:
         yield node_change.provider_old
         yield node_change.provider_new
         yield from _changed_values(node_change.field_changes)
     if version_change is not None:
         yield from version_change
-    yield from _changed_values(viewport_changes)
+    yield from _changed_values(top_level_changes)
 
 
 def _require_reportable(values: Iterable[Any]) -> None:
@@ -502,20 +543,20 @@ def _require_reportable(values: Iterable[Any]) -> None:
                     stack[-1][2] = max(stack[-1][2], frame[2] + 1)
 
 
-def _edge_sort_key(edge: tuple[Any, Any, Any]) -> tuple[str, str, str]:
+def _edge_sort_key(edge: tuple[Any, Any, Any, Any]) -> tuple[str, str, str, str]:
     """
-    Provide a total, deterministic ordering for edge triples.
+    Provide a total, deterministic ordering for edge tuples.
 
-    Coerces each element to ``str`` so triples containing ``None`` (malformed
+    Coerces each element to ``str`` so tuples containing ``None`` (malformed
     wires missing a ``from``/``lane``) still sort without raising.
 
     Args:
-        edge: A ``(from, lane, to)`` triple.
+        edge: A ``(from, lane, to, wire)`` 4-tuple.
 
     Returns:
-        A ``(str, str, str)`` sort key.
+        A ``(str, str, str, str)`` sort key.
     """
-    return (str(edge[0]), str(edge[1]), str(edge[2]))
+    return (str(edge[0]), str(edge[1]), str(edge[2]), str(edge[3]))
 
 
 def _layout_block(value: Any) -> Any:
@@ -613,14 +654,16 @@ def _diff_mapping(old: dict, new: dict, prefix: str) -> list[FieldChange]:
     Args:
         old: The previous dict.
         new: The new dict.
-        prefix: The dotted path of the dict itself.
+        prefix: The dotted path of the dict itself; empty for the pipeline's own
+            top level, whose keys are paths by themselves (``schema``).
 
     Returns:
         The field changes for every added, removed, or changed key.
     """
     changes: list[FieldChange] = []
     for key in sorted(set(old) | set(new), key=str):
-        child_path = f'{prefix}.{key}'
+        # The top level has no path of its own to join the key onto
+        child_path = f'{prefix}.{key}' if prefix else str(key)
         in_old = key in old
         in_new = key in new
         if in_old and not in_new:

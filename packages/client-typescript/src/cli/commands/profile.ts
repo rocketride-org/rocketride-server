@@ -38,7 +38,7 @@
 import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
 import { CProfileReportTreeResponse, CProfileStatusResponse, CProfileThreadInfo, CProfileTreeNode } from '../../client/types';
-import { addConnectionOptions, connectClient, onInterrupt, runCliCommand } from '../common';
+import { addConnectionOptions, connectClient, onInterrupt, parseCount, runCliCommand } from '../common';
 import { Output } from '../output';
 
 /** Locale grouped counts are pinned to, as the Python CLI's `f'{n:,}'` is. */
@@ -92,8 +92,8 @@ function formatPercent(pct: number): string {
 /**
  * Describe what `--token` selects, for human output.
  *
- * @param token - Task token, or undefined for the server process.
- * @returns E.g. `task tk_abc` or `the server process`.
+ * @param token - Task address, or undefined for the server process.
+ * @returns E.g. `task acme.docBrain.parsePDF` or `the server process`.
  */
 function scopeOf(token?: string): string {
 	return token ? `task ${token}` : 'the server process';
@@ -115,24 +115,6 @@ function parseDecimal(text: string | undefined): number | null {
 	}
 	const value = Number(text);
 	return Number.isFinite(value) ? value : null;
-}
-
-/**
- * Parse a non-negative integer exactly as typed; one grammar in both CLIs.
- *
- * Past 2^53 a JavaScript number no longer holds the digits it was given,
- * so such a count is refused rather than silently rounded; the Python CLI
- * refuses the same range to keep the two answering alike.
- *
- * @param text - The option value.
- * @returns The number, or null when the text is not an exact one.
- */
-function parseCount(text: string | undefined): number | null {
-	if (text === undefined || !/^[0-9]+$/.test(text)) {
-		return null;
-	}
-	const value = Number(text);
-	return Number.isSafeInteger(value) ? value : null;
 }
 
 /**
@@ -288,13 +270,13 @@ export function formatTree(result: CProfileReportTreeResponse, thread?: number):
  * @param name - The task's name from the task list.
  * @returns The task's entry, with its status or the error.
  */
-async function readTaskStatus(client: RocketRideClient, token: string, name: string | null): Promise<ProfileListEntry> {
+async function readTaskStatus(client: RocketRideClient, token: string | null, name: string | null): Promise<ProfileListEntry> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>((_, reject) => {
 		timer = setTimeout(() => reject(new Error(`no answer within ${LIST_TIMEOUT_SECONDS}s`)), LIST_TIMEOUT_SECONDS * 1000);
 	});
 	try {
-		return { token, name, status: await Promise.race([client.cprofileStatus(token), timeout]) };
+		return { token, name, status: await Promise.race([client.cprofileStatus(token ?? undefined), timeout]) };
 	} catch (err) {
 		return { token, name, error: err instanceof Error ? err.message : String(err) };
 	} finally {
@@ -414,11 +396,13 @@ export function registerProfileCommands(program: Command): void {
 				// Armed before the session exists: a signal between the start and
 				// the wait would otherwise leave a task profiling with nobody to stop it
 				const interrupt = armInterrupt();
+				let startedSession: string | null | undefined;
 				try {
 					const started = await client.cprofileStart(options.token, options.session);
 					if (started.status === 'error') {
 						return out.fail(started.message || 'Profiling did not start');
 					}
+					startedSession = started.session;
 					out.line(`Profiling started: session '${started.session}' on ${scopeOf(options.token)}`);
 					// stderr: prompts, so they show under bare --json without breaking stdout
 					console.error(seconds === undefined ? 'Press Ctrl+C to stop.' : `Stopping in ${options.duration}s — press Ctrl+C to stop sooner.`);
@@ -429,7 +413,7 @@ export function registerProfileCommands(program: Command): void {
 				} finally {
 					interrupt.release();
 				}
-				const stopped = await client.cprofileStop(options.token);
+				const stopped = await client.cprofileStop(options.token, startedSession);
 				if (stopped.status === 'error') {
 					return out.fail(stopped.message || 'Profiling did not stop');
 				}
@@ -469,7 +453,7 @@ export function registerProfileCommands(program: Command): void {
 		.action(async (options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectClient(options);
-				const entries: ProfileListEntry[] = [{ token: null, name: null, status: await client.cprofileStatus() }];
+				const entries: ProfileListEntry[] = [await readTaskStatus(client, null, null)];
 				const tasks = await client.getTasks();
 				entries.push(...(await Promise.all(tasks.map((task) => readTaskStatus(client, String(task.token), task.name == null ? null : String(task.name))))));
 				const activeOnly = options.active === true;

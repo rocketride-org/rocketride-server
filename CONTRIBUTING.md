@@ -179,19 +179,28 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/):
 - Update API documentation for public interfaces
 - Include examples for new functionality
 
-## Apps for the Store Use Catalog Nodes Only
+## Custom Nodes in Apps for the Store
 
-Pipelines bundled in an app published to the RocketRide store may use only
-catalog nodes: the nodes that ship with the engine, kept under
-`nodes/src/nodes/` in this repository and listed in the node catalog on the
-docs site. A custom node written into an engine's `nodes/` directory loads
-only on that engine. RocketRide Cloud loads none and also refuses the few
-catalog nodes marked `nosaas`, so
-being in the catalog is necessary, not sufficient. Store reviewers reject a
-submission whose pipelines reference a node outside the catalog, and nothing
-before review checks this: the Package and Store preflights do not read
-`.pipe` providers, and a workspace's `.rocketride/services-catalog.json`
-mirrors whichever engine it last synced from, local nodes included.
+Pipelines bundled in an app published to the RocketRide store may use the
+nodes that ship with the engine (kept under `nodes/src/nodes/` in this
+repository and listed in the node catalog on the docs site) and custom nodes
+that are public. A custom node starts private: published with
+`rocketride deploy add <node>.rrnode --kind node --deploy-to @me` it is
+served to its author alone, and a team can be served next. On RocketRide
+Cloud, publishing it to `@public` needs a RocketRide review first, as an app
+does, so submit the node before, or together with, the app that uses it. A
+self-hosted server has no review step: `--deploy-to @public` serves the node
+to everyone on that server at once. A node read from the node
+sources a server is started with (`--nodes=<folder>`) loads only on that
+server. A node folder written by hand into the engine's own `nodes/`
+directory is not a way to add a node: nothing lists it, and the one case it
+is read is a task on the engine's host that is served a node of the same
+name, which then runs that folder in place of the served version. Do not
+leave one there. RocketRide Cloud also refuses the few catalog nodes marked
+`nosaas`. Nothing before review checks which nodes a pipeline names: the
+Package and Store preflights do not read `.pipe` providers, and a
+workspace's `.rocketride/services-catalog.json` mirrors whichever engine it
+last synced from, local nodes included.
 
 If the catalog has no node for a step, first ask whether it is app logic
 (the app sends documents, drives pipes and decides what runs next) or

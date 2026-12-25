@@ -29,12 +29,19 @@ Mustache features do not exist, and template syntax inside data is inert.
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
-from ai.modules.shell.template import MAX_SECTION_DEPTH, TemplateError, render
+from ai.modules.shell.contract import MAX_SNAPSHOT_BYTES
+from ai.modules.shell.template import (
+    MAX_RENDER_CHARS,
+    MAX_RENDER_STEPS,
+    MAX_SECTION_DEPTH,
+    RenderBudgetError,
+    TemplateError,
+    render,
+)
 
+from ...linear_time import assert_linear_time
 from .hostile_fixtures import HOSTILE_DESCRIPTION, HOSTILE_NAME
 
 CTX = {
@@ -146,10 +153,11 @@ def test_a_tag_is_one_short_line(tpl):
 
 
 def test_a_run_of_open_braces_renders_in_linear_time():
-    tpl = '{{' * 100_000  # 200 KB
-    start = time.perf_counter()
-    assert render(tpl, {}) == tpl
-    assert time.perf_counter() - start < 1.0
+    templates = ['{{' * 1_000, '{{' * 4_000]
+    for tpl in templates:
+        assert render(tpl, {}) == tpl
+    assert render('{{' * 100_000, {}) == '{{' * 100_000  # 200 KB: a long run stays within the render's budgets
+    assert_linear_time(lambda tpl: render(tpl, {}), *templates)
 
 
 def test_engine_names_resolve_from_the_root_context_only():
@@ -165,5 +173,32 @@ def test_sections_nest_up_to_the_cap():
 
 @pytest.mark.parametrize('depth', [MAX_SECTION_DEPTH + 1, 5000])
 def test_deeper_nesting_is_a_template_error(depth):
-    with pytest.raises(TemplateError, match='nest deeper than'):
+    with pytest.raises(TemplateError, match='nest deeper than') as refused:
         render('{{#a}}' * depth + 'x', {'a': True})
+    # The template alone is at fault, whatever the data: not a budget one render ran past.
+    assert not isinstance(refused.value, RenderBudgetError)
+
+
+def test_sections_that_multiply_their_list_are_stopped_by_the_step_budget():
+    # Within MAX_SECTION_DEPTH, each level repeats the levels below it once per
+    # item: 33**4 passes, with or without a node to write.
+    assert MAX_RENDER_STEPS == 1024 * 1024 and issubclass(RenderBudgetError, TemplateError)
+    for tpl in ('{{#a}}' * 4 + '{{n}}' + '{{/a}}' * 4, '{{#a}}' * 4 + '{{/a}}' * 4):
+        with pytest.raises(RenderBudgetError, match='more than 1048576 steps'):
+            render(tpl, {'a': [{'n': 'x'}] * 33})
+    # Real pages stay well within it: a hundred plans in one section, and one
+    # pass over the densest snapshot the publish gate accepts.
+    plans = [{'name': f'P{i}', 'price': str(i)} for i in range(100)]
+    assert render('{{#plans}}<li>{{name}} {{price}}</li>{{/plans}}', {'plans': plans}).count('<li>') == 100
+    dense = '{{a}}x' * (MAX_SNAPSHOT_BYTES // 6)
+    assert render(dense, {'a': 'v'}) == 'vx' * (MAX_SNAPSHOT_BYTES // 6)
+
+
+def test_output_past_the_character_budget_is_a_template_error():
+    assert MAX_RENDER_CHARS == 4 * 1024 * 1024
+    with pytest.raises(RenderBudgetError, match='longer than 4194304 characters'):
+        render('{{#a}}' + 'x' * (1024 * 1024) + '{{/a}}', {'a': [{}] * 5})
+    # Escaped values count as written: '&' is five characters out.
+    with pytest.raises(RenderBudgetError, match='longer than 4194304 characters'):
+        render('{{v}}', {'v': '&' * (1024 * 1024)})
+    assert len(render('{{#a}}' + 'x' * (1024 * 1024) + '{{/a}}', {'a': [{}] * 4})) == MAX_RENDER_CHARS

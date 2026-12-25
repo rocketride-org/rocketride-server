@@ -5,8 +5,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Identity, type IdentityMode } from './identity.ts';
-import { appReporter, clearTelemetryOnSignOut, getReporter, initTelemetryHost, knownSignedOutForTests, loadTransportForTests, markTelemetrySignedIn, resetTelemetryHostForTests, setPageActive, setTelemetryIdentity, shellReporter, telemetryAppStamp } from './host.ts';
+import { appReporter, clearTelemetryOnSignOut, getReporter, initTelemetryHost, knownSignedOutForTests, loadTransportForTests, markTelemetrySignedIn, resetTelemetryHostForTests, setPageActive, setTelemetryIdentity, shellReporter, telemetryAppStamp, dropTelemetryHold, peekQueuedCaptures, trackConsentShown } from './host.ts';
 import { HOLD_STORAGE_KEY } from './sdkQueue.ts';
+import { consentStore, watchConsentStorage, withdrawConsent } from './consentState.ts';
 import { resetDevGateForTests } from '../util/devGate.ts';
 
 /** Run `fn` with the given globals installed, restoring the originals after. */
@@ -96,6 +97,7 @@ function fakeTransport(userState: string) {
 		active: () => sdk,
 		registerOnInstances: () => {},
 		syncPageActive: (active: boolean) => { log.push(`syncPageActive:${active}`); },
+		trackConsentShown: () => { log.push('consentShown'); },
 	};
 	return { log, module: module as unknown as Parameters<typeof loadTransportForTests>[0] };
 }
@@ -282,6 +284,45 @@ test('an unchanged page-active value, or one set before the SDK start, pushes no
 	});
 });
 
+test('a consent:shown reported before the chunk binds is held and flushed once at the bind; after it, it goes straight through', async () => {
+	const { win, runTimers } = page();
+	await withGlobals({ window: win, document: docHidden }, () => {
+		resetTelemetryHostForTests();
+		trackConsentShown(); // the banner mounted before the transport import resolved
+		const t = fakeTransport('anonymous');
+		loadTransportForTests(t.module);
+		assert.deepEqual(t.log.filter((entry) => entry === 'bind' || entry === 'consentShown'), ['bind', 'consentShown'], 'flushed right after the bind');
+		runTimers();
+		trackConsentShown();
+		assert.equal(t.log.filter((entry) => entry === 'consentShown').length, 2, 'a later report is forwarded, not held; the transport dedupes per page load');
+	});
+});
+
+test('a consent:shown reported while telemetry is off is not held for a later bind', async () => {
+	const { win } = page();
+	await withGlobals({ window: win, document: docHidden }, () => {
+		resetTelemetryHostForTests();
+		initTelemetryHost({ key: '', host: '', consentSource: 'stored' }); // keyless: disabled
+		trackConsentShown();
+		const t = fakeTransport('anonymous');
+		loadTransportForTests(t.module);
+		assert.ok(!t.log.includes('consentShown'));
+	});
+});
+
+test('without an opt-in a capture waits in memory only: nothing is stored, what an earlier load stored is removed, and dropTelemetryHold empties the queue', async () => {
+	const tab = session(heldEntry());
+	const { win } = page();
+	await withGlobals({ window: win, document: docHidden, sessionStorage: tab.storage }, () => {
+		resetTelemetryHostForTests();
+		shellReporter()('auth:start', { register: false, auto: false });
+		assert.equal(peekQueuedCaptures().length, 1);
+		assert.equal(tab.data.has(HOLD_STORAGE_KEY), false);
+		dropTelemetryHold();
+		assert.deepEqual(peekQueuedCaptures(), []);
+	});
+});
+
 const heldEntry = (): Array<[string, string]> => [[HOLD_STORAGE_KEY, JSON.stringify([{ event: 'auth:start', props: {}, ts: Date.now(), id: 'h1' }])]];
 
 test('every disabled branch drops the hold an earlier page load of the tab left', async () => {
@@ -368,6 +409,41 @@ for (const [label, nav] of [['DNT', { doNotTrack: '1' }], ['GPC', { globalPrivac
 		assert.deepEqual(left.cookies, ['other']);
 	});
 }
+
+test('a withdrawal before the transport chunk is in removes the held events and PostHog storage at once', async (t) => {
+	consentStore.decide('accepted');
+	t.after(() => consentStore.reload());
+	const local = store([...PH_LOCAL, 'rr_consent_v1']);
+	const tab = store(PH_SESSION);
+	const { win } = page({ localStorage: local.storage, sessionStorage: tab.storage });
+	await withGlobals({ window: win, document: Object.assign(cookieDoc([]).doc, { addEventListener: () => {} }), sessionStorage: tab.storage, localStorage: local.storage, navigator: {} }, () => {
+		resetTelemetryHostForTests();
+		initTelemetryHost({ key: 'phc_x', host: 'https://e.example.test', consentSource: 'stored' });
+		shellReporter()('cta:click', {});
+		assert.ok(tab.data.has(HOLD_STORAGE_KEY));
+		withdrawConsent();
+		assert.deepEqual([...local.data.keys(), ...tab.data.keys()], ['rr_consent_v1']);
+		assert.equal(peekQueuedCaptures().length, 0, 'nothing captured under the opt-in is sent after it');
+		shellReporter()('cta:click', {});
+		assert.equal(peekQueuedCaptures().length, 1, 'later events still go out, cookieless');
+	});
+	resetTelemetryHostForTests();
+});
+
+test('a page restored by Back keeps an unsaved no, and asks again after an unsaved yes', async (t) => {
+	t.after(() => consentStore.reload());
+	const on: Record<string, (e: { persisted: boolean }) => void> = {};
+	await withGlobals({ window: { addEventListener: (type: string, fn: (e: { persisted: boolean }) => void) => { on[type] = fn; } } }, () => {
+		watchConsentStorage();
+		// no storage here: each choice lives in this page alone
+		consentStore.decide('rejected');
+		on.pageshow({ persisted: true });
+		assert.equal(consentStore.state(), 'rejected');
+		consentStore.decide('accepted');
+		on.pageshow({ persisted: true });
+		assert.equal(consentStore.state(), 'undecided');
+	});
+});
 
 test('without a privacy signal a disabled boot leaves PostHog storage alone', async () => {
 	// the host-consent branch: disabled at boot like the signal branch, but no signal

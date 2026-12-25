@@ -41,13 +41,14 @@
 
 import * as vscode from 'vscode';
 import { getLogger } from '../shared/util/output';
-// Deep import on purpose — ext-host-safe .ts leaf (see busHost.ts).
+// A deep shared spec on purpose: the tools/core barrel carries React-bearing
+// types the extension host's no-DOM compile must not see.
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import { ConnectionManager } from '../connection/connection';
 import type { BusHost } from './toolhost/busHost';
 import { renderWebviewHtml } from './toolhost/frameworkProvider';
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { OpImplTable } from 'shell/src/ops/busOps';
+import { registerOpHandlers } from 'shell/core';
+import type { OpImplTable } from 'shell/core';
 import type { HostOpMap, DevToolViewPayload } from 'shared/ops/hostOps';
 import type { DevToolWebviewToHost } from './types/devToolTypes';
 
@@ -141,8 +142,12 @@ export class DevToolPanelProvider {
 	 *   authoritative open-panel count on its presence topic.
 	 */
 	constructor(private context: vscode.ExtensionContext, private busHost?: BusHost) {
-		const cmd = vscode.commands.registerCommand('rocketride.devtool.open', (appId?: string, docKey?: string, title?: string) => {
-			if (typeof appId === 'string' && appId) this.show(appId, typeof docKey === 'string' ? docKey : '', typeof title === 'string' ? title : undefined);
+		// `beside`: the pipeline's node button (W2) opens the panel in the
+		// column beside the active editor, so the canvas stays in view; every
+		// other caller (the rail, the sidebar, a tool's own documents) keeps
+		// the first column.
+		const cmd = vscode.commands.registerCommand('rocketride.devtool.open', (appId?: string, docKey?: string, title?: string, beside?: boolean) => {
+			if (typeof appId === 'string' && appId) this.show(appId, typeof docKey === 'string' ? docKey : '', typeof title === 'string' ? title : undefined, beside === true ? vscode.ViewColumn.Beside : undefined);
 		});
 		this.disposables.push(cmd);
 		this.context.subscriptions.push(cmd);
@@ -236,9 +241,14 @@ export class DevToolPanelProvider {
 	 * @param appId - The tool's app id.
 	 * @param docKey - The host-document key ('' = the tool's single frame).
 	 * @param title - Tab title for a per-document panel (the tool names its
-	 *                documents); defaults to the tool's name.
+	 *                documents); defaults to the tool's name. An open
+	 *                per-document panel is retitled with it.
+	 * @param column - Where a NEW panel opens (`ViewColumn.Beside` for a
+	 *                 pipeline's node button); an open panel is then revealed
+	 *                 where it is, not moved. Absent = the first column, for
+	 *                 a new panel and an open one alike.
 	 */
-	public show(appId: string, docKey = '', title?: string): void {
+	public show(appId: string, docKey = '', title?: string, column?: vscode.ViewColumn): void {
 		const row = this.findApp(appId);
 		const key = DevToolPanelProvider.panelKey(appId, docKey);
 
@@ -250,14 +260,17 @@ export class DevToolPanelProvider {
 			if (row && mounted !== undefined && row.registryVersion !== undefined && mounted !== row.registryVersion) {
 				existing.panel.dispose(); // onDidDispose clears the maps
 			} else {
-				existing.panel.reveal(vscode.ViewColumn.One);
+				// A per-document panel takes the title it is opened with NOW:
+				// the pipeline it belongs to may have been renamed since
+				if (title && docKey) existing.panel.title = title;
+				existing.panel.reveal(column === undefined ? vscode.ViewColumn.One : undefined);
 				return;
 			}
 		}
 
 		const panelTitle = title ?? row?.name ?? appId;
 		const viewType = `${VIEWTYPE_PREFIX}${appId}${docKey ? `/${encodeURIComponent(docKey)}` : ''}`;
-		const panel = vscode.window.createWebviewPanel(viewType, panelTitle, vscode.ViewColumn.One, {
+		const panel = vscode.window.createWebviewPanel(viewType, panelTitle, column ?? vscode.ViewColumn.One, {
 			enableScripts: true,
 			retainContextWhenHidden: true,
 			localResourceRoots: [this.context.extensionUri],
@@ -347,7 +360,8 @@ export class DevToolPanelProvider {
 	 * matches the catalog — the Dev Tools RESET flow after a publish. A
 	 * loaded MF container cannot be repointed, so each stale panel's webview
 	 * is disposed and reopened at the same document (same docKey, same tab
-	 * title); panels already on the current version are left untouched.
+	 * title, same column: a panel opened beside a pipeline stays beside it);
+	 * panels already on the current version are left untouched.
 	 * Call AFTER the catalog itself was refreshed (findApp reads it).
 	 */
 	public refreshStale(): void {
@@ -356,8 +370,9 @@ export class DevToolPanelProvider {
 			if (!row || row.registryVersion === undefined) continue;
 			if (this.panelVersions.get(key) === row.registryVersion) continue;
 			const title = entry.panel.title;
+			const column = entry.panel.viewColumn;
 			entry.panel.dispose(); // onDidDispose clears the maps
-			this.show(entry.appId, entry.docKey, title);
+			this.show(entry.appId, entry.docKey, title, column);
 		}
 	}
 

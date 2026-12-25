@@ -34,6 +34,7 @@ Command surface (kept in exact parity with the TypeScript client's CLI):
     diff <old> <new>           Semantic .pipe diff (fully local; no server)
     store dir/type/write/...   File store operations
     app create/deploy/verify   App lifecycle
+    pipe new                   Pipeline scaffold (no connection)
     deploy add/list/publish/.. Deploy lifecycle (deployment target)
     profile run/start/tree/..  Profile the server process or a pipeline
 
@@ -51,8 +52,11 @@ ROCKETRIDE_DEPLOY_URI/ROCKETRIDE_DEPLOY_APIKEY for deploy verbs), which
 import argparse
 import asyncio
 import os
+import re
 import sys
+from typing import List, Set
 
+from .utils.common import positive_count
 from .utils.env import (
     ENV_DEPLOY_APIKEY,
     ENV_DEPLOY_URI,
@@ -62,6 +66,144 @@ from .utils.env import (
 )
 
 
+#: The shared ``--json`` option, and its file-less form: a bare ``--json`` is read as ``--json=-`` (stdout).
+_JSON_FLAG = '--json'
+_JSON_TO_STDOUT = '--json=-'
+
+
+class _Parser(argparse.ArgumentParser):
+    """
+    The parser every command uses (subparsers get this class too).
+
+    It refuses an abbreviated flag (``--ur`` is not ``--uri``), and on a
+    parser that carries the shared ``--json`` option it reads a bare
+    ``--json`` as ``--json=-``: the option's file is named only as
+    ``--json=FILE``, so ``--json a.pipe b.pipe`` never takes ``a.pipe`` as
+    the file to write the result to.
+    """
+
+    def __init__(self, *args, **kwargs):
+        """Build the parser with abbreviated flags refused."""
+        super().__init__(*args, **{**kwargs, 'allow_abbrev': False})
+
+    def parse_known_args(self, args=None, namespace=None):
+        """
+        Parse this parser's part of the command line, a bare shared ``--json`` read as stdout.
+
+        argparse hands a subcommand's parser the arguments after its name
+        through this method, so each parser rewrites only its own part.
+
+        Args:
+            args: The arguments to parse (None: the process's command line).
+            namespace: The namespace to fill.
+
+        Returns:
+            The (namespace, unparsed arguments) pair argparse returns.
+        """
+        # Only a parser carrying the shared option (an optional value) rewrites: diff's own --json is a plain flag
+        shared_json = any(
+            _JSON_FLAG in action.option_strings and action.nargs == argparse.OPTIONAL for action in self._actions
+        )
+        if args is not None:
+            args = list(args)
+            if (
+                '--args' in self._option_string_actions
+                and self._option_string_actions['--args'].dest == 'pipeline_args'
+            ):
+                args = _pack_pipeline_args(args, self._option_string_actions)
+            if shared_json:
+                # Everything after a REMAINDER option belongs to another command, not this CLI
+                remainder = {
+                    flag
+                    for action in self._actions
+                    if action.nargs == argparse.REMAINDER
+                    for flag in action.option_strings
+                }
+                args = _bare_json_to_stdout(args, remainder)
+        return super().parse_known_args(args, namespace)
+
+
+def _pack_pipeline_args(args: List[str], option_actions: dict) -> List[str]:
+    """Bind option-shaped tokens after ``--args`` to ``--args=<token>`` until a recognized CLI flag.
+
+    ``--args`` uses ``action='extend', nargs='+'`` so trailing CLI flags like
+    ``--threads`` or ``--json`` are parsed normally instead of swallowed by
+    ``REMAINDER``. Without this step, argparse rejects option-shaped pipeline
+    arguments such as ``--args --trace=debugOut`` because they start with ``-``.
+    """
+
+    def is_known(tok: str) -> bool:
+        if tok == '--' or tok in option_actions:
+            return True
+        if '=' in tok:
+            return tok.split('=', 1)[0] in option_actions
+        return False
+
+    rewritten: List[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == '--':
+            rewritten.extend(args[index:])
+            break
+        if arg == '--args':
+            j = index + 1
+            while j < len(args) and not is_known(args[j]):
+                j += 1
+            if j == index + 1:
+                rewritten.append(arg)
+                index += 1
+            else:
+                for tok in args[index + 1 : j]:
+                    rewritten.append(f'--args={tok}')
+                index = j
+            continue
+        rewritten.append(arg)
+        action = option_actions.get(arg)
+        if action is not None and action.nargs in (None, 1) and index + 1 < len(args):
+            rewritten.append(args[index + 1])
+            index += 2
+            continue
+        index += 1
+    return rewritten
+
+
+def _bare_json_to_stdout(args: List[str], remainder_flags: Set[str]) -> List[str]:
+    """
+    Rewrite every bare ``--json`` in a command line to ``--json=-``.
+
+    The option takes an optional value, and argparse would read the next
+    argument as that value even when it is a positional (a file to
+    validate). ``--json -`` names stdout as ``--json=-`` does, so the pair
+    is rewritten to ``--json=-`` and the ``-`` is never left as a positional.
+    The rewrite stops at ``--`` and at an option that takes the rest of the
+    line, whose arguments are not the CLI's.
+
+    Args:
+        args: One parser's part of the command line.
+        remainder_flags: The option strings of options that take every argument after them.
+
+    Returns:
+        The command line with each bare ``--json`` (and a ``-`` right after it) before those stops rewritten.
+    """
+    rewritten: List[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        # Past here every argument is a positional or another program's: kept as they are
+        if arg == '--' or arg in remainder_flags:
+            rewritten.extend(args[index:])
+            break
+        if arg == _JSON_FLAG:
+            # A bare --json is stdout; a '-' right after it names stdout too, and is taken with it
+            rewritten.append(_JSON_TO_STDOUT)
+            index += 2 if index + 1 < len(args) and args[index + 1] == '-' else 1
+            continue
+        rewritten.append(arg)
+        index += 1
+    return rewritten
+
+
 def _add_connection_args(parser: argparse.ArgumentParser, *, json_arg: bool = True) -> None:
     """
     Add the development-connection options (``--uri``, ``--apikey``,
@@ -69,7 +211,7 @@ def _add_connection_args(parser: argparse.ArgumentParser, *, json_arg: bool = Tr
 
     Args:
         parser: The subcommand parser to extend.
-        json_arg: Whether to add the shared ``--json [FILE]`` option. Pass
+        json_arg: Whether to add the shared ``--json[=FILE]`` option. Pass
             False for a command that defines its own ``--json`` as a plain
             format flag rather than the shared result envelope (argparse
             would otherwise reject the duplicate option string), or for one
@@ -79,7 +221,7 @@ def _add_connection_args(parser: argparse.ArgumentParser, *, json_arg: bool = Tr
 
     parser.add_argument(
         '--uri',
-        default=os.getenv(ENV_DEV_URI, CONST_DEFAULT_WEB_LOCAL),
+        default=os.getenv(ENV_DEV_URI) or CONST_DEFAULT_WEB_LOCAL,
         help=f'RocketRide server URI (can use {ENV_DEV_URI} in .env or env var)',
     )
     parser.add_argument(
@@ -113,20 +255,47 @@ def _add_deploy_connection_args(parser: argparse.ArgumentParser) -> None:
     _add_json_arg(parser)
 
 
+def _registry_version(text: str) -> int:
+    """
+    Parse a registry version argument: the WHOLE value is digits, with an optional ``v``.
+
+    ``int()`` would accept ``'0'`` and the TypeScript CLI's ``parseInt`` once
+    read ``'3.5'`` as 3: a typo must never address a neighbouring version.
+    Mirrors ``versionArgument`` in the TypeScript CLI (``3`` and ``v3``).
+
+    Args:
+        text: The argument as typed.
+
+    Returns:
+        The positive registry version.
+
+    Raises:
+        argparse.ArgumentTypeError: Anything else.
+    """
+    match = re.fullmatch(r'v?(\d+)', text.strip(), re.IGNORECASE)
+    if match is None or int(match.group(1)) < 1:
+        raise argparse.ArgumentTypeError(f"invalid version '{text}': name the registry version number, e.g. 3")
+    return int(match.group(1))
+
+
 def _add_json_arg(parser: argparse.ArgumentParser) -> None:
     """
-    Add the ``--json [FILE]`` option (bare = JSON on stdout).
+    Add the shared ``--json`` option: bare for JSON on stdout, ``--json=FILE`` for a file.
+
+    The value is optional, so argparse alone would take the next argument as
+    the file; ``_Parser.parse_known_args`` reads a bare ``--json`` as
+    ``--json=-`` before argparse sees it.
 
     Args:
         parser: The subcommand parser to extend.
     """
     parser.add_argument(
-        '--json',
+        _JSON_FLAG,
         nargs='?',
         const='-',
         default=None,
         metavar='FILE',
-        help='Output the result as a JSON value (to stdout, or to FILE)',
+        help='Output the result as a JSON value: --json on stdout, --json=FILE to FILE',
     )
 
 
@@ -137,7 +306,7 @@ def setup_parser() -> argparse.ArgumentParser:
     Returns:
         The configured root parser.
     """
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         description='RocketRide Unified Pipeline and File Management CLI',
         epilog='Use "rocketride <command> --help" for command-specific help',
     )
@@ -192,12 +361,16 @@ def setup_parser() -> argparse.ArgumentParser:
     )
     start_parser.add_argument(
         '--token',
-        default=os.getenv('ROCKETRIDE_TOKEN'),
-        help='Optional existing task token (can use ROCKETRIDE_TOKEN in .env or env var)',
+        help=(
+            "Override the pipeline-id segment of the run's address (the pipeline's project_id): "
+            'the run is addressed developerId.<token>.source; not a credential'
+        ),
     )
-    start_parser.add_argument('--threads', type=int, default=4, help='Number of threads (default: %(default)s)')
     start_parser.add_argument(
-        '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
+        '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
+    )
+    start_parser.add_argument(
+        '--args', dest='pipeline_args', action='extend', nargs='+', help='Additional pipeline arguments'
     )
 
     # ── stop ─────────────────────────────────────────────────────────────
@@ -223,16 +396,18 @@ def setup_parser() -> argparse.ArgumentParser:
         default=os.getenv('ROCKETRIDE_TOKEN'),
         help='Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)',
     )
-    upload_parser.add_argument('--threads', type=int, default=4, help='Number of threads (default: %(default)s)')
+    upload_parser.add_argument(
+        '--threads', type=positive_count, default=4, help='Number of threads (default: %(default)s)'
+    )
     upload_parser.add_argument(
         '--max-concurrent',
         dest='max_concurrent',
-        type=int,
+        type=positive_count,
         default=5,
-        help='Maximum concurrent uploads (accepted for parity; the Python client parallelizes automatically)',
+        help='Maximum number of concurrent file uploads (default: %(default)s)',
     )
     upload_parser.add_argument(
-        '--args', dest='pipeline_args', nargs=argparse.REMAINDER, help='Additional pipeline arguments'
+        '--args', dest='pipeline_args', action='extend', nargs='+', help='Additional pipeline arguments'
     )
 
     # ── validate ─────────────────────────────────────────────────────────
@@ -252,7 +427,7 @@ def setup_parser() -> argparse.ArgumentParser:
     # ── otel ─────────────────────────────────────────────────────────────
     # A long-running foreground bridge: it streams to an OTLP collector and
     # emits no JSON result, so it takes the connection args without the
-    # shared --json [FILE] option.
+    # shared --json[=FILE] option.
     otel_parser = subparsers.add_parser(
         'otel',
         help='Export pipeline traces and metrics to an OpenTelemetry collector',
@@ -306,7 +481,7 @@ def setup_parser() -> argparse.ArgumentParser:
     otel_parser.add_argument(
         '--insecure',
         action='store_true',
-        help='Allow exporting OTLP credential headers over cleartext transport to a '
+        help='Allow exporting OTLP credentials (headers or endpoint-URL credentials) over cleartext transport to a '
         'non-loopback collector (default: refuse; also ROCKETRIDE_OTEL_ALLOW_INSECURE=1)',
     )
 
@@ -333,7 +508,7 @@ def setup_parser() -> argparse.ArgumentParser:
     # This command is intentionally *local only*: it never contacts the engine
     # or the network, so it does NOT take the shared --uri/--apikey connection
     # arguments (_add_connection_args) that every other command uses, and its
-    # --json is a plain format flag rather than the shared --json [FILE].
+    # --json is a plain format flag rather than the shared --json[=FILE].
     diff_parser = subparsers.add_parser(
         'diff',
         help='Semantic diff of two .pipe pipeline files (local; no server)',
@@ -506,9 +681,6 @@ def setup_parser() -> argparse.ArgumentParser:
     app_create_parser.add_argument('slug', help='App slug')
     app_create_parser.add_argument('--template', default='Blank', help='Template: Blank or Dashboard')
     app_create_parser.add_argument('--name', help='Display name (default: title-cased slug)')
-    app_create_parser.add_argument(
-        '--developer', help="Developer id for <developerId>.<slug> (default: the connected account's, else 'local')"
-    )
     app_create_parser.add_argument('--sidebar', action='store_true', help='Two-column layout with a navigation sidebar')
     app_create_parser.add_argument(
         '--no-status-footer', dest='status_footer', action='store_false', help='Omit the bottom status bar'
@@ -530,6 +702,20 @@ def setup_parser() -> argparse.ArgumentParser:
         '--workspace', help='Workspace root the pack would be rooted at (default: current directory)'
     )
 
+    # ── pipe ─────────────────────────────────────────────────────────────
+    pipe_parser = subparsers.add_parser('pipe', help='Pipeline workspace operations (deploying: rocketride deploy)')
+    pipe_subparsers = pipe_parser.add_subparsers(dest='pipe_subcommand', help='Pipe commands', metavar='COMMAND')
+
+    pipe_new_parser = pipe_subparsers.add_parser(
+        'new',
+        help='Scaffold a new pipeline under ./pipelines/<id>/: the .pipe with its store block, README.md and assets/',
+    )
+    _add_json_arg(pipe_new_parser)
+    pipe_new_parser.add_argument('id', help='Pipeline id: one dot-free segment of letters, digits, _ or -')
+    pipe_new_parser.add_argument('--name', help='Display name (default: the id)')
+    pipe_new_parser.add_argument('--dir', help='Pipelines directory, relative to the workspace (default: pipelines)')
+    pipe_new_parser.add_argument('--workspace', help='Workspace root (default: current directory)')
+
     # ── deploy ───────────────────────────────────────────────────────────
     deploy_parser = subparsers.add_parser('deploy', help='Deploy lifecycle operations (deployment target)')
     deploy_subparsers = deploy_parser.add_subparsers(
@@ -537,10 +723,11 @@ def setup_parser() -> argparse.ArgumentParser:
     )
 
     d_add = deploy_subparsers.add_parser(
-        'add', help='Deploy an artifact file as the next registry version (deploying activates nothing)'
+        'add',
+        help='Deploy a pipeline (.pipe) or a node package as the next registry version (activates nothing without --deploy-to)',
     )
     _add_deploy_connection_args(d_add)
-    d_add.add_argument('file', help='Artifact file (pipeline JSON, or node package JSON)')
+    d_add.add_argument('file', help='The .pipe file, or a node package JSON')
     d_add.add_argument('--kind', default='pipe', help='Artifact kind: pipe or node (default: %(default)s)')
     d_add.add_argument('--comment', help='What-changed note kept in the registry')
     d_add.add_argument('--deploy-to', dest='deploy_to', help='Also point this team at the new version in the same call')
@@ -563,12 +750,23 @@ def setup_parser() -> argparse.ArgumentParser:
     d_history.add_argument('project', help='Project id')
     d_history.add_argument('--team', help='Scope to one team')
 
+    # The version is positional, as on 'artifact' and 'delete': the TypeScript
+    # CLI's program takes --version anywhere on the line (it prints the CLI's own)
+    d_failures = deploy_subparsers.add_parser(
+        'failures', help="Show why a project's deployed engine failed or its schedule was refused"
+    )
+    _add_deploy_connection_args(d_failures)
+    d_failures.add_argument('project', help='Project id')
+    d_failures.add_argument(
+        'version', nargs='?', type=_registry_version, help='Registry version to read (3 or v3; default: every version)'
+    )
+
     d_publish = deploy_subparsers.add_parser(
         'publish', help='Bind a team to a registry version (first publish, update, promote, rollback)'
     )
     _add_deploy_connection_args(d_publish)
     d_publish.add_argument('project', help='Project id')
-    d_publish.add_argument('version', type=int, help='Registry version number')
+    d_publish.add_argument('version', type=_registry_version, help='Registry version number')
     d_publish.add_argument('--team', default='', help='Team to bind')
 
     d_run = deploy_subparsers.add_parser('run', help="Trigger a deployment's source to run now")
@@ -580,7 +778,17 @@ def setup_parser() -> argparse.ArgumentParser:
     d_artifact = deploy_subparsers.add_parser('artifact', help="Fetch one registry version's artifact JSON")
     _add_deploy_connection_args(d_artifact)
     d_artifact.add_argument('project', help='Project id')
-    d_artifact.add_argument('version', type=int, help='Registry version number')
+    d_artifact.add_argument('version', type=_registry_version, help='Registry version number')
+
+    d_interfaces = deploy_subparsers.add_parser(
+        'interfaces',
+        help='The callable nodes of the publication that answers an address, by classType (no engine started)',
+    )
+    _add_deploy_connection_args(d_interfaces)
+    d_interfaces.add_argument(
+        'address',
+        help='Pipe address: [<root>/]developerId.pipelineId[.source]; a root (@<team>/, =team/<tid>/) reads one rung',
+    )
 
     for verb, help_text in (
         ('enable', 'Enable a disabled deployment'),
@@ -592,10 +800,19 @@ def setup_parser() -> argparse.ArgumentParser:
         verb_parser.add_argument('project', help='Project id')
         verb_parser.add_argument('--team', default='', help='Team the deployment belongs to')
 
+    d_delete = deploy_subparsers.add_parser(
+        'delete',
+        help='Delete one deployed version from the server (refused while a rung pins it, in review, or building)',
+    )
+    _add_deploy_connection_args(d_delete)
+    d_delete.add_argument('project', help='Project id (a pipe id or an app id)')
+    d_delete.add_argument('version', type=_registry_version, help='Registry version to delete (3 or v3)')
+    d_delete.add_argument('--yes', action='store_true', help='Skip the confirmation (required when not on a terminal)')
+
     d_log = deploy_subparsers.add_parser('log', help="Read an app version's build log")
     _add_deploy_connection_args(d_log)
     d_log.add_argument('app_id', help='App id')
-    d_log.add_argument('version', type=int, help='Registry version number')
+    d_log.add_argument('version', type=_registry_version, help='Registry version number')
 
     d_schedule = deploy_subparsers.add_parser('schedule', help='Per-source schedule operations')
     schedule_subparsers = d_schedule.add_subparsers(
@@ -608,7 +825,7 @@ def setup_parser() -> argparse.ArgumentParser:
     s_set.add_argument('source', help='Source component id')
     s_set.add_argument('cron', help="5-field cron expression, or 'none'")
     s_set.add_argument('--team', default='', help='Team the deployment belongs to')
-    s_set.add_argument('--ttl', type=int, help='Run window in seconds (fixed window)')
+    s_set.add_argument('--ttl', type=positive_count, help='Run window in seconds (fixed window)')
 
     for verb, help_text in (
         ('pause', "Pause a source's schedule (cron/ttl kept, never fires)"),
@@ -625,7 +842,9 @@ def setup_parser() -> argparse.ArgumentParser:
     )
     _add_deploy_connection_args(s_preview)
     s_preview.add_argument('cron', help='5-field cron expression')
-    s_preview.add_argument('--count', type=int, default=5, help='Number of occurrences to show (default: %(default)s)')
+    s_preview.add_argument(
+        '--count', type=positive_count, default=5, help='Number of occurrences to show (default: %(default)s)'
+    )
 
     return parser
 
@@ -646,6 +865,7 @@ async def _dispatch(args) -> int:
     from .commands.deploy import run_deploy
     from .commands.diff import run_diff
     from .commands.otel import run_otel
+    from .commands.pipe import run_pipe
     from .commands.profile import run_profile
     from .commands.store import run_store
     from .commands.tasks import run_list, run_start, run_stop, run_upload
@@ -675,28 +895,33 @@ async def _dispatch(args) -> int:
                 'Error: Profile subcommand is required (start, stop, run, status, list, report, threads, tree)',
                 file=sys.stderr,
             )
-            return 1
+            return 2
         return await run_profile(args)
     if args.command == 'store':
         if not getattr(args, 'store_subcommand', None):
             print('Error: Store subcommand is required (dir, type, write, rm, mkdir, stat)', file=sys.stderr)
-            return 1
+            return 2
         return await run_store(args)
     if args.command == 'app':
         if not getattr(args, 'app_subcommand', None):
             print('Error: App subcommand is required (create, deploy, verify)', file=sys.stderr)
-            return 1
+            return 2
         return await run_app(args)
+    if args.command == 'pipe':
+        if not getattr(args, 'pipe_subcommand', None):
+            print('Error: Pipe subcommand is required (new)', file=sys.stderr)
+            return 2
+        return await run_pipe(args)
     if args.command == 'deploy':
         if not getattr(args, 'deploy_subcommand', None):
             print(
-                'Error: Deploy subcommand is required (add, list, get, versions, history, publish, run, artifact, enable, disable, remove, log, schedule)',
+                'Error: Deploy subcommand is required (add, list, get, versions, history, failures, publish, run, artifact, enable, disable, remove, delete, log, schedule)',
                 file=sys.stderr,
             )
-            return 1
+            return 2
         if args.deploy_subcommand == 'schedule' and not getattr(args, 'schedule_subcommand', None):
             print('Error: Schedule subcommand is required (set, pause, resume, preview)', file=sys.stderr)
-            return 1
+            return 2
         return await run_deploy(args)
     print(f'Unknown command: {args.command}', file=sys.stderr)
     return 1
@@ -747,8 +972,8 @@ def main() -> None:
     args = parser.parse_args()
 
     if not args.command:
-        parser.print_help()
-        sys.exit(1)
+        parser.print_help(sys.stderr)
+        sys.exit(2)
 
     try:
         exit_code = asyncio.run(_dispatch(args))

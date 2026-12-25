@@ -21,63 +21,121 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Gemini Vision binding for the ChatLLM.
+
+The node's IGlobal fetches its ``google`` connection (API key mode) when the
+pipeline starts and hands the Gemini API key to this chat, which talks to the
+Gemini API with google-genai.
+"""
+
 import os
 import time
 import base64
-import threading
 from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
-from ai.common.config import Config
+from ai.common.utils import close_async_client
 from rocketlib import warning
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+
 from google import genai
 from google.genai.types import Part, Content
 
+#: How long a call waits for its worker thread, in seconds.
+_HARD_TIMEOUT = 30
+
+#: Each request's own limit, in milliseconds (HttpOptions.timeout): a little past
+#: _HARD_TIMEOUT, so a request its call gave up on still ends and frees its connection.
+_REQUEST_TIMEOUT_MS = 35_000
+
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
+#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
+#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {},
+    'async_client_args': {},
+}
+
+
+def _http_options() -> dict:
+    """
+    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
+
+    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
+    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
+    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
+    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
+    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
+    """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
+
+    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
+    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
+    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
+
 
 class Chat(ChatBase):
-    """Google Gemini Vision chat for general-purpose image analysis."""
+    """
+    Google Gemini Vision chat for general-purpose image analysis.
 
-    _model: str = ''
+    The model and its context window are the call's (``self.call``, which
+    ``ChatBase.calling`` publishes for the request): one chat serves every
+    call of its control.
+    """
+
     _client: genai.Client
-    _system_prompt: str = ''
-    _prompt: str = ''
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
-        """Initialize the Gemini Vision chat instance."""
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], process: Any, apikey: str):
+        """
+        Initialize the Gemini Vision chat instance.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            process: The IGlobal's ``self.process``.
+            apikey: The Gemini API key of the node's Google connection (API key mode), fetched by the IGlobal.
+        """
         super().__init__(provider, connConfig, bag)
-        config = Config.getNodeConfig(provider, connConfig)
 
-        self._model = config.get('model', 'models/gemini-2.5-flash')
-        api_key = config.get('apikey')
-
-        self._system_prompt = config.get('vision.systemPrompt') or config.get('systemPrompt') or ''
-        self._prompt = config.get('vision.prompt') or config.get('prompt') or 'Describe this image in detail.'
-
-        if not api_key:
-            raise ValueError('Missing Google AI API key. Get one at https://aistudio.google.com/apikey')
-        if api_key.startswith('sk-'):
-            raise ValueError(
-                'Invalid API key format. This appears to be an OpenAI key. Please provide a Google AI API key.'
-            )
+        # The IGlobal's self.process: each request's inference thread is started through it
+        self._process = process
 
         try:
-            self._api_key = api_key
-            self._client = genai.Client(api_key=api_key)
+            self._api_key = apikey
+            self._client = self._genai_client()
         except Exception as e:
             raise ValueError(f'Failed to initialize Google AI client: {e!s}') from e
 
-        self._modelTotalTokens = config.get('modelTotalTokens', 1048576)
-        bag['chat'] = self
+    def _genai_client(self) -> genai.Client:
+        """
+        Build a google-genai client from the connection's key.
 
-    def getTotalTokens(self) -> int:
-        """Get the total token limit for the current model."""
-        return self._modelTotalTokens
+        Each request is bounded at _REQUEST_TIMEOUT_MS. google-genai sends
+        HttpOptions.timeout with every request (none by default, which httpx
+        takes as no limit). A call gives up on its worker thread after
+        _HARD_TIMEOUT, but the thread's request goes on: a request bound a
+        little past that ends on its own and frees its connection.
+
+        Returns:
+            The client.
+        """
+        return genai.Client(
+            api_key=self._api_key, vertexai=False, http_options={**_http_options(), 'timeout': _REQUEST_TIMEOUT_MS}
+        )
+
+    def close(self) -> None:
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
+        self._client.close()
+        close_async_client(self._client.aio)
 
     def getTokens(self, value: str) -> int:
         """Approximate token count (4 chars per token heuristic)."""
@@ -89,7 +147,7 @@ class Chat(ChatBase):
         """Convert API error messages to user-friendly format."""
         error_lower = error_msg.lower()
         if any(p in error_lower for p in ['unauthorized', 'invalid api key', 'authentication', 'api_key']):
-            return 'Authentication failed. Please check your Google AI API key.'
+            return "Authentication failed. Please check the Gemini API key of the node's Google connection."
         if any(p in error_lower for p in ['rate limit', 'too many requests', '429', 'quota']):
             return 'Rate limit exceeded. Please wait a moment before trying again.'
         if any(p in error_lower for p in ['billing', 'insufficient', 'credits']):
@@ -97,7 +155,7 @@ class Chat(ChatBase):
         if any(p in error_lower for p in ['invalid input', 'bad request', '400']):
             return 'Invalid input. Please check your image format and prompt.'
         if any(p in error_lower for p in ['model not found', 'unavailable', 'not supported']):
-            return f"Model '{self._model}' is currently unavailable. Please try a different model."
+            return f"Model '{self.call.model}' is currently unavailable. Please try a different model."
         if any(p in error_lower for p in ['timeout', 'timed out']):
             return 'Request timed out. Please try again.'
         if any(p in error_lower for p in ['content policy', 'safety', 'blocked']):
@@ -123,14 +181,26 @@ class Chat(ChatBase):
         return any(p in error_msg for p in retryable)
 
     def chat(self, question: Question) -> Answer:
-        """Send an image to Gemini Vision and get the response."""
+        """Send an image to Gemini Vision and get the response.
+
+        Args:
+            question: The call's question: its first question is the prompt (the call's
+                ``settings.prompt``), its context carries the image.
+
+        Returns:
+            The model's answer.
+        """
         max_retries = 1
         base_delay = 1.0
         last_error = None
 
+        # The call's system prompt: every path into this chat (the lanes, ``ask``,
+        # ``writeQuestions``) runs under ``calling``, so the call carries it
+        system_prompt = self.call.settings.get('systemPrompt') or ''
+
         # Extract image data from context
         image_data = None
-        prompt_text = self._prompt
+        prompt_text = ''
         for context_item in question.context:
             if context_item.startswith(('data:image/', 'data:application/')):
                 image_data = context_item
@@ -161,11 +231,15 @@ class Chat(ChatBase):
             )
         ]
 
-        generate_config: Dict[str, Any] = {}
-        if self._system_prompt:
-            generate_config['system_instruction'] = self._system_prompt
+        # The call's output cap (the model branch's modelOutputTokens)
+        generate_config: Dict[str, Any] = {'max_output_tokens': self.call.output_tokens}
+        if system_prompt:
+            generate_config['system_instruction'] = system_prompt
 
-        hard_timeout = 30
+        # The call's model, read once here before the inference thread starts
+        model = self.call.model
+
+        hard_timeout = _HARD_TIMEOUT
 
         for attempt in range(max_retries + 1):
             try:
@@ -174,19 +248,22 @@ class Chat(ChatBase):
 
                 def _invoke():
                     try:
-                        # Fresh client per call — isolates the httpx session so concurrent
-                        # calls from multiple threads don't share a non-thread-safe connection
-                        client = genai.Client(api_key=self._api_key)
-                        result[0] = client.models.generate_content(
-                            model=self._model,
-                            contents=contents,
-                            config=generate_config if generate_config else None,
-                        )
+                        # Fresh SDK client per call, so concurrent calls from multiple
+                        # threads share no SDK state; both its HTTP clients, the sync one
+                        # (by the with) and the async one, are closed here when the request ends
+                        with self._genai_client() as client:
+                            try:
+                                result[0] = client.models.generate_content(
+                                    model=model,
+                                    contents=contents,
+                                    config=generate_config if generate_config else None,
+                                )
+                            finally:
+                                close_async_client(client.aio)
                     except Exception as e:
                         exc[0] = e
 
-                t = threading.Thread(target=_invoke, daemon=True)
-                t.start()
+                t = self._process.thread(_invoke, daemon=True)
                 t.join(timeout=hard_timeout)
                 if t.is_alive():
                     warning(

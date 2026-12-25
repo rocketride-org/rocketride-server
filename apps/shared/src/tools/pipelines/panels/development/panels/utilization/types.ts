@@ -15,7 +15,6 @@ export interface StatusDataPoint {
 	failedDelta: number;
 	cpuPercent?: number;
 	cpuMemoryMb?: number;
-	gpuMemoryMb?: number;
 }
 
 export type TimeRange = '1min' | '5min' | '15min' | 'all';

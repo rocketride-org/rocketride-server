@@ -48,12 +48,14 @@
  *     the shell's OWN origin — the PARENT of its preview iframe and the OPENER
  *     of its debug tab (it posts `rrdev:auth`; same-origin only).
  * Messages from anyone else — a cross-origin window.opener, a foreign framing
- * page, a loopback page (a loopback origin is never a sender), any other
- * origin, or an unrelated window — are ignored, and registerRemote entries
+ * page, a loopback page of another origin (being loopback makes no origin a
+ * sender; a loopback-served shell's own origin is one, like any shell's), any
+ * other origin, or an unrelated window — are ignored, and registerRemote entries
  * must be loopback dev-server URLs.
  */
 
 import React from 'react';
+import { appSlugOf } from 'rocketride';
 import * as ReactDom from 'react-dom';
 import * as ReactJsxRuntime from 'react/jsx-runtime';
 import * as ReactJsxDevRuntime from 'react/jsx-dev-runtime';
@@ -171,6 +173,17 @@ export function waitForEmbeddedSession(timeoutMs: number): Promise<string | null
 	});
 }
 
+/**
+ * TEST-ONLY: forget the boot-window answer so a test can boot the dev hooks
+ * again as a freshly loaded document would. Production code never calls
+ * this — a real page gets a fresh module, and with it a fresh boot window,
+ * on every load.
+ */
+export function resetDevModeForTests(): void {
+	bootAnswerResolve = null;
+	bootAnswerPromise = null;
+}
+
 // =============================================================================
 // EMBEDDER MESSAGES (rrdev:*)
 // =============================================================================
@@ -185,7 +198,8 @@ export function waitForEmbeddedSession(timeoutMs: number): Promise<string | null
  */
 function metaFromManifest(manifest?: Record<string, unknown>): LocalAppMeta | undefined {
 	if (!manifest || typeof manifest !== 'object') return undefined;
-	const appId = typeof manifest.id === 'string' ? manifest.id : '';
+	// The manifest carries the slug; an older one may still carry a prefix
+	const appId = appSlugOf(typeof manifest.id === 'string' ? manifest.id : '');
 	const contributes = manifest.contributes;
 	const configuration = contributes && typeof contributes === 'object' && !Array.isArray(contributes)
 		? (contributes as Record<string, unknown>).configuration
@@ -416,13 +430,21 @@ export async function installDevHooks(): Promise<void> {
 			}
 			const pkg = (await res.json()) as Record<string, unknown>;
 			const manifest = (pkg.appManifest ?? {}) as Record<string, unknown>;
-			if (manifest.id !== appId) {
+			if (appSlugOf(typeof manifest.id === 'string' ? manifest.id : '') !== appId) {
 				failHold(`Dev app at ${prefix} is "${String(manifest.id)}", not "${appId}"`);
 				return;
 			}
-			const moduleId = typeof manifest.moduleId === 'string' && manifest.moduleId
-				? manifest.moduleId
-				: appId.replace(/[^a-zA-Z0-9_$]/g, '_');
+			// The container name is whatever the BUILD emitted: its Module
+			// Federation manifest declares it. Nothing is guessed from an account
+			// here — the host that ran the build named the namespace, and the
+			// built artifact is the one source of truth this page can read.
+			const mfRes = await fetch(`${prefix}/mf-manifest.json`, { cache: 'no-store' });
+			const mf = mfRes.ok ? ((await mfRes.json()) as { name?: unknown }) : null;
+			const moduleId = mf && typeof mf.name === 'string' && mf.name ? mf.name : '';
+			if (!moduleId) {
+				failHold(`Dev app at ${prefix} has no mf-manifest.json naming its container — is this an rsbuild Module Federation build?`);
+				return;
+			}
 			const name = typeof manifest.name === 'string' && manifest.name ? manifest.name : appId;
 			console.log(`[devMode] self-registering "${appId}" from ${prefix} (URL convention)`);
 			registerDevRemote(appId, moduleId, name, entry, metaFromManifest({

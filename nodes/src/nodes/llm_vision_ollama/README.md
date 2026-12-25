@@ -6,9 +6,9 @@ A RocketRide image node that sends images to locally-hosted Ollama vision models
 
 Connects to open-source multimodal models (Llama 3.2 Vision, LLaVA, Moondream, MiniCPM-V, Qwen 2.5 VL, or any custom model) served by a local Ollama instance. No API key is required: models run entirely on your own hardware, making the node suitable for privacy-sensitive workloads. It accepts either a single image or a stream of image documents (e.g. from a frame grabber); metadata such as frame number and timestamp is preserved on the `documents` output.
 
-Uses **langchain-openai** (`ChatOpenAI`) against Ollama's OpenAI-compatible `/v1` endpoint. The configured server base URL is normalized to end with `/v1` automatically, and a placeholder API key (`"ollama"`) is sent because Ollama ignores it. Requests run with `temperature: 0`.
+Uses **langchain-openai** (`ChatOpenAI`) against Ollama's OpenAI-compatible `/v1` endpoint, at the server address of the node's Ollama connection (see [Authentication](#authentication)). The address is normalized to end with `/v1` automatically, and a placeholder API key (`"ollama"`) is sent because Ollama ignores it. Requests run with `temperature: 0`.
 
-Each inference attempt is capped by a 30-second hard timeout; a timed-out or retryable failure is retried once with exponential backoff (a fresh HTTP client is created per attempt so a hung request cannot exhaust the connection pool). API errors are translated into actionable user-facing messages (see Troubleshooting).
+The node waits at most 30 seconds for each inference attempt; a timed-out or retryable failure is tried once more after a one-second pause. The 30-second limit ends the wait, not the attempt: the request keeps running in the background, and inside each attempt the OpenAI client library retries a timed-out, refused, rate-limited or server-error request up to twice more, so one attempt can send up to three requests and run well past 30 seconds. Every attempt shares the node's one HTTP client, closed when the pipeline ends. It allows 5 seconds to connect and 30 seconds for each read or write; those limits apply to each network operation, not to a whole request. The client trusts the system's certificate store, keeps no cookies, and ignores proxy settings in the server's environment. API errors are translated into actionable user-facing messages (see Troubleshooting).
 
 ## Lanes
 
@@ -17,34 +17,56 @@ Each inference attempt is capped by a 30-second hard timeout; a timed-out or ret
 | `image`     | `text`      | Analyze a single image, receive text                                           |
 | `documents` | `documents` | Analyze image documents, return text analysis with original metadata preserved |
 
-## Profiles
-
-Default: **Llama 3.2 Vision 11B** (`llama3_2-vision-11b`).
-
-| Profile | Model | Context tokens |
-| ------- | ----- | -------------- |
-| `custom` | _(user-specified)_ | 16,385 |
-| `llama3_2-vision-11b` **(default)** | `llama3.2-vision:11b` | 128,000 |
-| `llama3_2-vision-90b` | `llama3.2-vision:90b` | 128,000 |
-| `llava-7b` | `llava:7b` | 32,768 |
-| `llava-13b` | `llava:13b` | 4,096 |
-| `llava-34b` | `llava:34b` | 4,096 |
-| `moondream` | `moondream` | 2,048 |
-| `minicpm-v` | `minicpm-v` | 8,192 |
-| `qwen2_5vl-3b` | `qwen2.5vl:3b` | 128,000 |
-| `qwen2_5vl-7b` | `qwen2.5vl:7b` | 128,000 |
-
 ## Configuration
 
-Choose a bundled profile for a known Ollama model or `custom` for another multimodal
-model. All profiles expose the server URL and prompts; `custom` also exposes the model
-name, context limit and output limit (4,096 by default). The default server is `http://localhost:11434/v1`.
+Choose a known Ollama model from the **Model** selector, or **Custom model** for another
+multimodal model. Every model exposes the prompts; **Custom model** also
+exposes the model id, context limit and output limit (4,096 by default). The default
+model is **Gemma 4 12B** (`gemma4:12b`, about 8 GB). The server is the node's Ollama
+connection's (see [Authentication](#authentication)).
+
+The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which sends each request on the call's model with the call's output limit. A caller may choose the model and its limits; an LLM may not, through a tool call. Each model a call names must be one the node's connection allows.
+
+### Models
+
+| Model | Model id | Context tokens | Output tokens |
+| ----- | -------- | -------------- | ------------- |
+| Qwen4-35B-A3B | `qwen4:latest` | 1,000,000 | — |
+| Qwen3.8-27B | `qwen3.8:latest` | 256,000 | — |
+| MiniCPM-V 4.6 | `minicpm-v4.6` | 256,000 | — |
+| Gemma 4 12B **(default)** | `gemma4:12b` | 256,000 | — |
+| Gemma 4 31B | `gemma4:31b` | 256,000 | — |
+| Gemma 4 26B A4B | `gemma4:26b` | 256,000 | — |
+| Gemma 4 E4B | `gemma4:e4b` | 128,000 | — |
+| Gemma 4 E2B | `gemma4:e2b` | 128,000 | — |
+| MiniCPM-V 4.5 | `minicpm-v4.5` | 40,000 | — |
+| Llama 4 Scout | `llama4:latest` | 10,000,000 | — |
+| Qwen 2.5 VL 3B | `qwen2.5vl:3b` | 125,000 | — |
+| Qwen 2.5 VL 7B | `qwen2.5vl:7b` | 125,000 | — |
+| Llama 3.2 Vision 11B | `llama3.2-vision:11b` | 128,000 | — |
+| Llama 3.2 Vision 90B | `llama3.2-vision:90b` | 128,000 | — |
+| MiniCPM-V | `minicpm-v` | 32,000 | — |
+| Moondream 2 | `moondream` | 2,048 | — |
+| LLaVA 7B | `llava:7b` | 32,768 | — |
+| LLaVA 13B | `llava:13b` | 4,096 | — |
+| LLaVA 34B | `llava:34b` | 4,096 | — |
+| Custom model | _(user-specified)_ | editable | editable |
+
+The custom context default is 16,385 tokens. Qwen3.8-27B and Qwen4-35B-A3B think before they answer; the node sends
+temperature 0 and a 4,096-token output limit to every model, so give a thinking model a larger output limit through
+**Custom model** if its answers come back short.
+
+Deprecated models: `minicpm-v4.5`, `llama4:latest`, `qwen2.5vl:3b`, `qwen2.5vl:7b`, `llama3.2-vision:11b`,
+`llama3.2-vision:90b`, `minicpm-v`, `moondream`, `llava:7b`, `llava:13b` and `llava:34b`. Newer open models of the same
+size have replaced them. The settings form does not offer them for a new choice. A pipeline that already uses one
+keeps it, and the form shows it marked deprecated. Move such pipelines to a current model, for example `gemma4:12b` in
+place of `llama3.2-vision:11b` or `llava:13b`, or `minicpm-v4.6` in place of `moondream` or `minicpm-v`.
 
 ### Image to text
 
 Raw image bytes arrive in chunks over the AVI protocol, are accumulated, encoded as a
 base64 data URL with the incoming MIME type, and sent to the model with the configured
-analysis prompt. The model's answer is written to the `text` lane.
+**Prompt**. The model's answer is written to the `text` lane.
 
 ### Documents to documents
 
@@ -55,13 +77,22 @@ documents and images with empty content are skipped with a warning; a per-docume
 failure is logged and skipped instead of failing the batch. The original image
 documents do not flow downstream.
 
-### System Instructions and Analysis Prompt
+### System prompt and Prompt
 
-Use **System Instructions** to define the model's role and **Analysis Prompt** for the
-image task. If the analysis prompt is empty, the node uses question text from the
-request; if that is also empty, it uses `Describe this image.`
+Use **System prompt** to define the model's role and **Prompt** for the image task;
+**Prompt** defaults to `Describe this image in detail.` If **Prompt** is empty, the node
+uses the question text from the request; both lanes send the **Prompt** value as that
+question, so when it is also empty the node uses `Describe this image.`
 
 The selected model must already be pulled into Ollama (`ollama pull <model>`).
+
+## Authentication
+
+The node's configuration holds no server address. It reaches the Ollama server its **Ollama** connection names (Settings > Agent Connections > Add connection > Ollama, then name it in the node's settings, for yourself, your team or the workspace), the same connection type the Ollama node takes. The node names its connection in its config (`"connection": "<name>"`), and a run finds that name as the person's own connection, else their home team's, else the workspace's. A run whose name finds no Ollama connection does not start.
+
+The connection holds one field, `serverbase` (**LLM URL**): the server's address, `http://localhost:11434/v1` for a new connection. It also says which models it allows: a call whose model it does not allow is refused before anything is sent. The connection holds no key: a connection whose LLM URL is empty, or holds a user name or password, is refused when the node starts, naming the field. For a server that needs a key, use the OpenAI-Compatible API node with its connection.
+
+A pipeline saved before the address moved to the connection still holds `serverbase` in the node's config; it is refused as an unknown setting. Remove it, and put the address on the node's Ollama connection.
 
 ## Notes
 
@@ -71,7 +102,7 @@ The node maps common API failures to clear messages:
 
 | Symptom                               | Meaning / fix                                                                                     |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| "Cannot connect to Ollama server"     | Ollama is not running, or `serverbase` points to the wrong host/port                              |
+| "Cannot connect to Ollama server"     | Ollama is not running, or the connection's `serverbase` points to the wrong host/port             |
 | "Model '...' is not loaded in Ollama" | Pull the model first: `ollama pull <model>`                                                       |
 | "Too many requests to Ollama"         | Rate limited: wait a moment and retry                                                             |
 | "Ollama returned a server error"      | Check the Ollama server logs                                                                      |
@@ -89,16 +120,18 @@ The node maps common API failures to clear messages:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `image_vision_ollama.profile` | `string` | **Vision Model**<br/>Select the Ollama vision model to use | `"llama3_2-vision-11b"` |
-| `model` | `string` | **Model**<br/>Ollama vision model name |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
-| `vision.prompt` | `string` | **Analysis Prompt**<br/>Describe what you want to analyze or extract from the image |  |
-| `vision.systemPrompt` | `string` | **System Instructions**<br/>Define the model's role and behavior for image analysis |  |
+| `model` | `string (selector)` | **Model**<br/>Select the Ollama vision model to use<br/>One of: `qwen4:latest`, `qwen3.8:latest`, `minicpm-v4.6`, `gemma4:12b`, `gemma4:31b`, `gemma4:26b`, `gemma4:e4b`, `gemma4:e2b`, `minicpm-v4.5`, `llama4:latest`, `qwen2.5vl:3b`, `qwen2.5vl:7b`, `llama3.2-vision:11b`, `llama3.2-vision:90b`, `minicpm-v`, `moondream`, `llava:7b`, `llava:13b`, `llava:34b`, `custom` | `"gemma4:12b"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `16385` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
+| `systemPrompt` | `string` | **System prompt**<br/>Instructions that frame how the model describes images. | `""` |
+| `prompt` | `string` | **Prompt**<br/>The question asked about every image. | `"Describe this image in detail."` |
 
 ## Dependencies
 
 - `langchain-openai`
+- `openai`
+- `httpx`
 - `langchain-core`
 - `langchain`
 

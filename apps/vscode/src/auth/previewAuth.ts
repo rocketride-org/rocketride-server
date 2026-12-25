@@ -34,8 +34,11 @@
 // system browser with a LOOPBACK redirect (the CLI's native client — the
 // registration proven for random-port 127.0.0.1 redirects), exchanged over
 // a throwaway client connection. Nothing is persisted anywhere in the
-// extension; the returned session key travels only down the preview's
-// retained :session lane, and the preview shell keeps it frame-local.
+// extension; the returned session key is kept in memory for its app and the
+// host's identity (appdev/previewSessions.ts) until the preview signs out,
+// the host signs out or changes account, or the panel closes, is handed to
+// the page only through host.preview.session, and the preview shell keeps
+// it frame-local.
 // =============================================================================
 
 import * as http from 'http';
@@ -56,7 +59,7 @@ function callbackPage(ok: boolean, detail?: string): string {
 	const body = ok
 		? 'Return to VS Code — the preview continues automatically. You can close this tab.'
 		: `${esc(detail ?? 'The sign-in did not complete.')} Return to VS Code and try again.`;
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,'Segoe UI',sans-serif;background:#f0efe9;color:#0a0a0a}div{max-width:420px;padding:40px;text-align:center}h1{font-size:22px;margin:0 0 8px}p{font-size:14px;line-height:1.5;color:rgba(10,10,10,0.62)}</style></head><body><div><h1>${title}</h1><p>${body}</p></div>${ok ? '<script>window.close();</script>' : ''}</body></html>`;
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,'Segoe UI',sans-serif;background:#ffffff;color:#0a0a0a}div{max-width:420px;padding:40px;text-align:center}h1{font-size:22px;margin:0 0 8px}p{font-size:14px;line-height:1.5;color:rgba(10,10,10,0.72)}</style></head><body><div><h1>${title}</h1><p>${body}</p></div>${ok ? '<script>window.close();</script>' : ''}</body></html>`;
 }
 
 /**

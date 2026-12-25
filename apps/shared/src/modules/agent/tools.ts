@@ -42,22 +42,143 @@
 // TOOL — one callable surface
 // =============================================================================
 
-/** The defining spec of one tool: contract plus executor. */
-export interface AgentToolSpec {
+/**
+ * What a prepared call is about to do, for the approval list to rate
+ * (`toolkits/approval.ts`). The tool names it before any of its work starts.
+ */
+export interface ToolAct {
+	/**
+	 * The list entry it falls under: a client method as the guide names it
+	 * (`publishApp`, `deploy.setSchedule`), or a tool whose work bypasses the
+	 * client (`delete_file`).
+	 */
+	readonly name: string;
+	/**
+	 * For a client method, its arguments exactly as `run` will pass them: the
+	 * checked client lets an asked method through only with these. For a tool,
+	 * its target. The card is built from them.
+	 */
+	readonly params: readonly unknown[];
+}
+
+/** A call made ready: what it is about to do, and the work itself. */
+export interface ToolStep {
+	/** What it is about to do, when the approval list rates it. Absent: nothing to rate, so the run starts at once. */
+	readonly act?: ToolAct;
+	/** Does the work. The loop calls it at most once, and only after the act (if any) was let through. */
+	run(): Promise<string>;
+}
+
+/**
+ * Thrown by a tool that refuses a call before it changes anything (the user
+ * kept their unsaved changes, the file moved on since it was read). The loop
+ * marks the call unstarted, so the finish rule does not ask for a check.
+ */
+export class RefusedError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'RefusedError';
+	}
+}
+
+/**
+ * The time the user spends answering a question (the unsaved-changes dialog, a consent dialog, an approval
+ * card). While one asked from inside a tool is open (`during`), no running call's time limit runs. Every
+ * question, `during` or `measure`, counts toward `waitedMs`: the time at least one was open, so waits that
+ * overlap count once.
+ */
+export class UserTime {
+	/** How many questions that hold the clocks are open now. */
+	private open = 0;
+	/** How many questions of either kind are open now. */
+	private waiting = 0;
+	/** When `waiting` last went from none to one. */
+	private since = 0;
+	/** The wait time closed so far. */
+	private waited = 0;
+	private readonly listeners = new Set<() => void>();
+
+	/** @param now - The clock, in ms; tests pass their own. */
+	constructor(private readonly now: () => number = () => performance.now()) {}
+
+	/** True while at least one question that holds the clocks is open. */
+	get asking(): boolean {
+		return this.open > 0;
+	}
+
+	/** The time, in ms, at least one question was open, the one open now counted to this moment. */
+	get waitedMs(): number {
+		return Math.round(this.waited + (this.waiting > 0 ? this.now() - this.since : 0));
+	}
+
+	/** Holds the clocks until the question settles, and counts its wait. */
+	async during<T>(question: Promise<T>): Promise<T> {
+		this.change(1);
+		try {
+			return await this.measure(question);
+		} finally {
+			this.change(-1);
+		}
+	}
+
+	/** Counts the question's wait without holding the clocks: a card the loop waits on before any tool runs. */
+	async measure<T>(question: Promise<T>): Promise<T> {
+		if (this.waiting++ === 0) this.since = this.now();
+		try {
+			return await question;
+		} finally {
+			if (--this.waiting === 0) this.waited += this.now() - this.since;
+		}
+	}
+
+	/** Hears each time `asking` turns on or off. */
+	subscribe(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	private change(by: number): void {
+		const was = this.asking;
+		this.open += by;
+		if (was !== this.asking) for (const listener of [...this.listeners]) listener();
+	}
+}
+
+/** What every tool spec has. */
+interface ToolSpecBase {
 	/** Tool name as the LLM calls it. */
 	name: string;
 	/** Tool description shown to the LLM at discovery. */
 	description: string;
 	/** JSON Schema of the arguments object. */
 	parameters: Record<string, unknown>;
-	/** Runs the call; the resolved string is the tool result fed to the LLM. */
-	execute: (args: Record<string, unknown>) => Promise<string>;
+	/** The text the model is shown of a stored result of the call made with `args`, instead of the loop's generic summary. */
+	show?: (result: string, args: Record<string, unknown>) => string;
 }
+
+/**
+ * The defining spec of one tool. Most give `execute`; a tool whose call may need
+ * the user's OK gives `prepare`, which only reads (the call may still be refused)
+ * and returns the act the loop asks about before it calls the step's `run`.
+ */
+export type AgentToolSpec =
+	| (ToolSpecBase & {
+			/** Runs the call; the resolved string is the tool result fed to the LLM. */
+			execute: (args: Record<string, unknown>) => Promise<string>;
+			prepare?: never;
+	  })
+	| (ToolSpecBase & {
+			/** Gets the call ready: its act and its work. Throws when the arguments are wrong. */
+			prepare: (args: Record<string, unknown>) => Promise<ToolStep>;
+			execute?: never;
+	  });
 
 /**
  * One tool as presented to the LLM. A concrete class built from a spec so
  * toolkits can define tools inline while still giving hosts one nominal
- * type to pass around and extend.
+ * type to pass around and extend. It has one way in, `prepare`, so no
+ * tool's work starts except through the loop's approve step; an `execute`
+ * spec prepares to a step with no act.
  */
 export class AgentTool {
 	/** Tool name as the LLM calls it. */
@@ -66,8 +187,10 @@ export class AgentTool {
 	readonly description: string;
 	/** JSON Schema of the arguments object. */
 	readonly parameters: Record<string, unknown>;
-	/** The bound executor. */
-	private readonly executor: AgentToolSpec['execute'];
+	/** The text the model is shown of a stored result; absent, the loop's generic summary. */
+	readonly show?: (result: string, args: Record<string, unknown>) => string;
+	/** The spec's executor, in its two-step form. */
+	private readonly preparer: (args: Record<string, unknown>) => Promise<ToolStep>;
 
 	/**
 	 * Builds a tool from its spec.
@@ -78,18 +201,26 @@ export class AgentTool {
 		this.name = spec.name;
 		this.description = spec.description;
 		this.parameters = spec.parameters;
-		this.executor = spec.execute;
+		this.show = spec.show;
+		this.preparer = spec.execute ? oneStep(spec.execute) : spec.prepare;
 	}
 
 	/**
-	 * Runs the tool.
+	 * Gets one call ready. Only the loop calls it.
 	 *
 	 * @param args - The LLM-supplied arguments object.
-	 * @returns The tool result text fed back to the LLM.
 	 */
-	execute(args: Record<string, unknown>): Promise<string> {
-		return this.executor(args);
+	prepare(args: Record<string, unknown>): Promise<ToolStep> {
+		return this.preparer(args);
 	}
+}
+
+/**
+ * An execute function as a one-step preparer. The work waits for `run()`, so
+ * it happens inside the call's clock.
+ */
+function oneStep(execute: (args: Record<string, unknown>) => Promise<string>): (args: Record<string, unknown>) => Promise<ToolStep> {
+	return async (args) => ({ run: () => execute(args) });
 }
 
 // =============================================================================

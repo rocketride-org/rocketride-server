@@ -17,6 +17,7 @@
 import React, { CSSProperties } from 'react';
 import type { DashboardResponse, DashboardTask, ActivityEvent, DashboardEvent } from '../types';
 import { OverviewGrid } from './OverviewGrid';
+import { isTaskFinished } from './TaskRecordPanel';
 import { getEventDisplay } from './ActivityPanel';
 import type { EventTone } from './ActivityPanel';
 import { formatUptime, formatTime, formatNumber } from 'shell';
@@ -91,7 +92,7 @@ const S = {
 	} as CSSProperties,
 	tickerItem: {
 		whiteSpace: 'nowrap',
-		color: 'var(--rr-text-muted)',
+		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 	tickerHighlight: {
 		color: 'var(--rr-text-primary)',
@@ -200,27 +201,25 @@ const feedColors: Record<EventTone, CSSProperties> = {
  * excluded; their metrics are stale).
  *
  * @param tasks - All dashboard tasks.
- * @returns Aggregate CPU percent, CPU/GPU memory MB, and completion count.
+ * @returns Aggregate CPU percent, CPU memory MB, and completion count.
  */
 function aggregateMetrics(tasks: DashboardTask[]) {
 	let totalCpu = 0;
 	let totalMem = 0;
-	let totalGpu = 0;
 	let totalCompletions = 0;
 
 	// Walk running tasks only; each contributes its current metric snapshot.
 	for (const t of tasks) {
-		if (t.completed) continue;
+		if (isTaskFinished(t)) continue;
 		const m = t.metrics as Record<string, number> | null;
 		if (m) {
 			totalCpu += m.cpu_percent ?? 0;
 			totalMem += m.cpu_memory_mb ?? 0;
-			totalGpu += m.gpu_memory_mb ?? 0;
 		}
 		totalCompletions += t.completedCount ?? 0;
 	}
 
-	return { totalCpu, totalMem, totalGpu, totalCompletions };
+	return { totalCpu, totalMem, totalCompletions };
 }
 
 /**
@@ -284,8 +283,8 @@ export interface IOverviewPanelProps {
 export const OverviewPanel: React.FC<IOverviewPanelProps> = ({ data, events, onRefresh }) => {
 	// Snapshot-derived slices (small arrays; recomputed per poll).
 	const { overview, connections, tasks } = data;
-	const runningTasks = tasks.filter((t) => !t.completed);
-	const completedTasks = tasks.filter((t) => t.completed);
+	const runningTasks = tasks.filter((t) => !isTaskFinished(t));
+	const completedTasks = tasks.filter(isTaskFinished);
 	const agg = aggregateMetrics(tasks);
 	const recentEvents = events.slice(0, 5);
 	const tickerEvents = events.slice(0, 4);
@@ -397,17 +396,6 @@ export const OverviewPanel: React.FC<IOverviewPanelProps> = ({ data, events, onR
 								<div style={{ ...S.resBarFill('var(--rr-accent)'), width: `${Math.min((agg.totalMem / 2048) * 100, 100)}%` }} />
 							</div>
 						</div>
-						{agg.totalGpu > 0 && (
-							<div>
-								<div style={S.resHeader}>
-									<span style={S.resLabel}>GPU Memory</span>
-									<span style={S.resValue}>{agg.totalGpu.toFixed(0)} MB</span>
-								</div>
-								<div style={S.resBarTrack}>
-									<div style={{ ...S.resBarFill('var(--rr-color-info)'), width: `${Math.min((agg.totalGpu / 8192) * 100, 100)}%` }} />
-								</div>
-							</div>
-						)}
 						<div style={S.resDivider}>
 							<div style={S.resHeader}>
 								<span style={S.resLabel}>Completions</span>

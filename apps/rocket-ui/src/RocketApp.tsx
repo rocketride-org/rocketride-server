@@ -32,19 +32,19 @@
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
-import type { IVirtualFileSystem } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
-import { useShellConnection, useAuthUser, useWorkspace, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog } from 'shell';
-import { AgentIcon } from 'shared/tools/agent/AgentIcon';
+import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button, containerIdOf } from 'shell';
+import { LiveAgentMascot } from 'shared/tools/agent/LiveAgentMascot';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
 import { AppsIcon } from 'shared/components/icons/AppsIcon';
 import { createDocs, destroyDocs, getDocs } from './docs';
-import { createWorkspace, getWorkspace, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
+import { createWorkspace, dismissScopeSwitchLoss, documentsBinding, getWorkspace, peekScopeSwitchLoss, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
+import type { ScopeSwitchLoss } from './surfaces/workspace/vfs/workspace';
+import { ScopeLossNotice } from './surfaces/workspace/ScopeLossNotice';
 import { ModeSwitchBlockedError } from 'shared/modules/vfs/commitPolicy';
-import { createProjectVfs } from './surfaces/workspace/projectVfs';
+import { createDocumentsVfs } from './surfaces/workspace/projectVfs';
 import PipelineProvider from './surfaces/pipelines/PipelineProvider';
-import WebviewProvider from './surfaces/pages/WebviewProvider';
 import SidebarProvider from './surfaces/sidebar/SidebarProvider';
 import WorkspaceExplorerProvider from './surfaces/workspace/WorkspaceExplorerProvider';
 import ScmProvider from './surfaces/workspace/ScmProvider';
@@ -54,23 +54,40 @@ import { ToolHostProvider } from 'shared/tools/core';
 import type { BuiltinToolServices } from 'shared/tools/core';
 import { appdevFrames } from './surfaces/preview/session/appdevFrames';
 import HtmlPageProvider from './surfaces/pages/HtmlPageProvider';
-import DesktopProvider from './surfaces/pages/DesktopProvider';
+import { BuilderTour } from './surfaces/tour/BuilderTour';
+import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
+import { rocketAppViewOf } from './rocketAppView';
 import DevToolReadmeProvider from './surfaces/pages/DevToolReadmeProvider';
 import DevToolMount from './surfaces/devtools/DevToolMount';
 import { ToolGlyph } from './surfaces/devtools/ToolGlyph';
 import { useDevToolPins } from './surfaces/devtools/devToolPins';
+import { railModules, SOURCE_CONTROL_MODULE, SOURCE_CONTROL_OFFERED_KEY } from './surfaces/devtools/moduleRail';
 import { CodiconExtensions } from 'shared/components/icons/Codicon';
 import { AgentSession } from 'shared/modules/agent/agent';
-import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
+import { setAgentHost } from 'shared/modules/agent/host';
+import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
+import { createRocketAgentHost, feedApprovalSettings } from './agent/agentHost';
+import { saveDocumentEditor } from './agent/editorControls';
+import { saveUntitledCanvas } from './surfaces/pipelines/canvasDocument';
 import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
 import { registerRocketAppDevOps } from './ops/appdevOps';
+import { ModeSlider } from './surfaces/mode/ModeSlider';
+import { useBuilderLayout, useRocketMode } from './surfaces/mode/rocketMode';
+import { builderStartScreen } from './surfaces/start/BuilderStart';
+import { appPrefsStore } from './surfaces/devtools/devToolPins';
+import { openSessionInGroup, openStartupSession } from './surfaces/startup/startupSession';
+import { BuilderStage, NothingOpen, liftedStyle, useBuilderStage } from './surfaces/mode/builderStage';
+import { isAppDocument } from './surfaces/mode/stagePlace';
 
 // This app IS the cloud host: its `host.*` implementations register once at
 // module scope on the root realm's bus (idempotent across remounts).
 registerRocketHostOps();
 registerRocketFsOps();
 registerRocketAppDevOps();
+
+/** The status bar's centred Coder / Builder switch: one stable element, so the host-chrome slot registers it once. */
+const MODE_SWITCH = <ModeSlider />;
 
 // =============================================================================
 // STYLES
@@ -83,6 +100,8 @@ const styles = {
 		height: '100%',
 		overflow: 'hidden',
 	} as CSSProperties,
+	// Builder's stage: the split layout keeps its box and its editors but is not shown (builderStage.tsx)
+	containerStage: { position: 'relative', isolation: 'isolate', visibility: 'hidden' } as CSSProperties,
 	groupPane: {
 		...commonStyles.columnFill,
 		minWidth: 0,
@@ -99,25 +118,36 @@ const styles = {
 		minWidth: 0,
 		overflow: 'hidden',
 	} as CSSProperties,
+	// the status bar's app slot: the buttons keep their width; the notice and the error give way (statusPendingText)
 	statusPending: {
 		display: 'flex',
 		alignItems: 'center',
-		gap: 10,
+		flex: 1,
+		minWidth: 0,
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 		fontFamily: 'var(--rr-font-family)',
 	} as CSSProperties,
-	statusAction: {
-		background: 'none',
-		border: '1px solid var(--rr-border-color)',
-		borderRadius: 4,
-		color: 'var(--rr-text-primary)',
-		cursor: 'pointer',
-		fontSize: 11.5,
-		padding: '2px 8px',
+	// a 0 width that grows: it takes only what is left, so it never widens the bar's left column or moves the switch
+	statusPendingText: {
+		width: 0,
+		flexGrow: 1,
+		minWidth: 0,
+		overflow: 'hidden',
+		textOverflow: 'ellipsis',
+		whiteSpace: 'nowrap',
 	} as CSSProperties,
+	// Commit all / Discard all: never shrink; a grid, since flexbox gap needs Chrome 84 / Safari 14.1
+	statusPendingActions: {
+		display: 'grid',
+		gridAutoFlow: 'column',
+		columnGap: 10,
+		flexShrink: 0,
+		marginLeft: 10,
+	} as CSSProperties,
+	statusPendingError: { color: 'var(--rr-color-error)', marginLeft: 10 } as CSSProperties,
 	statusError: {
-		color: 'var(--rr-error-color, #d9534f)',
+		color: 'var(--rr-color-error)',
 	} as CSSProperties,
 	welcome: {
 		display: 'flex',
@@ -131,6 +161,13 @@ const styles = {
 		gap: 12,
 	} as CSSProperties,
 };
+
+/**
+ * The sidebar declaration while the developer-id gate stands: empty, and ONE
+ * element for the module's life. AppLayout publishes a sidebar by identity,
+ * so a fresh fragment each render would republish it every render.
+ */
+const GATE_SIDEBAR = <></>;
 
 // =============================================================================
 // MAIN COMPONENT
@@ -148,7 +185,12 @@ const styles = {
 const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	const { client } = useShellConnection();
 	const authUser = useAuthUser();
-	const { loaded, appState, updateAppState, flushWorkspaceNow, activeAppId, settings } = useWorkspace();
+	const { loaded, appState, updateAppState, flushWorkspaceNow, activeAppId, settings, updateSetting } = useWorkspace();
+	// The agent's reporter: real here, inside the shell's TelemetryProvider, and stable for the page's life
+	const report = useReport();
+	// The developer-id gate (SaaS): while the organization has no developer
+	// id, its page is all this app shows (hooks before every early return)
+	const developerGate = useDeveloperIdGate();
 	const [ready, setReady] = useState(false);
 	// Bootstrap failure (createWorkspace / Documents init) — renders in place
 	// of the "Initialising..." placeholder instead of hanging it forever.
@@ -178,6 +220,12 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// changes — drives the commit / discard / stay prompt below.
 	const [modeSwitchBlocked, setModeSwitchBlocked] = useState(false);
 	const [modeSwitchError, setModeSwitchError] = useState<string | null>(null);
+	// The workspace's ACTUAL commit mode, read off the policy after every
+	// change it rules on. Not the setting: "Stay in manual" leaves the setting
+	// at auto while the workspace stays manual. Source Control shows while true.
+	const [manualCommit, setManualCommit] = useState(false);
+	// What the last scope switch could not keep of the unsaved buffers, shown until dismissed (F62)
+	const [scopeLoss, setScopeLoss] = useState<ScopeSwitchLoss | null>(null);
 
 	/**
 	 * Resolves the blocked auto-commit switch: commit or discard everything
@@ -202,6 +250,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		} catch (err) {
 			setModeSwitchError((err as Error).message);
 		}
+		setManualCommit(policy.getMode() === 'manual');
 	}, []);
 
 	// --- Pending-state surface (manual mode) -----------------------------------
@@ -242,21 +291,25 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		}
 	}, []);
 
-	// The status-bar content: silent until something is pending, then it says
-	// what the state means and offers the two ways out.
-	const statusNode = useMemo(() => {
-		if (!ready || pendingCount === 0) return undefined;
-		return (
-			<div style={styles.statusPending}>
-				<span>
-					{pendingCount} uncommitted change{pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.
-				</span>
-				<button style={styles.statusAction} onClick={() => { void commitAllPending(); }}>Commit all</button>
-				<button style={styles.statusAction} onClick={() => setDiscardConfirm(true)}>Discard all</button>
-				{pendingError && <span style={styles.statusError}>{pendingError}</span>}
-			</div>
-		);
-	}, [ready, pendingCount, pendingError, commitAllPending]);
+	// The status-bar app slot: once something is pending, what that state means and the two ways out (the
+	// mode switch is the bar's centre, MODE_SWITCH). The notice and the error carry their whole text in a title.
+	const pendingNotice = `${pendingCount} uncommitted change${pendingCount === 1 ? '' : 's'} — saved to your workspace, not yet committed to the server.`;
+	const statusNode = useMemo(() => (
+		<div style={styles.statusPending}>
+			{ready && pendingCount > 0 && (
+				<>
+					<span style={styles.statusPendingText} title={pendingNotice}>
+						{pendingNotice}
+					</span>
+					<span style={styles.statusPendingActions}>
+						<Button variant="ghost" small onClick={() => { void commitAllPending(); }}>Commit all</Button>
+						<Button variant="ghost" small onClick={() => setDiscardConfirm(true)}>Discard all</Button>
+					</span>
+					{pendingError && <span style={{ ...styles.statusPendingText, ...styles.statusPendingError }} title={pendingError}>{pendingError}</span>}
+				</>
+			)}
+		</div>
+	), [ready, pendingCount, pendingNotice, pendingError, commitAllPending]);
 
 	// --- Initialise workspace + Documents on mount ----------------------------
 
@@ -276,49 +329,21 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		try {
 		const ws = await createWorkspace({ hostAppId: activeAppId, autoCommit: autoCommitRef.current, scope: workspaceScope });
 		if (cancelled) return;
+		// step: what the switches lost and the person has not dismissed, merged (F62). It stays pending
+		// in the workspace module until the notice is dismissed, so a remount or the developer-id gate
+		// in front of the workspace never loses it
+		setScopeLoss(peekScopeSwitchLoss());
+		// step: hand the agent this workspace's view, guides, scaffold, packer and dev sessions
+		// (plus Builder mode's start screen, drawn by an empty conversation)
+		setAgentHost({ ...createRocketAgentHost(client, ws, report), startScreen: builderStartScreen(activeAppId) });
 		// step: restored pending changes refuse auto mode — prompt the user
 		if (ws.pendingBlocksAuto) setModeSwitchBlocked(true);
+		setManualCommit(ws.policy.getMode() === 'manual');
 
-		/**
-		 * Content adapter for pipeline documents: the shared project VFS
-		 * (the staged workspace view's pipelines mount), with the Documents
-		 * singleton's lenient error contract preserved — listing/read
-		 * failures degrade to empty/null, save failures log and surface via
-		 * the save paths that re-save explicitly. Routing through the VIEW
-		 * is what makes staged (uncommitted) pipeline edits visible in tabs
-		 * and keeps tab saves from clobbering staged layers.
-		 */
-		const projectVfs = createProjectVfs(client);
-		const vfs: IVirtualFileSystem = {
-			list: async (dir: string) => {
-				try {
-					return await projectVfs.list(dir);
-				} catch {
-					return [];
-				}
-			},
-			read: async (uri: string) => {
-				try {
-					return await projectVfs.read(uri);
-				} catch {
-					return null;
-				}
-			},
-			write: async (uri: string, content: unknown) => {
-				if (!content) return;
-				try {
-					await projectVfs.write(uri, content);
-				} catch (err) {
-					console.error('[RocketApp] Failed to save:', err);
-				}
-			},
-			rename: (oldPath: string, newPath: string) => projectVfs.rename(oldPath, newPath),
-			delete: (path: string) => projectVfs.delete(path),
-			mkdir: (path: string) => projectVfs.mkdir(path),
-		};
+		const vfs = createDocumentsVfs(client);
 
 		// Create the instance — both App and Sidebar will use it
-		const docs = createDocs(vfs, { appState, updateAppState, flushNow: flushWorkspaceNow });
+		const docs = createDocs(vfs, documentsBinding(workspaceScope, { appState, updateAppState, flushNow: flushWorkspaceNow }));
 
 		// step: RESTORE-TIME DISCARD POLICY — a pure ALLOWLIST of this host's
 		// LIVE document vocabulary; any restored tab outside it is discarded.
@@ -327,35 +352,27 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// strictly better than a permanent "No content" pane, and this pass is
 		// what lets persisted-state compat retire on a schedule.
 		{
-			const LIVE_PREFIXES = ['tool:', 'toolreadme:', 'file:', 'diff:', 'intro:', 'html:', 'webview:', 'pipeline:'];
+			const LIVE_PREFIXES = ['tool:', 'toolreadme:', 'file:', 'diff:', 'intro:', 'html:', 'pipeline:'];
 			const state = docs.getState();
 			for (const editor of Object.values(state.editors)) {
 				const uri = editor?.documentUri;
 				if (!uri) continue;
-				// Live bare forms: the desktop page, and plain VFS paths (the
-				// pipeline editor's content documents — path-shaped, no scheme).
+				// Live bare forms: plain VFS paths (the pipeline editor's
+				// content documents — path-shaped, no scheme).
 				const live = /^[a-z][a-zA-Z]*:/.test(uri)
 					? LIVE_PREFIXES.some((p) => uri.startsWith(p))
-					: uri === 'desktop' || uri.includes('/') || uri.includes('.');
-				// The agent is gated off: its restored tabs would hang on "Loading"
-				// (tool:) or point at an Agent tab that no longer exists (intro:).
-				const hiddenAgent = !AGENT_ENABLED && (uri === 'tool:agent' || uri.startsWith('tool:agent/') || uri === 'intro:agent');
-				if (!live || hiddenAgent) docs.discardDocument(uri);
+					: uri.includes('/') || uri.includes('.');
+				if (!live) docs.discardDocument(uri);
 			}
 		}
 
-		// step: an empty restored workspace opens straight into a fresh Agent
-		// conversation — the startup surface. Only when NO tabs were restored:
-		// an existing session's tabs come back exactly as left.
-		const restored = docs.getState();
-		if (AGENT_ENABLED && Object.keys(restored.editors).length === 0) {
-			const session = AgentSession.newSession();
-			docs.openStaticDocument(`tool:agent/${session.sessionId}`, session.title);
-		}
+		// step: STARTUP SESSION — "no session exists" opens a fresh Agent conversation (the start screen in
+		// Builder mode); see openStartupSession for the rule in each mode
+		if (!(await openStartupSession(docs, appPrefsStore(activeAppId), () => AgentSession.newSession(), () => cancelled))) return;
 
 		setReady(true);
 		} catch (err) {
-			console.error('[RocketApp] bootstrap failed:', err);
+			console.log('[RocketApp] bootstrap failed:', err);
 			if (!cancelled) setBootError(err instanceof Error ? err.message : String(err));
 		}
 		})();
@@ -368,21 +385,29 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		// workspaceScopeKey (not the scope object) keys the rebuild: the
 		// bootstrap must re-run only when the scope MATERIALLY changes.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [client, loaded, activeAppId, workspaceScopeKey]);
+	}, [client, loaded, activeAppId, workspaceScopeKey, report]);
 
 	// --- Setting changes flow to the policy (the single mode owner) -----------
 
 	useEffect(() => {
 		if (!ready) return;
+		const { policy } = getWorkspace();
 		try {
-			getWorkspace().policy.setMode(settingAutoCommit);
+			policy.setMode(settingAutoCommit);
 			setModeSwitchBlocked(false);
 		} catch (err) {
 			// step: pending changes block manual -> auto; the prompt decides
 			if (err instanceof ModeSwitchBlockedError) setModeSwitchBlocked(true);
 			else throw err;
+		} finally {
+			// step: whatever the policy ruled is the workspace's mode, a refused switch included
+			setManualCommit(policy.getMode() === 'manual');
 		}
 	}, [settingAutoCommit, ready]);
+
+	// --- Setting changes flow to the agent's approvals ------------------------
+
+	useEffect(() => feedApprovalSettings(settings, updateSetting), [settings, updateSetting]);
 
 	// --- Sign-out -------------------------------------------------------------
 	// Logout is handled entirely by the shell, in-place: handleLogout switches the
@@ -404,47 +429,80 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	const explorerNode = useMemo(() => <WorkspaceExplorerProvider />, []);
 	const scmNode = useMemo(() => <ScmProvider />, []);
 
-	// The workbench rail containers, VS Code's order: Explorer first, then
-	// Source Control, then this platform's modes. Agent carries isDefault
-	// (Apps does while AGENT_ENABLED is off) —
-	// rail POSITION and startup view are independent. The four mode
-	// containers are deliberately WITHOUT content: they share the one
-	// SidebarProvider node above, which mirrors the rail's selection through
-	// useSidebarActiveView(), so there is exactly one data owner behind the
-	// rail (one task monitor, one store scan) exactly as before. Icons are
-	// VS Code's own (codicons) wherever an exact analogue exists; Agent
-	// gets its own animated robot glyph — VS Code has no agent concept to
-	// borrow from.
-	// Pinned dev tools ride the SAME rail/strip as the built-in modes: one
-	// container per pin (sharing the SidebarProvider node, which mounts the
-	// tool's devToolSidebar behind its id), plus the Dev Tools catalog. The
-	// persisted strip order (drag-reorder in classic mode) ranks the tool
-	// containers here too, so the three chromes agree on one order.
-	const { pinnedTools, tabOrder } = useDevToolPins();
+	// The workbench rail containers: one per module the module list names, in
+	// its order (shell workspace/devToolPins), and nothing else decides either.
+	// The Agent carries isDefault: it is the startup module wherever it sits.
+	// The mode containers are deliberately WITHOUT content: they share the
+	// one SidebarProvider node above, which mirrors the rail's selection
+	// through useSidebarActiveView(), so there is exactly one data owner
+	// behind the rail (one task monitor, one store scan). Icons are VS Code's
+	// own (codicons) wherever an exact analogue exists; Agent gets its own
+	// animated robot glyph — VS Code has no agent concept to borrow from.
+	// Pinned dev tools ride the SAME rail: one container per catalog module
+	// the manifest can load (sharing the SidebarProvider node, which mounts
+	// the tool's devToolSidebar behind its id); one it cannot load this
+	// session waits in the list and draws nothing.
+	const { pinnedTools, list: moduleList, save: saveModules, offer: offerModuleOnce } = useDevToolPins();
+	// Builder mode changes the SIDEBAR only: it declares the Agent and
+	// Pipelines containers, whatever Coder mode's module list holds (either
+	// removed from it included). The document area is the same in both modes, so
+	// switching closes nothing and remounts nothing, and it writes nothing:
+	// the stored list, its order and the stored selection are untouched, so
+	// Coder mode returns with every module in place.
+	const { mode, ready: modeReady } = useRocketMode();
+	const builder = mode === 'builder';
+	// No views declared draws the shell's one-column sidebar, which SidebarProvider then fills itself
+	const stageLayout = useBuilderLayout();
+	// Coder mode saves the list as read once the workspace file has loaded
+	// (the mode shares its partition, so it is ready then): an empty or absent
+	// list becomes the default, a stored one gains Files or Modules if it
+	// lacks them.
+	useEffect(() => {
+		if (modeReady && !builder) saveModules();
+	}, [modeReady, builder, saveModules]);
+	// Source Control joins the list at the end the first time manual-commit
+	// mode shows it (once: a removal afterwards sticks)
+	useEffect(() => {
+		if (modeReady && !builder && manualCommit) offerModuleOnce(SOURCE_CONTROL_MODULE, SOURCE_CONTROL_OFFERED_KEY);
+	}, [modeReady, builder, manualCommit, offerModuleOnce]);
 	const sidebarViews = useMemo<SidebarViewContainer[]>(() => {
-		const rank = new Map(tabOrder.map((id, i) => [id, i]));
-		const toolViews = pinnedTools
-			.slice()
-			.sort((a, b) => (rank.get(`tool:${a.id}`) ?? Number.MAX_SAFE_INTEGER) - (rank.get(`tool:${b.id}`) ?? Number.MAX_SAFE_INTEGER))
-			.map((t): SidebarViewContainer => ({ id: `tool:${t.id}`, title: t.name, icon: <ToolGlyph iconUrl={t.iconUrl} size={20} /> }));
-		return [
-			{ id: 'explorer', title: 'Explorer', icon: <CodiconFiles size={20} />, content: explorerNode },
-			{ id: 'scm', title: 'Source Control', icon: <CodiconSourceControl size={20} />, content: scmNode, ...(pendingCount > 0 ? { badge: pendingCount } : {}) },
-			...(AGENT_ENABLED ? [{ id: 'agent', title: 'Agent', icon: <AgentIcon size={20} />, isDefault: true }] : []),
-			{ id: 'apps', title: 'Apps', icon: <AppsIcon size={20} />, ...(AGENT_ENABLED ? {} : { isDefault: true }) },
-			{ id: 'nodes', title: 'Nodes', icon: <CodiconCircuitBoard size={20} /> },
-			{ id: 'pipelines', title: 'Pipelines', icon: <CodiconTypeHierarchy size={20} /> },
-			...toolViews,
-			{ id: 'toolStore', title: 'Dev Tools', icon: <CodiconExtensions size={20} /> },
-		];
-	}, [explorerNode, scmNode, pendingCount, pinnedTools, tabOrder]);
+		// The Agent's icon is the live mascot: it follows the agent-status store itself, so the rail never
+		// redraws it to change state. zoom 1.35 draws the planet ~27px (the ring tips spill into the button's
+		// padding) inside the same 20px slot as its neighbours, so the layout does not change. The first glyph
+		// mounted announces the agent's state; the title is the tour's selector
+		const agentView: SidebarViewContainer = { id: 'agent', title: 'Agent', icon: <LiveAgentMascot size={20} zoom={1.35} />, isDefault: true };
+		const containers = new Map<string, SidebarViewContainer>([
+			['explorer', { id: 'explorer', title: 'Explorer', icon: <CodiconFiles size={20} />, content: explorerNode }],
+			['scm', { id: 'scm', title: 'Source Control', icon: <CodiconSourceControl size={20} />, content: scmNode, ...(pendingCount > 0 ? { badge: pendingCount } : {}) }],
+			['agent', agentView],
+			['apps', { id: 'apps', title: 'Apps', icon: <AppsIcon size={20} /> }],
+			['nodes', { id: 'nodes', title: 'Nodes', icon: <CodiconCircuitBoard size={20} /> }],
+			['pipelines', { id: 'pipelines', title: 'Pipelines', icon: <CodiconTypeHierarchy size={20} /> }],
+			['toolStore', { id: 'toolStore', title: 'Modules', icon: <CodiconExtensions size={20} /> }],
+			...pinnedTools.map((t): [string, SidebarViewContainer] => [`tool:${t.id}`, { id: `tool:${t.id}`, title: t.name, icon: <ToolGlyph iconUrl={t.iconUrl} size={20} /> }]),
+		]);
+		// The listed modules a setting does not hide, in the list's order (Builder
+		// mode: the Agent and Pipelines); an entry with no container here
+		// (another host's) draws nothing
+		return railModules(moduleList, { manualCommit, builder })
+			.map((pinId) => containers.get(containerIdOf(pinId)))
+			.filter((view): view is SidebarViewContainer => view !== undefined);
+	}, [explorerNode, scmNode, pendingCount, pinnedTools, builder, moduleList, manualCommit]);
 
 	// The layout declaration: VS Code-style chrome (activity rail + panel) +
 	// status bar. The sidebar only mounts once Documents is ready —
 	// SidebarProvider shares the singleton with the editor surface. Below the
 	// compact breakpoint the shell renders the classic drawer regardless of
 	// mode, where SidebarProvider falls back to its own tab strip.
-	if (!ready) {
+	// The account loading, or no developer id (SaaS): the gate's element and
+	// the status bar, nothing else (the guided tour stays closed: it lives in
+	// the workspace branch). The empty sidebar declaration keeps the shell's
+	// sidebar frame, whose footer is the account menu: a member who cannot
+	// register still signs out or switches organization from there
+	// The mode is part of being ready: the rail is drawn once, as the stored mode names it
+	const appView = rocketAppViewOf(developerGate !== null, ready && modeReady);
+	if (appView === 'gate') return <AppLayout sidebar={GATE_SIDEBAR} showStatus>{developerGate}</AppLayout>;
+	if (appView === 'initialising') {
 		return (
 			<AppLayout showStatus>
 				<div style={styles.welcome}>
@@ -454,8 +512,18 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		);
 	}
 	return (
-		<AppLayout sidebar={sidebar} sidebarMode="vscode" sidebarViews={sidebarViews} showStatus status={statusNode}>
+		<AppLayout sidebar={sidebar} sidebarMode="vscode" {...(stageLayout ? {} : { sidebarViews })} showStatus status={statusNode} statusCenter={MODE_SWITCH}>
 			<RocketAppReady docs={getDocs()!} />
+			{/* First visit: the guided tour of this app (nothing once it has been seen) */}
+			<BuilderTour />
+			<ScopeLossNotice
+				loss={scopeLoss}
+				onDismiss={(shown) => {
+					// step: only what the notice showed is done with; a loss reported meanwhile shows next
+					dismissScopeSwitchLoss(shown);
+					setScopeLoss(peekScopeSwitchLoss());
+				}}
+			/>
 			{discardConfirm && (
 				<ConfirmDialog
 					title="Discard all pending changes"
@@ -488,16 +556,39 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
  */
 const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs }) => {
 	const state = docs.useStore();
+	// Builder hides the Explorer, so its empty pane points at a new Agent session instead
+	const builderMode = useRocketMode().mode === 'builder';
+	const stageOn = useBuilderLayout();
+	const editorsRoot = useRef<HTMLDivElement>(null);
+	const stage = useBuilderStage(docs, state, stageOn, editorsRoot);
+
+	/** Opens a fresh Agent conversation in an empty pane's group: in Builder mode its empty view is the start screen. */
+	const openNewSession = useCallback((groupId: string) => openSessionInGroup(docs, groupId, () => AgentSession.newSession()), [docs]);
 
 	// --- Ctrl+S handler -------------------------------------------------------
 
 	useEffect(() => {
 		/**
 		 * Listens for the shell's tab:save custom event and saves the active
-		 * document. Documents resolves "active" at call time, so there is no
-		 * stale state to close over.
+		 * document. Reads state at call time, so there is no stale state to
+		 * close over.
 		 */
-		const handler = () => { void docs.saveActiveDocument(); };
+		const handler = () => {
+			const s = docs.getState();
+			const group = s.groups[s.activeGroupId];
+			const editorId = group?.editorIds[group.activeEditorIndex];
+			const uri = editorId ? s.editors[editorId]?.documentUri : undefined;
+			if (!uri) return;
+			// step: an untitled pipeline has no file yet: its canvas opens Save As
+			if (saveUntitledCanvas(uri)) return;
+			// step: the active document's editor saves itself, at the version it loaded, and shows its
+			// own failure. Anything else is Documents' own save
+			const saving = saveDocumentEditor(getWorkspace().view, uri) ?? docs.saveActiveDocument();
+			// step: a save the user dropped while it waited its turn is their own doing, not a failure
+			saving.catch((err: unknown) => {
+				if (!(err instanceof SaveDroppedError)) console.log(`[RocketApp] Saving ${uri} failed:`, err);
+			});
+		};
 		window.addEventListener('tab:save', handler);
 		return () => window.removeEventListener('tab:save', handler);
 	}, []);
@@ -505,6 +596,8 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	// --- Split keyboard shortcuts ---------------------------------------------
 
 	useEffect(() => {
+		// The stage shows no splits, so it makes none
+		if (stageOn) return;
 		/**
 		 * Handles split keyboard shortcuts:
 		 *   Ctrl+\        — split right with current document
@@ -520,7 +613,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 		};
 		window.addEventListener('keydown', handler);
 		return () => window.removeEventListener('keydown', handler);
-	}, []);
+	}, [stageOn]);
 
 	// --- Derived state --------------------------------------------------------
 
@@ -530,7 +623,8 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	// --- Render editor groups layout ------------------------------------------
 
 	return (
-		<div style={styles.container}>
+		<div ref={editorsRoot} data-rr-tour="editors" style={stageOn ? { ...styles.container, ...styles.containerStage } : styles.container}>
+			{stageOn && <BuilderStage stage={stage} onNewSession={() => openNewSession(state.activeGroupId)} />}
 			<DocSplitLayout
 				docs={docs}
 				renderPane={(groupId: string) => {
@@ -538,7 +632,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 					if (!group) return null;
 
 					return (
-						<div style={styles.groupPane} onClick={() => docs.setActiveGroup(groupId)}>
+						<div style={styles.groupPane} onClick={stageOn ? undefined : () => docs.setActiveGroup(groupId)}>
 							{/* Tab bar for this group */}
 							<DocTabs docs={docs} groupId={groupId} isActive={state.activeGroupId === groupId} canClose={canCloseGroups} onSplit={(gid, dir) => docs.splitGroupWithDocument(gid, dir)} onCloseGroup={(gid) => { void docs.requestCloseGroup(gid); }} />
 
@@ -548,19 +642,29 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 							    when its tab is closed. */}
 							<div style={styles.content}>
 								{group.editorIds.length === 0 ? (
-									<div style={styles.welcome}>
-										<div style={{ fontSize: 16, fontWeight: 600 }}>Rocket Builder</div>
-										<div>Open a project from the Explorer or create a new one to get started.</div>
-									</div>
+									builderMode ? (
+										<NothingOpen onNewSession={() => openNewSession(groupId)} />
+									) : (
+										<div style={styles.welcome}>
+											<div style={{ fontSize: 16, fontWeight: 600 }}>RocketRide</div>
+											<div>Open a project from the Explorer or create a new one to get started.</div>
+										</div>
+									)
 								) : (
 									group.editorIds.map((editorId, idx) => {
 										const editor = state.editors[editorId];
 										if (!editor) return null;
 										const isActive = idx === group.activeEditorIndex;
+										const lifted = stage.lift[editorId];
+										// On the stage a press or the keyboard makes its editor the active one, as a press on its tab does in Coder
+										const activate = lifted && !(isActive && state.activeGroupId === groupId) ? () => docs.setActiveEditor(groupId, idx) : undefined;
 										return (
 											<div
 												key={editorId}
-												style={{
+												data-rr-editor={editorId}
+												onMouseDownCapture={activate}
+												onFocusCapture={activate}
+												style={lifted ? liftedStyle(lifted, editorId === stage.pick.beside?.id) : {
 													display: isActive ? 'flex' : 'none',
 													flex: 1,
 													minHeight: 0,
@@ -571,6 +675,9 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 													// clips off-screen.
 													minWidth: 0,
 													flexDirection: 'column',
+													// Off the stage a canvas would still show the parts of it that set their own visibility. An app keeps
+													// its layout: the agent may be reading it
+													...(stageOn && !isAppDocument(editor.documentUri) ? { contentVisibility: 'hidden' } : {}),
 												}}
 											>
 												<GroupEditorPane uri={editor.documentUri} editorId={editorId} />
@@ -691,8 +798,6 @@ const RocketEditorContent: React.FC<{
 	const handleProjectContentChanged = useCallback((updatedPipeline: any) => onContentChanged(uri, updatedPipeline), [onContentChanged, uri]);
 
 	// Static document routes — not backed by VFS.
-	// The shared desktop page (shell's DesktopView) as a document tab.
-	if (uri === 'desktop') return <DesktopProvider />;
 	// Static HTML content pages — the framework's generic loader. 'intro:'
 	// is the builtin tools' catalog-resolved page key; 'html:' carries its
 	// own content.
@@ -703,9 +808,6 @@ const RocketEditorContent: React.FC<{
 	// tool opened it through DevToolProps.documents).
 	{
 		const tool = parseToolDocUri(uri);
-		// The agent is gated off: anything that still opens tool:agent… gets a
-		// plain message instead of a DevToolMount stuck on "Loading agent…".
-		if (tool && !AGENT_ENABLED && tool.appId === 'agent') return <div style={styles.welcome}>The Agent isn't available yet.</div>;
 		if (tool) return renderToolDocument(tool.appId, tool.docKey || undefined);
 	}
 	// A dev tool's details page (README + Install/Remove).
@@ -714,7 +816,6 @@ const RocketEditorContent: React.FC<{
 	if (uri.startsWith('file:')) return <FileProvider path={uri.slice('file:'.length)} />;
 	// Source Control's unified diff of one pending change.
 	if (uri.startsWith('diff:')) return <DiffProvider path={uri.slice('diff:'.length)} />;
-	if (uri.startsWith('webview:')) return <WebviewProvider uri={uri} />;
 
 	// Content is the pipeline object directly — no parsing needed
 	const pipeline = content as any;

@@ -37,14 +37,17 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from ai.common.child_environment import child_environment
 from hosting import is_shared_host
+
+if TYPE_CHECKING:
+    from rocketlib.process import ProcessApi
 
 try:
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
@@ -52,6 +55,33 @@ try:
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
     from mcp_tools_list import fetch_all_tool_entries
+
+
+#: What a server that stopped before it answered is told of its environment: it inherits none of the engine's
+#: variables (no ROCKETRIDE_* either), so a variable it needs, a RocketRide server's ROCKETRIDE_URI and key
+#: included, is set in the node's MCP server connection. Nothing the server printed is quoted: its stderr goes to the
+#: null device (McpStdioClient.start), and a quote of a process's own output is only as safe as the masking it passes
+ENV_SETTING_HINT = (
+    "Set any variable it needs in the MCP server connection's Environment variables "
+    '(ROCKETRIDE_URI and ROCKETRIDE_APIKEY for the RocketRide server).'
+)
+
+
+def _exit_message(req_id: Optional[int], code: Optional[int], *, sending: bool = False) -> str:
+    """
+    The error for a server that exited before answering, or before a message could be sent to it.
+
+    It says when, the exit code when the server has one, and where a variable it needs goes; nothing the server
+    printed.
+
+    Args:
+        req_id: The request's id, or None for a notification.
+        code: The server's exit code, or None while it still runs.
+        sending: The server went before a message could be sent, not while one waited for its answer.
+    """
+    when = f'before a message could be sent (id={req_id})' if sending else f'while waiting for response (id={req_id})'
+    exited = f' with code {code}' if code is not None else ''
+    return f'MCP server exited {when}{exited}. {ENV_SETTING_HINT}'
 
 
 class McpProtocolError(RuntimeError):
@@ -70,6 +100,7 @@ class McpStdioClient:
     def __init__(
         self,
         *,
+        process: ProcessApi,
         command: str,
         args: List[str],
         env: Optional[Dict[str, str]] = None,
@@ -79,7 +110,8 @@ class McpStdioClient:
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
     ) -> None:
-        """Create an MCP stdio client."""
+        """Create an MCP stdio client; ``process`` is the node's ``self.process``, which starts the server."""
+        self._process = process
         self._command = command
         self._args = list(args)
         self._env = env
@@ -88,7 +120,7 @@ class McpStdioClient:
         self._protocol_version = protocol_version
         self._client_info = {'name': client_name, 'version': client_version}
 
-        self._proc: subprocess.Popen[str] | None = None
+        self._proc: subprocess.Popen[str] | None = None  # noqa: TID251 - annotation only; started by self._process.popen
         self._next_id = 1
         # One request in flight at a time: responses are matched by id but read
         # line-by-line by whichever thread is receiving, and a foreign id is
@@ -101,23 +133,29 @@ class McpStdioClient:
 
         # A task that shares the engine's host gets --shared-host (see the
         # hosting module). There, pipelines must not launch processes in the
-        # engine's container. The engine also refuses these pipelines before
-        # launch; this is the second layer.
+        # engine's container. The transport is the node's MCP server
+        # connection's, which the server does not read before launch: this is
+        # the refusal, before any process is started.
         if is_shared_host():
             raise RuntimeError(
-                'The stdio MCP transport is not available on RocketRide Cloud. Use streamable-http or sse.'
+                'The stdio MCP transport is not available on RocketRide Cloud. Use an MCP server connection whose '
+                'transport is Streamable HTTP or the legacy HTTP+SSE.'
             )
 
-        env = dict(os.environ)
-        env['PYTHONUNBUFFERED'] = '1'
-        if self._env:
-            env.update({k: str(v) for k, v in self._env.items()})
+        # The server inherits nothing else from the engine: the OS basics it needs to
+        # start (child_environment, no ROCKETRIDE_* name), then the connection's
+        # environment variables, which win (a variable the server needs, AWS_PROFILE
+        # or ROCKETRIDE_URI say, goes in the connection)
+        env = child_environment(self._env)
 
-        self._proc = subprocess.Popen(
+        # Its stderr goes to the null device: nothing reads it, so nothing can wait on it, and a server that writes
+        # a great deal neither blocks on a full pipe nor fills a disk. An error names where a variable goes and the
+        # exit code, never what the server printed (_exit_message)
+        self._proc = self._process.popen(
             [self._command, *self._args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding='utf-8',
             bufsize=1,
@@ -179,11 +217,6 @@ class McpStdioClient:
                     proc.stdout.close()
             except Exception:
                 pass
-            try:
-                if proc.stderr:
-                    proc.stderr.close()
-            except Exception:
-                pass
 
     def list_tools(self) -> List[McpToolDef]:
         tools = fetch_all_tool_entries(self._request, error_cls=McpProtocolError)
@@ -239,8 +272,19 @@ class McpStdioClient:
         if proc is None or proc.stdin is None:
             raise RuntimeError('MCP stdio client not started')
         line = json.dumps(msg, ensure_ascii=False)
-        proc.stdin.write(line + '\n')
-        proc.stdin.flush()
+        try:
+            proc.stdin.write(line + '\n')
+            proc.stdin.flush()
+        except OSError:
+            # The server closed its stdin, as a server that stopped at start does (a missing variable, before the
+            # initialize request is written): the same error as an exit while waiting
+            raise RuntimeError(_exit_message(msg.get('id'), self._exit_code(proc), sending=True)) from None
+
+    @staticmethod
+    def _exit_code(proc: Any) -> Optional[int]:  # noqa: ANN401
+        """The server's exit code, or None while it still runs (or for a process that cannot say)."""
+        poll = getattr(proc, 'poll', None)
+        return poll() if poll is not None else None
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         proc = self._proc
@@ -255,14 +299,9 @@ class McpStdioClient:
 
             line = proc.stdout.readline()
             if not line:
-                # Process ended or stdout closed. Include stderr tail if available.
-                err = ''
-                try:
-                    if proc.stderr:
-                        err = proc.stderr.read() or ''
-                except Exception:
-                    err = ''
-                raise RuntimeError(f'MCP server exited while waiting for response (id={req_id}). stderr={err!r}')
+                # Process ended or stdout closed. The commonest cause is a variable the server needs and does not
+                # have (rocketride_mcp stops on a missing ROCKETRIDE_URI), so the error names where it goes
+                raise RuntimeError(_exit_message(req_id, self._exit_code(proc)))
 
             line = line.strip()
             if not line:

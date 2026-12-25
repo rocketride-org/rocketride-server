@@ -1,6 +1,8 @@
 {
 	"title": "OneDrive",
-	"protocol": "tool_onedrive://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_onedrive://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -9,26 +11,16 @@
 	"prefix": "onedrive",
 	"icon": "onedrive.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/onedrive",
-	"description": ["Exposes Microsoft OneDrive operations as agent tools.", "List and search files and folders, read metadata, download and upload content, create folders, copy/move/rename items, trash and restore, and manage sharing (links and permission grants) on the acting user's OneDrive via the Microsoft Graph drive API.", "Anonymous sharing links, invites to non-individual recipients, and permanent delete, are gated behind explicit config flags. Authenticates via an Entra app (client credentials) or user OAuth."],
-	"tile": ["OneDrive (${parameters.onedrive.access})"],
+	"description": ["Exposes Microsoft OneDrive operations as agent tools.", "List and search files and folders, read metadata, download and upload content, create folders, copy/move/rename items, trash and restore, and manage sharing (links and permission grants) on the acting user's OneDrive via the Microsoft Graph drive API.", "Anonymous sharing links, invites to non-individual recipients, and permanent delete, are gated behind explicit config flags. Signs in with a Microsoft 365 connection: as the person who signed in, or as an Entra app for the user the connection names."],
+	"tile": ["OneDrive (${parameters.onedrive.onedriveAccess})"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "OneDrive",
-				"authType": "service",
-				"tenantId": "",
-				"clientId": "",
-				"clientSecret": "",
-				"userPrincipalName": "",
-				"userToken": "",
-				"access": "write"
-			}
-		}
-	},
-	"fields": {
-		"onedrive.access": {
+	//
+	// Optional:
+	//		Local property definitions. The node holds no credential: it signs in
+	//		with its Microsoft 365 connection (core/services.common.microsoft.json).
+	//
+	"propertyDefinitions": {
+		"onedrive.onedriveAccess": {
 			"type": "string",
 			"title": "Access level",
 			"description": "Graph scopes to request. readonly: list, search, read metadata, and download only. write: full read/write (upload, create folders, copy/move/rename, trash/restore, and sharing).",
@@ -51,11 +43,23 @@
 			"default": false
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "OneDrive",
-			"properties": ["type", "microsoft.authType", "onedrive.access", "onedrive.allowPublicSharing", "onedrive.allowHardDelete"]
-		}
-	]
+	"properties": ["type", "onedrive.onedriveAccess", "onedrive.allowPublicSharing", "onedrive.allowHardDelete"],
+	//
+	// Required:
+	//		The node's Microsoft 365 connection (core/services.common.microsoft.json),
+	//		in either mode: a person's sign-in (the node calls Graph as /me), or
+	//		an app registration with the user it acts for (/users/<upn>).
+	//		beginGlobal reads it with self.server.credentials('microsoft') and
+	//		branches on its credentialMode. What the connection allows of
+	//		onedriveAccess is held by the connection; a node whose level it does
+	//		not allow is refused when the pipeline starts, in either mode.
+	//
+	"credentials": {
+		"type": "microsoft",
+		"label": "Microsoft 365",
+		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word), one of two ways: as the Microsoft account that signed in (the server keeps the sign-in fresh, and a node is handed a short-lived token alone), or as an app registered in a Microsoft Entra tenant, with a client secret, for the one user the connection names (the app's application permissions, with admin consent, reach every user of its tenant; the connection holds a node to that user). Either way, with the accesses the connection lists.",
+		"properties": ["microsoft.credentialMode"],
+		"scopes": [{ "field": "onedriveAccess", "title": "OneDrive access" }],
+		"credentialModes": ["user", "app"]
+	}
 }

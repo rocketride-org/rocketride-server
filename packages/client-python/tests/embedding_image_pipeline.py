@@ -9,7 +9,7 @@ Usage:
     from embedding_image_pipeline import get_embedding_image_pipeline
 
     pipeline = get_embedding_image_pipeline()
-    result = await client.use(pipeline=pipeline, token='E2E-EMBEDDING-IMAGE')
+    result = await client.use(pipeline=pipeline)
     # Send a document with page_content = base64 image (e.g. data:image/png;base64,...)
 """
 
@@ -24,21 +24,22 @@ def get_embedding_image_pipeline() -> Dict[str, Any]:
     Client should send JSON body with documents containing page_content as base64 image.
     """
     return {
+        'schema': 2,
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             },
             {
                 'id': 'embedding_image_1',
-                'provider': 'embedding_image',
+                'provider': 'rocketride.embedding_image',
                 'config': {'profile': 'openai-patch16'},
                 'input': [{'lane': 'documents', 'from': 'webhook_1'}],
             },
             {
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {'lanes': []},
                 'input': [{'lane': 'documents', 'from': 'embedding_image_1'}],
             },

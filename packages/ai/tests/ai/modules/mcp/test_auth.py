@@ -91,13 +91,13 @@ def test_user_api_keys_are_never_audience_checked(monkeypatch):
     assert auth.authorize(scope_with('rr_abc123'), bind_host='0.0.0.0') is None
 
 
-@pytest.mark.parametrize('credential', ['tk_operator_token', 'pk_public_token', 'cd_pkce_code'])
+@pytest.mark.parametrize('credential', ['cd_pkce_code'])
 @pytest.mark.parametrize('bind_host', ['localhost', '0.0.0.0'])
-def test_task_scoped_keys_are_rejected(monkeypatch, credential, bind_host):
-    """tk_/pk_ are locked to a single task and cd_ is an exchange code — none
-    identifies an MCP caller. The upstream authenticator scopes permissions
-    but not routes, and several tools never consult engine permissions, so the
-    reject must happen at this boundary — on every bind, audience or not.
+def test_exchange_codes_are_rejected(monkeypatch, credential, bind_host):
+    """cd_ is an exchange code — it never identifies an MCP caller. The
+    upstream authenticator scopes permissions but not routes, and several
+    tools never consult engine permissions, so the reject must happen at
+    this boundary — on every bind, audience or not.
     """
     error = auth.authorize(scope_with(credential), bind_host=bind_host)
     assert error is not None
@@ -290,6 +290,19 @@ def test_looks_like_jwt_accepts_a_real_token(keypair):
     assert auth.looks_like_jwt(make_token(keypair)) is True
 
 
+def test_looks_like_jwt_refuses_a_header_nested_too_deeply():
+    """A header json.loads cannot read for its depth (RecursionError, not ValueError) is no JWT: it never raises."""
+    import base64
+
+    depth = 10_000
+    header = base64.urlsafe_b64encode(('[' * depth + ']' * depth).encode()).decode().rstrip('=')
+    try:
+        answer = auth.looks_like_jwt(f'{header}.e30.sig')
+    except RecursionError:
+        answer = 'raised'
+    assert answer is False
+
+
 # --- credential stashing -------------------------------------------------
 
 
@@ -385,3 +398,56 @@ def test_authenticated_upstream_without_a_caller_credential_is_refused():
 
     assert error is not None
     assert 'Authorization header' in error
+
+
+@pytest.mark.parametrize(
+    ('scope', 'expected'),
+    [
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'127.0.0.1:5565')]}, True),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'LOCALHOST:5565')]}, True),
+        ({'client': ('::1', 1), 'headers': [(b'host', b'[::1]:5565')]}, True),
+        ({'client': ('::ffff:127.0.0.1', 1), 'headers': [(b'host', b'localhost')]}, True),
+        (
+            {
+                'client': ('127.0.0.1', 1),
+                'headers': [(b'host', b'localhost:5565'), (b'origin', b'http://localhost:3000')],
+            },
+            True,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'192.168.86.130:25632')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'mcp.example.com')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost.evil.com')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'127.0.0.1@evil.com')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost:bad')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost:80\x0b')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': []}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'host', b'localhost')]}, False),
+        ({'client': ('192.168.86.10', 1), 'headers': [(b'host', b'127.0.0.1:5565')]}, False),
+        ({'client': None, 'headers': [(b'host', b'127.0.0.1:5565')]}, False),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'127.0.0.1:5565'), (b'x-forwarded-for', b'127.0.0.1')]},
+            False,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'forwarded', b'for=127.0.0.1')]}, False),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'x-forwarded-host', b'localhost')]},
+            False,
+        ),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'x-forwarded-server', b'proxy')]},
+            False,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'x-real-ip', b'1.2.3.4')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'cf-connecting-ip', b'1.2.3.4')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'via', b'1.1 proxy')]}, False),
+        (
+            {'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'https://evil.example')]},
+            False,
+        ),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'null')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'http://local\thost')]}, False),
+        ({'client': ('127.0.0.1', 1), 'headers': [(b'host', b'localhost'), (b'origin', b'http:// localhost')]}, False),
+    ],
+)
+def test_is_local_request(scope, expected):
+    assert auth.is_local_request(scope) is expected

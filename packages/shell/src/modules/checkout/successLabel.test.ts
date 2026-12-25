@@ -22,18 +22,22 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { grantSuccessLabel, PIPE_BUILDER_APP_ID } from './successLabel';
+import { grantSuccessLabel } from './successLabel';
+import { PLATFORM_APP_ID } from '../billing/platform';
 
 test('the button after a redeemed code names the app', () => {
 	assert.equal(grantSuccessLabel('Judge Hack'), 'Continue to Judge Hack');
 	assert.equal(grantSuccessLabel('Judge Hack', 'judgehack.app'), 'Continue to Judge Hack');
 });
 
-test('the pipeline builder keeps Start building', () => {
-	assert.equal(PIPE_BUILDER_APP_ID, 'rocketride.pipeBuilder');
-	assert.equal(grantSuccessLabel('Rocket Builder', PIPE_BUILDER_APP_ID), 'Start building');
-	// Only the id decides: a store app named like the builder is still a store app.
-	assert.equal(grantSuccessLabel('Rocket Builder', 'acme.builder'), 'Continue to Rocket Builder');
+test('the platform checkout keeps Start building', () => {
+	assert.equal(grantSuccessLabel('RocketRide', PLATFORM_APP_ID), 'Start building');
+	// Only the id decides: a store app named like the platform is still a store app.
+	assert.equal(grantSuccessLabel('RocketRide', 'acme.platform'), 'Continue to RocketRide');
+});
+
+test('RocketRide (rocketride.pipeBuilder) is a free app, so its checkout names it like any other', () => {
+	assert.equal(grantSuccessLabel('RocketRide', 'rocketride.pipeBuilder'), 'Continue to RocketRide');
 });
 
 test('surrounding whitespace in the app name is trimmed', () => {

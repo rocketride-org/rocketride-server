@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import base64
 import functools
+from email import encoders, policy
 from email.message import EmailMessage
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
@@ -43,12 +44,8 @@ SERVICE = google_client.GoogleService(
     superset_scopes=frozenset({'https://mail.google.com/'}),
 )
 
-resolve_refresh_url = functools.partial(google_client.resolve_refresh_url, SERVICE)
-resolve_token_uri = functools.partial(google_client.resolve_token_uri, SERVICE)
-token_scope_report = functools.partial(google_client.token_scope_report, SERVICE)
 build_service = functools.partial(google_client.build_service, SERVICE)
 execute = functools.partial(google_client.execute, SERVICE)
-_decode_blob = google_client._decode_blob
 _is_rate_limit_403 = google_client._is_rate_limit_403
 
 # Gmail's per-call ceiling for batchModify / batchDelete is 1000 ids.
@@ -75,9 +72,14 @@ def build_raw_message(
     bcc: str | None = None,
     in_reply_to: str | None = None,
     references: str | None = None,
+    attachments: list[dict] | None = None,
 ) -> str:
-    """Assemble a plain-text MIME message and return base64url-encoded raw bytes."""
-    msg = EmailMessage()
+    """Assemble a plain-text MIME message and return base64url-encoded raw bytes.
+
+    ``attachments`` takes the same entries as :func:`build_html_message`.
+    """
+    # policy.default encodes a non-ASCII display name per address, not the whole header.
+    msg = MIMEMultipart('mixed', policy=policy.default) if attachments else EmailMessage()
     msg['To'] = to
     if cc:
         msg['Cc'] = cc
@@ -88,8 +90,31 @@ def build_raw_message(
         msg['In-Reply-To'] = in_reply_to
     if references:
         msg['References'] = references
-    msg.set_content(body or '')
+    if attachments:
+        msg.attach(MIMEText(body or '', 'plain', 'utf-8'))
+        for att in attachments:
+            msg.attach(_attachment_part(att))
+    else:
+        msg.set_content(body or '')
     return base64.urlsafe_b64encode(msg.as_bytes()).decode('ascii')
+
+
+def _attachment_part(att: dict) -> MIMEBase:
+    """One ``attachments`` entry as a base64-encoded MIME attachment part."""
+    filename = att.get('filename') or 'attachment'
+    mime_type = att.get('mime_type') or 'application/octet-stream'
+    main_type, _, sub_type = mime_type.partition('/')
+    part = MIMEBase(main_type, sub_type or 'octet-stream')
+    raw_b64 = att.get('content_base64') or ''
+    # Accept either standard (+/) or URL-safe (-_) base64.
+    try:
+        data = base64.urlsafe_b64decode(raw_b64 + '==')
+    except Exception:
+        data = base64.b64decode(raw_b64 + '==')
+    part.set_payload(data)
+    encoders.encode_base64(part)
+    part.add_header('Content-Disposition', 'attachment', filename=filename)
+    return part
 
 
 def build_html_message(
@@ -112,12 +137,12 @@ def build_html_message(
 
     Returns base64url-encoded raw bytes suitable for the Gmail send/draft APIs.
     """
-    alt = MIMEMultipart('alternative')
+    alt = MIMEMultipart('alternative', policy=policy.default)
     alt.attach(MIMEText(text_body or '', 'plain', 'utf-8'))
     alt.attach(MIMEText(html_body, 'html', 'utf-8'))
 
     if attachments:
-        outer = MIMEMultipart('mixed')
+        outer = MIMEMultipart('mixed', policy=policy.default)
         if to:
             outer['To'] = to
         if cc:
@@ -131,22 +156,7 @@ def build_html_message(
             outer['References'] = references
         outer.attach(alt)
         for att in attachments:
-            filename = att.get('filename') or 'attachment'
-            mime_type = att.get('mime_type') or 'application/octet-stream'
-            main_type, _, sub_type = mime_type.partition('/')
-            part = MIMEBase(main_type, sub_type or 'octet-stream')
-            raw_b64 = att.get('content_base64') or ''
-            # Accept either standard (+/) or URL-safe (-_) base64.
-            try:
-                data = base64.urlsafe_b64decode(raw_b64 + '==')
-            except Exception:
-                data = base64.b64decode(raw_b64 + '==')
-            part.set_payload(data)
-            from email import encoders as _enc
-
-            _enc.encode_base64(part)
-            part.add_header('Content-Disposition', 'attachment', filename=filename)
-            outer.attach(part)
+            outer.attach(_attachment_part(att))
         return base64.urlsafe_b64encode(outer.as_bytes()).decode('ascii')
 
     # No attachments — plain alternative container.

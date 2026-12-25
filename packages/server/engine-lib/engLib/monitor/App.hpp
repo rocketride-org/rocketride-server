@@ -81,6 +81,10 @@ public:
         auto mon = ccode;
         Monitor::warning(_mv(mon));
 
+        // A stop's cancel stays in the task's result but is not written
+        if (isStopCancel(ccode))
+            return _mv(ccode);
+
         return outputWarningOrError(WarningTag, _mv(ccode));
     }
 
@@ -93,6 +97,10 @@ public:
     virtual Error error(Error &&ccode) noexcept override {
         auto mon = ccode;
         Monitor::error(_mv(mon));
+
+        // A stop's cancel stays in the task's result but is not written
+        if (isStopCancel(ccode))
+            return _mv(ccode);
 
         return outputWarningOrError(ErrorTag, _mv(ccode));
     }
@@ -107,11 +115,29 @@ public:
         auto mon = ccode;
         Monitor::exit(_mv(mon));
 
+        // The exit has begun, whatever this call goes on to do: a real stderr
+        // nobody reads must not hold the teardown. The mark goes
+        // here, above both returns below, because neither of them reaches the
+        // one further down: a second exit() returns at once, and a hidden exit
+        // code returns before the frame is written. The engine's teardown then
+        // runs java::deinit(), python::deinit() and task::deinit() BEFORE
+        // monitor::deinit() would set the mark (core/init.cpp), and the stderr
+        // forwarder gives up only once the exit has begun — so without this,
+        // anything those three write to a full pipe with no reader blocks the
+        // shutdown for good.
+        sink::exitBegun();
+
         // If this has already been called once, bail
         if (m_exitCalled.exchange(true)) return ccode;
 
         // If we are not supposed to show it, done
         if (!engine::monitor::getShowExitCode()) return ccode;
+
+        // The node output written before the exit goes out before its frame,
+        // the C runtime's buffers included, and none after it: the
+        // frame is the last line
+        sink::settle(1000);
+        sink::close();
 
         // If there is an exist code, output it else output
         // just the exit success
@@ -133,6 +159,10 @@ public:
     virtual void onCrashDumpCreated(Location location,
                                     const file::Path &path) noexcept override {
         Monitor::onCrashDumpCreated(location, path);
+
+        // What the crash wrote on its way (a traceback) goes out first;
+        // bounded, as the crashed thread may hold the console lock
+        sink::drain(500);
 
         // Only report the dump name-- the directory is configured by the app
         outputTag(DumpTag, path.fileName());
@@ -292,6 +322,19 @@ private:
     ///		The data message to output
     //-----------------------------------------------------------------
     void outputTag(TextView tag, TextView message) noexcept {
+        if (auto *out = sink::protocolStream();
+            out && out != log::options().logFile) {
+            if (!log::initialized()) return;
+            StackTextArena arena;
+            StackText line{arena};
+            _tsbo(line, FormatOptions{Format::HEX | Format::NOFAIL, {}, '*'},
+                  tag, stripVerticalWhitespace(message));
+            line += '\n';
+            auto guard = log::consoleLock();
+            std::fwrite(line.data(), sizeof(TextChr), line.size(), out);
+            std::fflush(out);
+            return;
+        }
         log::write(FormatOptions{Format::HEX, {}, '*'}, _location, tag,
                    stripVerticalWhitespace(message));
     }

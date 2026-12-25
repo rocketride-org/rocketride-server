@@ -7,6 +7,8 @@ import logging
 import logging.config
 import os
 import pathlib
+import random
+import re
 import socket
 import threading
 import time
@@ -67,6 +69,7 @@ def _record(name, msg, args):
 ORIGIN_FORM_ARGS = ('127.0.0.1:1', 'GET', '/oauth/callback?code=SECRET&state=ST', '1.1', 302)
 ABSOLUTE_FORM_ARGS = ('127.0.0.1:1', 'GET', 'http%3A//localhost/oauth/callback?code=SECRET&state=ST', '1.1', 200)
 PATH_TOKEN_ARGS = ('127.0.0.1:1', 'GET', '/task/fetch/SECRET/remoteEntry.js', '1.1', 200)
+UPLOAD_NONCE_ARGS = ('127.0.0.1:1', 'POST', '/mcp/upload/SECRET', '1.1', 413)
 WEBSOCKET_TEMPLATES = (
     ('%s - "WebSocket %s" [accepted]', ('127.0.0.1:1', '/ws?auth=SECRET')),
     ('%s - "WebSocket %s" 403', ('127.0.0.1:1', '/ws?auth=SECRET')),
@@ -111,6 +114,15 @@ class TestRedactRequestTarget:
             ('//task/fetch/eyJ.abc.def/x', '//task/fetch/[redacted]/x'),
             ('/task/fetch/eyJ.abc.def', '/task/fetch/[redacted]'),
             ('/task/fetch/eyJ.abc.def/x?token=t&a=1', '/task/fetch/[redacted]/x?token=[redacted]&a=1'),
+            # MCP upload nonce, origin and absolute form
+            ('/mcp/upload/rAZ4j7j8j-BOhuv2P1pa', '/mcp/upload/[redacted]'),
+            ('/mcp/upload/rAZ4j7j8j/', '/mcp/upload/[redacted]/'),
+            (
+                'http%3A//localhost:5565/mcp/upload/rAZ4j7j8j',
+                'http%3A//localhost:5565/mcp/upload/[redacted]',
+            ),
+            ('//mcp/upload/rAZ4j7j8j', '//mcp/upload/[redacted]'),
+            ('/mcp/upload/rAZ4j7j8j?auth=x&a=1', '/mcp/upload/[redacted]?auth=[redacted]&a=1'),
             # Userinfo in an absolute-form target, plain and as h11 logs it
             ('http%3A//user%3Apass%40localhost/x?a=1', 'http%3A//[redacted]%40localhost/x?a=1'),
             ('http%3A//user:pass@host/x', 'http%3A//[redacted]@host/x'),
@@ -126,6 +138,10 @@ class TestRedactRequestTarget:
             ('/task/fetch/', '/task/fetch/'),
             ('/task/fetching/abc/x', '/task/fetching/abc/x'),
             ('/other/fetch/abc/x', '/other/fetch/abc/x'),
+            ('/mcp/upload', '/mcp/upload'),
+            ('/mcp/upload/', '/mcp/upload/'),
+            ('/mcp/uploading/abc', '/mcp/uploading/abc'),
+            ('/other/upload/abc', '/other/upload/abc'),
         ],
     )
     def test_table(self, target, expected):
@@ -235,6 +251,7 @@ class TestFilterOnRecords:
             (ORIGIN_FORM_ARGS, '302 Found', 'code=[redacted]'),
             (ABSOLUTE_FORM_ARGS, '200 OK', 'code=[redacted]'),
             (PATH_TOKEN_ARGS, '200 OK', '/task/fetch/[redacted]/remoteEntry.js'),
+            (UPLOAD_NONCE_ARGS, '413', '/mcp/upload/[redacted]'),
         ],
     )
     def test_stock_access_formatter_renders_redacted_line(self, args, status, target):
@@ -475,9 +492,11 @@ class TestLiveUvicorn:
         assert all('code=[redacted]&state=[redacted]&x=1' in line for line in lines[:3]), lines
         assert all('/task/fetch/[redacted]/remoteEntry.js' in line for line in lines[3:]), lines
         if http == 'h11':  # h11 logs the absolute form, userinfo included; httptools logs the path only
-            # uvicorn before 0.55 percent-encodes that target, 0.55 logs it plain: the userinfo is redacted in both
-            absolute = ('http%3A//[redacted]%40localhost/oauth/callback', 'http://[redacted]@localhost/oauth/callback')
-            assert any(form in lines[2] for form in absolute), lines
+            # uvicorn before 0.55 percent-escapes the absolute form in the access line, 0.55 prints it
+            # as sent; either way the userinfo is redacted (the 'SECRET' checks above cover the rest)
+            escaped = 'http%3A//[redacted]%40localhost/oauth/callback'
+            as_sent = 'http://[redacted]@localhost/oauth/callback'
+            assert escaped in lines[2] or as_sent in lines[2], lines
 
     @pytest.mark.parametrize(
         'ws',
@@ -486,6 +505,16 @@ class TestLiveUvicorn:
             _optional_backend('websockets-sansio', 'websockets'),
             _optional_backend('wsproto', 'wsproto'),
         ],
+    )
+    # The `websockets` case runs uvicorn's legacy backend on purpose: a server
+    # started with `--ws websockets` must hide credentials too. uvicorn and
+    # the websockets package both announce that backend as deprecated; that
+    # is theirs to say and nothing this test can change. When uvicorn drops
+    # the backend, the case goes and these three filters with it.
+    @pytest.mark.filterwarnings(
+        'ignore:websockets.legacy is deprecated:DeprecationWarning',
+        'ignore:The `websockets` implementation is deprecated',
+        'ignore:remove second argument of ws_handler:DeprecationWarning',
     )
     def test_websocket_lines_hide_credentials(self, ws):
         uvicorn = pytest.importorskip('uvicorn')
@@ -508,3 +537,104 @@ class TestLiveUvicorn:
         assert any('/accept?auth=[redacted]&x=1" [accepted]' in line for line in lines), lines
         assert any('/reject?auth=[redacted]&x=1" 403' in line for line in lines), lines
         assert not any('SECRET' in line for line in lines), lines
+
+
+# The size of the adversarial targets below: larger than any request line a
+# front end forwards, so a redaction that is linear in the target finishes in
+# milliseconds and one that rescans the target from every boundary does not.
+_ADVERSARIAL_LENGTH = 200_000
+
+# The ceiling for redacting one adversarial target. A linear pass takes a few
+# milliseconds; the margin is for a loaded test machine.
+_ADVERSARIAL_SECONDS = 1.0
+
+
+def _fill(unit, length=_ADVERSARIAL_LENGTH):
+    """Repeat ``unit`` until the text is at least ``length`` characters long."""
+    return unit * (length // len(unit) + 1)
+
+
+class TestRedactionIsLinear:
+    """The filter runs on the event loop for every request line, so its cost must grow with the target, not faster."""
+
+    @pytest.mark.parametrize(
+        'target',
+        [
+            pytest.param('/' + _fill('a.'), id='dotted-path'),
+            pytest.param('/' + _fill('a+'), id='plus-run'),
+            pytest.param('/' + _fill('a-'), id='hyphen-run'),
+            pytest.param('/' + _fill('%3a'), id='escaped-colons'),
+            pytest.param('/' + _fill('%3a/'), id='escaped-colon-slash'),
+            pytest.param('/' + _fill('@'), id='at-signs'),
+            pytest.param('/' + _fill('a://'), id='empty-authorities'),
+            pytest.param('http://' + _fill('a.') + '/x', id='long-authority-without-userinfo'),
+            pytest.param('http://' + _fill('@') + 'host/x', id='userinfo-of-at-signs'),
+            pytest.param('/' + _fill('a.') + '://' + _fill('b:'), id='long-scheme-and-authority'),
+            pytest.param('/x?' + _fill('a=1&'), id='many-parameters'),
+            pytest.param('/x?' + _fill('%25') + '=1', id='long-parameter-name'),
+            pytest.param('/' + _fill('/task/fetch/'), id='fetch-prefixes'),
+        ],
+    )
+    def test_adversarial_target_is_redacted_quickly(self, target):
+        """Both redactors finish a 200,000-character adversarial target within the linear-time ceiling."""
+        # The request-line path and the fail-closed free-text path both see attacker-chosen text
+        for redact in (redact_request_target, redact_text):
+            started = time.perf_counter()
+            redact(target)
+            elapsed = time.perf_counter() - started
+            assert elapsed < _ADVERSARIAL_SECONDS, f'{redact.__name__} took {elapsed:.2f}s on {len(target)} characters'
+
+    def test_userinfo_is_still_redacted_in_a_long_target(self):
+        """A URL's userinfo is redacted after a long run of scheme characters, in the path and in the authority."""
+        padding = _fill('a.')
+        assert redact_request_target(f'/{padding}/http://user:SECRET@host/x') == f'/{padding}/http://{REDACTED}@host/x'
+        assert redact_request_target(f'http://{padding}:SECRET@host/x') == f'http://{REDACTED}@host/x'
+
+
+class TestUserinfoMatchesTheReferencePattern:
+    """The userinfo scan redacts exactly what one backtracking pattern over the whole target would."""
+
+    # The definition of what is redacted, as one regular expression. It is the
+    # oracle only: on a long run of scheme characters it rescans from every
+    # word boundary, which is why the module does not run it.
+    _REFERENCE = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*(?::|%3a)//)[^/?#\s]*(@|%40)')
+
+    @pytest.mark.parametrize(
+        'target',
+        [
+            'http://u:p@h/x',
+            'HTTP%3A//u%3Ap%40h/x',
+            'http%3a//u@a@b%40c/x',
+            'a.b://u@h',
+            '1a.b://u@h',
+            '_a://u@h',
+            '-a://u@h',
+            '9://u@h',
+            'x9://u@h',
+            'http://u%40a.b://v@h/x',
+            'http://u%40x://v@h/x',
+            'a://b://c@d://e@f',
+            'http://h/a@b',
+            'http://h#u@x',
+            'http://u @h',
+            '://u@h',
+            'http:/u@h',
+            'http:///u@h',
+            'ws%3A//%40',
+            '\u017f://u@h',
+            'a\u212a://u@h',
+        ],
+    )
+    def test_named_cases(self, target):
+        """Each hand-picked boundary case is redacted exactly as the reference pattern redacts it."""
+        assert redact_request_target(target) == self._REFERENCE.sub(rf'\g<1>{REDACTED}\g<2>', target)
+
+    def test_generated_targets(self):
+        """Twenty thousand seeded random short targets are each redacted exactly as the reference pattern does."""
+        # Short targets over the characters the pattern distinguishes, so every pairing of
+        # boundary, scheme character, separator and userinfo marker turns up many times
+        pieces = ('a', 'B', '9', '_', '.', '+', '-', ':', '/', '//', '://', '%3a//', '%3A//', '@', '%40', '%', '#', ' ')
+        rng = random.Random(20260)
+        for _ in range(20_000):
+            target = ''.join(rng.choice(pieces) for _ in range(rng.randint(1, 14)))
+            assert redact_request_target(target) == self._REFERENCE.sub(rf'\g<1>{REDACTED}\g<2>', target), target

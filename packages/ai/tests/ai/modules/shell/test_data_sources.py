@@ -49,6 +49,7 @@ import ai.modules.shell.data_sources as ds
 import ai.modules.shell.pages as pages
 import ai.modules.shell.public_pages as pp
 import ai.modules.shell.shell as shell_mod
+import ai.modules.shell.template as template_mod
 from ai.modules.shell.pages import FALLBACK_PATH, public_page
 from ai.modules.shell.public_pages import Aggregate, Page
 
@@ -176,14 +177,46 @@ async def test_named_plans_bind_named_app(acct):
     assert set(both) == {'app', 'plans'} and both['app']['name'] == 'Brandy'
 
 
+# The hidden apps whose only reason is a required permission: who may open them, not whether their
+# prices are public. Their plans bind; the app itself stays hidden like every other one.
+STAFF_ONLY = ('rocketride.gated', 'acme.permgated')
+
+
 async def test_private_named_app_yields_nothing(acct):
     # A binding that says public: false hides the app without its manifest being read.
     del acct.artifacts[('org-acme', 'acme.unlisted', 1)]
     for app_id in HIDDEN:
+        if app_id in STAFF_ONLY:
+            continue
         acct.plans[app_id] = [{'name': f'{app_id} plan', 'price': '5', 'currency': 'usd'}]
         context = await ds.bind(_page('/pricing', [f'plans:{app_id}', f'app:{app_id}']))
         assert context == {'plans': [], 'app': None}, app_id
         assert ds.jsonld(context, f'{APP_URL}/pricing') == [], app_id
+
+
+async def test_an_app_only_staff_can_open_shows_its_plans_and_nothing_else(acct):
+    """Required permissions say who may open an app. A publicly listed app's prices are on sale to
+    everyone, so a page shows its plans; its name and description stay hidden.
+    """
+    for app_id in STAFF_ONLY:
+        acct.plans[app_id] = [{'name': 'Pro', 'price': '5', 'currency': 'usd'}]
+        context = await ds.bind(_page('/pricing', [f'plans:{app_id}', f'app:{app_id}']))
+        assert [plan['name'] for plan in context['plans']] == ['Pro'], app_id
+        assert context['app'] is None, app_id
+        assert await ds.app(app_id) is None, app_id
+
+
+async def test_a_failed_lookup_of_a_staff_only_apps_listing_leaves_out_its_plans_and_keeps_the_rest(acct, monkeypatch):
+    """Showing a hidden app's prices is extra: when that lookup fails, the page keeps its other data."""
+
+    async def down(_acct):
+        raise OSError('the registry is down')
+
+    monkeypatch.setattr(ds, 'public_sellers', down)
+    acct.plans['rocketride.gated'] = [{'name': 'Pro', 'price': '5', 'currency': 'usd'}]
+    context = await ds.bind(_page('/pricing', ['plans:rocketride.gated', 'app:acme.brandy']))
+    assert context['plans'] == []
+    assert context['app'] is not None and context['app']['name']
 
 
 async def test_a_malformed_winning_row_is_a_read_failure_as_in_the_page_map(acct):
@@ -198,11 +231,12 @@ async def test_a_malformed_winning_row_is_a_read_failure_as_in_the_page_map(acct
 
 def test_private_named_apps_reach_no_crawler_response(acct, shell_root):
     _seed()
-    for app_id in HIDDEN:
+    hidden = [app_id for app_id in HIDDEN if app_id not in STAFF_ONLY]
+    for app_id in hidden:
         acct.plans[app_id] = [{'name': f'LEAK {app_id} plan', 'price': '5', 'currency': 'usd'}]
-    _serve(*(_page(f'/p{i}', [f'plans:{a}', f'app:{a}']) for i, a in enumerate(HIDDEN)))
+    _serve(*(_page(f'/p{i}', [f'plans:{a}', f'app:{a}']) for i, a in enumerate(hidden)))
     client = _client()
-    for i, _ in enumerate(HIDDEN):
+    for i, _ in enumerate(hidden):
         resp = _crawl(client, f'/p{i}')
         assert resp.status_code == 200 and '<h1>Pricing</h1>' in resp.text
         assert '<ul></ul>' in resp.text and '<h2>' not in resp.text and 'LEAK' not in resp.text
@@ -419,7 +453,9 @@ def test_store_text_never_becomes_a_url(acct, shell_root):
 
 
 @pytest.mark.parametrize('entry', ['plans', 'plans:acme.brandy', 'app:acme.brandy'])
-def test_failed_binding_is_served_but_not_cached(acct, shell_root, warned, entry):
+def test_failed_binding_is_served_but_not_cached(acct, shell_root, warned, entry, monkeypatch):
+    # The render's own time counts against a bound page's max-age: keep the clock still.
+    monkeypatch.setattr(pages, 'monotonic', lambda: 1000.0)
     acct.plans['rocketride.home'] = acct.plans['acme.brandy'] = PLANS
     _seed()
     _serve(_page('/pricing', [entry]))
@@ -557,6 +593,26 @@ def test_bound_renders_expire_after_the_source_ttl(acct, shell_root, monkeypatch
     assert math.isinf(pages._render_cache.get(about).expires)
 
 
+def test_a_render_budget_refusal_lasts_only_as_long_as_the_bound_data(acct, shell_root, warned, monkeypatch):
+    # The bound plans spend the budget together with the snapshot, so the
+    # refusal is not remembered for the version: the fallback is cached like
+    # any response bound to that data, and with other data the snapshot renders.
+    monkeypatch.setattr(template_mod, 'MAX_RENDER_CHARS', 2000)
+    acct.plans['acme.brandy'] = [{'name': f'Plan {n}', 'price': '1'} for n in range(100)]
+    _seed()
+    _serve(_page('/pricing', ['plans:acme.brandy']))
+    client = _client()
+    for _ in range(2):
+        assert 'SPA' in _crawl(client).text
+    # Refused once: the second crawl is answered from the render cache.
+    assert len(warned) == 1 and 'longer than 2000 characters' in warned[0]
+    acct.plans['acme.brandy'] = [{'name': 'Pro', 'price': '2'}]
+    ds.invalidate('plans')
+    body = _crawl(client).text
+    assert '<li>Pro: 2' in body and 'SPA' not in body
+    assert len(warned) == 1
+
+
 async def test_one_bind_reads_a_named_app_once(acct, monkeypatch):
     from ai.account import account as singleton
 
@@ -581,10 +637,10 @@ def test_caches_keep_a_bound_response_only_as_long_as_the_engine_would(acct, she
     _serve(_page('/pricing', ['plans:acme.brandy']), _page('/about', []))
     client = _client()
     assert _crawl(client).headers['cache-control'] == 'public, max-age=300'
-    # A hit carries what is left of the entry's lifetime, so the crawler's
-    # cache never holds the data past the TTL counted from the render.
+    # A hit carries what is left of the entry's lifetime, rounded down, so the
+    # crawler's cache never holds the data past the TTL counted from the render.
     clock[0] += 120.5
-    assert _crawl(client).headers['cache-control'] == 'public, max-age=180'
+    assert _crawl(client).headers['cache-control'] == 'public, max-age=179'
     clock[0] += 179.5
     assert _crawl(client).headers['cache-control'] == 'public, max-age=300'  # expired: rendered again
     # Data-free crawler responses and people's responses are unchanged.

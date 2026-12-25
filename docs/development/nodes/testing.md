@@ -34,6 +34,8 @@ Run tests:
 ./builder nodes:test-full
 ```
 
+The same tests run with every task in a container or a Kubernetes Job (`--runtime=docker`, `--runtime=k8s`): see [Testing the task runtimes](../engine/task-runtimes.md).
+
 ---
 
 ## Test Configuration Schema
@@ -60,7 +62,7 @@ Run tests:
 | -------- | ---- | -------- | ----------- |
 | `requires` | `string[]` | No | Environment variables that must be set. Test is skipped (reason `[env]`) if any are missing. |
 | `profiles` | `string[]` | No | Profile names from `preconfig.profiles` to test. Each profile runs as a separate test. |
-| `controls` | `string[]` | No | Control node providers to attach (e.g., `["llm_openai"]`). |
+| `controls` | `string[]` | No | Control node providers to attach (e.g., `["rocketride.llm_openai"]`). |
 | `chain` | `string[]` | No | Pipeline chain. Use `*` for the node under test. Default: `["*"]` |
 | `outputs` | `string[]` | No | Output lanes to capture. If omitted, automatically inferred from the `expect` keys in your test cases. |
 | `timeout` | `number` | No | Per-test limit in seconds. It only takes effect above the suite default (`timeout = 600` in `pyproject.toml`); lower values change nothing. |
@@ -424,7 +426,7 @@ Content matchers and `property` can be used together -- content matchers check t
     "test": {
         "requires": ["ROCKETRIDE_OPENAI_KEY"],
         "profiles": ["openai-gpt4"],
-        "controls": ["llm_openai"],
+        "controls": ["rocketride.llm_openai"],
         "cases": [
             {
                 "questions": "What is 2+2?",
@@ -444,7 +446,7 @@ Content matchers and `property` can be used together -- content matchers check t
     "test": {
         "requires": ["MILVUS_URI"],
         "profiles": ["default"],
-        "chain": ["preprocessor_langchain", "embedding_transformer", "*"],
+        "chain": ["rocketride.preprocessor_langchain", "rocketride.embedding_transformer", "*"],
         "cases": [
             {
                 "questions": "What is machine learning?",
@@ -533,14 +535,38 @@ Integration tests execute the test cases defined in `services*.json` through a l
 ./builder nodes:test-full --pytest-pattern="llm"
 ```
 
+### The tests of some nodes
+
+```bash
+# The tests of chunker and parse, every test that belongs to no node, and the checks
+./builder nodes:test --nodes=chunker,parse
+
+# Only the tests that belong to no node, and the checks
+./builder nodes:test --nodes=none
+```
+
+A test belongs to a node when it is the node's dynamic test (the `test` block of its `services*.json`),
+when it is in the node's folder under `nodes/test` (`nodes/test/chunker/...`), or when its file is
+`nodes/test/test_<node>.py` or `test_<node>_*.py`; the longest node name wins, so
+`test_llm_openai_api_x.py` is `llm_openai_api`'s, not `llm_openai`'s. Every other test belongs to no node
+(the framework's own tests, the contracts, the tests that read every node) and runs whatever `--nodes`
+names, as do the static checks in `tests/`. `--nodes=all` is the same as no `--nodes`. A name that is no
+folder of `nodes/src/nodes` is refused before anything is built.
+
+Once the repository variable `CI_TEST_SCOPE` is `on`, CI gives `--nodes` the nodes a pull request changes,
+with every node whose tests use one of them (`scripts/ci/select-tests.mjs`;
+[Which test suites a pull request runs](../ci-gates.md#which-test-suites-a-pull-request-runs)). A test file that belongs to one node but runs another (puts it in a
+pipeline, opens it by protocol, imports it) is found that way, so put such a test where it belongs: with
+the node it tests.
+
 ### Mocked web search tests
 
 Desearch Search tests exercise the HTTP request, result mapping, failure handling,
 and RocketRide question and answer lanes with a mocked provider. Run them with
-the RocketRide runtime to cover the lane handlers. No Desearch API key is needed.
+the RocketRide runtime to cover the lane handlers. No Desearch connection is needed.
 
 ```bash
-./builder nodes:test-full --pytest-pattern="search_desearch"
+./builder nodes:test --nodes=search_desearch
 ```
 
 ### Test dependencies
@@ -565,9 +591,52 @@ environment as it is.
 ./builder nodes:test-full --list-skipped=marker   # those tests are no longer listed
 ```
 
+### What `test` and `test-full` run
+
+The long-running tests are kept out of the `test` tasks, and so are the tests whose
+result depends on real time: a test that compares a measured duration with a bound,
+that sleeps a fixed interval and then expects something to have happened (or not), or
+that gives a real child process, server or socket a fixed number of seconds. Such a
+test fails on a machine that is only busy, so it carries `@pytest.mark.full` and runs
+behind a `test-full` task. Each `test-full` task runs these tests first and then
+everything its `test` task runs:
+
+| Task | Runs first | Then |
+| --- | --- | --- |
+| `nodes:test-full` | the full node tests (`test_*_full.py`: the `fulltest` profiles, below), then the node tests marked `full` (`nodes/test`, and the static checks in `tests/`), then the doors' tests of the ai package (`packages/ai/tests/ai/doors`), their `slow` cases each in a process of its own | `nodes:test` |
+| `ai:test-full` | the ai tests marked `full` (each one marked in its file, and every test of the files listed in `packages/ai/tests/conftest.py`), then the ones marked `slow`, each in a process of its own | `ai:test` |
+| `client-python:test-full` | the Python client's tests marked `full`, on a test server | `client-python:test` |
+| `client-typescript:test-full` | the TypeScript client's `*.full.test.*` files, on a test server | `client-typescript:test` |
+| `rocket-ui:test-full` | rocket-ui's `*.full.test.*` files | `rocket-ui:test` |
+
+The doors' tests are with the nodes because the door nodes (`rocketride_sql`,
+`rocketride_vector`, `rocketride_graph`) are what use the doors. A `nodes:test-full`
+run that selects tests (`--pytest`, `--pytest-pattern`, `--markers`, a `--nodes` list or
+`--nodes=none`) leaves them out: the selection names node tests. `--nodes=all` selects nothing, so
+the doors' tests run. To run the doors' tests, or some of them, by themselves:
+
+```bash
+./builder ai:run-pytest-doors
+./builder ai:run-pytest-doors --pytest=-k --pytest=test_values
+```
+
+That step builds nothing: on a fresh checkout run `./builder ai:build nodes:build` first, the builds
+`ai:test` runs before its tests.
+
+A TypeScript test of this kind is not marked: it is moved, unchanged, to a sibling
+`<name>.full.test.ts`, which the module's `test` task leaves out.
+
+A run that names its own markers (`-m` through `--pytest`, such as `--pytest="-m full"`) is the
+caller's selection: no task adds `not full` to it, and `nodes:test-full` adds no pass of
+its own for the marked tests.
+
+The hosted CI runs `test`, so it runs none of the long-running or real-time-dependent
+tests. Run the `test-full` task of a module before merging a change to what its marked
+tests cover.
+
 ### Full tests (`fulltest`)
 
-`nodes:test-full` also runs every profile listed under the `fulltest` key
+`nodes:test-full` runs every profile listed under the `fulltest` key
 (`test_dynamic_full.py`). These groups load real models, so:
 
 - Before the server starts, a warmup pass downloads the models of the selected
@@ -592,18 +661,18 @@ The same pytest options work without the builder: `--warmup-models[=plan]`.
 
 ### Live database tests
 
-The RocketRide cloud database nodes have suites that run against a real
-PostgreSQL: `nodes/test/test_*_live.py`. They are part of `nodes:test`, and
-each one skips unless its variable points at a test database. A run without the
-variables never connects to a database.
+The vector-store and graph nodes have live suites, `nodes/test/test_*_live.py`.
+They are part of `nodes:test`, and each one skips unless its variables are
+set. A run without the variables never connects to a database or a server.
 
 | Variable | Database | Suites |
 | --- | --- | --- |
-| `RR_TEST_PG_DSN` | PG16 + pgvector 0.8.0 | `test_rocketride_db_live.py`, `test_rocketride_vector_tools_live.py`, `test_vector_store_writes_live.py`, `test_vector_store_listing_live.py`, `test_pgvector_search_live.py` |
+| `RR_TEST_PG_DSN` | PG16 + pgvector 0.8.0 | `test_vector_store_writes_live.py`, `test_vector_store_listing_live.py`, `test_pgvector_search_live.py` |
 | `RR_TEST_AGE_DSN` | PG16 + Apache AGE 1.5.0 or 1.6.0 | `test_rocketride_graph_live.py` |
+| `ROCKETRIDE_URI` and `RR_TEST_LIVE_SERVER=1` (the `nodes:test` bracket sets both for the server it starts) | the test server's own database: PostgreSQL with pgvector when that server has `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN`, otherwise a SQLite file per scope, whatever `RR_TEST_PG_DSN` says | `test_rocketride_vector_tools_live.py`, and the `rocketride_vector` cases of `test_vector_store_writes_live.py` |
 
 `RR_REQUIRE_DB_TESTS=1` turns a missing or unreachable database into a failure.
-CI sets all three on Linux and runs the graph suite twice: on AGE 1.5.0 in the
+CI sets `RR_TEST_PG_DSN`, `RR_TEST_AGE_DSN` and `RR_REQUIRE_DB_TESTS` on Linux and runs the graph suite twice: on AGE 1.5.0 in the
 `Test` step, then on AGE 1.6.0. To run them locally:
 
 ```bash
@@ -645,9 +714,8 @@ RR_TEST_MILVUS_URI=http://127.0.0.1:59530 ./builder nodes:test
 A suite that reuses fixed table or graph names marks its module with
 `pytest.mark.xdist_group`, so one worker runs all of its tests (see
 [Parallel runs](#parallel-runs)). Every suite that creates tables in the
-`RR_TEST_PG_DSN` database joins one group, `rocketride_pg_live`, even with a
-table name per test: the SQL node reads every table in the database when it
-starts, and a table that another worker drops during that read fails the test.
+`RR_TEST_PG_DSN` database joins one group, `rocketride_pg_live`, so one worker
+runs them all.
 
 ### Listing skipped tests
 
@@ -682,7 +750,7 @@ selected, the run stops before any test starts.
 
 ### Mock support
 
-Integration tests set the `ROCKETRIDE_MOCK` environment variable, which enables mock implementations for external services (LLM providers, vector stores, etc.). This allows tests to run in CI without real API keys. Mock modules are located in `nodes/test/mocks/`.
+Integration tests set the `RR_MOCK` environment variable, which enables mock implementations for external services (LLM providers, vector stores, etc.). This allows tests to run in CI without real API keys. Mock modules are located in `nodes/test/mocks/`.
 
 ---
 

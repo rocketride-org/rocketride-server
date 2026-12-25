@@ -31,7 +31,7 @@
  *   shell:test    — run node:test against co-located TypeScript tests
  *   shell:bundle  — run rsbuild build
  *   shell:copy    — sync build/shell → dist/server/static/shell
- *   shell:build   — full build: client-typescript → test → bundle → copy
+ *   shell:build   — full build: client-typescript → bundle → copy
  *   shell:dev     — start rsbuild dev server on port 3000
  *   shell:clean   — remove build artifacts
  */
@@ -39,6 +39,7 @@ const path = require('path');
 const { readdir } = require('node:fs/promises');
 const {
 	execCommand,
+	execLocalBin,
 	syncDir,
 	formatSyncStats,
 	removeDir,
@@ -49,6 +50,7 @@ const {
 	saveSourceHash,
 	setState,
 	exists,
+	NODE_TEST_CONCURRENCY_ARGS,
 } = require('../../../scripts/lib');
 
 // Paths
@@ -152,14 +154,14 @@ function makeBundleAction() {
 
 			// Clean build output before rebuilding to prevent stale chunks
 			await removeDir(BUILD_DIR);
-			await execCommand('npx', ['rsbuild', 'build'], { task, cwd: APP_ROOT });
+			await execLocalBin('rsbuild', ['build'], { task, cwd: APP_ROOT });
 
 			// DEV FLAVOR: the same shell with development React (react-refresh
 			// hooks) for the App Builder's HMR preview, built beside the
 			// production output, then stitched behind index.html's inline
 			// flavor picker — one URL, one OAuth callback, CDN-safe.
 			task.output = 'Building dev flavor (development React)...';
-			await execCommand('npx', ['rsbuild', 'build'], {
+			await execLocalBin('rsbuild', ['build'], {
 				task,
 				cwd: APP_ROOT,
 				env: { ...process.env, RR_SHELL_FLAVOR: 'dev' },
@@ -232,10 +234,40 @@ function makeTestRunAction() {
 				return;
 			}
 
-			await execCommand('node', ['--import', 'tsx', '--test', '--test-reporter=spec', ...testFiles], {
-				task,
-				cwd: APP_ROOT,
-			});
+			await execCommand(
+				'node',
+				['--import', 'tsx', '--test', ...NODE_TEST_CONCURRENCY_ARGS, '--test-reporter=spec', ...testFiles],
+				{
+					task,
+					cwd: APP_ROOT,
+				}
+			);
+		},
+	};
+}
+
+/**
+ * Run the freeze script's own tests (scripts/freeze-shell-api.test.js): what
+ * the body comparison counts as a change between two bundles. Built-in runner,
+ * plain JavaScript, so it needs no loader.
+ *
+ * @returns {object} Action with run function.
+ */
+function makeContractTestAction() {
+	return {
+		run: async (ctx, task) => {
+			await execCommand(
+				'node',
+				[
+					'--test',
+					path.join(__dirname, 'freeze-shell-api.test.js'),
+					path.join(__dirname, 'pack-shell.test.js'),
+				],
+				{
+					task,
+					cwd: APP_ROOT,
+				}
+			);
 		},
 	};
 }
@@ -254,25 +286,28 @@ const shellModule = {
 	actions: [
 		// Internal actions (no description — not shown in builder --help)
 		{ name: 'shell:test-run', action: makeTestRunAction },
+		{ name: 'shell:contract-test', action: makeContractTestAction },
 		{ name: 'shell:bundle', action: makeBundleAction },
 		{ name: 'shell:copy', action: makeCopyAction },
 
 		{
 			// Standalone test entry: compile the TS client SDK first so the
-			// tests' `rocketride` imports resolve to fresh dist/types.
+			// tests' `rocketride` imports resolve to fresh dist/types. The
+			// freeze script's own tests ride along.
 			name: 'shell:test',
 			action: () => ({
 				description: 'Testing the shell',
-				steps: ['client-typescript:build', 'shell:test-run'],
+				steps: ['client-typescript:build', 'shell:test-run', 'shell:contract-test'],
 			}),
 		},
 
 		{
-			// Full build: compile TS client SDK, test, bundle shell, copy to dist.
+			// Full build: compile TS client SDK, bundle shell, copy to dist. The
+			// unit tests are shell:test's: every app's build runs this one first
 			name: 'shell:build',
 			action: () => ({
 				description: 'Build the shell',
-				steps: ['client-typescript:build', 'shell:test-run', 'shell:bundle', 'shell:copy'],
+				steps: ['client-typescript:build', 'shell:bundle', 'shell:copy'],
 			}),
 		},
 		{
@@ -285,7 +320,7 @@ const shellModule = {
 					task.output = 'Clearing port 3000...';
 					await killPort(3000);
 					task.output = 'Starting development server...';
-					await execCommand('npx', ['rsbuild', 'dev'], { task, cwd: APP_ROOT });
+					await execLocalBin('rsbuild', ['dev'], { task, cwd: APP_ROOT });
 				},
 			}),
 		},
@@ -338,6 +373,15 @@ const contractActions = [
 		}),
 	},
 	{
+		name: 'shell:remint-run',
+		action: () => ({
+			run: async (ctx, task) => {
+				const script = path.join(APP_ROOT, 'scripts', 'freeze-shell-api.js');
+				await execCommand('node', [script, '--remint'], { task, cwd: APP_ROOT });
+			},
+		}),
+	},
+	{
 		name: 'shell:regen-run',
 		action: () => ({
 			run: async (ctx, task) => {
@@ -372,6 +416,18 @@ const contractActions = [
 		action: () => ({
 			description: 'Check the shell-api contract is current (no write)',
 			steps: ['client-typescript:build', 'shell:check-run'],
+		}),
+	},
+	{
+		// Re-mint the NEWEST frozen version in place from the live surface,
+		// for the in-progress, unreleased version only: refuses when that
+		// version is already on origin/develop or origin/main, and never
+		// touches an older version file. `shell:freeze` (append) remains
+		// the release-time act.
+		name: 'shell:remint',
+		action: () => ({
+			description: 'Re-mint the unreleased newest shell-api version in place',
+			steps: ['client-typescript:build', 'shell:remint-run'],
 		}),
 	},
 	{

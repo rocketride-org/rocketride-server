@@ -37,8 +37,12 @@ Thin wrapper around requests with two distinct surfaces:
   REST API key.
 
 ``preflight`` turns an unreachable instance into an actionable, deploy-aware
-error (the localhost-in-Docker footgun). All requests thread a ``verify`` flag
-so a self-signed local n8n over HTTPS can be reached with verification off.
+error (the localhost-in-Docker footgun). All requests thread the n8n connection's ``verify_tls``
+field so a self-signed local n8n over HTTPS can be reached with verification off.
+A request that carries the API key or a webhook credential follows no redirect:
+requests would carry a custom header (the key, a header-auth value) to whatever
+host the redirect names, so the redirect is an error naming that host.
+Every function takes the caller's one ``requests.Session`` (``open_http_session``).
 """
 
 from __future__ import annotations
@@ -48,9 +52,13 @@ import os
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
+
+from ai.common.utils import no_cookie_session
+from ai.common.utils.outbound import roots_pem, ssl_context
 
 API_PREFIX = '/api/v1'
 DEFAULT_TIMEOUT = 30
@@ -58,6 +66,8 @@ PREFLIGHT_TIMEOUT = 5
 
 # Transient statuses worth retrying on idempotent GETs.
 _RETRY_STATUSES = {429, 500, 502, 503, 504}
+# The statuses a redirect answers with: a request carrying a credential follows none of them.
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _MAX_GET_RETRIES = 2
 _MAX_BACKOFF = 8.0
 # Cap on workflows/executions paged through, to bound a runaway scan.
@@ -71,12 +81,60 @@ _STARTED_ACK = 'workflow was started'
 _LOCAL_HOSTS = {'localhost', '127.0.0.1', '0.0.0.0', '::1'}
 
 
+class SystemTrustAdapter(HTTPAdapter):
+    """HTTPS transport that verifies against the system's certificate store as well as certifi's bundle.
+
+    requests alone verifies against certifi's bundle. n8n is commonly
+    self-hosted, and a self-hosted instance behind a private CA is trusted
+    through the system's store, so every verifying connection uses one context
+    holding both. A call that turns verification off gets requests' own
+    unverified pool and never touches that context.
+    """
+
+    def __init__(self) -> None:
+        """Build the verifying context once: the system's store and the operator's CA, then certifi's bundle."""
+        # roots_pem() is certifi's bundle with the operator's CA beside it, as the system's store has it here
+        self._context = ssl_context(system_store=True, extra_pem=roots_pem())
+        super().__init__()
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):  # noqa: ANN001, ANN201
+        """The pool key requests builds, with the shared context for a verifying call."""
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(request, verify, cert)
+        if verify is True:
+            pool_kwargs['ssl_context'] = self._context
+        return host_params, pool_kwargs
+
+    def cert_verify(self, conn, url, verify, cert) -> None:  # noqa: ANN001
+        """The check requests makes, without loading a bundle per connection: the context already holds the trust."""
+        super().cert_verify(conn, url, verify, cert)
+        if verify is True:
+            conn.ca_certs = None
+            conn.ca_cert_dir = None
+
+
+def open_http_session() -> requests.Session:
+    """Build the one HTTP session a caller's n8n calls share.
+
+    It carries no credential: the API key and the webhook auth stay per-call
+    headers, so a webhook never sees the REST key. It reads nothing from the
+    process environment (no proxy, ``.netrc``, ``REQUESTS_CA_BUNDLE`` or
+    ``CURL_CA_BUNDLE``), verifies HTTPS against the system's certificate store
+    and certifi's bundle (``SystemTrustAdapter``), and keeps no cookie from one
+    call for the next, as the per-call requests it replaces did not. The owner
+    closes it when the pipeline ends.
+    """
+    http = no_cookie_session()
+    http.mount('https://', SystemTrustAdapter())
+    return http
+
+
 # ---------------------------------------------------------------------------
 # Public REST API ({base_url}/api/v1/...)
 # ---------------------------------------------------------------------------
 
 
 def call(
+    http: requests.Session,
     base_url: str,
     api_key: str,
     method: str,
@@ -84,18 +142,20 @@ def call(
     *,
     params: Optional[Dict[str, Any]] = None,
     body: Optional[Dict[str, Any]] = None,
-    verify: bool = True,
+    verify_tls: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Any:
     """Make an authenticated n8n public-API call and return parsed JSON.
 
-    Raises ``ValueError`` with a human-readable message on missing key,
-    transport failure, or HTTP error. Returns ``{}`` for 204 No Content.
+    The call carries the API key, so it follows no redirect: a redirect is an
+    error naming the host it points to. Raises ``ValueError`` with a
+    human-readable message on missing key, redirect, transport failure, or
+    HTTP error. Returns ``{}`` for 204 No Content.
     """
     if not api_key:
         raise ValueError(
             'n8n API key is required for this operation (listing workflows or polling '
-            'executions). Set it in the node config or the ROCKETRIDE_N8N_KEY env var.'
+            "executions). Set the n8n connection's API Key (X-N8N-API-KEY)."
         )
 
     url = f'{base_url}{API_PREFIX}{path}'
@@ -108,20 +168,31 @@ def call(
     attempt = 0
     while True:
         try:
-            resp = requests.request(
-                method_u, url, headers=headers, params=clean_params, json=body, timeout=timeout, verify=verify
+            resp = http.request(
+                method_u,
+                url,
+                headers=headers,
+                params=clean_params,
+                json=body,
+                timeout=timeout,
+                verify=verify_tls,
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             if method_u == 'GET' and attempt < _MAX_GET_RETRIES:
                 attempt += 1
                 time.sleep(min(2.0**attempt, _MAX_BACKOFF))
                 continue
-            raise ValueError(f'n8n API request failed: {exc}') from exc
+            # The type only: requests' InvalidSchema and InvalidURL quote the whole URL, a login in it included
+            raise ValueError(f'n8n API request failed: {type(exc).__name__}') from None
         if resp.status_code in _RETRY_STATUSES and method_u == 'GET' and attempt < _MAX_GET_RETRIES:
             attempt += 1
             time.sleep(_retry_delay(resp, attempt))
             continue
         break
+
+    if resp.status_code in _REDIRECT_STATUSES:
+        raise ValueError(_redirect_refusal(url, resp))
 
     if resp.status_code == 204:
         return {}
@@ -144,6 +215,7 @@ def call(
 
 
 def trigger_webhook(
+    http: requests.Session,
     base_url: str,
     path: str,
     payload: Optional[Dict[str, Any]] = None,
@@ -152,7 +224,7 @@ def trigger_webhook(
     method: str = 'POST',
     auth: Optional[Dict[str, str]] = None,
     test_mode: bool = False,
-    verify: bool = True,
+    verify_tls: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Any:
     """Fire a workflow's webhook and return the parsed response body.
@@ -161,19 +233,27 @@ def trigger_webhook(
     (not the workflow id). ``test_mode`` targets ``/webhook-test/`` (the editor's
     one-shot listener) instead of the activated production ``/webhook/`` route.
 
-    Raises ``ValueError`` on transport failure or HTTP error; a 404 is mapped to
-    a clear "activate/publish the workflow" message since a production webhook
-    only exists once the workflow is active.
+    A webhook call that carries the connection's webhook credential follows no
+    redirect: a redirect is an error naming the host it points to. One with no
+    credential follows redirects.
+
+    Raises ``ValueError`` on redirect (with a credential), transport failure or
+    HTTP error; a 404 is mapped to a clear "activate/publish the workflow"
+    message since a production webhook only exists once the workflow is active.
     """
     segment = 'webhook-test' if test_mode else 'webhook'
     url = f'{base_url}/{segment}/{path.lstrip("/")}'
     headers, basic_auth = _apply_webhook_auth(auth)
+    signed = bool(headers) or basic_auth is not None
 
     kwargs: Dict[str, Any] = {
         'headers': headers,
         'auth': basic_auth,
         'timeout': timeout,
-        'verify': verify,
+        # The n8n connection's Verify TLS field, as call and preflight pass it (their named exceptions in the node
+        # lint); a key of this dict, so that rule does not see it here
+        'verify': verify_tls,
+        'allow_redirects': not signed,
     }
     if files:
         # multipart/form-data: text fields (data=) + binary parts (files=)
@@ -185,13 +265,17 @@ def trigger_webhook(
         kwargs['params'] = payload
 
     try:
-        resp = requests.request(method.upper(), url, **kwargs)
+        resp = http.request(method.upper(), url, **kwargs)
     except requests.RequestException as exc:
-        raise ValueError(f'n8n webhook request failed: {exc}') from exc
+        # The type only: requests' InvalidSchema and InvalidURL quote the whole URL, a login in it included
+        raise ValueError(f'n8n webhook request failed: {type(exc).__name__}') from None
+
+    if signed and resp.status_code in _REDIRECT_STATUSES:
+        raise ValueError(_redirect_refusal(url, resp))
 
     if resp.status_code == 404:
         raise ValueError(
-            f'n8n webhook not found at {url}. A production webhook only exists once the '
+            f'n8n webhook not found at {_without_login(url)}. A production webhook only exists once the '
             'workflow is activated/published in n8n — activate it, or enable test mode while '
             'editing the workflow.'
         )
@@ -239,11 +323,12 @@ _FINISHED_STATES = {'success', 'error', 'crashed', 'canceled'}
 
 
 def find_workflow_id_by_path(
+    http: requests.Session,
     base_url: str,
     api_key: str,
     path: str,
     *,
-    verify: bool = True,
+    verify_tls: bool = True,
 ) -> str:
     """Resolve a webhook path to its workflow id via the public API.
 
@@ -259,7 +344,7 @@ def find_workflow_id_by_path(
         params: Dict[str, Any] = {'limit': 100}
         if cursor:
             params['cursor'] = cursor
-        data = call(base_url, api_key, 'GET', '/workflows', params=params, verify=verify)
+        data = call(http, base_url, api_key, 'GET', '/workflows', params=params, verify_tls=verify_tls)
         items = data.get('data', []) if isinstance(data, dict) else (data or [])
         for workflow in items:
             if not isinstance(workflow, dict):
@@ -267,7 +352,9 @@ def find_workflow_id_by_path(
             # The list endpoint normally embeds nodes; fall back to a detail fetch if not.
             if 'nodes' not in workflow and workflow.get('id'):
                 try:
-                    workflow = call(base_url, api_key, 'GET', f'/workflows/{workflow["id"]}', verify=verify)
+                    workflow = call(
+                        http, base_url, api_key, 'GET', f'/workflows/{workflow["id"]}', verify_tls=verify_tls
+                    )
                 except ValueError:
                     continue
             if target in extract_webhook_paths(workflow):
@@ -301,6 +388,7 @@ def _parse_iso(ts: Any) -> Optional[datetime]:
 
 
 def wait_for_execution(
+    http: requests.Session,
     base_url: str,
     api_key: str,
     workflow_id: str,
@@ -309,7 +397,7 @@ def wait_for_execution(
     started_after: Optional[str] = None,
     timeout: float = 120,
     poll_interval: float = 2.0,
-    verify: bool = True,
+    verify_tls: bool = True,
 ) -> Dict[str, Any]:
     """Poll executions for ``workflow_id`` until a matching run finishes.
 
@@ -328,7 +416,13 @@ def wait_for_execution(
 
     while time.monotonic() < deadline:
         data = call(
-            base_url, api_key, 'GET', '/executions', params={'workflowId': workflow_id, 'limit': 50}, verify=verify
+            http,
+            base_url,
+            api_key,
+            'GET',
+            '/executions',
+            params={'workflowId': workflow_id, 'limit': 50},
+            verify_tls=verify_tls,
         )
         items = data.get('data', []) if isinstance(data, dict) else (data or [])
         for summary in items:
@@ -345,7 +439,15 @@ def wait_for_execution(
             if summary.get('status') not in _FINISHED_STATES:
                 continue  # still running — recheck next round
 
-            full = call(base_url, api_key, 'GET', f'/executions/{eid}', params={'includeData': 'true'}, verify=verify)
+            full = call(
+                http,
+                base_url,
+                api_key,
+                'GET',
+                f'/executions/{eid}',
+                params={'includeData': 'true'},
+                verify_tls=verify_tls,
+            )
             checked.add(eid)
             if correlation_id and correlation_id not in json.dumps(full.get('data') or {}, default=str):
                 continue  # finished, but not our run
@@ -375,22 +477,25 @@ def wait_for_execution(
 # ---------------------------------------------------------------------------
 
 
-def preflight(base_url: str, *, verify: bool = True, timeout: float = PREFLIGHT_TIMEOUT) -> None:
+def preflight(
+    http: requests.Session, base_url: str, *, verify_tls: bool = True, timeout: float = PREFLIGHT_TIMEOUT
+) -> None:
     """Probe the n8n instance; raise a deploy-aware ``ValueError`` if unreachable.
 
     Converts the opaque connection error users hit when RocketRide runs in Docker
     (where ``localhost`` is the container, not the host) into a concrete fix.
     """
     try:
-        requests.get(f'{base_url}/healthz', timeout=timeout, verify=verify)
+        http.get(f'{base_url}/healthz', timeout=timeout, verify=verify_tls)
         return
     except requests.RequestException as exc:
-        raise ValueError(_unreachable_message(base_url, exc)) from exc
+        # Chained to nothing, as the request errors are: requests' text can quote the whole URL, a login in it
+        raise ValueError(_unreachable_message(base_url, exc)) from None
 
 
 def _unreachable_message(base_url: str, exc: Exception) -> str:
     host = (urlparse(base_url).hostname or '').lower()
-    base = f'Could not reach n8n at {base_url} ({type(exc).__name__}).'
+    base = f'Could not reach n8n at {_without_login(base_url)} ({type(exc).__name__}).'
     if host in _LOCAL_HOSTS and _in_container():
         return (
             f'{base} RocketRide appears to be running in a container, so "{host}" points at the '
@@ -398,7 +503,31 @@ def _unreachable_message(base_url: str, exc: Exception) -> str:
             'Desktop, or add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux), or '
             'put n8n on the same Docker network and use http://n8n:5678.'
         )
-    return f'{base} Is n8n running and is the Base URL correct?'
+    return f"{base} Is n8n running, and is the n8n connection's URL correct?"
+
+
+def _without_login(url: str) -> str:
+    """The URL as a message or a returned link shows it: a login written before its host left out.
+
+    A base URL may carry ``user:pass@`` before its host; the address is printed in the unreachable and 404 messages
+    and in an execution's link, none of which may quote that password.
+
+    Args:
+        url: The URL to show.
+
+    Returns:
+        The URL with any ``user:pass@`` (or ``user@``) before its host removed; any other URL unchanged.
+    """
+    # Split by hand, not with urlsplit: a malformed address (an unclosed IPv6 bracket) makes urlsplit raise, and this
+    # builds an error message, which must not fail in turn
+    scheme, sep, rest = url.partition('://')
+    if not sep:
+        scheme, rest = '', url
+    end = min((i for i in (rest.find(c) for c in '/?#') if i >= 0), default=len(rest))
+    authority = rest[:end]
+    if '@' not in authority:
+        return url
+    return f'{scheme}{sep}{authority.rpartition("@")[2]}{rest[end:]}'
 
 
 def _in_container() -> bool:
@@ -416,6 +545,28 @@ def _in_container() -> bool:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _redirect_refusal(url: str, resp: 'requests.Response') -> str:
+    """
+    The sentence a redirect on a request carrying the connection's credential meets: it names the host, never a secret.
+
+    Args:
+        url: The URL the request was sent to.
+        resp: n8n's redirect answer.
+
+    Returns:
+        The refusal, naming the host the redirect points to (no path, query or login).
+    """
+    try:
+        target = urlparse(urljoin(url, resp.headers.get('Location') or '')).hostname or ''
+    except ValueError:
+        target = ''
+    shown = target or 'an address that names no host'
+    return (
+        f"n8n answered with a redirect to {shown}; the node follows no redirect with the n8n connection's API key or "
+        "webhook credential. Set the connection's URL to the address n8n answers on itself."
+    )
 
 
 def _retry_delay(resp: 'requests.Response', attempt: int) -> float:
@@ -501,7 +652,8 @@ def clean_execution(e: Dict[str, Any], base_url: Optional[str] = None) -> Dict[s
     if 'data' in e:
         shaped['data'] = e.get('data')
     if base_url and shaped.get('id') and shaped.get('workflowId'):
-        shaped['url'] = f'{base_url.rstrip("/")}/workflow/{shaped["workflowId"]}/executions/{shaped["id"]}'
+        shown = _without_login(base_url).rstrip('/')
+        shaped['url'] = f'{shown}/workflow/{shaped["workflowId"]}/executions/{shaped["id"]}'
     return shaped
 
 

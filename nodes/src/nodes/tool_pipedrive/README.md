@@ -12,7 +12,7 @@ The node has no data lanes and publishes Pipedrive REST API functions as agent t
 
 ## As a tool
 
-Tools are published as `pipedrive.<tool>`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_pipedrive_1.request` for a node with id `tool_pipedrive_1`).
 
 #### `activities` — 13 tools
 
@@ -409,9 +409,11 @@ Only the selected Tool groups are registered. All functions return the Pipedrive
 
 Begin with the default group selection: deals, persons, organizations, activities, pipelines, stages, notes, and search. It publishes the normal CRM surface without asking an LLM to reason across the whole API.
 
+Tool groups, Read-only mode and Allow raw API requests are the node's configuration, read once when the pipeline starts. They are not parameters of a call, so no call can turn writes or the raw request function back on, or publish a group the node did not. A setting the stored configuration leaves unset takes its default: read-only mode is off (writes allowed), every tool group is published, and so is the raw request function. Set read-only mode, narrow the groups, or turn the raw request function off to narrow them.
+
 ### Tool groups
 
-The node has 255 typed functions across its groups. Select only the groups an agent needs; a function in an unselected group is not registered and cannot be invoked. Add specialized groups as the agent's responsibility grows, or select `all` only for a deliberate full-surface integration. The node warns when the selected groups publish more than 120 tools, but still runs; this warning is a signal to narrow the set when the agent begins choosing the wrong function.
+The node has 255 typed functions across its groups. Select only the groups an agent needs; a function in an unselected group is not registered and cannot be invoked. Add specialized groups as the agent's responsibility grows, or select `all` only for a deliberate full-surface integration. A value that is not a list of groups this node implements stops the pipeline at startup, with a message that names the field but not its value. The node warns when the pipeline starts if the selected groups publish more than 120 tools, but still runs; this warning is a signal to narrow the set when the agent begins choosing the wrong function.
 
 ### Read-only mode
 
@@ -419,11 +421,7 @@ Read-only is off by default. Turn it on for an inspection, reporting, or retriev
 
 ### Allow raw API requests
 
-The raw request switch is on by default and publishes `pipedrive.request`. Disable it when typed functions are the complete intended contract; leave it enabled when a controlled agent needs a Pipedrive v1 endpoint that is not modeled by a typed function. Raw requests use the same authentication, rate-limit handling, and read-only checks.
-
-### Company Domain
-
-Leave the domain blank to use the shared Pipedrive v1 API host. Set it to the company subdomain when the account requires requests at its own Pipedrive host; enter only the subdomain, not a full URL.
+The raw request switch is on by default and publishes `request`. Disable it when typed functions are the complete intended contract; leave it enabled when a controlled agent needs a Pipedrive v1 endpoint that is not modeled by a typed function. Raw requests use the same authentication, rate-limit handling, and read-only checks.
 
 ### Pagination and custom fields
 
@@ -431,7 +429,11 @@ List functions generally use `start` (offset) and `limit`; return values include
 
 ## Authentication
 
-Set `apiToken` to a Pipedrive API token or OAuth access token. The client sends JWT-style, long, or values formatted as `Bearer <token>` using the Authorization header; it sends other values as the `api_token` query parameter. A missing token prevents startup.
+The node runs on a **Pipedrive** connection (Settings → Agent Connections → Add connection → Pipedrive), which its configuration names (`"connection": "Pipedrive"`). The connection holds the API token, a Pipedrive API token or OAuth access token, and, optionally, the company domain. The client sends JWT-style, long, or values formatted as `Bearer <token>` using the Authorization header; it sends other values as the `api_token` query parameter.
+
+Leave the connection's company domain blank to use the shared Pipedrive v1 API host. Set it to the company subdomain when the account requires requests at its own Pipedrive host; enter only the subdomain, not a full URL.
+
+The node fetches the connection when the pipeline starts and keeps it, for that caller only, until the pipeline ends; the token goes only to Pipedrive's API for the connection's company, or to `api.pipedrive.com` when it names none. A pipeline whose node names no connection, or names one that cannot be had, fails to start with a sentence naming what to do.
 
 ## Notes
 
@@ -475,11 +477,9 @@ The client retries rate-limited responses up to three times, honoring `Retry-Aft
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `pipedrive.allowRawRequest` | `boolean` | **Allow raw API requests**<br/>Publishes the generic <b>request</b> tool, which can call any Pipedrive v1 endpoint by method and path. It uses the same authentication, rate-limit handling and read-only enforcement as the typed tools. Disable to restrict the agent to the typed tools only. | `true` |
-| `pipedrive.apiToken` | `string` | **API Token**<br/>Pipedrive API token (Settings -> Personal preferences -> API), or an OAuth access token. Tokens starting with a JWT-style prefix are sent as a Bearer header; everything else is sent as the api_token query parameter. | `""` |
-| `pipedrive.companyDomain` | `string` | **Company Domain**<br/>Your Pipedrive company domain, i.e. the "acme" in https://acme.pipedrive.com. When set, requests go to https://{domain}.pipedrive.com/api/v1; otherwise https://api.pipedrive.com/api/v1 is used. | `""` |
-| `pipedrive.readOnly` | `boolean` | **Read-only mode**<br/>When enabled, every create, update and delete tool is blocked, and the generic request tool only accepts GET. Safe for agents that should only inspect the CRM. | `false` |
-| `pipedrive.toolGroups` | `array` | **Tool groups**<br/>Which groups of Pipedrive tools this node publishes to the agent. The full API is 255 tools, which is more than an LLM can choose between reliably, so only the selected groups are exposed. Pick one or more from the list; tool counts are shown per group, and selections totalling more than 120 log a warning but still run. Selecting <b>All groups</b> publishes everything and skips that warning. | `["deals","persons","organizations","activities","pipelines","stages","notes","search"]` |
+| `readOnly` | `boolean` | **Read-only mode**<br/>When enabled, every create, update and delete tool is blocked, and the generic request tool only accepts GET. Safe for agents that should only inspect the CRM. | `false` |
+| `toolGroups` | `array<string>` | **Tool groups**<br/>Which groups of Pipedrive tools this node publishes to the agent. The full API is 255 tools, which is more than an LLM can choose between reliably, so only the selected groups are exposed. Pick one or more from the list; tool counts are shown per group, and selections totalling more than 120 log a warning but still run. Selecting <b>All groups</b> publishes everything and skips that warning. | `["deals","persons","organizations","activities","pipelines","stages","notes","search"]` |
+| `allowRawRequest` | `boolean` | **Allow raw API requests**<br/>Publishes the generic <b>request</b> tool, which can call any Pipedrive v1 endpoint by method and path. It uses the same authentication, rate-limit handling and read-only enforcement as the typed tools. Disable to restrict the agent to the typed tools only. | `true` |
 
 ## Dependencies
 

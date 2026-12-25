@@ -39,16 +39,17 @@ import * as common from '../src/cli/common';
 import { Output } from '../src/cli/output';
 
 const PIPELINE = {
+	schema: 2,
 	project_id: 'test-project',
 	components: [
 		{
 			id: 'webhook_1',
-			provider: 'webhook',
-			config: { hideForm: true, mode: 'Source', type: 'webhook' },
+			provider: 'rocketride.webhook',
+			config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 		},
 		{
 			id: 'response_1',
-			provider: 'response',
+			provider: 'rocketride.response',
 			config: { lanes: [] },
 			input: [{ lane: 'text', from: 'webhook_1' }],
 		},
@@ -139,6 +140,38 @@ describe('loadPipelineFile', () => {
 		const result = loadPipelineFile(path.join(tmpDir, 'missing.pipe'));
 		expect(result.config).toBeUndefined();
 		expect(result.error).toContain('File not found');
+	});
+
+	it.each(['1e400', '-1e400', '1e-400', '9007199254740993'])('refuses %s, a number this client cannot read back as written, before anything is sent', (literal) => {
+		const file = path.join(tmpDir, 'number.pipe');
+		fs.writeFileSync(file, `{"schema": 2, "components": [{"id": "llm_1", "config": {"temperature": ${literal}}}], "project_id": "p1"}`);
+		const result = loadPipelineFile(file);
+		expect(result.config).toBeUndefined();
+		expect(result.error).toContain(`Invalid JSON in ${file}: `);
+		expect(result.error).toContain(`${literal} in the file `);
+	});
+
+	it('reads a literal longer than 400 characters whole: 1 + 399 zeros + e-400 is 0.1, 0. + 400 zeros + 1 underflows', () => {
+		const file = path.join(tmpDir, 'number.pipe');
+		fs.writeFileSync(file, `{"components": [{"id": "llm_1", "config": {"temperature": 1${'0'.repeat(399)}e-400}}]}`);
+		expect(loadPipelineFile(file).error).toBeUndefined();
+		fs.writeFileSync(file, `{"components": [{"id": "llm_1", "config": {"temperature": 0.${'0'.repeat(400)}1}}]}`);
+		expect(loadPipelineFile(file).error).toContain('underflows to zero');
+	});
+
+	it.each(['1e400', '9007199254740993'])('start and upload --pipeline refuse %s the same way (loadPipelineConfig)', (literal) => {
+		const file = path.join(tmpDir, 'number.pipe');
+		fs.writeFileSync(file, `{"pipeline": {"components": [{"id": "llm_1", "config": {"temperature": ${literal}}}]}}`);
+		expect(() => common.loadPipelineConfig(file)).toThrow(new RegExp(`Invalid JSON format in .*\\.pipe: the (number|integer) ${literal} in the file `));
+	});
+
+	it('refuses invalid UTF-8 bytes in both loadPipelineFile and loadPipelineConfig', () => {
+		const file = path.join(tmpDir, 'cp1252.pipe');
+		fs.writeFileSync(file, Buffer.concat([Buffer.from('{"schema":2,"name":"caf', 'ascii'), Buffer.from([0xe9]), Buffer.from('"}', 'ascii')]));
+		const result = loadPipelineFile(file);
+		expect(result.config).toBeUndefined();
+		expect(result.error).toContain(`Invalid JSON in ${file}: `);
+		expect(() => common.loadPipelineConfig(file)).toThrow(`Invalid JSON format in ${file}: `);
 	});
 });
 
@@ -247,10 +280,10 @@ function captureConsole(): { logs: string[]; errors: string[]; restore: () => vo
 }
 
 // Run in bare-json mode and flush, so the captured stdout is exactly the report.
-async function runJson(files: string[], options: Record<string, unknown>, output: ReturnType<typeof captureConsole>): Promise<number> {
-	const out = new Output(true);
+async function runJson(files: string[], options: Record<string, unknown>, output: ReturnType<typeof captureConsole>, json: true | '-' = true): Promise<number> {
+	const out = new Output(json);
 	try {
-		return await executeValidate(files, { ...options, json: true }, out);
+		return await executeValidate(files, { ...options, json }, out);
 	} finally {
 		out.finish();
 		output.restore();
@@ -262,11 +295,12 @@ describe('executeValidate', () => {
 		jest.restoreAllMocks();
 	});
 
-	it('returns 0 and prints the JSON report when all files are valid', async () => {
+	// '-' is stdout, as in the Python CLI
+	it.each([true, '-'] as const)('returns 0 and prints the JSON report when all files are valid (--json %p)', async (json) => {
 		const { fakeClient } = mockClient(async () => ({ errors: [], warnings: [] }));
 		const output = captureConsole();
 
-		const exitCode = await runJson([validFile], {}, output);
+		const exitCode = await runJson([validFile], {}, output, json);
 		expect(exitCode).toBe(0);
 
 		const report = JSON.parse(output.logs.join('\n'));
@@ -356,5 +390,28 @@ describe('executeValidate', () => {
 		expect(text).toContain(`${badJsonFile}: invalid`);
 		expect(text).toContain('Invalid JSON');
 		expect(text).toContain('Summary: 2 file(s), 1 valid, 1 invalid');
+	});
+
+	// The signal handler in rocketride.ts sets Output.silenced before it disconnects
+	it('prints nothing after a signal shutdown: no per-file line, no error line, no JSON', async () => {
+		mockClient(async () => ({ errors: [{ message: 'Detached' }], warnings: [] }));
+		const output = captureConsole();
+		const human = new Output(undefined);
+
+		Output.silenced = true;
+		try {
+			await executeValidate([validFile], {}, human);
+			human.fail('Detached');
+			jest.spyOn(common, 'connectClient').mockImplementationOnce(async () => {
+				throw new Error('detached');
+			});
+			await executeValidate([validFile], {}, human);
+			await runJson([validFile], {}, output);
+		} finally {
+			Output.silenced = false;
+		}
+
+		expect(output.logs).toEqual([]);
+		expect(output.errors).toEqual([]);
 	});
 });

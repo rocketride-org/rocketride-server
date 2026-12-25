@@ -9,11 +9,14 @@ Covers the REST client's retry policy, the lock-guarded ephemeral-database
 lifecycle, and the get_schema / execute tool surface. Every dependency on the
 engine runtime or the network is stubbed into sys.modules before import and
 popped afterwards, so nothing leaks into other nodes' tests under a full
-`builder nodes:test-full` run.
+`builder nodes:test-full` run. httpx is the real one: the REST client's two
+httpx clients are stood in for by recorders that replay a queued list of
+outcomes, and the IGlobal's connection comes from the test stand-in server.
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import sys
@@ -23,7 +26,12 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
+
+from ._operator_ca import built_contexts, certifi_names, common_names, no_operator_ca, operator_ca
+from ._operator_ca import private_ca as _operator_private_ca
 
 # ---------------------------------------------------------------------------
 # Stubs
@@ -117,41 +125,61 @@ class _StubAnswer:
         self.answer = text
 
 
-class _RequestException(Exception):
-    pass
+class _StubInstanceBase:
+    """Stand-in for IInstanceBase: the call's ``settings`` and the node's ``state``, as a test sets them."""
+
+    @property
+    def settings(self):
+        """The call's settings, as the real IInstanceBase serves them."""
+        return self._settings
+
+    @property
+    def state(self):
+        """The node's state door, as the real IInstanceBase serves it."""
+        return self._state
 
 
-class _ConnectionError(_RequestException):
-    pass
+class _FakeState:
+    """The node's ``self.state`` (plan 5.7) in memory: one store every instance of a control shares.
 
+    Values pass through JSON, as the server stores them, and ``lock`` serializes
+    a read-modify-write the way the server's lease does.
+    """
 
-class _ConnectTimeout(_ConnectionError):
-    pass
+    def __init__(self):
+        self.values = {}
+        self.ttls = {}
+        self._locks = {}
+        self._guard = threading.Lock()
 
+    def get(self, key):
+        raw = self.values.get(key)
+        return None if raw is None else json.loads(raw)
 
-class _ReadTimeout(_RequestException):
-    pass
+    def put(self, key, value, ttl=None):
+        self.values[key] = json.dumps(value)
+        self.ttls[key] = ttl
+
+    def delete(self, key):
+        self.values.pop(key, None)
+
+    @contextlib.contextmanager
+    def lock(self, key):
+        with self._guard:
+            held = self._locks.setdefault(key, threading.RLock())
+        with held:
+            yield
 
 
 def _build_import_stubs() -> dict:
     rocketlib = types.ModuleType('rocketlib')
-    rocketlib.IInstanceBase = object
+    rocketlib.IInstanceBase = _StubInstanceBase
     rocketlib.IGlobalBase = object
     rocketlib.tool_function = lambda *_a, **_k: lambda fn: fn
     rocketlib.warning = _stub_warning
     rocketlib.debug = _stub_debug
     rocketlib.error = lambda *_a, **_k: None
     rocketlib.OPEN_MODE = SimpleNamespace(CONFIG='config')
-
-    requests = types.ModuleType('requests')
-    requests.exceptions = SimpleNamespace(
-        RequestException=_RequestException,
-        ConnectionError=_ConnectionError,
-        ConnectTimeout=_ConnectTimeout,
-        ReadTimeout=_ReadTimeout,
-        Timeout=_ReadTimeout,
-    )
-    requests.request = lambda *_a, **_k: None  # replaced per-test
 
     rocketlib_types = types.ModuleType('rocketlib.types')
     rocketlib_types.IInvokeLLM = SimpleNamespace(Ask=lambda question=None: SimpleNamespace(question=question))
@@ -168,16 +196,19 @@ def _build_import_stubs() -> dict:
     ai_schema = types.ModuleType('ai.common.schema')
     ai_schema.Question = _StubQuestion
     ai_schema.Answer = _StubAnswer
+    # The real sanitizer, not a stand-in: the client's error text is asserted as it sanitizes it.
+    # Imported before the stub packages go in, so it comes from the real ``ai.common``.
+    ai_egress_chat = importlib.import_module('ai.common.egress_chat')
 
     return {
         'rocketlib': rocketlib,
         'rocketlib.types': rocketlib_types,
-        'requests': requests,
         'ai': ai_pkg,
         'ai.common': ai_common,
         'ai.common.utils': ai_utils,
         'ai.common.config': ai_config,
         'ai.common.schema': ai_schema,
+        'ai.common.egress_chat': ai_egress_chat,
     }
 
 
@@ -193,7 +224,7 @@ def _load_modules():
     stubs = _build_import_stubs()
     # Force the stubs in, remembering whatever was there. Installing only when a
     # name is absent works in isolation but not under `builder nodes:test`, where
-    # the real rocketlib/ai.common/requests are already imported by other nodes'
+    # the real rocketlib/ai.common are already imported by other nodes'
     # tests - the module under test would then bind the real objects and every
     # assertion about captured warnings or normalize_tool_input would fail.
     saved = {name: sys.modules.get(name) for name in stubs}
@@ -215,7 +246,7 @@ def _load_modules():
             loaded.append(dotted)
             spec.loader.exec_module(module)
             mods[short] = module
-        return mods, stubs['requests']
+        return mods
     finally:
         for name in loaded:
             sys.modules.pop(name, None)
@@ -227,7 +258,7 @@ def _load_modules():
                 sys.modules[name] = original
 
 
-_MODS, _REQUESTS_STUB = _load_modules()
+_MODS = _load_modules()
 client_mod = _MODS['hotdata_client']
 schema_mod = _MODS['hotdata_schema']
 iglobal_mod = _MODS['IGlobal']
@@ -251,18 +282,57 @@ class _Resp:
 
 
 class _Recorder:
-    """Stands in for requests.request, replaying a queued list of outcomes."""
+    """Stands in for the node's two httpx clients' ``request``, replaying a queued list of outcomes.
+
+    Each call records which client sent it (``via``: ``api`` or ``uploads``),
+    so a test can tell a call to Hotdata's API from an upload's PUT.
+    """
 
     def __init__(self, outcomes):
         self.outcomes = list(outcomes)
         self.calls = []
 
-    def __call__(self, method, url, **kw):
-        self.calls.append({'method': method, 'url': url, **kw})
+    def __call__(self, method, url, via='api', **kw):
+        self.calls.append({'method': method, 'url': url, 'via': via, **kw})
         outcome = self.outcomes.pop(0) if self.outcomes else _Resp()
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
+
+    def client(self, via):
+        """A stand-in httpx client whose ``request`` records here as ``via``."""
+        return SimpleNamespace(request=lambda method, url, **kw: self(method, url, via=via, **kw))
+
+
+class _ArrivalLock:
+    """A lock that counts the threads that have come to take it, so a test can hold one until the rest wait on it."""
+
+    def __init__(self):
+        """An unlocked lock no thread has come to yet."""
+        self._lock = threading.Lock()
+        self._arrived = 0
+        self._changed = threading.Condition()
+
+    def __enter__(self):
+        """Count this thread as arrived, then take the lock."""
+        # Step 1: count the arrival before blocking, so a holder waiting for it sees this thread at the lock
+        with self._changed:
+            self._arrived += 1
+            self._changed.notify_all()
+
+        # Step 2: take the lock, blocking while another thread holds it
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc_info):
+        """Release the lock; an exception raised in the block propagates."""
+        self._lock.release()
+        return False
+
+    def wait_for_arrivals(self, count, timeout):
+        """True once ``count`` threads have come to take the lock; False if ``timeout`` seconds pass first."""
+        with self._changed:
+            return self._changed.wait_for(lambda: self._arrived >= count, timeout=timeout)
 
 
 @pytest.fixture(autouse=True)
@@ -274,33 +344,69 @@ def _clean(monkeypatch):
 
 def _client(outcomes):
     recorder = _Recorder(outcomes)
-    client_mod.requests.request = recorder
-    c = client_mod.HotdataClient(apikey='sk-secret-key', workspace_id='ws-1', retry_budget_s=30.0)
+    c = client_mod.HotdataClient(http=recorder.client('api'), uploads=recorder.client('uploads'), retry_budget_s=30.0)
     return c, recorder
 
 
+# The node's per-call params at the values these tests assume
+_CALL_DEFAULTS = {
+    'table': 'pipeline_data',
+    'db_description': '',
+    'max_attempts': 3,
+    'max_execute_rows': 25000,
+    'job_timeout_secs': 30,
+    'async_after_ms': 5000,
+}
+
+
 def _global(**overrides):
+    """An IGlobal as beginGlobal leaves it, plus the test's call settings and one caller's state beside it.
+
+    The two gates are the control's (IGlobal state): execute on and destructive loads off unless a test says otherwise.
+    """
     g = iglobal_mod.IGlobal()
-    g._db_lock = threading.Lock()
-    g.database = None
     g.client = SimpleNamespace()
-    g.apikey = 'sk-secret-key'
-    g.workspace_id = 'ws-1'
     g.database_id = ''
     g.attached = False
     g.ttl = '24h'
-    g.max_execute_rows = 25000
+    g.area = 'area-1'
     g.allow_execute = True
-    g.job_timeout_secs = 30
-    g.async_after_ms = 5000
+    g.allow_destructive_load = False
+    # Test input carried beside the global, NOT global state: the settings the
+    # next call carries and the state store the server keeps for the caller
+    g.call = dict(_CALL_DEFAULTS)
+    g.node_state = _FakeState()
     for k, v in overrides.items():
-        setattr(g, k, v)
+        if k in _CALL_DEFAULTS:
+            g.call[k] = v
+        else:
+            setattr(g, k, v)
     return g
 
 
-def _instance(glb):
+def _database_key(g):
+    """The caller's state key that holds ``g``'s scratch database."""
+    return f'db_hotdata.database.{g.area}'
+
+
+def _save_database(g, record):
+    """Make ``record`` the caller's saved scratch database, as an earlier request leaves it.
+
+    Stored directly, not through ``put``, so a store that counts its writes
+    counts only the ones the call under test makes.
+    """
+    g.node_state.values[_database_key(g)] = json.dumps(record)
+
+
+def _instance(glb, state=None):
+    """One request's instance on ``glb``, with the caller's state (``glb.node_state`` unless another is given)."""
     inst = iinstance_mod.IInstance()
     inst.IGlobal = glb
+    inst._settings = glb.call
+    inst._state = glb.node_state if state is None else state
+    # The call's client view; the fakes stand in for the whole client
+    inst._client = lambda: glb.client
+    inst.beginInstance()
     return inst
 
 
@@ -309,21 +415,22 @@ def _instance(glb):
 # ---------------------------------------------------------------------------
 
 
-def test_request_carries_auth_workspace_and_timeout():
+def test_request_goes_to_the_connections_path_with_no_key_or_workspace_and_its_timeout():
+    """The key and the workspace ride on the API client (see beginGlobal's test): a call adds neither."""
     c, rec = _client([_Resp(200, {'ok': True})])
     c.get_query_run('run-1')
     call = rec.calls[0]
-    assert call['method'] == 'GET'
-    assert call['url'] == 'https://api.hotdata.dev/v1/query-runs/run-1'
-    assert call['headers']['Authorization'] == 'Bearer sk-secret-key'
-    assert call['headers']['X-Workspace-Id'] == 'ws-1'
+    assert (call['method'], call['url'], call['via']) == ('GET', '/v1/query-runs/run-1', 'api')
+    assert not {'authorization', 'x-workspace-id'} & {name.lower() for name in call['headers']}
+    assert call['headers'] == {'Accept': 'application/json'}
     assert call['timeout'] == client_mod.DEFAULT_TIMEOUT_S
 
 
-def test_base_url_override_strips_trailing_slash():
-    client_mod.requests.request = _Recorder([_Resp(200, {})])
-    c = client_mod.HotdataClient('k', 'w', base_url='https://alt.example.com/')
-    assert c.base_url == 'https://alt.example.com'
+def test_a_view_with_its_own_budget_shares_the_controls_clients():
+    c, _ = _client([])
+    view = c.with_retry_budget(7.0)
+    assert (view.http, view.uploads, view.timeout, view.retry_budget_s) == (c.http, c.uploads, c.timeout, 7.0)
+    assert c.retry_budget_s == 30.0
 
 
 # ---------------------------------------------------------------------------
@@ -354,16 +461,27 @@ def test_429_budget_exhaustion_raises_overloaded(monkeypatch):
 
 
 def test_post_read_timeout_is_not_replayed():
-    c, rec = _client([_ReadTimeout('read timed out'), _Resp(200, {'id': 'db-1'})])
+    c, rec = _client([httpx.ReadTimeout('read timed out'), _Resp(200, {'id': 'db-1'})])
     with pytest.raises(client_mod.HotdataError):
         c.create_database('n', '24h')
     assert len(rec.calls) == 1, 'a POST that may have reached the server must not be replayed'
 
 
 def test_get_read_timeout_is_retried():
-    c, rec = _client([_ReadTimeout('read timed out'), _Resp(200, {'status': 'succeeded'})])
+    c, rec = _client([httpx.ReadTimeout('read timed out'), _Resp(200, {'status': 'succeeded'})])
     assert c.get_query_run('run-1') == {'status': 'succeeded'}
     assert len(rec.calls) == 2
+
+
+@pytest.mark.parametrize(
+    'failure', [httpx.ReadError('reset'), httpx.WriteTimeout('slow'), httpx.RemoteProtocolError('cut')]
+)
+def test_a_post_that_may_have_been_sent_is_not_replayed(failure):
+    """A transport failure after bytes went out may have reached Hotdata: a POST is raised, never replayed."""
+    c, rec = _client([failure, _Resp(200, {'id': 'db-1'})])
+    with pytest.raises(client_mod.HotdataError, match=type(failure).__name__):
+        c.create_database('n', '24h')
+    assert len(rec.calls) == 1
 
 
 def _locked(message='another operation is already running for conn:x:main:t; retry shortly'):
@@ -449,10 +567,44 @@ def test_error_code_reads_both_body_shapes():
     assert client_mod._error_code(_Resp(409, 'not json')) == ''
 
 
-def test_pre_response_connection_error_is_retried_on_post():
-    c, rec = _client([_ConnectTimeout('never left'), _Resp(200, {'id': 'db-1'})])
+@pytest.mark.parametrize(
+    'failure', [httpx.ConnectTimeout('never left'), httpx.ConnectError('refused'), httpx.PoolTimeout('no slot')]
+)
+def test_pre_response_connection_error_is_retried_on_post(failure):
+    """A request that never left was never sent: any method is replayed."""
+    c, rec = _client([failure, _Resp(200, {'id': 'db-1'})])
     assert c.create_database('n', '24h') == {'id': 'db-1'}
     assert len(rec.calls) == 2
+
+
+def test_an_unreachable_hotdata_is_named_by_kind_never_by_address():
+    c, _ = _client([httpx.ConnectError('[Errno 111] Connection refused to api.hotdata.dev:443')])
+    # No budget: the first failure is the last
+    c.retry_budget_s = 0.0
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.create_database('n', '24h')
+    assert str(raised.value) == 'hotdata: POST /v1/databases: Hotdata could not be reached (ConnectError)'
+
+
+def test_hotdatas_own_502_keeps_todays_behaviour():
+    """Hotdata answered, so its 502 is replayed for GET and DELETE only, whatever its body says."""
+    own = _Resp(502, {'error': 'upstream_unreachable'}, text='bad gateway')
+    c, rec = _client([own, _Resp(200, {'id': 'db-1'})])
+    with pytest.raises(client_mod.HotdataError, match='HTTP 502: bad gateway'):
+        c.create_database('n', '24h')
+    assert len(rec.calls) == 1
+
+    c, rec = _client([own, _Resp(200, {'status': 'succeeded'})])
+    assert c.get_query_run('run-1') == {'status': 'succeeded'}
+    assert len(rec.calls) == 2
+
+
+@pytest.mark.parametrize('status', [301, 302, 307])
+def test_a_redirect_is_an_error_never_an_empty_answer(status):
+    c, rec = _client([_Resp(status, headers={'location': 'https://elsewhere.example/x'})])
+    with pytest.raises(client_mod.HotdataError, match=f'redirect \\(HTTP {status}\\)') as raised:
+        c.get_query_run('run-1')
+    assert raised.value.status_code == status and len(rec.calls) == 1
 
 
 def test_post_5xx_is_not_retried():
@@ -472,6 +624,42 @@ def test_4xx_raises_runtime_error_with_body_snippet():
     c, _ = _client([_Resp(400, text='bad sql')])
     with pytest.raises(client_mod.HotdataError, match='bad sql'):
         c.get_query_run('run-1')
+
+
+def test_an_api_error_body_reaches_the_error_sanitized():
+    """The body can echo what the request carried: its key and URLs leave, and it is one line."""
+    body = (
+        'invalid request\n'
+        'Authorization: Bearer hd-live-0123456789abcdefghijklmnop\n'
+        'see https://api.hotdata.dev/v1/databases/db-1?token=abc'
+    )
+    c, _ = _client([_Resp(400, text=body)])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.get_query_run('run-1')
+
+    message = str(raised.value)
+    assert message.startswith('hotdata: GET /v1/query-runs/run-1 failed with HTTP 400: invalid request')
+    assert 'hd-live-0123456789' not in message and 'api.hotdata.dev' not in message
+    assert '\n' not in message
+
+
+def test_a_storage_error_body_reaches_the_error_sanitized():
+    """A storage host's error echoes the signing request: its access key id and signature leave."""
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>SignatureDoesNotMatch</Code>'
+        '<AWSAccessKeyId>AKIAIOSFODNN7EXAMPLE</AWSAccessKeyId>'
+        '<SignatureProvided>9f2b6c1d4e8a7b3c5d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e</SignatureProvided>'
+        '</Error>'
+    )
+    c, _ = _client([_slot(), _Resp(403, text=body)])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
+
+    message = str(raised.value)
+    assert message.startswith('hotdata: upload PUT to bucket.storage.example failed with HTTP 403: ')
+    assert 'SignatureDoesNotMatch' in message
+    assert 'AKIAIOSFODNN7EXAMPLE' not in message and '9f2b6c1d4e8a7b3c' not in message
+    assert '\n' not in message
 
 
 # ---------------------------------------------------------------------------
@@ -497,146 +685,591 @@ def test_create_database_refuses_empty_ttl():
 # ---------------------------------------------------------------------------
 
 
-def test_concurrent_get_database_creates_exactly_one():
-    """The tool_daytona failure: unguarded check-then-act billed two databases."""
-    created = []
+def test_concurrent_first_calls_of_one_request_create_exactly_one():
+    """The tool_daytona failure: unguarded check-then-act billed two databases.
 
-    def _slow_create(name, expires_at, schemas=None):
-        time.sleep(0.02)  # widen the race window
+    The first create is held until every call has come to find or create the
+    database, so the calls race for it while the first is still creating.
+    """
+    # Step 1: eight calls of one request, the request's database lock counting the calls that reach it
+    created = []
+    workers = 8
+    g = _global()
+    inst = _instance(g)
+    inst._database_lock = gate = _ArrivalLock()
+
+    def _held_create(name, expires_at, schemas=None):
+        """Create a database; the first create waits until every other call has come to the database lock."""
+        # Step 1: record the create, then hold the first one; one that never sees the others raises, failing its call
         created.append(name)
+        if len(created) == 1 and not gate.wait_for_arrivals(workers, timeout=5):
+            raise AssertionError('the other calls never reached the database lock during the first create')
         return {'id': f'db-{len(created)}'}
 
-    g = _global()
-    g.client = SimpleNamespace(create_database=_slow_create)
+    # Step 2: the race is forced: the other seven calls reach the lock while the first is still creating
+    g.client = SimpleNamespace(create_database=_held_create)
+    results, errors = [], []
 
-    results = []
-    threads = [threading.Thread(target=lambda: results.append(g.get_database())) for _ in range(8)]
+    def call():
+        """One tool call's lookup of the request's database, keeping what it returned or what it raised."""
+        try:
+            results.append(inst._database())
+        except Exception as e:  # noqa: BLE001 - every failure is asserted below
+            errors.append(e)
+
+    # Step 3: the eight calls at once
+    threads = [threading.Thread(target=call) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:
-        t.join()
+        t.join(timeout=10)
 
+    # Step 4: every call finished and returned, all with the one database
+    assert not any(t.is_alive() for t in threads)
+    assert errors == [] and len(results) == workers
     assert len(created) == 1, f'expected exactly one database, got {len(created)}'
     assert all(r is results[0] for r in results)
 
 
-def test_attached_get_database_does_not_create_database():
+def test_an_attached_database_is_the_configurations_and_creates_nothing():
     created = []
-    g = _global(database_id='db-shared')
+    g = _global(database_id='db-shared', attached=True)
     g.client = SimpleNamespace(create_database=lambda **kw: created.append(kw))
 
-    assert g.get_database() == {
-        'id': 'db-shared',
-        'default_schema': 'main',
-        'attached': True,
-    }
-    assert created == []
-    assert g.attached is True
+    assert _instance(g)._database() == {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
+    assert created == [] and g.node_state.values == {}
 
 
-def test_non_attached_get_database_still_creates_database():
+def test_a_scratch_database_is_created_with_the_configured_ttl_and_saved_for_the_caller():
+    created = []
+    g = _global(ttl='1h')
+    g.client = SimpleNamespace(
+        create_database=lambda **kw: created.append(kw) or {'id': 'db-created', 'default_connection_id': 'conn-1'}
+    )
+
+    assert _instance(g)._database() == {'id': 'db-created', 'default_connection_id': 'conn-1'}
+    assert [kw['expires_at'] for kw in created] == ['1h']
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-created', 'default_connection_id': 'conn-1'}
+    # Kept ten minutes short of the database's own expiry, so no request starts on a dying database
+    assert g.node_state.ttls[_database_key(g)] == 3600 - 600
+
+
+def test_two_callers_on_one_global_get_two_databases_and_never_each_others():
+    """Two callers of one IGlobal each get a scratch database of their own, kept in their own state."""
+    # Step 1: one IGlobal, two callers, each with the state the server keeps for them
+    created = iter([{'id': 'db-alice'}, {'id': 'db-bob'}])
+    queried = []
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: next(created),
+        query=lambda **kw: queried.append(kw['database_id']) or {'rows': [], 'columns': []},
+    )
+    alice_state, bob_state = _FakeState(), _FakeState()
+
+    # Step 2: each runs a query; each query goes to that caller's database
+    _instance(g, alice_state)._run_sql('SELECT 1', 10)
+    _instance(g, bob_state)._run_sql('SELECT 1', 10)
+    assert queried == ['db-alice', 'db-bob']
+    assert alice_state.get(_database_key(g))['id'] == 'db-alice'
+    assert bob_state.get(_database_key(g))['id'] == 'db-bob'
+
+
+def test_a_second_request_reuses_the_saved_database_and_creates_nothing():
+    """A caller's next request finds its database by the record in state and creates nothing."""
+    created, queried = [], []
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-1'},
+        query=lambda **kw: queried.append(kw['database_id']) or {'rows': [], 'columns': []},
+    )
+    _instance(g)._run_sql('SELECT 1', 10)
+    _instance(g)._run_sql('SELECT 2', 10)
+    assert created == [1] and queried == ['db-1', 'db-1']
+
+
+def test_an_expired_database_is_recreated_and_the_new_one_saved():
+    """Once the saved record has expired with its database, the next request creates and saves a new one."""
+    created = iter([{'id': 'db-1'}, {'id': 'db-2'}])
+    g = _global()
+    g.client = SimpleNamespace(create_database=lambda **_kw: next(created))
+    assert _instance(g)._database()['id'] == 'db-1'
+
+    # The record's TTL ran out: the state no longer holds it
+    g.node_state.delete(_database_key(g))
+    assert _instance(g)._database()['id'] == 'db-2'
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-2'}
+
+
+def test_two_first_requests_of_one_caller_keep_one_database():
+    """A caller whose two first requests each create a database ends with one: the first saved wins."""
+    deleted = []
+    g = _global()
+
+    def created_while_another_request_saved_first(**_kw):
+        """Another request of the caller saves its database while this one is being created."""
+        _save_database(g, {'id': 'db-other'})
+        return {'id': 'db-mine'}
+
+    g.client = SimpleNamespace(
+        create_database=created_while_another_request_saved_first,
+        delete_database=lambda database_id: deleted.append(database_id),
+    )
+    assert _instance(g)._database() == {'id': 'db-other'}
+    assert deleted == ['db-mine'] and g.node_state.get(_database_key(g)) == {'id': 'db-other'}
+
+
+# ---------------------------------------------------------------------------
+# A saved scratch database Hotdata says is gone (another connection's, or past its own end)
+# ---------------------------------------------------------------------------
+
+
+def _gone(message='Database not found'):
+    """Hotdata's 404 for a database the request named that does not exist."""
+    return client_mod.HotdataError(
+        f'hotdata: POST /v1/query failed with HTTP 404: {message}',
+        status_code=404,
+        error_code='NOT_FOUND',
+        error_message=message,
+    )
+
+
+def _querying(missing, queried):
+    """A query that answers ``_gone`` for every database id in ``missing``, and no rows otherwise."""
+
+    def query(**kw):
+        queried.append(kw['database_id'])
+        if kw['database_id'] in missing:
+            raise _gone()
+        return {'rows': [], 'columns': []}
+
+    return query
+
+
+def test_a_saved_database_hotdata_says_is_gone_is_replaced_and_the_request_succeeds():
+    """The caller's connection moved to another workspace: the saved id is not there, so a new one is made."""
+    created, queried = [], []
+    g = _global()
+    _save_database(g, {'id': 'db-old'})
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new'},
+        query=_querying({'db-old'}, queried),
+    )
+    assert _instance(g)._run_sql('SELECT 1', 10)['rows'] == []
+    assert created == [1] and queried == ['db-old', 'db-new']
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-new'}
+    # The caller's next request finds the new one and creates nothing
+    _instance(g)._run_sql('SELECT 2', 10)
+    assert created == [1] and queried[-1] == 'db-new'
+
+
+def test_a_second_failure_after_the_replacement_is_raised_as_it_is():
+    created, queried = [], []
+    g = _global()
+    _save_database(g, {'id': 'db-old'})
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new'},
+        query=_querying({'db-old', 'db-new'}, queried),
+    )
+    with pytest.raises(client_mod.HotdataError, match='HTTP 404'):
+        _instance(g)._run_sql('SELECT 1', 10)
+    assert created == [1] and queried == ['db-old', 'db-new']
+
+
+def test_an_attached_databases_not_found_is_never_replaced():
+    created, queried = [], []
+    g = _global(database_id='db-shared', attached=True)
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new'},
+        query=_querying({'db-shared'}, queried),
+    )
+    with pytest.raises(client_mod.HotdataError, match='HTTP 404'):
+        _instance(g)._run_sql('SELECT 1', 10)
+    assert created == [] and queried == ['db-shared']
+    assert g.node_state.values == {}
+
+
+@pytest.mark.parametrize('message', ['Query run not found', 'Result not found', 'workspace_not_found', ''])
+def test_a_404_that_names_no_database_replaces_nothing(message):
+    """A missing run, result or workspace (or a 404 with no message) is not the database's absence."""
     created = []
     g = _global()
-    g.client = SimpleNamespace(create_database=lambda **kw: created.append(kw) or {'id': 'db-created'})
+    _save_database(g, {'id': 'db-old'})
 
-    assert g.get_database() == {'id': 'db-created'}
-    assert len(created) == 1
-    assert g.attached is False
+    def query(**_kw):
+        raise client_mod.HotdataError('hotdata: failed with HTTP 404', status_code=404, error_message=message)
+
+    g.client = SimpleNamespace(create_database=lambda **_kw: created.append(1) or {'id': 'db-new'}, query=query)
+    with pytest.raises(client_mod.HotdataError):
+        _instance(g)._run_sql('SELECT 1', 10)
+    assert created == [] and g.node_state.get(_database_key(g)) == {'id': 'db-old'}
 
 
-def test_drop_database_clears_only_the_matching_handle():
+def test_a_concurrent_replacement_is_claimed_once():
+    """Two requests of one caller both hit the gone database: the second finds the first's new one."""
+    created, queried = [], []
     g = _global()
-    handle = {'id': 'db-1'}
-    g.database = handle
-    g.drop_database({'id': 'other'})
-    assert g.database is handle
-    g.drop_database(handle)
-    assert g.database is None
-
-
-def test_drop_database_keeps_an_attached_handle():
-    g = _global(database_id='db-shared', attached=True)
-    handle = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
-    g.database = handle
-
-    g.drop_database(handle)
-
-    assert g.database is handle
-
-
-def test_end_global_deletes_and_clears_secrets():
-    deleted = []
-    g = _global()
-    g.database = {'id': 'db-1'}
-    g.client = SimpleNamespace(delete_database=lambda i: deleted.append(i))
-    g.endGlobal()
-    assert deleted == ['db-1']
-    assert g.database is None and g.client is None
-    assert g.apikey == '' and g.workspace_id == ''
-
-
-def test_end_global_does_not_delete_attached_database():
-    """Only the remote delete is skipped. The local handle is dropped either way.
-
-    Keeping it would let a second beginGlobal on the same object - which resets
-    `attached` to False - inherit a database it does not own and delete it at the
-    next teardown.
-    """
-    deleted = []
-    g = _global(database_id='db-shared', attached=True)
-    g.database = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
-    g.client = SimpleNamespace(delete_database=lambda i: deleted.append(i))
-
-    g.endGlobal()
-
-    assert deleted == [], 'an attached database must never be deleted'
-    assert g.database is None and g.attached is False
-    assert any('left in place' in message for message in _DEBUG_CALLS)
-
-
-def test_a_reopened_global_cannot_inherit_an_attached_database():
-    """The stale-handle path, end to end: attach, tear down, reopen without
-    database_id, and confirm the second run creates its own database instead of
-    adopting - and then deleting - the shared one.
-    """
-    deleted = []
-    g = _global(database_id='db-shared', attached=True)
-    g.database = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
-    g.client = SimpleNamespace(delete_database=lambda i: deleted.append(i))
-    g.endGlobal()
-
-    # Reopen with no database_id: this run owns whatever it creates.
-    g.database_id = ''
-    g.attached = False
+    _save_database(g, {'id': 'db-old'})
     g.client = SimpleNamespace(
-        create_database=lambda **_kw: {'id': 'db-own'},
-        delete_database=lambda i: deleted.append(i),
+        create_database=lambda **_kw: created.append(1) or {'id': f'db-new-{len(created)}'},
+        query=_querying({'db-old'}, queried),
     )
-    assert g.get_database()['id'] == 'db-own'
+    late = _instance(g)
+    # The late request resolved the old database before the other replaced it
+    assert late._database() == {'id': 'db-old'}
+    _instance(g)._run_sql('SELECT 1', 10)
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-new-1'}
+
+    late._run_sql('SELECT 2', 10)
+    # The record named another database by then: it was kept, found, and nothing else was created
+    assert created == [1] and g.node_state.get(_database_key(g)) == {'id': 'db-new-1'}
+    assert queried == ['db-old', 'db-new-1', 'db-old', 'db-new-1']
+
+
+def test_a_load_into_a_gone_database_declares_its_table_in_a_new_one():
+    created, declared = [], []
+    g = _global()
+    _save_database(g, {'id': 'db-old', 'default_schema': 'main'})
+
+    def create_table(**kw):
+        declared.append(kw['database_id'])
+        if kw['database_id'] == 'db-old':
+            raise _gone('Database or schema not found')
+        return {}
+
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new', 'default_schema': 'main'},
+        create_table=create_table,
+    )
+    out = _instance(g).load_data({'table': 'orders', 'rows': []})
+    assert out == {'table': 'orders', 'row_count': 0, 'schema': 'main'}
+    assert created == [1] and declared == ['db-old', 'db-new']
+
+
+def test_a_load_into_a_schema_the_caller_named_never_replaces_the_database():
+    """A 'Database or schema not found' for a schema the caller chose is the schema's absence, not the database's."""
+    created = []
+    g = _global()
+    _save_database(g, {'id': 'db-old', 'default_schema': 'main'})
+
+    def create_table(**_kw):
+        raise _gone('Database or schema not found')
+
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(1) or {'id': 'db-new'}, create_table=create_table
+    )
+    with pytest.raises(client_mod.HotdataError):
+        _instance(g).load_data({'table': 'orders', 'rows': [], 'schema': 'staging'})
+    assert created == [] and g.node_state.get(_database_key(g)) == {'id': 'db-old', 'default_schema': 'main'}
+
+
+def test_the_clients_404_carries_hotdatas_message():
+    c, _ = _client([_Resp(404, {'error': {'code': 'NOT_FOUND', 'message': 'Database not found'}})])
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.query('SELECT 1', 'db-1')
+    assert (raised.value.status_code, raised.value.error_message) == (404, 'Database not found')
+
+
+class _RefusingState(_FakeState):
+    """A caller's state whose save of the database record fails, after storing it or before."""
+
+    def __init__(self, *, stores: bool):
+        """Fail every put; ``stores`` says whether the value lands first (an answer lost after the write)."""
+        super().__init__()
+        self.stores = stores
+
+    def put(self, key, value, ttl=None):
+        """Store the value only when the failure comes after the write, then fail."""
+        if self.stores:
+            super().put(key, value, ttl)
+        raise RuntimeError('state.put: the server did not answer')
+
+
+@pytest.mark.parametrize('stores', [False, True])
+def test_a_database_whose_save_failed_is_deleted_unless_the_save_landed(stores):
+    """A created database the caller's state never names is deleted; one the failed save stored after all stays."""
+    # Step 1: a first request whose save of the new database raises
+    deleted = []
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: {'id': 'db-new'}, delete_database=lambda database_id: deleted.append(database_id)
+    )
+    state = _RefusingState(stores=stores)
+
+    # Step 2: the request fails with the save's error, and nothing of it stays on the instance
+    inst = _instance(g, state)
+    with pytest.raises(RuntimeError, match='did not answer'):
+        inst._database()
+    assert inst._database_record is None
+
+    # Step 3: a database no record names is deleted and no record is left; one the save stored is the
+    # caller's, stays, and its record stays saved, so the caller's next request finds it again
+    assert deleted == ([] if stores else ['db-new'])
+    assert state.get(_database_key(g)) == ({'id': 'db-new'} if stores else None)
+
+
+def test_nothing_of_a_caller_is_left_on_the_global():
+    """After two callers' calls, the IGlobal holds only what its configuration determines."""
+    created = iter([{'id': 'db-a'}, {'id': 'db-b'}])
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: next(created), query=lambda **_kw: {'rows': [], 'columns': []}
+    )
+    before = dict(vars(g))
+    for state in (_FakeState(), _FakeState()):
+        _instance(g, state)._run_sql('SELECT 1', 10)
+    assert vars(g) == before
+    assert not any(isinstance(value, dict) and value.get('id', '').startswith('db-') for value in vars(g).values())
+
+
+def test_end_global_deletes_no_callers_database_and_drops_the_client():
+    """A caller's scratch database outlives the IGlobal: its own TTL deletes it."""
+    deleted = []
+    g = _global()
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: {'id': 'db-1'}, delete_database=lambda i: deleted.append(i)
+    )
+    _instance(g)._database()
     g.endGlobal()
-    assert deleted == ['db-own'], f'must delete only its own database, deleted={deleted}'
+    assert deleted == [] and g.client is None
+    assert g.node_state.get(_database_key(g)) == {'id': 'db-1'}
 
 
-def test_end_global_warns_but_does_not_raise_on_delete_failure():
-    def _boom(_i):
-        raise RuntimeError('gone')
+#: The key of the begun IGlobals' connection, as the stand-in server serves it
+_KEY = 'hd-test-connection-key'  # gitleaks:allow
 
-    g = _global()
-    g.database = {'id': 'db-1'}
-    g.client = SimpleNamespace(delete_database=_boom)
-    g.endGlobal()  # must not raise
-    assert any('delete failed' in m for m in _WARNING_CALLS)
-    assert g.database is None
+#: The workspace of the begun IGlobals' connection
+_WORKSPACE = 'ws-test-1'
+
+#: Another workspace: another connection
+_OTHER_WORKSPACE = 'ws-test-2'
 
 
-def test_secrets_never_reach_the_logs():
-    g = _global()
-    g.database = {'id': 'db-1'}
-    g.client = SimpleNamespace(delete_database=lambda _i: None)
+def _server(connection=_WORKSPACE, **fields):
+    """``self.server`` for a node with a Hotdata connection (by its workspace): the test stand-in."""
+    return StandInServer({'hotdata': {'apikey': _KEY, 'workspace': connection, **fields}})
+
+
+def _begun(connection=_WORKSPACE, server=None, **cfg):
+    """An IGlobal after beginGlobal over ``cfg``, on a Hotdata connection (by its workspace) the stand-in serves."""
+    g = type('_Global', (iglobal_mod.IGlobal,), {'config': None, 'server': None})()
+    g.config = SimpleNamespace(**{'database_id': '', 'ttl': '24h', **cfg})
+    g.server = server or _server(connection)
+    g.beginGlobal()
+    return g
+
+
+def test_begin_global_fetches_the_connection_once_and_builds_the_api_client_from_its_key():
+    g = _begun()
+    try:
+        assert g.server.fetches == ['hotdata'], 'one fetch, in beginGlobal'
+        api = g.client.http
+        # Hotdata's API, with the connection's key and workspace on every request
+        assert str(api.base_url) == 'https://api.hotdata.dev'
+        assert api.headers['authorization'] == f'Bearer {_KEY}'
+        assert api.headers['x-workspace-id'] == _WORKSPACE
+        # The uploads go to the presigned storage URL on a client of their own, with no key
+        uploads = g.client.uploads
+        assert isinstance(uploads, httpx.Client) and uploads is not api
+        assert 'authorization' not in uploads.headers and 'x-workspace-id' not in uploads.headers
+    finally:
+        g.endGlobal()
+
+
+def test_begin_global_aims_the_api_client_at_the_connections_custom_endpoint():
+    g = _begun(server=_server(customEndpoint='https://staging.hotdata.example/'))
+    try:
+        assert str(g.client.http.base_url) == 'https://staging.hotdata.example'
+    finally:
+        g.endGlobal()
+
+
+def _private_ca() -> str:
+    """A self-signed CA certificate, PEM, that no usual trusted root list holds."""
+    import datetime
+
+    x509 = pytest.importorskip('cryptography.x509')
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Hotdata test private CA')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii')
+
+
+def test_a_connections_ca_pins_the_api_client_and_leaves_the_uploads_client_on_the_usual_roots(monkeypatch):
+    # The API client trusts the connection's CA and the server's outbound CA only; the uploads client, which
+    # reaches the storage URL an upload names, the usual roots and the server's CA
+    operator_ca(monkeypatch, 'Hotdata test operator CA')
+
+    g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
+    try:
+        api = g.client.http._transport._pool._ssl_context
+        uploads = g.client.uploads._transport._pool._ssl_context
+        assert common_names(api) == ['Hotdata test operator CA', 'Hotdata test private CA']
+        assert common_names(uploads) == [*certifi_names(), 'Hotdata test operator CA']
+    finally:
+        g.endGlobal()
+
+
+def test_no_ca_keeps_the_clients_default_trust(monkeypatch):
+    # With no CA on the connection and none on the server, no context is needed: both clients keep httpx's default
+    no_operator_ca(monkeypatch)
+    built = built_contexts(monkeypatch)
+    g = _begun()
+    try:
+        assert built == []
+    finally:
+        g.endGlobal()
+
+
+def test_both_clients_go_through_the_servers_outbound_proxy_trusting_its_ca(monkeypatch):
+    """With the server's outbound setting, the API client and the uploads client send through its proxy and trust its CA."""
+    from ._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    ca = _operator_private_ca('Hotdata test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+
+    # The keywords each client is built with (the node's two, which both keep no cookies)
+    built = []
+    real = httpx.Client
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'Client', recording)
+    g = _begun()
+    try:
+        assert len(built) == 2, 'the API client and the uploads client'
+        for kwargs in built:
+            assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+            assert 'Hotdata test operator CA' in common_names(kwargs['verify'])
+    finally:
+        g.endGlobal()
+
+
+def test_a_refused_fetch_fails_the_start_with_its_code():
+    server = _server()
+    server.refuse('hotdata', 'not_chosen', 'No connection is chosen for this node')
+    with pytest.raises(CredentialRefused) as refused:
+        _begun(server=server)
+    assert refused.value.code == 'not_chosen'
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    for name in ('IGlobal.py', 'IInstance.py', 'hotdata_client.py'):
+        assert 'ai.credentials' not in (_NODE_DIR / name).read_text(encoding='utf-8'), name
+
+
+def test_end_global_closes_both_clients():
+    g = _begun()
+    api, uploads = g.client.http, g.client.uploads
+    g.endGlobal()
+    assert g.client is None and api.is_closed and uploads.is_closed
+
+
+def test_different_lifetimes_keep_different_databases():
+    """A caller's database is named by its connection's key and workspace and the lifetime, so different lifetimes never share one."""
+    day, again, hour, attached = _begun(), _begun(), _begun(ttl='1h'), _begun(database_id='db-x')
+    try:
+        assert day.area == again.area and day.area != hour.area
+        assert attached.attached is True and day.attached is False
+    finally:
+        for g in (day, again, hour, attached):
+            g.endGlobal()
+
+
+def _on_connection(connection, state, created, queried, database):
+    """A begun IGlobal on ``connection`` sharing one caller's ``state``, whose Hotdata knows only ``database``.
+
+    Its connection's own clients are closed; a fake creates ``database`` and
+    answers a query on it, and answers any other id that it does not exist,
+    as another workspace's Hotdata would.
+    """
+    g = _begun(connection)
+    g.endGlobal()
+    g.node_state, g.call = state, dict(_CALL_DEFAULTS)
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: created.append(database) or {'id': database},
+        query=_querying({'db-a', 'db-b'} - {database}, queried),
+        http=None,
+        uploads=None,
+    )
+    return g
+
+
+def test_two_connections_give_one_caller_two_databases_and_using_them_in_turn_replaces_neither():
+    """Two connections (two workspaces) never share a scratch database."""
+    state, created, queried = _FakeState(), [], []
+    first = _on_connection(_WORKSPACE, state, created, queried, 'db-a')
+    second = _on_connection(_OTHER_WORKSPACE, state, created, queried, 'db-b')
+    assert first.area != second.area
+
+    for g in (first, second, first, second):
+        _instance(g)._run_sql('SELECT 1', 10)
+
+    # Each made once and found again after the other ran; no not-found, so nothing replaced
+    assert created == ['db-a', 'db-b'] and queried == ['db-a', 'db-b', 'db-a', 'db-b']
+    assert state.get(_database_key(first)) == {'id': 'db-a'} and state.get(_database_key(second)) == {'id': 'db-b'}
+    assert not any('no longer exists' in message for message in _WARNING_CALLS)
+
+
+def test_a_rotated_key_names_a_new_database():
+    """The key is part of the name, as it was before the proxy: a rotated key starts a new scratch database."""
+    old = _begun()
+    new = _begun(server=_server(apikey='hd-rotated-key'))  # gitleaks:allow
+    try:
+        assert old.area != new.area
+    finally:
+        old.endGlobal()
+        new.endGlobal()
+
+
+def test_the_node_holds_no_key_and_no_workspace():
+    """Neither the IGlobal nor the REST client keeps a key, a workspace or an endpoint: the API client sends the connection's."""
+    g = _begun()
+    try:
+        for owner in (g, g.client):
+            assert not {'apikey', 'workspace_id', 'api_url', 'base_url'} & set(vars(owner))
+    finally:
+        g.endGlobal()
+
+
+def test_the_node_passes_its_lints():
+    """The node lint finds nothing: state keys carry the provider, and nothing is released in flush or close."""
+    lint_script = Path(__file__).resolve().parents[2] / 'scripts' / 'lint-node-code.py'
+    spec = importlib.util.spec_from_file_location('_lint_node_code_for_hotdata', lint_script)
+    lint = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lint)
+    assert [str(finding) for finding in lint.lint_node(_NODE_DIR)] == []
+
+
+def test_the_connections_key_never_reaches_the_logs():
+    g = _begun()
+    # The connection's own clients are not needed here: closed, and a fake creates the database
+    g.endGlobal()
+    g.client = SimpleNamespace(create_database=lambda **_kw: {'id': 'db-1'}, http=None, uploads=None)
+    g.node_state, g.call = _FakeState(), dict(_CALL_DEFAULTS)
+    _instance(g)._database()
     g.endGlobal()
     joined = ' '.join(_WARNING_CALLS + _DEBUG_CALLS)
-    assert 'sk-secret-key' not in joined
-    assert 'ws-1' not in joined
+    assert _KEY not in joined
 
 
 # ---------------------------------------------------------------------------
@@ -808,7 +1441,7 @@ def test_dialect_returns_the_full_briefing_not_a_bare_string():
 
 def test_generated_prompt_carries_dialect_and_schema():
     g = _loaded_global()
-    g.db_description = 'Sales data for EMEA'
+    g.call['db_description'] = 'Sales data for EMEA'
     g.client = SimpleNamespace(
         information_schema=lambda **_kw: {
             'tables': [{'name': 'sales', 'columns': [{'name': 'units', 'type': 'Int64'}]}]
@@ -921,14 +1554,17 @@ def test_schema_formatting_handles_empty_and_flat_shapes():
 
 
 def _loaded_global(**overrides):
-    """A global whose database already exists, with the fields loads/indexes need."""
+    """A global whose caller's database already exists, with the fields loads/indexes need."""
     g = _global(**overrides)
-    g.database = {
-        'id': 'db-1',
-        'default_schema': 'main',
-        'default_catalog': 'default',
-        'default_connection_id': 'conn-1',
-    }
+    _save_database(
+        g,
+        {
+            'id': 'db-1',
+            'default_schema': 'main',
+            'default_catalog': 'default',
+            'default_connection_id': 'conn-1',
+        },
+    )
     return g
 
 
@@ -954,12 +1590,40 @@ def test_upload_bytes_single_mode_puts_without_bearer_and_finalizes():
     put = rec.calls[1]
     assert put['method'] == 'PUT'
     assert put['url'] == 'https://storage.example/put'
+    # On the upload client, never the API client, which sends the key
+    assert put['via'] == 'uploads'
     assert 'Authorization' not in put['headers'], 'presigned PUT must not carry our bearer token'
-    assert put['data'] == b'[{"a":1}]'
+    assert put['content'] == b'[{"a":1}]'
 
     finalize = rec.calls[2]
-    assert finalize['url'].endswith('/v1/uploads/up-1/finalize')
+    assert (finalize['url'], finalize['via']) == ('/v1/uploads/up-1/finalize', 'api')
     assert finalize['headers']['X-Upload-Finalize-Token'] == 'tok-1'
+    assert [call['via'] for call in rec.calls] == ['api', 'uploads', 'api']
+
+
+def _slot(url='https://bucket.storage.example/obj?X-Amz-Signature=sig-secret'):
+    """An upload slot answer: one presigned URL, whose query is its signature."""
+    return _Resp(201, {'upload_id': 'up-1', 'finalize_token': 'tok-1', 'mode': 'single', 'url': url, 'headers': {}})
+
+
+@pytest.mark.parametrize('failure', [httpx.ConnectTimeout('slow'), httpx.ReadError('reset')])
+def test_an_upload_put_is_retried_after_a_transport_failure_and_names_only_its_host(failure):
+    c, rec = _client([_slot(), failure, _Resp(200), _Resp(200, {'status': 'ready'})])
+    assert c.upload_bytes(b'{"a":1}\n', 't.ndjson') == 'up-1'
+    assert [call['via'] for call in rec.calls] == ['api', 'uploads', 'uploads', 'api']
+
+    c, rec = _client([_slot(), failure])
+    c.retry_budget_s = 0.0
+    with pytest.raises(client_mod.HotdataError) as raised:
+        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
+    assert str(raised.value) == f'hotdata: upload PUT to bucket.storage.example failed ({type(failure).__name__})'
+
+
+def test_an_upload_answered_with_a_redirect_is_an_error_and_is_never_finalized():
+    c, rec = _client([_slot(), _Resp(307, headers={'location': 'https://elsewhere.example/'}), _Resp(200)])
+    with pytest.raises(client_mod.HotdataError, match=r'redirect \(HTTP 307\)'):
+        c.upload_bytes(b'{"a":1}\n', 't.ndjson')
+    assert len(rec.calls) == 2
 
 
 def test_upload_slot_missing_token_raises():
@@ -1139,8 +1803,7 @@ def test_build_index_validates_type_and_required_args():
 
 
 def test_build_index_on_an_attached_database_names_the_owning_run():
-    g = _loaded_global(attached=True)
-    g.database = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
+    g = _loaded_global(database_id='db-shared', attached=True)
     g.client = SimpleNamespace(create_index=lambda **_kw: {})
     inst = _instance(g)
     with pytest.raises(ValueError, match='run that created the database'):
@@ -1153,7 +1816,7 @@ def test_build_index_on_an_owned_database_reports_the_real_symptom():
     attachment would send the caller looking in the wrong place.
     """
     g = _loaded_global(attached=False)
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     g.client = SimpleNamespace(create_index=lambda **_kw: {})
     inst = _instance(g)
     with pytest.raises(RuntimeError, match='no default_connection_id'):
@@ -1203,7 +1866,6 @@ def test_get_schema_falls_back_to_sql_without_connection_id():
         }
 
     g = _global(database_id='db-shared', attached=True)
-    g.database = {'id': 'db-shared', 'default_schema': 'main', 'attached': True}
     g.client = SimpleNamespace(query=_query)
 
     out = _instance(g).get_schema({})
@@ -1448,13 +2110,29 @@ def test_answers_lane_keeps_a_multi_key_object_as_one_row():
     assert rows == [{'room': 'room-1', 'notes': ['C4', 'G4']}]
 
 
-def test_answers_lane_rejects_prose_with_the_text_quoted():
-    """Silently skipping would leave an empty table with nothing to explain it."""
+def test_answers_lane_rejects_prose_without_quoting_it(monkeypatch):
+    """Silently skipping would leave an empty table with nothing to explain it.
+
+    The error says what was wrong and how to fix it, and names the text by its
+    length and its first character's kind only: the text is the caller's, and
+    the error is logged.
+    """
+    logged = []
+    monkeypatch.setattr(iinstance_mod, 'error', lambda message, *_a, **_k: logged.append(str(message)))
     g = _loaded_global()
     g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
     inst = _instance(g)
-    with pytest.raises(ValueError, match='I looked at the data'):
-        inst.writeAnswers(_StubAnswer('I looked at the data and found nothing of note.'))
+    prose = 'I looked at the data: SENTINEL-QX7 is the patient and nothing else is of note.'
+    with pytest.raises(ValueError) as raised:
+        inst.writeAnswers(_StubAnswer(prose))
+
+    message = str(raised.value)
+    assert 'SENTINEL' not in message and 'looked at' not in message
+    assert f'{len(prose)} characters of text that is not JSON, starting with a letter' in message
+    assert 'Instruct the upstream node to reply with only the row(s) as JSON' in message
+    # The lane logs the error before it raises it again: the log carries no more of the text
+    assert logged
+    assert not any('SENTINEL' in line for line in logged + _WARNING_CALLS + _DEBUG_CALLS)
 
 
 def test_answers_lane_rejects_a_list_of_scalars():
@@ -1474,6 +2152,20 @@ def test_answers_lane_rejects_a_partly_malformed_batch():
         inst.writeAnswers(_StubAnswer('[{"id": 1}, "unavailable", {"id": 2}]'))
 
 
+def test_a_rows_envelope_of_scalars_is_refused_naming_the_reserved_key_not_the_callers():
+    """The error names ``rows`` itself: the payload's own key, in whatever casing, is not quoted."""
+    with pytest.raises(ValueError) as raised:
+        iinstance_mod._rows_from_payload({'ROWS': [1, 2]})
+    assert str(raised.value) == 'db_hotdata: "rows" must hold objects, not scalars or lists'
+
+
+@pytest.mark.parametrize('key', ['k' * 500, 'rows\n\x1b[31mQX7'])
+def test_a_key_that_is_not_the_envelope_is_one_row_and_no_error(key):
+    """Only a casing of ``rows`` is the envelope: a long key, or one with control characters, reaches no error."""
+    payload = {key: [1, 2]}
+    assert iinstance_mod._rows_from_payload(payload) == [payload]
+
+
 def test_answers_lane_finds_the_row_after_an_unrelated_json_value():
     """The first decodable value in the prose is often not the row. Taking it and
     giving up would discard an answer that is right there.
@@ -1486,6 +2178,21 @@ def test_answers_lane_treats_an_empty_object_as_no_rows():
     g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
     inst = _instance(g)
     inst.writeAnswers(_StubAnswer('{}'))
+
+
+def test_answers_lane_treats_an_empty_rows_envelope_as_no_rows():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    inst.writeAnswers(_StubAnswer('{"rows": []}'))
+
+
+def test_answers_lane_rejects_a_bare_scalar():
+    g = _loaded_global()
+    g.client = SimpleNamespace(create_table=lambda **_kw: pytest.fail('must not reach the API'))
+    inst = _instance(g)
+    with pytest.raises(ValueError, match='got int'):
+        inst.writeAnswers(_StubAnswer('5'))
 
 
 def test_answers_lane_ignores_blank_text():
@@ -1905,7 +2612,6 @@ def test_get_data_retries_after_a_rejected_write_and_succeeds():
 
 def _load_global(uploads, *, destructive=False):
     g = _global(allow_destructive_load=destructive)
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         upload_bytes=lambda payload, **_kw: uploads.append(payload) or f'upl-{len(uploads)}',
@@ -1913,7 +2619,7 @@ def _load_global(uploads, *, destructive=False):
         create_table=lambda **_kw: {},
         information_schema=lambda **_kw: {'tables': []},
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     return g
 
 
@@ -1962,9 +2668,9 @@ def test_replace_is_never_deduplicated():
 def test_get_schema_includes_a_flat_summary_line():
     """Small models miscount columns walking nested JSON; the summary is flat."""
     g = _global()
-    g.database = {'id': 'db-1', 'default_connection_id': 'conn-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_connection_id': 'conn-1', 'default_schema': 'main'})
     g.client = SimpleNamespace(
-        create_database=lambda **_kw: g.database,
+        create_database=lambda **_kw: {'id': 'db-1', 'default_connection_id': 'conn-1', 'default_schema': 'main'},
         information_schema=lambda **_kw: {
             'tables': [
                 {
@@ -2042,7 +2748,6 @@ def test_execute_still_blocks_sql_writes_regardless_of_the_load_gate():
 
 def _failing_load_global(calls, fail_times):
     g = _global()
-    g._loaded = {}
     state = {'n': 0}
 
     def _load(**_kw):
@@ -2059,7 +2764,7 @@ def _failing_load_global(calls, fail_times):
         create_table=lambda **_kw: {},
         information_schema=lambda **_kw: {'tables': []},
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     return g
 
 
@@ -2092,14 +2797,13 @@ def test_result_id_load_failure_propagates_without_nameerror():
     never creates one, so the name must still be bound. This regressed once.
     """
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
         information_schema=lambda **_kw: {'tables': []},
         load_table=lambda **_kw: (_ for _ in ()).throw(RuntimeError('load failed')),
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     inst = _instance(g)
     with pytest.raises(RuntimeError, match='load failed'):
         inst.load_data({'table': 't', 'result_id': 'res-1', 'mode': 'append'})
@@ -2123,21 +2827,187 @@ def test_retry_after_zero_does_not_spin(monkeypatch):
     assert min(slept) >= client_mod.BASE_BACKOFF_S
 
 
-def test_drop_database_clears_the_dedup_fingerprints():
-    """Fingerprints describe one specific database. Keeping them across a drop
-    would make an identical append to the replacement report deduplicated
-    without loading anything.
+def test_a_replacement_database_is_not_deduplicated_against_the_expired_one():
+    """Fingerprints name the database they were loaded into. Once the saved
+    database expired, the replacement has another id, so an identical append to it loads.
     """
+    uploads = []
+    g = _load_global(uploads)
+    created = iter([{'id': 'db-2', 'default_schema': 'main'}])
+    g.client.create_database = lambda **_kw: next(created)
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    g.node_state.delete(_database_key(g))
+    out = _instance(g).load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+
+    assert not out.get('deduplicated')
+    assert len(uploads) == 2
+
+
+def test_the_registry_is_one_state_key_shared_by_every_call():
+    """Two requests of one caller (two instances, as on two replicas) share the record."""
+    uploads = []
+    g = _load_global(uploads)
+    rows = [{'a': 1}]
+
+    _instance(g).load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    out = _instance(g).load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+
+    assert out.get('deduplicated') is True
+    assert len(uploads) == 1
+    assert sorted(g.node_state.values) == ['db_hotdata.database.area-1', 'db_hotdata.loads']
+    assert list(g.node_state.get('db_hotdata.loads').values())[0][0] == 'complete'
+
+
+def test_a_pending_reservation_is_never_taken_over_by_another_call(monkeypatch):
+    """A long load keeps its reservation: a later call with a short timeout cannot append the same rows."""
+    g = _global(job_timeout_secs=300)
+    owner = _instance(g)
+    clock = [1000.0]
+    monkeypatch.setattr(iinstance_mod.time, 'time', lambda: clock[0])
+    assert owner._seen_load('fp-1') is None
+
+    hasty = _instance(g)
+    hasty._settings = dict(g.call, job_timeout_secs=10)
+    clock[0] += 7 * 24 * 3600
+    assert hasty._seen_load('fp-1') == 'pending'
+    assert g.node_state.get('db_hotdata.loads')['fp-1'][0] == 'pending'
+
+    owner._record_load('fp-1', 'complete')
+    assert hasty._seen_load('fp-1') == 'complete'
+
+
+def test_the_registry_stays_bounded():
     g = _global()
-    handle = {'id': 'db-1'}
-    g.database = handle
-    g._loaded = {}
-    assert g.seen_load('fp-1') is None, 'first sight of a payload reserves it'
-    g.record_load('fp-1', 'complete')
-    assert g.seen_load('fp-1') == 'complete'
-    g.drop_database(handle)
-    assert g.database is None
-    assert g.seen_load('fp-1') is None, 'the fingerprint should not survive the drop'
+    inst = _instance(g)
+    for i in range(iinstance_mod._LOADS_MAX + 5):
+        assert inst._seen_load(f'fp-{i}') is None
+        inst._record_load(f'fp-{i}', 'complete')
+
+    loads = g.node_state.get('db_hotdata.loads')
+    assert len(loads) == iinstance_mod._LOADS_MAX
+    assert 'fp-0' not in loads and f'fp-{iinstance_mod._LOADS_MAX + 4}' in loads
+
+
+def test_the_bound_evicts_settled_entries_and_never_a_pending_one(monkeypatch):
+    """Past the bound the oldest settled entries go, even when the oldest entry overall is pending."""
+    g = _global()
+    inst = _instance(g)
+    clock = [1000.0]
+    monkeypatch.setattr(iinstance_mod.time, 'time', lambda: clock[0])
+    assert inst._seen_load('in-flight') is None
+    for i in range(iinstance_mod._LOADS_MAX):
+        clock[0] += 1
+        assert inst._seen_load(f'fp-{i}') is None
+        inst._record_load(f'fp-{i}', 'complete')
+
+    loads = g.node_state.get('db_hotdata.loads')
+    assert len(loads) == iinstance_mod._LOADS_MAX
+    assert loads['in-flight'][0] == 'pending'
+    assert 'fp-0' not in loads
+
+
+def test_a_registry_full_of_pending_loads_refuses_a_new_reservation():
+    """When every slot is in flight, a new append is refused and every reservation stays."""
+    g = _global()
+    inst = _instance(g)
+    for i in range(iinstance_mod._LOADS_MAX):
+        assert inst._seen_load(f'fp-{i}') is None
+
+    with pytest.raises(RuntimeError, match='in flight'):
+        inst._seen_load('fp-new')
+
+    loads = g.node_state.get('db_hotdata.loads')
+    assert len(loads) == iinstance_mod._LOADS_MAX
+    assert all(entry[0] == 'pending' for entry in loads.values())
+    assert 'fp-new' not in loads
+
+    inst._record_load('fp-0', 'complete')
+    assert inst._seen_load('fp-new') is None
+    assert 'fp-0' not in g.node_state.get('db_hotdata.loads')
+
+
+def test_two_calls_on_one_global_share_its_gate_and_carry_their_own_tables():
+    """One control: the destructive-load gate is the control's, the target table each call's own."""
+    uploads = []
+    g = _load_global(uploads, destructive=True)
+    tables = []
+    g.client.load_table = lambda **kw: tables.append(kw['table']) or {'row_count': 1}
+    first = _instance(g)
+    second = _instance(g)
+
+    first.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': 'replace'})
+    second.load_data({'table': 'customers', 'rows': [{'a': 1}], 'mode': 'replace'})
+    assert tables == ['orders', 'customers']
+    assert first.IGlobal is second.IGlobal
+
+
+@pytest.mark.parametrize('mode', ['replace', 'update', 'delete'])
+def test_a_call_cannot_turn_destructive_loads_on(mode):
+    """The control's config says no: a call's settings that say allow_destructive_load=true load nothing."""
+    uploads = []
+    g = _load_global(uploads, destructive=False)
+    tables = []
+    g.client.load_table = lambda **kw: tables.append(kw['table']) or {'row_count': 1}
+    inst = _instance(g)
+    # A call's settings that say otherwise
+    inst._settings = dict(g.call, allow_destructive_load=True)
+
+    with pytest.raises(ValueError, match='allow_destructive_load'):
+        inst.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': mode, 'key': ['a']})
+    assert tables == [] and uploads == []
+
+
+def test_a_call_cannot_turn_execute_on():
+    """The control's config says no: a call's settings that say allow_execute=true run no SQL."""
+    inst = _instance(_global(allow_execute=False))
+    ran = []
+    inst._run_sql = lambda sql, limit: ran.append(sql) or {'rows': []}
+    # A call's settings that say otherwise
+    inst._settings = dict(inst.IGlobal.call, allow_execute=True)
+
+    with pytest.raises(RuntimeError, match='allow_execute'):
+        inst.execute({'sql': 'SELECT * FROM big_table'})
+    assert ran == []
+
+
+def test_the_gates_are_the_controls_config():
+    """The control's config holds both gates (no longer params it refuses), and a call cannot send them."""
+    from rocketlib.config import ConfigError
+
+    from .framework.controls import control_config, resolved_config
+
+    config = control_config('rocketride.db_hotdata', {'allow_execute': True, 'allow_destructive_load': True})
+    assert (config.allow_execute, config.allow_destructive_load) == (True, True)
+    for key in ('allow_execute', 'allow_destructive_load'):
+        with pytest.raises(ConfigError):
+            resolved_config('rocketride.db_hotdata').overlay({key: True})
+
+    g = _begun(allow_execute=True, allow_destructive_load=True)
+    try:
+        assert (g.allow_execute, g.allow_destructive_load) == (True, True)
+    finally:
+        g.endGlobal()
+
+
+@pytest.mark.parametrize(
+    'cfg',
+    [
+        {},
+        {'allow_execute': None, 'allow_destructive_load': None},
+        {'allow_execute': False, 'allow_destructive_load': False},
+        {'allow_execute': 'true', 'allow_destructive_load': 1},
+    ],
+)
+def test_the_gates_are_off_unless_the_config_turns_them_on(cfg):
+    """Only an explicit true turns a gate on: a missing key, None or anything else keeps it off."""
+    g = _begun(**cfg)
+    try:
+        assert (g.allow_execute, g.allow_destructive_load) == (False, False)
+    finally:
+        g.endGlobal()
 
 
 def test_pending_envelope_is_matched_case_insensitively():
@@ -2158,7 +3028,6 @@ def test_partial_append_keeps_its_reservation_and_warns_against_retry():
     jobs = [{'status': 'partially_succeeded', 'id': 'job-1'}]
     calls = []
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
@@ -2168,7 +3037,7 @@ def test_partial_append_keeps_its_reservation_and_warns_against_retry():
         load_table=lambda **_kw: calls.append(1) or {'status': 'pending', 'id': 'job-1'},
         get_job=lambda _i: jobs.pop(0),
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     inst = _instance(g)
     rows = [{'a': 1}]
 
@@ -2186,14 +3055,13 @@ def test_result_id_load_does_not_claim_zero_rows():
     load that may well have inserted rows.
     """
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
         information_schema=lambda **_kw: {'tables': []},
         load_table=lambda **_kw: {'status': 'succeeded'},
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     out = _instance(g).load_data({'table': 'orders', 'result_id': 'res-1', 'mode': 'append'})
     assert 'row_count' not in out, f'unknown count must be omitted, got {out.get("row_count")!r}'
 
@@ -2275,7 +3143,6 @@ def test_a_repeated_partial_append_keeps_reporting_partial():
     jobs = [{'status': 'partially_succeeded', 'id': 'job-1'}]
     calls = []
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
@@ -2284,7 +3151,7 @@ def test_a_repeated_partial_append_keeps_reporting_partial():
         load_table=lambda **_kw: calls.append(1) or {'status': 'pending', 'id': 'job-1'},
         get_job=lambda _i: jobs.pop(0),
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     inst = _instance(g)
     rows = [{'a': 1}]
 
@@ -2302,7 +3169,7 @@ def test_a_repeated_partial_append_keeps_reporting_partial():
 # ---------------------------------------------------------------------------
 # Reservation states must stay distinct
 #
-# seen_load() returns 'pending' while a load is still in flight. Treating that
+# _seen_load() returns 'pending' while a load is still in flight. Treating that
 # as a completed dedup told a concurrent caller the rows were already present
 # before the original load had finished - and if that original then failed and
 # released the reservation, the rows never landed at all.
@@ -2311,7 +3178,6 @@ def test_a_repeated_partial_append_keeps_reporting_partial():
 
 def _blocking_load_global(gate, calls):
     g = _global()
-    g._loaded = {}
 
     def _load(**_kw):
         calls.append(1)
@@ -2325,7 +3191,7 @@ def _blocking_load_global(gate, calls):
         upload_bytes=lambda *_a, **_k: 'upl-1',
         load_table=_load,
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     return g
 
 
@@ -2375,7 +3241,6 @@ def test_pending_then_failure_lets_a_retry_through():
         raise RuntimeError('hotdata: POST /loads failed with HTTP 503')
 
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
@@ -2383,17 +3248,153 @@ def test_pending_then_failure_lets_a_retry_through():
         upload_bytes=lambda *_a, **_k: 'upl-1',
         load_table=_load,
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     inst = _instance(g)
     rows = [{'a': 1}]
 
     with pytest.raises(RuntimeError):
         inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
-    assert g._loaded == {}, 'a failed load must not leave a reservation behind'
+    assert g.node_state.get('db_hotdata.loads') == {}, 'a failed load must not leave a reservation behind'
 
     with pytest.raises(RuntimeError):
         inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
     assert len(calls) == 2, 'the retry must reach the server, not be swallowed as a duplicate'
+
+
+# ---------------------------------------------------------------------------
+# The reservation is released only when no row can have landed
+#
+# A failed upload sent no load, and a job that ended failed landed nothing:
+# both release it. A job this call never saw end (the poll ran out of time, or
+# reading its status failed) may still be landing rows, and a load that landed
+# but could not be recorded has its rows in the table: both keep it pending.
+# ---------------------------------------------------------------------------
+
+
+def _job_global(calls, *, upload=None, get_job=None, state=None):
+    """A global whose load is accepted as a job (a 202 envelope) and followed through ``get_job``."""
+    g = _global()
+    if state is not None:
+        g.node_state = state
+    g.client = SimpleNamespace(
+        create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
+        create_table=lambda **_kw: {},
+        information_schema=lambda **_kw: {'tables': []},
+        upload_bytes=upload or (lambda *_a, **_k: 'upl-1'),
+        load_table=lambda **_kw: calls.append(1) or {'status': 'pending', 'id': 'job-1'},
+        get_job=get_job or (lambda _i: {'status': 'succeeded', 'row_count': 1}),
+    )
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
+    return g
+
+
+def _stalled_poll(monkeypatch):
+    """A job that never ends, on a clock each poll's sleep advances, so it outlives the call's timeout at once."""
+    clock = [0.0]
+    monkeypatch.setattr(iinstance_mod.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(iinstance_mod.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    return lambda _i: {'status': 'running'}
+
+
+def _lost_poll(_monkeypatch):
+    """A job whose status cannot be read after the server accepted it."""
+
+    def _get_job(_i):
+        raise RuntimeError('hotdata: GET /v1/jobs/job-1 failed with HTTP 503')
+
+    return _get_job
+
+
+class _OnePutFails(_FakeState):
+    """A state store whose ``put`` fails once, on the write numbered ``fail_on``."""
+
+    def __init__(self, fail_on):
+        super().__init__()
+        self.puts = 0
+        self.fail_on = fail_on
+
+    def put(self, key, value, ttl=None):
+        self.puts += 1
+        if self.puts == self.fail_on:
+            raise RuntimeError('state: put failed')
+        super().put(key, value, ttl)
+
+
+def test_a_failed_upload_releases_its_reservation():
+    """The upload failed, so no load was sent: an identical retry is sent, not reported in progress."""
+    calls = []
+    uploads = []
+
+    def _upload(*_a, **_k):
+        uploads.append(1)
+        if len(uploads) == 1:
+            raise RuntimeError('hotdata: upload PUT failed with HTTP 503')
+        return 'upl-2'
+
+    g = _job_global(calls, upload=_upload)
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    with pytest.raises(RuntimeError, match='upload PUT failed'):
+        inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert g.node_state.get('db_hotdata.loads') == {}, 'a failed upload must not leave a reservation behind'
+
+    out = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert 'in_progress' not in out
+    assert out['row_count'] == 1
+    assert len(uploads) == 2 and len(calls) == 1, 'the retry must upload and load the rows'
+
+
+@pytest.mark.parametrize('poll', [_stalled_poll, _lost_poll], ids=['poll-timeout', 'status-read-failed'])
+def test_an_accepted_load_whose_end_was_not_seen_keeps_its_reservation(monkeypatch, poll):
+    """The job may still be landing rows, so an identical retry reports in_progress and sends nothing."""
+    calls = []
+    g = _job_global(calls, get_job=poll(monkeypatch))
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    with pytest.raises(iinstance_mod.JobUnsettled, match='in_progress'):
+        inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert [entry[0] for entry in g.node_state.get('db_hotdata.loads').values()] == ['pending']
+
+    again = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert again.get('in_progress') is True
+    assert len(calls) == 1, 'the retry must not append the rows while the first load may still land them'
+
+
+def test_a_job_that_ended_failed_still_releases_its_reservation():
+    """A job the server reports failed landed nothing, so the identical retry is sent."""
+    calls = []
+    jobs = [{'status': 'failed', 'error_message': 'bad ndjson'}, {'status': 'succeeded', 'row_count': 1}]
+    g = _job_global(calls, get_job=lambda _i: jobs.pop(0))
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    with pytest.raises(RuntimeError, match='bad ndjson') as raised:
+        inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert not isinstance(raised.value, iinstance_mod.JobUnsettled)
+    assert g.node_state.get('db_hotdata.loads') == {}
+
+    out = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert out['row_count'] == 1
+    assert len(calls) == 2
+
+
+def test_a_landed_append_that_cannot_be_recorded_keeps_its_reservation():
+    """The rows are in the table, so a failure to record that must not free them for a second append."""
+    calls = []
+    # Write 1 reserves the payload; write 2 records the finished load, and fails
+    g = _job_global(calls, state=_OnePutFails(fail_on=2))
+    inst = _instance(g)
+    rows = [{'a': 1}]
+
+    with pytest.raises(RuntimeError, match='put failed'):
+        inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert [entry[0] for entry in g.node_state.get('db_hotdata.loads').values()] == ['pending']
+
+    again = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    assert again.get('in_progress') is True
+    assert len(calls) == 1, 'the landed rows must not be appended a second time'
 
 
 # ---------------------------------------------------------------------------
@@ -2457,7 +3458,6 @@ def test_all_three_sql_paths_share_one_validator():
 
 def _swappable_db_global(calls):
     g = _global()
-    g._loaded = {}
     g.client = SimpleNamespace(
         create_database=lambda **_kw: {'id': 'db-1', 'default_schema': 'main'},
         create_table=lambda **_kw: {},
@@ -2465,7 +3465,7 @@ def _swappable_db_global(calls):
         upload_bytes=lambda *_a, **_k: 'upl-1',
         load_table=lambda **_kw: calls.append(1) or {'row_count': 1},
     )
-    g.database = {'id': 'db-1', 'default_schema': 'main'}
+    _save_database(g, {'id': 'db-1', 'default_schema': 'main'})
     return g
 
 
@@ -2478,9 +3478,9 @@ def test_a_new_database_does_not_inherit_the_previous_dedup_records():
     inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
     assert len(calls) == 1
 
-    # the run moves to a different database; the payload has never been loaded there
-    g.database = {'id': 'db-2', 'default_schema': 'main'}
-    out = inst.load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
+    # the caller's next request is on a different database; the payload has never been loaded there
+    _save_database(g, {'id': 'db-2', 'default_schema': 'main'})
+    out = _instance(g).load_data({'table': 'orders', 'rows': rows, 'mode': 'append'})
 
     assert not out.get('deduplicated'), 'a different database must not reuse the old fingerprint'
     assert len(calls) == 2, 'the load must actually run against the new database'
@@ -2796,9 +3796,14 @@ def test_the_config_schema_advertises_the_floor_the_node_enforces():
     """The form must not accept a value the node silently overrides, and neither
     may drift from what the API accepts.
     """
-    services = json.loads((_NODE_DIR / 'services.json').read_text(encoding='utf-8'))
-    field = services['fields']['hotdata.async_after_ms']
-    assert field['minimum'] == iglobal_mod.ASYNC_AFTER_MS_MIN == 1000
+    from .framework.discovery import _parse_service_json
+
+    services = _parse_service_json(str(_NODE_DIR / 'services.json'))
+    field = services['propertyDefinitions']['hotdata.async_after_ms']
+    # 1000 is the API's floor: anything lower is answered with 400
+    # "async_after_ms must be at least 1000". The resolver enforces the
+    # schema, so the node no longer clamps.
+    assert field['minimum'] == 1000
     assert field['default'] >= field['minimum']
 
 
@@ -3147,3 +4152,54 @@ def test_a_failed_run_behind_a_truncated_preview_is_still_a_statement_failure():
     out = inst.get_data({'question': 'x'})
     assert out['attempts'] == 2
     assert 'Divide by zero' in inst.asked[1].all_text(), 'the model must see why the first statement failed'
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):
+    """The API client trusts only the connection's CA (and the operator's): a public certificate is refused, in words."""
+    from ._operator_ca import private_ca, public_stand_in_server
+    from ._real_utils import real_utils
+
+    no_operator_ca(monkeypatch)
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        g = _begun(server=_server(customEndpoint=url, caCertificate=private_ca('Hotdata connection CA')))
+        try:
+            with pytest.raises(httpx.ConnectError) as refused:
+                g.client.http.get('/')
+            assert str(refused.value) == real_utils('outbound').PINNED_REFUSAL
+        finally:
+            g.endGlobal()
+        # Naming no CA, the usual roots stand and the public certificate is reached
+        g = _begun(server=_server(customEndpoint=url))
+        try:
+            assert g.client.http.get('/').status_code == 200
+        finally:
+            g.endGlobal()
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.full
+def test_a_client_call_on_a_pinned_connection_keeps_the_refusals_sentence_and_does_not_retry(monkeypatch, tmp_path):
+    """Through a Hotdata call, as the node makes it: the refusal reaches the error in its own words, at once."""
+    # Failing first: the client retried the refusal until its budget ran out, then said only that Hotdata could not
+    # be reached, so the instruction to clear the CA field was lost
+    from ._operator_ca import private_ca, public_stand_in_server
+    from ._real_utils import real_utils
+
+    no_operator_ca(monkeypatch)
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        g = _begun(server=_server(customEndpoint=url, caCertificate=private_ca('Hotdata connection CA')))
+        try:
+            g.client.retry_budget_s = 3.0
+            started = time.monotonic()
+            with pytest.raises(Exception) as refused:
+                g.client.information_schema('conn-1')
+            assert type(refused.value).__name__ == 'HotdataError'
+            assert real_utils('outbound').PINNED_REFUSAL in str(refused.value)
+            assert time.monotonic() - started < 2.0
+        finally:
+            g.endGlobal()
+    finally:
+        server.shutdown()

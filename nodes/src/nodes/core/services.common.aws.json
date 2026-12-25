@@ -1,45 +1,83 @@
 //
-// Common field definitions for accessing AWS - these will be merged into the
+// Common property definitions for accessing AWS - these will be merged into the
 // service definition as required by the service
 //
 {
-	"fields": {
-		"aws.accessKey": {
+	"propertyDefinitions": {
+		//
+		//	THE AWS CONNECTION'S FIELDS. Every node that signs AWS requests
+		//	with an access key lists all four, in this order, in its
+		//	"credentials" block, so the "aws" type has one form wherever it is
+		//	declared: one key, entered once, serves every such node. The
+		//	region is among them: it is where the caller's account keeps what
+		//	the key reaches, which differs from one caller to the next, so it
+		//	is a field of the connection, never a node's setting.
+		//
+		"aws.accessKeyId": {
 			"type": "string",
-			"title": "Access key",
-			"secure": true,
-			"optional": true,
-			"description": "This is a key which gives access to your AWS resources. It is provided by the service provider. It is used to sign the requests you send to Amazon S3."
+			"title": "Access key ID",
+			"description": "The ID of the AWS access key the nodes sign their requests with, such as AKIAIOSFODNN7EXAMPLE. It names the key and is not secret.",
+			"required": true
 		},
-		"aws.secretKey": {
+		"aws.secretAccessKey": {
 			"type": "string",
-			"title": "Secret key",
-			"description": "This is a key used to access the AWS services.",
-			"secure": true,
-			"optional": true,
-			"ui:widget": "password"
+			"title": "Secret access key",
+			"description": "The access key's secret. It signs each request (AWS Signature Version 4) and is never sent.",
+			"secret": true,
+			"required": true
+		},
+		"aws.sessionToken": {
+			"type": "string",
+			"title": "Session token (optional)",
+			"description": "For temporary credentials from AWS STS only: the session token issued with them. Empty for a long-term access key.",
+			"secret": true
 		},
 		"aws.region": {
 			"type": "string",
 			"title": "Region",
-			"description": "This is defined and provided by the service provider.",
-			"default": "",
+			"description": "The AWS Region the nodes send their requests to, such as us-east-1: where the account keeps what the key reaches (for Amazon Bedrock, the Region whose models it calls). A Region AWS marks opt-in must be enabled for the account first.",
+			"default": "us-east-1",
 			"minLength": 1,
+			"required": true,
+			//	The commercial Regions, in the order of AWS's own table (AWS Regions,
+			//	docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html,
+			//	read 2026-12-23): no GovCloud (US) and no China Region, which an AWS
+			//	account cannot reach
 			"enum": [
 				["", "Select Region"],
-				["us-east-1", "US East (N.Virginia)"],
+				["us-east-1", "US East (N. Virginia)"],
 				["us-east-2", "US East (Ohio)"],
 				["us-west-1", "US West (N. California)"],
 				["us-west-2", "US West (Oregon)"],
-				["ca-central-1", "Canada (Central)"],
+				["af-south-1", "Africa (Cape Town)"],
+				["ap-east-1", "Asia Pacific (Hong Kong)"],
+				["ap-south-2", "Asia Pacific (Hyderabad)"],
+				["ap-southeast-3", "Asia Pacific (Jakarta)"],
+				["ap-southeast-5", "Asia Pacific (Malaysia)"],
+				["ap-southeast-4", "Asia Pacific (Melbourne)"],
 				["ap-south-1", "Asia Pacific (Mumbai)"],
+				["ap-southeast-6", "Asia Pacific (New Zealand)"],
+				["ap-northeast-3", "Asia Pacific (Osaka)"],
 				["ap-northeast-2", "Asia Pacific (Seoul)"],
 				["ap-southeast-1", "Asia Pacific (Singapore)"],
 				["ap-southeast-2", "Asia Pacific (Sydney)"],
+				["ap-east-2", "Asia Pacific (Taipei)"],
+				["ap-southeast-7", "Asia Pacific (Thailand)"],
 				["ap-northeast-1", "Asia Pacific (Tokyo)"],
-				["eu-central-1", "EU (Frankfurt)"],
-				["eu-west-1", "EU (Ireland)"],
-				["eu-west-2", "EU (London)"],
+				["ca-central-1", "Canada (Central)"],
+				["ca-west-1", "Canada West (Calgary)"],
+				["eu-central-1", "Europe (Frankfurt)"],
+				["eu-west-1", "Europe (Ireland)"],
+				["eu-west-2", "Europe (London)"],
+				["eu-south-1", "Europe (Milan)"],
+				["eu-west-3", "Europe (Paris)"],
+				["eu-south-2", "Europe (Spain)"],
+				["eu-north-1", "Europe (Stockholm)"],
+				["eu-central-2", "Europe (Zurich)"],
+				["il-central-1", "Israel (Tel Aviv)"],
+				["mx-central-1", "Mexico (Central)"],
+				["me-south-1", "Middle East (Bahrain)"],
+				["me-central-1", "Middle East (UAE)"],
 				["sa-east-1", "South America (São Paulo)"]
 			]
 		}

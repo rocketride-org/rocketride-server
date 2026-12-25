@@ -1,6 +1,8 @@
 {
 	"title": "Oura",
-	"protocol": "tool_oura://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_oura://",
+	"permission": "read",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -12,32 +14,33 @@
 	"description": ["Exposes Oura Ring health data as read-only agent tools.", "Covers daily sleep, readiness, activity, stress, resilience, SpO2, heart rate,", "workouts, sessions, tags, VO2 max, cardiovascular age, battery level, and personal info."],
 	"tile": ["Oura Ring"],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Oura",
-				"token": ""
-			}
-		}
-	},
-	"fields": {
-		"oura.token": {
+	//
+	// Optional:
+	//		Local property definitions. The access token is the node's Oura
+	//		connection's (the oura_connection.* field, which only the
+	//		credentials block below uses); the node has no settings of its own.
+	//
+	"propertyDefinitions": {
+		"oura_connection.token": {
 			"type": "string",
 			"title": "Access Token",
-			"description": "Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data. Falls back to the ROCKETRIDE_OURA_TOKEN environment variable when empty.",
-			"default": "",
-			"secure": true,
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
-			}
+			"description": "Oura API bearer token: an OAuth2 access token from a registered app at cloud.ouraring.com (personal access tokens were deprecated in Dec 2025; previously issued ones still work). Grants read-only access to the token owner's data.",
+			"secret": true,
+			"required": true
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Oura",
-			"properties": ["type", "oura.token"]
-		}
-	]
+	"properties": ["type"],
+	//
+	// Optional:
+	//		The node's Oura connection, which it always takes: its access token.
+	//		The node fetches it when it starts, with
+	//		self.server.credentials('oura'), and sends the token only to the
+	//		Oura API (api.ouraring.com).
+	//
+	"credentials": {
+		"type": "oura",
+		"label": "Oura",
+		"description": "The Oura API (api.ouraring.com), with an OAuth2 access token from a registered app at cloud.ouraring.com. Read-only access to the token owner's ring data. The node sends the token only to the Oura API.",
+		"properties": ["oura_connection.token"]
+	}
 }

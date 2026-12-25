@@ -1,59 +1,82 @@
 {
 	"title": "Google Drive",
-	"protocol": "tool_drive://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_drive://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
 	"node": "python",
 	"path": "nodes.tool_google_workspace.drive",
-	"prefix": "drive",
 	"icon": "drive.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_google_workspace/drive",
-	"description": ["Exposes Google Drive operations as agent tools.", "List and search files, read metadata, download binary files and export native Docs/Sheets/Slides, create/update/copy/move files and folders, manage permissions (sharing), trash and untrash, and track changes. Supports My Drive and shared drives.", "Public and external-domain sharing, and permanent delete, are gated behind explicit config flags. Authenticates via a Google service account or user OAuth."],
-	"tile": ["Google Drive (${parameters.drive.access})"],
+	"description": [
+		"Exposes Google Drive operations as agent tools.\n",
+		"List and search files, read metadata, download binary files and export native Docs/Sheets/Slides, ",
+		"create/update/copy/move files and folders, manage permissions (sharing), trash and untrash, and track changes. ",
+		"Supports My Drive and shared drives.\n",
+		"Public and external-domain sharing, and permanent delete, are gated behind explicit config flags. Takes a ",
+		"Google connection: a person's Google sign-in, or, for runs with no one signing in (schedules, webhooks), a ",
+		"service account's key acting for the Google Workspace user the connection names through domain-wide ",
+		"delegation, or as the service account itself."
+	],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Google Drive",
-				"authType": "service",
-				"serviceKey": "",
-				"adminEmail": "",
-				"userToken": "",
-				"access": "write"
-			}
-		}
-	},
-	"fields": {
-		"drive.access": {
+	"propertyDefinitions": {
+		"driveAccess": {
 			"type": "string",
 			"title": "Access level",
-			"description": "Drive scopes to request. readonly: list, read metadata, download, and export only. write: full read/write (create, update, copy, move, trash, folders, and sharing).",
+			"description": [
+				"Drive scopes to request. readonly: list, read metadata, download, and export only. write: full read/write ",
+				"(create, update, copy, move, trash, folders, and sharing)."
+			],
 			"default": "write",
 			"enum": [
 				["readonly", "Read-only"],
 				["write", "Read/write"]
 			]
 		},
-		"drive.allowPublicSharing": {
+		"allowPublicSharing": {
 			"type": "boolean",
 			"title": "Allow public / external sharing",
-			"description": "Off by default. When off, permission_create refuses anyone-with-link grants and grants to a domain or user outside the account's own domain. Turn on to allow sharing files publicly or with external parties.",
+			"description": [
+				"Off by default. When off, permission_create refuses anyone-with-link grants and grants to a domain or user ",
+				"outside the account's own domain. Turn on to allow sharing files publicly or with external parties."
+			],
+			"param": true,
+			"tool": false,
 			"default": false
 		},
-		"drive.allowHardDelete": {
+		"allowHardDelete": {
 			"type": "boolean",
 			"title": "Allow permanent delete",
-			"description": "Off by default. When off, file_delete (which permanently deletes a file, bypassing Trash and irreversibly) is refused. Turn on to allow permanent deletion; file_trash is the recoverable alternative.",
+			"description": [
+				"Off by default. When off, file_delete (which permanently deletes a file, bypassing Trash and irreversibly) is ",
+				"refused. Turn on to allow permanent deletion; file_trash is the recoverable alternative."
+			],
+			"param": true,
+			"tool": false,
 			"default": false
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Google Drive",
-			"properties": ["type", "google.authType", "drive.access"]
-		}
-	]
+	"properties": ["type", "driveAccess", "allowPublicSharing", "allowHardDelete"],
+	//
+	// Required:
+	//		The node's Google connection (core/services.common.google.json), in
+	//		one of two credential modes: user, the grant the person signed in
+	//		with, or serviceAccount, a service account's key and the Google
+	//		Workspace user it acts for (none: the service account itself).
+	//		beginGlobal reads it with self.server.credentials('google') and
+	//		branches on its credentialMode. What the connection allows of
+	//		driveAccess (the Google accesses this service may use) is held by
+	//		the connection; a node whose level it does not allow is refused
+	//		when the pipeline starts, in either mode.
+	//
+	"credentials": {
+		"type": "google",
+		"label": "Google",
+		"description": "Google, in one of three ways: signed in as a person's Google account, for Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) with the accesses the connection lists, the server keeping the sign-in fresh and handing a node a short-lived token alone; as a Google Cloud service account with its JSON key, for Firestore, Cloud Storage, Vertex AI Vector Search and Google Workspace, acting for the Workspace user the connection names through the account's domain-wide delegation, or as the account itself; or with a Gemini API key, for the Gemini models. A service account connection reaches everything the account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["google.credentialMode"],
+		"credentialModes": ["user", "serviceAccount"],
+		"scopes": [{ "field": "driveAccess", "title": "Google Drive access" }]
+	}
 }

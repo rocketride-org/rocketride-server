@@ -26,17 +26,19 @@ The node reflects collections, named graphs, and ArangoSearch views, then uses i
 
 ## As a tool
 
-The registered tool names are the bare method names `get_data`, `get_schema`, and `get_aql`; an agent catalog namespaces them by the pipeline component id, not by the services.json `prefix`.
+The registered tool names are the bare method names `get_data`, `get_schema`, `get_aql`, `execute`, and `dialect`; an agent catalog namespaces them by the pipeline component id, not by the services.json `prefix`.
 
 | Function | Description |
 |---|---|
 | `get_data` | Requires a non-empty `question`; optional `limit` is clamped. Returns rows, executed AQL, and the applied row limit, or an `error` with empty rows. |
 | `get_schema` | Accepts an optional `collection` filter and returns the database, collections, graphs, and views. An unknown collection returns `error`. |
 | `get_aql` | Requires a non-empty `question`; returns a validated read-only AQL query and `valid: true`, or `error`/`answer` with `valid: false`. |
+| `execute` | Requires a raw AQL statement in `query` (`sql` is accepted in its place). Refused unless the node's `allow_execute` is on; otherwise runs the statement without LLM translation or the read-only gate and returns `rows` and `affected_rows`. A statement returning more than `max_execute_rows` rows fails. Bind `params` are refused. |
+| `dialect` | Takes no input and returns `{"dialect": "arango"}`, so an SDK caller can tell it is talking to ArangoDB. |
 
 ## Configuration
 
-Configure the endpoint, database, credentials, and an accurate database description before using natural-language queries. The description and reflected schema are provided to the LLM, so improve it when generated AQL targets the wrong collections or relationships.
+Choose an ArangoDB connection (see Authentication below), then configure the database and an accurate database description before using natural-language queries. The description and reflected schema are provided to the LLM, so improve it when generated AQL targets the wrong collections or relationships.
 
 ### Database description and validation attempts
 
@@ -44,11 +46,17 @@ Configure the endpoint, database, credentials, and an accurate database descript
 
 ### Result limits and direct execution
 
-`max_execute_rows` caps raw `QuestionType.EXECUTE` results; a query above the cap fails rather than streaming unbounded rows. `allow_execute` is false by default. Enable it only for a trusted caller, because that path runs raw AQL without LLM translation or the normal read-only gate.
+`max_execute_rows` caps the `execute` tool's raw results; a statement above the cap fails rather than streaming unbounded rows. `allow_execute` is false by default. Enable it only for a trusted caller, because that path runs raw AQL without LLM translation or the normal read-only gate. It is the node's setting, not a per-call parameter, so a call cannot turn it on.
 
 ## Authentication
 
-The default `userpass` method uses `user` and `password`; a blank user falls back to `root`. The `token` method passes the configured bearer/JWT token to the ArangoDB client. Startup verifies the configured database and performs a `RETURN 1` probe, so connection and permission failures surface before processing questions.
+The node always signs in with an ArangoDB connection, chosen in Settings > Agent Connections. The connection holds the server's endpoint (several hosts of one cluster separated by commas), a user (empty is `root`), and one of a password or a bearer/JWT token. For a server with authentication off, or a user whose password is empty, turn on the connection's **No password** switch and leave the password and the token empty: the node sends the user with an empty password. A connection holding both, or neither without the switch, is refused when the node starts, and so is a login written into the endpoint (`https://user:password@host`): it belongs in the connection's user and password. The node fetches it once when it starts and sends the login only to the connection's endpoint; its `database` is its own, narrowed by the connection.
+
+The `database` has no default. The connection says which databases it may reach: a database the node names must be one of them, and an empty `database` takes the one database the connection allows. A node that names none on a connection that allows several, a pattern, or none, and a node naming a database the connection does not allow, is refused at startup naming the connection, before anything is sent. The name goes into the URL path as it is, so it must be one path segment: a name holding `/` (or `#`, `;`) is refused whatever pattern the connection allows (`tenant-*` does not admit `tenant-a/../secret`). One published pipeline so reaches each caller's own database through that caller's connection; an AQL statement always runs on the database the node opened.
+
+Startup verifies the configured database and performs a `RETURN 1` probe, so connection and permission failures surface before processing questions.
+
+The client sends on an HTTP session of the node's own. It reads no proxy setting (`HTTPS_PROXY`, `HTTP_PROXY`), certificate bundle (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`) or `.netrc` login from the engine's environment, and keeps no cookie. TLS is verified against the certificate roots the HTTP library ships with.
 
 ## Limitations
 
@@ -58,7 +66,7 @@ The node declares `noremote`, so it is intended for a deployment that can direct
 
 ### Pipeline question types
 
-`QuestionType.DIALECT` emits `{"dialect": "arango"}` on `answers`. `QuestionType.EXECUTE` is rejected with a warning until `allow_execute` is enabled; when enabled, it may report `affected_rows` for writes that return no rows.
+Every question on the `questions` lane takes the natural-language path, whatever its `QuestionType`. The engine's dialect and raw AQL are the `dialect` and `execute` tools, which `client.database.dialect()` and `client.database.query()` call; `execute` may report `affected_rows` for writes that return no rows.
 
 ## Upstream docs
 
@@ -71,17 +79,11 @@ The node declares `noremote`, so it is intended for a deployment that can direct
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `arangodb.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit QuestionType.EXECUTE callers to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly. | `false` |
-| `arangodb.auth_method` | `string` | **Authentication** | `"userpass"` |
-| `arangodb.database` | `string` | **Database name**<br/>Name of the ArangoDB database to query. '_system' is the built-in default — point this at your application database. | `"_system"` |
-| `arangodb.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its collections, graphs and domain — this helps the LLM generate more accurate AQL queries. | `""` |
-| `arangodb.endpoint` | `string` | **Connection endpoint**<br/>HTTP(S) endpoint for the ArangoDB server. Use http://host:8529 for self-host/Docker, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud (TLS). | `"http://localhost:8529"` |
-| `arangodb.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated AQL query | `5` |
-| `arangodb.max_execute_rows` | `integer` | **Max result rows**<br/>Maximum number of rows returned by a query. Also caps the raw EXECUTE path; a query that exceeds it fails rather than streaming unbounded results. | `25000` |
-| `arangodb.password` | `string` | **Password**<br/>Password to authenticate with the ArangoDB instance. |  |
-| `arangodb.profile` | `string` |  | `"default"` |
-| `arangodb.token` | `string` | **Bearer token**<br/>JWT bearer token for token-based authentication (e.g. ArangoGraph cloud). |  |
-| `arangodb.user` | `string` | **User**<br/>Username to authenticate with ArangoDB. Defaults to 'root'. | `"root"` |
+| `db_description` | `string` | **Database description**<br/>What is this database used for? Describe its collections, graphs and domain - this helps the LLM generate more accurate AQL queries. | `""` |
+| `database` | `string` | **Database name**<br/>Name of the ArangoDB database to query. The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated AQL query | `5` |
+| `max_execute_rows` | `integer` | **Max result rows**<br/>Maximum number of rows returned by a query, at most 25,000. Also caps the execute tool's raw AQL; a statement that exceeds it fails rather than streaming unbounded results. | `25000` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute tool function to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly. | `false` |
 
 ## Dependencies
 

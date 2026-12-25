@@ -5,6 +5,11 @@ messages, send mail and replies/forwards, manage drafts, move/organize
 messages and folders, manage attachments, and mark read state. Operates on
 the acting user's mailbox.
 
+**Outlook Mail** (`tool_outlook_mail`) takes a Microsoft 365 connection in
+either of its modes (`"credentialModes": ["user", "app"]`): it acts as the
+person who signed in, or as an Entra app for the one user the connection
+names. The tools are the same in both modes.
+
 ## What it does
 
 An agent-invocable tool node — no data flows through lanes. Each operation is
@@ -19,12 +24,9 @@ raw Graph JSON.
 
 | Field | Notes |
 |-------|-------|
-| `microsoft.authType` | `service` (Entra app, client credentials) or `user` (OAuth). |
-| `microsoft.tenantId` / `microsoft.clientId` / `microsoft.clientSecret` | Entra app credentials for `service` auth. |
-| `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`). |
-| `microsoft.oAuthButton` / `microsoft.userToken` | User OAuth: sign in to populate the access token. |
-| `outlook_mail.access` | `readonly`, `send`, or `modify` (default). Resolved by the shared `OUTLOOK_MAIL` spec in `core/microsoft_access.py`; scopes are never hand-entered. |
-| `outlook_mail.allowHardDelete` | Off by default. When off, delete moves messages to Deleted Items; permanent delete is refused. |
+| `connection` | The node's Microsoft 365 connection, by name, in either mode. See Setup. |
+| `outlookMailAccess` | `readonly`, `send`, or `modify` (default). Resolved by the shared `OUTLOOK_MAIL` spec in `core/microsoft_access.py`; scopes are never hand-entered. Node configuration, never a per-call parameter. The connection must allow the level, in either mode. |
+| `allowHardDelete` | Off by default. When off, delete moves messages to Deleted Items; permanent delete is refused. Node configuration, never a per-call parameter. |
 
 ### Access tiers → scopes
 
@@ -61,19 +63,42 @@ reply but cannot create drafts, move messages, or touch folders/attachments.
   `outlook_mail_add_attachment` (drafts only).
 - **Delete (modify tier + gate):** `outlook_mail_permanently_delete` (gated by
   `allowHardDelete`).
-- **Diagnostics:** `outlook_mail_check_connection` verifies that granted
-  OAuth scopes cover the configured access tier.
+- **Diagnostics:** `outlook_mail_check_connection` probes Graph and, in the
+  user mode, checks that the scopes the sign-in granted cover the configured
+  access level.
 
 ## Setup
 
-Authenticate with either an **Entra app** (`microsoft.tenantId` /
-`microsoft.clientId` / `microsoft.clientSecret` / `microsoft.userPrincipalName`,
-client-credentials flow) or **user OAuth** (click sign-in to populate
-`microsoft.userToken`). See `microsoft-oauth.md` for the Entra app / consent
-setup shared by every Microsoft 365 tool service. The app must be granted the
-Graph `Mail.Read`, `Mail.Send`, and/or `Mail.ReadWrite` permission
-(application or delegated, matching the auth mode and the configured tier)
-with admin consent.
+Outlook Mail takes a **Microsoft 365** connection, named in its config. The
+config is the same in both of the connection's modes, and names no user:
+
+```jsonc
+"config": { "connection": "Microsoft 365", "outlookMailAccess": "send" }
+```
+
+The connection says which levels of `outlookMailAccess` it allows. When the
+pipeline starts, a node whose `outlookMailAccess` the connection does not
+allow is refused (reason `not_allowed`), in either mode. The connection's
+**Sign in** setting picks the mode:
+
+- **Sign in as a user** (`user`): a person creates the connection on the
+  connection screen (Settings > Agent Connections) and signs in with
+  Microsoft there. Signing in asks Microsoft for exactly the delegated scopes
+  of the levels the connection allows (`Mail.Read`, `Mail.Send`,
+  `Mail.ReadWrite`, per the table above). The server keeps the sign-in fresh
+  and hands the node a short-lived access token only. The node acts as the
+  person who signed in (`/me`).
+- **App registration** (`app`): the connection holds an Entra app's Tenant ID,
+  Client ID and Client secret, and the one user the app acts for (Act as user
+  (UPN), `userPrincipalName`). The node trades the secret for a Graph token
+  itself on its first Graph request, and acts as that user
+  (`/users/{upn}`). A connection that names no Act as user is refused at the
+  start: every Outlook Mail call targets one user's mailbox. The app must be
+  granted the Graph `Mail.Read`, `Mail.Send`, and/or `Mail.ReadWrite`
+  application permission, matching the configured level, with admin consent.
+
+See the parent README's Authentication section for the connection and both
+modes.
 
 ## Limits
 
@@ -107,13 +132,22 @@ outlook_mail_add_attachment { "message_id": "<draft id>", "name": "q3.pdf",
 ## Troubleshooting
 
 - **Scope / 403 errors:** call `outlook_mail_check_connection`; if scopes are
-  missing, disconnect and reconnect the Microsoft account (user auth) or
-  grant/consent the Entra app permission (service auth) at the required tier.
-- **`access` is `readonly`:** every write/send tool raises
-  `MicrosoftAccessError`; raise `outlook_mail.access` to `send` or `modify`.
-- **`access` is `send` but drafts/moves/attachments are refused:** the `send`
-  tier lacks `Mail.ReadWrite`; raise `outlook_mail.access` to `modify`.
-- **Permanent delete refused:** needs `outlook_mail.allowHardDelete` enabled;
+  missing, allow the level on the Microsoft 365 connection and sign in again
+  there (user mode), or grant and consent the Entra app permission (app
+  mode).
+- **Start refused `not_allowed`:** the connection does not allow the node's
+  `outlookMailAccess`, in either mode.
+- **Start refused: the connection names no user to act as:** the connection
+  is in the app mode and has no Act as user; give it the user principal name
+  of the user whose mailbox the node works on.
+- **Start refused `sign_in_needed`:** Microsoft does not accept the
+  connection's sign-in (user mode); sign in again on the connection screen.
+- **`outlookMailAccess` is `readonly`:** every write/send tool raises
+  `MicrosoftAccessError`; raise `outlookMailAccess` to `send` or `modify`.
+- **`outlookMailAccess` is `send` but drafts/moves/attachments are refused:**
+  the `send` tier lacks `Mail.ReadWrite`; raise `outlookMailAccess` to
+  `modify`.
+- **Permanent delete refused:** needs `allowHardDelete` enabled;
   `outlook_mail_delete_message` (soft delete to Deleted Items) is always
   available at the `modify` tier.
 

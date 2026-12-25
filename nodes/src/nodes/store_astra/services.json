@@ -4,11 +4,13 @@
 	//		The displayable name of this node
 	//
 	"title": "Astra DB",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "astra_db://",
+	"protocol": "rocketride.astra_db://",
+	"permission": "destructive",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -59,7 +61,7 @@
 	//  Optional:
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
-	"tile": ["Mode : ${parameters.astra_db.profile}", "Collection: ${parameters.astra_db.${profile}.collection}"],
+	"tile": ["Collection: ${parameters.astra_db.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -78,7 +80,16 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none): its fields, what it allows and
+		// its secret fields, as rrext_credentials create takes them
+		//
+		"connection": {
+			"fields": { "url": "http://localhost:8080" },
+			"scopes": { "collection": ["ROCKETRIDE"] },
+			"secretFields": { "applicationToken": "test-token" } // gitleaks:allow (a dummy token: the local test Data API's)
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -128,83 +139,52 @@
 			}
 		]
 	},
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "cloud",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"local": {
-				"mode": "local",
-				"title": "Local test server",
-				"api_endpoint": "http://localhost:8080",
-				"application_token": "test-token",
-				"collection": "ROCKETRIDE",
-				"serverName": "astra"
-			},
-			"cloud": {
-				"mode": "cloud",
-				"title": "Astra DB cloud server",
-				"api_endpoint": "",
-				"application_token": "",
-				"collection": "ROCKETRIDE",
-				"serverName": "astra"
-			}
-		}
-	},
 	//
 	// Optional:
-	//     Local fields definitions - these define fields only for the
-	//     current service. You may specify them here, or directly
-	//     in the shape
+	//     Local property definitions. The endpoint and the token are the
+	//     connection's (see "credentials" below); the collection, the score
+	//     and the tool name are the node's.
 	//
-	"fields": {
-		"astra_db.api_endpoint": {
+	"propertyDefinitions": {
+		"astra.url": {
 			"type": "string",
-			"title": "API Endpoint",
-			"description": "Enter the server API endpoint e.g. <instance-name>.<region>.apps.astra.datastax.com"
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
 		},
-		"astra_db.application_token": {
+		"astra.applicationToken": {
 			"type": "string",
-			"title": "Application Token",
-			"description": "Enter the server API application token"
+			"title": "Application token",
+			"description": "The database's application token (AstraCS:...), or the token your own Data API server expects.",
+			"secret": true,
+			"required": true
 		},
 		"astra_db.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
 			"description": "Label for this store in tool-response messages (for example, a refused write names astra.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",
 			"default": "astra",
-			"minLength": 1
-		},
-		"astra_db.provider": {
-			"type": "string",
-			"const": "astra_db",
-			"default": "astra_db"
-		},
-		"astra_db.target.autopipe": {
-			"object": "parameters",
-			"properties": ["remote", "astra_db.provider", "all.embedding"]
-		},
-		"astra_db.target.parameters": {
-			"object": "parameters",
-			"properties": ["astra_db.target.autopipe"]
+			"minLength": 1,
+			"param": true,
+			"tool": false
 		}
 	},
 	//
 	// Required:
-	//     Defines the fields (shape) of the service. Either source or target
-	//     map be specified, or both, but at least one is required
+	//     Defines the properties shown in the node's config panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Astra DB Vector Store",
-			"properties": ["astra_db.api_endpoint", "astra_db.application_token", "vector.score", "vector.collection", "astra_db.serverName"]
-		},
-		{
-			"section": "Transform",
-			"title": "Astra DB",
-			"properties": ["type", "astra_db.target.parameters", "target.mode"]
-		}
-	]
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "astra_db.serverName"],
+	//
+	// Optional:
+	//     The fields of this node's own astra connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('astra')
+	//
+	"credentials": {
+		"type": "astra",
+		"label": "Astra DB",
+		"description": "An Astra DB database's Data API, or your own Data API server: its API endpoint, an application token, and the collections the connection may reach.",
+		"properties": ["astra.url", "astra.applicationToken"],
+		"scopes": [{ "field": "collection", "segment": true }]
+	}
 }

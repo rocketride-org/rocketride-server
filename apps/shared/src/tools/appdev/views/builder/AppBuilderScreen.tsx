@@ -26,14 +26,16 @@
 
 /**
  * The App Builder's entire view surface: a top TabControl strip switching
- * the activity views — DASHBOARD | DESIGN | PACKAGE | STORE | DEPLOY —
- * with the app's `id · version` in the trailing slot (revised decision D1:
- * activity names, no coach bar, no artifact views). DASHBOARD is the
- * landing view; PACKAGE is the complete-app bar, STORE is commerce only.
+ * the activity views — DESIGN | PACKAGE | DEPLOY — with the app's
+ * `id · version` in the trailing slot (revised decision D1: activity names,
+ * no coach bar, no artifact views). DESIGN is the landing view; PACKAGE
+ * describes the app in side tabs (Identity, Assets, Build, Store,
+ * Requirements, Review). DASHBOARD was retired and STORE folded into
+ * PACKAGE on 2026-11-16 (named-pipes mockups 1.x).
  * Code editing lives OUTSIDE this screen on every host (VSCode edits
  * natively; the web edits through the workspace Explorer's file tabs).
  *
- * Hosts mount this ONE component in exactly one of two ways (decision D7):
+ * Hosts mount this ONE component in exactly one of two ways:
  * rocket-ui direct-mounts it with an adapter over the live client; the
  * VSCode `page-app` webview mounts it with an adapter that bridges every
  * accessor/action over useMessaging to the extension host. The preview
@@ -43,34 +45,35 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { TabControl } from 'shell';
 import type { ViewMenu } from 'shell';
-import { DashboardView } from './panels/dashboard/DashboardView';
 import { DesignView } from './panels/design/DesignView';
 import { DeployView } from './panels/deploy/DeployView';
 import { PackageView } from './panels/package/PackageView';
-import { StoreView } from './panels/store/StoreView';
-import { NamespaceBanner } from './NamespaceBanner';
 import type { AppBuilderStage, AppSummary, IAppBuilderHost } from '../../types';
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
-/** The prefs key holding the active activity view. */
-const STAGE_PREF_KEY = 'stage';
+/** The prefs key holding the active activity view; the agent's show_view writes it too. */
+export const STAGE_PREF_KEY = 'stage';
 
 /**
  * Maps a persisted stage to the CURRENT vocabulary, defaulting to the landing
- * view. Two legacy values exist and must not resurrect a tab that is gone:
- * 'develop' predates the DEVELOP -> DESIGN rename, and 'code' predates the
- * web host dropping the CODE tab (the Explorer's file tabs replaced it).
+ * view (DESIGN). Legacy values must not resurrect a tab that is gone:
+ * 'develop' predates the DEVELOP -> DESIGN rename, 'code' predates the web
+ * host dropping the CODE tab, 'dashboard' predates the DASHBOARD retirement
+ * and 'store' predates STORE becoming a PACKAGE side tab (2026-11-16).
  *
  * @param raw - The persisted value, or undefined when never persisted.
  * @returns A stage that exists today.
  */
 function normalizeStage(raw: unknown): AppBuilderStage {
-	if (raw === 'develop') return 'design';
-	if (raw === 'design' || raw === 'package' || raw === 'store' || raw === 'deploy' || raw === 'dashboard') return raw;
-	return 'dashboard';
+	if (raw === 'design' || raw === 'package' || raw === 'deploy') return raw;
+	// 'develop' predates the DEVELOP -> DESIGN rename; 'dashboard' predates
+	// the DASHBOARD retirement (DESIGN is the landing view now); 'store'
+	// predates STORE becoming a PACKAGE side tab (2026-11-16).
+	if (raw === 'store') return 'package';
+	return 'design';
 }
 
 /** Props for the {@link AppBuilderScreen} component. */
@@ -81,6 +84,17 @@ export interface IAppBuilderScreenProps {
 	app: AppSummary;
 	/** Host-rendered live preview surface (iframe wrapper). */
 	previewPane?: React.ReactNode;
+	/**
+	 * Show only the preview panel: its toolbar and frame, no tab strip, no
+	 * Preview/Components row, no console. The stored tab, pane and console
+	 * choices are left as they are, so turning it off shows them again.
+	 * Default false.
+	 */
+	previewOnly?: boolean;
+	/** The view the host shows for now, whatever the strip or `previewOnly` would show; the stored tab is left as it is. */
+	show?: AppBuilderStage;
+	/** The frame the host chose for the preview (see {@link IDesignViewProps.previewFrame}). Absent: the toolbar's own choice. */
+	previewFrame?: 'fill' | 'phone';
 }
 
 // =============================================================================
@@ -102,6 +116,13 @@ const styles: Record<string, React.CSSProperties> = {
 		display: 'flex',
 		flexDirection: 'column',
 	},
+	// One stage view's layer: fills the body as the view did when it was the
+	// body's only child; `display` is set per render (flex shown, none hidden).
+	layer: {
+		flex: 1,
+		minHeight: 0,
+		flexDirection: 'column',
+	},
 	trailing: {
 		fontSize: 11,
 		fontFamily: 'var(--rr-font-mono, Consolas, monospace)',
@@ -121,34 +142,28 @@ const styles: Record<string, React.CSSProperties> = {
  * @param props - See {@link IAppBuilderScreenProps}.
  */
 export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
-	host, app, previewPane,
+	host, app, previewPane, previewOnly = false, show, previewFrame,
 }) => {
 	// ── Stage — the active activity view ─────────────────────────────────
 	// Persisted HERE, not by the host: it is a pref like every other App
 	// Builder UI pref, read synchronously off the host's prefs partition.
 	// Both hosts used to carry identical stage plumbing of their own.
 	const [stage, setStage] = useState<AppBuilderStage>(() => normalizeStage(host.getPref?.(STAGE_PREF_KEY)));
-
-	// ── Namespace gate ───────────────────────────────────────────────────
-	// The app id's prefix must match the org's developerId to publish. On a
-	// mismatch STORE and DEPLOY render read-only (DEVELOP is untouched —
-	// local work is always allowed). null = unknown (signed out / no org):
-	// no gate, the server enforces ownership anyway.
-	const [developerId, setDeveloperId] = useState<string | null>(null);
+	// The stage follows its pref live, so a write from outside this screen (the agent showing Design) moves
+	// an open builder too. The first read catches a write that landed between render and subscribe.
+	// Hosts without live prefs (VS Code) read it once more here and never again.
 	useEffect(() => {
-		if (!host.getDeveloperId) { setDeveloperId(null); return; }
-		void host.getDeveloperId().then((id) => setDeveloperId(id || null)).catch(() => setDeveloperId(null));
+		const follow = (): void => setStage(normalizeStage(host.getPref?.(STAGE_PREF_KEY)));
+		follow();
+		return host.subscribePrefs?.(follow);
 	}, [host]);
-	const namespaceMismatch = developerId !== null && app.id.split('.')[0] !== developerId;
 
-	// The activity views, per the settled UI model — Dashboard lands first;
-	// Package is the complete-app bar, Store is commerce only.
+	// The activity views (named-pipes mockups 1.x, 2026-11-16): Design lands
+	// first; Package describes the app, Store included, in side tabs.
 	const viewMenu: ViewMenu = useMemo(() => ({
 		entries: [
-			{ id: 'dashboard', label: 'Dashboard' },
 			{ id: 'design', label: 'Design' },
 			{ id: 'package', label: 'Package' },
-			{ id: 'store', label: 'Store' },
 			{ id: 'deploy', label: 'Deploy' },
 		],
 	}), []);
@@ -160,43 +175,75 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 		host.setPref?.(STAGE_PREF_KEY, next);
 	};
 
+	// Preview-only shows DESIGN without selecting it: the stored stage stays
+	// what the strip last chose, so turning preview-only off lands there again.
+	const shown: AppBuilderStage = show ?? (previewOnly ? 'design' : stage);
+
+	// ── Stage lifetime — a view mounts on its first showing, then stays ──
+	// Hiding a view must not drop it: an unsaved Package or Deploy draft
+	// would be reloaded from disk on its next mount, and the preview (its
+	// iframe and dev session) rebooted, by a tab switch or a Coder/Builder
+	// switch, neither of which asks to discard anything. A view never shown
+	// is never mounted. Adjusted during render (React's derived-state
+	// pattern) so the newly shown view mounts in this same pass.
+	const [visited, setVisited] = useState<ReadonlySet<AppBuilderStage>>(() => new Set([shown]));
+	if (!visited.has(shown)) setVisited(new Set(visited).add(shown));
+
+	/**
+	 * The style of a stage view's layer: laid out like the body while shown,
+	 * display:none while hidden. A hidden layer measures 0x0; DesignView
+	 * keeps its last real size through that and re-measures when shown.
+	 *
+	 * @param id - The stage the layer holds.
+	 * @returns The layer's style.
+	 */
+	const layer = (id: AppBuilderStage): React.CSSProperties => ({ ...styles.layer, display: shown === id ? 'flex' : 'none' });
+
+	// Each retained view is told whether it is the one shown (`active`).
+	// Hiding is not enough on its own: a hidden view's open dialog keeps the
+	// keyboard and a portalled menu stays on screen, so an inactive view
+	// closes them; and a hidden view sees no package.json edit, so a view
+	// shown again re-reads the file, carrying only the fields its user
+	// changed in an unsaved draft.
+
+	// Every child below keeps its slot whether preview-only is on or off (a
+	// hidden piece renders `false` in its place), so DesignView, and the
+	// preview iframe inside it, is the same instance across a switch.
 	return (
 		<div style={styles.wrap}>
 			{/* Top strip — the stock TabControl with the id·version note */}
-			<TabControl
-				menu={viewMenu}
-				activeId={stage}
-				onSelect={selectStage}
-				trailing={
-					<span style={styles.trailing}>
-						{app.id}{app.version ? ` · v${app.version}` : ''}
-					</span>
-				}
-			/>
-
-			{/* Namespace-mismatch banner — why the page below is read-only.
-			    STORE/DEPLOY only: DESIGN is local work (always allowed), and the
-			    DASHBOARD is read-only by nature — it disables just its reply box
-			    with an inline hint instead of opening the landing tab on a warning.
-			    A `local.*` app on a host that can rewrite its files is offered
-			    the move to <developerId>.<name>; anything else keeps the
-			    hand-edit instruction. */}
-			{namespaceMismatch && developerId !== null && (stage === 'store' || stage === 'deploy') && (
-				<NamespaceBanner appId={app.id} developerId={developerId} onAdopt={host.adoptDeveloperId} />
+			{!previewOnly && (
+				<TabControl
+					menu={viewMenu}
+					activeId={stage}
+					onSelect={selectStage}
+					trailing={
+						<span style={styles.trailing}>
+							{app.id}{app.version ? ` · v${app.version}` : ''}
+						</span>
+					}
+				/>
 			)}
 
-			{/* Active view body */}
+			{/* View body — every visited view, the shown one visible */}
 			<div style={styles.body}>
-				{stage === 'dashboard' && (
-					<DashboardView host={host} app={app} readOnly={namespaceMismatch} onNavigate={selectStage} />
+				{visited.has('design') && (
+					<div style={layer('design')}>
+						<DesignView host={host} previewPane={previewPane} previewOnly={previewOnly} previewFrame={previewFrame} active={shown === 'design'} />
+					</div>
 				)}
-				{stage === 'design' && (
-					<DesignView host={host} previewPane={previewPane} />
+				{/* The files carry the app's SLUG; the organization that deploys
+				    attaches its developer id, so there is no namespace to gate. */}
+				{visited.has('package') && (
+					<div style={layer('package')}>
+						<PackageView host={host} app={app} onNavigate={selectStage} active={shown === 'package'} />
+					</div>
 				)}
-				{/* Package edits LOCAL files (like DESIGN) — never namespace-gated. */}
-				{stage === 'package' && <PackageView host={host} app={app} />}
-				{stage === 'deploy' && <DeployView host={host} app={app} readOnly={namespaceMismatch} />}
-				{stage === 'store' && <StoreView host={host} app={app} readOnly={namespaceMismatch} onNavigate={selectStage} />}
+				{visited.has('deploy') && (
+					<div style={layer('deploy')}>
+						<DeployView host={host} app={app} active={shown === 'deploy'} publishCheck={host.publishCheck} />
+					</div>
+				)}
 			</div>
 		</div>
 	);

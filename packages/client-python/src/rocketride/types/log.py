@@ -42,9 +42,14 @@ Types:
     LogTracesResult:   Response of ``LogEventStream.get_traces()``.
     LogTraceDetail:    Response of ``LogEventStream.get_trace()``.
     LogPlayItem:       Item delivered to the ``play()`` callback.
+    LogSnapshot:       The state of a stream as of one position.
+    LogShowItem:       Item delivered to the ``show()`` callback.
 """
 
-from typing import Any, Dict, List, Literal, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Optional
+
+# TypedDict comes with NotRequired: on Python 3.10, typing's TypedDict takes typing_extensions' NotRequired as required
+from typing_extensions import NotRequired, TypedDict
 
 # The two run kinds — separate continua per task identity.
 LogRunKind = Literal['dev', 'deploy']
@@ -61,7 +66,8 @@ class LogChapter(TypedDict, total=False):
     endTime: Optional[float]
     # 'ok' | 'error' | 'cancelled'; None while the run is live.
     outcome: Optional[str]
-    # The run's trace level (None/'none' = tracing off; absent on chapters
+    # The trace level the run was started with, or a higher one that a request
+    # in it was recorded at (None/'none' = nothing traced; absent on chapters
     # recorded before the stamp existed).
     traceLevel: Optional[str]
 
@@ -100,8 +106,14 @@ class LogStreamEntry(LogChaptersResult):
     teamId: str  # '' = your own tree
     teamName: str
     runKind: LogRunKind
-    # Who owns the runs: 'user' (dev or @me deploy) or 'team'. Matches TASK_CONTROL.owner_kind.
-    ownerKind: Literal['user', 'team']
+    # Who owns the runs: 'user' (dev or @me deploy), 'team' or 'org' (an
+    # org admin's view). Matches TASK_CONTROL.owner_kind.
+    ownerKind: Literal['user', 'team', 'org']
+    # The owner string to pass back as ``owner`` to the log verbs.
+    owner: str
+    # A pinned version's continuum (C.36): the version to pass back as ``version``
+    # to the log verbs. Absent on the published version's continuum.
+    version: NotRequired[int]
 
 
 class LogStreamsResult(TypedDict):
@@ -136,6 +148,8 @@ class LogReadResult(TypedDict, total=False):
     nextSeq: int
     # Present when the request reached below the retention horizon.
     truncatedAtSeq: int
+    # Lines of the segment that could not be decoded and were skipped.
+    corruptLines: int
 
 
 class LogDeleteResult(TypedDict, total=False):
@@ -189,6 +203,29 @@ class LogPlayItem(TypedDict, total=False):
     """Items delivered to the ``play()`` callback."""
 
     # One reconstructed event, delivered in seq order.
+    event: LogEvent
+
+
+class LogSnapshot(TypedDict):
+    """The state of a stream as of one position: what a view shows for that moment before any later event arrives."""
+
+    # The position shown (epoch seconds; the wall clock for 'live').
+    position: float
+    # The full task-status snapshot at the position. None when the stream
+    # holds none there: it has never logged, or the position is before the
+    # first status of the first run.
+    status: Optional[Dict[str, Any]]
+
+
+class LogShowItem(TypedDict, total=False):
+    """
+    Items delivered to the ``show()`` callback.
+
+    Exactly ONE item carries ``snapshot`` (the state at the position shown)
+    and it comes first; every later item carries ``event``.
+    """
+
+    snapshot: LogSnapshot
     event: LogEvent
 
 

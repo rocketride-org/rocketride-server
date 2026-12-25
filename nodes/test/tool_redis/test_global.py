@@ -3,7 +3,9 @@
 
 """Global contracts and regressions."""
 
+import ast
 import importlib
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -11,85 +13,103 @@ import pytest
 from redis.exceptions import (
     ConnectionError,
 )
-from rocketlib import OPEN_MODE
-from nodes.tool_redis import IGlobal
+from rocketlib.testing.credentials import StandInServer
+from nodes.tool_redis.IGlobal import IGlobal
 from nodes.tool_redis.redis_client import (
     RedisNodeError,
     Settings,
 )
-from ._fixtures import client as client
+
+from .._operator_ca import private_ca
 
 global_module = importlib.import_module('nodes.tool_redis.IGlobal')
+validator_module = importlib.import_module('nodes.tool_redis.IValidator')
 
 
-def make_global():
+def serve(monkeypatch, fields=None):
+    """Serve the node its Redis connection: ``fields``, or a local server with no authentication."""
+    monkeypatch.setattr(IGlobal, 'server', StandInServer({'redis': fields or {'host': 'localhost'}}), raising=False)
+
+
+def make_global(monkeypatch):
+    """A control on a local Redis connection, its config every leaf at its default (an empty stored config)."""
+    serve(monkeypatch)
     node = IGlobal.__new__(IGlobal)
-    node.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode=None))
+    node._config_restricted = {}
     return node
 
 
-@pytest.mark.parametrize('host_mode', ['is_hosted', 'is_shared_host', 'local'])
-@pytest.mark.parametrize('use_tls', [False, True])
-def test_editor_warns_about_hosted_tls_without_connecting(monkeypatch, host_mode, use_tls):
-    node = make_global()
-    monkeypatch.setattr(node, '_settings', lambda: Settings(use_tls=use_tls))
-    monkeypatch.setattr(global_module, 'is_hosted', lambda: host_mode == 'is_hosted')
-    monkeypatch.setattr(global_module, 'is_shared_host', lambda: host_mode == 'is_shared_host')
-    monkeypatch.setattr(global_module, 'create_client', lambda _: pytest.fail('editor connected'))
-    monkeypatch.setattr('socket.getaddrinfo', lambda *_a, **_k: pytest.fail('editor resolved DNS'))
-    warn = MagicMock()
-    monkeypatch.setattr(global_module, 'warning', warn)
-    node.validateConfig()
-    if host_mode != 'local' and not use_tls:
-        warn.assert_called_once_with('Hosted Redis requires TLS with certificate and hostname verification.')
-    else:
-        warn.assert_not_called()
-
-
-def test_config_mode_no_dependency_or_network(monkeypatch):
-    node = make_global()
-    node.IEndpoint.endpoint.openMode = OPEN_MODE.CONFIG
-    monkeypatch.setattr(node, '_settings', lambda: pytest.fail('config mode read settings'))
-    monkeypatch.setattr(global_module, 'create_client', lambda _: pytest.fail('connected in config mode'))
+def started_global(config):
+    """An IGlobal started on ``config`` (the stored, path-addressed tree), resolved by the engine's schema."""
+    node = IGlobal()
+    node.glb = SimpleNamespace(connConfig=config, logicalType='rocketride.tool_redis', id='redis_1')
     node.beginGlobal()
-    assert node.store is None
+    return node
+
+
+def _imports_at_load(path: Path) -> set:
+    """The modules a file imports when it is loaded: its top-level import statements."""
+    names = set()
+    for node in ast.parse(path.read_text(encoding='utf-8')).body:
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.add('.' * node.level + (node.module or ''))
+    return names
+
+
+def test_config_mode_no_dependency_or_network():
+    """CONFIG mode loads the validator alone, so opening the node's settings installs nothing and connects nowhere.
+
+    The validator and the one sibling it imports load neither redis, nor ``depends`` (which
+    installs the requirement), nor the modules that connect (IGlobal, IInstance, host_policy).
+    """
+    node_dir = Path(validator_module.__file__).parent
+    assert _imports_at_load(node_dir / 'IValidator.py') == {
+        '__future__',
+        'typing',
+        'rocketlib',
+        '.redis_client',
+    }
+    assert _imports_at_load(node_dir / 'redis_client.py') == {
+        '__future__',
+        'ipaddress',
+        'json',
+        'math',
+        're',
+        'dataclasses',
+        'typing',
+        'urllib.parse',
+    }
 
 
 def test_startup_and_cleanup(monkeypatch, client):
-    import depends
-
-    monkeypatch.setattr(depends, 'load_depends', lambda _: None)
-    node = make_global()
+    node = make_global(monkeypatch)
     pool = MagicMock()
-    monkeypatch.setattr(node, '_settings', Settings)
     monkeypatch.setattr(global_module, 'create_client', lambda _: (client, pool))
     node.beginGlobal()
     client.ping.assert_called_once()
-    assert node.store.client is client
+    assert node.client is client
     node.endGlobal()
     node.endGlobal()
     client.close.assert_called_once()
     pool.disconnect.assert_called_once()
-    assert node.client is node.pool is node.store is None
+    assert node.client is node.pool is None
 
 
 def test_failed_startup_cleans_resources(monkeypatch, client):
-    import depends
-
-    monkeypatch.setattr(depends, 'load_depends', lambda _: None)
-    node = make_global()
+    node = make_global(monkeypatch)
     pool = MagicMock()
     client.ping.side_effect = ConnectionError('secret')
-    monkeypatch.setattr(node, '_settings', Settings)
     monkeypatch.setattr(global_module, 'create_client', lambda _: (client, pool))
     with pytest.raises(RedisNodeError, match='could not complete'):
         node.beginGlobal()
     pool.disconnect.assert_called_once()
-    assert node.store is None
+    assert node.client is None
 
 
-def test_close_failure_still_disconnects_pool(client):
-    node = make_global()
+def test_close_failure_still_disconnects_pool(monkeypatch, client):
+    node = make_global(monkeypatch)
     node.client = client
     node.pool = pool = MagicMock()
     client.close.side_effect = RuntimeError('secret')
@@ -116,6 +136,25 @@ def test_pool_configuration(monkeypatch):
     assert kwargs['connection_class'] is redis.SSLConnection
     assert kwargs['ssl_cert_reqs'] == 'required' and kwargs['ssl_check_hostname']
     assert kwargs['decode_responses'] is False
+
+
+def test_a_tls_pool_trusts_the_operator_ca_beside_the_system_roots(monkeypatch):
+    # Proves a TLS pool is given the operator's CA (RR_OUTBOUND_CA_FILE) as ssl_ca_data, and nothing without one
+    import redis
+    from ai.common.utils import outbound
+
+    factory = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(redis, 'ConnectionPool', factory)
+    monkeypatch.setattr(redis, 'Redis', MagicMock(return_value=MagicMock()))
+    # The node bound roots_pem from this module when it was imported, so the CA is set where that function reads it
+    pem = private_ca('Redis test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=pem))
+    global_module.create_client(Settings(use_tls=True))
+    assert factory.call_args.kwargs['ssl_ca_data'] == pem.strip()
+
+    monkeypatch.setattr(outbound, '_current', None)
+    global_module.create_client(Settings(use_tls=True))
+    assert 'ssl_ca_data' not in factory.call_args.kwargs
 
 
 @pytest.mark.parametrize('host_mode', ['is_hosted', 'is_shared_host'])
@@ -150,15 +189,20 @@ def test_hosted_pool_uses_guarded_tls_connection(monkeypatch, host_mode):
         pool.disconnect()
 
 
-def test_password_precedence(monkeypatch):
-    node = make_global()
-    node.glb = SimpleNamespace(logicalType='tool_redis', connConfig={})
-    cfg = {}
-    monkeypatch.setattr(global_module.Config, 'getNodeConfig', lambda *_: cfg)
+def test_the_password_is_the_connections_only(monkeypatch, client):
+    # No variable of the engine's environment is read for it: a connection with none is a server with no password
     monkeypatch.setenv('REDIS_PASSWORD', 'environment-secret')
-    assert node._settings().password is None
-    cfg['password'] = 'configured-secret'
-    assert node._settings().password == 'configured-secret'
+    monkeypatch.setenv('ROCKETRIDE_REDIS_PASSWORD', 'environment-secret')
+    built = []
+    monkeypatch.setattr(
+        global_module, 'create_client', lambda settings: built.append(settings) or (client, MagicMock())
+    )
+    serve(monkeypatch)
+    started_global({})
+    assert built[-1].password is None
+    serve(monkeypatch, {'host': 'localhost', 'password': 'connection-secret'})
+    started_global({})
+    assert built[-1].password == 'connection-secret'
 
 
 def test_real_pool_retry_configuration():

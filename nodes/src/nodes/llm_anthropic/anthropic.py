@@ -25,21 +25,28 @@
 Anthropic binding for the ChatLLM.
 
 Extended-thinking streaming is handled globally via
-``ai.common.llm_native_stream`` (``_native_stream_provider = 'anthropic'``).
+``ai.common.llm_native_stream`` (``native_stream_key()`` names 'anthropic' for a thinking call).
+
+The node's IGlobal fetches its ``anthropic`` connection when the pipeline
+starts and hands the key to this chat.
 """
 
 from typing import Any, Dict
 
-from ai.common.chat import ChatBase
-from ai.common.config import Config, check_credential_resolved
+from anthropic import DefaultAsyncHttpxClient, DefaultHttpxClient
+from ai.common.chat import ChatBase, UNBOUND_MODEL
 from ai.common.llm_native_stream import (
     PROMPT_CACHE_PREFIX_VAR,
     apply_prompt_cache_breakpoint,
     build_anthropic_thinking_kwargs,
     gate_model_name,
 )
-from ai.common.utils import parse_bool
+from rocketlib import warning
+from ai.common.utils import close_async_client, parse_bool
 from langchain_anthropic import ChatAnthropic
+
+#: The Anthropic API, named here so the engine's environment (ANTHROPIC_API_URL, ANTHROPIC_BASE_URL) cannot send the key elsewhere
+ANTHROPIC_API = 'https://api.anthropic.com'
 
 
 def _estimate_token_ids(text: str) -> list:
@@ -71,55 +78,93 @@ class Chat(ChatBase):
     SUPPORTS_PROMPT_CACHE_PREFIX = True
     SUPPORTS_NATIVE_TOOLS = True
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Initialize the Anthropic chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            apikey: The key of the node's Anthropic connection, fetched by the IGlobal.
         """
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+        import httpx2  # the anthropic SDK's clients are httpx2 ones: an https proxy takes httpx2's Proxy
 
-        # Get the model
-        model = config.get('model')
-        model_gate = gate_model_name(str(model) if model is not None else '')
-
-        # Get the API key, don't save it
-        apikey = (config.get('apikey') or '').strip()
-
-        # A key left as ${ROCKETRIDE_...} names the missing variable, not a bad key format.
-        check_credential_resolved(provider, 'apikey', apikey, connConfig)
-
-        # API key validation: must be non-empty and look like an Anthropic key
-        # Formats: sk-ant-... (standard), sk-ant-api03-... (newer keys)
-        if not apikey or not apikey.startswith('sk-ant'):
-            raise ValueError('Invalid Anthropic API key format, please check your API key.')
-
-        # Init the chat base
+        # Init the chat base. The model, its output window and extended
+        # thinking are the call's.
         super().__init__(provider, connConfig, bag)
 
-        # Extended thinking is opt-in per node (config extendedThinking, default off) and only
-        # for reasoning models. It is NOT baked into the client: the native streaming adapter adds
-        # it per call, so thinking activates on the interactive streaming path only — never on the
-        # agent / expectJson path (which has no streaming and stays on the plain LangChain client).
-        self._thinking_mode_kwargs: Dict[str, Any] = {}
-        if self._is_reasoning and parse_bool(config.get('extendedThinking')):
-            self._thinking_mode_kwargs = build_anthropic_thinking_kwargs(model_gate, self._modelOutputTokens)
-        self._extended_thinking = bool(self._thinking_mode_kwargs)
-        if self._extended_thinking:
-            self._native_stream_provider = 'anthropic'
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client. The async client the SDK takes for async
+            # calls is the chat's own too, so it reads nothing from the environment either.
+            self._http_client = DefaultHttpxClient(
+                **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+            )
+            self._http_async_client = DefaultAsyncHttpxClient(
+                **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+            )
 
-        self._llm = _ChatAnthropic(
-            model=model,
-            api_key=apikey,
-            max_tokens=self._modelOutputTokens,
-            custom_get_token_ids=_estimate_token_ids,
-        )
+            # One client for every call: each request binds its model and max_tokens
+            self._llm = _ChatAnthropic(
+                model=UNBOUND_MODEL,
+                api_key=apikey,
+                base_url=ANTHROPIC_API,
+                custom_get_token_ids=_estimate_token_ids,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                anthropic_proxy=None,
+            )
+        except Exception:
+            self.close()
+            raise
 
-        # Save our chat class into the bag
-        bag['chat'] = self
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
 
-    def _turn_llm(self) -> ChatAnthropic:
-        # A turn keeps the signed thinking blocks in its messages, so thinking can stay on
-        # through a tool loop on any path, not only the native text stream.
-        if not self._thinking_mode_kwargs:
-            return self._llm
-        return self._llm.model_copy(update=self._thinking_mode_kwargs)
+    def thinking_kwargs(self) -> Dict[str, Any]:
+        """
+        Return this call's extended-thinking request values, or ``{}``.
+
+        Extended thinking is opt-in per call (``extendedThinking``, default off)
+        and only for reasoning models. It is NOT baked into the client: the
+        native streaming adapter adds it per call, so thinking activates on the
+        interactive streaming path only, never on the agent / expectJson path
+        (which has no streaming and stays on the plain LangChain request).
+        """
+        call = self.call
+        if not (call.reasoning and parse_bool(call.settings.get('extendedThinking'))):
+            return {}
+        return build_anthropic_thinking_kwargs(gate_model_name(str(call.model or '')), call.output_tokens)
+
+    def native_stream_key(self) -> str:
+        """Stream through the native Messages API when this call thinks; otherwise the LangChain stream."""
+        return 'anthropic' if self.thinking_kwargs() else ''
+
+    def turn_kwargs(self) -> Dict[str, Any]:
+        """
+        Return the request values of a turn: the call's, with its extended thinking.
+
+        A turn keeps the signed thinking blocks in its messages, so thinking
+        can stay on through a tool loop on any path, not only the native text
+        stream. The thinking values are this call's (``thinking_kwargs``) and
+        are bound onto the request, never onto the client.
+        """
+        return {**self.call_kwargs(), **self.thinking_kwargs()}

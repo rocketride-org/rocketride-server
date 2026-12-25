@@ -34,10 +34,12 @@
 
 import * as fs from 'fs';
 import * as readline from 'readline';
-import { Command } from 'commander';
+import { Command, InvalidArgumentError, Option } from 'commander';
 import { RocketRideClient } from '../client/client';
 import { DAPMessage, PipelineConfig, RocketRideClientConfig } from '../client/types';
 import { CONST_DEFAULT_WEB_LOCAL } from '../client/constants';
+import { refuseUnsafeIntegers } from '../client/json-integers';
+import { DAPException } from '../client/exceptions';
 import { Output, JsonOption } from './output';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE } from './env';
 
@@ -65,10 +67,103 @@ let interruptHandler: (() => void) | null = null;
  * @returns The same command, for chaining.
  */
 export function addConnectionOptions(cmd: Command): Command {
-	return cmd
-		.option('--uri <uri>', `RocketRide server URI (can use ${ENV_DEV_URI} in .env or env var)`, process.env[ENV_DEV_URI] || CONST_DEFAULT_WEB_LOCAL)
-		.option('--apikey <key>', `API key for server authentication (can use ${ENV_DEV_APIKEY} in .env or env var)`, process.env[ENV_DEV_APIKEY])
-		.option('--json [file]', 'Output the result as a JSON value (to stdout, or to the given file)');
+	cmd.addOption(envOption('--uri <uri>', `RocketRide server URI (can use ${ENV_DEV_URI} in .env or env var)`, ENV_DEV_URI, CONST_DEFAULT_WEB_LOCAL)).addOption(envOption('--apikey <key>', `API key for server authentication (can use ${ENV_DEV_APIKEY} in .env or env var)`, ENV_DEV_APIKEY));
+	return addJsonOption(cmd);
+}
+
+/**
+ * An option whose default is read from an environment variable, its help
+ * naming the variable instead of showing the value.
+ *
+ * The value may be a credential (an API key, a task token, a URI carrying a
+ * user and password), and commander prints a default's value in `--help`.
+ * Parsing is unchanged: without the flag the option takes the variable's
+ * value, or the fallback when the variable is unset or empty.
+ *
+ * @param flags - The option's flags, e.g. `--apikey <key>`.
+ * @param description - The option's help text.
+ * @param envKey - The variable the default is read from.
+ * @param fallback - The default when the variable is unset or empty; help shows it as it is, so it is never a secret.
+ * @returns The option, for `addOption`.
+ */
+export function envOption(flags: string, description: string, envKey: string, fallback?: string): Option {
+	const option = new Option(flags, description);
+	const fromEnv = process.env[envKey];
+	// A set variable: its value is the default, its name is what help shows
+	if (fromEnv) {
+		return option.default(fromEnv, `$${envKey}`);
+	}
+	// Unset or empty: the fallback, else the variable as it is (undefined or '')
+	return option.default(fallback ?? fromEnv);
+}
+
+/** The shared `--json` option, and its file-less form: a bare `--json` is read as `--json=-` (stdout). */
+const JSON_FLAG = '--json';
+const JSON_TO_STDOUT = '--json=-';
+
+/**
+ * Add the shared `--json` option: bare for JSON on stdout, `--json=FILE` for a file.
+ *
+ * The value is optional, and commander takes the argument after an option
+ * with an optional value as that value whenever it does not start with a
+ * dash: `--json a.pipe b.pipe` would make `a.pipe` the file the result is
+ * written to. So the command reads a bare `--json` as `--json=-` before
+ * commander parses its options (`bareJsonToStdout`).
+ *
+ * @param cmd - The commander command to extend.
+ * @returns The same command, for chaining.
+ */
+export function addJsonOption(cmd: Command): Command {
+	cmd.option(`${JSON_FLAG} [file]`, 'Output the result as a JSON value: --json on stdout, --json=FILE to FILE');
+	// Commander hands each command its own part of the command line through parseOptions
+	const parseOptions = cmd.parseOptions.bind(cmd);
+	cmd.parseOptions = (argv: string[]) => parseOptions(bareJsonToStdout(cmd, argv));
+	return cmd;
+}
+
+/**
+ * Rewrite every bare `--json` in a command's arguments to `--json=-`.
+ *
+ * `--json -` names stdout as `--json=-` does, so the pair is rewritten to
+ * `--json=-` and the `-` is never left as an operand. The argument after an
+ * option that takes a value is that value, whatever it looks like
+ * (`--content --json` writes the text `--json`), and the arguments after
+ * `--` are operands: neither is rewritten.
+ *
+ * @param cmd - The command whose options the arguments are parsed against.
+ * @param argv - The command's part of the command line.
+ * @returns The arguments with each bare `--json` (and a `-` right after it) rewritten.
+ */
+function bareJsonToStdout(cmd: Command, argv: string[]): string[] {
+	// The flags whose option takes the next argument as its value, whatever it is
+	const valueFlags = new Set<string>();
+	for (const option of cmd.options) {
+		if (!option.required) continue;
+		if (option.long) valueFlags.add(option.long);
+		if (option.short) valueFlags.add(option.short);
+	}
+
+	// Walk the arguments: past '--' every one is kept as it is
+	const rewritten: string[] = [];
+	for (let index = 0; index < argv.length; index++) {
+		const arg = argv[index];
+		if (arg === '--') {
+			rewritten.push(...argv.slice(index));
+			break;
+		}
+		if (valueFlags.has(arg)) {
+			// An option's value is taken with it, whatever it looks like
+			rewritten.push(arg, ...argv.slice(index + 1, index + 2));
+			index++;
+		} else if (arg === JSON_FLAG) {
+			// A bare --json is stdout; a '-' right after it names stdout too, and is taken with it
+			rewritten.push(JSON_TO_STDOUT);
+			if (argv[index + 1] === '-') index++;
+		} else {
+			rewritten.push(arg);
+		}
+	}
+	return rewritten;
 }
 
 /**
@@ -82,10 +177,8 @@ export function addConnectionOptions(cmd: Command): Command {
  * @returns The same command, for chaining.
  */
 export function addDeployConnectionOptions(cmd: Command): Command {
-	return cmd
-		.option('--uri <uri>', `Deployment target URI (can use ${ENV_DEPLOY_URI} env var)`, process.env[ENV_DEPLOY_URI])
-		.option('--apikey <key>', `Deployment target API key (can use ${ENV_DEPLOY_APIKEY} env var)`, process.env[ENV_DEPLOY_APIKEY])
-		.option('--json [file]', 'Output the result as a JSON value (to stdout, or to the given file)');
+	cmd.addOption(envOption('--uri <uri>', `Deployment target URI (can use ${ENV_DEPLOY_URI} env var)`, ENV_DEPLOY_URI)).addOption(envOption('--apikey <key>', `Deployment target API key (can use ${ENV_DEPLOY_APIKEY} env var)`, ENV_DEPLOY_APIKEY));
+	return addJsonOption(cmd);
 }
 
 /**
@@ -185,11 +278,30 @@ export function hintFor(err: unknown, uri?: string): string {
 	if (/invalid api key|not authenticated|unauthorized|authentication failed|account is waitlisted/i.test(message)) {
 		return `credentials for ${uri || 'the server'} were rejected — run 'rocketride login' to re-authenticate`;
 	}
-	if (/econnrefused|enotfound|timed? ?out|cannot reach|connection (failed|refused|closed)/i.test(message)) {
+	if (/econnrefused|enotfound|getaddrinfo|e(host|net)unreach|timed? ?out|cannot reach|connection (failed|refused|closed)/i.test(message)) {
 		return `is the server at ${uri || 'the configured URI'} running?`;
 	}
 	return '';
 }
+
+/** A command's body: runs with the command's output channel and returns its exit code. */
+export type CommandBody = (out: Output) => Promise<number>;
+
+/**
+ * The lines that say which node of a refused run needs which connection:
+ * one per `missing` entry of a `TASK_AUTH_REQUIRED` refusal, its node and
+ * its sentence (`  db_1: Sales DB (yours) is disabled`).
+ *
+ * @param err - What the command threw.
+ * @returns The lines, in the server's order; none for any other failure.
+ */
+export function missingLines(err: unknown): string[] {
+	if (!(err instanceof DAPException)) return [];
+	return (err.missing ?? []).map((entry) => `  ${entry.node}: ${entry.text}`);
+}
+
+/** The local files a command reads, as the command line named them; an argument not given is undefined. */
+export type LocalInputs = ReadonlyArray<string | undefined>;
 
 /**
  * Run one CLI command action with uniform lifecycle handling.
@@ -202,24 +314,54 @@ export function hintFor(err: unknown, uri?: string): string {
  * that websocket transports are closing trips libuv's Windows
  * `async.c` assertion (exit 0xC0000409) at teardown. An unref'd timer
  * force-exits only if something leaks a handle and the process would
- * otherwise hang.
+ * otherwise hang. When it fires it still waits for stdout to take
+ * everything written to it: a slow reader leaves writes pending, and
+ * exiting then drops them (a `--json` result cut at a 64 KB boundary,
+ * still exit 0).
+ *
+ * A `--json=FILE` that names one of the local files the command reads
+ * (`inputs`, named before the body by a command that reads any) is refused
+ * before the command runs: the result would replace it.
  *
  * @param options - Parsed command options (carries `--json` and `--uri`).
- * @param fn - The command body; returns its exit code.
+ * @param inputsOrFn - The local files the command reads, as the command
+ *   line named them (a `.pipe` to validate or start, a file to upload), or
+ *   the body itself when it reads none. A remote path, such as a store
+ *   path, is never one; an argument not given is undefined and is skipped.
+ * @param body - The command body, after the inputs; returns its exit code.
  */
-export async function runCliCommand(options: ConnectionOptions, fn: (out: Output) => Promise<number>): Promise<void> {
-	const out = new Output(options.json);
+export async function runCliCommand(options: ConnectionOptions, fn: CommandBody): Promise<void>;
+export async function runCliCommand(options: ConnectionOptions, inputs: LocalInputs, fn: CommandBody): Promise<void>;
+export async function runCliCommand(options: ConnectionOptions, inputsOrFn: LocalInputs | CommandBody, body?: CommandBody): Promise<void> {
+	// The inputs come before the body when the command names any
+	const inputs: LocalInputs = typeof inputsOrFn === 'function' ? [] : inputsOrFn;
+	const fn = (typeof inputsOrFn === 'function' ? inputsOrFn : body) as CommandBody;
+	// Only the local files the command reads are inputs the JSON file must not overwrite
+	const out = new Output(
+		options.json,
+		inputs.filter((input): input is string => typeof input === 'string' && input !== '')
+	);
 	let code = 0;
 	try {
-		code = await fn(out);
+		if (out.inputClash) {
+			// Refused before anything runs: nothing is sent, and the input keeps its content
+			code = out.fail(`--json=${out.inputClash} names a file this command reads`, 'write the JSON result to another file');
+		} else {
+			code = await fn(out);
+		}
 	} catch (err) {
 		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri));
+		// A refused run: which node needs which connection, beneath the error, on stderr with it
+		for (const line of missingLines(err)) {
+			if (!Output.silenced) console.error(line);
+		}
 	} finally {
 		await disconnectAll();
 		out.finish();
 	}
 	process.exitCode = code;
-	const forceExit = setTimeout(() => process.exit(code), 2000);
+	// The empty write's callback runs after every earlier write has left the process
+	const forceExit = setTimeout(() => process.stdout.write('', () => process.exit(code)), 2000);
 	forceExit.unref();
 }
 
@@ -234,12 +376,15 @@ export function loadPipelineConfig(pipelineFile: string): PipelineConfig {
 	if (!fs.existsSync(pipelineFile) || !fs.statSync(pipelineFile).isFile()) {
 		throw new Error(`Pipeline file not found: ${pipelineFile}`);
 	}
-	const content = fs.readFileSync(pipelineFile, 'utf-8');
+	const raw = fs.readFileSync(pipelineFile);
 	let parsed: PipelineConfig & { pipeline?: PipelineConfig };
 	try {
+		const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
 		parsed = JSON.parse(content);
+		// A number JSON.parse cannot read back as written is refused, as in validate (loadPipelineFile)
+		refuseUnsafeIntegers(content, 'the file');
 	} catch (error) {
-		throw new Error(`Invalid JSON format in ${pipelineFile}: ${error}`);
+		throw new Error(`Invalid JSON format in ${pipelineFile}: ${error instanceof Error ? error.message : error}`);
 	}
 	// .pipe files wrap the config in { "pipeline": { ... } } — unwrap it so
 	// callers hand the server flat pipeline fields, exactly as
@@ -275,31 +420,40 @@ export function promptHidden(question: string): Promise<string> {
 	return new Promise((resolve) => {
 		const stdin = process.stdin;
 		const stdout = process.stdout;
-		stdout.write(`${question}: `);
 		const wasRaw = stdin.isTTY ? stdin.isRaw : false;
 		if (stdin.isTTY) {
 			stdin.setRawMode(true);
 		}
+		stdout.write(`${question}: `);
 		let value = '';
-		const onData = (chunk: Buffer) => {
-			const char = chunk.toString('utf-8');
-			if (char === '\r' || char === '\n' || char === String.fromCharCode(4)) {
-				// Enter / EOF finishes the secret
-				stdin.removeListener('data', onData);
-				if (stdin.isTTY) {
-					stdin.setRawMode(wasRaw);
+		const cleanup = () => {
+			stdin.removeListener('data', onData);
+			if (stdin.isTTY) {
+				stdin.setRawMode(wasRaw);
+			}
+			stdin.pause();
+			stdout.write('\n');
+		};
+		const onData = (chunk: Buffer | string) => {
+			const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+			for (const ch of text) {
+				if (ch === '\r' || ch === '\n' || ch === '\x04') {
+					// Enter / EOF finishes the secret
+					cleanup();
+					resolve(value.trim());
+					return;
 				}
-				stdin.pause();
-				stdout.write('\n');
-				resolve(value.trim());
-			} else if (char === String.fromCharCode(3)) {
-				// Ctrl+C aborts the process, matching normal terminal behavior
-				stdout.write('\n');
-				process.exit(130);
-			} else if (char === String.fromCharCode(127) || char === '\b') {
-				value = value.slice(0, -1);
-			} else {
-				value += char;
+				if (ch === '\x03') {
+					// Ctrl+C aborts the process, matching normal terminal behavior
+					cleanup();
+					process.exit(130);
+					return;
+				}
+				if (ch === '\x7f' || ch === '\b') {
+					value = value.slice(0, -1);
+				} else {
+					value += ch;
+				}
 			}
 		};
 		stdin.resume();
@@ -329,9 +483,47 @@ export function formatSize(sizeBytes: number): string {
  * Format a unix-seconds timestamp for human output, or `-` when absent.
  *
  * @param seconds - Unix timestamp in seconds.
- * @returns Localized date-time string.
+ * @returns ISO 8601 UTC date-time string, e.g. `2025-12-04T00:00:00Z`, or
+ *   `Invalid Date` for a value that is not a date in years 1 to 9999.
  */
 export function formatWhen(seconds?: number | null): string {
 	if (!seconds) return '-';
-	return new Date(seconds * 1000).toLocaleString();
+	const date = new Date(seconds * 1000);
+	// Not a date, or a year Python's datetime cannot hold: say so rather than throw
+	const year = date.getUTCFullYear();
+	if (!(year >= 1 && year <= 9999)) return 'Invalid Date';
+	return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+/**
+ * Parse a non-negative integer exactly as typed; one grammar in both CLIs.
+ *
+ * Past 2^53 a JavaScript number no longer holds the digits it was given,
+ * so such a count is refused rather than silently rounded; the Python CLI
+ * refuses the same range to keep the two answering alike.
+ *
+ * @param text - The option value.
+ * @returns The number, or null when the text is not an exact one.
+ */
+export function parseCount(text: string | undefined): number | null {
+	if (text === undefined || !/^[0-9]+$/.test(text)) {
+		return null;
+	}
+	const value = Number(text);
+	return Number.isSafeInteger(value) ? value : null;
+}
+
+/**
+ * The option parser of a count option such as `--threads`: {@link parseCount}, and at least 1.
+ * Anything else is a wrong command line (exit 2).
+ *
+ * @param value - The option value as typed.
+ * @returns The number.
+ */
+export function parsePositiveCount(value: string): number {
+	const count = parseCount(value);
+	if (count === null || count < 1) {
+		throw new InvalidArgumentError('not a positive whole number');
+	}
+	return count;
 }

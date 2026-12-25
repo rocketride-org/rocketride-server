@@ -1,6 +1,8 @@
 {
 	"title": "Google Cloud Storage",
-	"protocol": "tool_gcs://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_gcs://",
+	"permission": "write",
 	"classType": ["tool"],
 	"capabilities": ["noremote", "invoke"],
 	"register": "filter",
@@ -12,61 +14,57 @@
 	"documentation": "https://docs.rocketride.ai/nodes/tool_gcs",
 	"invoke": {},
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"maxDownloadBytes": 52428800
-			}
-		}
-	},
-	"fields": {
+	//
+	// Optional:
+	//		Local property definitions. The node holds no key and no project:
+	//		it reads Cloud Storage through a Google connection's service
+	//		account (see "credentials").
+	//
+	"propertyDefinitions": {
 		"gcs.bucketName": {
 			"type": "string",
 			"title": "Bucket Name",
-			"description": "The Google Cloud Storage bucket name."
+			"description": "The Google Cloud Storage bucket name, per call. It must be one of the buckets the node's Google connection allows.",
+			"param": true,
+			"tool": false,
+			"default": ""
 		},
 		"gcs.prefix": {
 			"type": "string",
 			"title": "Path Prefix",
-			"description": "Optional path prefix inside the bucket."
+			"description": "Optional path prefix inside the bucket.",
+			"param": true,
+			"tool": false,
+			"default": ""
 		},
 		"gcs.maxDownloadBytes": {
 			"type": "integer",
 			"title": "Max Download Bytes",
+			"param": true,
+			"tool": false,
 			"default": 52428800,
 			"minimum": 1,
 			"description": "Reject downloads larger than this many bytes (default 50 MiB). Protects server disk from oversized objects."
-		},
-		"gcs.default": {
-			"object": "default",
-			"properties": [
-				"gcp.authType",
-				"gcp.serviceAccountKey",
-				"gcp.projectId",
-				"gcs.bucketName",
-				"gcs.prefix",
-				"gcs.maxDownloadBytes"
-			]
-		},
-		"gcs.profile": {
-			"hidden": true,
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["gcs.default"]
-				}
-			]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Google Cloud Storage",
-			"properties": ["gcs.profile"]
-		}
-	]
+	"properties": ["type", "gcs.bucketName", "gcs.prefix", "gcs.maxDownloadBytes"],
+	//
+	// Optional:
+	//     The node's Google connection, as a Google Cloud service account
+	//     (credentialModes): its JSON key, which the node signs in with for a
+	//     read-only token, and Cloud Storage's endpoint and its CA. The
+	//     mode's acting user is not used here. Every node of the type
+	//     declares this same form (core/services.common.google.json).
+	//     beginGlobal reads it with self.server.credentials('google'). The
+	//     buckets a call may read are what the connection allows of
+	//     bucketName.
+	//
+	"credentials": {
+		"type": "google",
+		"label": "Google",
+		"description": "Google, in one of three ways: signed in as a person's Google account, for Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) with the accesses the connection lists, the server keeping the sign-in fresh and handing a node a short-lived token alone; as a Google Cloud service account with its JSON key, for Firestore, Cloud Storage, Vertex AI Vector Search and Google Workspace, acting for the Workspace user the connection names through the account's domain-wide delegation, or as the account itself; or with a Gemini API key, for the Gemini models. A service account connection reaches everything the account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["google.credentialMode"],
+		"credentialModes": ["serviceAccount"],
+		"scopes": [{ "field": "bucketName", "segment": true }]
+	}
 }

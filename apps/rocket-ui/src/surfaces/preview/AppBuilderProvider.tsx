@@ -47,17 +47,26 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { appSlugOf, devContainerNameOf, registryIdOf } from 'rocketride';
 import type { CSSProperties } from 'react';
-import { useShellConnection, ConnectionManager, createMirroredPrefsStore, scopedPrefs } from 'shell';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
+import { keepKeyboard, type KeyboardKeeper } from './releaseFocus';
+import { useShellConnection, ConnectionManager, scopedPrefs, Button, EmptyState } from 'shell';
 import { AppBuilderScreen } from 'shared/tools/appdev/views';
 import type { AppSummary } from 'shared/tools/appdev';
-import { readAppPackage, scanApps } from './session/appStore';
+import { pickStoredApp, readAppPackage, scanApps } from './session/appStore';
 import { getWorkspaceVfs } from '../workspace/vfs/workspace';
 import type { StoredApp } from './session/appStore';
 import { createWebAppBuilderHost } from './session/webHost';
 import { createDevPreviewPage } from './session/devPreviewPage';
-import { WebDevSession } from './session/devSession';
+import { builderSession, HELD_MESSAGE, type WebDevSession } from './session/devSession';
+import { answerPreviewMessage } from './session/previewHandshake';
+import { appPrefsStore } from '../devtools/devToolPins';
+import { getDocs } from '../../docs';
+import { useBuilderLayout, useRocketMode } from '../mode/rocketMode';
+import { StageBar } from '../mode/builderStage';
+import { closeBeside } from '../mode/stagePlace';
+import { BuilderPreviewBar, type PreviewFrame } from './BuilderPreviewBar';
+import { FirstBuildCover, useFirstBuild } from './FirstBuildCover';
 
 // =============================================================================
 // STYLES
@@ -81,6 +90,8 @@ const styles: Record<string, CSSProperties> = {
 		fontSize: 12.5,
 		color: 'var(--rr-text-secondary)',
 	},
+	body: { position: 'relative', flex: 1, minHeight: 0, minWidth: 0 },
+	screen: { height: '100%' },
 	previewRoot: {
 		position: 'absolute',
 		inset: 0,
@@ -104,6 +115,16 @@ const styles: Record<string, CSSProperties> = {
 		background: 'var(--rr-bg-default)',
 		borderRadius: 'inherit',
 	},
+	// Over the preview while a held builder waits for an approval: the message and the user's Reload preview.
+	heldOverlay: {
+		position: 'absolute',
+		inset: 0,
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'center',
+		padding: 16,
+		background: 'var(--rr-bg-default)',
+	},
 };
 
 // =============================================================================
@@ -118,28 +139,60 @@ const styles: Record<string, CSSProperties> = {
  * @param props.liveUrl - The rrdev linked-preview URL.
  * @param props.reloadSeq - Bumping remounts the iframe.
  * @param props.onIframe - Exposes the live iframe element to the provider.
+ * @param props.held - The held builder's message and Reload preview action, shown over the preview while
+ *   it waits for an approval with nothing built (WebDevSession.awaitingApproval); null otherwise. `byChat`:
+ *   a Rocket chat's approval may let the changes in too (an agent-opened builder), not only the user's.
+ * @param props.keepsKeyboard - Builder's stage, where a chat is beside the app: the app has the keyboard only while the person is in it.
  */
 const PreviewSurface: React.FC<{
 	liveUrl: string;
 	reloadSeq: number;
 	onIframe: (el: HTMLIFrameElement | null) => void;
-}> = ({ liveUrl, reloadSeq, onIframe }) => {
+	held: { onReload: () => void; byChat: boolean } | null;
+	keepsKeyboard: boolean;
+}> = ({ liveUrl, reloadSeq, onIframe, held, keepsKeyboard }) => {
 	const [loaded, setLoaded] = useState(false);
 	// step: a reload starts hidden again
 	useEffect(() => {
 		setLoaded(false);
 	}, [reloadSeq]);
+	// step: the app may not take the keyboard by itself, as it loads or reloads: only by a press inside it, or by Tab
+	const rootRef = useRef<HTMLDivElement | null>(null);
+	const keeper = useRef<KeyboardKeeper | null>(null);
+	useEffect(() => {
+		if (!keepsKeyboard) return;
+		const frame = () => rootRef.current?.querySelector('iframe') ?? null;
+		keeper.current = keepKeyboard(window, frame);
+		// an app that loaded in Coder is already there
+		keeper.current.watch(frame()?.contentWindow ?? null);
+		return () => {
+			keeper.current?.stop();
+			keeper.current = null;
+		};
+	}, [keepsKeyboard]);
 	return (
-		<div style={styles.previewRoot}>
+		<div ref={rootRef} style={styles.previewRoot}>
 			<div style={styles.iframeWrap}>
 				<iframe
 					key={reloadSeq}
 					ref={onIframe}
 					src={liveUrl}
 					title="App preview"
-					style={{ ...styles.iframe, visibility: loaded ? 'visible' : 'hidden' }}
-					onLoad={() => setLoaded(true)}
+					style={{ ...styles.iframe, visibility: loaded ? 'inherit' : 'hidden' }}
+					onLoad={(e) => {
+						setLoaded(true);
+						keeper.current?.watch(e.currentTarget.contentWindow);
+					}}
 				/>
+				{held && (
+					<div style={styles.heldOverlay}>
+						<EmptyState
+							title={HELD_MESSAGE}
+							description={held.byChat ? "Rocket's changes run only once you or a Rocket chat approves them." : "Rocket's changes run here once you reload the preview."}
+							action={<Button variant="primary" small onClick={held.onReload}>Reload preview</Button>}
+						/>
+					</div>
+				)}
 			</div>
 		</div>
 	);
@@ -153,13 +206,24 @@ const PreviewSurface: React.FC<{
  * Resolves the app's working copy, runs the dev session, and mounts the
  * shared AppBuilderScreen with the web host adapter.
  *
- * @param props.uri - The document URI (`app:<appId>` or `tool:apps/<appId>`).
+ * @param props.uri - The document URI (`app:<appId>`).
+ * @param props.folder - The app folder under apps/ when the document was opened by folder (builderDocKey):
+ *   exactly that folder is shown, never another folder that shares the manifest id. Without it, the first
+ *   folder scanApps finds with the id, as the Apps list opens it.
  */
 const AppBuilderProvider: React.FC<{
 	uri: string;
-}> = ({ uri }) => {
+	folder?: string;
+}> = ({ uri, folder }) => {
 	const { client, isConnected } = useShellConnection();
 	const appId = uri.slice('app:'.length);
+	// Builder mode is for building by talking to the agent: the document is the
+	// running app alone. The screen keeps its preview mounted across a switch.
+	const previewOnly = useRocketMode().mode === 'builder';
+	// Builder's stage: this app's bar replaces the preview toolbar, and Publish opens over the app
+	const stageOn = useBuilderLayout();
+	const [frame, setFrame] = useState<PreviewFrame>('fill');
+	const [publishing, setPublishing] = useState(false);
 
 	// ── Resolve the working copy ─────────────────────────────────────────
 	const [stored, setStored] = useState<StoredApp | null | undefined>(undefined);
@@ -167,12 +231,13 @@ const AppBuilderProvider: React.FC<{
 		if (!client || !isConnected) return;
 		let cancelled = false;
 		void scanApps().then((apps) => {
-			if (!cancelled) setStored(apps.find((a) => a.id === appId) ?? null);
+			// step: an open by folder shows that folder only, and only while its manifest still has the id
+			if (!cancelled) setStored(pickStoredApp(apps, appId, folder));
 		});
 		return () => {
 			cancelled = true;
 		};
-	}, [client, isConnected, appId]);
+	}, [client, isConnected, appId, folder]);
 
 	// ── The dev session (models + design loop) ───────────────────────────
 	// Keyed on the working copy's VALUES, not the `stored` object identity:
@@ -182,21 +247,73 @@ const AppBuilderProvider: React.FC<{
 	const storedFolder = stored?.folder;
 	const storedName = stored?.name;
 	const [session, setSession] = useState<WebDevSession | null>(null);
+	/**
+	 * The working copy (folder and name) the user's Reload preview on a held builder approved (approveByUser):
+	 * a re-scan's new session of exactly that copy is the user's too; one of another folder or name starts held.
+	 */
+	const userApprovedRef = useRef<{ folder: string; name: string } | null>(null);
+	/** The folder whose session held the agent's changes (holdsAgentChanges) when a re-scan replaced it: its replacement holds them too. */
+	const heldFolderRef = useRef<string | null>(null);
 	useEffect(() => {
 		if (!client || !storedFolder || storedName === undefined) return;
-		const next = new WebDevSession(client, appId, storedFolder, storedName);
+		// step: the user's approval belongs to the copy it was given for, never to another folder or name
+		const approval = userApprovedRef.current;
+		if (approval && (approval.folder !== storedFolder || approval.name !== storedName)) userApprovedRef.current = null;
+		// step: a replaced session's hold of the agent's changes carries over: the files the new one reads hold them
+		const holdAgentChanges = heldFolderRef.current === storedFolder;
+		heldFolderRef.current = null;
+		// step: a builder opened by folder is the agent's (show_view), fresh or restored after a page reload: it
+		// adopts no change on its own, and every session of it, a split's or a re-scan's too, links the folder's
+		// last approved build and builds the files only through an approval. One the user opened, or made theirs
+		// with Reload preview, keeps the default and re-renders on every save, until it holds the agent's changes
+		const next = builderSession(client, appId, storedFolder, storedName, { byFolder: folder !== undefined && userApprovedRef.current === null, holdAgentChanges });
 		setSession(next);
 		void next.open();
 		return () => {
+			if (next.holdsAgentChanges) heldFolderRef.current = storedFolder;
 			next.dispose();
 			setSession(null);
 		};
-	}, [client, storedFolder, storedName, appId]);
+	}, [client, storedFolder, storedName, appId, folder]);
 
 	// ── Preview state ────────────────────────────────────────────────────
 	const [reloadSeq, setReloadSeq] = useState(0);
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
 	const debugWindowRef = useRef<Window | null>(null);
+
+	// ── Held with nothing approved ───────────────────────────────────────
+	// A held builder (the agent's, by folder) whose build stopped for want of an approval, with no build in
+	// the preview, says so over the preview and offers the user's own Reload preview. So does a builder the
+	// user opened once it holds a change the agent wrote (WebDevSession.holdsAgentChanges).
+	const [awaitingApproval, setAwaitingApproval] = useState(false);
+	const [unbuilt, setUnbuilt] = useState(false);
+	useEffect(() => {
+		if (!session) {
+			setAwaitingApproval(false);
+			setUnbuilt(false);
+			return;
+		}
+		const read = (): void => {
+			setAwaitingApproval(session.awaitingApproval);
+			setUnbuilt(session.hasUnbuiltChanges);
+		};
+		const off = session.subscribeWatch(read);
+		const offUnbuilt = session.subscribeUnbuilt(read);
+		return () => {
+			off();
+			offUnbuilt();
+		};
+	}, [session]);
+
+	/**
+	 * The user's Reload preview: on a held builder, or one of the user's that holds the agent's changes, it is
+	 * the user's own approval (approveByUser), then the preview reloads and builds.
+	 */
+	const reloadPreview = useCallback((): void => {
+		if (session?.agentOpened) userApprovedRef.current = { folder: session.folder, name: session.appName };
+		session?.approveByUser();
+		setReloadSeq((n) => n + 1);
+	}, [session]);
 
 	// ── Preview session (parity with the VS Code panel) ──────────────────
 	// Two principals, one precedence: the PREVIEW's own session (an explicit
@@ -275,7 +392,7 @@ const AppBuilderProvider: React.FC<{
 	// ── Preview handshake + feed routing ─────────────────────────────────
 	// The embedded (or debug-tab) dev shell posts shell:devReady, waits for
 	// rrdev:auth (its token store is frame-local in-memory), then the
-	// session adopts it as the injection target.
+	// session adopts it as the injection target (previewHandshake.ts).
 	useEffect(() => {
 		if (!session) return;
 		const handler = (e: MessageEvent): void => {
@@ -283,23 +400,18 @@ const AppBuilderProvider: React.FC<{
 			const fromDebug = debugWindowRef.current && e.source === debugWindowRef.current;
 			if (!fromIframe && !fromDebug) return;
 			const data = e.data as { type?: string } | undefined;
-			if (data?.type === 'shell:devReady') {
-				// step: ALWAYS answer with the definitive session state ('' =
-				// signed out) so any embedded dev shell boots authenticated.
-				// The answer applies the preview-session precedence (explicit
-				// preview sign-in > Inherit Auth > none — see above).
-				(e.source as Window).postMessage({ type: 'rrdev:auth', token: previewSessionToken() }, window.location.origin);
-				// step: the embedded preview and the debug tab both become
-				// the linked-injection target
-				void session.attachPreview(e.source as Window);
-			} else if (data?.type === 'rrdev:signedOut') {
+			if (data?.type === 'rrdev:signedOut') {
 				// The preview user signed out: drop the preview session, or
 				// the next devReady answer would resurrect it and make
 				// sign-out impossible to test.
 				setPreviewToken('');
-			} else {
-				session.handlePreviewMessage(e.data as Record<string, unknown>);
+				return;
 			}
+			// step: the embedded preview and the debug tab both become the
+			// linked-injection target. The devReady answer applies the
+			// preview-session precedence (explicit preview sign-in > Inherit
+			// Auth > none — see above).
+			void answerPreviewMessage(session, e.source as Window, e.data, previewSessionToken);
 		};
 		window.addEventListener('message', handler);
 		return () => window.removeEventListener('message', handler);
@@ -311,7 +423,8 @@ const AppBuilderProvider: React.FC<{
 		client.addMonitor({ token: '*' }, ['deploy']).catch(() => { /* feed degrades */ });
 		const unsub = ConnectionManager.getInstance().on('shell:event', ({ event }: { event: { event?: string; body?: { appId?: string; phase?: string; lines?: string[] } } }) => {
 			const body = event?.body;
-			if (!body || body.appId !== appId) return;
+			// Build events carry the REGISTRY name (the slug inside the org's namespace)
+			if (!body || body.appId !== registryIdOf(appSlugOf(appId), client.getAccountInfo()?.organization?.developerId)) return;
 			if (event.event === 'apaevt_build' && Array.isArray(body.lines)) {
 				for (const line of body.lines) session.pushConsole('log', `[build:${body.phase ?? '?'}] ${line}`);
 			}
@@ -325,10 +438,9 @@ const AppBuilderProvider: React.FC<{
 	// The app's OWN partition, `appdev`-namespaced so these cannot collide
 	// with the app's runtime prefs. Same mechanism as every other pref —
 	// this host used to keep its own localStorage bag while VS Code kept a
-	// Memento one.
-	const prefsMirror = useMemo(() => createMirroredPrefsStore(ConnectionManager.getInstance(), appPartition(appId)), [appId]);
-	useEffect(() => prefsMirror.dispose, [prefsMirror]);
-	const appdevPrefs = useMemo(() => scopedPrefs(prefsMirror.store, 'appdev'), [prefsMirror]);
+	// Memento one. The realm hub's mirror, not one per mount: StrictMode's
+	// effect replay disposed a per-mount mirror before it ever hydrated.
+	const appdevPrefs = useMemo(() => scopedPrefs(appPrefsStore(appId), 'appdev'), [appId]);
 
 	// ── The host adapter ─────────────────────────────────────────────────
 	const host = useMemo(() => {
@@ -344,7 +456,7 @@ const AppBuilderProvider: React.FC<{
 			hasReviewLadder,
 			previewUrl: liveUrl,
 			session,
-			onReloadPreview: () => setReloadSeq((n) => n + 1),
+			onReloadPreview: reloadPreview,
 			onOpenDebugTab: () => {
 				// step: open the LIVE preview as a first-class tab; the
 				// message handler above adopts it as the injection target
@@ -352,7 +464,9 @@ const AppBuilderProvider: React.FC<{
 			},
 			onSetInheritAuth: setInheritAuth,
 		});
-	}, [client, stored, appId, liveUrl, session, appdevPrefs]);
+	}, [client, stored, appId, liveUrl, session, appdevPrefs, reloadPreview]);
+
+	const firstBuild = useFirstBuild(stageOn, appId, storedFolder, host, unbuilt);
 
 	// ── Live manifest facts for the header ──────────────────────────────
 	// `stored` stays FROZEN on purpose (the dev-session effect keys on its
@@ -385,7 +499,7 @@ const AppBuilderProvider: React.FC<{
 		if (!stored) return null;
 		return {
 			id: stored.id,
-			moduleId: stored.moduleId,
+			moduleId: devContainerNameOf(stored.id, client?.getAccountInfo()?.organization?.developerId),
 			name: liveMeta?.name ?? stored.name,
 			version: liveMeta?.version ?? (stored.version || undefined),
 			status: 'local',
@@ -394,25 +508,55 @@ const AppBuilderProvider: React.FC<{
 	}, [stored, liveMeta]);
 
 	// ── Render ───────────────────────────────────────────────────────────
-	if (!isConnected) return <div style={styles.root}><div style={styles.loading}>Connect to a server to open the App Builder.</div></div>;
-	if (stored === null) return <div style={styles.root}><div style={styles.loading}>No working copy for &quot;{appId}&quot; in your store.</div></div>;
-	if (stored === undefined || !host || !app || !liveUrl) return <div style={styles.root}><div style={styles.loading}>Loading app&hellip;</div></div>;
+	const waiting = (text: string) => <div style={styles.root}>{stageOn && <StageBar />}<div style={styles.loading}>{text}</div></div>;
+	if (!isConnected) return waiting('Connect to a server to open the App Builder.');
+	if (stored === null) return waiting(`No working copy for "${appId}" in your store.`);
+	if (stored === undefined || !host || !app || !liveUrl) return waiting('Loading app…');
 
 	return (
 		<div style={styles.root}>
-			<AppBuilderScreen
-				host={host}
-				app={app}
-				previewPane={
-					<PreviewSurface
-						liveUrl={liveUrl}
-						reloadSeq={reloadSeq}
-						onIframe={(el) => {
-							iframeRef.current = el;
-						}}
+			{stageOn && (
+				<BuilderPreviewBar
+					host={host}
+					name={app.name}
+					frame={frame}
+					firstBuild={firstBuild.view !== null}
+					unbuilt={unbuilt}
+					onFrame={setFrame}
+					publishing={publishing}
+					onPublishing={setPublishing}
+					onClose={() => {
+						setPublishing(false);
+						const docs = getDocs();
+						if (docs) void closeBeside(docs);
+					}}
+				/>
+			)}
+			{/* One place in both modes, so a mode switch keeps the preview */}
+			<div style={styles.body}>
+				{/* hidden under the cover, never undrawn: the app keeps its size, and keeps loading */}
+				<div style={{ ...styles.screen, visibility: firstBuild.view ? 'hidden' : 'inherit' }}>
+					<AppBuilderScreen
+						host={host}
+						app={app}
+						previewOnly={previewOnly}
+						show={stageOn && publishing ? 'deploy' : undefined}
+						previewFrame={stageOn ? frame : undefined}
+						previewPane={
+							<PreviewSurface
+								keepsKeyboard={stageOn}
+								liveUrl={liveUrl}
+								reloadSeq={reloadSeq}
+								onIframe={(el) => {
+									iframeRef.current = el;
+								}}
+								held={awaitingApproval ? { onReload: reloadPreview, byChat: session?.agentOpened === true } : null}
+							/>
+						}
 					/>
-				}
-			/>
+				</div>
+				<FirstBuildCover build={firstBuild} name={app.name} />
+			</div>
 		</div>
 	);
 };

@@ -16,9 +16,9 @@
  *                                        nightly cron lane to catch fresh
  *                                        upstream releases.
  *   check-externals:test                 Run unit tests for the framework
- *                                        itself (extractor + runner). No
- *                                        engine trees are built; only the
- *                                        engine binary is needed.
+ *                                        itself (extractor, runner, own folder,
+ *                                        matplotlib guard). No engine trees are
+ *                                        built; only the engine binary is needed.
  *
  * Internal commands (used as compound-step targets; visible in
  * `--list-actions` but not in `--help` since they have no description):
@@ -34,7 +34,7 @@
  */
 
 const path = require('path');
-const { execCommand, runPytest, unlink, removeDir, exists, DIST_ROOT } = require('../../../scripts/lib');
+const { execCommand, runPytest, runPartition, unlink, removeDir, exists, DIST_ROOT } = require('../../../scripts/lib');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
 const TEST_DIR = path.join(PACKAGE_DIR, 'test');
@@ -133,19 +133,29 @@ function makeRunTestsAction(options = {}) {
 				extraArgs.push('-k', patterns.join(' or '));
 			}
 
-			// Target the two self-test files directly so collection doesn't
+			// Target the self-test files directly so collection doesn't
 			// also pull in any future parametrized contract tests (which
-			// would require the four trees to be built).
-			for (const fname of ['test_extractor.py', 'test_runner.py']) {
-				await runPytest({
-					engine: ENGINE,
-					testsDir: path.join(TEST_DIR, fname),
-					extraArgs,
-					execOpts: {
-						task,
-						cwd: path.join(DIST_ROOT, 'server'),
-						env: { ...process.env },
-					},
+			// would require the four trees to be built). A pattern may name
+			// tests of one file only: a file that holds none is let through,
+			// and the last fails only when no file ran a test (runPartition)
+			const files = ['test_extractor.py', 'test_runner.py', 'test_own_folder.py', 'test_matplotlib_guard.py'];
+			for (const fname of files) {
+				await runPartition({
+					ctx,
+					key: '_checkExternalsTestsRan',
+					selects: patterns.length > 0,
+					last: fname === files.at(-1),
+					run: () =>
+						runPytest({
+							engine: ENGINE,
+							testsDir: path.join(TEST_DIR, fname),
+							extraArgs,
+							execOpts: {
+								task,
+								cwd: path.join(DIST_ROOT, 'server'),
+								env: { ...process.env },
+							},
+						}),
 				});
 			}
 		},

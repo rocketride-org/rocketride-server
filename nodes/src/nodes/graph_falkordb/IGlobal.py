@@ -28,27 +28,51 @@
 Thin driver over ``GraphGlobalBase``: it owns the FalkorDB client and the
 Redis-protocol specifics (multi-graph selection, ``GRAPH.RO_QUERY``), and
 inherits the lifecycle, config parsing, schema caching and LLM query loop
-from the base class.
+from the base class. The node connects with its FalkorDB connection's address
+and login, held on the instance; the graph and the query settings are its own.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+import os
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from depends import depends
+
+# redis and falkordb are imported at module scope, so the requirements are
+# installed before that happens. This module is only imported on the run path
+# (config mode imports the validator alone), so the install never runs while a
+# user is merely opening the node's settings panel.
+depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 from redis.exceptions import RedisError
 
-from rocketlib import OPEN_MODE, debug, warning
+from rocketlib import debug, warning
 
-from ai.common.graph import GraphGlobalBase
-from ai.common.utils import config_int, parse_bool
+from ai.common.graph import GraphGlobalBase, allow_execute, max_execute_rows
+from ai.common.utils import config_int, parse_bool, refuse_login
+from ai.common.utils.outbound import roots_pem
 
 from falkordb import FalkorDB
+
+#: The credential type the node asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'falkordb'
+#: The connection's credential modes (its ``credentialMode`` selector): a host and port, or a URL
+MODE_SERVER = 'server'
+MODE_URL = 'url'
+CONNECTION_MODES = (MODE_SERVER, MODE_URL)
 
 DEFAULT_PORT = 6379
 DEFAULT_GRAPH = 'agent'
 # Schemes falkordb-py accepts: falkor(s):// are its own aliases for redis(s)://.
 URL_SCHEMES = ('falkor://', 'falkors://', 'redis://', 'rediss://', 'unix://')
+#: What a caller is told when the URL cannot be parsed: the parser's own words could quote part of the password (one
+#: holding an unescaped /, ? or # ends the host inside it, and the rest is read as a port), and the server masks
+#: only whole values
+URL_UNREADABLE = (
+    'FalkorDB: the connection URL could not be read; check that a password holding /, ?, #, @ or : is percent-encoded'
+)
 DEFAULT_TIMEOUT_MS = 30000
 DEFAULT_ROW_CAP = 250
 # Statistics lines that describe how a statement ran, not what it changed.
@@ -64,60 +88,175 @@ SCHEMA_REL_LIMIT = 100
 SCHEMA_LABEL_LIMIT = 200
 
 
+# =============================================================================
+# The per-call values of this node, read from a call's settings
+# =============================================================================
+
+
+def allow_writes(settings: Mapping) -> bool:
+    """Return whether this call's query tool may write (GRAPH.QUERY instead of GRAPH.RO_QUERY)."""
+    return parse_bool(settings.get('allow_writes'))
+
+
+def max_rows(settings: Mapping) -> int:
+    """Return this call's row ceiling for reads, never above its EXECUTE ceiling."""
+    return config_int(settings, 'max_rows', DEFAULT_ROW_CAP, min_value=1, max_value=max_execute_rows(settings))
+
+
+def query_timeout_ms(settings: Mapping) -> int:
+    """Return this call's server-side timeout for one query, in milliseconds."""
+    return config_int(settings, 'query_timeout_ms', DEFAULT_TIMEOUT_MS, min_value=100, max_value=600000)
+
+
+def write_capable(settings: Mapping) -> bool:
+    """Return whether either write path (the query tool's writes, or EXECUTE) is on for this call."""
+    return allow_writes(settings) or allow_execute(settings)
+
+
 class IGlobal(GraphGlobalBase):
-    """FalkorDB-specific global connection state."""
+    """FalkorDB-specific global connection state: the client and what is known about the default graph."""
 
     supports_execute_params = True
 
     client: Optional[FalkorDB] = None
 
     graph_name: str = DEFAULT_GRAPH
-    allow_writes: bool = False
-    max_rows: int = 250
-    query_timeout_ms: int = DEFAULT_TIMEOUT_MS
+    # Cache: True once the default graph was seen on the server. A graph that
+    # exists is never looked up again; a missing one is looked up on every
+    # read-only call, since a write-capable call may have created it meanwhile.
+    graph_known: bool = False
+    # The FalkorDB connection's values, as _connect reads them, while the control runs; None before and after
+    connection: Optional[Dict[str, Any]] = None
+
+    # ------------------------------------------------------------------
+    # Lifecycle: the connection, fetched before the base opens the driver
+    # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        # Config-mode opens the node for editing only; no server round-trip.
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
-        super().beginGlobal()
+        """Fetch the FalkorDB connection, then open the driver on it as the base does.
+
+        Raises:
+            ValueError: No usable connection could be had. Never quotes a password.
+        """
+        self.connection = self._fetch_connection()
+        try:
+            super().beginGlobal()
+        except BaseException:
+            # The engine calls no endGlobal for a start that fails: a client opened before a later step (the graph
+            # list) failed is closed here, and the connection's login let go
+            self.endGlobal()
+            raise
+
+    def endGlobal(self) -> None:
+        """Close the driver as the base does, and let the connection go."""
+        try:
+            super().endGlobal()
+        finally:
+            self.connection = None
+
+    def _fetch_connection(self) -> Dict[str, Any]:
+        """
+        The FalkorDB connection, fetched from the server for this control, as ``_connect`` reads it.
+
+        The connection's credential mode says how it connects: ``server``, its
+        host and port (with username and TLS), or ``url``, its URL; the
+        password goes with either. The node reads the mode and that mode's
+        fields only, and never infers the mode from which fields hold a value.
+        The login goes only to the connection's server. The graph stays the
+        node's.
+
+        Returns:
+            ``{'url', 'password'}`` for a connection in the ``url`` mode, else
+            ``{'host', 'port', 'username', 'password', 'tls'}``.
+
+        Raises:
+            ValueError: No connection could be had (the server's words, and
+                what to do), or one stating no mode the node knows, holding
+                no host or no URL for its mode, or a login in its host. Never
+                quotes a secret or the host.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'graph_falkordb connects with a FalkorDB connection, but none could be had ({e}); choose a '
+                'connection for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        mode = str(fields.get('credentialMode') or '').strip()
+        if mode not in CONNECTION_MODES:
+            raise ValueError(
+                'graph_falkordb: the FalkorDB connection states no connection mode the node knows; choose Host '
+                'and port or URL in the FalkorDB connection'
+            )
+        # Do NOT strip the password: whitespace is valid in passwords
+        password = str(fields.get('password') or '')
+        if mode == MODE_URL:
+            url = str(fields.get('url') or '').strip()
+            if not url:
+                raise ValueError('graph_falkordb: the FalkorDB connection connects with a URL but holds none')
+            return {'url': url, 'password': password}
+        host = str(fields.get('host') or '').strip()
+        if not host:
+            raise ValueError('graph_falkordb: the FalkorDB connection connects with a host and port but holds no host')
+        # The host is a plain field, and the client quotes it in its connection errors: no login in it (the URL
+        # field is secret, and may carry one)
+        refuse_login(host, "graph_falkordb: the FalkorDB connection's host")
+        return {
+            'host': host,
+            'port': fields.get('port'),
+            'username': fields.get('username'),
+            'password': password,
+            'tls': fields.get('tls'),
+        }
 
     # ------------------------------------------------------------------
     # Driver hooks
     # ------------------------------------------------------------------
 
     def _open_driver(self, config: Dict[str, Any]) -> None:
-        """Create the FalkorDB client and fail fast on a bad host, credentials, or graph name."""
+        """Create the FalkorDB client on the connection's values and fail fast on a bad host or credentials."""
         self.graph_name = _resolve_graph_name(config)
-        self.allow_writes = parse_bool(config.get('allow_writes'))
-        self.max_rows = config_int(config, 'max_rows', DEFAULT_ROW_CAP, min_value=1, max_value=self.max_execute_rows)
-        self.query_timeout_ms = config_int(
-            config, 'query_timeout_ms', DEFAULT_TIMEOUT_MS, min_value=100, max_value=600000
-        )
+        self.client = self._connect(self.connection)
 
-        self.client = self._connect(config)
         # Round-trip now so a wrong host or password fails at pipeline start
-        # rather than on the first tool call. FalkorDB has no per-database
-        # session open to piggyback a "does this graph exist" check on (unlike
-        # Neo4j's session(database=...)), so check list_graphs() by hand:
-        # select_graph() on a missing name always succeeds and only fails
-        # later, on the first real query, with a cryptic "ERR Invalid graph
-        # operation on empty key" (#2155).
-        #
-        # Only when neither write path is enabled: FalkorDB creates a graph
-        # lazily on its first write, so a write-capable node may legitimately
-        # be pointed at a graph that does not exist yet. A read-only node can
-        # never create one, so a missing graph there can only ever be a
-        # misconfiguration -- exactly this issue's silent fallback to the
-        # unrelated default graph "agent".
-        if not self.allow_writes and not parse_bool(config.get('allow_execute')):
-            graphs = [str(g) for g in (self.client.list_graphs() or [])]
-            if self.graph_name not in graphs:
-                available = ', '.join(graphs) or 'none'
-                raise Exception(
-                    f'FalkorDB graph "{self.graph_name}" does not exist on this server '
-                    f'(available: {available}). Set "Default Graph" to an existing graph name.'
-                )
+        # rather than on the first tool call, and note whether the default
+        # graph is there. Whether a MISSING graph is an error depends on the
+        # call (see require_graph): the write gates are per-call parameters.
+        self.graph_known = self.graph_name in self.list_graphs()
+
+    def require_graph(self, settings: Mapping) -> None:
+        """Refuse a read-only call on a default graph that does not exist.
+
+        FalkorDB has no per-database session open to piggyback a "does this
+        graph exist" check on (unlike Neo4j's session(database=...)):
+        select_graph() on a missing name always succeeds and only fails later,
+        on the first real query, with a cryptic "ERR Invalid graph operation on
+        empty key" (#2155).
+
+        Only when neither write path is on for the call: FalkorDB creates a
+        graph lazily on its first write, so a write-capable call may
+        legitimately address a graph that does not exist yet. A read-only call
+        can never create one, so a missing graph there can only ever be a
+        misconfiguration -- exactly that issue's silent fallback to the
+        unrelated default graph "agent".
+
+        Args:
+            settings: The calling instance's ``self.settings``.
+
+        Raises:
+            Exception: The default graph is not on the server and the call cannot create it.
+        """
+        if self.graph_known or write_capable(settings):
+            return
+        graphs = self.list_graphs()
+        if self.graph_name in graphs:
+            self.graph_known = True
+            return
+        available = ', '.join(graphs) or 'none'
+        raise Exception(
+            f'FalkorDB graph "{self.graph_name}" does not exist on this server '
+            f'(available: {available}). Set "Default Graph" to an existing graph name.'
+        )
 
     def _close_driver(self) -> None:
         if self.client is not None:
@@ -126,59 +265,13 @@ class IGlobal(GraphGlobalBase):
             finally:
                 self.client = None
 
-    def _probe_connection(self, config: Dict[str, Any]) -> None:
-        """Save-time probe: connect, and warn if a read-only node's graph does not exist.
+    def read_row_cap(self, settings: Mapping) -> int:
+        """Ceiling on rows a natural-language read query of this call returns (its ``max_rows``)."""
+        return max_rows(settings)
 
-        Only warns for a node with neither write path enabled: FalkorDB
-        creates a graph lazily on its first write, so a write-capable node
-        may legitimately be pointed at a graph that does not exist yet, and
-        a warning there would just be noise. A read-only node can never
-        create one, so this is the save-time half of the same check
-        _open_driver raises on -- catching the silent fallback to the
-        unrelated default graph "agent" (#2155) before the pipeline runs.
-        """
-        try:
-            target = _connection_url(config)
-        except ValueError as e:
-            warning(str(e))
-            return
-
-        if not target:
-            target = str(config.get('host') or '').strip()
-            if not target:
-                warning('host is required')
-                return
-
-        write_capable = parse_bool(config.get('allow_writes')) or parse_bool(config.get('allow_execute'))
-
-        client = None
-        try:
-            client = self._connect(config)
-            graphs = [str(g) for g in (client.list_graphs() or [])]
-            graph_name = _resolve_graph_name(config)
-            if not write_capable and graph_name not in graphs:
-                available = ', '.join(graphs) or 'none'
-                warning(
-                    f'FalkorDB graph "{graph_name}" was not found on {_redact(target)} '
-                    f'(available: {available}). Queries will fail until this graph exists.'
-                )
-        except RedisError as e:
-            warning(f'Could not connect to FalkorDB at {_redact(target)}: {e}')
-        except Exception as e:
-            warning(str(e))
-        finally:
-            if client is not None:
-                try:
-                    client.close()
-                except Exception:
-                    pass
-
-    @property
-    def read_row_cap(self) -> int:
-        """Node-owner ceiling on rows a natural-language read query returns."""
-        return self.max_rows
-
-    def _run_query(self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None) -> List[Dict]:
+    def _run_query(
+        self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None, *, settings: Mapping
+    ) -> List[Dict]:
         """Execute a read-only Cypher query through GRAPH.RO_QUERY.
 
         Read-only is enforced by the server, not by a regex: ro_query rejects
@@ -186,13 +279,18 @@ class IGlobal(GraphGlobalBase):
 
         With ``limit`` set the caller wants truncation detection, so return one
         row past it (still bounded by ``max_rows``); with no limit (the lane
-        path) fall back to the node's ``max_rows`` cap.
+        path) fall back to the call's ``max_rows`` cap. ``settings`` is the
+        calling instance's ``self.settings``.
         """
-        cap = self.max_rows if limit is None else min(int(limit), self.max_rows) + 1
-        result = self.select_graph().ro_query(query, params=params or None, timeout=self.query_timeout_ms)
+        self.require_graph(settings)
+        row_cap = max_rows(settings)
+        cap = row_cap if limit is None else min(int(limit), row_cap) + 1
+        result = self.select_graph().ro_query(query, params=params or None, timeout=query_timeout_ms(settings))
         return self._rows_as_dicts(result, cap=cap)
 
-    def _run_query_raw(self, query: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _run_query_raw(
+        self, query: str, params: Optional[Dict[str, Any]] = None, *, settings: Mapping
+    ) -> Dict[str, Any]:
         """Execute a raw statement with writes allowed (the EXECUTE path).
 
         FalkorDB saves a statement before it returns and has no rollback, so a
@@ -208,6 +306,7 @@ class IGlobal(GraphGlobalBase):
             query (str): The raw Cypher statement.
             params (Optional[Dict[str, Any]]): Values for ``$name`` placeholders,
                 bound through the client's ``CYPHER`` header.
+            settings (Mapping): The calling instance's ``self.settings``.
 
         Returns:
             Dict[str, Any]: ``{'rows': [...], 'affected_rows': int}``, plus
@@ -216,18 +315,18 @@ class IGlobal(GraphGlobalBase):
         Raises:
             ValueError: A read result is over the cap.
         """
-        max_rows = self.max_execute_rows
+        row_cap = max_execute_rows(settings)
         server_cap = self._server_reply_cap()
-        result = self.select_graph().query(query, params=params or None, timeout=self.query_timeout_ms)
+        result = self.select_graph().query(query, params=params or None, timeout=query_timeout_ms(settings))
 
-        rows = self._rows_as_dicts(result, cap=max_rows + 1)
+        rows = self._rows_as_dicts(result, cap=row_cap + 1)
         # Count writes unconditionally: unlike SQL, a Cypher write commonly also
         # returns rows (CREATE (n) RETURN n), so `rows` being non-empty does not
         # mean nothing was written. _affected_rows is 0 for a pure read anyway.
         affected = _affected_rows(result)
-        if len(rows) > max_rows:
-            read_error = f'EXECUTE query exceeded max_execute_rows={max_rows}'
-            write_note = f'EXECUTE result cut to max_execute_rows={max_rows}; the statement is saved'
+        if len(rows) > row_cap:
+            read_error = f'EXECUTE query exceeded max_execute_rows={row_cap}'
+            write_note = f'EXECUTE result cut to max_execute_rows={row_cap}; the statement is saved'
         elif server_cap is not None and len(result.result_set or []) >= server_cap:
             # A reply of exactly RESULTSET_SIZE rows reads the same whether it is complete or cut.
             read_error = (
@@ -242,11 +341,12 @@ class IGlobal(GraphGlobalBase):
             raise ValueError(read_error)
 
         warning(write_note)
-        return {'rows': rows[:max_rows], 'affected_rows': affected, 'truncated': True}
+        return {'rows': rows[:row_cap], 'affected_rows': affected, 'truncated': True}
 
-    def _validate_query(self, query: str) -> Tuple[bool, str]:
+    def _validate_query(self, query: str, *, settings: Mapping) -> Tuple[bool, str]:
         """Check syntax with EXPLAIN without running the query."""
         try:
+            self.require_graph(settings)
             self.select_graph().explain(query)
             return True, ''
         except RedisError as e:
@@ -254,8 +354,12 @@ class IGlobal(GraphGlobalBase):
         except Exception as e:
             return False, str(e)
 
-    def _reflect_schema(self) -> Dict[str, Any]:
-        """Reflect labels with their properties, plus the relationship patterns in use."""
+    def _reflect_schema(self, graph: Optional[str] = None) -> Dict[str, Any]:
+        """Reflect the default graph: labels with their properties, plus the relationship patterns in use.
+
+        Runs once per control, before any call, so it uses the default query
+        timeout: ``query_timeout_ms`` is a per-call parameter.
+        """
         schema: Dict[str, Any] = {'nodes': {}, 'relationships': []}
 
         try:
@@ -269,7 +373,7 @@ class IGlobal(GraphGlobalBase):
                 'MATCH (a)-[r]->(b) '
                 'RETURN DISTINCT labels(a)[0] AS start, type(r) AS type, labels(b)[0] AS end '
                 f'LIMIT {SCHEMA_REL_LIMIT}',
-                timeout=self.query_timeout_ms,
+                timeout=DEFAULT_TIMEOUT_MS,
             )
             schema['relationships'] = [
                 {'type': str(row[1] or ''), 'start': str(row[0] or ''), 'end': str(row[2] or '')}
@@ -324,7 +428,7 @@ class IGlobal(GraphGlobalBase):
             # labels — it comes from db.labels(), never from user input.
             result = graph.ro_query(
                 f'MATCH (n:`{label}`) RETURN properties(n) LIMIT {SCHEMA_SAMPLE_SIZE}',
-                timeout=self.query_timeout_ms,
+                timeout=DEFAULT_TIMEOUT_MS,
             )
             rows = result.result_set or []
             if not rows or not rows[0]:
@@ -336,41 +440,48 @@ class IGlobal(GraphGlobalBase):
 
     def _column(self, graph, cypher: str) -> List[str]:
         """Run a single-column procedure call and return its values as strings."""
-        result = graph.ro_query(cypher, timeout=self.query_timeout_ms)
+        result = graph.ro_query(cypher, timeout=DEFAULT_TIMEOUT_MS)
         return [str(row[0]) for row in (result.result_set or []) if row]
 
     @classmethod
-    def _connect(cls, config: Dict[str, Any]) -> FalkorDB:
-        """Open a client from whichever profile is configured: URL or host/port."""
-        url = _connection_url(config)
+    def _connect(cls, connection: Dict[str, Any]) -> FalkorDB:
+        """Open a client from the connection's values: its URL, or its host and port."""
+        url = _connection_url(connection)
         if not url:
-            return FalkorDB(**cls._client_kwargs(config))
+            return FalkorDB(**cls._client_kwargs(connection))
+        # A rediss:// or falkors:// URL is TLS: the operator's CA beside the system's roots
+        trust = _operator_ca() if urlsplit(url).scheme in ('rediss', 'falkors') else {}
 
         # Do NOT strip the password — whitespace is valid in passwords.
-        password = str(config.get('password') or '')
-        if not password:
-            return FalkorDB.from_url(url)
+        password = str(connection.get('password') or '')
+        # A URL the parser cannot read is refused in fixed words: its own could quote part of the password
+        try:
+            if not password:
+                return FalkorDB.from_url(url, **trust)
 
-        # A filled-in password field is the one that counts, so drop whatever the
-        # URL embeds: redis-py would otherwise prefer the URL and ignore the field.
-        return FalkorDB.from_url(_url_without_password(url), password=password)
+            # The connection's password field is the one that counts, so drop whatever the
+            # URL embeds: redis-py would otherwise prefer the URL and ignore the field.
+            return FalkorDB.from_url(_url_without_password(url), password=password, **trust)
+        except ValueError:
+            raise ValueError(URL_UNREADABLE) from None
 
     @staticmethod
-    def _client_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
-        """Build the FalkorDB() kwargs from node config."""
+    def _client_kwargs(connection: Dict[str, Any]) -> Dict[str, Any]:
+        """Build the FalkorDB() kwargs from the connection's host, port, username, password and TLS."""
         kwargs: Dict[str, Any] = {
-            'host': str(config.get('host') or 'localhost').strip() or 'localhost',
-            'port': config_int(config, 'port', DEFAULT_PORT, min_value=1, max_value=65535),
+            'host': str(connection.get('host') or 'localhost').strip() or 'localhost',
+            'port': config_int(connection, 'port', DEFAULT_PORT, min_value=1, max_value=65535),
         }
-        username = str(config.get('username') or '').strip()
+        username = str(connection.get('username') or '').strip()
         if username:
             kwargs['username'] = username
         # Do NOT strip the password — whitespace is valid in passwords.
-        password = str(config.get('password') or '')
+        password = str(connection.get('password') or '')
         if password:
             kwargs['password'] = password
-        if parse_bool(config.get('tls')):
+        if parse_bool(connection.get('tls')):
             kwargs['ssl'] = True
+            kwargs.update(_operator_ca())
         return kwargs
 
     @staticmethod
@@ -390,25 +501,31 @@ class IGlobal(GraphGlobalBase):
 
 
 def _resolve_graph_name(config: Dict[str, Any]) -> str:
-    """Read 'graph' from config, falling back to DEFAULT_GRAPH when absent or blank.
-
-    Single source for the fallback both _open_driver and _probe_connection
-    apply, so the graph they check for existence is always the one that will
-    actually be selected at query time.
-    """
+    """Read 'graph' from config, falling back to DEFAULT_GRAPH when absent or blank."""
     return str(config.get('graph') or DEFAULT_GRAPH).strip() or DEFAULT_GRAPH
 
 
-def _connection_url(config: Dict[str, Any]) -> str:
-    """Return the validated connection URL, or '' when the node uses host/port.
-
-    The URL profile sets ``mode`` to ``url``; an empty URL there is a
-    misconfiguration rather than a fallback to localhost.
+def _operator_ca() -> Dict[str, Any]:
     """
-    url = str(config.get('url') or '').strip()
+    What a TLS client takes so the operator's CA (RR_OUTBOUND_CA_FILE) is trusted beside the system's roots.
+
+    redis-py loads the system's roots, then ``ssl_ca_data`` beside them.
+
+    Returns:
+        ``{'ssl_ca_data': ...}``, or nothing when the operator names no CA.
+    """
+    operator_ca = roots_pem(public=False).strip()
+    return {'ssl_ca_data': operator_ca} if operator_ca else {}
+
+
+def _connection_url(connection: Dict[str, Any]) -> str:
+    """Return the connection's validated URL, or '' when it holds a host and port.
+
+    Raises:
+        ValueError: The URL's scheme is not one FalkorDB takes. The URL is quoted with its login masked.
+    """
+    url = str(connection.get('url') or '').strip()
     if not url:
-        if str(config.get('mode') or '').strip().lower() == 'url':
-            raise ValueError('FalkorDB URL is required, e.g. falkor://user:password@host:6379')
         return ''
     if not url.startswith(URL_SCHEMES):
         raise ValueError(
@@ -446,7 +563,7 @@ def _url_without_password(url: str) -> str:
 
 
 def _redact(target: str) -> str:
-    """Strip credentials from a URL before it reaches a log line.
+    """Strip credentials from a URL before it reaches an error message.
 
     Masks both places a URL carries a password: the ``user:password@host``
     authority and the ``password=`` query that ``unix://`` URLs use.

@@ -4,11 +4,13 @@
 	//		The displayable name of this node
 	//
 	"title": "FalkorDB",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "graph_falkordb://",
+	"protocol": "rocketride.graph_falkordb://",
+	"permission": "destructive",
 	//
 	// Required:
 	//		Class type of the node - what it does. It is both a graph database
@@ -57,10 +59,11 @@
 	"icon": "falkordb.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/graph_falkordb",
 	// Surfaces the active graph on the canvas tile (see #2155): an unopened
-	// node silently resolves to preconfig.default's "graph": "agent", and
-	// nothing on the canvas showed which graph -- or that it was a fallback
-	// -- until a query failed at runtime.
-	"tile": ["Graph: ${parameters.graph_falkordb.${profile}.graph}"],
+	// node silently resolves to the default "graph": "agent", and nothing on
+	// the canvas showed which graph -- or that it was a fallback -- until a
+	// query failed at runtime. The graph is a root setting, so it is stored
+	// flat.
+	"tile": ["Graph: ${parameters.graph}"],
 	//
 	// Optional:
 	//		Defines the invoke connections that may/must be connected
@@ -81,189 +84,183 @@
 		"questions": ["table", "text", "answers"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration options used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key. "default" keeps its name
-		// so pipelines saved before the URL profile existed still resolve.
-		"profiles": {
-			"default": {
-				"title": "Manual configuration (host and port)",
-				"mode": "manual",
-				"graph": "agent"
-			},
-			"url": {
-				"title": "FalkorDB URL (connection string)",
-				"mode": "url",
-				"graph": "agent"
-			}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The address and the login are the
+	//		node's FalkorDB connection's: the graph_falkordb_connection.*
+	//		fields, which only the credentials block below uses (its
+	//		credential mode selector, each mode's own fields, and the password
+	//		every mode shares). The graph and the query settings are the
+	//		node's own, at the root.
 	//
-	"fields": {
-		"graph_falkordb.host": {
+	"propertyDefinitions": {
+		"graph_falkordb_connection.credentialMode": {
+			"name": "credentialMode",
+			"type": "string",
+			"title": "Connect with",
+			"default": "server",
+			"enum": {
+				"server": {
+					"title": "Host and port",
+					"properties": ["graph_falkordb_connection.host", "graph_falkordb_connection.port", "graph_falkordb_connection.username", "graph_falkordb_connection.tls"]
+				},
+				"url": {
+					"title": "URL",
+					"properties": ["graph_falkordb_connection.url"]
+				}
+			}
+		},
+		"graph_falkordb_connection.host": {
 			"type": "string",
 			"title": "Host",
-			"default": "localhost",
-			"description": "FalkorDB host, e.g. localhost or your-instance.falkordb.cloud."
+			"required": true,
+			"description": "The FalkorDB server's host name or address, such as db.example.com or r-xxxx.instance-yyyy.cloud. The node sends the login only to this server."
 		},
-		"graph_falkordb.port": {
+		"graph_falkordb_connection.port": {
 			"type": "integer",
 			"title": "Port",
-			"default": 6379,
+			"required": true,
 			"minimum": 1,
 			"maximum": 65535,
-			"description": "FalkorDB port (Redis protocol). FalkorDB Cloud assigns a per-instance port."
+			"description": "The port the FalkorDB server answers the Redis protocol on: 6379 unless the server says otherwise (FalkorDB Cloud assigns one per instance).",
+			"advanced": true
 		},
-		"graph_falkordb.username": {
+		"graph_falkordb_connection.username": {
 			"type": "string",
-			"title": "Username",
-			"default": "",
-			"optional": true,
-			"description": "Username, e.g. \"default\" for FalkorDB Cloud. Leave empty for no auth."
+			"title": "Username (optional)",
+			"description": "The user the node logs in as with a host and port, such as default for FalkorDB Cloud. Leave it empty for a server with no users. A URL carries its own."
 		},
-		"graph_falkordb.password": {
+		"graph_falkordb_connection.password": {
 			"type": "string",
-			"title": "Password",
-			"default": "",
-			"secure": true,
-			"optional": true,
-			"description": "Password for the FalkorDB instance. Stored encrypted. When set it is the one used, replacing any password embedded in the FalkorDB URL. Leave empty for no auth, or to use the one the URL already carries.",
-			"ui": {
-				"ui:widget": "password"
-			}
+			"title": "Password (optional)",
+			"secret": true,
+			"trim": false,
+			"description": "The password the node logs in with. Leave it empty for a server with no password. With a URL, it replaces any password the URL carries."
 		},
-		"graph_falkordb.url": {
-			"type": "string",
-			"title": "FalkorDB URL",
-			"default": "",
-			"secure": true,
-			"description": "Connection string as shown in the FalkorDB Cloud console, e.g. falkor://falkordb@r-xxxx.instance-yyyy.cloud:53939. Use falkors:// for TLS. The URL may carry credentials, so it is stored encrypted; the password can also be left out of it and typed in the Password field below, which then replaces whatever the URL embeds.",
-			"ui": {
-				"ui:widget": "password"
-			}
-		},
-		"graph_falkordb.tls": {
+		"graph_falkordb_connection.tls": {
 			"type": "boolean",
 			"title": "TLS",
 			"default": false,
-			"description": "Connect with TLS. Required by FalkorDB Cloud TLS endpoints."
+			"description": "Connect to the host and port with TLS, as FalkorDB Cloud's TLS endpoints require. A URL says so itself (rediss:// or falkors://).",
+			"advanced": true
+		},
+		"graph_falkordb_connection.url": {
+			"type": "string",
+			"title": "FalkorDB URL",
+			"secret": true,
+			"required": true,
+			"format": "url",
+			"description": "A connection string in place of a host and port: redis://, rediss://, falkor:// or falkors:// (rediss:// and falkors:// use TLS), as the FalkorDB Cloud console shows it, such as falkor://default:password@r-xxxx.instance-yyyy.cloud:53939. It may carry the login, so it is kept secret. The node sends the login only to this server."
 		},
 		"graph_falkordb.graph": {
 			"type": "string",
 			"title": "Default Graph",
 			"default": "agent",
+			"minLength": 1,
 			"description": "A FalkorDB server hosts many graphs. This is the one queried when the caller does not name another."
 		},
 		"graph_falkordb.db_description": {
 			"type": "string",
+			"format": "textarea",
 			"title": "Graph Description",
 			"default": "",
-			"optional": true,
-			"description": "What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries.",
-			"ui": {
-				"ui:widget": "textarea"
-			}
+			"param": true,
+			"description": "What is this graph used for? Describe its content and domain, this helps the LLM generate more accurate Cypher queries."
 		},
 		"graph_falkordb.allow_writes": {
 			"type": "boolean",
 			"title": "Allow Writes",
 			"default": false,
+			"param": true,
+			"tool": false,
 			"description": "Permit CREATE/MERGE/SET/DELETE in the query tool. When off, queries run via GRAPH.RO_QUERY and the server itself rejects write clauses."
 		},
 		"graph_falkordb.allow_execute": {
 			"type": "boolean",
 			"title": "Allow Execute",
 			"default": false,
+			"param": true,
+			"tool": false,
 			"description": "Enable the execute tool, which runs raw Cypher with no LLM translation and no read-only gate. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
 		},
 		"graph_falkordb.max_attempts": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max Validation Attempts",
 			"default": 5,
 			"minimum": 1,
 			"maximum": 10,
+			"param": true,
+			"tool": false,
 			"description": "Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated Cypher query."
 		},
 		"graph_falkordb.max_rows": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max Rows",
 			"default": 250,
 			"minimum": 1,
 			"maximum": 25000,
+			"param": true,
+			"tool": false,
 			"description": "Upper cap on rows returned per query. Results beyond it are cut and flagged as truncated."
 		},
 		"graph_falkordb.max_execute_rows": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max Execute Rows",
 			"default": 25000,
 			"minimum": 1,
 			"maximum": 25000,
+			"param": true,
+			"tool": false,
 			"description": "Upper cap on rows returned by the execute tool. A read over the cap fails. A write over the cap is already saved, so it returns the first rows flagged as truncated."
 		},
 		"graph_falkordb.query_timeout_ms": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Query Timeout (ms)",
 			"default": 30000,
 			"minimum": 100,
 			"maximum": 600000,
+			"param": true,
+			"tool": false,
 			"description": "Server-side timeout for a single query."
-		},
-		//
-		// The two connection profiles. Everything the driver reads must be listed
-		// inside the profile object: the resolved config is the profile section
-		// merged with connConfig[profile], so top-level keys are not seen.
-		//
-		"graph_falkordb.default": {
-			"object": "default",
-			"properties": ["graph_falkordb.host", "graph_falkordb.port", "graph_falkordb.username", "graph_falkordb.password", "graph_falkordb.tls", "graph_falkordb.graph", "graph_falkordb.db_description", "graph_falkordb.allow_writes", "graph_falkordb.allow_execute", "graph_falkordb.max_attempts", "graph_falkordb.max_rows", "graph_falkordb.max_execute_rows", "graph_falkordb.query_timeout_ms"]
-		},
-		"graph_falkordb.urlProfile": {
-			"object": "url",
-			"properties": ["graph_falkordb.url", "graph_falkordb.password", "graph_falkordb.graph", "graph_falkordb.db_description", "graph_falkordb.allow_writes", "graph_falkordb.allow_execute", "graph_falkordb.max_attempts", "graph_falkordb.max_rows", "graph_falkordb.max_execute_rows", "graph_falkordb.query_timeout_ms"]
-		},
-		"graph_falkordb.profile": {
-			"type": "string",
-			"title": "Connection",
-			"description": "How this node connects to FalkorDB",
-			"default": "default",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["graph_falkordb.default"]
-				},
-				{
-					"value": "url",
-					"properties": ["graph_falkordb.urlProfile"]
-				}
-			]
 		}
 	},
 	//
-	// No "test" block: like every other database node (db_neo4j, db_postgres,
-	// db_arango), answering on the questions lane needs a live server and a
+	// No "test" block: like every other database node (graph_neo4j, db_postgres,
+	// graph_arango), answering on the questions lane needs a live server and a
 	// connected LLM, which the dynamic node runner has neither of. The node is
 	// covered by nodes/test/test_graph_falkordb.py instead.
 	//
 	// Required:
-	//		The shape defines how the fields are laid out in the UI
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "FalkorDB",
-			"properties": ["type", "graph_falkordb.profile"]
-		}
-	]
+	"properties": [
+		"type",
+		"graph_falkordb.graph",
+		"graph_falkordb.db_description",
+		"graph_falkordb.allow_writes",
+		"graph_falkordb.allow_execute",
+		"graph_falkordb.max_attempts",
+		"graph_falkordb.max_rows",
+		"graph_falkordb.max_execute_rows",
+		"graph_falkordb.query_timeout_ms"
+	],
+	//
+	// Optional:
+	//		The node's FalkorDB connection, which it always takes. Its
+	//		credential mode says how it connects: "server", its host, port,
+	//		username and TLS, or "url", its URL; the password goes with
+	//		either (empty for a server with no auth). The node fetches it
+	//		when it starts, with self.server.credentials('falkordb'), reads
+	//		the mode to choose, and connects with the connection's values
+	//		only; the graph stays the node's.
+	//
+	"credentials": {
+		"type": "falkordb",
+		"label": "FalkorDB",
+		"description": "A FalkorDB server over the Redis protocol: its host and port, with a username, password and TLS where it takes them, or a redis://, rediss://, falkor:// or falkors:// URL that may carry the login. The node sends the login only to that server.",
+		"properties": ["graph_falkordb_connection.credentialMode", "graph_falkordb_connection.password"]
+	}
 }

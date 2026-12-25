@@ -8,20 +8,20 @@ Slack is a work communication platform organized around channels and message thr
 
 ## What it does
 
-The node has no data lanes and exposes four Slack operations to an agent. Bot-token mode can test the connection, post messages, list public channels, and read channel history; incoming-webhook mode exposes posting only. This is a narrower, task-oriented surface than a generic HTTP client, with channel-name handling and Slack-specific failures.
+The node has no data lanes and exposes four Slack operations to an agent. Bot mode (a Slack connection in its bot mode, holding a bot token) can test the connection, post messages, list public channels, and read channel history; webhook mode (a Slack connection in its webhook mode, holding an incoming-webhook URL) exposes posting only. This is a narrower, task-oriented surface than a generic HTTP client, with channel-name handling and Slack-specific failures.
 
 ## As a tool
 
-The server-name prefix is `slack`, producing these registered functions.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_slack_1.message_post` for a node with id `tool_slack_1`).
 
 | Function | Description |
 |---|---|
-| `slack.check_connection` | Verify the connection and return workspace and bot identity details. |
-| `slack.message_post` | Post required `text` to a channel or thread. In webhook mode the webhook's channel is used. |
-| `slack.channels_list` | List public channels. |
-| `slack.channel_history` | Return recent messages for a required channel. |
+| `check_connection` | Verify the connection and return workspace and bot identity details. |
+| `message_post` | Post required `text` to a channel or thread. In webhook mode the webhook's channel is used. |
+| `channels_list` | List public channels. |
+| `channel_history` | Return recent messages for a required channel. |
 
-`message_post` requires `text`; `channel` is required in bot-token mode and can be an ID or a name. `thread_ts` replies in a thread. `channels_list` accepts `limit`; `channel_history` accepts required `channel`, plus `limit`, `oldest`, and `latest`. Errors are raised as Slack-specific failures: invalid credentials, missing OAuth scope, rate limiting, bad requests, and server failures. In webhook mode the three inspection functions reject the call because they require a bot token.
+`message_post` requires `text`; `channel` is required in bot mode and can be an ID or a name. `thread_ts` replies in a thread. `channels_list` accepts `limit`; `channel_history` accepts required `channel`, plus `limit`, `oldest`, and `latest`. Errors are raised as Slack-specific failures: invalid credentials, missing OAuth scope, rate limiting, bad requests, and server failures. In webhook mode the three inspection functions reject the call because they require a bot token.
 
 `channel_history` returns `ts`, `user` and `text` per message, `thread_ts` for threaded
 messages, `subtype` whenever Slack classifies the entry, and `bot_id` whenever a bot
@@ -35,25 +35,27 @@ posting under its own bot identity produces a `bot_id` and no subtype at all.
 
 ## Configuration
 
-Configure exactly one credential mode. A configured value wins over the corresponding environment fallback; configuring both token and webhook URL, or neither, prevents startup.
+The node has no settings of its own: it always runs on a Slack connection, named in its config (`"connection": "Slack bot"`). The connection's mode (its **Connect as** choice) chooses the node's mode: **Bot** holds a bot token and runs the node as a bot, **Incoming webhook** holds an incoming-webhook URL and runs it post-only. A connection holds its mode's field alone; one whose field is blank fails the pipeline's start with a sentence saying which, and never quotes the value.
 
-### Bot User OAuth Token
+### Bot (a bot token)
 
 Use this mode when the agent needs channel discovery or history. The bot token supports posting with `chat:write`, listing public channels with `channels:read`, and history with `channels:history`; invite the bot to every channel it must read. Choose it rather than a webhook whenever the agent needs more than post-only behavior.
 
 ### Incoming Webhook URL
 
-Use a webhook for a fixed-channel, post-only agent. `message_post` ignores its `channel` and `thread_ts` arguments in this mode, because Slack delivers to the webhook's configured channel. Do not pair it with a bot token.
+Use a webhook for a fixed-channel, post-only agent. `message_post` ignores its `channel` and `thread_ts` arguments in this mode, because Slack delivers to the webhook's configured channel. Because the URL itself is the secret, the post goes through the node's own HTTP client: it reads no proxy setting (`HTTPS_PROXY`, `HTTP_PROXY`) or certificate setting from the engine's environment, keeps no cookie and follows no redirect.
 
 ## Authentication
 
-Set either a bot OAuth token or an incoming-webhook URL. Both are secrets. Slack authentication and authorization errors reach the agent as typed failures; a missing scope error identifies the required scope.
+The secret is the Slack connection's: create a Slack app, then add a Slack connection in Settings → Agent Connections (for yourself, your team or the workspace) in its bot mode, holding the app's bot token (`xoxb-...`, from its OAuth & Permissions page, with the bot installed to the workspace), or in its incoming-webhook mode, holding one of its incoming-webhook URLs, and name it in the node. The connection type keeps the label **Slack bot**, which is also the name the builder offers, although a connection of that type may be in its webhook mode and hold a webhook URL instead of a token. The node fetches the connection when the pipeline starts and holds it while the pipeline runs; it reads no environment variable. A pipeline whose node names no connection, or one that cannot be had, fails to start with the server's reason.
+
+Slack authentication and authorization errors reach the agent as typed failures. The bot's tools make four calls: `POST /api/auth.test`, `POST /api/chat.postMessage`, `GET /api/conversations.list` and `GET /api/conversations.history` (pagination follows Slack's cursor on the same endpoints). A redirect is never followed. Slack's own refusals keep their codes: an invalid or revoked token is `Slack authentication failed (<code>) — check the Slack connection chosen for this node in Agent Connections`, a webhook Slack refuses says to check the connection's webhook URL, a missing scope names the scope, and `ratelimited` carries Slack's `Retry-After`.
 
 ## Notes
 
 ### Channel lookup
 
-Channel arguments may be IDs such as `C0123ABCDEF` or names such as `#general`. If a name cannot be resolved, call `slack.channels_list` and retry with the returned ID.
+Channel arguments may be IDs such as `C0123ABCDEF` or names such as `#general`. If a name cannot be resolved, call `channels_list` and retry with the returned ID.
 
 ## Upstream docs
 
@@ -64,14 +66,11 @@ Channel arguments may be IDs such as `C0123ABCDEF` or names such as `#general`. 
 
 ## Schema
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `slack.token` | `string` | **Bot User OAuth Token**<br/>Slack bot token (starts with xoxb-) from your app's OAuth & Permissions page. Needs chat:write to post, channels:read to list channels, and channels:history to read history. Leave empty when using a webhook URL. | `""` |
-| `slack.webhookUrl` | `string` | **Incoming Webhook URL**<br/>Slack incoming-webhook URL for zero-scope setups. Enables ONLY message_post, and messages always go to the channel the webhook was created for. Configure either this or a bot token, not both. | `""` |
+_No configuration fields._
 
 ## Dependencies
 
-- `slack_sdk` `>=3.27.0,<4.0.0`
+- `httpx`
 
 ## Source
 

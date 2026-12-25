@@ -6,24 +6,28 @@ import json
 import pytest
 from mcp.client import Client
 
+from pydantic import BaseModel
+
 from ai.modules.mcp import apps
-from ai.modules.mcp.tooling import ToolRegistry
+from ai.modules.mcp.tooling import ToolHints, ToolRegistry
+
+_HINTS = ToolHints(read_only=True, destructive=False, open_world=False, reason='test tool')
 
 
-def _dummy_schema():
-    return {'type': 'object', 'properties': {}}
+class _NoArgs(BaseModel):
+    pass
 
 
 def test_registry_emits_ui_meta_only_when_linked():
     registry = ToolRegistry()
 
-    @registry.register('plain_tool', 'no ui', _dummy_schema())
-    async def _plain(client, tasks, args):
-        return {}
+    @registry.register('plain_tool', 'no ui', _NoArgs, hints=_HINTS)
+    async def _plain(call):
+        return None
 
-    @registry.register('ui_tool', 'has ui', _dummy_schema(), ui_resource_uri='ui://rocketride/x.html')
-    async def _ui(client, tasks, args):
-        return {}
+    @registry.register('ui_tool', 'has ui', _NoArgs, hints=_HINTS, ui_resource_uri='ui://rocketride/x.html')
+    async def _ui(call):
+        return None
 
     tools = {t.name: t for t in registry.tools()}
     assert tools['plain_tool'].meta is None
@@ -35,8 +39,7 @@ def test_registry_emits_ui_meta_only_when_linked():
 
 @pytest.fixture
 def apps_dir(tmp_path):
-    (tmp_path / 'pipelines-table.html').write_text('<!doctype html><html><body>widget</body></html>', encoding='utf-8')
-    (tmp_path / 'trace-viewer.html').write_text('<!doctype html><html><body>trace</body></html>', encoding='utf-8')
+    (tmp_path / 'dropper.html').write_text('<!doctype html><html><body>widget</body></html>', encoding='utf-8')
     return tmp_path
 
 
@@ -48,11 +51,11 @@ async def test_ui_resource_listed_and_served(fake_engine, apps_dir):
     async with Client(server) as client:
         listed = await client.list_resources()
         uris = [str(r.uri) for r in listed.resources]
-        assert apps.PIPELINES_TABLE_URI in uris
-        ui_res = next(r for r in listed.resources if str(r.uri) == apps.PIPELINES_TABLE_URI)
+        assert apps.DROPPER_URI in uris
+        ui_res = next(r for r in listed.resources if str(r.uri) == apps.DROPPER_URI)
         assert ui_res.mime_type == apps.UI_MIME_TYPE
 
-        read = await client.read_resource(apps.PIPELINES_TABLE_URI)
+        read = await client.read_resource(apps.DROPPER_URI)
         assert read.contents[0].mime_type == apps.UI_MIME_TYPE
         assert 'widget' in read.contents[0].text
 
@@ -65,7 +68,7 @@ async def test_no_widget_bundle_means_no_ui_surface(fake_engine, tmp_path):
     assert apps.UI_EXTENSION_ID not in server.extensions
     async with Client(server) as client:
         listed = await client.list_resources()
-        assert apps.PIPELINES_TABLE_URI not in [str(r.uri) for r in listed.resources]
+        assert apps.DROPPER_URI not in [str(r.uri) for r in listed.resources]
 
 
 def test_extension_capability_declared_when_widget_exists(fake_engine, apps_dir):
@@ -76,23 +79,12 @@ def test_extension_capability_declared_when_widget_exists(fake_engine, apps_dir)
 
 
 @pytest.mark.asyncio
-async def test_list_running_pipelines_links_widget(fake_engine, apps_dir):
-    import ai.modules.mcp.handlers as handlers_mod
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine, apps_dir=apps_dir)
-    async with Client(server) as client:
-        tools = await client.list_tools()
-        tool = next(t for t in tools.tools if t.name == 'list_running_pipelines')
-        assert tool.meta == {'ui': {'resourceUri': apps.PIPELINES_TABLE_URI}}
-
-
-@pytest.mark.asyncio
 async def test_tool_results_carry_structured_content(fake_engine):
     import ai.modules.mcp.handlers as handlers_mod
 
     server = handlers_mod.build_mcp_server(lambda: fake_engine)
     async with Client(server) as client:
-        result = await client.call_tool('list_running_pipelines', {})
+        result = await client.call_tool('search', {'group': 'files'})
     assert result.structured_content is not None
     assert result.structured_content['ok'] is True
     assert json.loads(result.content[0].text) == result.structured_content
@@ -115,7 +107,7 @@ def _csp(*connect):
 def test_ui_resource_csp_stamped_when_origin_known(apps_dir, monkeypatch):
     spec = apps.AppSpec(
         uri='ui://rocketride/x.html',
-        filename='pipelines-table.html',
+        filename='dropper.html',
         title='X',
         needs_engine_origin=True,
     )
@@ -151,7 +143,7 @@ async def test_list_and_read_carry_the_same_meta(fake_engine, all_apps_dir, ui_d
     server = handlers_mod.build_mcp_server(
         lambda: fake_engine,
         apps_dir=all_apps_dir,
-        engine_origin='https://user:secret@Engine.Example.TEST:443/base/',
+        engine_origin=lambda: 'https://user:secret@Engine.Example.TEST:443/base/',
         ui_domain=ui_domain,
     )
     async with Client(server) as client:
@@ -168,15 +160,15 @@ async def test_list_and_read_carry_the_same_meta(fake_engine, all_apps_dir, ui_d
 
 
 @pytest.mark.asyncio
-async def test_run_dropper_pipe_links_dropper_widget(fake_engine, tmp_path):
+async def test_upload_file_links_dropper_widget(fake_engine, tmp_path):
     import ai.modules.mcp.handlers as handlers_mod
 
     (tmp_path / 'dropper.html').write_text('<!doctype html><html><body>d</body></html>', encoding='utf-8')
     server = handlers_mod.build_mcp_server(lambda: fake_engine, apps_dir=tmp_path)
     async with Client(server) as client:
         tools = await client.list_tools()
-        tool = next(t for t in tools.tools if t.name == 'run_dropper_pipe')
-        assert tool.meta == {'ui': {'resourceUri': apps.DROPPER_URI}}
+        tool = next(t for t in tools.tools if t.name == 'upload_file')
+        assert tool.meta['ui'] == {'resourceUri': apps.DROPPER_URI}
         listed = await client.list_resources()
         assert apps.DROPPER_URI in [str(r.uri) for r in listed.resources]
 
@@ -186,7 +178,7 @@ def test_read_ui_resource_unknown_uri_returns_none(apps_dir):
 
 
 def test_read_ui_resource_missing_bundle_returns_none(tmp_path):
-    assert apps.read_ui_resource(apps.PIPELINES_TABLE_URI, tmp_path) is None
+    assert apps.read_ui_resource(apps.DROPPER_URI, tmp_path) is None
 
 
 @pytest.mark.asyncio
@@ -204,7 +196,7 @@ async def test_list_resources_stamps_csp_from_engine_origin_without_building_cli
         raise AssertionError('list_resources must not call engine_factory()')
 
     server = handlers_mod.build_mcp_server(
-        _engine_factory_must_not_be_called, apps_dir=tmp_path, engine_origin='http://localhost:5565'
+        _engine_factory_must_not_be_called, apps_dir=tmp_path, engine_origin=lambda: 'http://localhost:5565'
     )
     async with Client(server) as client:
         listed = await client.list_resources()
@@ -212,8 +204,5 @@ async def test_list_resources_stamps_csp_from_engine_origin_without_building_cli
     assert dropper.meta == _csp('http://localhost:5565')
 
 
-def test_trace_viewer_spec_registered():
-    spec = next(s for s in apps.APPS if s.uri == apps.TRACE_VIEWER_URI)
-    assert spec.filename == 'trace-viewer.html'
-    # All data flows over the tool bridge — no engine-origin CSP needed.
-    assert spec.needs_engine_origin is False
+def test_the_dropper_is_the_only_widget():
+    assert [spec.uri for spec in apps.APPS] == [apps.DROPPER_URI]

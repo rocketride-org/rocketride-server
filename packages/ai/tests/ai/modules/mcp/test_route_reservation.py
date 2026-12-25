@@ -49,7 +49,7 @@ def _recording_factory(built):
     from .conftest import FakeEngineClient
 
     def _make(config, on_event=None):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -85,12 +85,12 @@ def _web_server(monkeypatch, tmp_path, built):
 
     server = WebServer()
     # WebServer.__init__ loads `dist/server/.env`, so a developer's local
-    # engine settings (ROCKETRIDE_URI=http://localhost:5565, a resource
-    # identifier, the dev auth bypass) would otherwise decide what these tests
+    # engine settings (an RR_MCP_ENGINE_URI, a resource identifier, the dev
+    # auth bypass) would otherwise decide what these tests
     # resolve. Clear them AFTER construction: these tests are about routing
     # and auth, and the engine URI rules have their own suite
     # (test_engine_uri.py).
-    for name in ('ROCKETRIDE_URI', 'MCP_RESOURCE_IDENTIFIER', 'MCP_DEV_NO_AUTH'):
+    for name in ('RR_MCP_ENGINE_URI', 'MCP_RESOURCE_IDENTIFIER', 'MCP_DEV_NO_AUTH'):
         monkeypatch.delenv(name, raising=False)
 
     async def _accept_any(authorization):
@@ -105,7 +105,7 @@ async def _serve(server):
     await server._user_startup()
     try:
         transport = httpx.ASGITransport(app=server.app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://127.0.0.1:5565') as client:
             yield client
     finally:
         await server._user_shutdown()
@@ -155,6 +155,37 @@ def test_mcp_paths_are_not_public(monkeypatch, tmp_path):
 
     for path in ('/mcp', '/mcp/', '/mcp/anything'):
         assert server.is_public_route(path) is False, path
+
+
+# --- the upload route is the one public descendant of /mcp ------------------
+
+
+def test_the_upload_route_stays_public_and_nothing_else_under_mcp_does(monkeypatch, tmp_path):
+    from ai.modules.mcp.apps import UPLOAD_PATH
+
+    server = _web_server(monkeypatch, tmp_path, [])
+    _eaas_order(server)
+
+    assert UPLOAD_PATH == '/mcp/upload/{nonce}'
+    assert UPLOAD_PATH in server._public_paths
+    assert server.is_public_route('/mcp/upload/0123abcd') is True
+    for path in ('/mcp/upload', '/mcp/upload/', '/mcp/upload/a/b', '/mcp/uploads/a', '/mcp/tools'):
+        assert server.is_public_route(path) is False, path
+
+
+@pytest.mark.asyncio
+async def test_an_upload_without_credentials_reaches_the_link_check_not_the_oauth_challenge(monkeypatch, tmp_path):
+    built = []
+    server = _web_server(monkeypatch, tmp_path, built)
+    _eaas_order(server)
+
+    async with _serve(server) as app:
+        resp = await app.put('/mcp/upload/no-such-link', content=b'hello')
+
+    # The nonce is the request's whole authorization: AuthMiddleware lets it through, the link check answers
+    assert resp.status_code == 404, f'{resp.status_code} {resp.text[:200]}'
+    assert 'www-authenticate' not in resp.headers
+    assert built == []
 
 
 # --- the marketing page moved, and still serves publicly -------------------
@@ -397,6 +428,49 @@ def test_a_public_pattern_only_the_probe_sees_unmounts_mcp(monkeypatch, tmp_path
     with pytest.raises(RuntimeError, match='public:/mcp'):
         server.use('mcp', {})
     assert [r.path for r in server.app.router.routes if getattr(r, 'path', '').startswith('/mcp')] == []
+
+
+def test_a_mount_the_probe_refused_can_be_retried_once_the_claimant_is_gone(monkeypatch, tmp_path):
+    # The refused mount takes its upload door's public pattern and registration
+    # with it, so a retry on the same server is not refused by what it left.
+    server = _web_server(monkeypatch, tmp_path, [])
+    server._public_paths.append('/{name}')
+    server._compiled_public_paths = None
+    with pytest.raises(RuntimeError, match='public:/mcp'):
+        server.use('mcp', {})
+    assert server.is_public_route('/mcp/upload/some-nonce') is False
+
+    server._public_paths.remove('/{name}')
+    server._compiled_public_paths = None
+    server.use('mcp', {})  # must not raise
+
+    assert server.is_public_route('/mcp/upload/some-nonce') is True
+    assert server.is_public_route('/mcp') is False
+
+
+def test_remove_route_takes_every_public_and_private_entry_of_the_path(monkeypatch, tmp_path):
+    # A route registered one method at a time leaves one entry per call. All
+    # of them go with the routes: one left behind would make whatever is
+    # registered at the path next public, though it never asked to be.
+    server = _web_server(monkeypatch, tmp_path, [])
+
+    async def door():
+        return {}
+
+    for method in ('GET', 'POST'):
+        server.add_route('/door/{nonce}', door, [method], public=True)
+        server.add_route('/vault/{name}', door, [method], private=True)
+    assert server._public_paths.count('/door/{nonce}') == 2 and server._private_paths.count('/vault/{name}') == 2
+    assert server.is_public_route('/door/abc') is True
+
+    server.remove_route('/door/{nonce}')
+    server.remove_route('/vault/{name}')
+
+    assert '/door/{nonce}' not in server._public_paths and '/vault/{name}' not in server._private_paths
+    assert [r.path for r in server.app.router.routes if getattr(r, 'path', '').startswith(('/door', '/vault'))] == []
+    # Registered again without `public`, the path is not public.
+    server.add_route('/door/{nonce}', door, ['GET', 'POST'])
+    assert server.is_public_route('/door/abc') is False
 
 
 @pytest.mark.parametrize('pattern', ['/mcp-server', '/mcpx', '/mcp-server/{page}', '/mcpx/{rest:path}', '/'])

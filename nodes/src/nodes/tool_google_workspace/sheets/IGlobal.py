@@ -23,15 +23,23 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Google Sheets tool node global state backed by the shared Workspace lifecycle.
 
-"""Google Sheets tool node global state backed by the shared Workspace lifecycle."""
+Google Sheets takes a Google connection in either of its credential modes, as
+every Google Workspace service does (:class:`~..IGlobal.GoogleToolGlobalBase`):
+a person's sign-in, or a service account's key, acting for the user the
+connection names or as the account itself.
+"""
+
+from __future__ import annotations
 
 from ..IGlobal import GoogleToolGlobalBase
 from .client import SERVICE
 
 
 class IGlobal(GoogleToolGlobalBase):
-    """Global state for Google Sheets: resolved access plus a Sheets v4 service."""
+    """Global state for Google Sheets: resolved access plus a Sheets v4 service per tier."""
 
     SERVICE = SERVICE
     SPEC_NAME = 'SHEETS'

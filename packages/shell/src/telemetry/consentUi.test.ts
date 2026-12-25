@@ -1,7 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { hasPendingOpen, subscribeConsentHost, onOpenConsentBanner, openConsentBanner, shouldMountConsentBanner, takePendingOpen } from './consentUi.ts';
+import { createRequire } from 'node:module';
+import React from 'react';
+import { hasPendingOpen, subscribeConsentHost, onOpenConsentBanner, openConsentBanner, shouldMountConsentBanner, takePendingOpen, privacySectionVisible, privacyToggleAction } from './consentUi.ts';
+import { ConsentBanner } from './ConsentBanner';
+import { getConsentState } from './consentState';
+import { setTelemetryConfig } from './config';
+import { loadTransportForTests } from './host';
+import { installFakeDom, propsOf } from '../util/testDom';
 
 // The two listeners the site has: HomeApp's lazy host (mounts the banner, does not take the request) and the
 // mounted banner (takes the request and opens).
@@ -30,6 +37,22 @@ test('a request the mounted banner handled is not left pending: a later remount 
 	assert.equal(opened, 1);
 	offBanner();
 	assert.equal(takePendingOpen(), false, 'nothing for the next mount');
+});
+
+test('the Privacy toggle: a privacy signal blocks the opt-in, never the withdrawal of an earlier acceptance', () => {
+	assert.equal(privacyToggleAction('accepted', false), 'withdraw');
+	assert.equal(privacyToggleAction('accepted', true), 'withdraw', 'withdrawal stays reachable under the signal');
+	assert.equal(privacyToggleAction('rejected', false), 'accept');
+	assert.equal(privacyToggleAction('undecided', false), 'accept');
+	assert.equal(privacyToggleAction('rejected', true), null, 'no opt-in under the signal');
+	assert.equal(privacyToggleAction('undecided', true), null);
+});
+
+test('the Privacy section shows while telemetry is live, and for an acceptance on record even when it is not', () => {
+	assert.equal(privacySectionVisible(true, 'undecided'), true);
+	assert.equal(privacySectionVisible(false, 'accepted'), true, 'a stored acceptance stays withdrawable with capture off');
+	assert.equal(privacySectionVisible(false, 'rejected'), false);
+	assert.equal(privacySectionVisible(false, 'undecided'), false);
 });
 
 // ==== shouldMountConsentBanner: when the lazy host mounts the banner =========
@@ -114,4 +137,37 @@ test('the banner host subscribes with subscribeConsentHost, so a request made be
 	const source = readFileSync(new URL('./ConsentBannerHost.tsx', import.meta.url), 'utf8');
 	assert.match(source, /subscribeConsentHost\(/);
 	assert.doesNotMatch(source, /onOpenConsentBanner\(/);
+});
+
+test('undecided, "Privacy settings" over the prompt: the banner gains Close and Escape, and Escape decides nothing', () => {
+	const page = installFakeDom();
+	Object.assign(page.window, {
+		location: { hostname: 'x.test' },
+		setTimeout: () => 0,
+		requestAnimationFrame: () => 0,
+		cancelAnimationFrame: () => {},
+		matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+	});
+	setTelemetryConfig({ key: 'k', host: 'https://e.test', consentSource: 'stored' } as never);
+	loadTransportForTests({ bindTransport() {}, transportIdentity: () => ({ setAuthed() {}, setIdentity() {} }), startWebVitals() {}, trackConsentShown() {} } as never);
+	// react-dom reads the document as it loads
+	const { createRoot } = createRequire(import.meta.url)('react-dom/client') as typeof import('react-dom/client');
+	const root = createRoot(page.document.body.appendChild(page.document.createElement('div')) as never);
+	const banner = () => page.document.querySelector('[data-rr-consent-banner]');
+	const closeButton = () => page.document.querySelector('[aria-label="Close"]');
+	try {
+		React.act(() => root.render(React.createElement(ConsentBanner, { signedOut: true })));
+		assert.ok(banner(), 'the prompt is showing');
+		assert.equal(closeButton(), null, 'the prompt has no Close');
+		assert.equal(propsOf(banner()!).onKeyDown, undefined, 'nor Escape');
+
+		React.act(() => openConsentBanner());
+		assert.ok(closeButton(), 'opened from "Privacy settings", it has Close');
+		React.act(() => void propsOf(banner()!).onKeyDown?.({ key: 'Escape' }));
+		assert.equal(banner(), null, 'Escape closes it');
+		assert.equal(getConsentState(), 'undecided');
+	} finally {
+		React.act(() => root.unmount());
+		page.uninstall();
+	}
 });

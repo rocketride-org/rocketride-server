@@ -19,7 +19,7 @@ It is a query-only tool, not a vector-store adapter. There is no way to add, ups
 
 ## As a tool
 
-The server-name prefix is `vertex`, producing this registered function.
+Pipeline agents call it as `<node id>.search`, where the node id is this node's id in the pipeline (for example `tool_vertex_search_1.search` for a node with id `tool_vertex_search_1`).
 
 | Function | Description |
 | --- | --- |
@@ -27,41 +27,45 @@ The server-name prefix is `vertex`, producing this registered function.
 
 `search` requires `query_vector`, an array of numbers holding the query embedding. `top_k` sets how many neighbors to request and falls back to `10` when it is omitted, zero, or not a number. `score_threshold` is optional and defaults to `0.0`.
 
-A successful call returns a list of `{id, distance}` objects, one per neighbor, in the order Vertex AI returned them. Failures are not raised: a disconnected index endpoint or an error from the Vertex AI call comes back as a one-item list holding a single `error` key, so an agent should check for that key before treating the result as neighbors.
+A successful call returns a list of `{id, distance}` objects, one per neighbor, in the order Vertex AI returned them. Failures are not raised: a disconnected index endpoint or an error from the Vertex AI call comes back as a one-item list holding a single `error` key, so an agent should check for that key before treating the result as neighbors. A failed call is one sentence that names the cause and the field to fix (a refused key, permission denied, could not reach Google, a rate limit). Those sentences are fixed wording, with one exception: a permission denial adds Google's own message in parentheses when Google gives one, since it says why (an API not enabled, a missing role). A 4xx that is none of those carries Google's own message after its status, and an error raised locally before Google answers carries its own message. Any such message is sanitized to one line of at most 300 characters with no URL, host or key; a 5xx and every other cause never show the SDK's text, which goes to the run log.
 
 `score_threshold` is applied by the node after Vertex AI answers, and only when the value is greater than zero — a zero or negative threshold filters nothing. Neighbors whose `distance` is below the threshold are dropped, which assumes similarity semantics where a higher number is a better match, such as an index built with `DOT_PRODUCT_DISTANCE`. It is wrong for a distance metric such as `SQUARED_L2_DISTANCE`, where a lower number is the better match and thresholding this way discards the closest results. Because the filter runs locally on the `top_k` neighbors Vertex AI already returned, a threshold can return fewer than `top_k` results and never more.
 
 ## Configuration
 
-Point the node at one deployed index: the region it lives in, the index endpoint, and the deployed index on that endpoint. Those three, plus the credential settings under Authentication, are the whole configuration — there is a single profile and nothing else to choose.
+Choose the node's Google connection (see Authentication) and point the node at one deployed index: the region it lives in, the index endpoint, and the deployed index on that endpoint. Those three are the whole configuration: there is a single profile and nothing else to choose. The project is not a node setting: it is the connection's (see Authentication).
+
+Each of the three is a setting the connection scopes: the connection lists the locations, index endpoints and deployed indexes it allows, and the node may use only those. Each may be left empty, and the node then takes the one value the connection allows for it when the pipeline starts. A start is refused, naming the connection, when the node names a value the connection does not allow ("... does not allow <value>"), or leaves one empty on a connection that allows several ("... allows more than one ...: choose one") or none ("... does not allow any ...").
 
 ### Index Endpoint ID and Deployed Index ID
 
-These two identify the exact index the tool queries, and both are required — startup fails with an explicit error when either is blank, and configuration validation warns about each one separately while you are still editing. The index endpoint is the deployed serving resource; the deployed index ID names one of the indexes deployed onto it, since an endpoint can carry several. Take both from the Vertex AI console rather than guessing: the deployed index ID is not the index's own resource ID.
+These two identify the exact index the tool queries. The index endpoint is the deployed serving resource; the deployed index ID names one of the indexes deployed onto it, since an endpoint can carry several. Take both from the Vertex AI console rather than guessing: the deployed index ID is not the index's own resource ID. Left empty, each is the one the connection allows.
 
 ### Location
 
-The Google Cloud region holding the index endpoint, defaulting to `us-central1`. It must match the region the endpoint was created in — a valid endpoint ID looked up in the wrong region simply will not be found. Change it whenever the index lives elsewhere, for example `europe-west4`.
+The Google Cloud region holding the index endpoint, for example `us-central1` or `europe-west4`. It must match the region the endpoint was created in: a valid endpoint ID looked up in the wrong region simply will not be found. It has no default: left empty, it is the one location the connection allows.
 
 ## Authentication
 
-The node uses RocketRide's shared Google Cloud credential resolution and requests the `https://www.googleapis.com/auth/cloud-platform` scope.
+The node takes a **Google connection** (Settings > Agent Connections), named in its config (`"connection": "Google Service account"` by default: the type's standard name then the title of the one mode this node takes), whose credential is **Service account**, the one way of the connection this node takes; a connection that signs in as a person or holds a Gemini API key is refused for it by the server. The connection's **Service account key** is the service account's JSON key file, its whole text as Google downloads it; the same connection serves the Firestore, Cloud Storage and Google Workspace nodes, so one key is entered once, and this node does not use its acting user or its Cloud Storage endpoint. The node holds no key of its own: it fetches the connection's key when the pipeline starts and signs in with it, with the `https://www.googleapis.com/auth/cloud-platform` scope, and a run whose node names no connection is refused at start, naming the node.
 
-**Authentication Type** selects between Application Default Credentials and Service Account JSON. Application Default Credentials is the default and suits an engine running on Google Cloud infrastructure with an attached service account, or any host where ADC has already been provisioned. Selecting Service Account JSON reveals **Service Account Key JSON**, an upload field for the key file; it is stored as a secret and is required in that mode.
+The project is the connection's: the index endpoint is looked up in it, so each caller's own connection decides it. It is the connection's **Project ID** when it names one, else the one the key names (its `project_id`), which Google Cloud writes into every key file it gives. Leave the Project ID empty when the index is in the key's own project. Set it when the credentials resolve to a different project than the one holding the index: a service account whose key was made in project A and that holds its Vertex AI roles in project B, where the index endpoint lives, takes a connection whose Project ID is B. The node's Index Endpoint ID is the ID alone, never a full resource name (`projects/<p>/locations/<l>/indexEndpoints/<id>`), which carries a project of its own: the start refuses one with "Vertex AI Vector Search: give the Index Endpoint ID alone (the number), not its full resource name: ...", and the project is set on the connection instead. A Project ID that is not a Google Cloud project ID (6 to 30 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen) fails the start with "Vertex AI Vector Search: the Google connection's Project ID (projectId) is not a Google Cloud project ID: ...", and a connection that names no project either way fails with "Vertex AI Vector Search: the Google connection names no Google Cloud project: set its Project ID, or use the key file Google Cloud gave for the service account, which names its project (project_id)".
 
-**Project ID** is optional. Left blank, the project is taken from the uploaded key file or from the ambient default credentials; set it explicitly when the credentials could resolve to a different project than the one holding the index.
+**Application Default Credentials are no longer supported**: the engine host's own Google identity is not a connection. Create a Google connection with a service account key instead.
 
-Grant the credential enough IAM to read the index endpoint and query the deployed index.
+The connection reaches every index endpoint the service account can, and the locations, index endpoints and deployed indexes it allows bound what this node may search: grant the service account only the projects and endpoints it needs, with enough IAM to read the index endpoint and query the deployed index.
+
+Saving the node checks the configuration against the schema only; it never contacts Google or builds credentials. The credentials are resolved when the pipeline starts, where a problem is one sentence naming what to fix: "Vertex AI Vector Search: Google refused the service account key: check the connection chosen for this node in Agent Connections" (also for a key that is not a JSON key file), "Vertex AI Vector Search: Google refused the service account's sign-in (invalid_grant): check the key of the connection chosen for this node in Agent Connections, and that this server's clock is right" (Google answers `invalid_grant` for a bad key and for a token dated wrong by a server clock that is off), or "Vertex AI Vector Search: no usable Google credentials: check the service account key of the connection chosen for this node in Agent Connections".
 
 ## Limitations
 
-Declared `noremote`: this node runs on the local engine host only and is not available for remote execution. It needs network access to the Vertex AI API and, in Application Default Credentials mode, to whatever credential source the host provides.
+Declared `noremote`: this node runs on the local engine host only and is not available for remote execution. It needs network access to the Vertex AI API and to Google's token endpoint.
 
 ## Notes
 
 ### Startup checks
 
-Connecting builds the index endpoint handle with the resolved project, region, and credentials passed in directly; the node deliberately avoids `aiplatform.init()`, which would mutate process-global SDK state and affect other nodes in the same runtime. It then lists the endpoint's deployed indexes and fails startup when the configured deployed index ID is not among them, so a wrong ID surfaces at pipeline start instead of as empty search results later. In configuration-only open mode the node skips connecting entirely.
+Connecting builds the index endpoint handle with the resolved project, region, and credentials passed in directly; the node deliberately avoids `aiplatform.init()`, which would mutate process-global SDK state and affect other nodes in the same runtime. It then lists the endpoint's deployed indexes and fails startup when the configured deployed index ID is not among them, so a wrong ID surfaces at pipeline start instead of as empty search results later: "Vertex AI Vector Search: the deployed index is not on the index endpoint: check the node's Deployed Index ID and Index Endpoint ID". An endpoint that does not exist fails startup as "Vertex AI Vector Search: the index endpoint does not exist: check the node's Index Endpoint ID and Location, and the connection's project (its Project ID, else the one its service account key names)". In configuration-only open mode the node skips connecting entirely.
 
 ### Missing dependency
 
@@ -79,10 +83,9 @@ Connecting builds the index endpoint handle with the resolved project, region, a
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `vertex.deployedIndexId` | `string` | **Deployed Index ID**<br/>The ID of the deployed index. |  |
-| `vertex.indexEndpointId` | `string` | **Index Endpoint ID**<br/>The ID of the Vector Search Index Endpoint. |  |
-| `vertex.location` | `string` | **Location**<br/>The Google Cloud region, e.g. us-central1. | `"us-central1"` |
-| `vertex.profile` | `string` |  | `"default"` |
+| `location` | `string` | **Location**<br/>The Google Cloud region of the index endpoint, e.g. us-central1. It must be one the node's Google connection allows; left empty, the node takes the one location the connection allows. |  |
+| `indexEndpointId` | `string` | **Index Endpoint ID**<br/>The ID of the Vector Search Index Endpoint. It must be one the node's Google connection allows; left empty, the node takes the one index endpoint the connection allows. |  |
+| `deployedIndexId` | `string` | **Deployed Index ID**<br/>The ID of the deployed index. It must be one the node's Google connection allows; left empty, the node takes the one deployed index the connection allows. |  |
 
 ## Dependencies
 

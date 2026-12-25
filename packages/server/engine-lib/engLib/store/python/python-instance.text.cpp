@@ -49,10 +49,10 @@ Error IPythonInstanceBase::writeText(const Utf16View &text) noexcept {
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {
         // Get the input text as a Python string
-        auto pyText = py::str(textU8);
+        auto pyText = py::str(textU8.data(), textU8.size());
 
         // Call the Python function
-        m_pyInstance.attr("writeText")(pyText);
+        boundInstance().attr("writeText")(pyText);
         return {};
     };
 
@@ -89,10 +89,10 @@ Error IPythonInstanceBase::writeTable(const Utf16View &text) noexcept {
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {
         // Get the input text as a Python string
-        auto pyText = py::str(textU8);
+        auto pyText = py::str(textU8.data(), textU8.size());
 
         // Call the Python function
-        m_pyInstance.attr("writeTable")(pyText);
+        boundInstance().attr("writeTable")(pyText);
         return {};
     };
 

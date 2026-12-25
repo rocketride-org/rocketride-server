@@ -45,10 +45,9 @@ export interface CapturedEvent {
 }
 
 /**
- * Grid row shape for the Event Stream {@link CardDataGrid}. The declared
- * columns read the scalar fields; `body` rides along undeclared so the row
- * click can hand the full payload to the {@link EventDetailPanel} without a
- * second lookup.
+ * Grid row shape for the Event Stream {@link CardDataGrid}. The default
+ * columns read the scalar fields; `body` is also available as a hidden-by-default
+ * column and powers the full-payload JSON export and {@link EventDetailPanel}.
  */
 export interface EventRow extends Record<string, unknown> {
 	/** Capture id (hidden-by-default '#' column; the React key). */
@@ -63,7 +62,7 @@ export interface EventRow extends Record<string, unknown> {
 	seq: number;
 	/** One-line body summary derived at row-build time. */
 	summary: string;
-	/** Full DAP body, carried for the detail panel (not a declared column). */
+	/** Full DAP body, carried for the detail panel, hidden Body column, and full JSON export. */
 	body: Record<string, unknown>;
 }
 
@@ -105,6 +104,7 @@ export const EVENT_TYPE_NAMES = [
 	'DASHBOARD',
 	'BILLING',
 	'DEPLOY',
+	'OPS',
 ] as const;
 
 /** One subscription category name. */

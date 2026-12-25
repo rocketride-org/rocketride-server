@@ -34,3 +34,5 @@ class IGlobal(GoogleToolGlobalBase):
 
     SERVICE = SERVICE
     SPEC_NAME = 'GMAIL'
+    # A service account has no mailbox: on a service account connection Gmail acts on the user the connection names
+    USER_REQUIRED = True

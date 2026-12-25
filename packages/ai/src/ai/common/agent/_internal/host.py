@@ -16,8 +16,26 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from rocketlib import ToolDescriptor
+from rocketlib import Ec, ToolDescriptor
 from rocketlib.types import IInvokeOp, IInvokeTool, IInvokeMemory
+
+
+def _continues_chain(error: BaseException) -> bool:
+    """
+    Whether a tool query's error is the chain's normal answer: the node's ``PreventDefault``.
+
+    A tool node answers ``tool.query`` by adding its descriptors and raising
+    ``PreventDefault``; a targeted invoke raises that back as the engine's
+    error, a plain ``Exception`` whose integer ``code`` is the error code.
+
+    Args:
+        error: What the node's query raised.
+
+    Returns:
+        True for ``PreventDefault``; False for any other error (the node could
+        not start, or its catalog could not be read).
+    """
+    return getattr(error, 'code', None) == int(Ec.PreventDefault)
 
 
 class ToolNotFoundError(ValueError):
@@ -91,15 +109,31 @@ class AgentHostServices:
             self.list: List[ToolDescriptor] = [entry['tool'] for entry in self._tool_list.values()]
 
         def _discover(self, tool_node: str) -> Dict[str, Any]:
-            """Query one tool node and return its catalog entries, namespaced by node id."""
+            """
+            Query one tool node and return its catalog entries, namespaced by node id.
+
+            Args:
+                tool_node: The tool node's id.
+
+            Returns:
+                Its catalog entries, keyed by the namespaced tool name.
+
+            Raises:
+                RuntimeError: The node's query failed with anything but the
+                    chain's ``PreventDefault`` (its start failed, such as an
+                    MCP server that could not be reached): naming the node and
+                    the reason, so the agent never runs without its tools as
+                    if the node were not connected.
+            """
             # Get this nodes tool list
             param = IInvokeTool.Query()
             try:
                 self._invoker.instance.invoke(param, component_id=tool_node)
-            except Exception:
-                # We expect this to throw because no node will
-                # return success — but param.tools should be populated with the tool descriptors from this node
-                pass
+            except Exception as error:
+                # Every node ends its query with PreventDefault, param.tools then holding its descriptors; any other
+                # error is the node failing, which fails the discovery rather than dropping the node's tools
+                if not _continues_chain(error):
+                    raise RuntimeError(f"Tool node '{tool_node}' could not list its tools: {error}") from error
 
             # Add the tools, namespaced by node id so that two nodes
             # exposing the same tool name (e.g. two postgres instances)
@@ -327,6 +361,8 @@ class AgentContext:
             Sub-agent drivers that build their own ``AgentContext`` (crewai
             manager, deepagent) pass the parent's list here so delegated tool
             calls count toward the parent run's guard.
+        binding: The invoker's binding, captured inside the call
+            (:func:`binding_of`), for events delivered after it returned.
     """
 
     invoker: Any
@@ -347,3 +383,32 @@ class AgentContext:
     # compare=False keeps it out of the generated __eq__/__hash__ so the frozen
     # context stays hashable (a mutable list would otherwise make __hash__ raise).
     invoked_tools: List[str] = field(default_factory=list, compare=False)
+
+    # The invoker's binding, captured inside the call (``invoker.logger()``;
+    # None when the invoker has none): an event a library delivers after the
+    # call returned (CrewAI's bus handlers run on its own executor) is sent
+    # through it, to this run's caller. ``invoker.instance`` refuses any use
+    # once the call's pipe is put back
+    binding: Optional[Any] = field(default=None, compare=False)
+
+
+def binding_of(invoker: Any) -> Optional[Any]:
+    """
+    The invoker's binding, captured now: call it inside the call that runs the agent.
+
+    ``invoker.logger()`` (rocketlib's ``BindingLogger``) names the binding the
+    invoker's instance serves at this moment, and keeps naming it after the
+    call returns, when ``invoker.instance`` refuses any use.
+
+    Args:
+        invoker: The engine IInstance running the agent, or a test's stand-in.
+
+    Returns:
+        The captured binding; None for anything but a node IInstance the
+        engine bound (a stand-in keeps receiving its events itself).
+    """
+    from rocketlib import IInstanceBase
+
+    if not isinstance(invoker, IInstanceBase) or getattr(invoker, 'instance', None) is None:
+        return None
+    return invoker.logger()

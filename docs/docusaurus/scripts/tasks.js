@@ -21,6 +21,7 @@ const {
 	PROJECT_ROOT,
 	BUILD_ROOT,
 	DIST_ROOT,
+	NODE_TEST_CONCURRENCY_ARGS,
 } = require('../../../scripts/lib');
 
 // Light, in-tree reference generators that deposit before gather collects them.
@@ -171,7 +172,10 @@ function makeTestAction() {
 				task.output = 'No test files found under src/';
 				return;
 			}
-			await execCommand('node', ['--test', '--test-reporter=spec', ...testFiles], { task, cwd: DOCS_DIR });
+			await execCommand('node', ['--test', ...NODE_TEST_CONCURRENCY_ARGS, '--test-reporter=spec', ...testFiles], {
+				task,
+				cwd: DOCS_DIR,
+			});
 		},
 	};
 }
@@ -207,7 +211,7 @@ async function resolvePython() {
  * not own them. Four phases:
  *   1. client-doc parity — blocking
  *   2. CLI docs against both CLIs' registered commands — blocking
- *   3. the whole node corpus (--all) — blocking
+ *   3. the whole node corpus (--all) — blocking, then generated Profiles tables up to date
  *   4. the node README and CLI docs validators' own unit tests — blocking
  */
 function makeValidateAction() {
@@ -228,6 +232,9 @@ function makeValidateAction() {
 				cwd: PROJECT_ROOT,
 			});
 
+			// 3b. generated Profiles tables are current (scripts/gen-node-profiles.py)
+			await execCommand(python, ['scripts/gen-node-profiles.py', '--check'], { task, cwd: PROJECT_ROOT });
+
 			// 4. the validators' own regression tests — the only per-PR gate on
 			// scripts/validate-node-readme.py and scripts/validate-cli-docs.py
 			// themselves; nodes:test also runs the node README file, but nothing
@@ -238,6 +245,7 @@ function makeValidateAction() {
 			// installs it), so skip there instead of failing on the import.
 			const testsFiles = [
 				'test_validate_node_readme.py',
+				'test_gen_node_profiles.py',
 				'test_validate_cli_docs.py',
 				'test_mcp_install_links.py',
 			].map((name) => path.join(PROJECT_ROOT, 'tests', name));
@@ -325,7 +333,7 @@ module.exports = {
 		// docs:build is intentionally description-less. The aggregate `builder build`
 		// only expands to actions that carry a `description` (see the
 		// `actionObj?.description` gate in scripts/lib/registry.js `listCommands` and
-		// scripts/build.js `expandGlobalCommands`), so omitting one keeps the docs
+		// `expandGlobalCommands`), so omitting one keeps the docs
 		// site out of `builder build` — it is built on its own cadence and deployed
 		// by .github/workflows/docs.yml. CAVEAT: this overloads `description` as both
 		// "public/help-listed" and "part of aggregate build", so adding a description

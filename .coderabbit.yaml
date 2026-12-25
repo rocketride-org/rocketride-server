@@ -8,7 +8,11 @@ reviews:
     base_branches:
       - develop
       - release/.*
-    drafts: false
+      - feat/named-pipes-v3
+    # Drafts are reviewed: a pull request stays a draft while it is worked on
+    # (its pushes run the quick CI jobs only), so the review happens there and
+    # the build starts when it is marked Ready for review.
+    drafts: true
     ignore_title_keywords:
       - '[bot]'
       - 'renovate'

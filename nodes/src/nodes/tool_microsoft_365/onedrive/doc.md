@@ -28,7 +28,7 @@ such as `report.pdf` — is treated as a path under the drive root.
 | `onedrive_move` | `PATCH /drive/items/{item}` | Move an item to another folder. |
 | `onedrive_rename` | `PATCH /drive/items/{item}` | Rename an item in place. |
 | `onedrive_trash` | `DELETE /drive/items/{item}` | Move an item to the recycle bin. |
-| `onedrive_restore` | `POST /drive/items/{item}/restore` | Restore a trashed item. **OneDrive Personal only** (Graph limitation): refused under `service` auth; work/school accounts get Graph's error. |
+| `onedrive_restore` | `POST /drive/items/{item}/restore` | Restore a trashed item. **OneDrive Personal only** (Graph limitation): refused in the connection's app mode; work/school accounts get Graph's error. |
 | `onedrive_permanently_delete` | `POST .../permanentDelete` | Permanently delete an item (gated). |
 | `onedrive_create_sharing_link` | `POST .../createLink` | Create a view/edit sharing link (anonymous scope gated). |
 | `onedrive_list_permissions` | `GET .../permissions` | List sharing permissions on an item. |
@@ -44,11 +44,16 @@ alongside the agent's required `memory` node:
 ```jsonc
 {
   "id": "tool_onedrive_1",
-  "provider": "tool_onedrive",
-  "config": { "type": "tool_onedrive" },
+  "provider": "rocketride.tool_onedrive",
+  "config": { "connection": "Microsoft 365", "onedriveAccess": "write" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```
+
+The config is the same when the connection is in its app mode. The connection
+is named whatever its owner named it, for example
+`"config": { "connection": "Contoso app", "onedriveAccess": "write" }`. The
+config names no user: the user is the connection's.
 
 The agent discovers the `onedrive_*` tools and calls them per its instructions.
 
@@ -56,33 +61,33 @@ The agent discovers the `onedrive_*` tools and calls them per its instructions.
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `microsoft.authType` | yes | `service` (Entra app, client credentials) or `user` (OAuth). |
-| `microsoft.tenantId` / `microsoft.clientId` / `microsoft.clientSecret` | for `service` | Entra app registration credentials. |
-| `microsoft.userPrincipalName` | for `service` | Acting user's UPN — app-only calls target `/users/{upn}`. |
-| `microsoft.userToken` | for `user` | Populated by the sign-in button; broker-refreshed. |
-| `onedrive.access` | no | `readonly` or `write` (default). Resolved by the shared `ONEDRIVE` access spec — scopes are never hand-entered. |
-| `onedrive.allowPublicSharing` | no | Off by default; gates anonymous sharing links and invites to non-individual recipients. |
-| `onedrive.allowHardDelete` | no | Off by default; gates `onedrive_permanently_delete`. |
+| `connection` | yes | A Microsoft 365 connection, in either mode (`user` or `app`). |
+| `onedriveAccess` | no | `readonly` or `write` (default). Resolved by the shared `ONEDRIVE` access spec; scopes are never hand-entered. The connection must allow the level, in either mode. |
+| `allowPublicSharing` | no | Off by default; gates anonymous sharing links and invites to non-individual recipients. |
+| `allowHardDelete` | no | Off by default; gates `onedrive_permanently_delete`. |
 
 ## Where to get your credentials
 
-Register an app in the **Entra admin center** (`entra.microsoft.com` → App
-registrations) and grant it the Graph permission matching the auth mode and
-tier, then admin consent:
+Add a Microsoft 365 connection on the connection screen (Settings > Agent
+Connections) and allow the `onedriveAccess` levels the pipeline needs. Its
+**Sign in** setting picks one of two modes:
 
-- **User OAuth (delegated):** `Files.Read` (`readonly`) or `Files.ReadWrite`
-  (`write`); plus `User.ReadBasic.All` for the `onedrive_invite` directory
-  lookup when `allowPublicSharing` is off (not available to personal accounts).
-- **Entra app (application, admin consent required):** `Files.Read.All`
-  (`readonly`) or `Files.ReadWrite.All` (`write`); plus `User.Read.All` for the
-  invite directory lookup when `allowPublicSharing` is off.
+- **Sign in as a user (delegated):** sign in with Microsoft on the connection
+  screen. The sign-in asks for `Files.Read` (`readonly`) or `Files.ReadWrite`
+  (`write`); `write` also asks for `User.ReadBasic.All` for the
+  `onedrive_invite` directory lookup when `allowPublicSharing` is off (not
+  available to personal accounts). The node acts as the person who signed in.
+- **App registration (application, admin consent required):** register an app
+  in the **Entra admin center** (`entra.microsoft.com` > App registrations),
+  grant it `Files.Read.All` (`readonly`) or `Files.ReadWrite.All` (`write`),
+  plus `User.Read.All` for the invite directory lookup when
+  `allowPublicSharing` is off, and give the connection its Tenant ID, Client
+  ID, Client secret (the secret's Value, not its Secret ID), and Act as user
+  (UPN): the one user whose drive the node works on. A connection with no Act
+  as user is refused at the start.
 
-See
-`microsoft-oauth.md` for the full setup shared by every Microsoft 365 tool
-service (excel, word, onedrive, outlook mail, outlook calendar).
-
-Never commit credentials; use node config (encrypted) or Entra app secret
-rotation.
+Never commit credentials: they live in the connection, never in the node's
+config.
 
 ## Reference
 

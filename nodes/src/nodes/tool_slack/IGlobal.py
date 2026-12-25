@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,91 +24,145 @@
 """
 Slack tool node - global (shared) state.
 
-Reads the bot token or incoming-webhook URL from the node config and builds
-the shared SlackClient. Exactly one of the two auth modes must be configured.
+The node always runs on its Slack connection, fetched when the pipeline
+starts. The connection's credential mode (``credentialMode``) chooses the
+mode and builds the shared SlackClient in it:
+
+* ``bot`` (its bot token): the client calls Slack's Web API on an httpx client
+  that carries the token.
+* ``webhook`` (its incoming-webhook URL): the client posts through the
+  webhook, on an httpx client of the node's own built as bot mode's is (no
+  proxy or certificate setting from the environment, no cookies).
+
+A connection that states neither mode, or whose mode's field is blank, is
+refused in words.
 """
 
 from __future__ import annotations
 
 import os
+from typing import Optional, Tuple
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+import httpx
 
-# Pipeline env vars must be ROCKETRIDE_-prefixed (only those are substituted,
-# and the node-test framework maps ROCKETRIDE_<PROVIDER>_<ATTR> -> config).
-SLACK_TOKEN_ENV = 'ROCKETRIDE_SLACK_TOKEN'
-SLACK_WEBHOOK_URL_ENV = 'ROCKETRIDE_SLACK_WEBHOOK_URL'
+from rocketlib import IGlobalBase
 
+#: Slack's Web API
+SLACK_API_BASE = 'https://slack.com/api'
 
-def _resolve_auth(cfg: dict) -> tuple[str, str]:
-    """Resolve ``(token, webhook_url)`` from config with env fallback.
+#: The credential type the node asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'slack'
 
-    Explicit node config wins; the ``ROCKETRIDE_SLACK_*`` env vars are only
-    consulted when neither config field is set, so a stray env var can never
-    conflict with an explicitly configured mode.
-    """
-    token = str(cfg.get('token') or '').strip()
-    webhook_url = str(cfg.get('webhookUrl') or '').strip()
-    if not token and not webhook_url:
-        token = os.environ.get(SLACK_TOKEN_ENV, '').strip()
-        webhook_url = os.environ.get(SLACK_WEBHOOK_URL_ENV, '').strip()
-    return token, webhook_url
+#: The connection's credential mode that runs as a bot on its bot token
+MODE_BOT = 'bot'
 
-
-def _auth_config_error(token: str, webhook_url: str) -> str | None:
-    """Return a config error message, or None when exactly one mode is set."""
-    if token and webhook_url:
-        return 'configure either a bot token or a webhook URL, not both'
-    if not token and not webhook_url:
-        return f'a bot token or webhook URL is required — set one in the node config or via {SLACK_TOKEN_ENV}/{SLACK_WEBHOOK_URL_ENV}'
-    return None
+#: The connection's credential mode that posts only, through its incoming-webhook URL
+MODE_WEBHOOK = 'webhook'
 
 
 class IGlobal(IGlobalBase):
     """Global state for tool_slack."""
 
     _slack = None
+    _web: Optional[httpx.Client] = None
+    _hook: Optional[httpx.Client] = None
 
     def _ensure_dependencies(self) -> None:
-        """Install the real SDK unless the test runner has injected mocks."""
-        if os.environ.get('ROCKETRIDE_MOCK'):
-            return
-
+        """Declare the packages this node's requirements name (the node reads no environment variable)."""
         from depends import depends
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """
+        Build the shared SlackClient on the node's Slack connection: as a bot on its token, or on its webhook URL.
+
+        Raises:
+            CredentialRefused: The server refused the connection; its code and words pass on as they are.
+            ValueError: The connection states neither mode, its mode's token or webhook URL is blank, or its
+                webhook URL is not valid.
+        """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         self._ensure_dependencies()
-
         from .slack_client import SlackClient
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-        token, webhook_url = _resolve_auth(cfg)
+        token, webhook_url = self._fetch_connection()
+        web = None
+        hook = None
+        if webhook_url:
+            # The webhook URL is the secret (its path is the token): it is posted through the node's own
+            # client, which reads no proxy or certificate setting from the environment and keeps no cookie
+            hook = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+        else:
+            web = httpx.Client(
+                **httpx_kwargs(),
+                cookies=no_cookies(),
+                base_url=SLACK_API_BASE,
+                headers={'Authorization': f'Bearer {token}'},
+            )
         try:
             self._slack = SlackClient(
-                self.glb.logicalType,
-                {'token': token, 'webhookUrl': webhook_url},
+                self.config.node.provider,
+                {'webhookUrl': webhook_url},
                 self.IEndpoint.endpoint.bag,
+                web=web,
+                hook=hook,
             )
         except ValueError as e:
+            for client in (web, hook):
+                if client is not None:
+                    client.close()
             raise ValueError(f'tool_slack: {e}') from e
+        self._web = web
+        self._hook = hook
 
-    def validateConfig(self) -> None:
-        """Check config presence/format ONLY — never makes a live API call."""
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            token, webhook_url = _resolve_auth(cfg)
-            problem = _auth_config_error(token, webhook_url)
-            if problem:
-                warning(problem)
-        except Exception as e:
-            warning(str(e))
+    def _fetch_connection(self) -> Tuple[str, str]:
+        """
+        The node's Slack connection, fetched from the server for this control: its mode's bot token or webhook URL.
+
+        The connection's ``credentialMode`` says which it holds: ``bot`` hands the node its ``token``, ``webhook``
+        its ``webhookUrl``. Only the mode's own field is read.
+
+        Returns:
+            ``(token, webhook_url)``, stripped; exactly one of them is set, the one the mode holds.
+
+        Raises:
+            CredentialRefused: The server refused the connection (passed on as it is, its code included).
+            ValueError: The connection states neither mode, or its mode's field is blank. Never quotes either.
+        """
+        fields = self.server.credentials(CONNECTION_TYPE).fields
+        mode = fields.get('credentialMode')
+        if mode == MODE_BOT:
+            token = str(fields.get('token') or '').strip()
+            if not token:
+                raise ValueError(
+                    "tool_slack: the Slack connection's bot token is empty; write it in the connection "
+                    '(Settings > Agent Connections)'
+                )
+            return token, ''
+        if mode == MODE_WEBHOOK:
+            webhook_url = str(fields.get('webhookUrl') or '').strip()
+            if not webhook_url:
+                raise ValueError(
+                    "tool_slack: the Slack connection's incoming-webhook URL is empty; write it in the connection "
+                    '(Settings > Agent Connections)'
+                )
+            return '', webhook_url
+        raise ValueError(
+            f'tool_slack: the Slack connection states neither of its modes ({MODE_BOT} or {MODE_WEBHOOK}); choose one '
+            'in the connection (Settings > Agent Connections): a bot token to run as a bot, or an incoming-webhook '
+            'URL to post only'
+        )
 
     def endGlobal(self) -> None:
+        """Let the client go, and close the mode's HTTP client (the bot token's, or the webhook's)."""
+        web, self._web = self._web, None
+        hook, self._hook = self._hook, None
         self._slack = None
+        for client in (web, hook):
+            if client is not None:
+                client.close()

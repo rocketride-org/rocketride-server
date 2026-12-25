@@ -10,6 +10,9 @@ uvicorn
 python-multipart
 aiofiles
 websockets
+# A connection's scope patterns (ai/common/scopes.py): RE2 matches in time
+# linear in the text whatever the pattern. Python's re backtracks.
+google-re2
 python_dotenv
 
 

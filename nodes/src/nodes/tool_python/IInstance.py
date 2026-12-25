@@ -31,9 +31,9 @@ restricted in-process sandbox.
 from __future__ import annotations
 
 from rocketlib import IInstanceBase, tool_function
-from ai.common.sandbox import execute_sandboxed, _TIMEOUT, _DEFAULT_ALLOWED_MODULES
+from ai.common.sandbox import execute_sandboxed, _TIMEOUT, _DEFAULT_ALLOWED_MODULES, _WITHHELD
 
-from .IGlobal import IGlobal
+from .IGlobal import IGlobal, sandbox_limits
 
 
 class IInstance(IInstanceBase):
@@ -67,9 +67,25 @@ class IInstance(IInstanceBase):
             f'Execute Python code in a sandboxed environment and return stdout/stderr. '
             f'Use print() to produce visible output. Assign to a variable named "result" '
             f'to return structured data (dict, list, etc.). '
-            f'Timeout: {self.IGlobal.timeout if self.IGlobal.timeout is not None else _TIMEOUT}s. '
-            f'Allowed imports: {", ".join(sorted(_DEFAULT_ALLOWED_MODULES | (self.IGlobal.allowed_modules or set())))}. '
+            f'Timeout: {sandbox_limits(self.settings)[1] or _TIMEOUT}s. '
+            f'Allowed imports: {", ".join(sorted(_DEFAULT_ALLOWED_MODULES | (sandbox_limits(self.settings)[0] or set())))}. '
             f'All other imports will raise ImportError. '
+            f'Not available even from the allowed modules: {", ".join(sorted(_WITHHELD))}. '
+            f'Reading a name a default module does not offer, these included, raises an error; when the '
+            f'sandbox has an alternative, the error also says what to use instead. '
+            f'type() takes one argument in the sandbox; to define a class use a class statement, '
+            f'collections.namedtuple or typing.NamedTuple. '
+            f'For list, tuple, dict, set and frozenset, a type a library call hands out (such as '
+            f"typing.get_origin(typing.List[int])) is Python's own class, not the sandbox's: test it with "
+            f'issubclass(origin, list), which is true for a subclass too, not with == or is. '
+            f'A value read from a module cannot be changed by assignment, del or an in-place operator. For a data '
+            f'structure (a list, dict or set, nested ones included) copy it first with copy.deepcopy(x) (import copy) '
+            f'and change the copy, which leaves the module value as it was. A module, or a class the script did not '
+            f'define, stays refused, as copying keeps a class as it is; make a value of your own instead. '
+            f'An in-place operator on anything but a list or dict (a set, Counter, bytearray) gives a new value, '
+            f'so another name for the same object keeps the old one; deque += list and OrderedDict |= pairs raise '
+            f'TypeError (use extend/update). '
+            f'A class that creates classes (a metaclass) is not available. '
             f'The sandbox has no network, filesystem or subprocess access beyond what the allowed imports provide. '
             f'For web requests use the HTTP request tool (tool_http_request node) if it is connected. '
             f'For code that needs network access or extra packages use the Daytona tool (tool_daytona node) if it is connected.'
@@ -82,4 +98,5 @@ class IInstance(IInstanceBase):
         code = args.get('code')
         if not code or not isinstance(code, str) or not code.strip():
             raise ValueError('"code" is required and must be a non-empty string')
-        return execute_sandboxed(code, allowed_modules=self.IGlobal.allowed_modules, timeout=self.IGlobal.timeout)
+        allowed_modules, timeout = sandbox_limits(self.settings)  # this call's sandbox
+        return execute_sandboxed(code, allowed_modules=allowed_modules, timeout=timeout)

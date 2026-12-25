@@ -31,11 +31,9 @@ from depends import depends
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-from typing import List, Callable, Dict, Any, Optional
+from typing import List, Callable, Dict, Any, Mapping, Optional
 from uuid import uuid4
-import sys
 import numpy as np
-import logging
 
 from pymongo import MongoClient
 from pymongo.collection import Collection
@@ -45,11 +43,11 @@ from pymongo.operations import SearchIndexModel
 
 from pydantic import ValidationError
 
+from rocketlib import debug, error, warning
+
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from ai.common.config import Config
 
-logger = logging.getLogger(__name__)
 
 """
 NOTE: MongoDB Atlas Vector Search requires:
@@ -70,7 +68,6 @@ class Store(DocumentStoreBase):
     MongoDB Atlas vector search functionality.
     """
 
-    host: str | None = None
     node: str = 'atlas'
     database_name: str = ''
     collection_name: str = ''
@@ -80,53 +77,36 @@ class Store(DocumentStoreBase):
     similarity: str = 'cosine'
     threshold_search: float = 0.0
     client: MongoClient | None = None
-    host: str = ''
     database: Database | None = None
     collection: Collection | None = None
     vector_index_name: str = 'vector_index'
     text_index_name: str = 'text_index'
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
-        """Initialize the MongoDB Atlas vector store."""
-        super().__init__(provider, connConfig, bag)
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: MongoClient):
+        """Initialize the MongoDB Atlas vector store on the caller's client.
 
-        # Get configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        Args:
+            provider: The name of the provider.
+            config: The resolved node config (defaults applied, keys by short name).
+            bag: A dictionary of additional parameters.
+            client: The caller's MongoClient, built once by the IGlobal, which
+                closes it; the store never does.
+        """
+        super().__init__(provider, config, bag)
 
         # Store configuration
-        self.database_name = config.get('database')
-        self.collection_name = config.get('collection')
-        self.host = config.get('host', '').strip()
-        self.vector_index_name = config.get('vectorIndexName', 'vector_index')
-        self.text_index_name = config.get('textIndexName', 'text_index')
-        self.similarity = config.get('similarity', 'cosine').lower()
-        self.threshold_search = config.get('score', 0.5)
-        self.payload_limit = config.get('payloadLimit', 32 * 1024 * 1024)
-        self.renderChunkSize = config.get('renderChunkSize', 32 * 1024 * 1024)
+        self.database_name = config['database']
+        self.collection_name = config['collection']
+        self.threshold_search = config['score']
 
         # Validate similarity metric
         if self.similarity not in ['cosine', 'euclidean', 'dotproduct']:
             raise Exception('Similarity metric must be cosine, euclidean, or dotproduct')
 
-        # Initialize MongoDB client
-        self.client = MongoClient(self.host)
+        # The caller's MongoDB client
+        self.client = client
         self.database = self.client[self.database_name]
         self.collection = self.database[self.collection_name]
-
-    def __del__(self):
-        """Clean up MongoDB connection."""
-        if hasattr(self, 'client') and self.client:
-            self.client.close()
-
-        # Deinit everything we did
-        self.host = None
-        self.database_name = ''
-        self.collection_name = ''
-        self.renderChunkSize = 0
-        self.similarity = 'cosine'
-        self.client = None
-        self.database = None
-        self.collection = None
 
     def _doesCollectionExist(self) -> bool:
         """Check if the collection exists."""
@@ -142,9 +122,9 @@ class Store(DocumentStoreBase):
         if not self._doesCollectionExist():
             try:
                 self.database.create_collection(self.collection_name)
-                logger.info(f'Created MongoDB collection: {self.collection_name}')
+                debug(f'Created MongoDB collection: {self.collection_name}')
             except CollectionInvalid:
-                logger.info(f'Collection {self.collection_name} already exists')
+                debug(f'Collection {self.collection_name} already exists')
 
         # Create regular indexes for metadata fields
         index_fields = [
@@ -161,16 +141,18 @@ class Store(DocumentStoreBase):
         for field_spec in index_fields:
             try:
                 self.collection.create_index([field_spec])
-                logger.debug(f'Created index on {field_spec[0]}')
+                debug(f'Created index on {field_spec[0]}')
             except OperationFailure as e:
-                logger.warning(f'Could not create index on {field_spec[0]}: {e}')
+                warning(
+                    f'Could not create index on {field_spec[0]}: {type(e).__name__} code {getattr(e, "code", None)}'
+                )
 
         # Create text index for keyword search
         try:
             self.collection.create_index([('content', 'text')], name=self.text_index_name)
-            logger.info('Created text search index')
+            debug('Created text search index')
         except OperationFailure as e:
-            logger.warning(f'Could not create text search index: {e}')
+            warning(f'Could not create text search index: {type(e).__name__} code {getattr(e, "code", None)}')
 
         # Create vector search index
         try:
@@ -192,17 +174,15 @@ class Store(DocumentStoreBase):
                 search_index = SearchIndexModel(definition=vector_index_definition, name=self.vector_index_name)
 
                 # Create the search index directly without SearchIndexModel
-                result = self.collection.create_search_index(search_index)
+                self.collection.create_search_index(search_index)
 
-                logger.info(
-                    f'Created vector search index: {self.vector_index_name} with {vectorSize} dimensions, result: {result}'
-                )
+                debug(f'Created vector search index: {self.vector_index_name} with {vectorSize} dimensions')
             else:
-                logger.info(f'Vector search index {self.vector_index_name} already exists')
+                debug(f'Vector search index {self.vector_index_name} already exists')
 
         except Exception as e:
-            logger.error(f'Could not create vector search index: {e}')
-            logger.info('You may need to create the vector search index manually in Atlas UI')
+            error(f'Could not create vector search index: {type(e).__name__} code {getattr(e, "code", None)}')
+            debug('You may need to create the vector search index manually in Atlas UI')
 
         return True
 
@@ -267,11 +247,17 @@ class Store(DocumentStoreBase):
 
         pipeline = [vector_search_stage, {'$addFields': {'score': {'$meta': 'vectorSearchScore'}}}]
 
+        # A failed search is the caller's error, as in every other store: it
+        # is logged and raised, never read as no results. The log takes
+        # the count and the error code only, since the results carry the caller's
+        # content, metadata and embeddings and the server's message can echo the
+        # filter's values; the raised error still carries the full message.
         try:
             results = list(self.collection.aggregate(pipeline))
-            logger.info(f'Results: {results}')
+            debug(f'Semantic search returned {len(results)} result(s)')
         except OperationFailure as e:
-            logger.error(f'OperationFailure: {e}')
+            error(f'Semantic search failed: OperationFailure code {getattr(e, "code", None)}')
+            raise
 
         return self._convertToDocs(results, include_score=True)
 
@@ -344,22 +330,24 @@ class Store(DocumentStoreBase):
             if chunk.embedding is None:
                 raise Exception('No embedding in document')
 
+            meta = chunk.metadata.__dict__
             doc = {
                 '_id': str(uuid4()),
                 'embedding': chunk.embedding,
                 'content': chunk.page_content,
-                'meta': chunk.metadata.__dict__,
+                'meta': meta,
             }
 
-            doc_size = sys.getsizeof(doc)
-            sum_size += doc_size
-            documents.append(doc)
+            doc_size = self.estimatePayloadBytes(chunk.page_content, meta, chunk.embedding)
 
-            # Flush when batch size or payload limit is reached
-            if len(documents) >= 500 or sum_size > self.payload_limit:
+            # Flush before exceeding batch count or payload limit
+            if documents and (len(documents) >= 500 or sum_size + doc_size > self.payload_limit):
                 self.collection.insert_many(documents)
                 documents = []
                 sum_size = 0
+
+            documents.append(doc)
+            sum_size += doc_size
 
         # Insert remaining documents
         if documents:
@@ -508,8 +496,9 @@ class Store(DocumentStoreBase):
                         cleaned_meta[field_name] = str(meta_dict[field_name])
                     else:
                         cleaned_meta[field_name] = meta_dict[field_name]
-                except (ValueError, TypeError) as e:
-                    logger.warning(f'Failed to convert {field_name}: {e}')
+                except (ValueError, TypeError):
+                    # The conversion error quotes the stored value, so the log names the field and type only
+                    warning(f'Failed to convert {field_name} from {type(meta_dict[field_name]).__name__}')
                     cleaned_meta[field_name] = default_value
             else:
                 cleaned_meta[field_name] = default_value
@@ -522,7 +511,11 @@ class Store(DocumentStoreBase):
         try:
             return DocMetadata(**cleaned_meta)
         except ValidationError as e:
-            logger.error(f'Failed to create DocMetadata: {e}')
+            # The validation message quotes each rejected input, so the log names the fields and error kinds only
+            problems = [
+                f'{".".join(str(part) for part in err.get("loc", ()))} ({err.get("type")})' for err in e.errors()
+            ]
+            error(f'Failed to create DocMetadata: {len(problems)} invalid field(s): {", ".join(problems)}')
             return None
 
     def _convertToDocs(self, documents: List[Dict[str, Any]], include_score: bool = False) -> List[Doc]:
@@ -531,7 +524,7 @@ class Store(DocumentStoreBase):
 
         for doc in documents:
             if 'meta' not in doc:
-                logger.warning("Document missing 'meta' field")
+                warning("Document missing 'meta' field")
                 continue
 
             metadata = self._validateMetadata(doc['meta'])

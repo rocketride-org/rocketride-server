@@ -30,19 +30,21 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 # ---------------------------------------------------------------------------
-# Bootstrap: when run under a bare interpreter that lacks the engine runtime
-# (rocketlib, ai.common, requests), inject lightweight stubs ONLY for modules
-# that are not already present, import the modules under test, then REMOVE the
-# stubs we added. Restoring is essential: under the full `builder nodes:test-full`
-# run these modules are real and shared across the whole pytest session, so a
-# leaked MagicMock stub would break unrelated nodes' tests. The pure helpers
-# under test hold no runtime dependency on the stubbed modules, so dropping the
-# stubs after import is safe.
+# Bootstrap: stub the engine modules that are not already loaded (ai.common,
+# requests, the rocketlib facade), import the modules under test, then REMOVE
+# the stubs we added. Restoring is essential: under the full `builder
+# nodes:test-full` run these modules are real and shared across the whole
+# pytest session, so a leaked MagicMock stub would break unrelated nodes'
+# tests. The rocketlib stub keeps the REAL IGlobalBase (rocketlib.filters is
+# never stubbed): the _begin tests below resolve a stored config through the
+# engine's schema via self.config, exactly as the node does at startup, and the
+# timeout test imports the real rocketlib.config.ConfigError.
 # ---------------------------------------------------------------------------
 
 import importlib
@@ -66,39 +68,41 @@ def _conditional_properties(field):
     return result
 
 
-def test_services_schema_only_shows_relevant_n8n_fields():
-    service = json.loads(_SERVICES_PATH.read_text(encoding='utf-8'))
-    fields = service['fields']
+def _load_services():
+    """services.json without its // comment lines."""
+    text = _SERVICES_PATH.read_text(encoding='utf-8')
+    return json.loads('\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//')))
 
-    assert service['shape'][0]['ui']['ui:options']['compactDescriptions'] is True
-    assert fields['tool_n8n.apiKey']['optional'] is True
-    assert _conditional_properties(fields['tool_n8n.mode']) == {
+
+def _selector(service, name):
+    """The inline selector property called ``name``, mapped branch value -> its property specifiers."""
+    for prop in service['properties']:
+        if isinstance(prop, dict) and prop['name'] == name:
+            return {value: body.get('properties', []) for value, body in prop['enum'].items()}
+    raise AssertionError(f'{name} is not a selector in properties')
+
+
+def test_services_schema_only_shows_relevant_n8n_fields():
+    """Each selector branch carries only the leaves that branch needs (plan section 5.6.1)."""
+    service = _load_services()
+    fields = service['propertyDefinitions']
+
+    # No setting reads a ${ROCKETRIDE_*} variable of its own: the n8n connection holds the URL and credentials
+    assert not [name for name, field in fields.items() if 'env' in field]
+    assert _selector(service, 'mode') == {
         'sync': ['tool_n8n.syncTimeout'],
         'async': ['tool_n8n.asyncTimeout'],
     }
-    assert _conditional_properties(fields['tool_n8n.webhookAuth']) == {
-        'none': [],
-        'header': ['tool_n8n.webhookHeaderName', 'tool_n8n.webhookHeaderValue'],
-        'basic': ['tool_n8n.webhookUser', 'tool_n8n.webhookPassword'],
-        'bearer': ['tool_n8n.webhookToken'],
-        'jwt': ['tool_n8n.webhookToken'],
-    }
-    assert all(
-        not isinstance(conditional['value'], list) for conditional in fields['tool_n8n.webhookAuth']['conditional']
-    )
+    # The webhook auth is the n8n connection's credential mode, never a selector of the node's
+    with pytest.raises(AssertionError, match='not a selector'):
+        _selector(service, 'webhookAuth')
+    assert 'tool_n8n.webhookHeaderName' not in fields
 
-    conditional_fields = {
-        'tool_n8n.syncTimeout',
-        'tool_n8n.asyncTimeout',
-        'tool_n8n.webhookHeaderName',
-        'tool_n8n.webhookHeaderValue',
-        'tool_n8n.webhookUser',
-        'tool_n8n.webhookPassword',
-        'tool_n8n.webhookToken',
-    }
-    top_level = set(service['shape'][0]['properties'])
-    assert conditional_fields.isdisjoint(top_level)
-    assert all(fields[field].get('optional') is not True for field in conditional_fields)
+    branch_fields = {'tool_n8n.syncTimeout', 'tool_n8n.asyncTimeout'}
+    top_level = {prop for prop in service['properties'] if isinstance(prop, str)}
+    assert branch_fields.isdisjoint(top_level)
+    # The header name is the connection's header auth mode's, required once that mode is chosen
+    assert fields['tool_n8n_connection.webhookHeaderName']['required'] is True
 
 
 class _PreventDefault(Exception):
@@ -115,9 +119,15 @@ class _FakeIInstanceBase:
 
 def _build_import_stubs():
     """Return {module_name: stub} for the deps needed only to import the modules."""
+    # The real base: its ``config`` property resolves self.glb.connConfig against
+    # the engine's schema for tool_n8n (see test_tool_tenki.py for the same split).
+    from rocketlib.filters import IGlobalBase
+
     rocketlib = MagicMock()
     rocketlib.IInstanceBase = _FakeIInstanceBase
-    rocketlib.IGlobalBase = object
+    rocketlib.IGlobalBase = IGlobalBase
+    rocketlib.engine = importlib.import_module('rocketlib.engine')
+    rocketlib.config = importlib.import_module('rocketlib.config')
     rocketlib.Entry = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f  # pass-through decorator
     rocketlib.debug = lambda *a, **kw: None
@@ -151,8 +161,9 @@ def _build_import_stubs():
         'ai.common': MagicMock(),
         'ai.common.utils': ai_common_utils,
         'ai.common.schema': ai_common_schema,
-        'ai.common.config': MagicMock(),
         'requests': requests,
+        # the base of the node's TLS adapter, for an import that runs without the real requests
+        'requests.adapters': SimpleNamespace(HTTPAdapter=type('HTTPAdapter', (), {})),
     }
 
 
@@ -179,22 +190,97 @@ for _name in _added_stubs:
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_uses_workflow_env_when_config_workflow_empty(monkeypatch):
-    monkeypatch.setenv('ROCKETRIDE_N8N_WORKFLOW', 'env-webhook-path')
-    monkeypatch.setattr(
-        global_mod.Config,
-        'getNodeConfig',
-        lambda *a, **kw: {'baseUrl': 'http://n8n:5678', 'workflow': '   '},
-    )
+#: The n8n connection the node's server hands it unless a test names another: its webhooks take no auth
+_CONNECTION = {'url': 'http://n8n:5678', 'credentialMode': 'none'}
 
-    glb = global_mod.IGlobal()
-    glb.IEndpoint = MagicMock()
-    glb.IEndpoint.endpoint.openMode = object()
-    glb.glb = MagicMock(logicalType='tool_n8n', connConfig={})
 
+def _begin(conn_config, connection=None):
+    """Start the node's IGlobal on a stored config, served its n8n connection (``_CONNECTION`` by default).
+
+    ``self.config`` resolves the stored config through the engine's schema.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    served = StandInServer({'n8n': _CONNECTION if connection is None else connection})
+    glb = type('_Node', (global_mod.IGlobal,), {'server': served})()
+    glb.glb = MagicMock(logicalType='rocketride.tool_n8n', connConfig=conn_config)
     glb.beginGlobal()
+    return glb
 
-    assert glb.default_workflow == 'env-webhook-path'
+
+def _bind_settings(inst, view):
+    """Give an instance its call's settings, whichever base it was built on (the engine's or the stand-in)."""
+    if isinstance(getattr(type(inst), 'settings', None), property):
+        inst._settings = view
+    else:
+        inst.settings = view
+
+
+def _run_options(glb):
+    """One call's run options on the control: a call with no params reads the stored values."""
+    inst = instance_mod.IInstance()
+    inst.IGlobal = glb
+    _bind_settings(inst, glb._resolved())
+    return inst._run_options()
+
+
+def test_begin_global_has_no_process_env_fallback(monkeypatch):
+    """The workflow and key arrive through the node config only (${ROCKETRIDE_N8N_*} references per call)."""
+    monkeypatch.setenv('ROCKETRIDE_N8N_WORKFLOW', 'env-webhook-path')
+    monkeypatch.setenv('ROCKETRIDE_N8N_KEY', 'env-key')
+
+    glb = _begin({'workflow': '   '})
+
+    assert _run_options(glb).default_workflow == ''
+    assert glb.api_key == ''
+    assert glb.base_url == 'http://n8n:5678'
+
+
+def test_begin_global_reads_the_selected_branches():
+    glb = _begin(
+        {
+            'mode': 'async',
+            'async': {'asyncTimeout': 45},
+            'sync': {'syncTimeout': 7},
+        },
+        {**_CONNECTION, 'credentialMode': 'bearer', 'webhookToken': ' tok '},
+    )
+    options = _run_options(glb)
+    assert (options.mode, options.async_timeout) == ('async', 45)
+    assert options.sync_timeout == 30  # the unselected branch's value is kept in the file, not read
+    assert glb.webhook_auth == {'type': 'bearer', 'value': 'tok'}
+
+
+@pytest.mark.parametrize(
+    'mode, field',
+    [
+        ('bearer', 'webhookToken'),
+        ('jwt', 'webhookToken'),
+        ('header', 'webhookHeaderName'),
+    ],
+)
+def test_begin_global_refuses_a_blank_webhook_credential(mode, field):
+    # `required` lets a whitespace-only header name or token through the connection's save; the start-time guard
+    # names the field
+    connection = {**_CONNECTION, 'credentialMode': mode, field: '   '}
+    if mode == 'header':
+        connection['webhookHeaderValue'] = 'v'
+    with pytest.raises(ValueError, match=field):
+        _begin({}, connection)
+
+
+@pytest.mark.parametrize('url', ['   ', '/'])
+def test_begin_global_refuses_a_connection_url_that_strips_to_empty(url):
+    # the start-time guard refuses what strips to ''
+    with pytest.raises(ValueError, match="connection's URL is empty"):
+        _begin({}, {'url': url})
+
+
+def test_begin_global_rejects_a_timeout_outside_the_schema():
+    from rocketlib.config import ConfigError
+
+    with pytest.raises(ConfigError, match='"sync.syncTimeout"'):
+        _begin({'sync': {'syncTimeout': 0}})
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +435,9 @@ def test_safe_path_rejects_urls_and_whitespace(bad):
 # n8n_client: async polling helpers
 # ---------------------------------------------------------------------------
 
+#: The caller's HTTP session, as the polling helpers pass it on; ``call`` is stubbed wherever it is used
+_HTTP = object()
+
 
 def test_find_workflow_id_by_path_matches(monkeypatch):
     workflows = {
@@ -358,14 +447,14 @@ def test_find_workflow_id_by_path_matches(monkeypatch):
         ]
     }
     monkeypatch.setattr(client, 'call', lambda *a, **kw: workflows)
-    assert client.find_workflow_id_by_path('http://x', 'key', 'enrich') == 'b'
-    assert client.find_workflow_id_by_path('http://x', 'key', '/enrich') == 'b'
+    assert client.find_workflow_id_by_path(_HTTP, 'http://x', 'key', 'enrich') == 'b'
+    assert client.find_workflow_id_by_path(_HTTP, 'http://x', 'key', '/enrich') == 'b'
 
 
 def test_find_workflow_id_by_path_no_match_raises(monkeypatch):
     monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
     with pytest.raises(ValueError, match='No workflow with webhook path'):
-        client.find_workflow_id_by_path('http://x', 'key', 'missing')
+        client.find_workflow_id_by_path(_HTTP, 'http://x', 'key', 'missing')
 
 
 def _fake_clock(monkeypatch, *, step=1.0):
@@ -387,7 +476,7 @@ def test_wait_for_execution_succeeds_on_later_poll(monkeypatch):
     _fake_clock(monkeypatch)
     polls = {'n': 0}
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             polls['n'] += 1
             if polls['n'] < 3:
@@ -397,7 +486,7 @@ def test_wait_for_execution_succeeds_on_later_poll(monkeypatch):
         return {'id': '7', 'status': 'success', 'data': {'echo': 'cid-123'}}
 
     monkeypatch.setattr(client, 'call', fake_call)
-    result = client.wait_for_execution('http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
+    result = client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
     assert result['id'] == '7'
     assert polls['n'] == 3
 
@@ -405,7 +494,7 @@ def test_wait_for_execution_succeeds_on_later_poll(monkeypatch):
 def test_wait_for_execution_skips_non_matching_correlation(monkeypatch):
     _fake_clock(monkeypatch)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {
                 'data': [
@@ -418,41 +507,41 @@ def test_wait_for_execution_skips_non_matching_correlation(monkeypatch):
         return {'id': 'mine', 'status': 'success', 'data': {'echo': 'cid-123'}}
 
     monkeypatch.setattr(client, 'call', fake_call)
-    result = client.wait_for_execution('http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
+    result = client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
     assert result['id'] == 'mine'
 
 
 def test_wait_for_execution_raises_on_failed_run(monkeypatch):
     _fake_clock(monkeypatch)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {'data': [{'id': '9', 'status': 'error', 'startedAt': '2026-06-10T00:00:01Z'}]}
         return {'id': '9', 'status': 'error', 'data': {'echo': 'cid-123'}}
 
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='finished with status "error"'):
-        client.wait_for_execution('http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
+        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
 
 
 def test_wait_for_execution_times_out(monkeypatch):
     _fake_clock(monkeypatch, step=5.0)
     monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
     with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution('http://x', 'key', 'wf', timeout=10)
+        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', timeout=10)
 
 
 def test_wait_for_execution_ignores_runs_started_before(monkeypatch):
     _fake_clock(monkeypatch, step=5.0)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {'data': [{'id': 'old', 'status': 'success', 'startedAt': '2026-06-09T00:00:00Z'}]}
         raise AssertionError('stale execution must not be fetched')
 
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution('http://x', 'key', 'wf', started_after='2026-06-10T00:00:00Z', timeout=10)
+        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', started_after='2026-06-10T00:00:00Z', timeout=10)
 
 
 def test_wait_for_execution_skips_stale_run_across_iso_formats(monkeypatch):
@@ -462,14 +551,16 @@ def test_wait_for_execution_skips_stale_run_across_iso_formats(monkeypatch):
     # at 00:00:01.0, before our 00:00:01.5 trigger, and must be ignored.
     _fake_clock(monkeypatch, step=5.0)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {'data': [{'id': 'stale', 'status': 'success', 'startedAt': '2026-06-10T00:00:01Z'}]}
         raise AssertionError('a run started before started_after must not be fetched')
 
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution('http://x', 'key', 'wf', started_after='2026-06-10T00:00:01.500000+00:00', timeout=10)
+        client.wait_for_execution(
+            _HTTP, 'http://x', 'key', 'wf', started_after='2026-06-10T00:00:01.500000+00:00', timeout=10
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -480,30 +571,44 @@ def test_wait_for_execution_skips_stale_run_across_iso_formats(monkeypatch):
 class _FakeGlobal:
     base_url = 'http://localhost:5678'
     api_key = 'key'
-    default_workflow = 'enrich'
-    mode = 'async'
-    payload_mode = 'simple'
-    sync_timeout = 30
-    async_timeout = 30
-    verify_tls = True
-    read_only = True
     webhook_auth = None
+    http = None  # the caller's HTTP session; the client functions are stubbed wherever it is used
+    verify_tls = True  # TLS verification is the connection's, held on the control, never a call's
+
+
+#: The run options a test's call starts from (the call's settings).
+_RUN_OPTIONS = {
+    'default_workflow': 'enrich',
+    'mode': 'async',
+    'payload_mode': 'simple',
+    'sync_timeout': 30,
+    'async_timeout': 30,
+    'read_only': True,
+}
 
 
 def _make_instance(**overrides):
     inst = instance_mod.IInstance()
     g = _FakeGlobal()
+    options = dict(_RUN_OPTIONS)
     for key, value in overrides.items():
-        setattr(g, key, value)
+        if key in options:
+            options[key] = value
+        else:
+            setattr(g, key, value)
     inst.IGlobal = g
+    # The options _run_options builds: the call's settings, and TLS verification from the control
+    inst._call_options = SimpleNamespace(**options, verify_tls=g.verify_tls)
     inst._preflight_done = True  # skip the network preflight in unit tests
     return inst
 
 
 def test_async_requires_api_key():
     inst = _make_instance(api_key='')
-    with pytest.raises(ValueError, match='API key'):
+    with pytest.raises(ValueError, match=r"the n8n connection's API Key \(X-N8N-API-KEY\)") as raised:
         inst._run_webhook('enrich', {}, test_mode=False)
+    # The node's field, never a variable: no ROCKETRIDE_* name reaches a task
+    assert 'ROCKETRIDE_' not in str(raised.value)
 
 
 def test_async_sync_short_circuit_when_data_returned(monkeypatch):
@@ -564,11 +669,11 @@ def test_async_injects_correlation_id_and_polls(monkeypatch):
     inst = _make_instance()
     seen = {}
 
-    def fake_trigger(base_url, path, payload, **kw):
+    def fake_trigger(http, base_url, path, payload, **kw):
         seen['payload'] = payload
         return {'message': 'Workflow was started'}
 
-    def fake_wait(base_url, api_key, workflow_id, *, correlation_id, **kw):
+    def fake_wait(http, base_url, api_key, workflow_id, *, correlation_id, **kw):
         seen['workflow_id'] = workflow_id
         seen['wait_correlation'] = correlation_id
         return {'id': '5', 'status': 'success', 'data': {'out': 1}}
@@ -652,9 +757,8 @@ def test_call_retries_transient_get_then_succeeds(monkeypatch):
         calls['n'] += 1
         return r
 
-    monkeypatch.setattr(client.requests, 'request', fake_request)
     monkeypatch.setattr(client.time, 'sleep', lambda *a, **kw: None)
-    out = client.call('http://x', 'k', 'GET', '/workflows')
+    out = client.call(SimpleNamespace(request=fake_request), 'http://x', 'k', 'GET', '/workflows')
     assert out == {'data': [1]} and calls['n'] == 2
 
 
@@ -665,10 +769,9 @@ def test_call_does_not_retry_post(monkeypatch):
         calls['n'] += 1
         return _FakeResp(503, {'message': 'boom'})
 
-    monkeypatch.setattr(client.requests, 'request', fake_request)
     monkeypatch.setattr(client.time, 'sleep', lambda *a, **kw: None)
     with pytest.raises(ValueError):
-        client.call('http://x', 'k', 'POST', '/workflows/1/activate')
+        client.call(SimpleNamespace(request=fake_request), 'http://x', 'k', 'POST', '/workflows/1/activate')
     assert calls['n'] == 1  # POST must not be replayed
 
 
@@ -690,13 +793,13 @@ def test_find_workflow_id_paginates(monkeypatch):
     ]
     calls = {'n': 0}
 
-    def fake_call(base, key, method, path, **kw):
+    def fake_call(http, base, key, method, path, **kw):
         i = calls['n']
         calls['n'] += 1
         return pages[i]
 
     monkeypatch.setattr(client, 'call', fake_call)
-    assert client.find_workflow_id_by_path('http://x', 'k', 'enrich') == 'b'
+    assert client.find_workflow_id_by_path(_HTTP, 'http://x', 'k', 'enrich') == 'b'
     assert calls['n'] == 2  # had to page to the 2nd page
 
 
@@ -704,7 +807,7 @@ def test_wait_for_execution_timeout_hints_correlation(monkeypatch):
     _fake_clock(monkeypatch, step=5.0)
     monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
     with pytest.raises(ValueError, match='_rr_correlation_id'):
-        client.wait_for_execution('http://x', 'k', 'wf', correlation_id='cid', timeout=10)
+        client.wait_for_execution(_HTTP, 'http://x', 'k', 'wf', correlation_id='cid', timeout=10)
 
 
 # ---------------------------------------------------------------------------
@@ -735,7 +838,7 @@ def test_build_payload_structured_preserves_docs():
 def _collect(handler, *args):
     """Call a lane handler that only buffers input; it must end in preventDefault().
 
-    The workflow's result is emitted from closing(), so a normal return would let
+    The workflow's result is emitted from flush(), so a normal return would let
     the engine forward the raw input downstream as well.
 
     Args:
@@ -919,7 +1022,10 @@ def test_emit_binary_to_image_lane():
     inst._emit_binary('image/png', b'XYZ')
     kinds = [c[0] for c in inst.instance.calls]
     assert kinds == ['image', 'image', 'image']  # BEGIN, WRITE, END
-    write_call = [c for c in inst.instance.calls if len(c) == 4][0]
+    # Selected by ACTION, not by length: this read "the first call with four elements",
+    # which meant the WRITE only while the BEGIN carried three. The BEGIN carries a
+    # descriptor now, so length picked the BEGIN and compared its JSON against the bytes
+    write_call = [c for c in inst.instance.calls if c[1] == A.WRITE][0]
     assert write_call[3] == b'XYZ'
 
 
@@ -945,3 +1051,301 @@ def test_clean_execution_adds_deeplink():
 def test_clean_execution_no_url_without_base_or_ids():
     assert 'url' not in client.clean_execution({'id': '7', 'workflowId': 'wf9'})
     assert 'url' not in client.clean_execution({'id': '7'}, base_url='http://x')
+
+
+def test_one_control_serves_two_calls_with_their_own_run_options():
+    """The run options are each call's settings: one control, two calls, each read from its own view."""
+    from .framework.controls import resolved_config
+
+    control = _FakeGlobal()
+    options = []
+    for params in ({}, {'mode': 'async', 'async.asyncTimeout': 45, 'workflow': ' other ', 'readOnly': False}):
+        inst = instance_mod.IInstance()
+        inst.IGlobal = control
+        _bind_settings(inst, resolved_config('rocketride.tool_n8n').overlay(params))
+        options.append(inst._run_options())
+
+    first, second = options
+    assert (first.mode, first.sync_timeout, first.default_workflow, first.read_only) == ('sync', 30, '', True)
+    assert (second.mode, second.async_timeout, second.default_workflow, second.read_only) == (
+        'async',
+        45,
+        'other',
+        False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# TLS verification is the n8n connection's: a call cannot turn it off
+# ---------------------------------------------------------------------------
+
+
+def test_a_call_cannot_change_tls_verification(monkeypatch):
+    """Every n8n request takes verify from the IGlobal; the call's settings saying otherwise change nothing."""
+    from .framework.controls import resolved_config
+
+    verify = []
+
+    def record(name, answer):
+        def stub(*a, **kw):
+            verify.append((name, kw.get('verify_tls')))
+            return answer
+
+        return stub
+
+    monkeypatch.setattr(instance_mod.n8n_client, 'preflight', record('preflight', None))
+    monkeypatch.setattr(instance_mod.n8n_client, 'trigger_webhook', record('trigger_webhook', {'value': 1}))
+    monkeypatch.setattr(instance_mod.n8n_client, 'call', record('call', {'data': []}))
+
+    control = _FakeGlobal()
+    control.verify_tls = False
+    inst = instance_mod.IInstance()
+    inst.IGlobal = control
+    inst._preflight_done = False
+    _bind_settings(inst, resolved_config('rocketride.tool_n8n').overlay({}))
+
+    assert inst.trigger_workflow({'workflow': 'enrich'})['success'] is True
+    assert inst.list_workflows({})['success'] is True
+    assert verify == [('preflight', False), ('trigger_webhook', False), ('call', False)]
+
+
+# ---------------------------------------------------------------------------
+# The pipeline face's flush may run more than once per object
+# ---------------------------------------------------------------------------
+
+
+def _flushing(**over):
+    """An instance whose workflow runs are recorded, not sent; returns it and the requests each run got."""
+    inst = _bin_inst(**over)
+    inst.instance = _FakeInstance(listeners=('text',))
+    sent = []
+
+    # The webhook call is the seam: record the request and answer like a sync workflow
+    def run(workflow, payload, *, test_mode, files=None):
+        sent.append((payload, files))
+        return {'success': True, 'started': True, 'result': f'run {len(sent)}'}
+
+    inst._run_webhook = run
+    return inst, sent
+
+
+def test_pipeline_flush_twice_triggers_the_workflow_once():
+    """Two flushes in a row run the workflow once; input after them runs it once more, over that input alone."""
+    inst, sent = _flushing(payload_mode='simple')
+
+    # The first flush runs the workflow; the second has nothing new and triggers nothing
+    _collect(inst.writeText, 'first ')
+    inst.flush()
+    inst.flush()
+    assert sent == [({'data': 'first '}, None)]
+    assert inst.instance.calls == [('text', 'run 1')]
+
+    # Later input is sent alone by the next flush
+    _collect(inst.writeText, 'second')
+    inst.flush()
+    assert sent[1] == ({'data': 'second'}, None)
+    assert inst.instance.calls == [('text', 'run 1'), ('text', 'run 2')]
+
+
+def test_pipeline_flush_keeps_a_stream_still_arriving_for_the_next_flush():
+    """A binary stream mid-way at a flush is not sent then; it completes and goes with the next flush."""
+    inst, sent = _flushing()
+
+    # Text completes, an image begins: the flush sends the text only
+    _collect(inst.writeText, 'caption')
+    _collect(inst.writeImage, A.BEGIN, 'image/png')
+    _collect(inst.writeImage, A.WRITE, 'image/png', b'ab')
+    inst.flush()
+    assert sent == [({'data': 'caption'}, None)]
+
+    # The image ends after the flush and is sent by the next one, as a file
+    _collect(inst.writeImage, A.WRITE, 'image/png', b'cd')
+    _collect(inst.writeImage, A.END, 'image/png')
+    inst.flush()
+    fields, files = sent[1]
+    assert fields == {}
+    assert files == {'image_0': ('image_0.png', b'abcd', 'image/png')}
+
+
+@pytest.mark.parametrize(
+    'mime,lane',
+    [('image/png', 'image'), ('audio/mpeg', 'audio'), ('video/mp4', 'video')],
+)
+def test_binary_from_a_workflow_describes_its_stream_on_begin(mime, lane):
+    """Whatever a workflow returns describes itself: this BEGIN carried no payload at all.
+
+    The engine used to build a description for an empty BEGIN out of the object being
+    read. It forwards what the producer sends now, and ``description_from_payload`` answers
+    None for an absent payload, so a receiver got nothing for anything n8n returned.
+    Everything here is known before the first byte - the bytes are complete - so the size
+    is declared, and ``origin`` is ``generated`` because a workflow made them.
+    """
+    pytest.importorskip('ai.common.avi.descriptor')
+
+    inst = _bin_inst()
+    inst.instance = _FakeInstance(listeners=(lane,))
+    inst._emit_binary(mime, b'abcd')
+
+    # The whole triplet went out on that lane, and the payload rides the BEGIN
+    assert [call[1] for call in inst.instance.calls] == [A.BEGIN, A.WRITE, A.END]
+    begin = inst.instance.calls[0]
+    assert begin[0] == lane and begin[2] == mime
+    assert len(begin) == 4, f'the BEGIN carries no payload argument: {begin!r}'
+
+    # The description IS the payload: these four keys and nothing around them. The lane
+    # it went out on, asserted above, is what says whether these bytes are image or audio
+    sent = json.loads(bytes(begin[3]).decode('utf-8'))
+    assert sent == {
+        'origin': 'generated',
+        'size': 4,
+        'source_mime': mime,
+        'stream_index': 0,
+    }
+
+    # The bytes still go out on their own write, untouched by the descriptor
+    assert inst.instance.calls[1][3] == b'abcd'
+
+
+def test_two_streams_on_one_lane_are_numbered_in_turn():
+    """A workflow that returns two pictures for one object numbers them 0 and 1, as the engine did."""
+    pytest.importorskip('ai.common.avi.descriptor')
+
+    inst = _bin_inst()
+    inst.instance = _FakeInstance(listeners=('image',))
+    inst._emit_binary('image/png', b'first')
+    inst._emit_binary('image/png', b'second-one')
+
+    numbers = [
+        json.loads(bytes(call[3]).decode('utf-8'))['stream_index'] for call in inst.instance.calls if call[1] == A.BEGIN
+    ]
+    assert numbers == [0, 1], inst.instance.calls
+
+
+# ---------------------------------------------------------------------------
+# A file over n8n's payload limit is refused, and never sent
+# ---------------------------------------------------------------------------
+
+
+def _write_chunk(handler, *args):
+    """Call a media WRITE whose outcome the test reads from the state, not from the call: any raise is let go."""
+    real_aperr = getattr(_rocketlib, 'APERR', None)
+    tolerated = (ValueError, _PreventDefault) + ((real_aperr,) if isinstance(real_aperr, type) else ())
+    try:
+        handler(*args)
+    except tolerated:
+        pass
+
+
+@pytest.mark.parametrize('kind', ['image', 'audio', 'video'])
+def test_an_oversized_stream_is_refused_and_the_workflow_does_not_run_without_it(monkeypatch, kind):
+    """The refused file is not queued at END, and the flush runs no workflow on the input left without it."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, sent = _flushing()
+    writer = getattr(inst, 'write' + kind.capitalize())
+    mime = f'{kind}/mp4'
+
+    # Text, then a stream that crosses the limit: the chunk that crosses it is refused
+    _collect(inst.writeText, 'caption')
+    _collect(writer, A.BEGIN, mime)
+    with pytest.raises(ValueError, match='exceeds'):
+        writer(A.WRITE, mime, b'12345')
+    _collect(writer, A.END, mime)
+
+    # Nothing of the refused stream is queued, and the flush refuses rather than sending the caption alone
+    assert inst._binary == []
+    with pytest.raises(ValueError, match='not triggered'):
+        inst.flush()
+    assert sent == []
+
+
+def test_later_chunks_of_a_refused_stream_are_not_kept(monkeypatch):
+    """Once a stream is refused, its gathered bytes are dropped and its later chunks gather nothing."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst = _bin_inst()
+    _collect(inst.writeImage, A.BEGIN, 'image/png')
+
+    # The chunk that crosses the limit, then more of the same stream
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'12345')
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'678')
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'9')
+
+    assert sum(len(slot['buf']) for slot in inst._avi_buffers.values()) == 0
+
+
+def test_files_that_fit_one_by_one_but_not_together_are_not_sent(monkeypatch):
+    """A flush never sends more file bytes than n8n's limit, however the bytes are split across streams."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, sent = _flushing()
+
+    # Two images, each under the limit, together over it
+    for chunk in (b'abc', b'def'):
+        _collect(inst.writeImage, A.BEGIN, 'image/png')
+        _collect(inst.writeImage, A.WRITE, 'image/png', chunk)
+        _collect(inst.writeImage, A.END, 'image/png')
+
+    with pytest.raises(ValueError, match='exceeds'):
+        inst.flush()
+    assert sent == []
+
+
+def test_the_refusal_names_only_a_remedy_that_clears_the_node_cap(monkeypatch):
+    """The cap is the node's own, so the refusal says to send smaller files and names no n8n setting."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, _ = _flushing()
+
+    # Two images that fit one by one but not together, refused at the flush
+    for chunk in (b'abc', b'def'):
+        _collect(inst.writeImage, A.BEGIN, 'image/png')
+        _collect(inst.writeImage, A.WRITE, 'image/png', chunk)
+        _collect(inst.writeImage, A.END, 'image/png')
+    with pytest.raises(ValueError) as refused:
+        inst.flush()
+
+    # Raising n8n's limit leaves the node's cap where it is, so the sentence never offers it
+    assert 'smaller files' in str(refused.value)
+    assert 'N8N_PAYLOAD_SIZE_MAX' not in str(refused.value)
+
+
+def test_input_after_a_refused_flush_runs_the_workflow(monkeypatch):
+    """The refusal belongs to the batch it hit: input arriving after that flush is sent by the next one."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, sent = _flushing(payload_mode='simple')
+
+    # A refused stream makes the first flush refuse
+    _collect(inst.writeImage, A.BEGIN, 'image/png')
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'12345')
+    _collect(inst.writeImage, A.END, 'image/png')
+    with pytest.raises(ValueError):
+        inst.flush()
+
+    # Later input goes alone to the workflow
+    _collect(inst.writeText, 'next')
+    inst.flush()
+    assert sent == [({'data': 'next'}, None)]
+
+
+def test_a_stream_refused_mid_way_refuses_the_batch_it_ends_in(monkeypatch):
+    """A stream still arriving at a flush is not part of it, refused or not: the batch it ENDS in is not sent."""
+    monkeypatch.setattr(instance_mod, '_MAX_BINARY_BYTES', 4)
+    inst, sent = _flushing(payload_mode='simple')
+
+    # Text, then an image that crosses the limit before the engine flushes
+    _collect(inst.writeText, 'caption')
+    _collect(inst.writeImage, A.BEGIN, 'image/png')
+    _write_chunk(inst.writeImage, A.WRITE, 'image/png', b'12345')
+
+    # The flush sends the text gathered before it: the refused image was never part of this batch
+    try:
+        inst.flush()
+        refused = ''
+    except ValueError as exc:
+        refused = str(exc)
+    assert refused == '', 'a flush refused a batch the oversized stream did not end in'
+    assert sent == [({'data': 'caption'}, None)]
+
+    # The image ends after the flush; the batch it ends in runs no workflow on what is left without it
+    _collect(inst.writeImage, A.END, 'image/png')
+    _collect(inst.writeText, 'x')
+    with pytest.raises(ValueError, match='not triggered'):
+        inst.flush()
+    assert sent == [({'data': 'caption'}, None)]

@@ -64,6 +64,23 @@ bool getShowExitCode() noexcept { return g_showExitCode; }
 
 //-------------------------------------------------------------------------
 /// @details
+///		Whether an error is taken for the stop of the process: a cancel
+///		while the global cancel is set (SIGTERM, SIGINT, SIGQUIT, Ctrl+C,
+///		Ctrl+Break). Every thread that waits then ends with Ec::Cancelled;
+///		that is no error, and a job that ends with it reports Cancelled in
+///		>EXIT. A cancel raised for another reason at that moment cannot be
+///		told apart, and is taken for the stop too. The monitors keep it,
+///		since a task can report the errors it kept as its result, but do
+///		not write it
+///	@param[in]	ccode
+///		The error to check
+//-------------------------------------------------------------------------
+bool isStopCancel(const Error &ccode) noexcept {
+    return ccode == Ec::Cancelled && async::globalCancelFlag();
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Starts and initializes the appropriate monitor
 //-------------------------------------------------------------------------
 Error init() noexcept {
@@ -78,6 +95,18 @@ Error init() noexcept {
     if (!monitor) return monitor.ccode();
 
     config::monitor() = _mv(*monitor);
+
+    // The App monitor's stdout carries its frames: node output on 1 and 2
+    // goes through the output sink from here on, before Python starts
+    if (config::monitor()->isAppMonitor()) {
+        if (auto ccode = sink::install()) return ccode;
+        // Drain queued node output (including held partial lines and stderr)
+        // before crash handlers log signal / fatality text to the real stdout
+        dev::setCrashOutputDrainCallback([]() noexcept {
+            sink::exitBegun();
+            sink::drain(500);
+        });
+    }
 
     // Notify the monitor of any crash dump created
     dev::crashDumpCreatedCallback() = [](const file::Path &dumpPath) noexcept {
@@ -96,6 +125,15 @@ Error init() noexcept {
 void deinit() noexcept {
     // Stop the monitor
     if (config::monitor()) MONITOR(stopMonitor);
+
+    // Python and the tasks are gone. With no exit frame written (a Java run
+    // turns it off), what they wrote goes out first, bounded; after an exit
+    // frame the sink is closed already and nothing more goes out. Then the
+    // sink stops. The exit has begun
+    dev::setCrashOutputDrainCallback(nullptr);
+    sink::exitBegun();
+    sink::settle(1000);
+    sink::uninstall();
 
     // Deregister the factory so we don't start it again
     Factory::deregisterFactory(Console::Factory, App::Factory,

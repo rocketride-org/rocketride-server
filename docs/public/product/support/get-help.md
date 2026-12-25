@@ -12,9 +12,9 @@ description: Support questions opened as issues get converted to Discussions, so
 | A question answered | [GitHub Discussions](https://github.com/rocketride-org/rocketride-server/discussions), [Stack Overflow (`rocketride`)](https://stackoverflow.com/questions/tagged/rocketride), or [Discord](https://discord.gg/PMXrtenMsY) |
 | To report a bug | The [bug report template](https://github.com/rocketride-org/rocketride-server/issues/new/choose) |
 | To request a feature | The [feature request template](https://github.com/rocketride-org/rocketride-server/issues/new/choose) |
-| To report a security vulnerability | **Privately only**: [GitHub Security Advisories](https://github.com/rocketride-org/rocketride-server/security/advisories/new) or security@rocketride.ai — never a public issue. See the [security policy](/support/security-policy). |
+| To report a security vulnerability | **Privately only**: [GitHub Security Advisories](https://github.com/rocketride-org/rocketride-server/security/advisories/new) or security@rocketride.ai, never as a public issue. See the [security policy](/support/security-policy). |
 
-Support questions opened as issues get converted to Discussions — starting
+Support questions opened as issues get converted to Discussions, so starting
 there is faster.
 
 ## Before you ask
@@ -25,8 +25,8 @@ three:
 - Engine version and how it runs (VS Code local, Docker, Cloud, self-hosted)
 - Client and version (Python/TypeScript SDK, CLI, VS Code extension, MCP)
 - The smallest `.pipe` that reproduces the problem
-- The exact error text, and the output of `validate()` /
-  `validate_pipeline` on your pipeline
+- The exact error text, and the output of `validate()` (the MCP `validate`
+  function) on your pipeline
 - What you expected instead
 
 ## Frequently asked questions
@@ -48,7 +48,7 @@ table.
 
 ### My MCP client gets a 401 — is the server broken?
 
-No — that's the OAuth discovery flow working as designed: the client follows
+No. That's the OAuth discovery flow working as designed: the client follows
 the `WWW-Authenticate` header to the login. If your client can't do OAuth,
 send an `rr_` API key header instead. See the
 [MCP connection FAQ](/connect/mcp/http/connect#faq).
@@ -62,8 +62,9 @@ you're not reusing a stale task token.
 
 ### How do I catch pipeline errors before running?
 
-`validate()` in the SDKs — or the `validate_pipeline` MCP tool — runs the
-engine's own validator server-side without starting a task. See
+`validate()` in the SDKs, or the `validate` function through MCP's
+`execute_read`, runs the engine's own validator server-side without starting a
+task. See
 [Running Pipelines](/clients/python/pipelines).
 
 ### What does "Lane mismatch / lane not supported" mean?
@@ -72,36 +73,47 @@ The output lane of one node must match an input lane the next node accepts.
 Check both ends against the [node catalog](/nodes) and the lane table on
 [Execution Model](/concepts/execution-model).
 
-### Which API key goes where — `rr_` vs `tk_`/`pk_`?
+### Which API key goes where?
 
-`rr_` account keys authenticate the SDKs and MCP. Task-scoped `tk_`/`pk_`
-keys control a single task and are refused at the MCP endpoint; `pk_` is the
-task's public key, seen in dropper/upload URLs and webhook Bearer
-credentials. See
-[MCP authentication](/connect/mcp/http/connect#authentication).
+There is one kind of API key, the `rr_` account key. It authenticates the
+SDKs, the CLI, MCP and the webhook door (`Authorization: Bearer rr_...`), and
+whose key is on a request is who pays. For an external system that should
+reach one pipeline and nothing else, mint a key scoped to that endpoint
+(`developerId.pipelineId.source`) from the source node's Endpoint Info. Runs
+are addressed by name, so there is no per-run key to copy. See
+[MCP authentication](/connect/mcp/http/connect#authentication) and
+[Endpoint authentication](/operate/security#endpoint-authentication).
 
 ### How do I set up credentials for an integration node?
 
-Call the `list_integrations` MCP tool — bare for the status of every
-integration, with a `name` for field detail and the suggested environment
-variables. Values never transit MCP; wiring uses `${VAR}` placeholders. See
-[its reference entry](/connect/mcp/http/tools#list_integrations).
+A node that reaches an outside service names a connection in its config
+(`"connection": "<name>"`), and you, your home team or your workspace add a
+connection of its type by that name in Settings > Agent Connections; see
+[Agent Connections](/concepts/how-agents-run#agent-connections). Over
+MCP, call the `describe_component` function with the node's name: its
+`credentials` field gives the type's standard name (`connectionName`), whether
+that name finds a connection for you, and where to add one. `list_components`
+lists such a node only once that name finds an active connection. These
+functions return no secret values, and nothing fills a `${...}` placeholder in a pipeline. See
+[Tools](/connect/mcp/http/tools#the-execute-tools).
 
 ### Why are my replayed traces empty?
 
-The run started with `pipelineTraceLevel: 'none'` — chapters and console
-output survive, traces don't. Start with `summary` (or `full` when
+The run started with `pipelineTraceLevel: 'none'`, and no request in it asked
+for a level of its own: chapters and console output survive, traces don't.
+Start with `summary` (or `full` when
 debugging). See [run logs](/clients/python/logs) and the
-[MCP replay tools](/connect/mcp/http/tools#replay-past-runs).
+MCP run-log functions (`log.chapters`, `log.read`, `log_traces` and `log_trace`, in the
+`watching` group on [Tools](/connect/mcp/http/tools#functions)).
 
 ### How long are run logs kept?
 
-7 days for dev runs, 30 days for deployments, on a bounded log ring —
-evicted earlier under storage pressure. See [run logs](/clients/python/logs).
+30 days for every run, on a bounded log ring, evicted earlier under storage
+pressure. See [run logs](/clients/python/logs).
 
 ### My pipeline stopped by itself after ~15 minutes.
 
-That's the idle TTL — the VS Code default is 900 seconds. Pass `ttl: 0`
+That's the idle TTL; the VS Code default is 900 seconds. Pass `ttl: 0`
 ("run forever") for long-lived pipelines and terminate them yourself. See
 [VS Code usage](/clients/vscode/usage) and
 [Running Pipelines](/clients/python/pipelines).
@@ -109,7 +121,7 @@ That's the idle TTL — the VS Code default is 900 seconds. Pass `ttl: 0`
 ### My agent pipeline won't start.
 
 Agent helpers wire via `control` connections, and each agent node has
-requirements — `agent_rocketride` needs exactly one LLM and one memory node.
+requirements: `agent_rocketride` needs exactly one LLM and one memory node.
 See [Troubleshooting](/support/troubleshooting) and
 [Agents & Tools](/concepts/agents-tools-skills).
 
@@ -126,4 +138,4 @@ read the result's `result_types` to see which key carries which lane. See
 [Troubleshooting](/support/troubleshooting).
 
 Didn't find your problem? [Troubleshooting](/support/troubleshooting) covers
-errors in depth — and the channels at the top of this page are watched.
+errors in depth, and the channels at the top of this page are watched.

@@ -258,7 +258,7 @@ function formatIdleDuration(seconds: number): string {
 }
 
 /** Tile captions, shared by the live report card and the dead-zone ghost. */
-const TILE_LABELS = ['Completions', 'Data processed', 'Tokens charged', 'Peak GPU', 'Avg / completion', 'Longest idle'];
+const TILE_LABELS = ['Completions', 'Data processed', 'Tokens charged', 'Avg / completion', 'Longest idle'];
 
 // =============================================================================
 // COMPONENT
@@ -269,10 +269,13 @@ const TILE_LABELS = ['Completions', 'Data processed', 'Tokens charged', 'Peak GP
  * completions, and idle gaps.
  */
 export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapter, position, onOpenTrace, onJumpToRun, componentNames }) => {
-	// Whether THIS run recorded traces: the chapter carries its trace level
-	// (null/'none' = tracing was OFF; absent = pre-stamp legacy chapter, so
-	// keep the generic wording rather than accusing the user).
-	const traceOff = chapter != null && 'traceLevel' in chapter && (chapter.traceLevel == null || chapter.traceLevel === 'none');
+	// Whether THIS run recorded traces: the chapter carries its trace level as
+	// the caller wrote it, and the server reads it in any case. On: an empty
+	// list means nothing recorded. Any other word, or null, = tracing was OFF;
+	// absent = pre-stamp legacy chapter, so keep the generic wording rather
+	// than accusing the user.
+	const traceOn = ['metadata', 'summary', 'full'].includes(String(chapter?.traceLevel).toLowerCase());
+	const traceOff = chapter != null && 'traceLevel' in chapter && !traceOn;
 	// --- Trailing-median deviation (run duration vs recent completed runs) ---
 	const deviation = useMemo(() => {
 		if (!chapter || !chapters) return null;
@@ -347,7 +350,6 @@ export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapt
 	const failed = status.failedCount ?? 0;
 	const data = formatBytes(status.completedSize ?? 0);
 	const tokensTotal = status.tokens?.total ?? 0;
-	const peakGpuMb = status.metrics?.peak_gpu_memory_mb ?? 0;
 	const completionSeconds = status.completionSeconds ?? 0;
 	const avgCompletion = completions > 0 && completionSeconds > 0 ? completionSeconds / completions : null;
 	const slowest = status.slowestDocs ?? [];
@@ -380,15 +382,6 @@ export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapt
 					label="Data processed"
 				/>
 				<MiniCard value={Math.round(tokensTotal).toLocaleString()} label="Tokens charged" />
-				<MiniCard
-					value={
-						<span style={styles.valueRow}>
-							{peakGpuMb >= 1024 ? (peakGpuMb / 1024).toFixed(1) : Math.round(peakGpuMb)}{' '}
-							<span style={styles.valueUnit}>{peakGpuMb >= 1024 ? 'GB' : 'MB'}</span>
-						</span>
-					}
-					label="Peak GPU"
-				/>
 				<MiniCard
 					value={
 						<span style={styles.valueRow}>
@@ -425,7 +418,7 @@ export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapt
 						Where the time went <span style={styles.sectionHint}>(this run)</span>
 					</div>
 					{componentRows.length === 0 ? (
-						<div style={styles.emptyHint}>{traceOff ? 'Pipeline tracing is not enabled for this run. Set the Trace level to record component stats.' : 'No component timing recorded. Component stats require pipeline tracing.'}</div>
+						<div style={styles.emptyHint}>{traceOff ? 'Pipeline tracing is not enabled for this run. Set the Trace level to record component stats.' : `No component timing recorded.${traceOn ? '' : ' Component stats require pipeline tracing.'}`}</div>
 					) : (
 						componentRows.map((row) => (
 							<div
@@ -447,7 +440,7 @@ export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapt
 						Slowest completions
 					</div>
 					{slowest.length === 0 ? (
-						<div style={styles.emptyHint}>{traceOff ? 'Pipeline tracing is not enabled for this run.' : `No completions recorded yet${componentRows.length === 0 ? ' (requires pipeline tracing)' : ''}.`}</div>
+						<div style={styles.emptyHint}>{traceOff ? 'Pipeline tracing is not enabled for this run.' : `No completions recorded yet${componentRows.length === 0 && !traceOn ? ' (requires pipeline tracing)' : ''}.`}</div>
 					) : (
 						slowest.map((doc) => {
 							const clickable = onOpenTrace && doc.beginSeq != null;

@@ -24,7 +24,7 @@
 """
 scraper_beautifulsoup instance.
 
-Tool variant (``scraper_beautifulsoup://``) exposes four agent tools:
+Tool variant (``rocketride.scraper_beautifulsoup://``) exposes four agent tools:
 
 * ``fetch_page``  — a page as clean markdown, plain text, raw HTML, or its links;
 * ``extract``     — repeated items from a page via CSS selectors;
@@ -32,7 +32,10 @@ Tool variant (``scraper_beautifulsoup://``) exposes four agent tools:
 * ``fetch_json``  — a JSON API response, optionally mapped to items.
 
 Every request goes through the guarded fetcher (public hosts only, redirects
-re-validated, size cap, pacing, optional allow-list).
+re-validated, size cap, pacing, optional allow-list), built from the call's
+settings: the network fields, ``maxBodyChars`` and ``maxToolChars`` are
+per-call parameters that an agent cannot set. The URL allow-list is the
+node's configuration, held by the control, so a call cannot widen it.
 
 Source variant: ``renderObject`` delegates to
 :meth:`IEndpoint.renderSourceObject` (the engine's DIRECT pipeline mode).
@@ -43,15 +46,16 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
-from ai.common.utils import int_arg, normalize_tool_input, register_debugger_thread
+from ai.common.utils import config_int, int_arg, normalize_tool_input, register_debugger_thread
 from rocketlib import IInstanceBase, tool_function
 
 if TYPE_CHECKING:
     # Annotation-only: keeps minimal test stubs of ``rocketlib`` importable.
     from rocketlib import Entry
 
-from .IGlobal import IGlobal
+from .IGlobal import DEFAULT_MAX_BODY_CHARS, DEFAULT_MAX_TOOL_CHARS, MAX_TOOL_CHARS, MIN_TOOL_CHARS, IGlobal
 from .scrape_extract import (
+    MAX_LINKS,
     extract_html_items,
     extract_json_items,
     get_path,
@@ -134,13 +138,13 @@ class IInstance(IInstanceBase):
     # -- source variant ---------------------------------------------------
 
     def renderObject(self, object: Entry):
-        """Deliver one configured source for the ``scraper_beautifulsoup_source://`` variant.
+        """Deliver one configured source for the ``rocketride.scraper_beautifulsoup_source://`` variant.
 
         The tool variant never receives ``renderObject`` (it is only invoked on
         pipeline-source pipes), but guard anyway so a non-source endpoint falls
         through to the engine default.
         """
-        register_debugger_thread('scraper_beautifulsoup')
+        register_debugger_thread()
         render = getattr(self.IEndpoint, 'renderSourceObject', None)
         if render is None:
             return
@@ -149,9 +153,16 @@ class IInstance(IInstanceBase):
 
     # -- tools --------------------------------------------------------------
 
+    def _max_body_chars(self) -> int:
+        """The call's ``maxBodyChars``: feed item bodies are trimmed to it."""
+        return config_int(self.settings, 'maxBodyChars', DEFAULT_MAX_BODY_CHARS, min_value=200)
+
     def _max_chars(self, args: Dict[str, Any]) -> int:
-        """The agent's ``max_chars``, bounded by the operator's ``maxToolChars`` ceiling."""
-        ceiling = self.IGlobal.max_tool_chars
+        """The agent's ``max_chars``, bounded by the call's ``maxToolChars`` ceiling."""
+        # Ceiling on the characters one tool call returns; the agent's max_chars can only lower it.
+        ceiling = config_int(
+            self.settings, 'maxToolChars', DEFAULT_MAX_TOOL_CHARS, min_value=MIN_TOOL_CHARS, max_value=MAX_TOOL_CHARS
+        )
         return int_arg(
             args, 'max_chars', default=min(DEFAULT_MAX_CHARS, ceiling), lo=1, hi=ceiling, tool_name='scraper'
         )
@@ -159,9 +170,8 @@ class IInstance(IInstanceBase):
     def _fetch(self, url: Any, **kwargs):
         if not isinstance(url, str) or not url.strip():
             raise ValueError('`url` is required')
-        fetcher = self.IGlobal.fetcher
-        if fetcher is None:
-            raise RuntimeError('scraper_beautifulsoup: node is not initialised')
+        # Raises RuntimeError when the control is not initialised, ValueError for a bad allow-list
+        fetcher = self.IGlobal.fetcher(self.settings)
         try:
             return fetcher.fetch(url.strip(), **kwargs)
         except FetchError as e:
@@ -219,8 +229,10 @@ class IInstance(IInstanceBase):
         out: Dict[str, Any] = {'url': result.url, 'status': result.status, 'truncated': result.truncated}
 
         if fmt == 'links':
-            links, cut = _fit_items(page_links(result.content, result.url), max_chars)
-            out.update(links=links, truncated=result.truncated or cut)
+            # One link past the extractor's limit shows whether it dropped any.
+            found = page_links(result.content, result.url, MAX_LINKS + 1, encoding=result.charset)
+            links, cut = _fit_items(found[:MAX_LINKS], max_chars)
+            out.update(links=links, truncated=result.truncated or cut or len(found) > MAX_LINKS)
             return out
         if fmt == 'html':
             content, clipped = _clip(result.text(), max_chars)
@@ -229,16 +241,19 @@ class IInstance(IInstanceBase):
 
         selector = args.get('selector') or None
         view = (
-            page_to_text(result.content, selector)
+            page_to_text(result.content, selector, encoding=result.charset)
             if fmt == 'text'
-            else page_to_markdown(result.content, result.url, selector)
+            else page_to_markdown(result.content, result.url, selector, encoding=result.charset)
         )
+        # A page's <title> and description meta can be as long as its body: each gets the same bound.
+        title, title_clipped = _clip(view['title'] or '', max_chars)
+        description, description_clipped = _clip(view['description'] or '', max_chars)
         content, clipped = _clip(view['content'], max_chars)
         out.update(
-            title=view['title'] or '',
-            description=view['description'] or '',
+            title=title,
+            description=description,
             content=content,
-            truncated=result.truncated or clipped,
+            truncated=result.truncated or clipped or title_clipped or description_clipped,
         )
         return out
 
@@ -282,7 +297,9 @@ class IInstance(IInstanceBase):
         limit = int_arg(args, 'limit', default=DEFAULT_LIMIT, lo=1, hi=MAX_ITEMS, tool_name='scraper')
         max_chars = self._max_chars(args)
         result = self._fetch_page(args.get('url'))
-        items = extract_html_items(result.content, result.url, str(args.get('item_selector') or ''), fields)
+        items = extract_html_items(
+            result.content, result.url, str(args.get('item_selector') or ''), fields, encoding=result.charset
+        )
         items, cut = _fit_items(items[:limit], max_chars)
         return {'url': result.url, 'items': items, 'truncated': cut or result.truncated}
 
@@ -313,6 +330,7 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='scraper')
         limit = int_arg(args, 'limit', default=DEFAULT_LIMIT, lo=1, hi=MAX_ITEMS, tool_name='scraper')
         max_chars = self._max_chars(args)
+        max_body_chars = self._max_body_chars()
         result = self._fetch(args.get('url'))
         try:
             raw_items = parse_feed(result.content, result.url)
@@ -327,7 +345,8 @@ class IInstance(IInstanceBase):
                 base_url=result.url,
                 fetched_at='',
                 extra={},
-                max_body_chars=self.IGlobal.max_body_chars,
+                max_body_chars=max_body_chars,
+                strip_html=False,
             )
             if row:
                 items.append({k: row[k] for k in ('title', 'url', 'author', 'published_at', 'body')})

@@ -14,11 +14,20 @@ let _cachedTokens: ThemeTokens = {} as ThemeTokens;
  * Works in any document context (main app, iframe, webview).
  */
 export function applyTheme(tokens: ThemeTokens): void {
-	_cachedTokens = { ...tokens };
 	const root = document.documentElement;
+	// A token only the previous theme sets would otherwise carry over into this one
+	for (const key of Object.keys(_cachedTokens)) {
+		if (!(key in tokens)) root.style.removeProperty(key);
+	}
+	_cachedTokens = { ...tokens };
 	for (const [key, value] of Object.entries(tokens)) {
 		root.style.setProperty(key, value);
 	}
+	// The palette's light or dark mode as an attribute, for stylesheets whose
+	// decorative art (wallpapers, avatar shading, confetti) differs by mode
+	const mode = String(tokens['--rr-palette-mode'] ?? '').trim();
+	if (mode === 'dark' || mode === 'light') root.setAttribute('data-rr-mode', mode);
+	else root.removeAttribute('data-rr-mode');
 }
 
 /**
@@ -31,7 +40,7 @@ export function readTheme(): ThemeTokens {
 
 /**
  * Fetch a theme JSON file from the server and apply it.
- * Returns the token object so callers can pass it to iframes or buildMuiTheme.
+ * Returns the token object so callers can pass it to iframes.
  * @param themeId  Theme file name without extension (e.g. 'rocketride-light')
  * @param basePath URL prefix where theme files are hosted (default: '/themes')
  */
@@ -58,4 +67,15 @@ export async function fetchAndApplyTheme(themeId: string, basePath = '/themes'):
 	_themeFetchCache.set(cacheKey, cloneTokens(tokens));
 	applyTheme(tokens);
 	return tokens;
+}
+
+/**
+ * The theme id for a plain light or dark choice: the Desktop's own Light and
+ * Dark controls pick between the two RocketRide themes.
+ *
+ * @param mode - 'light' or 'dark'.
+ * @returns The theme id to pass to the shell's theme switch.
+ */
+export function themeIdForMode(mode: 'dark' | 'light'): string {
+	return mode === 'dark' ? 'rocketride' : 'rocketride-light';
 }

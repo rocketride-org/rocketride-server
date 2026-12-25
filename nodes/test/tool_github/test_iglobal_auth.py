@@ -9,18 +9,23 @@ from unittest.mock import patch
 
 import pytest
 
-from ._stubs import scoped_stubs
+from ._fake_github import CONNECTION_TOKEN, connection_server
+from ._stubs import conn_config, scoped_stubs
 
 
 def _make_global(IGlobal):
+    """An IGlobal on the stored config and the connection the enclosing ``scoped_stubs`` bound."""
     glb = IGlobal()
-    glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
-    glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig={})
+    glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
+    # ``server`` is a property of the engine's base class: the node's own class, imported
+    # afresh inside this scoped_stubs, shadows it with the connection the test bound
+    IGlobal.server = connection_server()
     return glb
 
 
 def _app_config(rsa_private_key_pem, **overrides):
-    cfg = {'authType': 'app', 'appId': '123', 'privateKey': rsa_private_key_pem, 'installationId': '456'}
+    """A connection in the GitHub App mode, with an installation ID; ``overrides`` replace its fields."""
+    cfg = {'credentialMode': 'app', 'appId': '123', 'privateKey': rsa_private_key_pem, 'installationId': '456'}
     cfg.update(overrides)
     return cfg
 
@@ -30,42 +35,69 @@ def _app_config(rsa_private_key_pem, **overrides):
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_pat_default_missing_token_raises():
-    with scoped_stubs({'token': ''}):
+def test_begin_global_fetches_its_connections_token_once():
+    """The node takes its token from its GitHub connection, fetched once at start."""
+    with scoped_stubs({}):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match='token is required'):
+        server = connection_server()
+        with patch.object(IGlobal, 'server', server):
             glb.beginGlobal()
+            assert glb.get_token('acme/app') == CONNECTION_TOKEN
+            assert glb.get_token('acme/other') == CONNECTION_TOKEN
+        assert server.fetches == ['github']
+        assert glb.auth_type_for() == 'pat'
+        assert glb.secrets() == (CONNECTION_TOKEN,)
 
 
-def test_begin_global_pat_valid():
-    with scoped_stubs({'token': 'ghp_abc'}):
+def test_begin_global_without_a_connection_fails_at_start():
+    """The server's refusal (no connection chosen) stops the start."""
+    from rocketlib.testing.credentials import CredentialRefused, StandInServer
+
+    with scoped_stubs({}):
+        from tool_github.IGlobal import IGlobal
+
+        glb = _make_global(IGlobal)
+        with patch.object(IGlobal, 'server', StandInServer({})):
+            with pytest.raises(CredentialRefused):
+                glb.beginGlobal()
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
+    for path in source.glob('*.py'):
+        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
+
+
+def test_end_global_forgets_the_connections_token():
+    with scoped_stubs({}):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
         glb.beginGlobal()
-        assert glb.auth_type == 'pat'
-        assert glb.token == 'ghp_abc'
+        glb.endGlobal()
+        assert glb.secrets() == ()
 
 
-@pytest.mark.parametrize('auth_type', ['App', 'github_app', 'PAT', 'oauth'])
-def test_begin_global_unknown_auth_type_raises(rsa_private_key_pem, auth_type):
-    cfg = _app_config(rsa_private_key_pem, authType=auth_type, token='ghp_abc')
-    with scoped_stubs(cfg):
+def test_begin_global_app_missing_id_raises(rsa_private_key_pem):
+    """A connection holding the App's key without its ID names the field it lacks."""
+    with scoped_stubs(_app_config(rsa_private_key_pem, appId='')):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match=f'unknown authType {auth_type!r}; expected "pat" or "app"'):
+        with pytest.raises(ValueError, match='tool_github: App ID required for GitHub App auth'):
             glb.beginGlobal()
 
 
-def test_begin_global_app_missing_fields_raises():
-    with scoped_stubs({'authType': 'app', 'appId': '', 'privateKey': '', 'installationId': ''}):
+def test_begin_global_app_missing_key_raises(rsa_private_key_pem):
+    with scoped_stubs(_app_config(rsa_private_key_pem, privateKey='')):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match='App ID, private key required'):
+        with pytest.raises(ValueError, match='private key required for GitHub App auth'):
             glb.beginGlobal()
 
 
@@ -94,7 +126,7 @@ def test_begin_global_app_accepts_uploaded_pem_data_url(rsa_private_key_pem):
 
         glb = _make_global(IGlobal)
         glb.beginGlobal()
-        assert glb.private_key_pem == rsa_private_key_pem
+        assert glb._credential.private_key_pem == rsa_private_key_pem
 
 
 def test_begin_global_app_accepts_pasted_pem_text(rsa_private_key_pem):
@@ -103,7 +135,7 @@ def test_begin_global_app_accepts_pasted_pem_text(rsa_private_key_pem):
 
         glb = _make_global(IGlobal)
         glb.beginGlobal()
-        assert glb.private_key_pem == rsa_private_key_pem.strip()
+        assert glb._credential.private_key_pem == rsa_private_key_pem.strip()
 
 
 @pytest.mark.parametrize(
@@ -124,15 +156,31 @@ def test_begin_global_app_corrupt_pem_upload_raises(rsa_private_key_pem, upload)
 
 
 @pytest.mark.parametrize(
-    'installation_id', ['../x', '12 34', '１２３', 'https://github.com/settings/installations/456']
+    'installation_id', ['../x', '12 34', '１２３', 'https://github.com/settings/installations/456', '0', '000', ' 0 ']
 )
-def test_begin_global_app_non_numeric_installation_id_raises(rsa_private_key_pem, installation_id):
+def test_begin_global_app_installation_id_the_node_refuses_raises(rsa_private_key_pem, installation_id):
+    """The connection's field: refused at start, before any request; the connection screen's pattern refuses it at save."""
     with scoped_stubs(_app_config(rsa_private_key_pem, installationId=installation_id)):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match='installation ID must be numeric'):
-            glb.beginGlobal()
+        with patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint:
+            with pytest.raises(ValueError, match='installation ID must be (numeric|greater than zero)'):
+                glb.beginGlobal()
+        mock_mint.assert_not_called()
+
+
+@pytest.mark.parametrize('app_id', ['0', '000', '-1', '+0', ' 0 '])
+def test_begin_global_app_id_of_zero_or_less_raises(rsa_private_key_pem, app_id):
+    """The connection's field: refused at start, before any request; the connection screen's pattern refuses it at save."""
+    with scoped_stubs(_app_config(rsa_private_key_pem, appId=app_id)):
+        from tool_github.IGlobal import IGlobal
+
+        glb = _make_global(IGlobal)
+        with patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint:
+            with pytest.raises(ValueError, match='numeric App ID must be greater than zero'):
+                glb.beginGlobal()
+        mock_mint.assert_not_called()
 
 
 def test_begin_global_app_valid_does_not_call_network(rsa_private_key_pem):
@@ -143,80 +191,37 @@ def test_begin_global_app_valid_does_not_call_network(rsa_private_key_pem):
         with patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint:
             glb.beginGlobal()
         mock_mint.assert_not_called()
-        assert glb.auth_type == 'app'
-        assert glb.app_id == '123'
-        assert glb.installation_id == '456'
+        assert glb.auth_type_for() == 'app'
+        assert glb._credential.app_id == '123'
+        assert glb._credential.installation_id == '456'
         # Nothing minted yet: the only secrets are the key as decoded and as configured.
-        assert set(glb.secrets()) == {glb.private_key_pem, rsa_private_key_pem}
+        assert set(glb.secrets()) == {glb._credential.private_key_pem, rsa_private_key_pem}
 
 
 # ---------------------------------------------------------------------------
-# validateConfig: warns with the same message beginGlobal raises, never raises
+# validateConfig: the package validator runs the option readers at save time
 # ---------------------------------------------------------------------------
 
 
 def _validate_warnings(cfg) -> list[str]:
+    """The warnings ``IValidator.validateConfig`` emits for ``cfg``; schema errors raise."""
     with scoped_stubs(cfg):
-        from tool_github.IGlobal import IGlobal, warning
+        from rocketlib import warning
+        from tool_github.IValidator import IValidator
 
-        glb = _make_global(IGlobal)
-        glb.validateConfig()
+        validator = _make_global(IValidator)
+        validator.validateConfig()
         return [call.args[0] for call in warning.call_args_list]
 
 
-def test_validate_config_warns_on_missing_pat():
-    assert _validate_warnings({'token': ''}) == ['tool_github: token is required']
-
-
-def test_validate_config_warns_on_unknown_auth_type():
-    warnings = _validate_warnings({'authType': 'App', 'token': 'ghp_abc'})
-    assert warnings == ['tool_github: unknown authType \'App\'; expected "pat" or "app"']
-
-
-def test_validate_config_warns_on_missing_app_fields():
-    warnings = _validate_warnings({'authType': 'app'})
-    assert warnings == ['tool_github: App ID, private key required for GitHub App auth']
-
-
-def test_validate_config_warns_on_malformed_key(rsa_private_key_pem):
-    warnings = _validate_warnings(_app_config(rsa_private_key_pem, privateKey='not a pem'))
-    assert len(warnings) == 1
-    assert warnings[0].startswith('tool_github: invalid GitHub App private key')
-
-
-def test_validate_config_warns_on_corrupt_key_upload(rsa_private_key_pem):
-    warnings = _validate_warnings(
-        _app_config(rsa_private_key_pem, privateKey='data:application/x-pem-file;base64,QUJDRA')
-    )
-    assert len(warnings) == 1
-    assert warnings[0].startswith('tool_github: invalid GitHub App private key upload')
-
-
-def test_validate_config_warns_on_non_numeric_installation_id(rsa_private_key_pem):
-    warnings = _validate_warnings(_app_config(rsa_private_key_pem, installationId='../x'))
-    assert warnings == ['tool_github: installation ID must be numeric for GitHub App auth']
-
-
-def test_validate_config_no_warning_on_valid_app_config(rsa_private_key_pem):
-    assert _validate_warnings(_app_config(rsa_private_key_pem)) == []
-
-
-def test_validate_config_no_warning_on_valid_pat_config():
-    assert _validate_warnings({'token': 'ghp_abc'}) == []
+def test_validate_config_checks_no_credential():
+    """The credential is the connection's, which only a start fetches: saving asks nothing of it."""
+    assert _validate_warnings({}) == []
 
 
 # ---------------------------------------------------------------------------
 # get_token: caching + refresh
 # ---------------------------------------------------------------------------
-
-
-def test_get_token_pat_passthrough():
-    with scoped_stubs({'token': 'ghp_abc'}):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        glb.beginGlobal()
-        assert glb.get_token() == 'ghp_abc'
 
 
 def test_get_token_caches_and_refreshes(rsa_private_key_pem):
@@ -251,7 +256,8 @@ def test_get_token_caches_and_refreshes(rsa_private_key_pem):
 
 def test_get_token_keeps_cached_token_when_early_refresh_fails(rsa_private_key_pem):
     with scoped_stubs(_app_config(rsa_private_key_pem)):
-        from tool_github.IGlobal import IGlobal, warning
+        from rocketlib import warning
+        from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
         glb.beginGlobal()
@@ -281,7 +287,8 @@ def test_get_token_keeps_cached_token_when_early_refresh_fails(rsa_private_key_p
 
 def test_get_token_does_not_retry_refresh_within_backoff_window(rsa_private_key_pem):
     with scoped_stubs(_app_config(rsa_private_key_pem)):
-        from tool_github.IGlobal import IGlobal, warning
+        from rocketlib import warning
+        from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
         glb.beginGlobal()

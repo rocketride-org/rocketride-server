@@ -46,16 +46,15 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 
 | Module | Description | Commands |
 | ------ | ----------- | -------- |
-| `ai` | AI/ML modules | build, clean, test |
+| `ai` | AI/ML modules | build, clean, test, test-full |
 | `aparavi-ui` | Aparavi AQL chat application | build, clean, dev |
 | `builder` | Build system maintenance | inject, update |
-| `chat-ui` | Chat web interface | build, clean, dev |
 | `check-externals` | 3rd-party interface contract test framework | run, test |
 | `client-mcp` | MCP Protocol client | build, clean, test |
-| `client-python` | Python SDK | build, clean, test |
-| `client-typescript` | TypeScript/JavaScript SDK | build, check, clean, freeze, regen, test |
+| `client-python` | Python SDK | build, clean, test, test-full |
+| `client-typescript` | TypeScript/JavaScript SDK | build, check, clean, freeze, regen, test, test-full |
 | `docs` | Documentation site | build, check, clean, dev, export, serve, test |
-| `dropper-ui` | File drop web interface | build, clean, dev |
+| `engine` | C++ engine and C++ nodes: compiled, or downloaded when the same C++ sources were built before | build, test, publish, signature |
 | `events-ui` | Event monitor application | build, clean, dev |
 | `explorer-ui` | File explorer application | build, clean |
 | `hash` | C++ filter fingerprinting document content, for deduplication | build |
@@ -67,10 +66,11 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `monitor-ui` | Server monitor web interface | build, clean |
 | `nodes` | Pipeline nodes | build, clean, test, test-contracts, test-full |
 | `parse` | C++ and Java filter extracting content from documents (Tika) | build |
+| `playground-ui` | Playground: one front end for every agent (app + dev tool) | build, clean, dev, test |
 | `profiler-ui` | cProfile process profiler | build, clean |
-| `rocket-ui` | Data toolchain interface application | build, clean, dev |
-| `server` | C++ engine (downloads pre-built first, or compile from source) | build, compile, clean, test, build-all, clean-all, configure-cmake, dev, package, run, setup-test-deps |
-| `shared` | RocketRide shared source library | check-gallery-tokens, gen-gallery-tokens, test |
+| `rocket-ui` | Data toolchain interface application | build, clean, dev, test, test-full |
+| `server` | Server distribution, built around the engine: rocketlib, pip, the ai modules, the nodes, the shell and the clients | build, compile, clean, test, build-all, clean-all, configure-cmake, dev, package, run, setup-test-deps |
+| `shared` | RocketRide shared source library | check-agent-files, check-gallery-tokens, gen-agent-files, gen-gallery-tokens, test |
 | `shell` | Shell platform (host + frozen API surface) | build, check, clean, dev, freeze, regen, regen-derived, test |
 | `sql-ui` | SQL Explorer application | build, clean, dev |
 | `test-ui` | Test UI application | build, clean, dev |
@@ -85,7 +85,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 ./builder build
 ./builder server:build
 ./builder client-typescript:build client-python:build client-mcp:build
-./builder chat-ui:build dropper-ui:build
+./builder playground-ui:build sql-ui:build
 ./builder vscode:build
 ./builder clean
 ./builder server:clean nodes:clean
@@ -101,8 +101,9 @@ build action, for a change-build-test cycle on one node:
 ./builder hash:build
 ```
 
-It takes the engine the same way `server:build` does — a prebuilt download when
-the local `packages/server` sources match a release, a source compile otherwise —
+It takes the engine the same way `server:build` does — a download when the
+engine cache holds one built from the same C++ sources, a source compile
+otherwise (see [The engine: compiled or downloaded](#the-engine-compiled-or-downloaded)) —
 and links the node against the engine in `dist/server`, never a build tree.
 
 A node also links the native packages the engine was built with. It has no
@@ -117,6 +118,92 @@ Changing anything under `packages/server` gives the engine a new build hash, and
 since a node's library records the engine it was built against, every node
 rebuilds with it. The reverse is not true: changing one node rebuilds that node
 only.
+
+#### A node module must match the engine that loads it
+
+A C++ node's classes derive from the engine's and read their members by
+offset, so a module built against one engine and loaded by another would read
+the wrong bytes. Every module that `rocketride_add_node` builds exports the
+class-layout stamp of the engine headers it was compiled with
+(`rocketrideNodeAbi`), and the engine checks it before the module's
+`initializeNode` runs. A separately built or third-party module must be
+rebuilt against the engine it loads into, with `rocketride_add_node`: a
+hand-rolled CMake project exports no stamp, and is refused like a stale one.
+
+A refused module is logged at the `Always` level, and the lookup that wanted it
+fails with the same text instead of a bare factory-not-found:
+
+```text
+The node module <dist>/nodes/my_node/libmy_node.so for 'my_node' was built against another engine's class layout (its stamp <module stamp>, this engine's <engine stamp>); it is refused. Rebuild it against this engine
+The node module <dist>/nodes/my_node/libmy_node.so for 'my_node' exports no rocketrideNodeAbi: it was built before the engine checked node layouts, against an unknown one; it is refused. Rebuild it against this engine
+```
+
+### The engine: compiled or downloaded
+
+`engine:*` is the C++ side alone: the engine, the C++ node libraries, and the
+runtime the engine starts with (the Python runtime of the vcpkg tree, the JRE
+and jars, the compiler's runtime libraries). `server:build` calls it first and
+then builds the distribution around it — rocketlib (`packages/rocketlib`), pip,
+the ai modules, the Python nodes, the shell and the clients — from the checkout,
+whether the engine was compiled or downloaded.
+
+```bash
+./builder engine:signature   # the signature of this checkout's C++ sources
+./builder engine:build       # the engine and the C++ nodes: downloaded, or compiled
+./builder engine:test        # build, pack the bundle, run the engine's C++ and Java suites
+```
+
+`engine:build` decides by one **signature**, a hash over what the C++ build is
+made from and nothing else:
+
+- `packages/server/engine`, `engine-core`, `engine-lib`, `engine-mod` and
+  `cmake`, their `test` trees included (a cached engine is taken as tested, so
+  an edit to a test alone has to be another signature); `CMakeLists.txt` and
+  `vcpkg.json`
+- the vcpkg version, `packages/java`, and the Java release the root
+  `package.json` pins (`java.jdkVersion`, one Eclipse Temurin release in full,
+  such as `17.0.21.1+2`), which the JDK and the bundle's JRE are downloaded by,
+  from that release on GitHub
+- the folder of every node under the node sources that has a
+  `CMakeLists.txt` (found by that file, not listed anywhere), but for its
+  `README.md`: `nodes:docs-generate` rewrites the READMEs during a build on
+  `main`, `stage` and `develop`, and no library is compiled from one
+
+Python is no part of it, so a change to rocketlib, `packages/ai` or a Python
+node keeps the signature. With the signature in hand:
+
+1. `dist/server` already holds an engine of this signature: nothing to do.
+2. The `engine-cache` release holds a bundle named for it
+   (`rocketride-engine-<first 16 hex>-<platform>`): downloaded and unpacked.
+3. Otherwise the engine and the C++ nodes are compiled.
+
+`--force` compiles whatever is there, `--nodownload` skips step 2, and a
+`--cmake-config` other than `Release` always compiles (the cache holds Release
+engines only).
+
+`engine:test` packs the bundle first, from the list of files the compile steps
+registered, so nothing a build adds to `dist/server` afterwards is in it. It
+then stages what the test binaries need around the engine (`engtest` and
+`nodetest` build pipelines, which import rocketlib, the ai modules and the nodes:
+the `server:build` steps), compiles the three in one build and runs the engine's
+five suites: `aptest`, `engtest` and `nodetest` (C++), then the Java tests of the
+engine's jars (`engine:run-javatest`) and of the parse node's jar
+(`engine:run-parsetest`). `server:test` runs them through `engine:test` and runs
+none of them itself. A bundle that passes is
+moved to `dist/artifacts/engine`, where the one that passed before stays until
+then. An engine that came from the cache is not tested again: only bundles that
+passed are published. Neither is one that already passed here at this
+signature.
+
+A pass is recorded, and a bundle released, only by a run of `engine:test` in
+which all five suites ran whole and passed, for the bundle that run packed. A run
+with `--catch` runs the tests it names and records nothing; `engine:mark-tested`
+asked for by itself is refused. `engine:publish` publishes only the bundle of
+the engine in `dist/server`, and only when that engine passed.
+
+In CI the build job uploads each bundle that passed, and the `engine-cache` job
+of `ci.yml` publishes them. `engine:publish` does the same from a machine with
+`gh` signed in and write access to the releases.
 
 ### Build output layout
 
@@ -151,7 +238,6 @@ only.
 ./builder build --sequential                # Run modules sequentially
 ./builder build --autoinstall               # Install missing tools automatically
 ./builder build --arch=arm                  # Target architecture (macOS cross-compile)
-./builder build --suffix=cpp-nodes          # Take the server from the server-v<version>-cpp-nodes release
 
 # Show help
 ./builder --help
@@ -195,6 +281,11 @@ engine, its test programs (`aptest`, `engtest`, `nodetest`) and the C++ nodes.
 A `Sanitize` engine is for tests only: never deploy it, and never run untrusted
 pipelines on it.
 
+A `Sanitize` build does not check `container-overflow` (a read of the unused
+capacity of a `vector` or `deque`): the vcpkg libraries are built
+without ASan, so the C++ code here turns off the libc++ container annotations
+(`-D_LIBCPP_HAS_NO_ASAN`) to agree with them.
+
 A `Sanitize` build needs these variables in **every** call, the build call too
 (the build already runs the new engine, for example to set up pip). The report
 directory must exist and its path must be absolute:
@@ -203,7 +294,11 @@ directory must exist and its path must be absolute:
 mkdir -p "$PWD/sanitizer-reports"
 export ASAN_OPTIONS="halt_on_error=0:detect_leaks=0:log_path=$PWD/sanitizer-reports/report"
 export UBSAN_OPTIONS="halt_on_error=0:print_stacktrace=1:report_error_type=1:log_path=$PWD/sanitizer-reports/report"
-export ASAN_SYMBOLIZER_PATH=/usr/lib/llvm-18/bin/llvm-symbolizer
+if [ -x "$HOME/toolchains/llvm-18/bin/llvm-symbolizer" ]; then
+  export ASAN_SYMBOLIZER_PATH="$HOME/toolchains/llvm-18/bin/llvm-symbolizer"
+else
+  export ASAN_SYMBOLIZER_PATH=/usr/lib/llvm-18/bin/llvm-symbolizer
+fi
 export RR_SUBPROCESS_ENV="ASAN_* UBSAN_*"
 
 ./builder server:build --cmake-config=Sanitize --nodownload
@@ -219,14 +314,23 @@ node scripts/ci/sanitizer-report.mjs "$PWD/sanitizer-reports"
   prefix, and each process that reports writes all its reports to
   `<log_path>.<pid>`.
 - `ASAN_SYMBOLIZER_PATH`: the path to `llvm-symbolizer`, which adds file and
-  line to the reports. The apt `llvm-18` package puts no unversioned
-  `llvm-symbolizer` on `PATH`.
+  line to the reports. The LLVM release that `scripts/compiler-unix.sh`
+  downloads ships it; with a system clang the apt `llvm-18` package provides it
+  (it puts no unversioned `llvm-symbolizer` on `PATH`).
 - `RR_SUBPROCESS_ENV`: the engine runs each task in its own engine process and
   passes it only an allowlist of variables. A trailing `*` passes every variable
   with that prefix, so these processes keep the sanitizer options.
 - The exit code stays `0` after a report under `halt_on_error=0`.
   `node scripts/ci/sanitizer-report.mjs <dir>` counts and groups the reports in
   the directory and exits `1` when there is any.
+
+The C++ runtime follows the compiler. The apt `libc++abi` makes ASan report
+`alloc-dealloc-mismatch (operator new vs free)` each time an exception such as
+`std::range_error` is destroyed; the LLVM release does not. CI therefore builds
+without `--system-compiler`. The Sanitizers job runs on a runner with no usable
+system clang, so `scripts/compiler-unix.sh` downloads the release (checked against
+a pinned sha256) into `~/toolchains/llvm-18`, and the job fails if that directory
+is missing. On a machine whose system clang the build takes, expect these reports.
 
 CI runs this build and these tests in a separate job, on pull requests that
 change C++ files and carry the `ci:sanitize` label (add the label, then push),
@@ -237,27 +341,35 @@ and on manual runs. The job is not part of `CI OK` yet.
 ## Compiler toolchain (C++ engine)
 
 The engine builds with **clang 16–18 + libc++** (it doesn't compile with clang ≥ 19).
-`server:setup-tools` (run by `scripts/compiler-unix.sh`) provisions it on **Fedora,
+`engine:setup-tools` (run by `scripts/compiler-unix.sh`) provisions it on **Fedora,
 Ubuntu, and macOS**:
 
 - **macOS** — uses the system **Apple Clang** (Xcode Command Line Tools) as-is.
 - **Linux**:
-  1. if bare `clang` is 16–18 with a working libc++ **and** `ld.lld` (Crashpad links
-     with `-fuse-ld=lld`) → used as-is;
-  2. otherwise, by default, a **self-contained LLVM 18 toolchain** (latest 18.x
-     `clang+llvm` release, bundles its own libc++) is unpacked into
+  1. if bare `clang` is 16–18 with a working libc++, and the `ld.lld` and `llvm-ar`
+     it runs (`clang -print-prog-name=<tool>`) are from its own LLVM version
+     or a newer one (Crashpad and the engine library link with `-fuse-ld=lld`, and
+     those two tools read the LLVM bitcode of the embedded Python, which is built
+     with ThinLTO) → used as-is; otherwise the script says which is missing or
+     older and what to install;
+  2. otherwise, by default, a **self-contained LLVM 18 toolchain** (the pinned 18.1.8
+     `clang+llvm` release, checked against a sha256 in `scripts/compiler-unix.sh`;
+     bundles its own libc++) is unpacked into
      **`~/toolchains/llvm-18`** — **user-local, no root, system compiler untouched**.
      The builder points the build at it via `PATH`/`CC`/`CXX`/`LD_LIBRARY_PATH`.
 - **`dump_syms`** (crash-symbol generator) is fetched into `~/toolchains/bin`
-  (root-free) and added to the build `PATH`.
+  (root-free, checked against a pinned sha256) and added to the build `PATH`.
+- To move to another LLVM or `dump_syms` release, change the version and its
+  sha256 digests together in `scripts/compiler-unix.sh`: an archive with no
+  pinned digest is refused.
 
 ### `--autoinstall` vs `--autoinstall --system-compiler`
 
 Both install the non-compiler build dependencies via `apt`/`dnf` (needs root). They
 differ only in **where the C++ compiler goes**:
 
-- **`--autoinstall`** (default) — keeps clang **local**: uses the system clang if it's
-  already 16–18, else the `~/toolchains/llvm-18` toolchain. **Never touches the system
+- **`--autoinstall`** (default) — keeps clang **local**: uses the system clang if it
+  passes step 1 above, else the `~/toolchains/llvm-18` toolchain. **Never touches the system
   compiler.**
 - **`--autoinstall --system-compiler`** — installs a compatible clang **system-wide**
   via the package manager and repoints the default `clang++`:

@@ -28,6 +28,49 @@ namespace py = pybind11;
 
 //-------------------------------------------------------------------------
 /// @details
+///		The deepest nesting of dicts, lists and tuples the python to json
+///		converters accept. Deeper data, and data that contains itself,
+///		raises RecursionError instead of running the native stack out.
+///
+///		setJsonValue is bound by the stack: a level takes about 850 bytes
+///		in a release build, and a secondary thread gets 512 KiB on macOS.
+///		pyjson::dictToJson takes about a quarter of that per level, so it
+///		accepts what the json reader accepts when it parses (stackLimit)
+//-------------------------------------------------------------------------
+inline constexpr size_t SetJsonValueStackLimit = 256;
+inline constexpr size_t DictToJsonReaderLimit = 1000;
+
+inline void checkJsonDepth(size_t depth, size_t limit) noexcept(false) {
+    if (depth < limit) return;
+    PyErr_Format(PyExc_RecursionError,
+                 "The value is nested more than %d levels deep or contains "
+                 "itself",
+                 (int)limit);
+    throw py::error_already_set();
+}
+
+inline json::Value pyIntToJson(const py::handle &obj) noexcept(false) {
+    int overflow = 0;
+    const long long wide = PyLong_AsLongLongAndOverflow(obj.ptr(), &overflow);
+    if (overflow == 0) {
+        if (wide == -1 && PyErr_Occurred()) throw py::error_already_set();
+        return json::Value(static_cast<json::Int64>(wide));
+    }
+    if (overflow > 0) {
+        const unsigned long long uwide = PyLong_AsUnsignedLongLong(obj.ptr());
+        if (!PyErr_Occurred())
+            return json::Value(static_cast<json::UInt64>(uwide));
+        if (!PyErr_ExceptionMatches(PyExc_OverflowError))
+            throw py::error_already_set();
+        PyErr_Clear();
+    }
+    const double d = PyLong_AsDouble(obj.ptr());
+    if (d == -1.0 && PyErr_Occurred()) throw py::error_already_set();
+    return json::Value(d);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		This class helps manage the python<->json interface
 //-------------------------------------------------------------------------
 class pyjson {
@@ -50,8 +93,10 @@ public:
                 return py::int_(value.asUInt64());
             case json::ValueType::realValue:
                 return py::float_(value.asDouble());
-            case json::ValueType::stringValue:
-                return py::str(value.asString());
+            case json::ValueType::stringValue: {
+                auto s = value.asString();
+                return py::str(s.data(), s.size());
+            }
             case json::ValueType::booleanValue:
                 return py::bool_(value.asBool());
             case json::ValueType::arrayValue: {
@@ -68,7 +113,8 @@ public:
                 for (auto &objectKey : value.getMemberNames()) {
                     const json::Value &objectValue = value[objectKey];
                     py::object pyValue = jsonToDict(objectValue);
-                    pyDict[objectKey] = pyValue;
+                    pyDict[py::str(objectKey.data(), objectKey.size())] =
+                        pyValue;
                 }
                 return pyDict;
             }
@@ -84,6 +130,12 @@ public:
     ///		python dict
     //-----------------------------------------------------------------
     static json::Value dictToJson(const py::handle &obj) {
+        return dictToJsonDepth(obj, 0);
+    }
+
+private:
+    // dictToJson for a value nested depth levels deep
+    static json::Value dictToJsonDepth(const py::handle &obj, size_t depth) {
         if (obj.ptr() == nullptr || obj.is_none()) {
             json::Value value;
             return value;
@@ -93,8 +145,7 @@ public:
             return value;
         }
         if (py::isinstance<py::int_>(obj)) {
-            json::Value value{py::cast<int64_t>(obj)};
-            return value;
+            return pyIntToJson(obj);
         }
         if (py::isinstance<py::float_>(obj)) {
             json::Value value{py::cast<double>(obj)};
@@ -105,17 +156,19 @@ public:
             return value;
         }
         if (py::isinstance<py::tuple>(obj) || py::isinstance<py::list>(obj)) {
+            checkJsonDepth(depth, DictToJsonReaderLimit);
             json::Value value(json::arrayValue);
             for (const py::handle elem : obj) {
-                auto js = dictToJson(elem);
-                value.append(js);
+                value.append(dictToJsonDepth(elem, depth + 1));
             }
             return value;
         }
         if (py::isinstance<py::dict>(obj)) {
+            checkJsonDepth(depth, DictToJsonReaderLimit);
             json::Value value(json::objectValue);
             for (const py::handle key : obj) {
-                value[py::str(key).cast<std::string>()] = dictToJson(obj[key]);
+                value[py::str(key).cast<std::string>()] =
+                    dictToJsonDepth(obj[key], depth + 1);
             }
             return value;
         }
@@ -123,12 +176,12 @@ public:
         // Pydantic v2 model — call .model_dump() to get a plain dict
         if (py::hasattr(obj, "model_dump")) {
             py::dict d = obj.attr("model_dump")();
-            return dictToJson(d);
+            return dictToJsonDepth(d, depth + 1);
         }
         // Pydantic v1 model — call .dict() to get a plain dict
         if (py::hasattr(obj, "dict") && py::hasattr(obj, "__fields__")) {
             py::dict d = obj.attr("dict")();
-            return dictToJson(d);
+            return dictToJsonDepth(d, depth + 1);
         }
         // Any callable (function, method, builtin, partial, etc.) — not
         // serializable
@@ -143,8 +196,7 @@ public:
             py::object intVal = py::reinterpret_steal<py::object>(
                 PyNumber_Long(obj.ptr()));
             if (intVal.ptr() != nullptr) {
-                json::Value value{py::cast<int64_t>(intVal)};
-                return value;
+                return pyIntToJson(intVal);
             }
             PyErr_Clear();
             // Fall back to float
@@ -168,6 +220,7 @@ public:
             py::repr(obj).cast<std::string>());
     }
 
+public:
     //-----------------------------------------------------------------
     ///	@details
     ///		Static function to merge a python dict to a json struct.
@@ -191,7 +244,7 @@ public:
                         jObj[key].type() == json::ValueType::intValue ||
                         jObj[key].type() == json::ValueType::uintValue ||
                         jObj[key].type() == json::ValueType::realValue)) {
-                jObj[key] = py::cast<int64_t>(pyValue);
+                jObj[key] = pyIntToJson(pyValue);
 
             } else if (py::isinstance<py::float_>(pyValue) &&
                        (jObj[key].type() == json::ValueType::nullValue ||
@@ -201,7 +254,7 @@ public:
             } else if (py::isinstance<py::str>(pyValue) &&
                        (jObj[key].type() == json::ValueType::nullValue ||
                         jObj[key].type() == json::ValueType::stringValue)) {
-                jObj[key] = py::cast<std::string>(pyValue).c_str();
+                jObj[key] = Text{py::cast<std::string>(pyValue)};
 
             } else if (py::isinstance<py::dict>(pyValue) &&
                        (jObj[key].type() == json::ValueType::nullValue ||
@@ -218,7 +271,7 @@ public:
                 json::Value jsonArray{json::ValueType::arrayValue};
                 for (const py::handle &item : pyValue.cast<py::list>())
                     jsonArray.append(dictToJson(item));
-                jObj[key] = jsonArray;
+                jObj[key] = _mv(jsonArray);
 
             } else {
                 throw APERR(Ec::InvalidParam, "Invalid JSON update value");

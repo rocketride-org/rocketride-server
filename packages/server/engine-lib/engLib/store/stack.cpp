@@ -24,40 +24,6 @@
 #include <engLib/eng.h>
 
 namespace engine::store {
-Error IServiceEndpoint::buildBreakpoints() noexcept {
-    // Get the pipeline information
-    const auto &pipeline = config.pipeline.root();
-
-    // Determine if we have breakpoints specified
-    if (!pipeline.isMember("breakpoints")) return {};
-
-    // If there are no breakpoints, return empty
-    const auto &breakpoints = pipeline["breakpoints"];
-    if (!breakpoints.isArray()) return {};
-
-    // Add all the breakpoints
-    std::string any = "*";
-
-    for (const auto &bp : breakpoints) {
-        // Make sure it is valid
-        if (!bp.isMember("from") || !bp["from"].isString())
-            continue;  // skip invalid entries
-
-        // Get the breakpoint
-        std::string from = bp["from"].asString();
-        std::string to = bp.isMember("to") && bp["to"].isString()
-                             ? bp["to"].asString()
-                             : any;
-        std::string lane = bp.isMember("lane") && bp["lane"].isString()
-                               ? bp["lane"].asString()
-                               : any;
-
-        // Put it into the breakpoint list
-        debugger.taskBreakpointAdd(from, to, lane);
-    }
-
-    return {};
-}
 
 //-------------------------------------------------------------------------
 /// @details
@@ -139,7 +105,7 @@ ErrorOr<std::vector<int>> computeLifecycleOrder(
     // adj/edges are deduped so multiple lanes between the same pair count as a
     // single dependency (and so a node is emitted exactly once).
     std::vector<int> nodeOrder;
-    std::unordered_set<int> nodeSeen;
+    std::unordered_map<int, size_t> firstSeen;
     std::unordered_map<int, std::vector<int>> adj;
     std::set<std::pair<int, int>> edgeSeen;
     std::vector<std::pair<int, int>> edges;
@@ -147,7 +113,8 @@ ErrorOr<std::vector<int>> computeLifecycleOrder(
     // The source (-1) is the walk driver, not a walked node, so never record it
     auto seeNode = localfcn(int id) {
         if (id == SOURCE) return;
-        if (nodeSeen.insert(id).second) nodeOrder.push_back(id);
+        if (firstSeen.emplace(id, nodeOrder.size()).second)
+            nodeOrder.push_back(id);
     };
 
     for (const auto &conn : connections) {
@@ -194,37 +161,37 @@ ErrorOr<std::vector<int>> computeLifecycleOrder(
         inDegree[edge.second]++;
     }
 
-    std::vector<int> order;
-    std::unordered_set<int> emitted;
-    while (order.size() < reachable.size()) {
-        bool progressed = false;
-
-        // Emit the FIRST-SEEN node whose parents are all already emitted, then
-        // restart the scan. Scanning nodeOrder (not a hash set) is what makes
-        // the output deterministic for a given input.
-        for (int node : nodeOrder) {
-            if (!reachable.count(node) || emitted.count(node) || inDegree[node])
-                continue;
-
-            emitted.insert(node);
-            order.push_back(node);
-            for (int to : adj[node]) {
-                if (!reachable.count(to)) continue;
-                if (inDegree[to] > 0) inDegree[to]--;
-            }
-            progressed = true;
-            break;
-        }
-
-        // No emittable node but the region not exhausted => a cycle among the
-        // region's nodes (a cycle outside the region never entered it, so it
-        // does not trip this).
-        if (!progressed)
-            return APERR(Ec::InvalidParam,
-                         "Cycle detected in the pipeline connections reachable "
-                         "from lifecycle root ",
-                         root);
+    // Emit the FIRST-SEEN node whose parents are all already emitted. Using a
+    // min-heap keyed by first-seen position keeps the exact deterministic
+    // tie-break in O((N + E) log N) instead of rescanning nodeOrder per emit.
+    using ReadyItem = std::pair<size_t, int>;
+    std::priority_queue<ReadyItem, std::vector<ReadyItem>, std::greater<>>
+        ready;
+    for (int node : nodeOrder) {
+        if (reachable.count(node) && inDegree[node] == 0)
+            ready.emplace(firstSeen[node], node);
     }
+
+    std::vector<int> order;
+    order.reserve(reachable.size());
+    while (!ready.empty()) {
+        int node = ready.top().second;
+        ready.pop();
+        order.push_back(node);
+        for (int to : adj[node]) {
+            if (!reachable.count(to)) continue;
+            if (--inDegree[to] == 0) ready.emplace(firstSeen[to], to);
+        }
+    }
+
+    // No emittable node left while the region is not exhausted => a cycle among
+    // the region's nodes (a cycle outside the region never entered it, so it
+    // does not trip this).
+    if (order.size() < reachable.size())
+        return APERR(Ec::InvalidParam,
+                     "Cycle detected in the pipeline connections reachable "
+                     "from lifecycle root ",
+                     root);
 
     return order;
 }
@@ -345,6 +312,492 @@ ErrorOr<LifecycleRegions> computeLifecycleRegions(
     }
 
     return regions;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Compute the canonical stack of a pipeline. See endpoint.hpp for the
+///		contract: the members generatePipelineStack has always walked, in an
+///		order that depends on the shape alone, and the shape hash.
+//-------------------------------------------------------------------------
+ErrorOr<PipelineStack> computePipelineStack(
+    const json::Value &pipeline, const std::string &sourceId) noexcept {
+    // One component as the walk sees it: an edge is (from id, lane) for
+    // data and (from id, classType) for control
+    struct Node {
+        std::string id;
+        std::string provider;
+        std::vector<std::pair<std::string, std::string>> inputs;
+        std::vector<std::pair<std::string, std::string>> controls;
+    };
+
+    // sha256 as lowercase hex: the canonical form's labels and the shape hash
+    const auto hashOf = localfcn(const std::string &text)->std::string {
+        return _ts(crypto::Sha256::make(InputData{text}));
+    };
+
+    // Step 1: the components by id. An entry with no id is skipped, as the
+    // engine's walk always skipped it; two entries with one id are refused:
+    // the walk could not tell which one an edge names
+    std::vector<Node> nodes;
+    std::unordered_map<std::string, size_t> byId;
+    const auto &components = pipeline["components"];
+    if (components.isArray()) {
+        for (const auto &component : components) {
+            if (!component.isObject()) continue;
+            auto id = component.lookup<std::string>("id", "");
+            if (id.empty()) continue;
+            if (byId.count(id))
+                return APERR(Ec::InvalidParam, "Duplicate id found: ", id);
+
+            Node node;
+            node.id = id;
+            node.provider = component.lookup<std::string>("provider", "");
+
+            // The wiring as the file states it; its order is not the shape
+            const auto collect = localfcn(
+                const char *member, const char *label,
+                std::vector<std::pair<std::string, std::string>> &out) {
+                const auto &edges = component[member];
+                if (!edges.isArray()) return;
+                for (const auto &edge : edges) {
+                    if (!edge.isObject()) continue;
+                    auto from = edge.lookup<std::string>("from", "");
+                    if (from.empty()) continue;
+                    out.emplace_back(from, edge.lookup<std::string>(label, ""));
+                }
+            };
+            collect("input", "lane", node.inputs);
+            collect("control", "classType", node.controls);
+
+            byId.emplace(id, nodes.size());
+            nodes.push_back(_mv(node));
+        }
+    }
+
+    // Step 2: canonical 1-WL color refinement (Hopcroft / Paige-Tarjan) in
+    // O((N + E) log N). Initial colors partition by (provider, id == sourceId);
+    // each popped color class splits adjacent color classes by the sorted
+    // multiset of incident (direction+kind, lane/classType) edge ids. The
+    // largest sub-class (tie-breaking by first in sorted multiset order) stays
+    // in the old color id and only newly created sub-classes enter the FIFO
+    // worklist. Ids never enter any key, so isomorphic specs get identical
+    // colors regardless of component or edge order.
+    const size_t count = nodes.size();
+    std::vector<uint32_t> color(count, 0);
+    if (count > 0) {
+        using EdgeTag = std::pair<uint8_t, std::string>;
+        std::vector<EdgeTag> edgeTags;
+        for (size_t to = 0; to < count; ++to) {
+            // Edges INTO the source are not built (it is the endpoint, never
+            // a stack filter), so they shape nothing
+            if (nodes[to].id == sourceId) continue;
+            for (const auto &edge : nodes[to].inputs) {
+                if (!byId.count(edge.first)) continue;
+                edgeTags.emplace_back(0, edge.second);
+                edgeTags.emplace_back(1, edge.second);
+            }
+            for (const auto &edge : nodes[to].controls) {
+                if (!byId.count(edge.first)) continue;
+                edgeTags.emplace_back(2, edge.second);
+                edgeTags.emplace_back(3, edge.second);
+            }
+        }
+        std::sort(edgeTags.begin(), edgeTags.end());
+        edgeTags.erase(std::unique(edgeTags.begin(), edgeTags.end()),
+                       edgeTags.end());
+
+        const auto edgeIdOf =
+            localfcn(uint8_t dirKind, const std::string &tag)->uint32_t {
+            EdgeTag key{dirKind, tag};
+            auto it = std::lower_bound(edgeTags.begin(), edgeTags.end(), key);
+            return static_cast<uint32_t>(it - edgeTags.begin());
+        };
+
+        // adj[u] stores (v, edgeId_seen_by_v) so popping u's color notifies v
+        // of the exact edge label v observes from u.
+        std::vector<std::vector<std::pair<size_t, uint32_t>>> adj(count);
+        for (size_t to = 0; to < count; ++to) {
+            if (nodes[to].id == sourceId) continue;
+            for (const auto &edge : nodes[to].inputs) {
+                auto it = byId.find(edge.first);
+                if (it == byId.end()) continue;
+                adj[it->second].emplace_back(to, edgeIdOf(0, edge.second));
+                adj[to].emplace_back(it->second, edgeIdOf(1, edge.second));
+            }
+            for (const auto &edge : nodes[to].controls) {
+                auto it = byId.find(edge.first);
+                if (it == byId.end()) continue;
+                adj[it->second].emplace_back(to, edgeIdOf(2, edge.second));
+                adj[to].emplace_back(it->second, edgeIdOf(3, edge.second));
+            }
+        }
+
+        std::vector<size_t> initOrder(count);
+        for (size_t i = 0; i < count; ++i) initOrder[i] = i;
+        std::sort(initOrder.begin(), initOrder.end(), [&](size_t a, size_t b) {
+            const bool aSrc = (nodes[a].id == sourceId);
+            const bool bSrc = (nodes[b].id == sourceId);
+            return std::tie(nodes[a].provider, aSrc) <
+                   std::tie(nodes[b].provider, bSrc);
+        });
+
+        std::vector<std::vector<size_t>> classes;
+        classes.reserve(count);
+        std::vector<size_t> posInClass(count, 0);
+        std::queue<uint32_t> worklist;
+        for (size_t i = 0; i < count;) {
+            const uint32_t cid = static_cast<uint32_t>(classes.size());
+            const auto &prov = nodes[initOrder[i]].provider;
+            const bool isSrc = (nodes[initOrder[i]].id == sourceId);
+            std::vector<size_t> members;
+            while (i < count && nodes[initOrder[i]].provider == prov &&
+                   (nodes[initOrder[i]].id == sourceId) == isSrc) {
+                const size_t u = initOrder[i++];
+                color[u] = cid;
+                posInClass[u] = members.size();
+                members.push_back(u);
+            }
+            classes.push_back(_mv(members));
+            worklist.push(cid);
+        }
+
+        std::vector<std::vector<uint32_t>> touchedEdges(count);
+        std::vector<size_t> touchedNodes;
+        std::vector<size_t> touchedStamp(count, 0);
+        size_t stamp = 0;
+
+        while (!worklist.empty()) {
+            const uint32_t popped = worklist.front();
+            worklist.pop();
+            ++stamp;
+
+            for (size_t u : classes[popped]) {
+                for (const auto &[v, eid] : adj[u]) {
+                    if (touchedStamp[v] != stamp) {
+                        touchedStamp[v] = stamp;
+                        touchedNodes.push_back(v);
+                    }
+                    touchedEdges[v].push_back(eid);
+                }
+            }
+            if (touchedNodes.empty()) continue;
+
+            for (size_t v : touchedNodes)
+                std::sort(touchedEdges[v].begin(), touchedEdges[v].end());
+
+            std::sort(touchedNodes.begin(), touchedNodes.end(),
+                      [&](size_t a, size_t b) {
+                          if (color[a] != color[b]) return color[a] < color[b];
+                          return touchedEdges[a] < touchedEdges[b];
+                      });
+
+            for (size_t runStart = 0; runStart < touchedNodes.size();) {
+                const uint32_t oldColor = color[touchedNodes[runStart]];
+                size_t runEnd = runStart + 1;
+                while (runEnd < touchedNodes.size() &&
+                       color[touchedNodes[runEnd]] == oldColor) {
+                    ++runEnd;
+                }
+
+                std::vector<std::pair<size_t, size_t>> groups;
+                for (size_t gStart = runStart; gStart < runEnd;) {
+                    size_t gEnd = gStart + 1;
+                    while (gEnd < runEnd &&
+                           touchedEdges[touchedNodes[gEnd]] ==
+                               touchedEdges[touchedNodes[gStart]]) {
+                        ++gEnd;
+                    }
+                    groups.emplace_back(gStart, gEnd);
+                    gStart = gEnd;
+                }
+
+                const size_t totalInClass = classes[oldColor].size();
+                const size_t touchedCount = runEnd - runStart;
+                const size_t untouchedCount = totalInClass - touchedCount;
+
+                if (untouchedCount == 0 && groups.size() == 1) {
+                    runStart = runEnd;
+                    continue;
+                }
+
+                const bool hasUntouched = untouchedCount > 0;
+                const size_t numSub = groups.size() + (hasUntouched ? 1 : 0);
+                size_t keepSub = 0;
+                size_t keepSize = hasUntouched
+                                      ? untouchedCount
+                                      : (groups[0].second - groups[0].first);
+                for (size_t s = 1; s < numSub; ++s) {
+                    const auto &[gs, ge] = groups[hasUntouched ? (s - 1) : s];
+                    const size_t sz = ge - gs;
+                    if (sz > keepSize) {
+                        keepSize = sz;
+                        keepSub = s;
+                    }
+                }
+
+                if (hasUntouched && keepSub == 0) {
+                    for (const auto &[gs, ge] : groups) {
+                        const uint32_t newColor =
+                            static_cast<uint32_t>(classes.size());
+                        std::vector<size_t> newMembers;
+                        newMembers.reserve(ge - gs);
+                        auto &oldMembers = classes[oldColor];
+                        for (size_t k = gs; k < ge; ++k) {
+                            const size_t v = touchedNodes[k];
+                            const size_t pos = posInClass[v];
+                            const size_t backNode = oldMembers.back();
+                            oldMembers[pos] = backNode;
+                            posInClass[backNode] = pos;
+                            oldMembers.pop_back();
+
+                            color[v] = newColor;
+                            posInClass[v] = newMembers.size();
+                            newMembers.push_back(v);
+                        }
+                        classes.push_back(_mv(newMembers));
+                        worklist.push(newColor);
+                    }
+                } else {
+                    std::vector<size_t> untouchedMembers;
+                    if (hasUntouched) {
+                        untouchedMembers.reserve(untouchedCount);
+                        for (size_t v : classes[oldColor]) {
+                            if (touchedStamp[v] != stamp)
+                                untouchedMembers.push_back(v);
+                        }
+                    }
+
+                    const size_t keepGroupIdx =
+                        hasUntouched ? (keepSub - 1) : keepSub;
+                    const auto &[kgs, kge] = groups[keepGroupIdx];
+                    {
+                        std::vector<size_t> kept;
+                        kept.reserve(kge - kgs);
+                        for (size_t k = kgs; k < kge; ++k) {
+                            const size_t v = touchedNodes[k];
+                            color[v] = oldColor;
+                            posInClass[v] = kept.size();
+                            kept.push_back(v);
+                        }
+                        classes[oldColor] = _mv(kept);
+                    }
+
+                    if (hasUntouched) {
+                        const uint32_t newColor =
+                            static_cast<uint32_t>(classes.size());
+                        for (size_t idx = 0; idx < untouchedMembers.size();
+                             ++idx) {
+                            const size_t v = untouchedMembers[idx];
+                            color[v] = newColor;
+                            posInClass[v] = idx;
+                        }
+                        classes.push_back(_mv(untouchedMembers));
+                        worklist.push(newColor);
+                    }
+                    for (size_t m = 0; m < groups.size(); ++m) {
+                        if (m == keepGroupIdx) continue;
+                        const auto &[gs, ge] = groups[m];
+                        const uint32_t newColor =
+                            static_cast<uint32_t>(classes.size());
+                        std::vector<size_t> newMembers;
+                        newMembers.reserve(ge - gs);
+                        for (size_t k = gs; k < ge; ++k) {
+                            const size_t v = touchedNodes[k];
+                            color[v] = newColor;
+                            posInClass[v] = newMembers.size();
+                            newMembers.push_back(v);
+                        }
+                        classes.push_back(_mv(newMembers));
+                        worklist.push(newColor);
+                    }
+                }
+
+                runStart = runEnd;
+            }
+
+            for (size_t v : touchedNodes) touchedEdges[v].clear();
+            touchedNodes.clear();
+        }
+    }
+
+    // Step 3: the walk. Pre-index outgoing data and control edges by `from` id
+    // (including when sourceId is absent from components), then walk data
+    // consumers iteratively and select invoked control targets via a min-heap.
+    std::unordered_map<std::string, std::vector<std::pair<size_t, size_t>>>
+        dataOut;
+    std::unordered_map<std::string, std::vector<std::pair<size_t, size_t>>>
+        controlOut;
+    for (size_t index = 0; index < count; ++index) {
+        const auto &node = nodes[index];
+        for (size_t e = 0; e < node.inputs.size(); ++e)
+            dataOut[node.inputs[e].first].emplace_back(index, e);
+        for (size_t e = 0; e < node.controls.size(); ++e)
+            controlOut[node.controls[e].first].emplace_back(index, e);
+    }
+
+    struct ControlCandidate {
+        int fromStackIdx;
+        size_t toIdx;
+        size_t edgeIdx;
+    };
+    const auto controlGreater = [&](const ControlCandidate &a,
+                                    const ControlCandidate &b) {
+        const auto &na = nodes[a.toIdx];
+        const auto &nb = nodes[b.toIdx];
+        return std::tie(na.controls[a.edgeIdx].second, na.provider,
+                        color[a.toIdx], a.fromStackIdx, na.id) >
+               std::tie(nb.controls[b.edgeIdx].second, nb.provider,
+                        color[b.toIdx], b.fromStackIdx, nb.id);
+    };
+    std::priority_queue<ControlCandidate, std::vector<ControlCandidate>,
+                        decltype(controlGreater)>
+        controlHeap(controlGreater);
+
+    std::vector<std::string> order;
+    std::unordered_map<std::string, int> indexOf;
+    const auto add = localfcn(const std::string &id) {
+        if (indexOf.count(id)) return;
+        const int stackIdx = static_cast<int>(order.size());
+        indexOf.emplace(id, stackIdx);
+        order.push_back(id);
+        auto it = controlOut.find(id);
+        if (it != controlOut.end()) {
+            for (const auto &[toIdx, edgeIdx] : it->second) {
+                if (!indexOf.count(nodes[toIdx].id))
+                    controlHeap.push(ControlCandidate{stackIdx, toIdx, edgeIdx});
+            }
+        }
+    };
+
+    // The data consumers of a member, depth first (iterative, heap-allocated
+    // stack), ordered by lane, provider, canonical color, then id.
+    std::unordered_set<std::string> walked;
+    const auto walkData = localfcn(const std::string &startId) {
+        std::vector<std::string> dfsStack;
+        dfsStack.push_back(startId);
+        while (!dfsStack.empty()) {
+            std::string fromId = _mv(dfsStack.back());
+            dfsStack.pop_back();
+            if (!walked.insert(fromId).second) continue;
+            add(fromId);
+
+            auto it = dataOut.find(fromId);
+            if (it == dataOut.end()) continue;
+            auto &edges = it->second;
+            std::sort(edges.begin(), edges.end(),
+                      [&](const auto &a, const auto &b) {
+                          const auto &na = nodes[a.first];
+                          const auto &nb = nodes[b.first];
+                          return std::tie(na.inputs[a.second].second,
+                                          na.provider, color[a.first], na.id) <
+                                 std::tie(nb.inputs[b.second].second,
+                                          nb.provider, color[b.first], nb.id);
+                      });
+            for (auto rit = edges.rbegin(); rit != edges.rend(); ++rit)
+                dfsStack.push_back(nodes[rit->first].id);
+        }
+    };
+
+    add(sourceId);
+    walkData(sourceId);
+
+    // Invoked components join after the data walk, taking the globally least
+    // candidate by (classType, provider, canonical color, fromStackIdx, id).
+    while (!controlHeap.empty()) {
+        auto cand = controlHeap.top();
+        controlHeap.pop();
+        const auto &id = nodes[cand.toIdx].id;
+        if (indexOf.count(id)) continue;
+        add(id);
+        walkData(id);
+    }
+
+    // Step 4: the stack, wiring by stack index. A member must name its
+    // provider (the source is the endpoint, configured on its own). Only
+    // the wiring the engine builds is recorded: buildConnections never
+    // makes the source (index 0) a destination, so its own inputs and
+    // controls are left out; edges FROM it are kept
+    PipelineStack stack;
+    for (int index = 0; index < (int)order.size(); ++index) {
+        PipelineStackEntry entry;
+        entry.index = index;
+        entry.id = order[index];
+
+        auto found = byId.find(entry.id);
+        if (found != byId.end()) {
+            const auto &node = nodes[found->second];
+            entry.provider = node.provider;
+            if (index > 0 && entry.provider.empty())
+                return APERR(Ec::InvalidParam, "The component", entry.id,
+                             "does not have a provider");
+
+            // Edges from components outside the stack are not built
+            const auto wire = localfcn(
+                const std::vector<std::pair<std::string, std::string>> &edges,
+                std::vector<std::pair<int, std::string>> &out) {
+                for (const auto &edge : edges) {
+                    auto from = indexOf.find(edge.first);
+                    if (from == indexOf.end()) continue;
+                    out.emplace_back(from->second, edge.second);
+                }
+                std::sort(out.begin(), out.end());
+                out.erase(std::unique(out.begin(), out.end()), out.end());
+            };
+            if (index > 0) {
+                wire(node.inputs, entry.inputs);
+                wire(node.controls, entry.controls);
+            }
+        }
+        stack.components.push_back(_mv(entry));
+    }
+
+    // Step 5: the shape hash over the ordered (provider, inputs, controls)
+    // plus avoidMocks. Built as JSON arrays only, so nothing depends on key
+    // order; ids never appear
+    json::Value shape(json::arrayValue);
+    for (const auto &entry : stack.components) {
+        json::Value inputs(json::arrayValue);
+        for (const auto &edge : entry.inputs) {
+            json::Value pair(json::arrayValue);
+            pair.append(edge.first);
+            pair.append(edge.second.c_str());
+            inputs.append(_mv(pair));
+        }
+        json::Value controls(json::arrayValue);
+        for (const auto &edge : entry.controls) {
+            json::Value pair(json::arrayValue);
+            pair.append(edge.first);
+            pair.append(edge.second.c_str());
+            controls.append(_mv(pair));
+        }
+        json::Value row(json::arrayValue);
+        row.append(entry.provider.c_str());
+        row.append(_mv(inputs));
+        row.append(_mv(controls));
+        shape.append(_mv(row));
+    }
+    const auto &mocks = pipeline["avoidMocks"];
+    bool avoidMocks = false;
+    switch (mocks.type()) {
+        case json::booleanValue:
+            avoidMocks = mocks.asBool();
+            break;
+        case json::intValue:
+            avoidMocks = mocks.asLargestInt() != 0;
+            break;
+        case json::uintValue:
+            avoidMocks = mocks.asLargestUInt() != 0;
+            break;
+        default:
+            break;
+    }
+    json::Value identity(json::arrayValue);
+    identity.append(avoidMocks);
+    identity.append(_mv(shape));
+    stack.hash = hashOf(identity.stringify());
+
+    return stack;
 }
 
 //-------------------------------------------------------------------------
@@ -543,31 +996,14 @@ Error IServiceEndpoint::buildConnections() noexcept {
 /// detected.
 //-----------------------------------------------------------------------------
 Error IServiceEndpoint::generatePipelineStack() noexcept {
-    Error ccode;
-
-    // Forward declarations
-    std::function<Error(std::string & sourceId)> walkComponents;
-    std::function<Error(const json::Value &dependent)> addComponent;
-
     // Get the components
     auto &components = config.pipeline.components();
 
-    // Determins if this component is already loaded
-    auto isComponentLoaded = localfcn(std::string & id) {
-        for (const auto pipe : pipeStack) {
-            if (pipe.id == id) return true;
-        }
-        // Return the pipe id
-        return false;
-    };
-
-    // Add the component to the stack
-    addComponent = localfcn(const json::Value &dependent)->Error {
+    // Add the component to the stack at its canonical stack index
+    const auto addComponent =
+        localfcn(const json::Value &dependent, int stackIndex)->Error {
         // Get its id
         auto id = dependent["id"].asString();
-
-        // If we already loaded this, done
-        if (isComponentLoaded(id)) return {};
 
         // Get the name of the provider
         auto filterName = dependent["provider"].asString();
@@ -603,111 +1039,10 @@ Error IServiceEndpoint::generatePipelineStack() noexcept {
         // Get the capabilities of the service
         auto capabilities = (*serviceInfo)->capabilities;
 
-        // Add it
+        // Add it, named by its canonical stack index
         pipeStack.push_back(
             {id, capabilities, filterName, filterName, connConfig});
-        return {};
-    };
-
-    // Given a component, this will go through all components and add
-    // components to the stack that are dependent on the given component
-    std::unordered_set<std::string> loadedIds;
-    walkComponents = localfcn(std::string & sourceId)->Error {
-        // If we loaded this already, skip it
-        if (loadedIds.find(sourceId) != loadedIds.end()) return {};
-
-        // Say we loaded this
-        loadedIds.insert(sourceId);
-
-        // Now, for each of its connections
-        for (const auto &component : components) {
-            // Get this nodes id
-            std::string componentId = component["id"].asString();
-            if (componentId.empty()) continue;
-
-            // Check to see if this has input
-            if (!component.isMember("input")) continue;
-
-            // Get the input
-            auto &input = component["input"];
-
-            // Walk through all of the components inputs
-            for (const auto &input : input) {
-                // Get the lane and the connect to target
-                std::string fromId = input["from"].asString();
-
-                // If the from is not connected to us, skip it
-                if (fromId.empty() || fromId != sourceId) continue;
-
-                // Add all the components that depend on this one
-                if (auto ccode = addComponent(component)) return ccode;
-
-                // Walk into this as well
-                if (auto ccode = walkComponents(componentId)) return ccode;
-            }
-        }
-
-        // And done now
-        return {};
-    };
-
-    // Walk through all the components and find those the have a control
-    // (invoke) interface. If it does, and one of the from ids is included in
-    // the pipe stack — or IS the source itself — we need to add this to the
-    // stack as well. The source is the root of the data walk, never a stack
-    // member, so it needs its own spelling here exactly as it has in
-    // buildConnections (COMPONENT_SOURCE) and the fromIndex==-1 control
-    // binding: a tool wired to an invoke-capable source (the 'tools'
-    // endpoint) instantiates just like a tool wired to an agent.
-    const auto walkControl = localfcn(const std::string &sourceId,
-                                      const json::Value &components)
-                                 ->Error {
-        bool bAdded = true;
-
-        // While we have added components...
-        while (bAdded) {
-            // We need to restart every time we add a components since it may
-            // in fact have invokes itself
-            bAdded = false;
-
-            // Now, for each of its connections
-            for (const auto &component : components) {
-                // If this component does not have a control member, it is not
-                // referenced as invokable, so, skip it
-                if (!component.isMember("control")) continue;
-
-                // Check if this is already loaded
-                auto compId = component["id"].asString();
-                if (isComponentLoaded(compId)) continue;
-
-                // Get the input
-                auto &controls = component["control"];
-
-                // For each of the bound controls
-                for (auto &controlObject : controls) {
-                    // Get the control id to which are being invoked from
-                    auto classType = controlObject["classType"].asString();
-                    auto invokeFrom = controlObject["from"].asString();
-
-                    // If this is not part of our pipe stack (and not the
-                    // source, which is the walk root rather than a stack
-                    // member), skip it
-                    if (invokeFrom != sourceId && !isComponentLoaded(invokeFrom)) continue;
-
-                    // Add this component, someone is invoking it
-                    if (auto ccode = addComponent(component)) return ccode;
-
-                    // Also walk downstream data-flow connections from this
-                    // control component so that sub-pipeline nodes (connected
-                    // via input lanes from this node) are included in the stack
-                    if (auto ccode = walkComponents(compId)) return ccode;
-
-                    // We added it, so start over again
-                    bAdded = true;
-                    break;
-                }
-            }
-        }
+        pipeStack.back().stackIndex = stackIndex;
         return {};
     };
 
@@ -715,12 +1050,29 @@ Error IServiceEndpoint::generatePipelineStack() noexcept {
     auto sourceId =
         config.pipeline.source().lookup<std::string>("id", "source");
 
-    // Walk them
-    if (ccode = walkComponents(sourceId)) return ccode;
+    // The canonical walk (plan 7.2): the members and their order depend on
+    // the shape alone, so every holder of an engine names a component by
+    // the same stack index (traces, the open's config). Index 0 is the
+    // source, the endpoint itself, which is the walk's root and never a
+    // stack member
+    auto stack =
+        computePipelineStack(config.pipeline.root()["pipeline"], sourceId);
+    if (!stack) return stack.ccode();
 
-    // Walk the controls and add the components which are going to be
-    // controlled (invoked)
-    if (ccode = walkControl(sourceId, components)) return ccode;
+    // The component entries by id, to add each member with its own config
+    std::unordered_map<std::string, const json::Value *> byId;
+    for (const auto &component : components)
+        if (component.isObject())
+            byId.emplace(component.lookup<std::string>("id", ""), &component);
+
+    // Add every member after the source in stack order
+    for (const auto &entry : stack->components) {
+        if (entry.index == 0) continue;
+        auto found = byId.find(entry.id);
+        if (found == byId.end()) continue;
+        if (auto ccode = addComponent(*found->second, entry.index))
+            return ccode;
+    }
 
     // And done
     return {};
@@ -796,8 +1148,8 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
     };
 
     // The C++ nodes may not be available
-    const auto filterHash = declaredFilter("hash"_itv);
-    const auto filterParse = declaredFilter("parse"_itv);
+    const auto filterHash = declaredFilter("rocketride.hash"_itv);
+    const auto filterParse = declaredFilter("rocketride.parse"_itv);
     const auto filterClassify = declaredFilter("classify"_itv);
 
     // Add the filter
@@ -871,21 +1223,6 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
             break;
         }
 
-        case OPEN_MODE::INDEX:
-        case OPEN_MODE::SOURCE_INDEX: {
-            // These require a source endpoint
-            if (config.serviceMode != SERVICE_MODE::SOURCE)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a source service");
-
-            // Autopipe will figure out what to do here.. Essnetially, it
-            // will add the index and vecorizer to enumerate the documents
-            // from the wordDB, the vectorDB, endpoint or just the endpoint
-            // if in SOURCE_INDEX mode
-            pushString("autopipe");
-            break;
-        }
-
         case OPEN_MODE::CLASSIFY: {
             // These require a target endpoint
             if (config.serviceMode != SERVICE_MODE::TARGET)
@@ -901,39 +1238,6 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
             // on the writeText interface and classify the incoming
             // documents classification
             pushString(filterClassify);
-            break;
-        }
-
-        case OPEN_MODE::INSTANCE: {
-            // These require a target endpoint
-            if (config.serviceMode != SERVICE_MODE::TARGET)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a target service");
-
-            // These require a hash filter
-            if (!filterHash)
-                return APERR(Ec::InvalidCommand,
-                             "The hash node is not available");
-
-            // Add the hash driver in case one of the paths asked for signing
-            pushString(filterHash);
-
-            // Add autopipe to figure out what to do, what to remote or not
-            // This will typically add the parser, optional ocr, indexer if
-            // any of the paths have index selected, vectorizer if any of
-            // the paths have vectorize set. The configuration should be
-            // in config.autopipe
-            pushString("autopipe");
-
-            // We can classify at the same time if desired
-            if (config.taskConfig.lookup<bool>("enableClassification")) {
-                // These require a classify filter
-                if (!filterClassify)
-                    return APERR(Ec::InvalidCommand,
-                                 "The classify node is not available");
-
-                pushString(filterClassify);
-            }
             break;
         }
 
@@ -973,19 +1277,6 @@ Error IServiceEndpoint::buildPipeStack() noexcept {
 
             // Don't need much, just the hasher
             pushString(filterHash);
-            break;
-        }
-
-        case OPEN_MODE::TRANSFORM: {
-            // These require a target endpoint
-            if (config.serviceMode != SERVICE_MODE::TARGET)
-                return APERR(Ec::InvalidParam,
-                             "The service is not a target service");
-
-            // The endpoint was asked (via getPipeFilters) the additional
-            // filters to add. Relativity added some, and transform targets like
-            // qdrant added autopipe. The configuration for autopipe should be
-            // in parameters.autopipe
             break;
         }
 

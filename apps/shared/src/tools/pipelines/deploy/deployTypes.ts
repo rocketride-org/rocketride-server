@@ -42,6 +42,12 @@ export interface DeployVersionCardDTO {
 	publishedBy: string;
 	/** Optional "what changed" note. */
 	comment?: string;
+	/** Whether `deploy delete` would take this version right now — the
+	 *  server's own check, carried on every versions row. */
+	deletable?: boolean;
+	/** The version's review state, joined from the version rail; absent
+	 *  when the rail could not be read. */
+	state?: 'private' | 'submit' | 'ready' | 'rejected' | 'failed';
 }
 
 /** Per-source schedule facts (keyed by sourceId on the row). */
@@ -62,6 +68,14 @@ export interface TeamDeploymentScheduleDTO {
 export interface TeamDeploymentRowDTO {
 	teamId: string;
 	teamName: string;
+	/** What to show for the audience, as the server composed it for the
+	 *  caller: '@me', '@<team>', '@public', '=team/<tid>' for a team the
+	 *  caller cannot name, or 'Personal'. Shown as is, never parsed. */
+	handle: string;
+	/** The rung the row's audience is, from the caller's side, as the server
+	 *  composed it: 'me' (their own personal space), 'personal' (another
+	 *  user's, org admins only), 'team', or 'public' (the store). */
+	rung: 'me' | 'personal' | 'team' | 'org' | 'public';
 	version: number;
 	state: 'enabled' | 'disabled' | 'errored' | 'removed';
 	/** Unix seconds of the pointer move (the header's deployed-at). */
@@ -162,6 +176,11 @@ export interface DeploymentLoadPayload {
 	nextRun?: { at: number; sourceId: string; cron: string };
 	/** sourceId -> true while a run of that source is live on the server. */
 	runningSources: Record<string, boolean>;
+	/** The focused source -> the control id of the live run Stop acts on
+	    (the server's lookup: your own run, else the scheduled one). */
+	runningControls: Record<string, string>;
+	/** Why the focused source's live run offers no Stop (another member's call). */
+	stopNote?: string;
 	/** Caller holds task.control on this team (actions render only then). */
 	canControl: boolean;
 	/** Whether the dev connection is currently up. */

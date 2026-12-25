@@ -13,7 +13,8 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from ._stubs import scoped_stubs
+from ._stubs import call_options, scoped_stubs
+from ._fake_github import install
 
 
 TOKEN = 'sentinel-private-token-2592'
@@ -24,7 +25,7 @@ HEADERS = {
     'X-RateLimit-Reset': '2000000000',
     'X-RateLimit-Resource': 'core',
 }
-AUTH_FAILED = 'GitHub authentication failed. Check the node credentials and installation access.'
+AUTH_FAILED = 'GitHub authentication failed. Check the GitHub connection and its installation access.'
 REQUEST_FAILED = 'GitHub request failed or returned invalid JSON. Check connectivity and retry.'
 
 
@@ -39,7 +40,7 @@ def response(data, status=200, headers=None, content=None):
 @pytest.fixture
 def node(monkeypatch):
     with scoped_stubs():
-        from tool_github import IInstance
+        from tool_github.IInstance import IInstance
         from tool_github import github_client
 
         inst = IInstance()
@@ -47,14 +48,13 @@ def node(monkeypatch):
             auth_type='pat',
             token=TOKEN,
             private_key_pem='',
-            default_repo='owner/repo',
-            read_only=True,
             get_token=Mock(return_value=TOKEN),
-            tools=frozenset(),
-            graphql_max_bytes=github_client.DEFAULT_GRAPHQL_MAX_BYTES,
-            graphql_allow_mutations=False,
-            retry_policy=github_client.RetryPolicy(),
+            redactor=github_client.Redactor(),
+            session=github_client.no_cookie_session(),
+            api=github_client.Api.of(github_client.GITHUB_COM_API_URL),
         )
+        # The options the call gathers: its own settings and its control's gates
+        inst._call_options = call_options(github_client, default_repo='owner/repo', read_only=True)
         # Per-call credential questions answered from the attributes the tests set.
         inst.IGlobal.auth_type_for = lambda repo=None, owner=None: inst.IGlobal.auth_type
         inst.IGlobal.app_jwt = lambda repo=None: github_client.sign_app_jwt(
@@ -62,7 +62,7 @@ def node(monkeypatch):
         )
         inst.IGlobal.secrets = lambda: (inst.IGlobal.token, inst.IGlobal.private_key_pem)
         request = Mock()
-        monkeypatch.setattr(github_client.requests, 'request', request)
+        install(monkeypatch, request)
         # Fail fast instead of sleeping for real; rate-limit tests patch sleep themselves.
         monkeypatch.setattr(github_client.time, 'sleep', Mock(side_effect=AssertionError('unexpected real sleep')))
         yield inst, request, github_client
@@ -338,7 +338,7 @@ def test_app_identity_without_a_slug_is_a_shape_failure(node, rsa_private_key_pe
 
 def test_a_missing_repo_names_the_tool(node):
     inst, request, _ = node
-    inst.IGlobal.default_repo = ''
+    inst._options().default_repo = ''
     with pytest.raises(ValueError, match='^label_list: repo is required'):
         inst.label_list({})
     request.assert_not_called()
@@ -461,7 +461,7 @@ def test_an_exhausted_rate_limit_error_chains_to_nothing(node, monkeypatch):
     # Retry-After past the legacy 30-second cap: call() gives up at once and raises.
     request.return_value = response({'message': 'secondary limit'}, 403, {**HEADERS, 'Retry-After': '60'})
     with pytest.raises(client.GitHubAPIError) as error:
-        client.call(TOKEN, 'GET', '/test')
+        client.call(TOKEN, 'GET', '/test', api=client.Api.of(client.GITHUB_COM_API_URL))
     assert error.value.status_code == 403
     # No __context__: the RateLimitError, whose response holds the request headers, is gone.
     assert error.value.__context__ is None
@@ -572,6 +572,24 @@ def test_tree_ref_is_stripped_and_url_encoded_and_the_result_is_the_envelope(nod
         'next_page': None,
     }
     assert TOKEN not in json.dumps(result)
+
+
+def test_tree_ref_with_a_percent_is_resolved_to_its_commit_and_read_by_that_sha(node):
+    """``%2e%2e`` in a branch name is text, not a traversal: the ref goes in a query, the tree is read by SHA."""
+    inst, request, _ = node
+    sha = 'a' * 40
+    request.side_effect = [
+        response([{'sha': sha}]),
+        tree([{'path': 'README.md', 'type': 'blob', 'size': 20, 'sha': 'blob-sha'}], sha=sha),
+    ]
+    result = inst.repo_tree({'ref': 'feature/%2e%2e/x'})
+
+    lookup, read = request.call_args_list
+    assert lookup.args[1].endswith('/repos/owner/repo/commits')
+    assert lookup.kwargs['params'] == {'sha': 'feature/%2e%2e/x', 'per_page': '1'}
+    assert read.args[1].endswith(f'/git/trees/{sha}')
+    assert result['data']['sha'] == sha
+    assert [entry['path'] for entry in result['data']['tree']] == ['README.md']
 
 
 def test_tree_truncation_is_explicit_without_walk(node):
@@ -894,7 +912,7 @@ def test_tree_walk_stopped_by_a_rate_limit_keeps_retry_after_and_partial_data(no
 def test_tree_walk_waits_out_a_rate_limit_and_carries_on(node):
     inst, request, client = node
     slept = []
-    inst.IGlobal.retry_policy = client.RetryPolicy(sleep=slept.append, clock=lambda: 1_800_000_000.0)
+    inst._options().retry_policy = client.RetryPolicy(sleep=slept.append, clock=lambda: 1_800_000_000.0)
     request.side_effect = routed(
         {
             ('main', True): tree([], truncated=True),
@@ -918,7 +936,7 @@ def test_tree_walk_waits_out_a_rate_limit_and_carries_on(node):
 def test_tree_walk_shares_one_wait_budget_among_its_reads(node):
     inst, request, client = node
     slept = []
-    inst.IGlobal.retry_policy = client.RetryPolicy(sleep=slept.append, clock=lambda: 1_800_000_000.0)
+    inst._options().retry_policy = client.RetryPolicy(sleep=slept.append, clock=lambda: 1_800_000_000.0)
 
     def limited_then(sha, path):
         return [
@@ -1009,13 +1027,15 @@ def test_invalid_tree_options_do_not_send_requests(node, args):
 def test_legacy_call_keeps_body_only_and_raises_http_errors(node):
     _, request, client = node
     request.return_value = response([{'name': 'existing-shape'}])
-    assert client.call(TOKEN, 'GET', '/test') == [{'name': 'existing-shape'}]
+    assert client.call(TOKEN, 'GET', '/test', api=client.Api.of(client.GITHUB_COM_API_URL)) == [
+        {'name': 'existing-shape'}
+    ]
     request.return_value = response({'message': 'Not Found'}, 404)
     with pytest.raises(client.GitHubAPIError, match='Not Found'):
-        client.call(TOKEN, 'GET', '/test')
+        client.call(TOKEN, 'GET', '/test', api=client.Api.of(client.GITHUB_COM_API_URL))
 
 
 def test_legacy_call_keeps_empty_dict_for_204(node):
     _, request, client = node
     request.return_value = response(None, 204, content=b'')
-    assert client.call(TOKEN, 'PUT', '/test') == {}
+    assert client.call(TOKEN, 'PUT', '/test', api=client.Api.of(client.GITHUB_COM_API_URL)) == {}

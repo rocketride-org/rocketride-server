@@ -32,12 +32,10 @@ def _store(monkeypatch):
     """
     for name in ('depends', 'pymilvus'):
         monkeypatch.setitem(sys.modules, name, MagicMock())
-    module = None
-    for name in ('mode', 'milvus'):
-        spec = importlib.util.spec_from_file_location(f'nodes.store_milvus.{name}', _NODE_DIR / f'{name}.py')
-        module = importlib.util.module_from_spec(spec)
-        monkeypatch.setitem(sys.modules, spec.name, module)
-        spec.loader.exec_module(module)
+    spec = importlib.util.spec_from_file_location('nodes.store_milvus.milvus', _NODE_DIR / 'milvus.py')
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
     store = module.Store.__new__(module.Store)
     store.collection = 'test'
     store.bulkInsertBatchSize = 50

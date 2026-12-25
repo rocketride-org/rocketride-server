@@ -42,17 +42,84 @@ The `changes` job (`dorny/paths-filter`) computes these booleans:
 
 | Filter | Paths |
 | --- | --- |
-| `code` | `packages/**`, `nodes/**`, `apps/**`, `scripts/**`, `builder`, `builder.cmd`, `.github/workflows/**`, `package.json`, `docker/**` |
-| `container` | `docker/**`, `nodes/scripts/tasks.js`, the `requirement*.txt` and `overrides.txt` files under `nodes/` and `packages/ai/`, `packages/server/engine-lib/rocketlib-python/lib/depends.py`, `packages/server/scripts/tasks.js`, `.github/workflows/_build.yaml` |
+| `code` | every file a suite of `builder test` reads, but the docs and `deploy/`: `packages/**`, `nodes/**`, `apps/**`, `scripts/**`, `builder`, `builder.cmd`, `.github/workflows/**`, `package.json`, `docker/**`, `testdata/**`, `tests/**`, `examples/**`, `pipelines/**`, `tools/contract_checks/**`, `patches/**`, `pyproject.toml`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig*.json`, `eslint.config.mjs`, `.gitattributes`, `.gitignore`, `.env.template`, `.config` |
+| `container` | `docker/**`, `nodes/scripts/tasks.js`, `nodes/scripts/container-checks.js`, the `requirement*.txt` and `overrides.txt` files under `nodes/` and `packages/ai/`, `packages/rocketlib/lib/depends.py`, `packages/server/scripts/tasks.js`, `.github/workflows/_build.yaml`, the task launchers `packages/ai/src/ai/modules/task/launcher/**` |
 | `cpp` | `packages/server/**`, the C/C++ sources and `CMakeLists.txt` files under `nodes/`, `packages/vcpkg/**`, the C++ build scripts (`scripts/build.js`, `scripts/compiler.js`, `scripts/compiler-unix.js`, `scripts/compiler-unix.sh`, `scripts/lib/cmake.js`, `scripts/lib/toolchain.js`, `nodes/scripts/node-build.js`, `nodes/scripts/tasks.js`), `packages/ai/src/ai/modules/task/task_engine.py`, `.github/workflows/_sanitize.yaml`, `scripts/ci/**` |
 
 `code == false` skips `build` (a `build-skip` job reports success under the same
 check names so branch protection stays satisfied) and skips `shell-contract`.
 `container == true` adds the node image test to the Linux build (outside pull
-requests it always runs). `cpp == true` lets a PR with the `ci:sanitize` label
+requests it always runs; with `CI_TEST_SCOPE` set to `on`, the pick below
+decides it instead). `cpp == true` lets a PR with the `ci:sanitize` label
 run `sanitize`.
 
 `helm-changes` is a separate filter on `deploy/helm/**` gating `helm-lint`.
+
+### Which test suites a pull request runs
+
+Every event but a pull request runs every suite (`./builder test`). For a pull
+request, the `changes` job chooses them, as the repository variable
+`CI_TEST_SCOPE` says:
+
+- **unset, or anything but `on` (shadow)**: every suite, or only
+  `shell:test shared:test rocket-ui:test client-typescript:test` when every
+  changed file is under `packages/shell/`, `packages/client-typescript/` or
+  `apps/`. The job also runs the pick below, and its summary shows what the pick
+  would run, to compare.
+- **`on`**: the pick below. A pick that fails or takes over 10 minutes, a base
+  branch that has no pick, or outputs the job cannot read start the build, even
+  of a pull request with no code, and run every suite and `container:test`.
+
+The pick, `scripts/ci/select-tests.mjs`, reads the changed files through
+`scripts/ci/test-scope.json`. The map gives every tracked path an area; an area
+names the suites that read it and the areas above it (`usedBy`), and a changed
+file runs its area's suites and those of every area above. A change to the
+engine or to the `ai` module runs the engine, ai, node and client suites and
+`rocket-ui:test` (the engine's tests import `ai`; rocket-ui's staging test runs
+the ai store handler in the engine), and one to a node that node's tests
+(`nodes:test --nodes=<node>`), the tests of the nodes that import it, whose
+tests use it or whose test groups (`chain`, `controls`) put it in their
+pipeline, and the suites whose tests run it. Whatever its area, a file a
+suite's tests read runs that suite too: a test that names a file or folder by
+its path (from the checkout's top or from the test's own folder, a glob
+included) or imports a module the map's `reads.modules` lists. A node test that
+reads it runs with its node; a helper of the node tests that is no test itself
+(`conftest.py`, a module they import) runs every node. The ai tests check every
+node's services files and Python, so every node change runs `ai:test` as well.
+Every suite runs for a build or CI file, a test requirement file (the suites
+share one engine environment), a file in no area, the label `ci:full`, and a
+pull request into `main`, `stage` or `release/*`.
+`container:test` runs when a file of the node image changed (the map's
+`container` list, the same files as the `container` filter above; a test of the
+script keeps the two equal), or with `ci:full`.
+
+The script and its map are taken from the base branch (`HEAD^1` of the merge
+commit), so a pull request that changes them cannot narrow its own run; the
+pull request's own copy never runs in that job. A base branch without them has
+no pick. The
+labels are read when the job runs: to run every suite, add `ci:full`, then
+**Re-run all jobs** (a re-run keeps the event it started from, with the labels
+it had then). With `CI_TEST_SCOPE=on`, `ci:full` or a file in no area also
+starts the build of a pull request in which the `code` filter finds no code
+(docs only, say). A pull request into a feature branch still needs `ci:test` to
+run tests at all.
+
+```bash
+node scripts/ci/select-tests.mjs --base origin/develop   # what your branch would run, and why
+node scripts/ci/select-tests.mjs --check-map             # tracked files in no area (they run every suite)
+```
+
+`eslint-scripts` runs the script's tests. They fail when a tracked file is in
+no area of the map (a new top-level file or folder, a new package under
+`packages/`, `apps/` or `tools/`), when a file a suite reads is not in the
+`code` filter, and when the map's `suites` are not the suites `builder test`
+runs. For a new `<module>:test`, add it to `suites` and to the area of the
+module's folder; a module inside another one's folder needs an area of its own,
+above the other's (the first area that matches a file takes it).
+
+A file in the docs or under `deploy/` builds nothing on a pull request that
+changes nothing else, though some tests read them (the ai tests check the
+pipelines written in the docs); those tests run on the push to `develop`.
 
 ---
 
@@ -110,15 +177,25 @@ requires a paid licence for org-owned repos. Mirrors the local pre-commit hook.
 ```
 
 `_build.yaml` runs a three-platform matrix (Ubuntu 22.04, Windows Server 2022,
-macOS ARM64), each doing `./builder build`, then `./builder server:compile-tests` when
-it compiled the engine (so the C++ test programs do not compile while the suites run),
-then `./builder test --verbose` (plus `--sequential` when the repo variable `CI_TEST_SEQUENTIAL` is `true`), with 90-minute timeouts. The test step boots a local engine on `:5565` and
+macOS ARM64), each doing `./builder build`, then `./builder engine:test` when
+it compiled the engine (the three C++ test programs compile in one build, and `aptest`,
+`engtest`, `nodetest` and the Java suites of the engine's jars and the parse node's jar
+run before the engine's bundle is uploaded for the engine cache),
+then `./builder test --verbose`, or on a pull request the suites the `changes` job chose ([Which test suites a pull request runs](#which-test-suites-a-pull-request-runs)) (plus `--sequential` when the repo variable `CI_TEST_SEQUENTIAL` is `true`), with a 150-minute timeout (360 on Ubuntu, which also runs `container:test` and the live database tests). The test step boots a local engine on `:5565` and
 connects a test client, so both sides need a matching `ROCKETRIDE_APIKEY` — CI
 uses the literal `MYAPIKEY`, the same placeholder as `.env.template`. Ubuntu also
 starts moto (S3), Azurite, and Postgres (pgvector on `:55432`, Apache AGE 1.5.0 on
 `:55433` and 1.6.0 on `:55434`) for the storage tests and the live database node
 tests (`nodes/test/test_*_live.py`), then runs the graph suite once more against
 AGE 1.6.0.
+
+Ubuntu also runs `./builder container:test` — the node image probes, then the
+node tests with every task in a container (`--runtime=docker`) — on a PR only
+when the image's inputs or the task launchers changed (the `container` path
+filter in `ci.yml`), or with the `ci:full` label once `CI_TEST_SCOPE` is `on`,
+and on every other trigger. CI has no Kubernetes cluster,
+so `nodes:test --runtime=k8s` runs only on your machine: see
+[Testing the task runtimes](engine/task-runtimes.md).
 
 Per-module equivalents when you only touched one area:
 
@@ -131,6 +208,42 @@ Per-module equivalents when you only touched one area:
 ./builder ai:test
 ./builder server:test
 ```
+
+### The long tests (no CI job runs them, for now)
+
+The test step above runs `./builder test`, which leaves out the long-running
+tests: the cases marked `full` (and, in the ai suite, `slow`), the node
+tests in `test_*_full` files, and Rocket UI's `*.full.test.*` files. Each
+module has a task that runs them and then its ordinary suite:
+
+```bash
+./builder ai:test-full
+./builder nodes:test-full
+./builder client-python:test-full
+./builder client-typescript:test-full
+./builder rocket-ui:test-full
+```
+
+No CI job in this repository runs them, for now: not a pull request run, not a
+push run, not the prerelease that follows a merge to `develop`, and not a
+scheduled run. A green build says nothing about these tests, and a failure in
+one of them stays unseen until someone runs it. They are run by hand, with the
+builder, on your own machine: run the one for the area you changed before you
+merge a change to what it covers (outbound proxy and CA settings, the OSS
+default grant, task crashes, engine statuses, frame injection, and the timing
+bounds are all among the ai cases marked `full`). The doors' tests are the one
+exception to the area rule: they live in the ai package
+(`packages/ai/tests/ai/doors`), but `ai:test-full` leaves them out and
+`nodes:test-full` runs them, because the door nodes are what use the doors. To
+run only them, use `./builder ai:run-pytest-doors` (see
+[What `test` and `test-full` run](nodes/testing.md#what-test-and-test-full-run)).
+That step builds nothing: build the engine and the nodes first with
+`./builder ai:build nodes:build`, the builds `ai:test` runs before its tests.
+
+For scale, measured on 2026-12-16 while a step ran them in every build: the ai
+cases marked `full` are 359 cases in 49 files and took 12 minutes on the
+Windows runner, 13 on Ubuntu and 17 on macOS. The other three tasks have never
+run in CI and have no measured time.
 
 ### Shell API contract — `shell-contract` (blocking, code PRs only)
 
@@ -151,18 +264,79 @@ SDK method changes don't fail every PR. The second step
 regenerates the floors from the immutable frozen versions and fails on any diff,
 so a floor cannot be hand-edited to launder a removed export past tsc.
 
-The job runs two more gates:
+The job runs two more gates. Locally, on a feature branch, pass the commit the
+branch left its pull request's base branch at (`develop` below; `HEAD^1` there
+is only your previous commit, which may already hold an earlier floor edit):
 
 ```bash
 node scripts/build.js client-typescript:regen && git diff --exit-code -- \
   packages/client-typescript/src/contract-check.generated.ts \
   packages/client-typescript/contract/index.ts \
   packages/client-typescript/contract/latest.ts
-node nodes/scripts/gen-credentials.mjs --check   # ./builder nodes:credentials-check
+git fetch origin develop
+node packages/client-typescript/scripts/freeze-client-api.js \
+  --released "$(git merge-base HEAD origin/develop)"
 ```
 
-The first regen-checks the client-typescript SDK contract floors the same way;
-the second fails if the generated credentials catalog has drifted.
+The first regen-checks the client-typescript SDK's derived contract files the
+same way, after running the floor-scoping tests
+(`scripts/contract-floors.test.js`). It proves the barrels and the conformance
+file match the floors in the tree, not that a floor itself is untouched: a
+floor edited together with the live surface regenerates the same derived
+files. The second closes that gap: every floor the base revision holds must be
+in the tree unchanged, except the in-progress floor keyed to the package's own
+`MAJOR.MINOR`, which a re-freeze may replace, and the package version may not
+be behind any floor. CI checks out with `fetch-depth: 2` and names the base by
+event: `HEAD^1` on a pull request's (or the merge queue's) merge commit, which
+is the base branch; the pre-push tip (`github.event.before`, fetched) on a
+push, which may carry several commits; and `HEAD^1` on a push that creates a
+branch, which has no pre-push tip. Use `HEAD^1` locally only on a checkout of
+a pull request's merge commit. Each type floor also requires the live type to
+keep every key the frozen one declares, so dropping an optional member within
+a major fails as surely as dropping a required one. Unlike the
+shell contract, which is not semver and stays append-only forever, the SDK
+floors are held per major: a 2.x surface is checked against the 2.x floors
+only, and the 1.x floors stay in `contract/versions/` as immutable history. A
+major bump is the one place the SDK surface may narrow, and `regen` fails until
+`./builder client-typescript:freeze` has cut the new major's first floor. The
+frozen floors check out with LF line endings on every platform
+(`.gitattributes`), and both freeze scripts compare them with line endings
+normalized.
+
+#### Two branches froze the same shell-api version
+
+Two branches cut from the same base can each freeze the next version, say
+v16, with different surfaces. `git merge` reports an add/add conflict on
+`packages/shell/contract/versions/v16.d.ts`; the derived files (`index.ts`,
+`latest.ts`, `apiver.ts`, `contract-check.generated.ts`) usually merge on
+their own. Do not resolve it with `./builder shell:freeze`: that keeps one
+side's v16 and appends v17, so one release carries two versions. While the
+surface has moved past an unreleased version, `shell:check` names
+`shell:remint` for this reason. The second branch to land does this instead:
+
+1. Resolve every other conflict first.
+2. If v16 is not on `origin/develop` or `origin/main` and no build that
+   carries either side's v16 has been deployed:
+   1. `git checkout --ours packages/shell/contract/versions/v16.d.ts` (either
+      side will do; the re-mint rewrites it).
+   2. `./builder shell:remint`, never the script on its own: the builder
+      rebuilds the TypeScript SDK from the merged source first, without which
+      the pre-check fails on types the other side added. The re-mint fetches
+      `origin/develop` and `origin/main` and refuses if v16 is on either. v16
+      now holds both sides' surface; the version number does not change. Its
+      `Source commit:` line names the merging branch's HEAD before the merge.
+3. Otherwise v16 is fixed: resolve the file to the side that was released or
+   deployed (`git checkout --theirs` or `--ours`), then run
+   `./builder shell:freeze`, which appends v17 with the other side's members.
+4. Check: `./builder shell:check` reports "Up to date", the
+   `shell:regen-derived` diff above is empty, and the shell, shared and
+   rocket-ui type-checks and `./builder shell:test` pass.
+5. The re-mint and the freeze stage nothing: `git add` the version file and
+   the four derived files, then commit the merge.
+
+`shellApiVersion` in an app's manifest entry is only the number, and the
+shell refuses only a newer one, so builds from the two branches must not be
+deployed together while both still say v16 with different surfaces.
 
 ### Helm — `helm-lint` (blocking, `deploy/helm/**` PRs only)
 

@@ -45,11 +45,13 @@ import * as path from 'path';
 import { spawn, execSync } from 'child_process';
 import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
+import { AuthenticationException } from '../../client/exceptions/index';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/constants';
 import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
-import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
+import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
+import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
 import { generatePkce, buildAuthorizeUrl } from '../../../../client-common/typescript/src/pkce';
 import { DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID } from '../../../../client-common/typescript/src/auth-defaults';
 
@@ -145,8 +147,8 @@ export function openBrowser(url: string): void {
  * light/dark setting onto these palettes — the web app's own default.
  */
 export const CALLBACK_PALETTES = {
-	dark: { bg: '#080808', paper: '#161616', text: '#ffffff', muted: 'rgba(255,255,255,0.40)', border: 'rgba(255,255,255,0.08)', buttonBg: '#00b9ec', buttonFg: '#ffffff', success: '#229954', error: '#f44336' },
-	light: { bg: '#f0efe9', paper: '#e8e7e1', text: '#0a0a0a', muted: 'rgba(10,10,10,0.62)', border: 'rgba(0,0,0,0.15)', buttonBg: '#00a3d9', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
+	dark: { bg: '#080808', paper: '#161616', text: '#ffffff', muted: 'rgba(255,255,255,0.60)', border: 'rgba(255,255,255,0.09)', buttonBg: '#00b9ec', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
+	light: { bg: '#ffffff', paper: '#f1f1ef', text: '#0a0a0a', muted: 'rgba(10,10,10,0.72)', border: 'rgba(10,10,10,0.12)', buttonBg: '#00a3d9', buttonFg: '#0a0a0a', success: '#229954', error: '#f44336' },
 } as const;
 
 /** The web app's font stack (the themes' --rr-font-family). */
@@ -385,6 +387,8 @@ async function signInSaas(uri: string, out: Output): Promise<string> {
 interface LoginResult {
 	uri: string;
 	apikey: string;
+	/** False when the pair is valid but a `.env` tracked by git refused it. */
+	saved: boolean;
 }
 
 /**
@@ -396,7 +400,7 @@ interface LoginResult {
  * @param forDeploy - Target the ROCKETRIDE_DEPLOY_* pair instead of dev.
  * @returns The validated pair, or null when the flow could not complete.
  */
-async function runLogin(options: ConnectionOptions, out: Output, forDeploy: boolean): Promise<LoginResult | null> {
+async function runLogin(options: ConnectionOptions, out: Output, forDeploy: boolean, ignoreApikey = false): Promise<LoginResult | null> {
 	const envUriKey = forDeploy ? ENV_DEPLOY_URI : ENV_DEV_URI;
 	const uri = await resolveServerUri(options, out, envUriKey);
 	if (!uri) {
@@ -408,14 +412,12 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 	out.line(`Probing ${uri}...`);
 	const info = await RocketRideClient.getServerInfo(uri);
 	const isSaas = (info.capabilities || []).includes('saas');
-	// The engine reports version as {version, hash, stamp}; older servers
-	// may send a plain string — display either without leaking the object
-	const rawVersion = info.version as unknown;
-	const versionDisplay = typeof rawVersion === 'string' ? rawVersion : ((rawVersion as { version?: string })?.version ?? '(unknown version)');
-	out.line(`Server ${versionDisplay || '(unknown version)'} — ${isSaas ? 'saas' : 'oss'} mode.`);
+	// `version` is the string it is declared to be: getServerInfo takes it out of the engine's
+	// build object when the server sends one, so this no longer guesses at the shape.
+	out.line(`Server ${info.version || '(unknown version)'} — ${isSaas ? 'saas' : 'oss'} mode.`);
 
 	// step: obtain a credential
-	let apikey = typeof options.apikey === 'string' ? options.apikey : '';
+	let apikey = ignoreApikey ? '' : typeof options.apikey === 'string' ? options.apikey : '';
 	if (!apikey) {
 		if (isSaas && DEFAULT_ZITADEL_URL && DEFAULT_CLI_CLIENT_ID) {
 			apikey = await signInSaas(uri, out);
@@ -436,8 +438,73 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 	const client = await connectClient({ uri, apikey });
 	await client.disconnect().catch(() => {});
 
-	// step: persist. The deploy pair mirrors the dev pair by default (one
-	// server = one target) unless --no-deploy keeps deploys unarmed; a
+	// step: persist the validated pair (and make .env un-committable)
+	const saved = saveCredentials(options, out, uri, apikey, forDeploy);
+	return { uri, apikey, saved };
+}
+
+/**
+ * The development pair the workspace `.env` file itself assigns, read as the
+ * loader reads it. Only the file counts: a pair exported in the shell or
+ * given as flags is not saved anywhere, so a workspace relying on it has no
+ * `.env` to run on. The loader's own reader resolves a repeated key, so this
+ * answer and what every command loads never disagree.
+ *
+ * @param cwd - The workspace directory holding `.env`.
+ * @returns The file's URI and API key, each '' when the file leaves it unassigned or blank.
+ */
+function dotEnvDevPair(cwd: string): { uri: string; apikey: string } {
+	const values = readDotEnv(cwd);
+	return { uri: (values[ENV_DEV_URI] ?? '').trim(), apikey: (values[ENV_DEV_APIKEY] ?? '').trim() };
+}
+
+/**
+ * Write a validated pair to the workspace `.env` and git-ignore the file.
+ * This is the one save path of `login` and `init`. A `.env` that git tracks
+ * is never written: the key would go out with the next commit. Nor is one git
+ * does not ignore once the standard `.gitignore` lines are in place: `git add`
+ * would stage it.
+ *
+ * @param options - Parsed command options (`deploy` decides the mirror).
+ * @param out - Output channel.
+ * @param uri - The validated server URI.
+ * @param apikey - The validated API key.
+ * @param forDeploy - Write the ROCKETRIDE_DEPLOY_* pair instead of dev.
+ * @param mirror - Whether a development pair may be mirrored into the deploy pair (`login`'s rule); false writes the development pair alone.
+ * @returns True when the pair was written, false when a tracked `.env`, one git does not ignore, or a git that could not say either, refused it.
+ */
+function saveCredentials(options: ConnectionOptions, out: Output, uri: string, apikey: string, forDeploy: boolean, mirror = true): boolean {
+	// step: refuse a .env git tracks before anything is written; .gitignore cannot untrack it
+	const tracked = dotEnvTrackedByGit(process.cwd());
+	if (tracked === true) {
+		out.warn('.env is tracked by git, so the API key was not written to it: the next commit would publish it. Untrack it with `git rm --cached .env`, then run `rocketride login`.');
+		return false;
+	}
+	// step: a git that gave no answer may still track the file, so the key is not risked
+	if (tracked === null) {
+		out.warn('The CLI could not ask git whether .env is tracked, so the API key was not written to it. Check `git ls-files --error-unmatch .env` in this folder, then run `rocketride login`.');
+		return false;
+	}
+
+	// step: a .env that will hold a live credential is made un-committable before the key goes in, never
+	// as a later step: the standard lines first, then git's own word that they take effect
+	if (ensureGitignore(process.cwd())) {
+		out.line('.gitignore: added .rocketride/ and the .env files.');
+	}
+	// step: the lines being in .gitignore is not the file being ignored (a later `!.env` re-includes it),
+	// so a .env that `git add` would still stage is not written either
+	const stageable = dotEnvStageableByGit(process.cwd());
+	if (stageable === true) {
+		out.warn('.env is not ignored by git (a rule such as `!.env` re-includes it), so the API key was not written to it: `git add` would stage it. Remove that rule (`git check-ignore -v .env` names it), then run `rocketride login`.');
+		return false;
+	}
+	if (stageable === null) {
+		out.warn('The CLI could not ask git whether .env is ignored, so the API key was not written to it. Check `git check-ignore -v .env` in this folder, then run `rocketride login`.');
+		return false;
+	}
+
+	// step: the keys to write. The deploy pair mirrors the dev pair by default
+	// (one server = one target) unless --no-deploy keeps deploys unarmed; a
 	// deploy pair already pointing elsewhere is never overwritten.
 	const updates: Record<string, string> = {};
 	if (forDeploy) {
@@ -447,24 +514,20 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 		updates[ENV_DEV_URI] = uri;
 		updates[ENV_DEV_APIKEY] = apikey;
 		const existingDeployUri = process.env[ENV_DEPLOY_URI] || '';
-		const mirrorDeploy = options.deploy !== false && (existingDeployUri === '' || existingDeployUri === uri);
+		const mirrorDeploy = mirror && options.deploy !== false && (existingDeployUri === '' || existingDeployUri === uri);
 		if (mirrorDeploy) {
 			updates[ENV_DEPLOY_URI] = uri;
 			updates[ENV_DEPLOY_APIKEY] = apikey;
 		}
 	}
+
+	// step: write the keys line-preservingly and keep this process in step with the file
 	const envPath = writeDotEnv(updates);
 	for (const [key, value] of Object.entries(updates)) {
 		process.env[key] = value;
 	}
 	out.line(`Saved ${Object.keys(updates).join(', ')} to ${envPath}.`);
-
-	// step: the .env now holds a live credential — make it un-committable
-	// in the same breath, never as a later provisioning step
-	if (ensureGitignore(process.cwd())) {
-		out.line('.gitignore: added .rocketride/ and .env.');
-	}
-	return { uri, apikey };
+	return true;
 }
 
 // =============================================================================
@@ -522,8 +585,9 @@ pair unless --no-deploy.`,
 			await runCliCommand(options, async (out) => {
 				const result = await runLogin(options, out, options.deploy === true);
 				if (!result) return 1;
-				out.result({ uri: result.uri, saved: true });
-				return 0;
+				// A pair the tracked .env refused is valid but not saved: saving is this command's job, so it fails
+				out.result({ uri: result.uri, saved: result.saved });
+				return result.saved ? 0 : 1;
 			});
 		});
 	addConnectionOptions(loginCmd);
@@ -539,10 +603,22 @@ pair unless --no-deploy.`,
 			await runCliCommand(options, async (out) => {
 				const workspaceRoot = process.cwd();
 
-				// step: credentials — reuse a valid .env silently, else login
+				// step: before anything is written, .rocketride must be a folder of its
+				// own: through a link every download, docs install and catalog write
+				// below would land where it points
+				try {
+					checkWorkspaceCache(workspaceRoot, (line) => out.line(line));
+				} catch (err) {
+					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
+					out.result({ workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					return 1;
+				}
+
+				// step: credentials — reuse a valid pair (flags, shell, or .env), else login
 				let uri = process.env[ENV_DEV_URI] || '';
 				let apikey = process.env[ENV_DEV_APIKEY] || '';
 				let haveCredentials = false;
+				let credentialsRejected = false;
 				if ((uri && apikey) || (typeof options.uri === 'string' && options.uri && typeof options.apikey === 'string' && options.apikey)) {
 					uri = (typeof options.uri === 'string' && options.uri) || uri;
 					apikey = (typeof options.apikey === 'string' && options.apikey) || apikey;
@@ -551,23 +627,79 @@ pair unless --no-deploy.`,
 						await probeClient.disconnect().catch(() => {});
 						haveCredentials = true;
 						out.line(`Using existing credentials for ${uri}.`);
-					} catch {
-						out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+					} catch (err) {
+						if (err instanceof AuthenticationException) {
+							credentialsRejected = true;
+							out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+						} else {
+							const msg = err instanceof Error ? err.message : String(err);
+							out.line(`Could not reach ${uri} (${msg}) — signing in again.`);
+						}
+					}
+				}
+				// step: a reused pair given as flags or exported in the shell is saved only into a
+				// .env with no development pair, so the workspace runs without them. A pair the
+				// file already holds is never replaced here (that is login's job), and the deploy
+				// pair is not touched: init only fills what is missing
+				if (haveCredentials) {
+					const filePair = dotEnvDevPair(workspaceRoot);
+					if (!filePair.uri && !filePair.apikey) {
+						saveCredentials(options, out, uri, apikey, false, false);
+					} else if (filePair.uri !== uri || filePair.apikey !== apikey) {
+						out.line(`Using the pair from the command line or shell; ${ENV_DEV_URI}/${ENV_DEV_APIKEY} in .env hold another and were left as they are (\`rocketride login\` replaces them).`);
 					}
 				}
 				if (!haveCredentials) {
-					const login = await runLogin(options, out, false);
+					const login = await runLogin(options, out, false, credentialsRejected);
 					if (!login) return 1;
 					uri = login.uri;
 					apikey = login.apikey;
 				}
 
-				// step: services catalog + schemas over one connection
+				// step: services catalog + schemas over one connection: the list,
+				// then the full definition of each node that is missing or whose
+				// digest changed, one node per request
 				const client = await connectClient({ uri, apikey });
 				const servicesResponse = await client.getServices();
 				const services = (servicesResponse.services || {}) as Record<string, unknown>;
-				syncServiceCatalog(workspaceRoot, services, (line) => out.line(line));
+				let catalog: Record<string, unknown>;
+				let catalogDegraded = false;
+				try {
+					const synced = await syncServiceCatalog(
+						workspaceRoot,
+						services,
+						(name) => client.getService(name),
+						(line) => out.line(line),
+						{ engineVersion: servicesResponse.version }
+					);
+					catalog = { ...synced };
+					if (synced.failed.length > 0) {
+						// The rest of the catalog is current; the next init fetches these again
+						catalogDegraded = true;
+						out.line(`warning: the service catalog is incomplete: ${synced.failed.length} node(s) could not be fetched (${synced.failed.join(', ')}); run \`rocketride init\` again to retry them.`);
+					}
+					if (synced.notRemoved.length > 0) {
+						// An older entry the platform would not let go of still sits beside the current files
+						catalogDegraded = true;
+						out.line(`warning: the service catalog is incomplete: ${synced.notRemoved.length} older entr(ies) could not be removed from .rocketride/schema (${synced.notRemoved.join(', ')}); run \`rocketride init\` again once nothing holds them.`);
+					}
+				} catch (err) {
+					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
+					// .rocketride became a link (or another folder) while init ran: it stops here, writing nothing more
+					await disconnectAll();
+					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					return 1;
+				}
 				await disconnectAll();
+
+				// step: .rocketride once more, right before the package and docs writes below (see the first check)
+				try {
+					checkWorkspaceCache(workspaceRoot, (line) => out.line(line));
+				} catch (err) {
+					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
+					out.result({ uri, workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					return 1;
+				}
 
 				// step: vendor the platform packages from the same server
 				const base = toHttpBase(uri);
@@ -603,8 +735,8 @@ pair unless --no-deploy.`,
 				// re-vendor that changed a tarball — a file: spec only links
 				// new bytes through pnpm, so vendoring without installing
 				// would leave the workspace running the previous client.
-				const repointed = repointClientDependency(workspaceRoot, out);
-				if ((repointed || shellChanged || clientChanged) && options.install !== false) {
+				const dependencyMoved = repointClientDependency(workspaceRoot, out);
+				if ((dependencyMoved || shellChanged || clientChanged) && options.install !== false) {
 					try {
 						out.line('Running pnpm install...');
 						execSync('pnpm install', { cwd: workspaceRoot, stdio: 'ignore' });
@@ -613,15 +745,22 @@ pair unless --no-deploy.`,
 						// client — that is not an initialized workspace; only
 						// --no-install defers the link intentionally
 						out.line('pnpm install failed — run it manually to link the vendored client.');
-						out.result({ uri, workspaceRoot, initialized: false, installFailed: true });
+						out.result({ uri, workspaceRoot, initialized: false, installFailed: true, catalog });
 						return 1;
 					}
 				}
 
 				out.line('');
+				if (catalogDegraded) {
+					// Everything else is on disk; the catalog said above what it could not do
+					out.line(`Workspace set up against ${uri}, but its service catalog is not complete.`);
+					out.line('Run `rocketride init` again once the warning above is resolved.');
+					out.result({ uri, workspaceRoot, initialized: false, catalog });
+					return 1;
+				}
 				out.line(`Workspace initialized against ${uri}.`);
 				out.line('Docs: .rocketride/docs/ROCKETRIDE_README.md is the starting point.');
-				out.result({ uri, workspaceRoot, initialized: true });
+				out.result({ uri, workspaceRoot, initialized: true, catalog });
 				return 0;
 			});
 		});

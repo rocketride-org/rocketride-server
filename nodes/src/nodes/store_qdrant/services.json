@@ -4,11 +4,13 @@
 	//		The displayable name of this node
 	//
 	"title": "Qdrant",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "qdrant://",
+	"protocol": "rocketride.qdrant://",
+	"permission": "destructive",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -40,11 +42,6 @@
 	//
 	"path": "nodes.store_qdrant",
 	//
-	// Required:
-	//     The prefix map when added/removed when convertting URLs <=> paths
-	//
-	"prefix": "Qdrant Vector Store",
-	//
 	// Optional:
 	//		Description to of this driver
 	//
@@ -55,12 +52,6 @@
 	//
 	"icon": "qdrant.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/store_qdrant",
-	//
-	//
-	//  Optional:
-	//      Rendering hints to the UI which indicate which fields of
-	//      the configuration should be used to display information
-	"tile": ["Host/Port: ${parameters.qdrant.${profile}.host}:${parameters.qdrant.${profile}.port}", "Collection: ${parameters.qdrant.${profile}.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -74,7 +65,16 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node: the fields of the node's connection form and what it allows,
+		// as rrext_credentials create takes them
+		//
+		"connection": {
+			// No key: the local test Qdrant takes none, and the node sends none
+			"fields": { "url": "http://localhost:6333" },
+			"scopes": { "collection": ["ROCKETRIDE"] }
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -125,124 +125,55 @@
 		]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "cloud",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"local": {
-				"mode": "local",
-				"title": "Your own Qdrant server",
-				"host": "localhost",
-				"port": 6333,
-				"collection": "ROCKETRIDE",
-				"serverName": "qdrant"
-			},
-			"cloud": {
-				"mode": "cloud",
-				"title": "Qdrant cloud server",
-				"host": "",
-				"port": 6333,
-				"apikey": "",
-				"collection": "ROCKETRIDE",
-				"serverName": "qdrant"
-			}
-		}
-	},
-	//
 	// Optional:
-	//     Local fields definitions - these define fields only for the
-	//     current service. You may specify them here, or directly
-	//     in the shape
+	//     Local property definitions - these define fields only for the
+	//     current service. You may also reference global propertyDefinitions
+	//     (see services.common.*.json) from "properties" via "use".
 	//
-	"fields": {
-		"vector.cloud.host": {
-			"description": "Enter the server IP address e.g. <your-instance-name>.<region>.qdrant.io"
+	"propertyDefinitions": {
+		"qdrant.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where your Qdrant answers REST, such as https://my-cluster.eu-central.aws.cloud.qdrant.io:6333. A URL with no port is reached on 6333.",
+			"format": "url",
+			"required": true
 		},
-		"vector.cloud.port": {
-			"default": 6333
+		"qdrant.apikey": {
+			"base": "vector.apikey",
+			"description": "The cluster's database API key (Qdrant Cloud, or a server with an api_key set). Leave it empty for a Qdrant that takes no key: the node then sends none."
 		},
-		"vector.local.host": {
-			"default": "localhost"
-		},
-		"vector.local.port": {
-			"default": 6333
+		"qdrant.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Qdrant's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		},
 		"qdrant.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
 			"description": "Label for this store in tool-response messages (for example, a refused write names qdrant.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",
 			"default": "qdrant",
-			"minLength": 1
-		},
-		"qdrant.cloud": {
-			"object": "cloud",
-			"properties": ["vector.cloud.host", "vector.cloud.port", "vector.apikey", "vector.score", "vector.collection", "qdrant.serverName"]
-		},
-		"qdrant.local": {
-			"object": "local",
-			"properties": ["vector.local.host", "vector.local.port", "vector.score", "vector.collection", "qdrant.serverName"]
-		},
-		"qdrant.profile": {
-			"title": "Type of Qdrant host",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "cloud",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "cloud",
-					"properties": ["qdrant.cloud"]
-				},
-				{
-					"value": "local",
-					"properties": ["qdrant.local"]
-				}
-			]
-		},
-		"qdrant.provider": {
-			"type": "string",
-			"const": "qdrant",
-			"default": "qdrant"
-		},
-		"qdrant.qdrant": {
-			"object": "qdrant",
-			"properties": ["qdrant.profile"]
-		},
-		"qdrant.store": {
-			"object": "store",
-			"title": "Store",
-			"properties": ["qdrant.provider", "qdrant.qdrant"]
-		},
-		"qdrant.target.autopipe": {
-			"object": "parameters",
-			"properties": ["remote", "qdrant.store", "all.embedding"]
-		},
-		"qdrant.target.parameters": {
-			"object": "parameters",
-			"properties": ["qdrant.target.autopipe"]
+			"minLength": 1,
+			"param": true,
+			"tool": false
 		}
 	},
 	//
 	// Required:
-	//     Defines the fields (shape) of the service. Either source or target
-	//     map be specified, or both, but at least one is required
+	//     Defines the fields shown in the node's config panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Qdrant Vector Store",
-			"properties": ["qdrant.profile"]
-		},
-		{
-			"section": "Transform",
-			"title": "Qdrant",
-			"properties": ["type", "qdrant.target.parameters", "target.mode"]
-		}
-	]
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "qdrant.serverName"],
+	//
+	// Optional:
+	//     The fields of this node's own Qdrant connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('qdrant')
+	//
+	"credentials": {
+		"type": "qdrant",
+		"label": "Qdrant",
+		"description": "A Qdrant cluster: its URL with the port it answers REST on (Qdrant Cloud answers on 443 or 6333; your own server on 6333 unless you changed it; a URL with no port is reached on 6333, as the Qdrant node always did, so a Qdrant behind 443 needs :443 in its URL), its API key if it takes one, and the collections the connection may reach.",
+		"properties": ["qdrant.url", "qdrant.apikey", "qdrant.caCertificate"],
+		"scopes": [{ "field": "collection", "segment": true }]
+	}
 }

@@ -4,6 +4,16 @@
 #
 set(Boost_NO_WARN_NEW_VERSIONS 1)
 
+# Generate version.h from version.h.in, which contains the metadata for the build (version, git commit hash, etc.)
+# Before apLib: its sources are globbed with CONFIGURE_DEPENDS (rocketride_load_sources), and a header
+# written after that glob is a file "added" at the first build, which re-runs CMake mid-build. On macOS
+# that re-run resolves Homebrew's ICU instead of vcpkg's and fails, so the header must exist first.
+configure_file(
+    cmake/version.h.in
+    ${CMAKE_CURRENT_SOURCE_DIR}/apLib/application/version.h
+    @ONLY)
+rocketride_msg("Configured version.h")
+
 # Add apLib project
 add_subdirectory(apLib)
 
@@ -13,11 +23,3 @@ if(NOT DEFINED ENV{CMAKE_DEVMODE})
 endif()
 
 set(CMAKE_VERBOSE_MAKEFILE ON)
-
-# Generate version.h from version.h.in, which contains the metadata for the build (version, git commit hash, etc.)
-configure_file(
-    cmake/version.h.in
-    ${CMAKE_CURRENT_SOURCE_DIR}/apLib/application/version.h
-    @ONLY)
-rocketride_msg("Configured version.h")
-

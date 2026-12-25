@@ -15,11 +15,12 @@ run-name: check-externals ${{ github.event_name == 'schedule' && '(nightly)' || 
 # only. The auto-issue-creation step is included but COMMENTED OUT — enable it
 # in a later phase once the lane has proven stable.
 #
-# ENGINE BUILD: server:download (packages/server/scripts/tasks.js) compares
-# contentHash(packages/server/) to the release manifest. The hash covers EVERY
-# file under that tree — including Python under engine-lib/ — so a pure-Python
-# edit there forces a full vcpkg compile. The vcpkg + nuget steps below READ
-# the binary cache that _build.yaml populates; this lane does not write to it.
+# ENGINE BUILD: engine:fetch (packages/server/scripts/tasks.js) compares the
+# engine signature, a hash of the C++ sources only, to the engine cache's
+# manifest. Python is no part of it (rocketlib lives in packages/rocketlib), so
+# a pure-Python edit downloads the same engine; a C++ edit not built before
+# forces a full vcpkg compile. The vcpkg + nuget steps below READ the binary
+# cache that _build.yaml populates; this lane does not write to it.
 #
 # The prebuilt still links libc++/libgomp at runtime; _build.yaml gets those
 # from its compile toolchain, so this lane installs them explicitly (see the
@@ -29,6 +30,9 @@ run-name: check-externals ${{ github.event_name == 'schedule' && '(nightly)' || 
 on:
   pull_request:
     branches: [develop, stage, main, 'release/**']
+    # ready_for_review beside the default three: a draft is not checked (see
+    # the `pr` job), so marking it ready starts the check.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'packages/**'
       - 'nodes/**'
@@ -66,7 +70,10 @@ jobs:
   # ===========================================================================
   pr:
     name: check-externals (PR)
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    # Not on a draft: like the build in ci.yml, it waits for Ready for review.
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      github.event_name == 'merge_group'
     runs-on: ubuntu-22.04
     # NON-BLOCKING during stabilization. Flip to false in PR3 to make it a
     # required check (and add it to the CI OK aggregator's needs:).

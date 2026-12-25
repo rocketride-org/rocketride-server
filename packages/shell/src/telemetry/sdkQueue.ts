@@ -15,7 +15,8 @@
 // imported posthog-js — pagehide started the SDK synchronously and beaconed
 // the replay. A lazy chunk cannot promise that: an OAuth redirect or tab close
 // that lands before the chunk does would drop the queue. So every pending
-// capture is also MIRRORED to sessionStorage at enqueue time (never at
+// capture of a visitor who opted in is also MIRRORED to sessionStorage at enqueue time (nothing is
+// stored for anyone else: their queue is memory only and a teardown before the chunk loses it; never at
 // pagehide — teardown handlers don't run on crash/kill), with the semantics
 // the retired TelemetryChannel proved: bounded buffer, TTL, per-entry ids, a
 // corrupt mirror reads as empty. The next page load of the tab drains the
@@ -24,8 +25,10 @@
 // The id is minted as an RFC 4122-shaped UUID because posthog-js keeps an
 // explicit uuid only when it matches that shape (it mints a fresh one
 // otherwise), and PostHog drops an event whose uuid it already ingested — so
-// an at-least-once replay of the same entry dedupes instead of double-counting. This load's
-// own replay keeps start-time stamps as before: posthog-js keys its page-view
+// an at-least-once replay of the same entry dedupes instead of double-counting. A pending
+// capture and its mirrored entry share ONE uuid, and this load's replay passes it too, so a
+// load that captured and then died before clearing the mirror is deduped by the next load's
+// drain. This load's own replay keeps start-time stamps as before: posthog-js keys its page-view
 // state on the $pageview's timestamp, and an explicit earlier timestamp broke
 // web vitals and replay. Accepted loss windows are stated in the plan: a tab
 // closed forever before the chunk lands, storage-disabled visitors, and
@@ -38,6 +41,7 @@
 // =============================================================================
 
 import type { CaptureOptions, PostHog } from 'posthog-js';
+import { sanitizeEvent } from './sanitize';
 
 /** The posthog-js calls the queue drives; a posthog-js instance satisfies it as is. */
 export type SdkLike = Pick<PostHog, 'capture' | 'register'>;
@@ -61,6 +65,8 @@ export type SdkQueueDeps = {
 	onFailure(): void;
 	/** Where the hold is mirrored (default: the tab's sessionStorage; null = memory only). */
 	storage?: HoldStorage | null;
+	/** Whether the visitor allows storing on the device; until then the hold is memory only. Default: allowed. */
+	mayStore?: () => boolean;
 	/** The clock (tests inject one). */
 	now?: () => number;
 };
@@ -145,6 +151,23 @@ function defaultStorage(): HoldStorage | null {
 }
 
 /** Holds captures and super properties until the SDK starts, then hands everything to it. */
+/**
+ * The properties as JSON serialization would send them, owned by the queue: nested objects copied, custom
+ * serialization (a URL, a Date) applied, functions and undefined dropped. Null when they cannot be
+ * serialized (a cycle), which the caller treats as "do not hold".
+ *
+ * @param props - The caller's properties.
+ * @returns An owned copy, or null.
+ */
+function ownedSnapshot(props: Record<string, unknown>): Record<string, unknown> | null {
+try {
+	const copy: unknown = JSON.parse(JSON.stringify(props));
+	return copy && typeof copy === 'object' && !Array.isArray(copy) ? (copy as Record<string, unknown>) : null;
+} catch {
+	return null;
+}
+}
+
 export class SdkQueue {
 	private readonly deps: SdkQueueDeps;
 	private readonly pending: Pending[] = [];
@@ -165,6 +188,7 @@ export class SdkQueue {
 		this.deps = deps;
 		this.storage = 'storage' in deps ? deps.storage || null : defaultStorage();
 		this.now = deps.now ?? (() => Date.now());
+		if (!this.mayStore()) this.clearMirror(); // what an earlier version, or an opt-in since withdrawn, left
 		this.dropLegacyMirrors();
 		const { entries, normalized } = this.readMirror();
 		this.inherited = entries;
@@ -173,6 +197,10 @@ export class SdkQueue {
 			// load after it replay the SAME uuid (and dedupe) instead of minting another one each time.
 			this.persist();
 		}
+	}
+
+	private mayStore(): boolean {
+		return this.deps.mayStore?.() ?? true;
 	}
 
 	/**
@@ -209,7 +237,18 @@ export class SdkQueue {
 		if (this.state === 'failed' || this.pending.length >= MAX_PENDING) {
 			return;
 		}
-		const stamped = { ...this.superProps, ...props };
+		// An OWNED snapshot, then reduced HERE, before anything is held: the mirror below lands in
+		// storage at once, and the transport's before_send runs only when the SDK captures the event
+		// later (or never, when its chunk does not load), so a callback URL in an app's properties
+		// must not wait for it. The snapshot is what JSON serialization would send (a URL instance
+		// becomes its address, nested objects are copied), so the caller's own objects are neither
+		// mutated by the reduction nor able to change the held event afterwards. Fails closed like
+		// before_send: an event that cannot be serialized or reduced is not held.
+		const reduced = sanitizeEvent({ event, properties: ownedSnapshot({ ...this.superProps, ...props }) });
+		if (!reduced || !reduced.properties) {
+			return;
+		}
+		const stamped = reduced.properties;
 		// ONE uuid for the entry and its mirror: the delivery at the start and a next load's replay of
 		// the mirror (a page that stopped between the two) are then the same event to posthog-js. A
 		// caller's own uuid (its idempotency key, e.g. a deterministic exposure id) is that uuid when
@@ -241,7 +280,8 @@ export class SdkQueue {
 	 * Inherited entries (an earlier page load's mirror — the OAuth round trip's other half) are
 	 * replayed FIRST, each with its original timestamp and its id (a v4 uuid, which posthog-js keeps)
 	 * as the event uuid: at-least-once with dedupe, and a prior load's event is never stamped with this load's time. This load's own
-	 * entries keep start-time stamps — posthog-js keys page-view state on the $pageview timestamp.
+	 * entries keep start-time stamps — posthog-js keys page-view state on the $pageview timestamp —
+	 * and carry the uuid their mirrored entry holds.
 	 * The mirror is cleared only after the drain captured everything (capture first, clear after).
 	 *
 	 * @param unloading - The page is going away: the replay goes out by sendBeacon, not the batch queue.
@@ -326,6 +366,11 @@ export class SdkQueue {
 	/** Mirror the held captures (inherited first, bounded) to storage. Never throws. */
 	private persist(): void {
 		if (!this.storage) return;
+		// A withdrawal also removes what was mirrored while storing was allowed
+		if (!this.mayStore()) {
+			this.clearMirror();
+			return;
+		}
 		try {
 			this.storage.setItem(HOLD_STORAGE_KEY, JSON.stringify([...this.inherited, ...this.held].slice(-HOLD_MAX)));
 		} catch {
@@ -379,8 +424,8 @@ export class SdkQueue {
 		}
 	}
 
-	/** Remove the mirror from storage. Never throws. */
-	private clearMirror(): void {
+	/** Remove the mirror from storage; what waits in memory stays. Never throws. */
+	clearMirror(): void {
 		if (!this.storage) return;
 		try {
 			this.storage.removeItem(HOLD_STORAGE_KEY);

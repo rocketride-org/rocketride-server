@@ -146,6 +146,8 @@ def test_a_tool_loop_built_with_add_message_and_add_tool_result():
     assert [(b.callId, b.isError) for b in q.messages[-1].content] == [('c1', False), ('c2', True)]
     with pytest.raises(ValueError, match='no tool call'):
         q.addToolResult('nope', 'x')
+    with pytest.raises(ValueError, match='already has a result'):
+        q.addToolResult('c1', 'rejected', isError=True)
 
 
 def test_add_message_refuses_a_question_already_using_history():
@@ -168,4 +170,4 @@ async def test_chat_refuses_a_broken_turn_rule_before_it_opens_a_pipe():
     q.addMessage(AssistantMessage(content='cut off at max_tokens'))
 
     with pytest.raises(ValueError, match='the last message must be a user message'):
-        await client.chat(token='tk_test', question=q)
+        await client.chat(token='acme.proj.chat', question=q)

@@ -164,6 +164,8 @@ def _organize(diff: 'PipeDiff') -> Dict[str, Any]:
             - ``layout_changed``: bool
             - ``viewport_changes``: list of ``FieldChange`` for the top-level
               ``viewport`` (non-empty only when the caller opted layout in)
+            - ``pipeline_changes``: list of ``FieldChange`` for the top-level
+              fields a run reads (``schema``, ``source``, ...), sorted by path
             - ``has_semantic_changes``: bool (delegates to the diff's property)
     """
     nodes_added: List[Tuple[str, Optional[str]]] = []
@@ -209,14 +211,14 @@ def _organize(diff: 'PipeDiff') -> Dict[str, Any]:
         )
         nodes_changed.append(entry)
 
-    edges_added: List[Tuple[str, str, str]] = []
-    edges_removed: List[Tuple[str, str, str]] = []
+    edges_added: List[Tuple[str, str, str, str]] = []
+    edges_removed: List[Tuple[str, str, str, str]] = []
     for edge_change in diff.edge_changes:
-        triple = (edge_change.from_id, edge_change.lane, edge_change.to_id)
+        quad = (edge_change.from_id, edge_change.lane, edge_change.to_id, getattr(edge_change, 'wire', 'input'))
         if edge_change.kind == 'added':
-            edges_added.append(triple)
+            edges_added.append(quad)
         elif edge_change.kind == 'removed':
-            edges_removed.append(triple)
+            edges_removed.append(quad)
 
     return {
         'nodes_added': sorted(nodes_added, key=lambda t: t[0]),
@@ -228,6 +230,10 @@ def _organize(diff: 'PipeDiff') -> Dict[str, Any]:
         'layout_changed': bool(diff.layout_changed),
         'viewport_changes': sorted(
             getattr(diff, 'viewport_changes', None) or [],
+            key=lambda fc: (fc.path, fc.kind),
+        ),
+        'pipeline_changes': sorted(
+            getattr(diff, 'pipeline_changes', None) or [],
             key=lambda fc: (fc.path, fc.kind),
         ),
         'has_semantic_changes': bool(diff.has_semantic_changes),
@@ -245,6 +251,7 @@ def _any_output(org: Dict[str, Any]) -> bool:
         or org['version_change']
         or org['layout_changed']
         or org['viewport_changes']
+        or org['pipeline_changes']
     )
 
 
@@ -492,6 +499,7 @@ def _summary_counts(org: Dict[str, Any]) -> Dict[str, int]:
         'edges_added': len(org['edges_added']),
         'edges_removed': len(org['edges_removed']),
         'viewport_changes': len(org['viewport_changes']),
+        'pipeline_changes': len(org['pipeline_changes']),
     }
 
 
@@ -499,9 +507,9 @@ def _summary_phrase(org: Dict[str, Any], fmt=_identity) -> str:
     """
     Build a one-line human summary such as ``2 nodes added, 1 edge removed``.
 
-    Only non-zero categories are included. Version, viewport, and layout changes
-    are appended when present. When nothing changed the phrase is
-    ``no semantic changes``.
+    Only non-zero categories are included. Top-level pipeline field, viewport,
+    version, and layout changes are appended when present. When nothing changed
+    the phrase is ``no semantic changes``.
 
     Args:
         org: The normalized diff produced by :func:`_organize`.
@@ -528,6 +536,9 @@ def _summary_phrase(org: Dict[str, Any], fmt=_identity) -> str:
     if counts['edges_removed']:
         parts.append(f'{_plural(counts["edges_removed"], "edge")} removed')
 
+    if counts['pipeline_changes']:
+        parts.append(f'{_plural(counts["pipeline_changes"], "pipeline field")} changed')
+
     if counts['viewport_changes']:
         parts.append(f'{_plural(counts["viewport_changes"], "viewport field")} changed')
 
@@ -549,33 +560,43 @@ def _summary_phrase(org: Dict[str, Any], fmt=_identity) -> str:
 # =========================================================================
 
 
-def _human_field_line(field_change: Any, palette: _Palette) -> str:
+def _human_field_line(field_change: Any, palette: _Palette, indent: str = '    ') -> str:
     """
-    Render a single config FieldChange as an indented, marked text line.
+    Render a single FieldChange as an indented, marked text line.
 
     The path and both values come from the diffed ``.pipe`` files, so each is run
     through :func:`_term_safe` before it reaches the terminal.
+
+    Args:
+        field_change: The change to render.
+        palette: Applies (or suppresses) color per change kind.
+        indent: Leading whitespace: four spaces under a node or ``viewport``
+            heading, two directly under a section heading.
+
+    Returns:
+        The rendered line.
     """
     path = _term_safe(_ident(field_change.path))
     kind = field_change.kind
     if kind == 'added':
         body = f'{_MARK_ADDED} {path} = {_term_safe(_fmt_value(field_change.new))}'
-        return '    ' + palette.added(body)
+        return indent + palette.added(body)
     if kind == 'removed':
         body = f'{_MARK_REMOVED} {path} = {_term_safe(_fmt_value(field_change.old))}'
-        return '    ' + palette.removed(body)
+        return indent + palette.removed(body)
     # changed
     old, new = (_term_safe(text) for text in _fmt_pair(field_change.old, field_change.new, _term_safe))
-    return '    ' + palette.changed(f'{_MARK_CHANGED} {path}: ') + f'{old} ' + palette.dim('->') + f' {new}'
+    return indent + palette.changed(f'{_MARK_CHANGED} {path}: ') + f'{old} ' + palette.dim('->') + f' {new}'
 
 
 def render_human(diff: 'PipeDiff', *, use_color: bool) -> str:
     """
     Render a semantic pipe diff as grouped, optionally colored text.
 
-    The report is organized into up to four sections — ``Nodes`` (additions,
+    The report is organized into up to five sections — ``Nodes`` (additions,
     removals, provider changes), ``Edges`` (added/removed wiring), ``Config``
-    (per-node field changes), and ``Layout`` (the enumerated ``viewport.*``
+    (per-node field changes), ``Pipeline`` (the top-level fields a run reads,
+    such as ``schema`` and ``source``), and ``Layout`` (the enumerated ``viewport.*``
     changes, present only when the diff was computed with ``include_layout``) —
     followed by standalone ``Version`` and ``Layout: changed`` lines when
     applicable. Change markers are ``+`` (added, green), ``-`` (removed, red),
@@ -629,11 +650,13 @@ def render_human(diff: 'PipeDiff', *, use_color: bool) -> str:
     if org['edges_added'] or org['edges_removed']:
         lines.append('')
         lines.append('Edges')
-        for from_id, lane, to_id in org['edges_added']:
-            body = f'{_MARK_ADDED} {_term_safe(_ident(from_id))} --{_term_safe(_ident(lane))}--> {_term_safe(_ident(to_id))}'
+        for from_id, lane, to_id, wire in org['edges_added']:
+            suffix = ' (control)' if wire == 'control' else ''
+            body = f'{_MARK_ADDED} {_term_safe(_ident(from_id))} --{_term_safe(_ident(lane))}--> {_term_safe(_ident(to_id))}{suffix}'
             lines.append('  ' + palette.added(body))
-        for from_id, lane, to_id in org['edges_removed']:
-            body = f'{_MARK_REMOVED} {_term_safe(_ident(from_id))} --{_term_safe(_ident(lane))}--> {_term_safe(_ident(to_id))}'
+        for from_id, lane, to_id, wire in org['edges_removed']:
+            suffix = ' (control)' if wire == 'control' else ''
+            body = f'{_MARK_REMOVED} {_term_safe(_ident(from_id))} --{_term_safe(_ident(lane))}--> {_term_safe(_ident(to_id))}{suffix}'
             lines.append('  ' + palette.removed(body))
 
     # --- Config ---
@@ -645,6 +668,13 @@ def render_human(diff: 'PipeDiff', *, use_color: bool) -> str:
             lines.append(f'  {_term_safe(_ident(entry["id"]))}')
             for field_change in entry['config_changes']:
                 lines.append(_human_field_line(field_change, palette))
+
+    # --- Pipeline (the top-level fields a run reads) ---
+    if org['pipeline_changes']:
+        lines.append('')
+        lines.append('Pipeline')
+        for field_change in org['pipeline_changes']:
+            lines.append(_human_field_line(field_change, palette, '  '))
 
     # --- Version / Layout ---
     if org['version_change']:
@@ -691,6 +721,7 @@ def render_json(diff: 'PipeDiff') -> Dict[str, Any]:
         {
             "nodes": {"added": [...], "removed": [...], "changed": [...]},
             "edges": {"added": [...], "removed": [...]},
+            "pipeline": [...],
             "viewport": [...],
             "summary": {...}
         }
@@ -698,10 +729,14 @@ def render_json(diff: 'PipeDiff') -> Dict[str, Any]:
     Each added/removed node is ``{"id", "provider"}``. Each changed node is
     ``{"id", "provider_change": {"old", "new"} | null, "config_changes": [...]}``
     where every config change is ``{"path", "kind", "old", "new"}``. Edges are
-    ``{"from", "lane", "to"}``. ``viewport`` holds the top-level ``viewport.*``
-    field changes in the same ``{"path", "kind", "old", "new"}`` shape and is
+    ``{"from", "lane", "to"}``. ``pipeline`` holds the changes to the top-level
+    fields a run reads (``schema``, ``source``, ``project_id``, ``roots``,
+    ``parameters``, ``avoidMocks``) in the ``{"path", "kind", "old", "new"}``
+    shape. ``viewport`` holds the top-level ``viewport.*``
+    field changes in the same shape and is
     empty unless the diff was computed with ``include_layout``. The ``summary``
-    block carries counts (including ``viewport_changes``), the version change (as
+    block carries counts (including ``pipeline_changes`` and
+    ``viewport_changes``), the version change (as
     ``[old, new]`` or ``null``), the layout flag, and the overall
     ``has_semantic_changes`` boolean.
 
@@ -729,8 +764,14 @@ def render_json(diff: 'PipeDiff') -> Dict[str, Any]:
             }
         )
 
-    edges_added = [{'from': from_id, 'lane': lane, 'to': to_id} for from_id, lane, to_id in org['edges_added']]
-    edges_removed = [{'from': from_id, 'lane': lane, 'to': to_id} for from_id, lane, to_id in org['edges_removed']]
+    edges_added = [
+        {'from': from_id, 'lane': lane, 'to': to_id, **({'wire': wire} if wire == 'control' else {})}
+        for from_id, lane, to_id, wire in org['edges_added']
+    ]
+    edges_removed = [
+        {'from': from_id, 'lane': lane, 'to': to_id, **({'wire': wire} if wire == 'control' else {})}
+        for from_id, lane, to_id, wire in org['edges_removed']
+    ]
 
     counts = _summary_counts(org)
     version_change = list(org['version_change']) if org['version_change'] else None
@@ -745,6 +786,7 @@ def render_json(diff: 'PipeDiff') -> Dict[str, Any]:
     return {
         'nodes': {'added': nodes_added, 'removed': nodes_removed, 'changed': nodes_changed},
         'edges': {'added': edges_added, 'removed': edges_removed},
+        'pipeline': [_json_field_change(fc) for fc in org['pipeline_changes']],
         'viewport': [_json_field_change(fc) for fc in org['viewport_changes']],
         'summary': summary,
     }
@@ -837,8 +879,9 @@ def render_markdown(diff: 'PipeDiff', *, title: Optional[str] = None) -> str:
 
     The output leads with a bold one-line summary, then grouped sections: ``Nodes``
     and ``Edges`` as bullet lists, ``Config`` as a table (``Node | Field |
-    Change``), and — only when the diff was computed with ``include_layout`` — a
-    ``Layout`` table of the top-level ``viewport.*`` changes. All node ids,
+    Change``), ``Pipeline`` as a table (``Field | Change``) of the top-level
+    fields a run reads, and — only when the diff was computed with
+    ``include_layout`` — a ``Layout`` table of the top-level ``viewport.*`` changes. All node ids,
     providers, lanes, versions, values, and the title are wrapped in code spans;
     add/remove signs are code-spanned so GitHub does not parse nested lists;
     table cells additionally escape ``|`` and newlines so untrusted config values
@@ -889,13 +932,15 @@ def render_markdown(diff: 'PipeDiff', *, title: Optional[str] = None) -> str:
     if org['edges_added'] or org['edges_removed']:
         lines.append('')
         lines.append('**Edges**')
-        for from_id, lane, to_id in org['edges_added']:
+        for from_id, lane, to_id, wire in org['edges_added']:
+            suffix = ' (control)' if wire == 'control' else ''
             lines.append(
-                f'- {_md_code(_MD_ADDED)} {_md_code(_ident(from_id))} --{_md_code(_ident(lane))}--> {_md_code(_ident(to_id))}'
+                f'- {_md_code(_MD_ADDED)} {_md_code(_ident(from_id))} --{_md_code(_ident(lane))}--> {_md_code(_ident(to_id))}{suffix}'
             )
-        for from_id, lane, to_id in org['edges_removed']:
+        for from_id, lane, to_id, wire in org['edges_removed']:
+            suffix = ' (control)' if wire == 'control' else ''
             lines.append(
-                f'- {_md_code(_MD_REMOVED)} {_md_code(_ident(from_id))} --{_md_code(_ident(lane))}--> {_md_code(_ident(to_id))}'
+                f'- {_md_code(_MD_REMOVED)} {_md_code(_ident(from_id))} --{_md_code(_ident(lane))}--> {_md_code(_ident(to_id))}{suffix}'
             )
 
     # --- Config (table) ---
@@ -912,6 +957,18 @@ def render_markdown(diff: 'PipeDiff', *, title: Optional[str] = None) -> str:
                 field_cell = _md_cell(_md_code(_ident(field_change.path)))
                 change_cell = _md_cell(_md_field_change(field_change))
                 lines.append(f'| {node_cell} | {field_cell} | {change_cell} |')
+
+    # --- Pipeline (the top-level fields a run reads, table) ---
+    if org['pipeline_changes']:
+        lines.append('')
+        lines.append('**Pipeline**')
+        lines.append('')
+        lines.append('| Field | Change |')
+        lines.append('| --- | --- |')
+        for field_change in org['pipeline_changes']:
+            field_cell = _md_cell(_md_code(_ident(field_change.path)))
+            change_cell = _md_cell(_md_field_change(field_change))
+            lines.append(f'| {field_cell} | {change_cell} |')
 
     # --- Version / Layout ---
     if org['version_change']:

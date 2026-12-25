@@ -25,21 +25,22 @@
  * shared package tasks.
  *
  * Exposes:
- *   shared:test — runs node:test against script helpers and TSX component
- *                    smoke tests. Test files are co-located with their subject
- *                    and discovered recursively.
+ *   shared:test — builds the TS client SDK (client-typescript:build), then
+ *                    runs node:test against script helpers and TSX component
+ *                    smoke tests (shared:test-run). Test files are co-located
+ *                    with their subject and discovered recursively.
  *
- * Builds run shared:check-gallery-tokens, which is SELF-HEALING locally:
- * a stale token map is regenerated in place and the build continues — a
+ * Builds run shared:check-gallery-tokens and shared:check-agent-files, which are
+ * SELF-HEALING locally: a stale file is regenerated in place and the build continues — a
  * developer's build must never fail over a file a script can write. Under
- * CI (process.env.CI) the same task runs the strict --check instead, so
+ * CI (process.env.CI) the same tasks run the strict --check instead, so
  * committed drift still fails the pipeline and names the remedy.
  * shared:test runs under test targets, never as a build step: a normal
  * build must not stream unit-test output.
  */
 const path = require('path');
 const { readdir } = require('node:fs/promises');
-const { execCommand } = require('../../../scripts/lib');
+const { execCommand, NODE_TEST_CONCURRENCY_ARGS } = require('../../../scripts/lib');
 
 // apps/shared (one level up from this file)
 const APP_ROOT = path.join(__dirname, '..');
@@ -81,6 +82,7 @@ function makeTestAction() {
 					'--import',
 					'tsx',
 					'--test',
+					...NODE_TEST_CONCURRENCY_ARGS,
 					'--test-reporter=spec',
 					...testFiles,
 				],
@@ -91,37 +93,58 @@ function makeTestAction() {
 }
 
 /**
- * Regenerates the gallery token-usage map (write mode), or verifies the
- * committed map matches a fresh generation.
+ * Regenerates a generated source file (write mode), or verifies the
+ * committed file matches a fresh generation.
  *
  * SELF-HEALING outside CI: check mode regenerates in place instead of
  * failing — a local build must never die over a generated file a script
  * can write (it broke two builds in one day before this). CI keeps the
  * strict --check so committed drift still fails the pipeline.
  *
+ * @param {string} script - The generator, under scripts/.
+ * @param {string} what - What it generates, for the task's description.
  * @param {boolean} check - true = gate (strict in CI, self-heal locally),
  *                          false = always write the file.
  */
-function makeGenGalleryTokensAction(check) {
+function makeGenerateAction(script, what, check) {
 	const strict = check && !!process.env.CI;
 	return {
 		description: strict
-			? 'Verifying gallery token map'
-			: check ? 'Refreshing gallery token map (self-healing)' : 'Generating gallery token map',
+			? `Verifying ${what}`
+			: check ? `Refreshing ${what} (self-healing)` : `Generating ${what}`,
 		run: async (ctx, task) => {
-			const args = ['scripts/generate-gallery-tokens.mjs'];
+			const args = [`scripts/${script}`];
 			if (strict) args.push('--check');
 			await execCommand('node', args, { task, cwd: APP_ROOT });
 		},
 	};
 }
 
+const makeGalleryTokensAction = (check) =>
+	makeGenerateAction('generate-gallery-tokens.mjs', 'gallery token map', check);
+const makeAgentFilesAction = (check) =>
+	makeGenerateAction('generate-agent-files.mjs', 'agent starter nodes and guides', check);
+
 module.exports = {
 	name: 'shared',
 	description: 'RocketRide shared source library',
 	actions: [
-		{ name: 'shared:test', action: makeTestAction },
-		{ name: 'shared:gen-gallery-tokens', action: () => makeGenGalleryTokensAction(false) },
-		{ name: 'shared:check-gallery-tokens', action: () => makeGenGalleryTokensAction(true) },
+		// Internal action (no description — not shown in builder --help)
+		{ name: 'shared:test-run', action: makeTestAction },
+		{
+			// Standalone test entry: compile the TS client SDK first, as
+			// shell:test does. 'rocketride' is not stubbed (stub-shell.cjs):
+			// the Desktop suites (DesktopAppCard) and the Assets model load its
+			// runtime entry, which is the SDK's built dist, absent on a fresh clone.
+			name: 'shared:test',
+			action: () => ({
+				description: 'Testing shared',
+				steps: ['client-typescript:build', 'shared:test-run'],
+			}),
+		},
+		{ name: 'shared:gen-gallery-tokens', action: () => makeGalleryTokensAction(false) },
+		{ name: 'shared:check-gallery-tokens', action: () => makeGalleryTokensAction(true) },
+		{ name: 'shared:gen-agent-files', action: () => makeAgentFilesAction(false) },
+		{ name: 'shared:check-agent-files', action: () => makeAgentFilesAction(true) },
 	],
 };

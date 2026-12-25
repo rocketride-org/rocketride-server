@@ -55,7 +55,7 @@ if str(_NODES_SRC) not in sys.path:
 # require_str/require_str_list behave exactly as in production instead of
 # returning MagicMocks.
 _added = []
-for _name in ('depends', 'rocketlib', 'ai', 'ai.common', 'ai.common.config'):
+for _name in ('depends', 'rocketlib', 'ai', 'ai.common'):
     if _name not in sys.modules:
         _stub = types.ModuleType(_name)
         if _name == 'depends':
@@ -66,8 +66,6 @@ for _name in ('depends', 'rocketlib', 'ai', 'ai.common', 'ai.common.config'):
             _stub.OPEN_MODE = types.SimpleNamespace(CONFIG='CONFIG')
             _stub.warning = lambda *a, **k: None
             _stub.tool_function = lambda **kw: lambda f: f
-        if _name == 'ai.common.config':
-            _stub.Config = object
         sys.modules[_name] = _stub
         _added.append(_name)
 
@@ -117,10 +115,15 @@ def _json_resp(body: dict, status: int = 200):
 
 def _instance(*, tier: str) -> IInstance:
     inst = IInstance()
-    access = resolve_microsoft_access({'access': tier}, EXCEL)
+    access = resolve_microsoft_access({'excelAccess': tier}, EXCEL)
     auth = mock.MagicMock()
     auth.token.return_value = 'TOK'
-    inst.IGlobal = types.SimpleNamespace(access=access, auth=auth, cfg={'authType': 'user'})
+    # The control's access (its configured tier and gates), resolved once at its start
+    inst.IGlobal = types.SimpleNamespace(
+        auth=auth, cfg={}, acting='', access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
+    )
+    # The binding checked the control's scopes against the grant
+    inst.__dict__['_graph_scopes_checked'] = True
     return inst
 
 

@@ -47,9 +47,9 @@ configurable server-name prefix.
 | `refresh_schema` | Re-read the schema, replace the cache, and return it. |
 | `get_sql` | Generate a safe `SELECT` without executing it. |
 | `execute` | Run raw SQL, bypassing LLM translation and the safety check. |
-| `begin` | Reserve a connection and return its session ID; no transaction is opened. |
-| `commit` | Close a session; its statements were already executed. |
-| `rollback` | Close a session; this undoes nothing. |
+| `begin` | Opens no transaction (ClickHouse has none); needs an open pipe, as on other databases. |
+| `commit` | Ends what `begin` started on the pipe; its statements were already executed. |
+| `rollback` | Ends what `begin` started on the pipe; this undoes nothing. |
 | `dialect` | Return `{ "dialect": "clickhouse" }`. |
 
 `get_data` and `get_sql` require a non-empty `question`; `get_data` accepts an
@@ -69,11 +69,11 @@ leaves the cached schema exactly as it was. `get_data` returns
 `{valid: false, answer}`, and a query execution failure returns
 `{valid: false, error, sql, rows: []}`.
 
-`execute` requires non-empty `sql` and optionally accepts a `session_id`
-from `begin` plus positional values for `$1`, `$2`, and so on. It returns
+`execute` requires non-empty `sql` and optionally accepts positional values
+for `$1`, `$2`, and so on. It returns
 `{rows, affected_rows}`. A failed statement raises `SQL execution failed:`
 followed by `Error <code>:` and ClickHouse's own primary message,
-identically with and without a `session_id`. The `clickhouse+native://`
+identically after `begin` and without it. The `clickhouse+native://`
 driver does not raise a DBAPI error, so the node unwraps it to the driver
 error it carries; the code and message come from the server's
 own `ServerException`. The driver interpolates bound values into the
@@ -95,28 +95,55 @@ message. If the cut leaves only the exception class, the result says the
 server's message only repeated the statement. That is deliberate:
 reaching this tool at all requires **Allow direct query execution**, and a
 caller who has it can read the same data with a `SELECT`. The full text is
-written to the server log. `begin` takes no arguments and returns `{session_id}`;
-`commit` and `rollback` require that ID and return `{ok: true}`. These four
-write-capable operations fail when **Allow direct query execution** is off;
-unknown or expired session IDs also fail. Invalid tool input raises an error.
+written to the server log. `begin`, `commit` and `rollback` take no arguments.
+`commit` and `rollback` return `{ok: true}`; `begin` returns `{ok: true,
+nodeId}`, where `nodeId` names this node (it is left out when the engine gave
+the node no id). Send the sequence's `execute`, `commit` and `rollback` calls
+to that node: a call sent to no node in particular can reach another node of
+the pipeline that also has an `execute` tool. These four write-capable operations fail when
+**Allow direct query execution** is off. Invalid tool input raises an error,
+and so does the `session_id` argument of earlier versions: it is refused
+rather than ignored.
 
-A session opens no ClickHouse transaction. `begin` reserves a connection for
-the `session_id`, but every statement sent on it is executed when it is sent,
-and other connections see its effect without waiting for a `commit`;
-`commit` and `rollback` only close the session, so `rollback` discards
-nothing. Savepoints do not exist either: `SAVEPOINT` is a syntax error, and
+The node keeps no connection pool. Each pipe has its own connection, opened by
+its first call that needs the database and closed when the pipe ends — closed
+by the client, cancelled, failed, or reaped after 60 seconds with no call,
+whether or not its client is still connected (a call still running is not
+reaped, and each call starts the 60 seconds again). The native
+driver's own close does nothing, so the node disconnects the driver's socket
+whenever a connection closes; a pipe that has ended leaves no socket open. A
+tool call that names no pipe runs on a connection of its own, closed after
+the call; `begin`, `commit` and `rollback` without an open pipe are refused,
+as on the transactional databases.
+
+ClickHouse has no transactions. `begin` opens none: every statement is
+executed when it is sent, and other connections see its effect without
+waiting for a `commit`; `commit` and `rollback` only end what `begin` started,
+so `rollback` discards nothing, and neither does closing the pipe, though
+`rollback` answers `{ok: true}`. As on every database, a commit the node
+refuses (the connection lost, for example) carries the
+`TRANSACTION_NOT_COMMITTED` code only when nothing was written or committed
+since the pipe's last `begin`; otherwise it carries none: what ran is in the
+database, so check it before repeating the work. Savepoints
+do not exist either: `SAVEPOINT` is a syntax error, and
 `rollback to savepoint <name>` fails with `unknown savepoint`. To undo a
-write, run a statement that reverses it. A failed statement leaves the
-session open. Its error text is byte-identical with and without a
-`session_id` and carries no advice, so this policy is stated in the `execute`
-tool description instead. The idle reaper closes a session that is abandoned.
+write, run a statement that reverses it. A failed statement leaves the pipe
+open for the next one. Its error text is byte-identical after `begin` and
+without it and carries no advice, so this policy is stated in the `execute`
+tool description instead.
+
+Between `begin` and `commit` or `rollback`, a generated query is refused, as on
+the transactional databases: `get_data`, `get_sql` and the `questions` lane
+answer that a generated query cannot run inside a transaction, before the LLM
+is asked and before anything reaches the database. Send the statements of the
+sequence with `execute`, or end it with `commit` or `rollback` first.
 
 ## Configuration
 
-Start with the default connection values, then set the database endpoint and
-target table. Most question-answering setups need the host, credentials,
-database, and a useful database description; the generated schema below is the
-complete field reference.
+Choose the node's ClickHouse connection (which names the database), then set the
+target table. Most question-answering setups need the connection, the table,
+and a useful database description; the generated schema below is the complete
+field reference.
 
 ### Database description
 
@@ -126,19 +153,48 @@ alone are ambiguous—for example, explain whether `amount` is a gross or net
 value. Change it when queries choose the wrong interpretation; it does not
 replace the actual table and column information collected at startup.
 
-### ClickHouse host and TLS
+### The ClickHouse connection
 
-With TLS off, a host without an explicit port uses ClickHouse's native default
-of 9000. Turn TLS on for a TLS endpoint: the node adds `secure=true` to the
-native DSN and supplies port 9440 if no port is present. Keep TLS off for a
+The node logs in with its **ClickHouse** connection, chosen in **Settings >
+Agent Connections**: the server's host and port, the user (empty is
+`default`), an optional password (an empty one is a valid login for a
+ClickHouse user that has none), whether to use TLS, and the database to sign in
+to (below). The node fetches the connection once when it starts and sends the
+login only to that server. The table and every other setting are the node's.
+The save-time check does not probe the server; the start does.
+
+The connection's host is a host name or address, not a URL: the node speaks
+ClickHouse's native protocol (port 9000, or 9440 with TLS), not its HTTP
+interface, so an `http://` or `https://` address there is refused. The login
+travels encrypted only with TLS on.
+
+### Port and TLS
+
+With TLS off, a connection with no port uses ClickHouse's native default of
+9000. Turn TLS on for a TLS endpoint: the node adds `secure=true` to the
+native DSN and supplies port 9440 if no port is given. Keep TLS off for a
 plaintext local server. User, password, and database are URL-encoded when the
 connection string is built, so reserved characters in those values are safe.
+With TLS on and `RR_OUTBOUND_CA_FILE` set on the engine, the node trusts that
+file's CA beside the machine's own roots; without it, the driver's default
+roots stand.
 
 ### Target database and table
 
-The database selects the connection's database; the table identifies the
-target table whose schema is also cached at startup. Set both to the exact
-objects the LLM should use. The node reflects the full database for LLM context,
+The database is the connection's **Database** field: the database on its
+server the node signs in to (empty is ClickHouse's `default`). The node has no
+database setting of its own, and a pipeline that still stores one on the node is
+refused as an unknown setting; one published pipeline reaches each caller's own
+database through that caller's connection. The table, the node's own setting,
+identifies the target table whose schema is also cached at startup. Set both to
+the exact objects the LLM should use.
+
+The connection's database is where the node signs in, not a limit: the
+connection lists no allowed databases, and a statement that names another
+database (`other.table`) is sent as written, because ClickHouse statements are
+not read for the databases they name. The database user's own grants decide what
+such a statement may reach, so give that user only the databases it should
+answer from. The node reflects the full database for LLM context,
 but it warns if this particular target table does not exist. Since the declared
 lanes do not accept data for insertion, create and populate ClickHouse tables
 outside this node.
@@ -173,9 +229,13 @@ server from the environment where the pipeline runs.
 
 For LLM-generated SQL, the node only accepts `SELECT`, optionally preceded by
 `EXPLAIN`. It masks literals and comments, and rejects multi-statement input
-and CTEs plus a `SELECT` with `INTO`, a row lock or a `SETTINGS` clause. It
-validates each safe candidate with `EXPLAIN` and feeds database errors to the
-LLM for the next attempt.
+and CTEs plus a `SELECT` with `INTO` or a row lock. ClickHouse then parses each
+candidate itself (`EXPLAIN AST`, which runs nothing), and the node rejects one
+whose tree has a `SETTINGS` clause anywhere (a subquery included), `INTO
+OUTFILE`, `FORMAT`, `PARALLEL WITH` or `EXPLAIN` options (`EXPLAIN PLAN
+header = 1`). It validates each safe candidate with
+`EXPLAIN` and feeds database errors and these refusals to the LLM for the next
+attempt.
 
 The `EXPLAIN` and the query are sent with the settings `readonly=1` and
 `max_execution_time=60`: ClickHouse refuses writes, DDL, setting changes inside
@@ -194,9 +254,12 @@ node writes a warning to the log that says what to change in the profile.
 
 A user who may change `max_execution_time` (a `readonly=2` profile, or a
 `CHANGEABLE_IN_READONLY` constraint) could also lift the limit from a
-`SETTINGS` clause in the query. The shape check rejects that clause; to have the
-server refuse it too, constrain the setting in the profile, for example
-`max_execution_time MIN 1 MAX 60`. With `readonly=2` the node cannot send
+`SETTINGS` clause in the query. The node rejects that clause after ClickHouse's
+own parse of the query; to have the server refuse the change too, constrain the
+setting in the profile, for example `max_execution_time MIN 1 MAX 60`.
+ClickHouse applies the five settings that rewrite a query (`select`, `filter`,
+`order`, `sort`, `page`) before it prints the tree, so a `SETTINGS` clause of
+only these passes; they cannot change the time limit. With `readonly=2` the node cannot send
 `readonly=1`, so table functions such as `url()` and `file()` run when the user
 holds the grants for them: do not grant them to this user. The shape check is a
 first pass, not the guarantee; connect as a user with `SELECT` on the tables it
@@ -219,16 +282,10 @@ columns and best-effort primary keys but no foreign-key relationships.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `clickhouse.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `clickhouse.database` | `string` | **Database name**<br/>Name of database | `"default"` |
-| `clickhouse.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `clickhouse.host` | `string` | **ClickHouse host**<br/>Host name or IP address of the ClickHouse server, optionally including a native-protocol port (e.g. localhost:9440). Defaults to port 9000 when none is given. | `"localhost"` |
-| `clickhouse.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `clickhouse.password` | `string` | **Password**<br/>Password to connect to the ClickHouse server |  |
-| `clickhouse.profile` | `string` |  | `"default"` |
-| `clickhouse.table` | `string` | **Table name**<br/>Name of table | `"table"` |
-| `clickhouse.tls` | `boolean` | **Use TLS**<br/>Connect over TLS. Required for managed services such as ClickHouse Cloud (native TLS port 9440 is assumed when the host has no explicit port). Leave OFF for a plaintext local server on port 9000. ClickHouse-specific, MySQL/PostgreSQL nodes do not expose this. | `false` |
-| `clickhouse.user` | `string` | **User**<br/>User to connect to the ClickHouse server | `"default"` |
+| `db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
+| `table` | `string` | **Table name**<br/>Name of table | `"table"` |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
 
 ## Dependencies
 

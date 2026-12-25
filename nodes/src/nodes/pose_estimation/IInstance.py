@@ -22,13 +22,22 @@
 # SOFTWARE.
 # =============================================================================
 
+"""
+Instance handler for the Pose Estimation node.
+
+The keypoint threshold and the person cap are this call's (``self.settings``):
+one control, whose IGlobal holds the loaded bundle, serves calls with
+different thresholds and caps. Both ride into ``PoseEstimator.estimate`` and
+the threshold also decides which keypoints the annotation draws.
+"""
+
 import json
 import time
 from typing import Any, Dict, List
 
 from rocketlib import IInstanceBase, AVI_ACTION, debug
 from ai.common.image import ImageProcessor
-from ai.common.avi.descriptor import descriptor_from_payload, forward_enriched_image
+from ai.common.avi.descriptor import description_from_payload, forward_enriched_image, index_after_forwarded
 from .IGlobal import IGlobal
 
 
@@ -52,10 +61,19 @@ class IInstance(IInstanceBase):
         self._image_data = None
         self._source_descriptor = None  # stream descriptor parsed on the image BEGIN
 
+    def open(self, object):
+        """Reset the per-object buffers so nothing from a previous caller's object carries over.
+
+        Args:
+            object: The entry being opened (unused; the reset is the point).
+        """
+        self._image_data = None
+        self._source_descriptor = None
+
     def _annotate(self, image, persons: List[Dict[str, Any]]):
         """Draw bbox + skeleton edges + keypoint dots onto a copy of the image.
 
-        Keypoints scoring below the IGlobal threshold are skipped, and any edge
+        Keypoints scoring below this call's threshold are skipped, and any edge
         with either endpoint skipped is dropped.
 
         Args:
@@ -70,7 +88,7 @@ class IInstance(IInstanceBase):
 
         annotated = image.copy()
         draw = ImageDraw.Draw(annotated)
-        threshold = self.IGlobal.threshold
+        threshold = self.settings.threshold
 
         for person in persons:
             b = person['box']
@@ -105,7 +123,15 @@ class IInstance(IInstanceBase):
 
         if self.instance.hasListener('image'):
             image_bytes = ImageProcessor.get_bytes(self._annotate(image, persons), fmt='JPEG')
-            forward_enriched_image(self.instance, self._source_descriptor, 'image/jpeg', image_bytes)
+            forward_enriched_image(
+                self.instance,
+                self._source_descriptor,
+                'image/jpeg',
+                image_bytes,
+                # The engine forwards the inbound stream on (only END is suppressed), so
+                # this one is the stream AFTER it on this lane, not the lane's first
+                stream_index=index_after_forwarded(self, 'image', self._source_descriptor),
+            )
 
     def writeImage(self, action: int, mimeType: str, buffer: bytes):
         """Accumulate an inbound image stream and run pose estimation on END.
@@ -126,7 +152,7 @@ class IInstance(IInstanceBase):
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor (provenance), not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self._image_data = bytearray()
         elif action == AVI_ACTION.WRITE:
             self._image_data += buffer
@@ -134,8 +160,12 @@ class IInstance(IInstanceBase):
             try:
                 image = ImageProcessor.load_image_from_bytes(self._image_data)
                 t0 = time.perf_counter()
+                # The keypoint threshold and the person cap are this call's
+                settings = self.settings
                 with self.IGlobal.device_lock:
-                    persons = self.IGlobal.pose_estimator.estimate(image)
+                    persons = self.IGlobal.pose_estimator.estimate(
+                        image, threshold=settings.threshold, max_persons=settings.max_persons
+                    )
                 debug(f'pose: infer={(time.perf_counter() - t0) * 1000:.0f}ms')
                 self._emit(image, persons)
             except Exception as exc:

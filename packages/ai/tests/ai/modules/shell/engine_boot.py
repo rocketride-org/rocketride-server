@@ -49,11 +49,39 @@ def boot_engine(monkeypatch: Any, tmp_path: Any, published: Iterable[Any] = ()) 
     import ai.modules.shell.public_pages as pp
     import ai.modules.shell.shell as shell_mod
     from ai import eaas
+    from ai.account import account
+    from ai.account.store import Store
     from ai.web import WebServer
+
+    # Isolate the boot's store under tmp_path and skip OSS seeders so booting the
+    # route/status app never writes seeded platform nodes/pipes into the shared
+    # session RR_STORE_URL for later tests in the worker.
+    store_dir = tmp_path / 'store'
+    store_dir.mkdir(exist_ok=True)
+    monkeypatch.setenv('RR_STORE_URL', f'filesystem://{store_dir.as_posix()}')
+    Store.reset()
+    account._deployments_backend = None
+    account._desktop_backend_instance = None
+
+    async def no_seed() -> None:
+        return None
+
+    for seed_method in ('_seed_builtin_apps', '_seed_nodes', '_seed_pipes'):
+        if hasattr(account, seed_method):
+            monkeypatch.setattr(account, seed_method, no_seed)
 
     (tmp_path / 'index.html').write_text(f'<html><head><title>shell</title></head><body>{SHELL_BODY}</body></html>')
     monkeypatch.setattr(shell_mod, '_shell_root', str(tmp_path))
     monkeypatch.setattr(eaas, '_require_writable_task_data', lambda *a, **k: None)
+    # An open local server, whatever keys the machine that runs the tests
+    # holds: this server reads RR_APIKEY and refuses to start when only a
+    # client's ROCKETRIDE_APIKEY is set, and WebServer loads the .env beside
+    # the engine binary, which on a developer's machine holds exactly that.
+    import ai.web.server as web_server_mod
+
+    monkeypatch.setattr(web_server_mod, 'load_server_dotenv', lambda *a, **k: False)
+    monkeypatch.delenv('RR_APIKEY', raising=False)
+    monkeypatch.delenv('ROCKETRIDE_APIKEY', raising=False)
     manifests = list(published)
 
     async def load(acct: Any = None, strict: bool = False, exclude: str = '', unreadable: Any = None) -> list:

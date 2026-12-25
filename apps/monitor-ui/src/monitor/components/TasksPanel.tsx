@@ -36,7 +36,7 @@ import type { GridColumnDefinition } from 'shell';
 import type { IDataGridHandle, IDataGridPage, IDataGridPageRequest } from 'shell';
 import type { DashboardTask } from '../types';
 import { formatNumber, formatUptime } from 'shell';
-import { TaskRecordPanel, taskStatusText, taskStatusVariant } from './TaskRecordPanel';
+import { isTaskFinished, TaskRecordPanel, taskRowKey, taskStatusText, taskStatusVariant } from './TaskRecordPanel';
 
 // =============================================================================
 // TYPES
@@ -44,7 +44,7 @@ import { TaskRecordPanel, taskStatusText, taskStatusVariant } from './TaskRecord
 
 /** Flattened grid row: one dashboard task, pre-derived to display fields. */
 interface TaskRow extends Record<string, unknown> {
-	/** Internal task identifier (stable row key). */
+	/** Stable row key (unique controlId when present, falling back to task.id). */
 	id: string;
 	/** Display name (falls back to the task id when unnamed). */
 	name: string;
@@ -66,6 +66,8 @@ interface TaskRow extends Record<string, unknown> {
 	ttl: number;
 	/** Whether the task has finished. */
 	completed: boolean;
+	/** Whether a moved control is awaiting its next request after restart(). */
+	awaitingRequestAfterRestart: boolean;
 	/** Exit code (completed tasks only). */
 	exitCode: number | null;
 	/** Derived state label (the Status cell / enum filter value). */
@@ -212,7 +214,7 @@ function taskRow(task: DashboardTask): TaskRow {
 	// Metrics only exist while a task runs; completed rows show placeholders.
 	const m = task.metrics as Record<string, number> | null;
 	return {
-		id: task.id,
+		id: taskRowKey(task),
 		name: task.name || task.id,
 		detail: `${task.provider} · ${task.launchType} · ${task.projectId?.slice(0, 8) ?? ''}`,
 		source: task.source,
@@ -223,6 +225,7 @@ function taskRow(task: DashboardTask): TaskRow {
 		idle: task.idleTime,
 		ttl: task.ttl,
 		completed: task.completed,
+		awaitingRequestAfterRestart: Boolean(task.awaitingRequestAfterRestart),
 		exitCode: task.exitCode,
 		status: taskStatusText(task),
 	};
@@ -341,7 +344,7 @@ export const TasksPanel: React.FC<ITasksPanelProps> = ({ tasks, listTasks, onRef
 	const localRows = useMemo<TaskRow[]>(() => snapshotTasks.map(taskRow), [snapshotTasks]);
 
 	// Header counts: running vs completed split of the polled snapshot.
-	const runningCount = snapshotTasks.filter((t) => !t.completed).length;
+	const runningCount = snapshotTasks.filter((t) => !isTaskFinished(t)).length;
 	const completedCount = snapshotTasks.length - runningCount;
 
 	/**
@@ -461,7 +464,7 @@ export const TasksPanel: React.FC<ITasksPanelProps> = ({ tasks, listTasks, onRef
 				// idle / ttl pair; '-' when completed, 'none' when no timeout is set.
 				formatter: (cell: CellComponent) => {
 					const row = cell.getRow().getData() as TaskRow;
-					if (row.completed) return mutedEl('-');
+					if (isTaskFinished(row)) return mutedEl('-');
 					if (row.ttl === 0) return mutedEl('none');
 					const el = monoEl(`${formatUptime(row.idle)} / ${formatUptime(row.ttl)}`);
 					if (row.idle / row.ttl > 0.8) Object.assign(el.style, domStyles.ttlWarning);
@@ -477,13 +480,13 @@ export const TasksPanel: React.FC<ITasksPanelProps> = ({ tasks, listTasks, onRef
 				// derivation produces (failed cells additionally carry the exit
 				// code). A remote grid has no distinct-value endpoint, so without
 				// rrOptions the enum filter would fall back to a plain text input.
-				rrOptions: ['running', 'completed', 'failed', 'idle (ttl)'],
-				rrDescription: 'Task state: the live status message while running (falling back to running), idle (ttl) near the idle timeout, completed on a clean exit, failed (code) otherwise.',
+				rrOptions: ['running', 'awaiting request', 'completed', 'failed', 'idle (ttl)'],
+				rrDescription: 'Task state: the live status message while running (falling back to running), awaiting request when a restarted control waits for its next request, idle (ttl) near the idle timeout, completed on a clean exit, failed (code) otherwise.',
 				headerSort: !remote,
 				formatter: (cell: CellComponent) => {
 					const row = cell.getRow().getData() as TaskRow;
 					// Badge family shared with the record panel's Status section.
-					return badgeEl(taskStatusVariant(row.completed, row.exitCode, row.status), String(cell.getValue() ?? ''));
+					return badgeEl(taskStatusVariant(row.completed, row.exitCode, row.status, row.awaitingRequestAfterRestart), String(cell.getValue() ?? ''));
 				},
 			},
 		],

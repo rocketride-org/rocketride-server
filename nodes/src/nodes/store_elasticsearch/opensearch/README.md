@@ -28,14 +28,14 @@ Documents must be run through an embedding node before reaching this node (vecto
 
 | Field               | Required    | Description                                                       |
 | ------------------- | ----------- | ----------------------------------------------------------------- |
-| Host                | yes         | OpenSearch server URL (e.g. `http://localhost:9200`)              |
 | Collection          | yes         | Index name (lowercase, max 255 chars)                             |
-| Use basic auth      | no          | Enable username/password authentication                           |
-| Username            | auth only   | Basic auth username (default `admin`)                             |
-| Password            | auth only   | Basic auth password                                               |
 | Store Mode          | yes         | `Index` (BM25 text search) or `Vector Store` (kNN)                |
 | Embedding Dimension | vector only | Must match the dimension of your embedding model                  |
 | Retrieval Score     | vector only | Minimum similarity score to include a result (0–1, default `0.5`) |
+
+The server is the node's **OpenSearch** connection's (Settings > Agent Connections): its URL, an optional CA
+certificate, and its **Authentication**, `basic` (the default: a username and password, sent only over HTTPS) or `none`
+(no login, for a server that takes none). The node holds no host and no login.
 
 ## Index mode: search options
 

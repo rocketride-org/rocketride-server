@@ -32,21 +32,22 @@
  */
 export function getEchoPipeline(projectId: string = 'e612b741-748c-4b35-a8b7-186797a8ea42') {
 	return {
+		schema: 2,
 		components: [
 			{
 				id: "webhook_1",
-				provider: "webhook",
+				provider: "rocketride.webhook",
 				name: "My webhook",
 				description: "A webhook to receive data",
 				config: {
 					hideForm: true,
 					mode: "Source",
-					type: "webhook"
+					type: "rocketride.webhook"
 				}
 			},
 			{
 				id: "response_1",
-				provider: "response",
+				provider: "rocketride.response",
 				config: { lanes: [] },
 				input: [{ lane: "text", from: "webhook_1" }]
 			}

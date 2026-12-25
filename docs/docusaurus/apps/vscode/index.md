@@ -1,5 +1,6 @@
 ---
-title: Introduction
+title: RocketRide for VS Code
+description: "Install the RocketRide extension for VS Code, Cursor, Windsurf or VSCodium to build pipelines on a visual canvas, run and debug them, and deploy apps."
 sidebar_label: Overview
 sidebar_position: 1
 ---
@@ -82,13 +83,13 @@ configured; there is no setting for it.
 | ------------------------------------------ | -------------------------------- |
 | `RocketRide: Settings`                     | Open extension settings          |
 | `RocketRide: Server Monitor`               | View server and pipeline status  |
-| `RocketRide Pipeline: Create New Pipeline` | Create a new `.pipe` file        |
-| `RocketRide Pipeline: Run`                 | Run the selected pipeline        |
-| `RocketRide Pipeline: Stop Pipeline`       | Stop a running pipeline          |
-| `RocketRide: Open as Text`                 | Open a `.pipe` file as raw JSON  |
+| `RocketRide: Update API Key`               | Update the stored API key        |
+| `RocketRide: Refresh All`                  | Refresh all views                |
+| `RocketRide Pipeline: Refresh`             | Refresh the pipeline list        |
+| `RocketRide: New App`                      | Create a new app project         |
 | `RocketRide: Welcome`                      | Open the welcome page            |
 
-Connect, disconnect, and reconnect are buttons in the sidebar connection panel, not command-palette commands.
+Connect, disconnect, and reconnect are buttons in the sidebar connection panel, not command-palette commands. Creating a pipeline is the **+** button in the sidebar's pipeline list, running and stopping one are the inline buttons on its row, and **Open as Text** is on the pipeline's context menu.
 
 ## Links
 

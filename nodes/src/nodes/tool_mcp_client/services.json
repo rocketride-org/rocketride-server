@@ -1,6 +1,8 @@
 {
 	"title": "MCP Client",
-	"protocol": "mcp_client://",
+	"version": "1.0.0",
+	"protocol": "rocketride.mcp_client://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -9,90 +11,29 @@
 	"prefix": "mcp",
 	"icon": "mcp.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_mcp_client",
-	"description": ["Connects to an external MCP server and exposes its tools for agent tool-calling.", "Transports: STDIO (local subprocess), Streamable HTTP (modern), and legacy HTTP+SSE."],
-	"tile": ["Transport: ${parameters.mcp_client.transport}"],
+	"description": ["Connects to an external MCP server and exposes its tools for agent tool-calling.", "Transports: STDIO (local subprocess), Streamable HTTP (modern), and legacy HTTP+SSE: the MCP server connection's.", "The MCP session is the caller's: a Streamable HTTP session is kept for the caller's later requests for the configured time; a STDIO server process or an SSE session lasts one request."],
+	"tile": ["Server: ${parameters.mcp_client.serverName}"],
 	"lanes": {},
-	"preconfig": {
-		"default": "RocketRide",
-		"profiles": {
-			"RocketRide": {
-				"title": "RocketRide MCP server (stdio)",
-				"serverName": "RocketRide",
-				"transport": "stdio",
-				"commandLine": "python -m rocketride_mcp"
-			},
-			"streamable_http": {
-				"title": "Generic MCP server (Streamable HTTP)",
-				"serverName": "mcp",
-				"transport": "streamable-http",
-				"endpoint": ""
-			},
-			"sse": {
-				"title": "Generic MCP server (legacy HTTP+SSE)",
-				"serverName": "mcp",
-				"transport": "sse",
-				"sse_endpoint": ""
-			}
-		}
-	},
-	"fields": {
+	//
+	// Optional:
+	//		Local property definitions. The node keeps only its own use of the
+	//		server: the tools' namespace, the allowed tools (a per-call parameter an
+	//		agent cannot set) and how long a caller's session is kept. Everything
+	//		about the server is its MCP server connection's (the definitions only
+	//		the credentials block below uses): the transport is the connection's
+	//		credential mode, and each mode holds that transport's fields alone, the
+	//		HTTP modes the server's URL, bearer token, headers and CA, the STDIO
+	//		mode the command line and the server process's environment.
+	//
+	"propertyDefinitions": {
 		"mcp_client.serverName": {
 			"type": "string",
 			"title": "Server name",
 			"description": "Namespace prefix for tools: <serverName>.<toolName> (example: local.echo)",
-			"default": "mcp"
-		},
-		"mcp_client.transport": {
-			"type": "string",
-			"title": "Transport",
-			"description": "How to connect to the MCP server",
-			"default": "streamable-http",
-			"enum": ["stdio", "streamable-http", "sse"],
-			"conditional": [
-				{
-					"value": "stdio",
-					"properties": ["mcp_client.stdio"]
-				},
-				{
-					"value": "streamable-http",
-					"properties": ["mcp_client.http"]
-				},
-				{
-					"value": "sse",
-					"properties": ["mcp_client.sse"]
-				}
-			]
-		},
-
-		"mcp_client.commandLine": {
-			"type": "string",
-			"title": "Command line",
-			"description": "Command line to launch MCP server (stdio transport). Example: python -m rocketride_mcp",
-			"default": "python -m rocketride_mcp"
-		},
-		"mcp_client.env": {
-			"type": "object",
-			"title": "Environment variables",
-			"description": "Environment variables for the server process, such as the API key a server reads at startup. Example: GITHUB_PERSONAL_ACCESS_TOKEN",
-			"default": {}
-		},
-		"mcp_client.endpoint": {
-			"type": "string",
-			"title": "Endpoint",
-			"description": "MCP Streamable HTTP endpoint URL. Example: http(s)://host:port/mcp",
-			"default": ""
-		},
-		"mcp_client.sse_endpoint": {
-			"type": "string",
-			"title": "SSE endpoint (legacy)",
-			"description": "Legacy MCP SSE URL (old transport). Example: http://127.0.0.1:8000/sse",
-			"default": ""
-		},
-		"mcp_client.headers": {
-			"type": "object",
-			"title": "Headers",
-			"description": "Extra HTTP headers for streamable-http/sse transports",
-			"default": {}
+			"param": true,
+			"tool": false,
+			"default": "mcp",
+			"minLength": 1
 		},
 		"mcp_client.toolName": {
 			"type": "string",
@@ -104,45 +45,115 @@
 			"type": "array",
 			"title": "Allowed tools",
 			"description": "Expose only these tools from the server to the agent. Leave empty to expose every tool.",
+			"param": true,
+			"tool": false,
 			"minItems": 0,
-			"items": {
-				"type": "object",
+			"item": {
+				"name": "entry",
 				"properties": ["mcp_client.toolName"]
 			}
 		},
-		"mcp_client.bearer": {
+		"mcp_client.sessionKeepMinutes": {
+			"advanced": true,
+			"type": "integer",
+			"title": "Keep session (minutes)",
+			"description": "Streamable HTTP only: how long a caller's MCP session, with whatever the server keeps in it, stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request.",
+			"default": 30,
+			"minimum": 0,
+			"maximum": 10080
+		},
+		//
+		//	The MCP server connection's fields. The transport is its credential
+		//	mode; the two HTTP modes share the bearer token, headers and CA
+		//	definitions, each has its own URL
+		//
+		"mcp_client.credentialMode": {
+			"name": "credentialMode",
 			"type": "string",
-			"title": "Bearer token",
-			"description": "Optional Authorization bearer token",
-			"optional": true,
-			"secure": true,
-			"default": "",
-			"ui": {
-				"ui:widget": "ApiKeyWidget"
+			"title": "Transport",
+			"description": "How the MCP Client reaches the server: over Streamable HTTP, over the legacy HTTP+SSE transport, or by starting it as a local subprocess (STDIO, not available on RocketRide Cloud).",
+			"default": "streamableHttp",
+			"enum": {
+				"streamableHttp": {
+					"title": "HTTP (Streamable HTTP)",
+					"properties": ["mcp_client.streamableHttp.url", "mcp_client.bearer", "mcp_client.headers", "mcp_client.caCertificate"]
+				},
+				"sse": {
+					"title": "Legacy HTTP+SSE",
+					"properties": ["mcp_client.sse.url", "mcp_client.bearer", "mcp_client.headers", "mcp_client.caCertificate"]
+				},
+				"stdio": {
+					"title": "STDIO (subprocess)",
+					"properties": ["mcp_client.commandLine", "mcp_client.env"]
+				}
 			}
 		},
-
-		"mcp_client.stdio": {
-			"object": "stdio",
-			"title": "STDIO (subprocess)",
-			"properties": ["mcp_client.commandLine", "mcp_client.env"]
+		"mcp_client.streamableHttp.url": {
+			"type": "string",
+			"title": "Endpoint URL",
+			"description": "The MCP server's Streamable HTTP endpoint, http or https: https://mcp.example.com/mcp. The node sends the bearer token and the headers only to this server and port, over the same scheme, under the path the endpoint sits in (/ for https://mcp.example.com/mcp, /v1 for https://mcp.example.com/v1/mcp). A user name or password in it is refused: the token goes in its own field.",
+			"format": "url",
+			"required": true
 		},
-		"mcp_client.http": {
-			"object": "http",
-			"title": "HTTP (Streamable HTTP)",
-			"properties": ["mcp_client.endpoint", "mcp_client.headers", "mcp_client.bearer"]
+		"mcp_client.sse.url": {
+			"type": "string",
+			"title": "SSE URL",
+			"description": "The legacy MCP server's SSE URL, http or https: http://127.0.0.1:8000/sse. The node sends the bearer token and the headers only to this server and port, over the same scheme, under the path the SSE URL sits in, where the server's message URL must be too. A user name or password in it is refused: the token goes in its own field.",
+			"format": "url",
+			"required": true
 		},
-		"mcp_client.sse": {
-			"object": "sse",
-			"title": "Legacy HTTP+SSE",
-			"properties": ["mcp_client.sse_endpoint", "mcp_client.headers", "mcp_client.bearer"]
+		"mcp_client.bearer": {
+			"type": "string",
+			"title": "Bearer token (optional)",
+			"description": "The token the MCP server issued, sent as an Authorization Bearer token. Leave it empty for a server that asks for no secret, or one that takes its key in a header below.",
+			"secret": true
+		},
+		"mcp_client.headers": {
+			"type": "string",
+			"title": "Headers (optional)",
+			"description": "Headers sent on every request, one per line as Name: value (X-Api-Key: ..., Accept-Language: en), only to the server above: a key or token the server takes in a header goes here. Not Authorization when the bearer token is set.",
+			"format": "textarea",
+			"secret": true
+		},
+		"mcp_client.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your MCP server's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
+		"mcp_client.commandLine": {
+			"type": "string",
+			"title": "Command line",
+			"description": "The command line that starts the MCP server as a subprocess. Example: python -m rocketride_mcp, or npx -y @modelcontextprotocol/server-github. An argument that is a URL with a user name or password is refused: a secret goes in the environment variables below.",
+			"default": "python -m rocketride_mcp",
+			"minLength": 1,
+			"required": true
+		},
+		"mcp_client.env": {
+			"type": "string",
+			"title": "Environment variables (optional)",
+			"description": "The variables the server process reads, one per line as NAME=value (GITHUB_PERSONAL_ACCESS_TOKEN=..., LOG_LEVEL=debug): a key or token the server reads from its environment goes here. Given only to the server process the node starts; a name set here overrides an operating-system variable of the same name.",
+			"format": "textarea",
+			"secret": true
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "MCP Client",
-			"properties": ["type", "mcp_client.serverName", "mcp_client.transport", "mcp_client.allowedTools"]
-		}
-	]
+	"properties": ["type", "mcp_client.serverName", "mcp_client.allowedTools", "mcp_client.sessionKeepMinutes"],
+	//
+	// Optional:
+	//		The node's MCP server connection, which it always takes: a server that
+	//		asks for no secret has an empty bearer token. The node fetches it when
+	//		it starts. Over HTTP it sends the token and the headers itself, only to
+	//		the connection's server and port, over its scheme (http or https), and
+	//		under the path its URL sits in (ai.common.utils.ConnectionOrigin), on
+	//		every request, redirects and the legacy transport's message URL
+	//		included. Over STDIO it starts the command line with the environment
+	//		variables; a hosted engine on a shared host refuses STDIO.
+	//
+	"credentials": {
+		"type": "mcp",
+		"label": "MCP server",
+		"description": "An MCP server and how the MCP Client reaches it. Over HTTP (Streamable HTTP or the legacy HTTP+SSE transport): its URL, http or https, the bearer token and headers it takes, and its CA if it has its own; the MCP Client sends the token and the headers only to that server and port, over the same scheme, under the path the URL sits in. Over STDIO: the command line that starts it and the environment variables it reads.",
+		"properties": ["mcp_client.credentialMode"]
+	}
 }

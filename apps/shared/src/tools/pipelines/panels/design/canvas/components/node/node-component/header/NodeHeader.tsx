@@ -41,11 +41,11 @@
  */
 
 import React, { ReactElement } from 'react';
-import { Tooltip } from '@mui/material';
 import { Settings } from 'lucide-react';
+import type { IConnectionProblem } from 'shell';
 
 import { Option } from 'shared/types/ui';
-import { sanitizeAndParseHtmlToReact } from '../../../../util/helpers';
+import { gearOf } from 'shared/tools/pipelines/connectionCheck';
 import ConditionalRender from '../../../ConditionalRender';
 import { Icon } from '../../../../util/Icon';
 import MoreMenu from './more-menu';
@@ -93,6 +93,8 @@ interface INodeHeaderProps {
 	documentation?: string;
 	/** When false the settings icon turns red to indicate invalid configuration. */
 	formDataValid?: boolean;
+	/** What stops the node's connection from serving it: the gear turns red and says why. */
+	connectionProblem?: IConnectionProblem | null;
 	/** If set, the node belongs to a group and an "ungroup" option is added. */
 	parentId?: string;
 	/** Optional click handler for the header row. */
@@ -101,12 +103,16 @@ interface INodeHeaderProps {
 	classType?: string[];
 	/** Number of pipeline errors to display as a red badge on the title. */
 	errorCount?: number;
-	/** Number of pipeline warnings to display as an orange badge on the title. */
+	/** Number of warnings to display as an orange badge on the title: the node's settings' and a source's run's. */
 	warningCount?: number;
+	/** The badge's title: the sentences of the node's settings' warnings, one per line. */
+	warningTitle?: string;
 	/** Callback when error/warning badge is clicked (opens status page). */
 	onBadgeClick?: () => void;
 	/** Whether this node's service is flagged as experimental. */
 	isExperimental?: boolean;
+	/** How many of this node's fields are exposed as public parameters (the P·n badge, plan §5.5); 0 or absent shows none. */
+	paramCount?: number;
 }
 
 // =============================================================================
@@ -119,7 +125,7 @@ interface INodeHeaderProps {
  * @param props - Node identity, metadata, and an optional click handler.
  * @returns The fully rendered header bar element.
  */
-export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title, description, documentation, formDataValid, parentId: _parentId, handleClick, classType, errorCount, warningCount, onBadgeClick, isExperimental }: INodeHeaderProps): ReactElement {
+export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title, description, documentation, formDataValid, connectionProblem = null, parentId: _parentId, handleClick, classType, errorCount, warningCount, warningTitle, onBadgeClick, isExperimental, paramCount }: INodeHeaderProps): ReactElement {
 	// ========================================================================
 	// FlowContext state and actions
 	// ========================================================================
@@ -190,8 +196,15 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 	// Hide the edit gear when hideEdit is set or nodeType is missing
 	const showEdit = !(hideEdit || !nodeType);
 
+	// The gear: red for settings that are not valid or a connection that
+	// cannot serve the node, the connection's sentence as its tooltip
+	const gear = gearOf(formDataValid, connectionProblem);
+
 	// Build the subtitle from class type tags (e.g. "AGENT · TOOL")
 	const subtitleText = classType?.length ? classType.join(' · ') : undefined;
+
+	// Plain text of the (HTML) catalog description for the native tooltip
+	const descriptionText = description ? String(description).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() : undefined;
 
 	// Title element — reused in both the tooltip and non-tooltip render paths
 	const titleElement = (
@@ -212,6 +225,7 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 				{warningCount != null && warningCount > 0 && (
 					<span
 						style={styles.warningBadge}
+						title={warningTitle}
 						onClick={(e: React.MouseEvent) => {
 							e.stopPropagation();
 							onBadgeClick?.();
@@ -222,6 +236,11 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 				)}
 			</span>
 			{isExperimental && <span style={styles.experimentalBadge}>EXPERIMENTAL</span>}
+			{paramCount != null && paramCount > 0 && (
+				<span style={styles.paramBadge} title={`${paramCount} public parameter${paramCount === 1 ? '' : 's'} (Params tab)`}>
+					P·{paramCount}
+				</span>
+			)}
 			<ConditionalRender condition={subtitleText}>
 				<span style={styles.subtitle}>{subtitleText}</span>
 			</ConditionalRender>
@@ -244,54 +263,28 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 			{/* Title with optional tooltip showing the HTML description */}
 			<div style={styles.boxLabel}>
 				<ConditionalRender condition={description && !toolchainState.isDragging} fallback={titleElement}>
-					<Tooltip
-						enterDelay={700}
-						arrow
-						placement="top"
-						title={
-							<div
-								style={{
-									fontSize: 'var(--rr-font-size)',
-									fontFamily: 'var(--rr-font-family)',
-									fontWeight: 400,
-									padding: '0.25rem',
-								}}
-							>
-								{sanitizeAndParseHtmlToReact(description)}
-							</div>
-						}
-						slotProps={{
-							tooltip: {
-								sx: {
-									maxWidth: 300,
-									fontWeight: 400,
-									fontFamily: 'var(--rr-font-family)',
-									fontSize: 'var(--rr-font-size)',
-								},
-							},
-						}}
-					>
-						{titleElement}
-					</Tooltip>
+					{/* The catalog description as the native hover tooltip (tags stripped). */}
+					<div title={descriptionText}>{titleElement}</div>
 				</ConditionalRender>
 			</div>
 
 			{/* Settings gear and overflow menu */}
 			<div style={styles.boxEdit}>
 				<ConditionalRender condition={showEdit}>
-					<button aria-label="Edit node" style={{ ...styles.editButton, background: 'none', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }} onClick={() => onEditNode()}>
+					{/* Raw button: the shell has no borderless icon-only button (Button's ghost variant draws a border and padding) */}
+					<button aria-label="Edit node" title={gear.title} style={{ ...styles.editButton, background: 'none', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }} onClick={() => onEditNode()}>
 						<Settings
 							size={16}
 							style={{
 								...styles.editIcon,
-								// Red gear when form data is invalid; otherwise let editIcon.color stand
-								...(formDataValid === false ? { color: 'var(--rr-color-error)' } : {}),
+								// Red gear when the node cannot run as it is; otherwise let editIcon.color stand
+								...(gear.red ? { color: 'var(--rr-color-error)' } : {}),
 							}}
 						/>
 					</button>
 				</ConditionalRender>
 				<ConditionalRender condition={options}>
-					<MoreMenu buttonSx={{ padding: 0 }} options={options!} isDisabled={false} />
+					<MoreMenu buttonStyle={{ padding: 0 }} options={options!} isDisabled={false} />
 				</ConditionalRender>
 			</div>
 		</div>
@@ -363,7 +356,7 @@ const styles = {
 		display: 'inline-flex',
 		alignItems: 'center' as const,
 		justifyContent: 'center',
-		backgroundColor: 'var(--rr-error)',
+		backgroundColor: 'var(--rr-color-error)',
 		color: 'var(--rr-fg-button)',
 		fontSize: '8px',
 		fontWeight: 600,
@@ -381,7 +374,7 @@ const styles = {
 		display: 'inline-flex',
 		alignItems: 'center' as const,
 		justifyContent: 'center',
-		backgroundColor: 'var(--rr-warning)',
+		backgroundColor: 'var(--rr-color-warning)',
 		color: 'var(--rr-fg-button)',
 		fontSize: '8px',
 		fontWeight: 600,
@@ -403,6 +396,19 @@ const styles = {
 		padding: '1px 4px',
 		borderRadius: '3px',
 		backgroundColor: 'var(--rr-color-warning)',
+		color: 'var(--rr-fg-button)',
+		lineHeight: '14px',
+	} as React.CSSProperties,
+	// The P·n badge: this node contributes n public parameters (mockup M-1.1).
+	// The theme's button pair (fill and label), the pair each theme sets for contrast.
+	paramBadge: {
+		display: 'inline-block',
+		fontSize: 'var(--rr-font-size-xs)',
+		fontWeight: 600,
+		padding: '1px 4px',
+		marginLeft: 4,
+		borderRadius: '3px',
+		backgroundColor: 'var(--rr-bg-button)',
 		color: 'var(--rr-fg-button)',
 		lineHeight: '14px',
 	} as React.CSSProperties,

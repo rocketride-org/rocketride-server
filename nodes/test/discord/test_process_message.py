@@ -35,9 +35,18 @@ import types
 from unittest import mock
 
 import pytest
+from rocketlib.process import ProcessApi
 
 _NODE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../src/nodes/discord'))
 _SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
+
+
+def _parameters_group(schema):
+    """The "parameters" group of the converted definition: the ordered property references it shows."""
+    for prop in schema['properties']:
+        if isinstance(prop, dict) and prop.get('name') == 'parameters':
+            return prop['properties']
+    raise AssertionError('services.json has no "parameters" group')
 
 
 def _load_services_json():
@@ -120,10 +129,11 @@ def _load_endpoint_class():
     rocketlib = types.ModuleType('rocketlib')
 
     class _IEndpointBase:
-        pass
+        # A real ProcessApi, as IEndpointBase.process gives: it starts threads normally and charges nothing without a meter
+        process = ProcessApi()
 
     rocketlib.IEndpointBase = _IEndpointBase
-    for _name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
+    for _name in ('monitorUser', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug'):
         setattr(rocketlib, _name, mock.Mock(name=_name))
     rocketlib.getObject = mock.Mock(name='getObject')
     rocketlib.isCancelled = mock.Mock(name='isCancelled', return_value=False)
@@ -719,10 +729,10 @@ class TestMetadataAndEvents:
             endpoint._run_binary_pipeline(b'pdf', 'application/pdf', 66, 44, 55, 1, dict(meta, groupIndex=1))
 
         assert get_object.call_args_list[0].kwargs['obj'] == {
-            'url': 'discord://44/55',
+            'url': 'rocketride.discord://44/55',
             'name': '55',
         }
-        assert get_object.call_args_list[1].kwargs['obj']['url'] == 'discord://44/55/66'
+        assert get_object.call_args_list[1].kwargs['obj']['url'] == 'rocketride.discord://44/55/66'
         assert get_object.call_args_list[1].kwargs['obj']['name'] == '55:1'
         # Metadata is attached via the pipe's sendTagMetadata (contract API),
         # not by mutating the entry; both objects share the one pipe mock.
@@ -736,24 +746,19 @@ class TestMetadataAndEvents:
     def test_sse_broadcast_for_objects_and_events(self):
         module = sys.modules['_discord_node.IEndpoint']
         endpoint, pipe = self._pipeline_endpoint()
-        pipe.pipeId = 7
         entry = mock.Mock()
         entry.response.toDict.return_value = {'answers': []}
-        fake_engine = types.ModuleType('rocketlib.engine')
-        fake_engine.monitorSSE = mock.Mock()
 
-        with (
-            mock.patch.object(module, 'getObject', return_value=entry),
-            mock.patch.dict(sys.modules, {'rocketlib.engine': fake_engine}),
-        ):
+        with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline('hello', 44, 55, {'correlationId': '55'})
             endpoint._emit_event_pipeline(
                 {'messageId': '55', 'channelId': '44', 'correlationId': '55'}, 'no_reply', {'reason': 'no_answer'}
             )
 
-        calls = fake_engine.monitorSSE.call_args_list
-        assert [c.args[:2] for c in calls] == [(7, 'discord'), (7, 'discord')]
-        message, no_reply = calls[0].args[2], calls[1].args[2]
+        # The pipe sends the event: the engine stamps it with the pipe's binding
+        calls = pipe.sendSSE.call_args_list
+        assert [c.args for c in calls] == [('discord',), ('discord',)]
+        message, no_reply = calls[0].kwargs, calls[1].kwargs
         assert message['schemaVersion'] == 1
         assert (message['eventType'], message['lane'], message['text']) == ('message', 'text', 'hello')
         assert message['metadata']['correlationId'] == '55'
@@ -1183,19 +1188,13 @@ class TestThreadHistoryContext:
         module = sys.modules['_discord_node.IEndpoint']
         endpoint = IEndpoint.__new__(IEndpoint)
         pipe = mock.Mock()
-        pipe.pipeId = 7
         target = mock.Mock()
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
         entry.response.toDict.return_value = {'answers': ['ok']}
-        fake_engine = types.ModuleType('rocketlib.engine')
-        fake_engine.monitorSSE = mock.Mock()
 
-        with (
-            mock.patch.object(module, 'getObject', return_value=entry),
-            mock.patch.dict(sys.modules, {'rocketlib.engine': fake_engine}),
-        ):
+        with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline(
                 "User's latest message: q\n\n...context...",
                 44,
@@ -1205,7 +1204,7 @@ class TestThreadHistoryContext:
                 context_chars=11,
             )
 
-        payload = fake_engine.monitorSSE.call_args.args[2]
+        payload = pipe.sendSSE.call_args.kwargs
         assert payload['text'] == 'q', 'SSE must show what the user actually wrote'
         assert payload['contextChars'] == 11
         assert pipe.writeText.call_args.args[0].startswith("User's latest message: q")
@@ -2530,9 +2529,9 @@ class TestTeamMentionAlias:
     def test_services_json_declares_the_field(self):
         schema = _load_services_json()
 
-        field = schema['fields']['discord.teamMentionAlias']
+        field = schema['propertyDefinitions']['discord.teamMentionAlias']
         assert field['default'] == ''
-        assert 'discord.teamMentionAlias' in schema['fields']['Pipe.source.parameters']['properties']
+        assert 'discord.teamMentionAlias' in _parameters_group(schema)
 
 
 class TestNonAnswerRetry:
@@ -2659,23 +2658,17 @@ class TestNonAnswerRetry:
         module = sys.modules['_discord_node.IEndpoint']
         endpoint = IEndpoint.__new__(IEndpoint)
         pipe = mock.Mock()
-        pipe.pipeId = 7
         target = mock.Mock()
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
         entry.response.toDict.return_value = {'answers': ['ok']}
-        fake_engine = types.ModuleType('rocketlib.engine')
-        fake_engine.monitorSSE = mock.Mock()
 
-        with (
-            mock.patch.object(module, 'getObject', return_value=entry),
-            mock.patch.dict(sys.modules, {'rocketlib.engine': fake_engine}),
-        ):
+        with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline('q', 44, 55, {'correlationId': '55'})
             endpoint._run_text_pipeline('q', 44, 55, {'correlationId': '55'}, '55:retry1', retry=1)
 
-        original, retried = (call.args[2] for call in fake_engine.monitorSSE.call_args_list)
+        original, retried = (call.kwargs for call in pipe.sendSSE.call_args_list)
         assert 'retry' not in original
         assert retried['retry'] == 1
         assert (retried['lane'], retried['text'], retried['contextChars']) == ('text', 'q', 0)
@@ -2686,10 +2679,10 @@ class TestNonAnswerRetry:
     def test_services_json_declares_the_field(self):
         schema = _load_services_json()
 
-        field = schema['fields']['discord.nonAnswerRetries']
+        field = schema['propertyDefinitions']['discord.nonAnswerRetries']
         assert field['default'] == 1
         assert (field['minimum'], field['maximum']) == (0, 3)
-        assert 'discord.nonAnswerRetries' in schema['fields']['Pipe.source.parameters']['properties']
+        assert 'discord.nonAnswerRetries' in _parameters_group(schema)
 
 
 class TestEmptyAnswerRetry:
@@ -3066,6 +3059,7 @@ class TestReactionsDuringShutdown:
 
         endpoint._emit_event_pipeline.assert_not_called()
 
+    @pytest.mark.full
     def test_shutdown_waits_for_a_reaction_emit_already_under_way(self):
         endpoint = self._endpoint()
         endpoint._inflight = set()
@@ -3237,13 +3231,38 @@ class TestNoReplyReasonLength:
     def test_a_runaway_exception_message_is_clipped(self):
         module = sys.modules['_discord_node.IEndpoint']
         endpoint = self._endpoint()
-        endpoint._run_with_optional_typing = mock.AsyncMock(side_effect=RuntimeError('x' * 5000))
+        long_reason = 'error ' * 1000
+        endpoint._run_with_optional_typing = mock.AsyncMock(side_effect=RuntimeError(long_reason))
 
         asyncio.run(endpoint._process_message(_make_message(content='question')))
 
         payload = endpoint._emit_event_pipeline.call_args.args[2]
         assert len(payload['reason']) == module.MAX_NO_REPLY_REASON_CHARS
-        assert payload['reason'] == 'x' * module.MAX_NO_REPLY_REASON_CHARS
+        assert payload['reason'] == long_reason[: module.MAX_NO_REPLY_REASON_CHARS]
+
+    def test_a_reason_with_token_and_url_is_sanitized(self):
+        token = 'MTEy' + '.' + 'Gq' + '.' + 'qav1-secret-xyz987'
+        endpoint = self._endpoint()
+        endpoint._bot_token = token
+        raw = f'download failed for Bot {token} at https://discord.com/api/v10/{token}/messages'
+        endpoint._run_with_optional_typing = mock.AsyncMock(side_effect=RuntimeError(raw))
+
+        asyncio.run(endpoint._process_message(_make_message(content='question')))
+
+        reason = endpoint._emit_event_pipeline.call_args.args[2]['reason']
+        assert token not in reason
+        assert 'qav1-secret' not in reason
+        assert 'discord.com' not in reason
+        assert 'Bot <redacted>' in reason
+        assert '<url>' in reason
+
+    @pytest.mark.parametrize('empty_reason', ['', None])
+    def test_falsy_reason_is_preserved(self, empty_reason):
+        endpoint = self._endpoint()
+
+        asyncio.run(endpoint._emit_no_reply_event({'messageId': '1'}, empty_reason))
+
+        assert endpoint._emit_event_pipeline.call_args.args[2] == {'reason': empty_reason}
 
     def test_a_short_reason_is_untouched(self):
         endpoint = self._endpoint()
@@ -3587,6 +3606,8 @@ class TestNumericAndMentionConfig:
         endpoint = IEndpoint.__new__(IEndpoint)
         endpoint.endpoint = types.SimpleNamespace(serviceConfig={'parameters': config})
         endpoint.target = None
+        # The token beginEndpoint takes from the node's Discord connection
+        endpoint._bot_token = 'token'
 
         node = types.ModuleType('ai.node')
         node.require_shared_web_server = mock.Mock(side_effect=cls._Stop())
@@ -3789,7 +3810,7 @@ class TestNumericAndMentionConfig:
         [('backfillLimit', 100), ('threadHistoryLimit', 100), ('threadHistoryMaxChars', 20000)],
     )
     def test_the_schema_bounds_the_support_numbers(self, field, maximum):
-        declared = _load_services_json()['fields'][f'discord.{field}']
+        declared = _load_services_json()['propertyDefinitions'][f'discord.{field}']
 
         assert declared['minimum'] == 0
         assert declared['maximum'] == maximum
@@ -3872,28 +3893,6 @@ class TestLifecycle:
         with pytest.raises(RuntimeError, match='missing bot token'):
             asyncio.run(endpoint._startup())
 
-    def test_an_unset_token_variable_is_named(self):
-        # Live F39: the engine passes an unknown ${NAME} through literally, and
-        # it used to be reported as "login failed (invalid token)".
-        endpoint = IEndpoint.__new__(IEndpoint)
-        endpoint._bot_token = '${ROCKETRIDE_DISCORD_NO_SUCH_TOKEN}'
-
-        with pytest.raises(RuntimeError, match='variable ROCKETRIDE_DISCORD_NO_SUCH_TOKEN, which is not set'):
-            asyncio.run(endpoint._startup())
-
-    def test_a_token_variable_without_the_prefix_is_named(self):
-        # The engine resolves only ROCKETRIDE_* variables; any other ${NAME}
-        # arrives as the literal <REDACTED>, which Discord calls an invalid token.
-        endpoint = IEndpoint.__new__(IEndpoint)
-        endpoint._bot_token = '<REDACTED>'
-
-        with pytest.raises(RuntimeError) as raised:
-            asyncio.run(endpoint._startup())
-
-        assert 'bot token' in str(raised.value)
-        assert 'only ROCKETRIDE_* server variables are resolved' in str(raised.value)
-        assert 'invalid token' not in str(raised.value)
-
     def test_a_broken_channel_list_fails_the_start(self):
         endpoint = IEndpoint.__new__(IEndpoint)
         endpoint._bot_token = 'token'
@@ -3909,8 +3908,93 @@ class TestLifecycle:
         asyncio.run(endpoint._bot_runner())
 
         assert endpoint._fatal_error is not None
-        assert 'login failed' in endpoint._fatal_error
+        assert endpoint._fatal_error == 'Discord Bot: login failed (invalid token)'
         assert endpoint._shutdown_event.is_set()
+
+    @pytest.mark.parametrize('exc_type', [discord.HTTPException, RuntimeError])
+    def test_gateway_error_sanitizes_token_url_newlines_and_length(self, exc_type):
+        token = '.'.join(['MTEyMzQ1Njc4' + 'OTAxMjM0NTY3OA', 'GqA1bc', 'qa-r14-secret-0123456789xyz'])
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = token
+        raw = f'403 Forbidden (error code: 0): Forbidden for Bot {token}\nsee https://discord.com/x\n' + 'detail ' * 80
+        endpoint._bot.start = mock.AsyncMock(side_effect=exc_type(raw))
+
+        with (
+            mock.patch.object(_ENDPOINT_MODULE, 'monitorStatus') as status,
+            mock.patch.object(_ENDPOINT_MODULE, 'debug') as log,
+        ):
+            asyncio.run(endpoint._bot_runner())
+
+        assert endpoint._fatal_error is not None
+        assert endpoint._fatal_error.startswith('Discord Bot: gateway error - ')
+        assert '\n' not in endpoint._fatal_error
+        assert len(endpoint._fatal_error) <= 300
+        assert token not in endpoint._fatal_error
+        assert 'qa-r14-secret' not in endpoint._fatal_error
+        assert 'discord.com' not in endpoint._fatal_error
+        assert 'Bot <redacted>' in endpoint._fatal_error
+        assert '<url>' in endpoint._fatal_error
+
+        status.assert_called_once_with(endpoint._fatal_error)
+        assert log.called
+        for call in log.call_args_list:
+            logged = ' '.join(str(arg) for arg in call.args)
+            assert token not in logged
+            assert 'qa-r14-secret' not in logged
+            assert 'discord.com' not in logged
+            assert '\n' not in logged
+
+    def test_fail_scrubs_active_short_synthetic_bot_token(self):
+        short_token = 'MTEy' + '.' + 'Gq' + '.' + 'qav1-secret-xyz987'
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = short_token
+
+        with mock.patch.object(_ENDPOINT_MODULE, 'monitorStatus') as status:
+            endpoint._fail(f'Discord Bot: gateway error - Forbidden for {short_token}')
+
+        assert short_token not in endpoint._fatal_error
+        assert 'qav1-secret' not in endpoint._fatal_error
+        status.assert_called_once_with(endpoint._fatal_error)
+
+    def test_sanitize_error_scrubs_active_token_before_provider_sanitization(self):
+        tok = 'short-secret-1234'
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = tok
+
+        assert endpoint._sanitize_error(f'Forbidden for Bot {tok}') == 'Forbidden for Bot <redacted>'
+        assert endpoint._sanitize_error(f'GET https://discord.com/api/{tok}/messages') == 'GET <url>'
+
+        for reps in (71, 73):
+            clipped = endpoint._sanitize_error('err ' * reps + tok)
+            assert 'short-secret' not in clipped
+            assert tok not in clipped
+            assert len(clipped) <= 300
+
+        # Percent-encoded token decoded by unquote is still caught by the post-pass.
+        encoded_tok = 'tok-part:secret-9'
+        endpoint._connection_token = encoded_tok
+        assert endpoint._sanitize_error('bad tok-part%3Asecret-9') == 'bad <redacted>'
+
+    def test_thread_starter_sanitizes_active_token_on_fetch_error(self):
+        tok = 'short-secret-9999'
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = tok
+        starter = types.SimpleNamespace(reference=None)
+        thread = types.SimpleNamespace(
+            id=42,
+            parent=types.SimpleNamespace(
+                fetch_message=mock.AsyncMock(side_effect=RuntimeError(f'denied for {tok} at https://discord.com/x'))
+            ),
+        )
+
+        with mock.patch.object(_ENDPOINT_MODULE, 'debug') as log:
+            result = asyncio.run(endpoint._thread_starter(starter, thread))
+
+        assert result is None
+        logged = ' '.join(str(arg) for arg in log.call_args.args)
+        assert tok not in logged
+        assert 'discord.com' not in logged
+        assert '<redacted>' in logged
 
     def test_privileged_intents_failure_records_fatal(self):
         endpoint = self._runner_endpoint()
@@ -4296,8 +4380,8 @@ class TestNumberedChunks:
     def test_services_json_declares_the_field(self):
         schema = _load_services_json()
 
-        assert schema['fields']['discord.numberChunks']['default'] is False
-        assert 'discord.numberChunks' in schema['fields']['Pipe.source.parameters']['properties']
+        assert schema['propertyDefinitions']['discord.numberChunks']['default'] is False
+        assert 'discord.numberChunks' in _parameters_group(schema)
 
 
 # ---------------------------------------------------------------------------
@@ -4386,107 +4470,45 @@ class TestConfigCoercion:
         assert IEndpoint._list_config_error({'allowedBotIds': '["1"'}) is None
 
 
-class TestUnsetListVariables:
-    """An unresolved ``${NAME}`` in a list setting is named, not matched as an id."""
+class TestDollarBraceListEntries:
+    """A ``${NAME}`` in a list setting is an entry like any other: not a numeric id, so it matches nothing."""
 
-    @staticmethod
-    def _message(field, name):
-        return (
-            f'Discord Bot: {field} uses the variable {name}, which is not set on this server '
-            f'(only ROCKETRIDE_* server variables are resolved)'
-        )
+    @pytest.mark.parametrize('field', ['guildIds', 'channelIds', 'requireMentionChannelIds'])
+    @pytest.mark.parametrize('value', ['${GUILD_IDS}', ['123', '${SECOND}'], '["${CHANNEL_IDS}"]', '123, ${SECOND}'])
+    def test_a_dollar_brace_entry_in_a_fatal_list_is_named_as_a_non_numeric_id(self, field, value):
+        error = IEndpoint._list_config_error({field: value})
 
-    def test_an_unset_variable_in_guild_or_channel_ids_is_fatal(self):
-        assert IEndpoint._list_config_error({'guildIds': '${GUILD_IDS}'}) == self._message('guildIds', 'GUILD_IDS')
-        assert IEndpoint._list_config_error({'channelIds': ['${CHANNEL_IDS}']}) == self._message(
-            'channelIds', 'CHANNEL_IDS'
-        )
+        assert error is not None and error.startswith(f'Discord Bot: {field} has ')
+        assert 'which is not a numeric' in error
+        assert 'variable' not in error and 'ROCKETRIDE_* server variables' not in error
 
-    def test_the_variable_is_found_inside_json_text_and_delimited_lists(self):
-        assert IEndpoint._list_config_error({'channelIds': '["${CHANNEL_IDS}"]'}) == self._message(
-            'channelIds', 'CHANNEL_IDS'
-        )
-        assert IEndpoint._list_config_error({'guildIds': ['123', '${SECOND_GUILD}']}) == self._message(
-            'guildIds', 'SECOND_GUILD'
-        )
-        assert IEndpoint._list_config_error({'guildIds': '123, ${SECOND_GUILD}'}) == self._message(
-            'guildIds', 'SECOND_GUILD'
-        )
-
-    def test_resolved_ids_and_other_lists_are_not_fatal(self):
+    def test_other_lists_are_not_fatal(self):
         assert IEndpoint._list_config_error({'guildIds': ['123'], 'channelIds': '["456"]'}) is None
         assert IEndpoint._list_config_error({'allowedBotIds': ['${BOT_IDS}']}) is None
 
-    def test_the_start_fails_naming_the_variable(self):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token', 'channelIds': ['${CHANNEL_IDS}']})
-
-        with pytest.raises(RuntimeError, match='channelIds uses the variable CHANNEL_IDS, which is not set'):
-            asyncio.run(endpoint._startup())
-
     @pytest.mark.parametrize('field', ['allowedMentionRoleIds', 'allowedMentionUserIds'])
-    def test_an_unset_variable_in_a_mention_list_warns(self, field):
+    def test_a_dollar_brace_mention_entry_is_dropped_as_any_non_numeric_entry(self, field):
         with mock.patch.object(_ENDPOINT_MODULE, '_config_warning') as warn:
             endpoint = TestNumericAndMentionConfig._parse({field: ['${MENTION_IDS}', '77']})
 
         attribute = '_allowed_mention_role_ids' if field == 'allowedMentionRoleIds' else '_allowed_mention_user_ids'
         assert getattr(endpoint, attribute) == ['77']
-        warn.assert_called_once()
-        assert field in warn.call_args.args[0]
-        assert 'MENTION_IDS' in warn.call_args.args[0]
-
-    def test_an_ordinary_non_numeric_mention_entry_does_not_warn(self):
-        with mock.patch.object(_ENDPOINT_MODULE, '_config_warning') as warn:
-            endpoint = TestNumericAndMentionConfig._parse({'allowedMentionRoleIds': ['the-team', '77']})
-
-        assert endpoint._allowed_mention_role_ids == ['77']
         warn.assert_not_called()
 
-    @pytest.mark.parametrize('field', ['guildIds', 'channelIds', 'requireMentionChannelIds'])
-    @pytest.mark.parametrize('value', ['<REDACTED>', ['<REDACTED>'], '["123", "<REDACTED>"]', '123, <REDACTED>'])
-    def test_a_variable_without_the_prefix_is_fatal(self, field, value):
-        # A ${NAME} without the ROCKETRIDE_ prefix arrives as the literal <REDACTED>.
-        error = IEndpoint._list_config_error({field: value})
-
-        assert error is not None
-        assert error.startswith(f'Discord Bot: {field} uses a variable')
-        assert 'only ROCKETRIDE_* server variables are resolved' in error
-
-    def test_an_unset_variable_in_require_mention_channels_is_fatal(self):
-        # Matched as an id, it never matches: the mention gate fails open.
-        assert IEndpoint._list_config_error({'requireMentionChannelIds': ['${ROCKETRIDE_MENTION}']}) == (
-            self._message('requireMentionChannelIds', 'ROCKETRIDE_MENTION')
-        )
-
-    @pytest.mark.parametrize('value', [['${ROCKETRIDE_BOTS}', '42'], ['<REDACTED>', '42']])
-    def test_an_unset_variable_in_allowed_bot_ids_warns(self, value):
+    def test_a_dollar_brace_allowed_bot_entry_warns_as_any_non_numeric_entry(self):
         with mock.patch.object(_ENDPOINT_MODULE, '_config_warning') as warn:
-            endpoint = TestNumericAndMentionConfig._parse({'allowedBotIds': value})
+            endpoint = TestNumericAndMentionConfig._parse({'allowedBotIds': ['${ROCKETRIDE_BOTS}', '42']})
 
         assert '42' in endpoint._allowed_bot_ids
-        assert IEndpoint._list_config_error({'allowedBotIds': value}) is None
         warn.assert_called_once()
-        assert 'allowedBotIds' in warn.call_args.args[0]
-        assert 'only ROCKETRIDE_* server variables are resolved' in warn.call_args.args[0]
-
-    @pytest.mark.parametrize('field', ['allowedMentionRoleIds', 'allowedMentionUserIds'])
-    def test_a_redacted_mention_entry_warns(self, field):
-        with mock.patch.object(_ENDPOINT_MODULE, '_config_warning') as warn:
-            TestNumericAndMentionConfig._parse({field: ['<REDACTED>', '77']})
-
-        warn.assert_called_once()
-        assert field in warn.call_args.args[0]
-        assert 'only ROCKETRIDE_* server variables are resolved' in warn.call_args.args[0]
+        assert 'allowedBotIds' in warn.call_args.args[0] and 'not a numeric' in warn.call_args.args[0]
+        assert 'variable' not in warn.call_args.args[0]
 
     def test_json_items_are_stripped_and_split_like_a_bare_string(self):
         assert IEndpoint._as_str_list('[" 123 "]') == ['123']
         assert IEndpoint._as_str_list('["123,456"]') == ['123', '456']
         assert IEndpoint._as_str_list(['["123 456", " "]']) == ['123', '456']
         assert IEndpoint._as_str_list('${ROCKETRIDE_G} ') == ['${ROCKETRIDE_G}']
-
-    def test_a_padded_variable_inside_json_is_still_caught(self):
-        assert IEndpoint._list_config_error({'guildIds': '["${ROCKETRIDE_G} "]'}) == self._message(
-            'guildIds', 'ROCKETRIDE_G'
-        )
 
 
 class TestEmptyResolvingLists:
@@ -4496,7 +4518,7 @@ class TestEmptyResolvingLists:
 
     @staticmethod
     def _message(field):
-        return f'Discord Bot: {field} is set but resolves to no ids (an empty variable?); fix the setting or remove it'
+        return f'Discord Bot: {field} is set but resolves to no ids; fix the setting or remove it'
 
     @pytest.mark.parametrize('field', _FIELDS)
     @pytest.mark.parametrize('value', [[''], ['  '], '[""]', '["  "]', ['[""]'], ['', '  ']])
@@ -4506,7 +4528,7 @@ class TestEmptyResolvingLists:
 
     @pytest.mark.parametrize('field', _FIELDS)
     def test_the_start_fails_with_the_reason(self, field):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token', field: ['']})
+        endpoint = TestNumericAndMentionConfig._parse({field: ['']})
 
         with pytest.raises(RuntimeError, match=f'{field} is set but resolves to no ids'):
             _start(endpoint)
@@ -4519,13 +4541,13 @@ class TestEmptyResolvingLists:
     @pytest.mark.parametrize('field', _FIELDS)
     @pytest.mark.parametrize('value', [None, [], '', '[]', ['[]']])
     def test_a_genuinely_empty_list_still_starts(self, field, value):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token', field: value})
+        endpoint = TestNumericAndMentionConfig._parse({field: value})
 
         _start(endpoint)
 
     def test_a_missing_list_still_starts(self):
         assert IEndpoint._list_config_error({}) is None
-        _start(TestNumericAndMentionConfig._parse({'botToken': 'token'}))
+        _start(TestNumericAndMentionConfig._parse({}))
 
     def test_a_blank_item_next_to_a_real_id_is_fine(self):
         assert IEndpoint._list_config_error({'guildIds': ['123', '']}) is None
@@ -4580,7 +4602,7 @@ class TestNumericIds:
         assert error is not None and field in error
 
     def test_the_start_fails_with_the_reason(self):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token', 'channelIds': ['general']})
+        endpoint = TestNumericAndMentionConfig._parse({'channelIds': ['general']})
 
         with pytest.raises(RuntimeError, match="channelIds has 'general', which is not a numeric"):
             _start(endpoint)
@@ -4618,7 +4640,7 @@ class TestNumericIds:
 
     @pytest.mark.parametrize('field', ['guildIds', 'channelIds', 'requireMentionChannelIds'])
     def test_a_secret_in_an_id_list_is_clipped_in_the_start_error(self, field):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token', field: [self._SECRET]})
+        endpoint = TestNumericAndMentionConfig._parse({field: [self._SECRET]})
 
         with pytest.raises(RuntimeError) as raised:
             _start(endpoint)
@@ -4938,6 +4960,7 @@ class TestPipelineTimeout:
 
         assert _sent_reply(endpoint) == 'late answer'
 
+    @pytest.mark.full
     def test_a_slow_pipeline_is_given_up_with_timeout(self):
         endpoint = self._endpoint(0.2, 0.8)
 
@@ -4956,6 +4979,7 @@ class TestPipelineTimeout:
         with pytest.raises(_ENDPOINT_MODULE.PipelineTimeout):
             asyncio.run(endpoint._process_attachment(_make_message(), attachment, {}, 0))
 
+    @pytest.mark.full
     def test_hung_runs_do_not_block_events_or_new_messages(self):
         """A full pipeline pool must not starve event emits, and a new message times out."""
         import concurrent.futures
@@ -4998,6 +5022,7 @@ class TestPipelineTimeout:
 
         assert endpoint._send_response.await_count == 0
 
+    @pytest.mark.full
     def test_a_timed_out_run_keeps_its_slot_until_it_returns(self):
         release = threading.Event()
         entered = threading.Event()
@@ -5024,7 +5049,7 @@ class TestPipelineTimeout:
         asyncio.run(scenario())
 
     def test_startup_creates_a_bounded_pipeline_pool(self):
-        endpoint = TestNumericAndMentionConfig._parse({'botToken': 'token'})
+        endpoint = TestNumericAndMentionConfig._parse({})
         endpoint._bot_runner = mock.AsyncMock()
 
         async def scenario():
@@ -5053,6 +5078,7 @@ class TestPipelineTimeout:
         executor.shutdown.assert_called_once_with(wait=False)
         assert endpoint._pipeline_executor is None
 
+    @pytest.mark.full
     def test_shutdown_does_not_wait_forever_for_a_hung_handler(self):
         # A run that never returns (pipelineTimeoutSeconds is off by default)
         # must not keep shutdown from closing the bot: the wait is bounded and
@@ -5079,10 +5105,10 @@ class TestPipelineTimeout:
     def test_services_json_declares_the_field_off(self):
         schema = _load_services_json()
 
-        field = schema['fields']['discord.pipelineTimeoutSeconds']
+        field = schema['propertyDefinitions']['discord.pipelineTimeoutSeconds']
         assert field['default'] == 0
         assert field['minimum'] == 0
-        assert 'discord.pipelineTimeoutSeconds' in schema['fields']['Pipe.source.parameters']['properties']
+        assert 'discord.pipelineTimeoutSeconds' in _parameters_group(schema)
 
 
 class TestDeliveryAndShutdownEdges:
@@ -5276,7 +5302,7 @@ class TestConcurrentMessages:
         assert TestNumericAndMentionConfig._parse({'maxAttachmentBytes': 1})._max_attachment_bytes == 1
 
     def test_the_schema_sets_the_attachment_size_minimum(self):
-        assert _load_services_json()['fields']['discord.maxAttachmentBytes']['minimum'] == 1
+        assert _load_services_json()['propertyDefinitions']['discord.maxAttachmentBytes']['minimum'] == 1
 
     @pytest.mark.parametrize(
         ('configured', 'expected'),
@@ -5409,14 +5435,67 @@ class TestConcurrentMessages:
 
     def test_services_json_declares_the_settings(self):
         schema = _load_services_json()
-        field = schema['fields']['discord.maxConcurrentMessages']
+        field = schema['propertyDefinitions']['discord.maxConcurrentMessages']
         assert field['type'] == 'number'
         assert (field['default'], field['minimum'], field['maximum']) == (4, 1, 32)
         assert field['title'] and field['description']
-        assert 'discord.maxConcurrentMessages' in schema['fields']['Pipe.source.parameters']['properties']
-        assert schema['fields']['discord.maxAttachmentBytes']['maximum'] == 104857600
+        assert 'discord.maxConcurrentMessages' in _parameters_group(schema)
+        assert schema['propertyDefinitions']['discord.maxAttachmentBytes']['maximum'] == 104857600
 
         with open(_SERVICES_JSON, 'r', encoding='utf-8') as handle:
             lines = handle.read().split('\n')
         index = next(i for i, line in enumerate(lines) if line.strip().startswith('"discord.maxConcurrentMessages":'))
         assert lines[index - 1].strip() == '//', 'the new field has no // comment block above it'
+
+
+# ---------------------------------------------------------------------------
+# The media lanes: what a BEGIN says about the stream
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'mime_type,writer',
+    [('image/png', 'writeImage'), ('audio/ogg', 'writeAudio'), ('video/mp4', 'writeVideo')],
+)
+def test_an_attachment_describes_its_stream_on_begin(mime_type, writer):
+    """
+    Each lane's BEGIN carries the stream's own metadata, built by this node.
+
+    A Discord attachment is one whole object as one stream, so its number is 0 and its
+    name is the object's - which a receiver reads off its current object, not from here.
+    What only this node can say is the stream's byte length: the engine fills that in from
+    the object today, and when that injection goes, a stream with no declared size is one
+    whose delivery nothing can check. Before this the BEGIN carried mime and nothing else.
+
+    The four endpoint helpers around the write are stubbed because none of them is what
+    this case is about: the entry, the capture, the metadata document and the SSE frame.
+    """
+    endpoint = IEndpoint.__new__(IEndpoint)
+    endpoint._new_entry = mock.Mock(name='entry')
+    endpoint._capture_event = mock.Mock(name='capture')
+    endpoint._send_metadata = mock.Mock(name='metadata')
+    endpoint._send_sse = mock.Mock(name='sse')
+    endpoint.target = mock.Mock(name='target')
+    pipe = endpoint.target.getPipe.return_value
+    data = b'0123456789abcd'
+
+    endpoint._run_binary_pipeline(data, mime_type, 11, 22, 33, 2, {})
+
+    action, mime, payload = getattr(pipe, writer).call_args_list[0].args
+    assert mime == mime_type
+    # The endpoint is loaded against a stubbed rocketlib here, so the action is
+    # compared against the constant the MODULE holds rather than to a number
+    assert action == _ENDPOINT_MODULE.AVI_ACTION.BEGIN
+    # The payload is the whole descriptor - {type, metadata} - which this node builds;
+    # the lane's own type marker is what makes a receiver read it as one
+    sent = json.loads(bytes(payload).decode('utf-8'))
+    assert sent == {
+        'origin': 'ingested',
+        'size': len(data),
+        # the stream's own mime, which the engine used to fill in from the BEGIN mime
+        'source_mime': mime_type,
+        'stream_index': 0,
+    }
+
+    # The bytes still go out on their own write, untouched by the metadata
+    assert getattr(pipe, writer).call_args_list[1].args[2] == data

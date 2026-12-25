@@ -49,7 +49,10 @@ Usage::
 """
 
 import os
+import re
+import secrets
 import signal
+import socket
 import sys
 import threading
 import urllib.parse
@@ -57,8 +60,9 @@ import uvicorn
 import asyncio
 import importlib
 import time
-from dotenv import load_dotenv
+from ai.common.server_env import load_server_dotenv
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from typing import Dict, Any, Callable, Awaitable, List, Optional, Set, Union, Tuple
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
@@ -66,11 +70,14 @@ from ai.web import oauth_resource
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import BaseRoute, compile_path
+import rocketlib
 from rocketlib import debug, warning
 from rocketride import CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT
 from ai.constants import CONST_DEFAULT_WEB_PORT, CONST_DEFAULT_WEB_HOST, CONST_WEB_WS_MAX_SIZE
 from ai.web import exception, error, Result
 from ai.account import account, AccountInfo, Reporter
+from ai.common.retired_tokens import RETIRED_TASK_TOKEN_AUTH_MESSAGE, is_retired_task_token
+from ai.common.server_env import CLIENT_KEY_ONLY_MESSAGE
 from ai.modules import ALL as ALLOWED_MODULES
 from .access_log import install_access_log_redaction
 from .middleware import AuthMiddleware
@@ -84,6 +91,45 @@ from .denied import (
 
 __all__ = ['WebServer', 'AccountInfo']
 
+try:
+    from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIOProtocol as _BaseWSProtocol
+except ImportError:  # pragma: no cover
+    _BaseWSProtocol = None
+
+if _BaseWSProtocol is not None:
+
+    class _ReleasingWebSocketsProtocol(_BaseWSProtocol):
+        """Release each received Frame's payload ref once handed to the ASGI queue.
+
+        websockets' Sans-IO ``Protocol.parse()`` generator keeps its local
+        ``frame`` bound across ``yield from self.reader.at_eof()``, pinning the
+        last binary payload in live RAM per idle connection until another frame
+        arrives. Clearing ``event.data`` once ``self.frames`` takes ownership
+        lets the payload be freed as soon as the app consumes it.
+        """
+
+        def handle_bytes(self, event: Any) -> None:
+            try:
+                super().handle_bytes(event)
+            finally:
+                event.data = b''
+
+        def handle_text(self, event: Any) -> None:
+            try:
+                super().handle_text(event)
+            finally:
+                event.data = b''
+
+        def handle_cont(self, event: Any) -> None:
+            try:
+                super().handle_cont(event)
+            finally:
+                event.data = b''
+
+    _WS_PROTOCOL: Any = _ReleasingWebSocketsProtocol
+else:  # pragma: no cover
+    _WS_PROTOCOL = 'auto'
+
 # Remove event loop - use default which should be ProactorEventLoop
 # # Check if running on Windows
 # if platform.system() == 'Windows':
@@ -94,6 +140,74 @@ __all__ = ['WebServer', 'AccountInfo']
 # Shared definition: the task node prints the same art at launch so the run
 # log's console opens with it.
 from ai.logo import LOGO as logo
+
+
+def _ensure_signing_key() -> None:
+    """
+    Give this process a key for its ``/task/fetch`` links when the operator set none.
+
+    A fetch link is a signed claim for a store path, so its key must be one no
+    one outside the process can know. With ``RR_SIGNING_KEY`` unset or empty a
+    random key is drawn and published in this process's environment, where the
+    minting side (``ai.account.file_store``) and the verifying side
+    (``ai.modules.task.fetch``) both read it. No task receives it: the name is
+    one the engine never passes to a subprocess
+    (``task_engine.CONST_SUBPROCESS_ENV_NEVER``).
+
+    The key lives as long as the process: links it signed stop verifying at the
+    next start, and a second engine process cannot verify them at all. An
+    operator who needs either sets ``RR_SIGNING_KEY``.
+
+    Returns:
+        None. ``os.environ['RR_SIGNING_KEY']`` is non-empty afterwards.
+    """
+    # An operator's key is used as it is, and so is the one an earlier
+    # WebServer of this process drew: links already handed out stay valid
+    if os.environ.get('RR_SIGNING_KEY'):
+        return
+
+    # 48 random bytes, well past what HS256 needs; drawn before any route is
+    # served, so no link is ever minted or verified without it
+    os.environ['RR_SIGNING_KEY'] = secrets.token_urlsafe(48)
+
+    # Say so once, without the key: the operator learns why links die at a restart
+    warning(
+        'RR_SIGNING_KEY is not set: signing /task/fetch links with a key made for this process. '
+        'Links will not survive a restart; set RR_SIGNING_KEY to keep them valid.'
+    )
+
+
+def _url_host(host: str) -> str:
+    """
+    Write a bind host the way a URL's authority holds it: an IPv6 literal in brackets, exactly once.
+
+    ``RR_BASE_URL`` is built as ``scheme://host:port``; an unbracketed IPv6
+    literal (``::1``) makes the port indistinguishable from the address, so
+    no client can parse the URL.
+
+    Args:
+        host: The configured bind host: a name, an IPv4 or IPv6 literal, or an
+            IPv6 literal already in brackets.
+
+    Returns:
+        str: The host in URL form; a name or an IPv4 literal unchanged.
+    """
+    # A host already in brackets is in URL form: take the literal out so it is bracketed once
+    bare = host[1:-1] if host.startswith('[') and host.endswith(']') else host
+
+    # Only an IPv6 literal holds a colon; names and IPv4 literals are written as they are
+    return f'[{bare}]' if ':' in bare else bare
+
+
+def is_engine_cancelled() -> bool:
+    """Return whether the C++ engine has already received a stop signal."""
+    check = getattr(rocketlib, 'isCancelled', None)
+    if check is None:
+        return False
+    try:
+        return bool(check())
+    except Exception:
+        return False
 
 
 def _is_restorable_signal_handler(handler: Any) -> bool:
@@ -148,6 +262,46 @@ def _build_signal_safe_capture(server: uvicorn.Server):
     return capture_signals
 
 
+def _build_bound_port_publisher(server: uvicorn.Server, on_bound: Callable[[], Any]):
+    """
+    Wrap ``server.startup`` so ``on_bound`` runs as soon as the listening sockets exist.
+
+    uvicorn binds its sockets inside ``Server.startup``, after the lifespan
+    startup hook, so with ``port=0`` the port the OS assigned is unknown until
+    that call returns. Without this, the real port (and ``RR_BASE_URL``, which
+    ``FileStore.get_url`` needs for a local store's fetch links) was resolved
+    only when an HTTP task route happened to call ``WebServer.get_port``; a
+    server driven over DAP alone (the test launchers and the IDE start engines
+    with ``--port=0``) never had it, and every ``files.url`` failed.
+
+    Args:
+        server: The uvicorn server whose ``startup`` is wrapped.
+        on_bound: Called once ``startup`` has bound at least one socket.
+
+    Returns:
+        The replacement coroutine function for ``server.startup``.
+    """
+    startup = server.startup
+
+    async def startup_then_publish(*args, **kwargs):
+        # Step 1: uvicorn's own startup: the lifespan hook, then the bind
+        await startup(*args, **kwargs)
+
+        # Step 2: the sockets exist; a startup that bound none has nothing to publish
+        if getattr(server, 'servers', None):
+            on_bound()
+
+        # Step 3: uvicorn skips "Uvicorn running on" when given pre-bound sockets
+        # (assuming a worker manager already logged it); log it here once started
+        sockets = kwargs.get('sockets') if 'sockets' in kwargs else (args[0] if args else None)
+        if sockets and getattr(server, 'started', False):
+            log_started = getattr(server, '_log_started_message', None)
+            if callable(log_started):
+                log_started(sockets)
+
+    return startup_then_publish
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     """
@@ -164,10 +318,65 @@ async def _lifespan(app: FastAPI):
         None: Control is yielded to the running application between startup and shutdown.
     """
     # Call the startup method
-    await app.state.server._on_startup()
-    yield
-    # Call the shutdown method
-    await app.state.server._on_shutdown()
+    server = app.state.server
+    await server._on_startup()
+    server._lifespan_started = True
+    try:
+        yield
+    finally:
+        # Call the shutdown method
+        await server._on_shutdown()
+
+
+# Set around authenticate_request's call to _authenticate_credential_inner so
+# HTTP requests skip UI app-manifest assembly while keeping the 1-arg signature
+# of _authenticate_credential_inner intact for existing callers and tests.
+_HEADLESS_AUTH: ContextVar[bool] = ContextVar('_headless_auth', default=False)
+
+
+# The MCP upload route (ai.modules.mcp.apps.UPLOAD_PATH), the one door MCP Apps widgets send to.
+_WIDGET_UPLOAD_PREFIX = '/mcp/upload/'
+
+
+class WidgetUploadCORS:
+    """CORS for MCP Apps widgets on the upload route only, and without credentials.
+
+    Widgets run on their hosts' sandbox origins (Claude's ``*.claudemcpcontent.com``, ChatGPT's
+    ``*.web-sandbox.oaiusercontent.com``), listed in ``RR_CORS_WIDGET_ORIGINS``, comma-separated,
+    where ``*`` stands for one host label. A request from one of them to the upload route gets its
+    preflight answered here and ``Access-Control-Allow-Origin`` on its response, never
+    ``Access-Control-Allow-Credentials``: the upload link authorizes itself, so nothing else opens
+    to a widget origin. Every other request passes through to the engine's own CORS.
+    """
+
+    def __init__(self, app: Any, origins: List[str]):
+        self.app = app
+        self.origins = re.compile('|'.join(re.escape(origin).replace(r'\*', '[a-z0-9-]+') for origin in origins))
+
+    async def __call__(self, scope: Dict[str, Any], receive: Callable, send: Callable) -> None:
+        headers = dict(scope.get('headers') or []) if scope['type'] == 'http' else {}
+        origin = headers.get(b'origin', b'').decode('latin-1')
+        if not scope.get('path', '').startswith(_WIDGET_UPLOAD_PREFIX) or not self.origins.fullmatch(origin):
+            await self.app(scope, receive, send)
+            return
+        allow = [(b'access-control-allow-origin', origin.encode('latin-1')), (b'vary', b'Origin')]
+        if scope['method'] == 'OPTIONS' and b'access-control-request-method' in headers:
+            preflight = [
+                (b'access-control-allow-methods', b'PUT, POST'),
+                (b'access-control-allow-headers', b'content-type'),
+                (b'access-control-max-age', b'600'),
+            ]
+            await send({'type': 'http.response.start', 'status': 204, 'headers': allow + preflight})
+            await send({'type': 'http.response.body', 'body': b''})
+            return
+
+        async def send_allowed(message: Dict[str, Any]) -> None:
+            if message['type'] == 'http.response.start':
+                kept = [(k, v) for k, v in message.get('headers', []) if not k.lower().startswith(b'access-control-')]
+                message = {**message, 'headers': kept + allow}
+            await send(message)
+
+        await self.app(scope, receive, send_allowed)
 
 
 class WebServer:
@@ -215,14 +424,28 @@ class WebServer:
         # environment from the engine (task_engine.filter_subprocess_env) and
         # must not pull the excluded names back in from the file.
         if kwargs.get('load_env', True):
-            load_dotenv(dotenv_path=exec_dir + '/.env')
+            # A variable the environment sets wins over the .env; a server secret it sets to nothing is unset,
+            # so the .env fills it (server_env.BLANK_IS_UNSET_SECRETS)
+            load_server_dotenv(exec_dir + '/.env')
+
+            # The engine's own server signs and verifies /task/fetch links: it
+            # needs a key before any route can run, and after the .env (the
+            # operator's key, when there is one) has been read. A task
+            # subprocess does neither, so it gets none.
+            _ensure_signing_key()
 
         # Authenticators, given an authorization string, return a structure of the decode key info
         self._authenticators: List[Callable[[str], Awaitable[Optional[AccountInfo]]]] = []
+        # Single-use, short-TTL in-process tokens handed from HTTP routes
+        # (/webhook, /task/data) to their loopback WebSocket client so an
+        # already-authenticated HTTP call never re-runs full authentication.
+        self._loopback_tokens: Dict[str, Tuple[AccountInfo, float]] = {}
 
         # Save the users startup/shutdown callbacks
         self._user_shutdown = kwargs.get('on_shutdown', None)
         self._user_startup = kwargs.get('on_startup', None)
+        self._lifespan_started = False
+        self._on_bound_callbacks: List[Callable[[], Any]] = []
 
         # Define our callbacks to gather status information
         self._statusCallbacks: List[Callable[[Dict[str, any]], None]] = []
@@ -295,6 +518,14 @@ class WebServer:
                 allow_methods=['*'],
                 allow_headers=['*'],
             )
+
+        # MCP Apps widgets may send to the upload route only. Added after the CORS above, so it
+        # sits outside it and answers the widgets' preflights itself.
+        widget_origins = [
+            o.strip().lower() for o in os.environ.get('RR_CORS_WIDGET_ORIGINS', '').split(',') if o.strip()
+        ]
+        if widget_origins:
+            self.app.add_middleware(WidgetUploadCORS, origins=widget_origins)
 
         # Compress responses. Without it the engine served the shell's ~4MB of
         # JavaScript raw, which is what a CDN was put in front of it to hide
@@ -482,20 +713,16 @@ class WebServer:
         # Publish the server's base URL so components (e.g. FileStore JWT
         # signing) can construct URLs without needing a reference to the
         # web server instance.  Only set if not already overridden by the
-        # operator via .env or environment.
+        # operator via .env or environment. The IPv4 wildcard is published as
+        # localhost; any other host goes in as written, in URL form.
         self._base_url_scheme = 'https' if ssl_certfile else 'http'
-        self._base_url_host = 'localhost' if host == '0.0.0.0' else host
+        self._base_url_host = 'localhost' if host == '0.0.0.0' else _url_host(host)
         if not os.environ.get('RR_BASE_URL'):
             if port != 0:
                 os.environ['RR_BASE_URL'] = f'{self._base_url_scheme}://{self._base_url_host}:{port}'
             # When port is 0 the OS assigns the real port at bind time;
-            # RR_BASE_URL will be set lazily by get_port() once resolved.
-
-        # RR_SIGNING_KEY (the FileStore URL-signing secret) is deliberately
-        # NOT provisioned here: the operator sets it in .env/.config like
-        # every other deployment secret, and when unset the readers fall
-        # back to CONST_DEFAULT_SIGNING_KEY (a self-describing development
-        # value) so a fresh install works out of the box.
+            # get_port() publishes RR_BASE_URL once uvicorn has bound (the
+            # startup wrapper below calls it then).
 
         # Setup the Uvicorn configuration
         config = uvicorn.Config(
@@ -505,6 +732,7 @@ class WebServer:
             port=port,
             ssl_keyfile=ssl_keyfile,
             ssl_certfile=ssl_certfile,
+            ws=_WS_PROTOCOL,
             ws_max_size=CONST_WEB_WS_MAX_SIZE,
             ws_ping_interval=CONST_WS_PING_INTERVAL,
             ws_ping_timeout=CONST_WS_PING_TIMEOUT,
@@ -524,7 +752,49 @@ class WebServer:
         if signal_safe_capture is not None:
             server.capture_signals = signal_safe_capture
 
+        # Close the window between startup checks and Uvicorn installing its own
+        # signal handlers: once capture_signals() has run, abort before binding
+        # sockets if the C++ engine was already cancelled or handle_exit fired.
+        original_serve = getattr(server, '_serve', None)
+        if callable(original_serve):
+
+            async def _serve_unless_cancelled(sockets=None):
+                if is_engine_cancelled() or server.should_exit:
+                    return
+                await original_serve(sockets=sockets)
+
+            server._serve = _serve_unless_cancelled
+
+        # If the C++ Signal Listener thread finishes setting globalCancelFlag
+        # right after _serve_unless_cancelled ran, exit main_loop on the next tick.
+        original_on_tick = getattr(server, 'on_tick', None)
+        if callable(original_on_tick):
+
+            async def _on_tick_or_cancelled(counter: int) -> bool:
+                if is_engine_cancelled():
+                    server.should_exit = True
+                    return True
+                return await original_on_tick(counter)
+
+            server.on_tick = _on_tick_or_cancelled
+
+        # Resolve the bound port (and publish RR_BASE_URL) the moment the
+        # sockets exist, not when the first HTTP task route asks for it
+        server.startup = _build_bound_port_publisher(server, self._on_server_bound)
+
         return server
+
+    def on_bound(self, callback: Callable[[], Any]) -> None:
+        """Register a callback to run once Uvicorn has bound its listening sockets."""
+        self._on_bound_callbacks.append(callback)
+
+    def _on_server_bound(self) -> None:
+        self.get_port()
+        for callback in list(self._on_bound_callbacks):
+            try:
+                callback()
+            except Exception as exc:
+                warning(f'Post-bind callback failed: {exc}')
 
     async def _on_startup(self):
         """
@@ -548,6 +818,40 @@ class WebServer:
         # Invoke the user-supplied shutdown callback if one was provided at construction time
         if self._user_shutdown is not None:
             await self._user_shutdown()
+
+    _LOOPBACK_AUTH_PREFIX = '__rr_loopback__:'
+    _LOOPBACK_AUTH_TTL_S = 5.0
+
+    def mint_loopback_auth(self, account_info: AccountInfo) -> str:
+        """Mint a single-use, short-TTL token carrying an already-authenticated AccountInfo."""
+        tokens = getattr(self, '_loopback_tokens', None)
+        if tokens is None:
+            tokens = self._loopback_tokens = {}
+        now = time.monotonic()
+        if len(tokens) > 64:
+            expired = [k for k, (_, exp) in tokens.items() if exp <= now]
+            for k in expired:
+                tokens.pop(k, None)
+        token = f'{self._LOOPBACK_AUTH_PREFIX}{secrets.token_urlsafe(24)}'
+        tokens[token] = (account_info, now + self._LOOPBACK_AUTH_TTL_S)
+        return token
+
+    def revoke_loopback_auth(self, token: Optional[str]) -> None:
+        """Discard an unused loopback auth token."""
+        if token:
+            tokens = getattr(self, '_loopback_tokens', None)
+            if tokens is not None:
+                tokens.pop(token, None)
+
+    def _consume_loopback_auth(self, token: str) -> Optional[AccountInfo]:
+        """Consume a single-use loopback auth token if valid and unexpired."""
+        tokens = getattr(self, '_loopback_tokens', None)
+        if tokens is None:
+            return None
+        entry = tokens.pop(token, None)
+        if entry is None or entry[1] <= time.monotonic():
+            return None
+        return entry[0]
 
     async def _authenticate_credential_inner(self, authorization: str) -> Union[AccountInfo, Tuple[int, str]]:
         """
@@ -580,6 +884,8 @@ class WebServer:
             except PermissionError as e:
                 # Authenticator explicitly denied access (known-bad credential)
                 debug(f'auth: PermissionError from authenticator: {str(e)}')
+                if is_retired_task_token(authorization):
+                    return (401, RETIRED_TASK_TOKEN_AUTH_MESSAGE)
                 return (401, 'Authentication failed')
             except Exception as e:
                 # Authenticator raised an unexpected error — treat as a bad-request failure
@@ -588,10 +894,23 @@ class WebServer:
 
         # No registered authenticator matched; fall back to the built-in account authenticator
         try:
-            account_info = await self.account.authenticate(authorization)
+            if _HEADLESS_AUTH.get() and hasattr(self.account, 'authenticate_headless'):
+                account_info = await self.account.authenticate_headless(authorization)
+            else:
+                account_info = await self.account.authenticate(authorization)
             if not account_info:
                 # Built-in authenticator also rejected the credential
+                if is_retired_task_token(authorization):
+                    return (401, RETIRED_TASK_TOKEN_AUTH_MESSAGE)
                 return (401, 'Invalid authorization provided')
+            if (
+                isinstance(account_info, tuple)
+                and len(account_info) == 2
+                and account_info[0] == 401
+                and is_retired_task_token(authorization)
+                and account_info[1] != CLIENT_KEY_ONLY_MESSAGE
+            ):
+                return (401, RETIRED_TASK_TOKEN_AUTH_MESSAGE)
             return account_info
         except Exception as e:
             # Built-in authenticator raised an unexpected error
@@ -611,7 +930,7 @@ class WebServer:
         authenticators first, then falls back to the built-in account authenticator.
 
         Authentication Flow:
-        1. Extract authorization from header or query parameter
+        1. Extract authorization from the Authorization header
         2. Try each registered authenticator in order
         3. If all fail, try built-in account authentication
         4. On success: Store account info in request.state and return None
@@ -707,10 +1026,11 @@ class WebServer:
             Returns:
                 Response with 401 status and formatted error message
             """
+            text_message = CONST_OTHER_TEXT if message == RETIRED_TASK_TOKEN_AUTH_MESSAGE else CONST_ACCESS_DENIED_TEXT
             result = _format_error(
                 message,
                 error_code=401,
-                text_message=CONST_ACCESS_DENIED_TEXT,
+                text_message=text_message,
                 html_message=CONST_ACCESS_DENIED_HTML,
             )
             # _format_error hands back a bare (code, message) tuple when the
@@ -747,13 +1067,13 @@ class WebServer:
         # Step 1: Extract Authorization Credentials
         # ============================================================================
 
-        # Try to get authorization from the Authorization header (standard approach)
+        # The credential rides the Authorization header and NOTHING else: a
+        # query-string credential lands in access logs, browser history and
+        # Referer headers, so ``?auth=`` is not honored on any HTTP door.
+        # (WebSocket clients authenticate with a DAP auth message after
+        # connecting; the shell's one-shot app-page hand-off is consumed
+        # client-side and never reaches a request.)
         authorization = request.headers.get('authorization', '')
-
-        # Fallback: Check query parameters for 'auth' (used by browsers/WebSocket clients
-        # that can't easily set custom headers)
-        if not authorization:
-            authorization = request.query_params.get('auth', None)
 
         # If no authorization credentials provided at all, reject immediately
         if not authorization:
@@ -766,9 +1086,13 @@ class WebServer:
         if not authorization:
             return _format_auth_error(message='No authorization provided')
 
-        # Run the credential through the authenticator chain; result is either
-        # AccountInfo (success) or a (code, message) tuple (failure).
-        result = await self._authenticate_credential_inner(authorization)
+        # Run the credential through the authenticator chain; HTTP requests
+        # never consume AccountInfo.apps, so skip UI app/desktop assembly.
+        token = _HEADLESS_AUTH.set(True)
+        try:
+            result = await self._authenticate_credential_inner(authorization)
+        finally:
+            _HEADLESS_AUTH.reset(token)
         if isinstance(result, tuple):
             error_code, message = result
             if return_tuple:
@@ -807,6 +1131,14 @@ class WebServer:
         if not authorization:
             return (401, 'No authorization provided')
 
+        # Single-use in-process loopback handoff from HTTP doors (/webhook, /task/data):
+        # never accept an unknown/expired loopback-prefixed token, even in keyless OSS mode.
+        if authorization.startswith(self._LOOPBACK_AUTH_PREFIX):
+            handed = self._consume_loopback_auth(authorization)
+            if handed is None:
+                return (401, 'Invalid authorization provided')
+            return handed
+
         # Delegate to the shared inner authentication method
         return await self._authenticate_credential_inner(authorization)
 
@@ -814,9 +1146,11 @@ class WebServer:
         """
         Get the port number on which the server is running.
 
-        Resolved lazily from the bound socket on first use: with port=0 the OS
+        Resolved from the bound socket on first use: with port=0 the OS
         assigns the real port at bind time, which uvicorn does *after* the
-        lifespan startup hook, so self._port is still 0 until a request arrives.
+        lifespan startup hook. The startup wrapper
+        (``_build_bound_port_publisher``) calls this right after the bind, so
+        the port and ``RR_BASE_URL`` are known before the first request.
 
         Returns:
             int: The port number actually bound by uvicorn.
@@ -1043,6 +1377,37 @@ class WebServer:
             # Invalidate the compiled cache so it is rebuilt on the next is_public_route() call
             self._compiled_private_paths = None
 
+    def remove_route(self, path: str) -> None:
+        """
+        Undo ``add_route`` for ``path``: its routes, their (method, path) registrations and its public and private entries.
+
+        For a module whose load is refused after it registered a route, so a
+        retry on the same server is not refused by what the first attempt
+        left. Every route at ``path`` goes, so every public and private entry
+        equal to it goes too: one call per method leaves one entry each, and
+        an entry left behind would classify whatever is registered there
+        next. A path with nothing registered is left alone.
+
+        Args:
+            path (str): The path exactly as it was passed to ``add_route``.
+        """
+        # Drop the routes (never the catch-all), then the pairs, so the path can be registered again
+        routes = self.app.router.routes
+        routes[:] = [route for route in routes if route is self._catch_all or getattr(route, 'path', None) != path]
+        if hasattr(self, '_registered_routes'):
+            self._registered_routes = {key for key in self._registered_routes if key[1] != path}
+        self.app.openapi_schema = None
+
+        if path in self._public_paths:
+            self._public_paths[:] = [entry for entry in self._public_paths if entry != path]
+            # Invalidate the compiled cache so it is rebuilt on the next is_public_route() call
+            self._compiled_public_paths = None
+
+        if path in self._private_paths:
+            self._private_paths[:] = [entry for entry in self._private_paths if entry != path]
+            # Invalidate the compiled cache so it is rebuilt on the next is_public_route() call
+            self._compiled_private_paths = None
+
     def add_catch_all(self, route: BaseRoute) -> None:
         """Register ``route`` to match after every other route, including routes ``add_route`` and ``add_raw_route`` add later.
 
@@ -1078,8 +1443,10 @@ class WebServer:
         # Known gap (tracked in rocketride-org/rocketride-server#3166):
         # a request already judged public on the old table (an unrouted path)
         # is routed on the new one, so for that instant a new private route
-        # can answer it unauthenticated. /use is admin-only; guard private
-        # routes if modules are loaded at runtime in production.
+        # can answer it unauthenticated. /use checks no role, but it exists
+        # only on a server built with standardEndpoints, which no production
+        # server is (eaas.py and node.py pass False); guard private routes
+        # before modules are loaded at runtime in production.
         routes = self.app.router.routes
         routes[:] = [route for route in routes if route is not self._catch_all] + [self._catch_all]
 
@@ -1147,9 +1514,9 @@ class WebServer:
         # Clean it up
         moduleName = moduleName.lower().strip()
 
-        # Validate against allowlist to prevent arbitrary module injection.
-        # Without this check, an attacker could load arbitrary Python modules
-        # via importlib.import_module(), leading to remote code execution.
+        # Validate against the allowlist: a request may select a module named on
+        # it (imported here if it is not loaded yet); any other name is refused
+        # before importlib.import_module() is reached.
         if moduleName not in ALLOWED_MODULES:
             raise ValueError(
                 f'Module {moduleName!r} is not allowed. Permitted modules: {", ".join(sorted(ALLOWED_MODULES))}'
@@ -1196,13 +1563,16 @@ class WebServer:
         if self.server is None:
             raise RuntimeError('Server is not configured. Something went wrong during initialization.')
 
+        if is_engine_cancelled():
+            return
+
         # Get the server start time
         self._startTime = time.time()
 
         # Start the Uvicorn server
         self.server.run()
 
-    async def serve(self):
+    async def serve(self, sockets: Optional[List[socket.socket]] = None):
         """
         Start the FastAPI server with the pre-configured Uvicorn instance.
 
@@ -1220,12 +1590,23 @@ class WebServer:
         if self.server is None:
             raise RuntimeError('Server is not configured. Something went wrong during initialization.')
 
-        # Record the wall-clock time at which the server began serving; used by
-        # the /status endpoint to calculate uptime.
-        self._startTime = time.time()
+        self._lifespan_started = False
+        try:
+            if is_engine_cancelled():
+                return
 
-        # Print the ASCII art banner so operators can confirm the process started
-        print(logo)
+            # Record the wall-clock time at which the server began serving; used by
+            # the /status endpoint to calculate uptime.
+            self._startTime = time.time()
 
-        # Start the Uvicorn server; this coroutine blocks until the server exits
-        await self.server.serve()
+            # Print the ASCII art banner so operators can confirm the process started
+            print(logo)
+
+            # Start the Uvicorn server; this coroutine blocks until the server exits
+            if sockets is not None:
+                await self.server.serve(sockets=sockets)
+            else:
+                await self.server.serve()
+        finally:
+            if not self._lifespan_started:
+                await self._on_shutdown()

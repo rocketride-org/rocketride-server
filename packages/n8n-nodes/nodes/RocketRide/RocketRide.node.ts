@@ -21,6 +21,7 @@ import {
 	normalizeRunResult,
 	parseRocketRideResponse,
 	reachabilityMessage,
+	webhookUrl,
 	type RocketRideDocument,
 	type RocketRidePayloadMode,
 } from './helpers';
@@ -74,6 +75,15 @@ export class RocketRide implements INodeType {
 						description: 'Send binary files (multipart) to a deployed RocketRide pipeline',
 					},
 				],
+			},
+			{
+				displayName: 'Pipeline Address',
+				name: 'address',
+				type: 'string',
+				default: '',
+				placeholder: 'acme.docBrain.webhook',
+				description:
+					"The address of the deployed pipeline to call: developerId.pipelineId.source, shown in the pipeline's endpoint info in RocketRide. Leave it empty only when the credential's API key is scoped to exactly one pipeline endpoint.",
 			},
 			{
 				displayName: 'Send',
@@ -207,6 +217,15 @@ export class RocketRide implements INodeType {
 			try {
 				const operation = this.getNodeParameter('operation', i) as string;
 
+				// The address rides the path; the credential's rr_ key rides the
+				// Authorization header (the server's HTTP door reads it nowhere else)
+				let url: string;
+				try {
+					url = webhookUrl(baseUrl, this.getNodeParameter('address', i, '') as string);
+				} catch (error) {
+					throw new NodeOperationError(this.getNode(), (error as Error).message, { itemIndex: i });
+				}
+
 				let requestOptions: IHttpRequestOptions;
 
 				if (operation === 'run') {
@@ -233,7 +252,7 @@ export class RocketRide implements INodeType {
 
 					requestOptions = {
 						method: 'POST',
-						url: `${baseUrl}/webhook`,
+						url,
 						headers: { 'Content-Type': contentType, Accept: 'application/json' },
 						body,
 						json: false,
@@ -295,7 +314,7 @@ export class RocketRide implements INodeType {
 
 					requestOptions = {
 						method: 'POST',
-						url: `${baseUrl}/webhook`,
+						url,
 						body: form,
 						json: false,
 						skipSslCertificateValidation: skipSsl,
@@ -309,7 +328,7 @@ export class RocketRide implements INodeType {
 
 					requestOptions = {
 						method: 'POST',
-						url: `${baseUrl}/webhook`,
+						url,
 						headers: { 'Content-Type': contentType, Accept: 'application/json' },
 						body,
 						json: false,
@@ -323,6 +342,10 @@ export class RocketRide implements INodeType {
 					);
 				}
 
+				// Refuse redirects: n8n-core 1.94–2.0 re-attaches Authorization across
+				// redirected origins, leaking the rr_ key, and the gateway never redirects.
+				requestOptions.disableFollowRedirect = true;
+
 				const raw = await this.helpers.httpRequestWithAuthentication.call(
 					this,
 					'rocketRideApi',
@@ -334,9 +357,15 @@ export class RocketRide implements INodeType {
 					pairedItem: { item: i },
 				});
 			} catch (error) {
-				const message = isConnectionError(error)
-					? reachabilityMessage(baseUrl, (error as Error).message || 'connection error')
-					: (error as Error).message;
+				let message = (error as Error).message;
+				// n8n gives every refused call a general message ("Bad request - please check
+				// your parameters"); what the server said is in the error's description
+				const { description } = error as { description?: unknown };
+				if (isConnectionError(error)) {
+					message = reachabilityMessage(baseUrl, message || 'connection error');
+				} else if (typeof description === 'string' && description && !message.includes(description)) {
+					message = `${message}: ${description}`;
+				}
 
 				if (this.continueOnFail()) {
 					returnData.push({ json: { error: message }, pairedItem: { item: i } });

@@ -4,11 +4,13 @@
 	//		The displayable name of this node
 	//
 	"title": "Weaviate",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "weaviate://",
+	"protocol": "rocketride.weaviate://",
+	"permission": "destructive",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -31,7 +33,7 @@
 	//     The node is the actual physical node to instantiate - if
 	//     not specified, the protocol will be used
 	//
-	"node": "python", //ai
+	"node": "python", //ai,
 	//
 	// Optional:
 	//     The path is the executable/script code - it is node dependent
@@ -60,7 +62,7 @@
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
 	//
-	"tile": ["Host/Port: ${parameters.weaviate.${profile}.host}:${parameters.weaviate.${profile}.port}", "Collection: ${parameters.weaviate.${profile}.collection}"],
+	"tile": ["Collection: ${parameters.weaviate.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -74,7 +76,16 @@
 	// Test configuration for automated node testing
 	//
 	"test": {
-		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node: the fields of the node's connection form and what it allows,
+		// as rrext_credentials create takes them
+		//
+		"connection": {
+			// Your own server, with no key: the local test Weaviate takes none, and the node sends none
+			"fields": { "url": "http://localhost:8080", "credentialMode": "own" },
+			"scopes": { "collection": ["ROCKETRIDE"] }
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -125,132 +136,86 @@
 		]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		// Must match the "weaviate.profile" field default below: this one is the
-		// fallback for a config that carries no "profile" key, that one is what
-		// the editor writes into a fresh node. They describe the same choice.
-		"default": "local",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"local": {
-				"mode": "local",
-				"title": "Your own Weaviate server",
-				"host": "localhost",
-				"port": 8080,
-				"collection": "ROCKETRIDE",
-				"serverName": "weaviate"
-			},
-			"cloud": {
-				"mode": "cloud",
-				"title": "Weaviate cloud server",
-				"host": "",
-				"port": 443,
-				"apikey": "",
-				"collection": "ROCKETRIDE",
-				"serverName": "weaviate"
-			}
-		}
-	},
-	//
 	// Optional:
-	//     Local fields definitions - these define fields only for the
-	//     current service. You may specify them here, or directly
-	//     in the shape
+	//     Local property definitions. Everything about the server is the
+	//     node's Weaviate connection's (see "credentials" below): where
+	//     Weaviate answers, whether it is your own server or Weaviate Cloud
+	//     (its credential mode), the gRPC port of your own server and the
+	//     key. The node keeps only its own use of the server: the score, the
+	//     collection and the tool name.
 	//
-	"fields": {
-		"vector.cloud.host": {
-			"description": "Enter the server IP address e.g. <your-instance-name>.weaviate.cloud"
+	"propertyDefinitions": {
+		"weaviate.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the Weaviate answers: the cluster URL for Weaviate Cloud (https://<your-instance>.weaviate.cloud), or your own server's address with its HTTP port (http://localhost:8080; a URL with no port is reached on 8080).",
+			"format": "url",
+			"required": true
 		},
-		"vector.cloud.port": {
-			"default": 443
+		//
+		//	The connection's credential mode: how the client connects. Your own
+		//	server is reached at the URL's REST port and the gRPC port, with a
+		//	key if it takes one; Weaviate Cloud at the cluster, with its key
+		//
+		"weaviate.credentialMode": {
+			"name": "credentialMode",
+			"type": "string",
+			"title": "Type of Weaviate host",
+			"description": "Your own Weaviate server, or a Weaviate Cloud cluster.",
+			"default": "own",
+			"enum": {
+				"own": {
+					"title": "Your own Weaviate server",
+					"properties": ["weaviate.own.grpcPort", "weaviate.own.apikey"]
+				},
+				"cloud": {
+					"title": "Weaviate Cloud server",
+					"properties": ["weaviate.cloud.apikey"]
+				}
+			}
 		},
-		"vector.local.host": {
-			"default": "localhost"
+		"weaviate.own.grpcPort": {
+			"base": "vector.local.grpc_port",
+			"type": "integer",
+			"title": "gRPC Port",
+			"description": "Your own server's gRPC port.",
+			"default": 50051,
+			"advanced": true
 		},
-		"vector.local.port": {
-			"default": 8080
+		"weaviate.own.apikey": {
+			"base": "vector.apikey",
+			"description": "Your own server's API key, if it takes one. Leave it empty for a server that takes none: the node then sends none."
 		},
-		"vector.local.grpc_port": {
-			"default": 50051
+		"weaviate.cloud.apikey": {
+			"base": "vector.apikey",
+			"description": "The Weaviate Cloud cluster's API key.",
+			"required": true
 		},
 		"weaviate.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
 			"description": "Label for this store in tool-response messages (for example, a refused write names weaviate.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings.",
 			"default": "weaviate",
-			"minLength": 1
-		},
-		"weaviate.cloud": {
-			"object": "cloud",
-			"properties": ["vector.cloud.host", "vector.apikey", "vector.score", "vector.collection", "weaviate.serverName"]
-		},
-		"weaviate.local": {
-			"object": "local",
-			"properties": ["vector.local.host", "vector.local.port", "vector.local.grpc_port", "vector.score", "vector.collection", "weaviate.serverName"]
-		},
-		"weaviate.profile": {
-			"title": "Type of Weaviate host",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "local",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "cloud",
-					"properties": ["weaviate.cloud"]
-				},
-				{
-					"value": "local",
-					"properties": ["weaviate.local"]
-				}
-			]
-		},
-		"weaviate.provider": {
-			"type": "string",
-			"const": "weaviate",
-			"default": "weaviate"
-		},
-		"weaviate.weaviate": {
-			"object": "weaviate",
-			"properties": ["weaviate.profile"]
-		},
-		"weaviate.store": {
-			"object": "store",
-			"title": "Store",
-			"properties": ["weaviate.provider", "weaviate.weaviate"]
-		},
-		"weaviate.target.autopipe": {
-			"object": "parameters",
-			"title": "Parameters",
-			"properties": ["remote", "weaviate.store", "all.embedding"]
-		},
-		"weaviate.target.parameters": {
-			"object": "parameters",
-			"title": "Parameters",
-			"properties": ["weaviate.target.autopipe"]
+			"minLength": 1,
+			"param": true,
+			"tool": false
 		}
 	},
 	//
 	// Required:
-	//     Defines the fields (shape) of the service. Either source or target
-	//     map be specified, or both, but at least one is required
+	//     Defines the fields shown in the node's config panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Weaviate Vector Store",
-			"properties": ["weaviate.profile"]
-		},
-		{
-			"section": "Transform",
-			"title": "Weaviate",
-			"properties": ["type", "weaviate.target.parameters", "target.mode"]
-		}
-	]
+	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "weaviate.serverName"],
+	//
+	// Optional:
+	//     The fields of this node's own Weaviate connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('weaviate')
+	//
+	"credentials": {
+		"type": "weaviate",
+		"label": "Weaviate",
+		"description": "Your own Weaviate server or a Weaviate Cloud cluster: its URL (your own server's with its HTTP port; a URL with no port is reached on 8080), which of the two it is, the gRPC port of your own server and its API key if it takes one, or the cluster's API key, and the collections the connection may reach.",
+		"properties": ["weaviate.url", "weaviate.credentialMode"],
+		"scopes": [{ "field": "collection", "segment": true }]
+	}
 }

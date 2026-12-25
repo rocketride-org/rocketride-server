@@ -128,6 +128,14 @@ async def test_a_blocked_row_that_wins_precedence_does_not_hide_a_serving_one(bl
     assert published['rocketride.home'].dist_dir.startswith('orgs/00000000-platform/')
 
 
+async def test_a_permission_gated_row_that_wins_precedence_hides_the_app():
+    # A gated row serves, so it competes: when it wins, the store hides the app
+    # from anonymous visitors, and the page map never falls back to a losing row.
+    acct = hostile_account()
+    acct.add('00000000-aaaa', 'rocketride.home', HOME_MANIFEST, required=['sys.admin'])
+    assert await load_published(acct) == []
+
+
 # ---------------------------------------------------------------------------
 # Legacy fallback
 # ---------------------------------------------------------------------------
@@ -181,12 +189,13 @@ def test_the_legacy_aggregate_is_the_legacy_page_list_with_its_unlisted_pages():
 
     agg = legacy_aggregate()
     assert [(p.path, p.title, p.description) for p in agg.exact.values()] == _LEGACY_ROUTES
-    assert len(agg.exact) == 25
+    assert len(agg.exact) == 26
     assert {p.path for p in agg.pages() if not p.listed} == {
         '/oss',
         '/mcp-server',
         '/store',
         '/marketplace',
+        '/catalog',
         '/build-publish-earn',
     }
 
@@ -492,6 +501,36 @@ async def test_the_gate_loader_is_strict_for_root_claimants_and_names_the_app(mo
     assert await load_published(acct, strict=True, exclude='rocketride.home') == []
 
 
+async def test_a_platform_app_that_may_not_claim_root_is_never_read(monkeypatch, warnings):
+    # rocketride.tool holds no claim, so its storage is never touched: a raw
+    # provider error there (not a StorageError) neither fails the gate nor the rebuild.
+    monkeypatch.setenv('RR_PUBLIC_ROOT_APPS', 'rocketride.home')
+    acct = hostile_account()
+    acct.add('00000000-platform', 'rocketride.tool', {'publicPages': [{'path': '/tool', 'title': 'T'}]}, emit=True)
+    reads = []
+    artifact = acct.deployments_artifact
+    read = pp.read_artifact_file
+
+    async def tool_artifact(org_id, app_id, version):
+        if app_id == 'rocketride.tool':
+            reads.append(app_id)
+            raise OSError('provider down')
+        return await artifact(org_id, app_id, version)
+
+    async def tool_file(path):
+        if '/rocketride.tool/' in path:
+            reads.append(path)
+            raise OSError('provider down')
+        return await read(path)
+
+    acct.deployments_artifact = tool_artifact
+    monkeypatch.setattr(pp, 'read_artifact_file', tool_file)
+    assert [p.app_id for p in await load_published(acct, strict=True)] == ['rocketride.home']
+    assert await pp.rebuild(acct)
+    assert _paths(pp.current()) == ['/', '/marketplace', '/pricing', '/store']
+    assert reads == [] and warnings == []
+
+
 async def test_public_false_platform_apps_contribute_nothing():
     acct = hostile_account()
     for row in acct.rows:
@@ -743,10 +782,16 @@ def _boot(monkeypatch, load):
 
     class Server:
         def __init__(self, config, standardEndpoints):
-            self.app = SimpleNamespace(router=SimpleNamespace(routes=Routes()))
+            self.app = SimpleNamespace(router=SimpleNamespace(routes=Routes()), state=SimpleNamespace())
 
         def use(self, module):
             events.append('module')
+            # The task module leaves its server on app.state, as the real one
+            # does; the boot subscribes it to the server bus's hold releases
+            # after init_account, which is nothing to these tests
+            if module == 'task':
+                self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
+                self.app.state.app_build = SimpleNamespace(start=lambda: None)
 
         def add_catch_all(self, route):
             self.app.router.routes.append(route)

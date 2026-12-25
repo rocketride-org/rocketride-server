@@ -34,9 +34,6 @@ DEFAULT_SCROLL = '1m'
 DEFAULT_TEXT_BATCH_SIZE = 500
 """Default batch size for scroll/scan text search."""
 
-ELASTICSEARCH_DEFAULT_PORT = 9200
-"""Default Elasticsearch port (self-managed)."""
-
 # -----------------------------------------------------------------------------
 # Backend and mode identifiers (used in config and IGlobal)
 # -----------------------------------------------------------------------------
@@ -48,6 +45,28 @@ MODE_INDEX = 'index'
 
 MODE_VSTORE = 'vstore'
 """Vector store mode: embeddings and vector search."""
+
+ELASTICSEARCH_CONNECTION_TYPE = 'elasticsearch'
+"""The credential type every Elasticsearch node asks the server for.
+
+The ``credentials`` of services.elasticsearch.json declares it with no
+``when``: whatever the deployment, the cluster's URL, CA and API key are the
+connection's, and the node holds none of them.
+"""
+
+OPENSEARCH_CONNECTION_TYPE = 'opensearch'
+"""The credential type every OpenSearch node asks the server for.
+
+The ``credentials`` of services.opensearch.json declares it with no ``when``:
+the server's URL, its CA and how the node signs in are the connection's, and
+the node holds none of them.
+"""
+
+OPENSEARCH_MODE_BASIC = 'basic'
+"""The OpenSearch connection's credential mode that signs in with its user and password, over HTTPS."""
+
+OPENSEARCH_MODE_NONE = 'none'
+"""The OpenSearch connection's credential mode that sends no login, for a server that takes none."""
 
 # -----------------------------------------------------------------------------
 # Validation

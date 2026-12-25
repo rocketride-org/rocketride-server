@@ -17,20 +17,22 @@ Save this as `extract.pipe`:
 
 ```json
 {
+  "schema": 2,
+  "project_id": "extraction-example",
   "source": "source_1",
   "components": [
     {
       "id": "source_1",
-      "provider": "filesys",
+      "provider": "rocketride.filesys",
       "config": {
         "include": [
-          { "path": "/data/invoices" }
+          "/data/invoices"
         ]
       }
     },
     {
       "id": "parser_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "input": [
         { "lane": "tags", "from": "source_1" }
@@ -38,9 +40,8 @@ Save this as `extract.pipe`:
     },
     {
       "id": "extract_1",
-      "provider": "extract_data",
+      "provider": "rocketride.extract_data",
       "config": {
-        "profile": "default",
         "fields": [
           { "column": "invoice_number", "type": "text", "defval": "" },
           { "column": "total_amount",   "type": "text", "defval": "" },
@@ -54,10 +55,10 @@ Save this as `extract.pipe`:
     },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
-        "profile": "openai-4o-mini",
-        "apikey": "${ROCKETRIDE_OPENAI_API_KEY}"
+        "connection": "OpenAI",
+        "model": "gpt-6.1-terra"
       },
       "control": [
         { "classType": "llm", "from": "extract_1" }
@@ -65,7 +66,7 @@ Save this as `extract.pipe`:
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [
         { "lane": "answers", "from": "extract_1" }
@@ -79,38 +80,69 @@ Save this as `extract.pipe`:
 
 | Node | Provider | Role |
 | --- | --- | --- |
-| `source_1` | `filesys` | Scans `/data/invoices` and emits each file as a tagged object on the `tags` lane. |
-| `parser_1` | `parse` | Converts each file (PDF, Word, image, etc.) into clean text on the `text` lane. |
-| `extract_1` | `extract_data` | Uses an LLM to pull the four named fields out of each document and emits the result as structured JSON on the `answers` lane. |
-| `llm_1` | `llm_openai` | Answers `extract_1`'s extraction prompts over the `llm` invoke channel. |
-| `target_1` | `response_answers` | Returns the extracted JSON for each file that is sent to the pipeline (the dropper page below shows it). |
+| `source_1` | `rocketride.filesys` | Scans `/data/invoices` and emits each file as a tagged object on the `tags` lane. |
+| `parser_1` | `rocketride.parse` | Converts each file (PDF, Word, image, etc.) into clean text on the `text` lane. |
+| `extract_1` | `rocketride.extract_data` | Uses an LLM to pull the four named fields out of each document and emits the result as structured JSON on the `answers` lane. |
+| `llm_1` | `rocketride.llm_openai` | Answers `extract_1`'s extraction prompts over the `llm` invoke channel. |
+| `target_1` | `rocketride.response_answers` | Returns the extracted JSON for each file that is sent to the pipeline (the dropper page below shows it). |
+
+To extract with Claude, replace `llm_1` with an `llm_anthropic` node that names
+an Anthropic connection. In the pipeline file:
+
+```json
+{
+  "id": "llm_1",
+  "provider": "rocketride.llm_anthropic",
+  "config": {
+    "connection": "Anthropic",
+    "model": "claude-sonnet-5-5"
+  },
+  "control": [
+    { "classType": "llm", "from": "extract_1" }
+  ]
+}
+```
 
 ## Start the pipeline
 
-Put some PDF invoices in `/data/invoices`, then:
+The OpenAI key is not part of the pipeline. `llm_1` names a connection called
+`OpenAI`, and you, your home team or your workspace must have an OpenAI
+connection by that name: add one in Settings > Agent Connections if none is there
+(for the Claude variant, an Anthropic connection called `Anthropic`). The run
+uses yours if you have one, else your home team's, else the workspace's. Validate
+the pipeline first:
 
 ```bash
-# The engine's key. Replace rr_local with the key your engine was started with.
-# For a local engine started without a key, any non-empty value works.
+# The key the CLI sends. Replace rr_local with the key your engine requires (its
+# RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
-export ROCKETRIDE_OPENAI_API_KEY=sk-...
 
+rocketride validate ./extract.pipe
+```
+
+When the name finds no connection you may use, `validate` reports the file as
+`invalid`, exits with status 1, and names the node:
+`connection: llm_1: no OpenAI connection called "OpenAI" is available to you`.
+Add the connection and validate again: it reports `valid`. Put some PDF invoices
+in `/data/invoices`, then:
+
+```bash
 rocketride start --pipeline ./extract.pipe
 ```
 
-`start` prints a task token and exits; the pipeline keeps running on the engine:
+`start` prints the run's token and exits; the pipeline keeps running on the engine:
 
 ```text
 Starting pipeline from ./extract.pipe...
 Pipeline started.
-Token: <task-token>
-Stop it with: rocketride stop --token <task-token>
+Token: =control/1234abcd...
+Stop it with: rocketride stop --token =control/1234abcd...
 ```
 
 The engine scans the directory and processes each file through the pipeline.
 This pipeline sends no reply: `start` exits after it prints the token, and no
 request is made, so nothing comes back to you. To see each file's JSON, use the
-`dropper` variant below: its page shows the result in the Answers and JSON tabs.
+`dropper` variant below: its page shows each file's result.
 `rocketride upload` only reports whether each file was uploaded. The extracted
 JSON for each file has this shape:
 
@@ -132,7 +164,7 @@ Swap the `filesys` source for a `webhook` source to process files as they
 arrive rather than scanning a directory:
 
 ```json
-{ "id": "source_1", "provider": "webhook" }
+{ "id": "source_1", "provider": "rocketride.webhook" }
 ```
 
 Then upload files via the CLI:
@@ -144,18 +176,33 @@ rocketride upload --pipeline ./extract.pipe ./invoice-001.pdf ./invoice-002.pdf
 Or via the Drag & Drop UI by using the `dropper` provider:
 
 ```json
-{ "id": "source_1", "provider": "dropper" }
+{ "id": "source_1", "provider": "rocketride.dropper" }
 ```
 
-`start` does not print an address. The page is on the engine port, at
-`http://localhost:5565/dropper?auth=<task token>`, where the task token is the
-one `start` prints. The engine key does not work for uploads: the page opens
-with it, but dropped files fail because it does not identify the task. Drop
-files there and see results in JSON, text, and table tabs.
+The run you started earlier still reads the `filesys` source: editing the file
+does not change it. Save the file, stop that run with the command `start`
+printed, and start the pipeline again:
 
-The task token is private, so do not share this link. A link for other people
-must use the public key (`pk_...`) that the dropper node publishes; the VS Code
-extension shows it.
+```bash
+rocketride stop --token <the token start printed>
+rocketride start --pipeline ./extract.pipe
+```
+
+`start` does not print an address. You drop files in the Playground, the
+platform app `rocketride.playground`: open it from the dropper node in the
+Builder (**Open in Playground**), or by a signed-in deep link on the engine's
+own address:
+
+```text
+http://localhost:5565/?appid=rocketride.playground&pipe=rocketride.extraction-example.source_1
+```
+
+The `pipe` value is the run's address, `developerId.pipelineId.source`: the
+pipeline's `project_id` and source, under your developer id (`rocketride` on a
+local engine). Drop files there to see each file's result.
+
+The link carries no credential: whoever opens it signs in, so it is safe to
+pass on. The token `start` prints is not part of it.
 
 ## Next steps
 

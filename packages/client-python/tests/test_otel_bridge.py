@@ -67,6 +67,7 @@ from rocketride.otelbridge.config import (
     InsecureTransportError,
     OtelConfig,
     effective_endpoint,
+    endpoint_credential_locations,
     parse_headers,
     redact_endpoint,
     validate_transport_security,
@@ -272,6 +273,7 @@ class TestOtelConfig:
 
 
 class TestRunBridge:
+    @pytest.mark.full
     async def test_subscribes_wildcard_and_routes_events(self):
         client = FakeClient(connected=True)
         task, stop_event, mapper, metrics = _start_bridge(client)
@@ -279,7 +281,7 @@ class TestRunBridge:
 
         await client.emit('apaevt_task', {'action': 'begin', 'projectId': 'p', 'source': 's'})
         await client.emit('apaevt_flow', {'id': 0, 'op': 'begin', 'pipes': ['x'], 'component': 'x'})
-        await client.emit('apaevt_sse', {'pipe_id': 1, 'type': 'thinking'})
+        await client.emit('apaevt_sse', {'pipeId': 1, 'type': 'thinking'})
         await client.emit('apaevt_status_update', {'state': 3})
         await client.emit('apaevt_unrelated', {'ignored': True})
 
@@ -328,6 +330,7 @@ class TestRunBridge:
         assert exit_code == 2
         assert 'monitor subscription failed' in capsys.readouterr().err
 
+    @pytest.mark.full
     async def test_reconnects_with_backoff_without_resubscribing(self):
         client = FakeClient(connected=True)
         task, stop_event, mapper, metrics = _start_bridge(client, initial_backoff=0.01, max_backoff=0.02)
@@ -347,6 +350,7 @@ class TestRunBridge:
         # reconnect); the bridge must not hand-roll a second add_monitor.
         assert len(client.monitor_calls) == 1
 
+    @pytest.mark.full
     async def test_shutdown_closes_spans_before_flushing_exporters(self):
         order = []
         client = FakeClient(connected=True)
@@ -358,6 +362,7 @@ class TestRunBridge:
         assert await task == 0
         assert order == ['close_all', 'shutdown']
 
+    @pytest.mark.full
     async def test_no_metrics_never_builds_metrics_and_drops_status(self):
         invoked = []
         client = FakeClient(connected=True)
@@ -388,6 +393,7 @@ class TestRunBridge:
         assert invoked == []  # metrics factory must not be called
         assert [name for name, _ in mapper.events] == ['apaevt_flow']
 
+    @pytest.mark.full
     async def test_mapper_exception_is_logged_not_fatal(self, capsys):
         class ExplodingMapper(FakeMapper):
             def handle_event(self, event_name, body):
@@ -410,6 +416,7 @@ class TestRunBridge:
         assert metrics.statuses == [{'state': 3}]
         assert 'mapper boom' in capsys.readouterr().err
 
+    @pytest.mark.full
     async def test_chains_and_restores_previous_event_handler(self):
         client = FakeClient(connected=True)
         seen = []
@@ -430,6 +437,7 @@ class TestRunBridge:
         # ...and is restored once the bridge exits
         assert client._caller_on_event is previous_handler
 
+    @pytest.mark.full
     async def test_fixture_replay_routes_all_recorded_events(self):
         records = json.loads(FIXTURE_PATH.read_text(encoding='utf-8'))
         assert len(records) == 24
@@ -536,6 +544,59 @@ class TestValidateTransportSecurity:
         with pytest.raises(InsecureTransportError):
             validate_transport_security(self._config(headers={'x-api-key': 'k'}), env=env)
 
+    def test_a_header_set_for_one_signal_is_not_held_against_the_other(self):
+        """
+        Each signal is judged by the headers its own exporter sends.
+
+        Failed first: the traces header was held against the metrics endpoint (and the metrics header against
+        traces, even with metrics off), so both of the first two calls raised InsecureTransportError.
+        """
+        endpoints = {
+            'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'https://secure.example:4318/v1/traces',
+            'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT': 'http://remote.example:4318/v1/metrics',
+        }
+        # A traces-only credential over HTTPS; the remote HTTP metrics endpoint is sent none
+        traces_only = {**endpoints, 'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'X-Honeycomb-Team=placeholder'}
+        validate_transport_security(self._config(), env=traces_only)
+
+        # A metrics-only credential with metrics off: no exporter sends it
+        metrics_off = {
+            'OTEL_EXPORTER_OTLP_ENDPOINT': 'http://remote.example:4318',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'X-Honeycomb-Team=placeholder',
+        }
+        validate_transport_security(self._config(no_metrics=True), env=metrics_off)
+
+        # Still refused when the signal that sends the credential goes over remote HTTP, naming that signal alone
+        metrics_only = {**endpoints, 'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'X-Honeycomb-Team=placeholder'}
+        with pytest.raises(InsecureTransportError) as excinfo:
+            validate_transport_security(self._config(), env=metrics_only)
+        message = str(excinfo.value)
+        assert 'metrics -> ' in message and 'traces -> ' not in message
+        assert 'X-Honeycomb-Team' in message and 'placeholder' not in message
+
+    def test_headers_resolve_in_the_exporters_order(self):
+        """
+        Explicit headers replace the signal's variable, which replaces the generic one, as in the OTLP exporters.
+
+        Failed first: every source was added together, so the generic credential that the metrics exporter
+        never sends (its own variable replaces it) refused the first call.
+        """
+        remote = {'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT': 'http://remote.example:4318/v1/metrics'}
+        shadowed = {
+            **remote,
+            'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'https://secure.example:4318/v1/traces',
+            'OTEL_EXPORTER_OTLP_HEADERS': 'x-api-key=k',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-scope-orgid=tenant',
+        }
+        validate_transport_security(self._config(), env=shadowed)
+
+        # The generic variable is what a signal sends when it has none of its own
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(self._config(), env={**remote, 'OTEL_EXPORTER_OTLP_HEADERS': 'x-api-key=k'})
+        # Explicit headers go to every signal, whatever the variables say
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(self._config(headers={'x-api-key': 'k'}), env=shadowed)
+
     def test_default_endpoint_is_loopback_and_allowed(self):
         config = self._config(headers={'x-api-key': 'k'})
         validate_transport_security(config, env={})
@@ -549,6 +610,99 @@ class TestValidateTransportSecurity:
     def test_allow_insecure_opt_out(self):
         config = self._config(endpoint='http://collector.example:4318', headers={'x-api-key': 'k'}, allow_insecure=True)
         validate_transport_security(config, env={})
+
+    # Endpoint URLs that carry a credential themselves, with no credential header.
+    _URL_CREDENTIAL_CASES = (
+        ('http://user:s3cr3t@collector.example:4318', 'userinfo'),
+        ('http://tok3n@collector.example:4318', 'userinfo'),
+        ('http://collector.example:4318/?api_key=s3cr3t', 'api_key'),
+    )
+
+    def test_url_credentials_over_remote_http_are_refused(self):
+        """A credential in the endpoint URL over plain HTTP to a remote host is refused, naming where it sits, never its value."""
+        for endpoint, where in self._URL_CREDENTIAL_CASES:
+            with pytest.raises(InsecureTransportError) as excinfo:
+                validate_transport_security(self._config(endpoint=endpoint), env={})
+            message = str(excinfo.value)
+            assert where in message  # names where the credential sits...
+            assert 's3cr3t' not in message and 'tok3n' not in message  # ...never the value
+
+    def test_url_credentials_in_env_endpoint_are_refused(self):
+        """A credential in the OTEL_EXPORTER_OTLP_ENDPOINT URL over remote HTTP is refused like one in the config."""
+        env = {'OTEL_EXPORTER_OTLP_ENDPOINT': 'http://collector.example:4318/?token=s3cr3t'}
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(self._config(), env=env)
+
+    def test_url_credentials_over_https_are_allowed(self):
+        """The same credential-bearing URLs over HTTPS are allowed."""
+        for endpoint, _where in self._URL_CREDENTIAL_CASES:
+            validate_transport_security(self._config(endpoint=endpoint.replace('http://', 'https://')), env={})
+
+    def test_url_credentials_to_loopback_are_allowed(self):
+        """The same credential-bearing URLs over plain HTTP to loopback are allowed."""
+        for endpoint, _where in self._URL_CREDENTIAL_CASES:
+            loopback = endpoint.replace('collector.example', '127.0.0.1')
+            validate_transport_security(self._config(endpoint=loopback), env={})
+
+    def test_url_credentials_with_allow_insecure_are_allowed(self):
+        """The allow-insecure opt-out lets credential-bearing URLs go over remote HTTP."""
+        for endpoint, _where in self._URL_CREDENTIAL_CASES:
+            validate_transport_security(self._config(endpoint=endpoint, allow_insecure=True), env={})
+
+    def test_non_credential_query_over_http_is_allowed(self):
+        """A query parameter that names no credential does not refuse a remote HTTP endpoint."""
+        config = self._config(endpoint='http://collector.example:4318/?project=p')
+        validate_transport_security(config, env={})
+
+    # The headers OTLP backends authenticate with, as each documents them
+    _AUTH_HEADERS = (
+        'Authorization',
+        'Proxy-Authorization',
+        'x-api-key',
+        'api-key',
+        'dd-api-key',
+        'x-otlp-api-key',
+        'x-goog-api-key',
+        'X-Honeycomb-Team',
+        'lightstep-access-token',
+        'x-sf-token',
+        'signoz-access-token',
+        'signoz-ingestion-key',
+        'X-License-Key',
+        'X-Insert-Key',
+        'x-amz-security-token',
+        'Cookie',
+        'x-client-secret',
+        'x-password',
+        'x-credential',
+        'x-signature',
+        'x-request-sig',
+    )
+
+    # Routing and tenancy headers that carry no secret
+    _NON_CREDENTIAL_HEADERS = ('x-scope-orgid', 'x-signal', 'Langsmith-Project', 'x-honeycomb-dataset', 'Content-Type')
+
+    def test_every_backend_auth_header_over_remote_http_is_refused(self):
+        """Each backend's authentication header over remote HTTP is refused, naming the header, never its value."""
+        for name in self._AUTH_HEADERS:
+            config = self._config(endpoint='http://collector.example:4318', headers={name: 's3cr3t'})
+            with pytest.raises(InsecureTransportError) as excinfo:
+                validate_transport_security(config, env={})
+            message = str(excinfo.value)
+            assert name in message and 's3cr3t' not in message
+
+    def test_routing_and_tenant_headers_over_remote_http_are_allowed(self):
+        """Routing, tenancy and content headers carry no secret and are allowed over remote HTTP."""
+        for name in self._NON_CREDENTIAL_HEADERS:
+            config = self._config(endpoint='http://collector.example:4318', headers={name: 'v'})
+            validate_transport_security(config, env={})
+
+    def test_key_and_sig_query_parameters_are_credentials_and_signal_is_not(self):
+        """``key`` and ``sig`` query parameters are credentials; names that only contain them as text are not."""
+        # Google's ?key= API key and an Azure SAS URL's ?sig= signature, as whole word parts only
+        assert endpoint_credential_locations('http://collector.example/?key=s3cr3t') == ['query parameter key']
+        assert endpoint_credential_locations('http://collector.example/?sv=1&sig=s3cr3t') == ['query parameter sig']
+        assert endpoint_credential_locations('http://collector.example/?signal=traces&monkey=1') == []
 
     def test_allow_insecure_resolved_from_flag_and_env(self):
         args = SimpleNamespace(insecure=True)
@@ -567,6 +721,7 @@ class TestSignalOwnership:
         sys.platform == 'win32',
         reason='asyncio loop signal handlers are not supported on Windows (ProactorEventLoop)',
     )
+    @pytest.mark.full
     async def test_pre_existing_loop_signal_handler_is_not_stolen(self):
         import signal as signal_module
 
@@ -596,6 +751,7 @@ class TestSignalOwnership:
         finally:
             loop.remove_signal_handler(signal_module.SIGTERM)
 
+    @pytest.mark.full
     async def test_install_signal_handlers_false_registers_nothing(self):
         import signal as signal_module
 
@@ -681,6 +837,7 @@ class TestProviderOwnership:
     always shut down — including when the caller brings its own shutdown_fn.
     """
 
+    @pytest.mark.full
     async def test_caller_shutdown_fn_does_not_orphan_the_providers(self, monkeypatch):
         """The regression: a caller-supplied shutdown_fn used to REPLACE the providers'."""
         order = []
@@ -697,6 +854,7 @@ class TestProviderOwnership:
         # Caller first (it may want to flush what it owns), providers after.
         assert order == ['caller', 'provider']
 
+    @pytest.mark.full
     async def test_provider_shutdown_runs_when_caller_shutdown_raises(self, monkeypatch, capsys):
         """try/finally: a raising caller must not strand the bridge's own providers."""
         order = []
@@ -717,6 +875,7 @@ class TestProviderOwnership:
         # The caller's failure is reported, not swallowed silently.
         assert 'caller shutdown boom' in capsys.readouterr().err
 
+    @pytest.mark.full
     async def test_provider_shutdown_is_adopted_when_no_caller_shutdown(self, monkeypatch):
         order = []
         _stub_provider_build(monkeypatch, [], lambda: order.append('provider'))
@@ -729,6 +888,7 @@ class TestProviderOwnership:
         assert code == 0
         assert order == ['provider']
 
+    @pytest.mark.full
     async def test_only_the_metric_half_is_built_when_a_span_mapper_is_supplied(self, monkeypatch):
         """A supplied mapper_factory must not cost a TracerProvider + export thread."""
         build_calls = []
@@ -742,6 +902,7 @@ class TestProviderOwnership:
         assert code == 0
         assert build_calls == [{'with_tracer': False, 'with_meter': True}]
 
+    @pytest.mark.full
     async def test_only_the_trace_half_is_built_when_a_metrics_mapper_is_supplied(self, monkeypatch):
         build_calls = []
         _stub_provider_build(monkeypatch, build_calls, lambda: None)
@@ -754,6 +915,7 @@ class TestProviderOwnership:
         assert code == 0
         assert build_calls == [{'with_tracer': True, 'with_meter': False}]
 
+    @pytest.mark.full
     async def test_no_metrics_builds_the_trace_half_only(self, monkeypatch):
         """--no-metrics: nothing needs a meter, so none is requested."""
         build_calls = []
@@ -764,6 +926,7 @@ class TestProviderOwnership:
         assert code == 0
         assert build_calls == [{'with_tracer': True, 'with_meter': False}]
 
+    @pytest.mark.full
     async def test_both_factories_supplied_builds_no_providers(self, monkeypatch):
         build_calls = []
         _stub_provider_build(monkeypatch, build_calls, lambda: None)
@@ -776,3 +939,279 @@ class TestProviderOwnership:
 
         assert code == 0
         assert build_calls == []
+
+
+class TestStopCancelsHungConnect:
+    """R15-C05-05-b1: stop_event must interrupt a hanging connect() promptly and flush spans."""
+
+    @pytest.mark.asyncio
+    async def test_stop_interrupts_hung_reconnect_and_closes_spans(self):
+        connect_started = asyncio.Event()
+        connect_cancelled = False
+
+        class HangingReconnectClient(FakeClient):
+            async def connect(self):
+                nonlocal connect_cancelled
+                self.connect_calls += 1
+                connect_started.set()
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    connect_cancelled = True
+                    raise
+
+        client = HangingReconnectClient(connected=True)
+        stop_event = asyncio.Event()
+        mapper = FakeMapper()
+        flushed = False
+
+        def shutdown():
+            nonlocal flushed
+            flushed = True
+
+        task = asyncio.create_task(
+            run_bridge(
+                client,
+                OtelConfig(no_metrics=True),
+                mapper_factory=lambda: mapper,
+                shutdown_fn=shutdown,
+                stop_event=stop_event,
+                install_signal_handlers=False,
+                poll_interval=0.01,
+            )
+        )
+        await _wait_until(lambda: client.monitor_calls)
+        client._connected = False
+        await asyncio.wait_for(connect_started.wait(), timeout=2.0)
+
+        stop_event.set()
+        rc = await asyncio.wait_for(task, timeout=2.0)
+        assert rc == 0
+        assert connect_cancelled is True
+        assert mapper.closed is True
+        assert flushed is True
+
+    @pytest.mark.asyncio
+    async def test_stop_interrupts_hung_startup_connect(self):
+        connect_started = asyncio.Event()
+
+        class HangingStartupClient(FakeClient):
+            async def connect(self):
+                self.connect_calls += 1
+                connect_started.set()
+                await asyncio.sleep(60)
+
+        client = HangingStartupClient(connected=False)
+        stop_event = asyncio.Event()
+        mapper = FakeMapper()
+
+        task = asyncio.create_task(
+            run_bridge(
+                client,
+                OtelConfig(no_metrics=True),
+                mapper_factory=lambda: mapper,
+                shutdown_fn=lambda: None,
+                stop_event=stop_event,
+                install_signal_handlers=False,
+            )
+        )
+        await asyncio.wait_for(connect_started.wait(), timeout=2.0)
+        stop_event.set()
+        rc = await asyncio.wait_for(task, timeout=2.0)
+        assert rc == 0
+        assert mapper.closed is True
+
+    @pytest.mark.asyncio
+    async def test_await_or_stop_propagates_caller_cancellation_during_cleanup(self):
+        from rocketride.otelbridge.bridge import _await_or_stop
+
+        in_cleanup = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        class SlowCancelStopEvent(asyncio.Event):
+            async def wait(self):
+                try:
+                    await super().wait()
+                except asyncio.CancelledError:
+                    in_cleanup.set()
+                    await release_cleanup.wait()
+                    raise
+
+        async def fast_op():
+            return None
+
+        stop_event = SlowCancelStopEvent()
+        runner = asyncio.create_task(_await_or_stop(fast_op(), stop_event))
+        await asyncio.wait_for(in_cleanup.wait(), timeout=2.0)
+
+        runner.cancel()
+        release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(runner, timeout=2.0)
+
+
+class TestOtelLogRedaction:
+    """Export error logs and bridge stderr never leak signed query strings or URL userinfo."""
+
+    def test_scrub_urls_redacts_query_and_userinfo_without_crossing_query_or_fragment(self):
+        from rocketride.otelbridge.setup import scrub_urls
+
+        # Signed urllib3 relative path (report repro shape)
+        assert (
+            scrub_urls(
+                "Transient error HTTPConnectionPool(host='127.0.0.1', port=1): "
+                'Max retries exceeded with url: /otel?sig=qa-r14-secret/v1/traces (Caused by NewConnectionError)'
+            )
+            == "Transient error HTTPConnectionPool(host='127.0.0.1', port=1): "
+            'Max retries exceeded with url: /otel?<redacted> (Caused by NewConnectionError)'
+        )
+
+        # Pathless URL with '@' in query string must keep host intact and redact query only
+        assert (
+            scrub_urls('export failed for https://collector.example.com:4318?email=alice@example.com&sig=s3cr3t')
+            == 'export failed for https://collector.example.com:4318?<redacted>'
+        )
+
+        # Pathless URL with BOTH userinfo and '@' in query string
+        assert (
+            scrub_urls('https://admin:p@ss@collector.example.com:4318?email=alice@example.com&sig=s3cr3t')
+            == 'https://<redacted>@collector.example.com:4318?<redacted>'
+        )
+
+        # Pathless URL with '@' in fragment must not mis-redact host as userinfo
+        assert (
+            scrub_urls('https://collector.example.com:4318#frag@ment') == 'https://collector.example.com:4318#frag@ment'
+        )
+
+        # Idempotent on already-redacted URLs and leaves normal prose question marks untouched
+        already = 'endpoint http://<redacted>@127.0.0.1:4318/otel?<redacted> failed? yes'
+        assert scrub_urls(already) == already
+
+        # Query parameters containing valid RFC 3986 parens must not leak trailing parameters
+        assert (
+            scrub_urls('https://collector.example/otel?tag=(prod)&api_key=DEMO')
+            == 'https://collector.example/otel?<redacted>'
+        )
+        assert (
+            scrub_urls('(https://collector.example/otel?tag=(prod)&api_key=DEMO)')
+            == '(https://collector.example/otel?<redacted>)'
+        )
+        assert (
+            scrub_urls('(https://collector.example/otel?sig=secret)') == '(https://collector.example/otel?<redacted>)'
+        )
+
+        # Apostrophes inside URL userinfo must still be redacted while single-quoted URLs do not bleed
+        assert scrub_urls("https://user:p'w@collector.example/otel") == 'https://<redacted>@collector.example/otel'
+        assert (
+            scrub_urls("url='https://collector.example:4318',email='a@b.example'")
+            == "url='https://collector.example:4318',email='a@b.example'"
+        )
+        assert (
+            scrub_urls('first https://u1:p1@a.example/x?k=1 and second https://u2:p2@b.example/y?k=2')
+            == 'first https://<redacted>@a.example/x?<redacted> and second https://<redacted>@b.example/y?<redacted>'
+        )
+
+        # Long alphabetic hostname must scan linearly without quadratic backtracking
+        long_url = 'https://user@' + 'a' * 32000 + '.example/otel'
+        assert scrub_urls(long_url) == 'https://<redacted>@' + 'a' * 32000 + '.example/otel'
+
+    def test_log_filter_scrubs_exporter_args_and_exc_info_and_ignores_other_loggers(self):
+        import io
+        import logging
+
+        from rocketride.otelbridge.setup import _OTEL_LOG_FILTER, install_otel_log_redaction
+
+        install_otel_log_redaction()
+        # Idempotent: calling twice does not duplicate filter entries
+        install_otel_log_redaction()
+        otel_logger = logging.getLogger('opentelemetry.exporter.otlp.proto.http.trace_exporter')
+        assert otel_logger.filters.count(_OTEL_LOG_FILTER) == 1
+
+        buf = io.StringIO()
+        handler = logging.StreamHandler(buf)
+        otel_logger.addHandler(handler)
+        prev_propagate = otel_logger.propagate
+        otel_logger.propagate = False
+        try:
+            otel_logger.warning(
+                'Transient error %s encountered while exporting spans batch, retrying in %.2fs.',
+                RuntimeError('Max retries exceeded with url: /otel?sig=secret-123/v1/traces (%20)'),
+                0.95,
+            )
+            try:
+                raise RuntimeError('POST https://user:pw@collector.local:4318?sig=secret-456 failed')
+            except RuntimeError:
+                otel_logger.exception('export exception')
+        finally:
+            otel_logger.removeHandler(handler)
+            otel_logger.propagate = prev_propagate
+
+        logged = buf.getvalue()
+        assert 'secret-123' not in logged
+        assert 'secret-456' not in logged
+        assert 'user:pw' not in logged
+        assert '/otel?<redacted>' in logged
+        assert 'retrying in 0.95s.' in logged
+        assert 'https://<redacted>@collector.local:4318?<redacted>' in logged
+
+        # Unrelated loggers are untouched even if the filter runs on a shared handler
+        other_buf = io.StringIO()
+        other_handler = logging.StreamHandler(other_buf)
+        other_handler.addFilter(_OTEL_LOG_FILTER)
+        other_logger = logging.getLogger('unrelated.app.logger')
+        other_logger.addHandler(other_handler)
+        other_prev = other_logger.propagate
+        other_logger.propagate = False
+        try:
+            other_logger.warning('keep https://example.com?keep=1 verbatim')
+        finally:
+            other_logger.removeHandler(other_handler)
+            other_logger.propagate = other_prev
+        assert 'keep=1' in other_buf.getvalue()
+
+    def test_replace_query_handles_long_trailing_delimiters_in_linear_time(self):
+        """Long runs of trailing unbalanced closing delimiters are redacted in linear time while preserving balance.
+
+        Counts the reads of the query text instead of timing the call: one pass of character reads and
+        a fixed number of ``count`` scans, whatever the length of the run.
+        """
+        from rocketride.otelbridge.setup import _URL_QUERY_RE, _replace_query, scrub_urls
+
+        many_parens = '/v1/traces?sig=demo' + (')' * 20000)
+        assert scrub_urls(many_parens) == '/v1/traces?<redacted>' + (')' * 20000)
+
+        reads = {'index': 0, 'count': 0}
+
+        class CountedText(str):
+            """Query text that counts each character read and each ``count`` scan."""
+
+            def __getitem__(self, key):
+                if isinstance(key, slice):
+                    return CountedText(super().__getitem__(key))
+                reads['index'] += 1
+                return super().__getitem__(key)
+
+            def count(self, *args):
+                reads['count'] += 1
+                return super().count(*args)
+
+        class CountedMatch:
+            """A match whose text is ``CountedText``, as ``_URL_QUERY_RE.sub`` hands ``_replace_query`` one."""
+
+            def __init__(self, text):
+                self._text = CountedText(text)
+
+            def group(self, index=0):
+                return self._text
+
+        for run in (2_000, 20_000):
+            reads.update(index=0, count=0)
+            query = _URL_QUERY_RE.search('/v1/traces?sig=demo' + (')' * run)).group(0)
+            assert _replace_query(CountedMatch(query)) == '?<redacted>' + (')' * run)
+            # One read per trailing delimiter (plus the one that stops the walk), four scans in all
+            assert reads['index'] <= run + 2, reads
+            assert reads['count'] == 4, reads
+
+        # Balanced query delimiters stay inside the redacted span; unbalanced trailing ones stay outside
+        assert scrub_urls('see (/v1/traces?f=(a)&k=[1])') == 'see (/v1/traces?<redacted>)'
+        assert scrub_urls('see [/v1/traces?f=(a)&k=[1]]') == 'see [/v1/traces?<redacted>]'

@@ -4,11 +4,13 @@
 	//		The displayable name of this node
 	//
 	"title": "GLM (Z.ai)",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_glm://",
+	"protocol": "rocketride.llm_glm://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -35,34 +37,33 @@
 	//
 	// Optional:
 	//		The path is the executable/script code - it is node dependent
-	// 		and is optional for most node
+	//		and is optional for most node
 	//
 	"path": "nodes.llm_glm",
 	//
 	// Required:
-	//		The prefix map when added/removed when convertting URLs <=> paths
+	//		The prefix map when added/removed when converting URLs <=> paths
 	//
 	"prefix": "llm",
 	//
 	// Optional:
-	//		Description to of this driver
+	//		Description of this driver
 	//
-	"description": ["A component that connects to Zhipu AI's GLM large language models for ", "advanced natural language processing. The GLM-5 generation are hybrid-reasoning ", "MoE models with configurable thinking modes, strong agentic and coding ", "performance, and up to a 1M-token context window: GLM-5.2 for frontier ", "long-context reasoning, GLM-5 Turbo for a fast cost-effective tier, and the ", "open-weight GLM-4.5 Air for efficient self-hosted workloads. Models are served ", "through the OpenAI-compatible Z.ai cloud API (api.z.ai); self-hosted vLLM or ", "SGLang deployments connect through the Custom Model profile."],
+	"description": ["A component that connects to Zhipu AI's GLM large language models for ", "advanced natural language processing. The GLM-5 generation are hybrid-reasoning ", "MoE models with configurable thinking modes, strong agentic and coding ", "performance, and up to a 1M-token context window: GLM-5.2 for frontier ", "long-context reasoning, GLM-5 Turbo for a fast cost-effective tier, and ", "GLM-4.5 Air for efficient workloads. Models are served through the ", "OpenAI-compatible Z.ai API (International or China mainland, general or ", "GLM Coding Plan) on a Z.ai connection; a GLM model on a server of your own belongs to the ", "OpenAI-compatible node with an OpenAI-compatible connection."],
 	//
 	// Optional:
-	//	  The icon is the icon to display in the UI for this node
+	//		The icon is the icon to display in the UI for this node
 	//
 	"icon": "glm.svg",
 	"documentation": "https://docs.rocketride.ai",
 	//
+	// Optional:
+	//		Rendering hints to the UI which indicate which fields of
+	//		the configuration should be used to display information
 	//
-	//  Optional:
-	//      Rendering hints to the UI which indicate which fields of
-	//      the configuration should be used to display information
+	"tile": ["Model: ${parameters.llm_glm.model}"],
 	//
-	"tile": ["Model: ${parameters.llm_glm.profile}"],
-	//
-	//	Optional:
+	// Optional:
 	//		As a pipe component, define what this pipe component takes
 	//		and what it produces
 	//
@@ -70,308 +71,215 @@
 		"questions": ["answers"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "glm-5-2",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"custom": {
-				"title": "Custom Model",
-				"model": "",
-				"modelTotalTokens": 131072,
-				"modelOutputTokens": 8192,
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": ""
-			},
-			"glm-5-2": {
-				"title": "GLM-5.2",
-				"model": "glm-5.2",
-				"modelSource": "provider",
-				"modelTotalTokens": 1000000, // manual - docs.z.ai model card (1M)
-				"modelOutputTokens": 32768, // manual
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"glm-5-1": {
-				"title": "GLM-5.1",
-				"model": "glm-5.1",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800, // manual - docs.z.ai model card (200K)
-				"modelOutputTokens": 32768, // manual
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"glm-5": {
-				"title": "GLM-5",
-				"model": "glm-5",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800, // manual - docs.z.ai model card (200K)
-				"modelOutputTokens": 32768, // manual
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"glm-5-turbo": {
-				"title": "GLM-5 Turbo",
-				"model": "glm-5-turbo",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800, // manual - docs.z.ai model card (200K)
-				"modelOutputTokens": 32768, // manual
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"glm-4-7": {
-				"title": "GLM-4.7",
-				"model": "glm-4.7",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800, // manual - docs.z.ai model card (200K)
-				"modelOutputTokens": 32768, // manual
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"glm-4-6": {
-				"title": "GLM-4.6",
-				"model": "glm-4.6",
-				"modelSource": "provider",
-				"modelTotalTokens": 204800, // manual - docs.z.ai model card (200K)
-				"modelOutputTokens": 32768, // manual
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"glm-4-5": {
-				"title": "GLM-4.5",
-				"model": "glm-4.5",
-				"modelSource": "provider",
-				"modelTotalTokens": 131072, // manual - docs.z.ai model card (128K)
-				"modelOutputTokens": 32768, // manual
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
-				"capabilities": {
-					"reasoning": true
-				}
-			},
-			"glm-4-5-air": {
-				"title": "GLM-4.5 Air",
-				"model": "glm-4.5-air",
-				"modelSource": "provider",
-				"modelTotalTokens": 131072, // manual - docs.z.ai model card (128K)
-				"modelOutputTokens": 32768, // manual
-				"serverbase": "https://api.z.ai/api/paas/v4",
-				"apikey": "",
-				"capabilities": {
-					"reasoning": true
-				}
-			}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The model is the selector (one branch per
+	//		model, the branch value is the model id); each branch pins its context
+	//		window and capabilities as constants, and the leaves every model shares
+	//		(the generation settings) sit at the root and are stored flat.
+	//		The "custom" branch takes a model id the catalog does not list; the
+	//		Z.ai API serves it. The key and the region's host are the
+	//		connection's (see "credentials"), not the node's.
 	//
-	"fields": {
-		"model": {
+	"propertyDefinitions": {
+		"llm_glm.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
+		"llm_glm.region": {
 			"type": "string",
-			"title": "Model",
-			"description": "Zhipu AI GLM model"
+			"title": "Region",
+			"description": "Which Z.ai API the key belongs to: International (api.z.ai) or China mainland (open.bigmodel.cn), each with its general API or its GLM Coding Plan API.",
+			"enum": [
+				["global", "International"],
+				["china", "China (mainland)"],
+				["global_coding", "International, GLM Coding Plan"],
+				["china_coding", "China (mainland), GLM Coding Plan"]
+			],
+			"default": "global"
 		},
-		"modelTotalTokens": {
-			"type": "number",
-			"title": "Tokens",
-			"description": "Total Tokens"
+		"llm_glm.customModel": {
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Model id",
+			"description": "Model id exactly as the provider names it",
+			"required": true
 		},
-		"modelOutputTokens": {
+		"llm_glm.custom.modelTotalTokens": { "param": true, "tool": false, "type": "number", "title": "Tokens", "description": "Total Tokens", "minimum": 1, "default": 131072 },
+		"llm_glm.custom.modelOutputTokens": {
+			"param": true,
+			"tool": false,
 			"type": "integer",
 			"title": "Output Tokens",
 			"description": "Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it.",
 			"minimum": 1024,
-			"optional": true
-		},
-		"glm.serverbase": {
-			"type": "string",
-			"title": "Server base URL",
-			"description": "OpenAI-compatible base URL for the GLM endpoint (e.g. https://api.z.ai/api/paas/v4 for the Z.ai cloud API, http://localhost:8000/v1 for a self-hosted vLLM / SGLang server).",
-			"default": "https://api.z.ai/api/paas/v4"
-		},
-		"glm.custom": {
-			"object": "custom",
-			"properties": [
-				"model",
-				"modelTotalTokens",
-				"modelOutputTokens",
-				"glm.serverbase",
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"glm.glm-5-2": {
-			"object": "glm-5-2",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"glm.glm-5-1": {
-			"object": "glm-5-1",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"glm.glm-5": {
-			"object": "glm-5",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"glm.glm-5-turbo": {
-			"object": "glm-5-turbo",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"glm.glm-4-7": {
-			"object": "glm-4-7",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"glm.glm-4-6": {
-			"object": "glm-4-6",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"glm.glm-4-5": {
-			"object": "glm-4-5",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"glm.glm-4-5-air": {
-			"object": "glm-4-5-air",
-			"properties": [
-				"llm.cloud.apikey",
-				"llm.cloud.modelSource"
-			]
-		},
-		"glm.profile": {
-			"title": "Model",
-			"description": "Zhipu AI GLM LLM model",
-			"type": "string",
-			"default": "glm-5-2",
-			"enum": [
-				"*>preconfig.profiles.*.title"
-			],
-			"conditional": [
-				{
-					"value": "custom",
-					"properties": [
-						"glm.custom"
-					]
-				},
-				{
-					"value": "glm-5-2",
-					"properties": [
-						"glm.glm-5-2"
-					]
-				},
-				{
-					"value": "glm-5-1",
-					"properties": [
-						"glm.glm-5-1"
-					]
-				},
-				{
-					"value": "glm-5",
-					"properties": [
-						"glm.glm-5"
-					]
-				},
-				{
-					"value": "glm-5-turbo",
-					"properties": [
-						"glm.glm-5-turbo"
-					]
-				},
-				{
-					"value": "glm-4-7",
-					"properties": [
-						"glm.glm-4-7"
-					]
-				},
-				{
-					"value": "glm-4-6",
-					"properties": [
-						"glm.glm-4-6"
-					]
-				},
-				{
-					"value": "glm-4-5",
-					"properties": [
-						"glm.glm-4-5"
-					]
-				},
-				{
-					"value": "glm-4-5-air",
-					"properties": [
-						"glm.glm-4-5-air"
-					]
-				}
-			]
+			"default": 32768
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		map be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
+	"properties": [
 		{
-			"section": "Pipe",
-			"title": "GLM (Z.ai)",
-			"properties": ["glm.profile"]
+			"name": "model",
+			"param": true,
+			"tool": false,
+			"type": "string",
+			"title": "Model",
+			"description": "Zhipu AI GLM LLM model",
+			"default": "glm-5.4",
+			"enum": {
+				"glm-5.4": {
+					"title": "GLM-5.4",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.3-flash": {
+					"title": "GLM-5.3-Flash",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.3-flashx": {
+					"title": "GLM-5.3-FlashX",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.3": {
+					"title": "GLM-5.3",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.2": {
+					"title": "GLM-5.2",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.1": {
+					"title": "GLM-5.1",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5": {
+					"title": "GLM-5",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5-turbo": {
+					"title": "GLM-5 Turbo",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-4.7": {
+					"title": "GLM-4.7",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-4.6": {
+					"title": "GLM-4.6",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 204800 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-4.5": {
+					"title": "GLM-4.5",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-4.5-air": {
+					"title": "GLM-4.5-Air",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"custom": {
+					"title": "Custom model",
+					"properties": ["llm_glm.customModel", "llm_glm.custom.modelTotalTokens", "llm_glm.custom.modelOutputTokens"]
+				}
+			}
 		}
 	],
+	//
+	// Optional:
+	//		The fields of this node's Z.ai connection: its API key and the
+	//		region whose API the key belongs to. They are this node's own
+	//		fields, defined above; the API key is written on the shared LLM API
+	//		key definition. The node reads them with
+	//		self.server.credentials('zai') when the pipeline starts. The node
+	//		reaches only the Z.ai API: a GLM model on a server of your own
+	//		belongs to llm_openai_api with an OpenAI-compatible connection.
+	//
+	"credentials": {
+		"type": "zai",
+		"label": "Z.ai",
+		"description": "The Z.ai (GLM) API, with an API key.",
+		"properties": ["llm_glm.apikey", "llm_glm.region"],
+		"scopes": [{ "field": "model" }]
+	},
+	//
+	// Optional:
+	//		Test configuration for automated node testing. "profiles" lists
+	//		values of the "model" selector; the framework writes the selected one
+	//		at "model". "connection" is the connection the test adds to the
+	//		keyring and chooses for the node: its secret fields, as
+	//		rrext_credentials create takes them (its region is the type's first,
+	//		International).
+	//
 	"test": {
-		"profiles": ["glm-5-2"],
+		"profiles": ["glm-5.3-flash"],
+		// A dummy key: the mocked SDK sends nothing
+		"connection": { "secretFields": { "apikey": "mock-glm-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{
 				"name": "LLM returns mock response",
 				"text": "What is 2+2?",
 				"expect": {
-					"answers": {
-						"contains": "Mock LLM response"
-					}
+					"answers": { "contains": "Mock LLM response" }
 				}
 			}
 		]

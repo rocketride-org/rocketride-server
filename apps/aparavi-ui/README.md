@@ -57,15 +57,14 @@ HIPAA compliance support, plus SSO and MFA capabilities. Secure by design.
 
 ## Configuration
 
-The app requires three settings, configured in the RocketRide settings UI:
+The app's pipeline holds no server address, login or key. Its two nodes name
+their connections, `"connection": "Aparavi"` and `"connection": "OpenAI"`, and a
+run finds each name as the person's own connection, else their home team's,
+else the workspace's (Settings > Agent Connections):
 
-| Setting | Description |
+| Node | Connection |
 |---|---|
-| `ROCKETRIDE_APARAVI_URL` | Base URL of the Aparavi platform API (e.g. `https://app.aparavi.com`). |
-| `ROCKETRIDE_APARAVI_USER` | User ID for authenticating with the Aparavi API. |
-| `ROCKETRIDE_APARAVI_PASSWORD` | Password for authenticating with the Aparavi API (stored as an env key). |
-
-An OpenAI API key (`ROCKETRIDE_OPENAI_KEY`) must also be configured for the
-LLM component.
+| Aparavi AQL | An Aparavi connection: the base URL of the Aparavi platform API (e.g. `https://app.aparavi.com`), the user and the password. |
+| LLM | An OpenAI connection: the API key. |
 
 ---

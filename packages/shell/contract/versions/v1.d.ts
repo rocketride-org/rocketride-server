@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV1 — never edit by hand
 // =============================================================================
-// Generated:     2026-09-09T00:26:19.625Z
-// Source commit: 0713f6352c7640b13ebccc1e4d164d1dd5c89a53
+// Generated:     2026-12-23T07:28:11.161Z
+// Source commit: 7e22c1c564cfba9ada793250eba710d3d7928e23
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -34,6 +34,10 @@ import React$1 from 'react';
 import { CSSProperties, InputHTMLAttributes, ReactElement, ReactNode, Ref, RefObject } from 'react';
 import { Options, Sequelize } from 'sequelize';
 import { CellComponent, ColumnDefinition, Options as Options$1, Tabulator } from 'tabulator-tables';
+/** A floating surface (a menu, a popover, a sheet, a toast). */
+export declare const LIFT_LG = "0 2px 6px var(--rr-shadow-widget),0 24px 60px var(--rr-shadow-widget)";
+/** The easing of the shell's enter and move transitions. */
+export declare const EASE = "cubic-bezier(.2,.8,.2,1)";
 export declare const commonStyles: {
     card: React$1.CSSProperties;
     cardHeader: React$1.CSSProperties;
@@ -42,6 +46,8 @@ export declare const commonStyles: {
     section: React$1.CSSProperties;
     sectionHeader: React$1.CSSProperties;
     sectionHeaderLabel: React$1.CSSProperties;
+    paneHeaderActions: (visible: boolean) => React$1.CSSProperties;
+    paneHeaderButton: React$1.CSSProperties;
     buttonPrimary: React$1.CSSProperties;
     buttonDanger: React$1.CSSProperties;
     buttonDangerOutline: React$1.CSSProperties;
@@ -57,7 +63,6 @@ export declare const commonStyles: {
     toggleGroup: React$1.CSSProperties;
     splitHeader: React$1.CSSProperties;
     tabContent: React$1.CSSProperties;
-    viewPadding: React$1.CSSProperties;
     columnFill: React$1.CSSProperties;
     headerBar: React$1.CSSProperties;
     divider: React$1.CSSProperties;
@@ -88,6 +93,7 @@ export declare const commonStyles: {
     indicatorWarning: React$1.CSSProperties;
     indicatorError: React$1.CSSProperties;
     indicatorMuted: React$1.CSSProperties;
+    srOnly: React$1.CSSProperties;
 };
 /**
  * MIT License
@@ -113,6 +119,931 @@ export declare const commonStyles: {
  * SOFTWARE.
  */
 /**
+ * Keyring credential type definitions for the RocketRide TypeScript SDK.
+ *
+ * A node that reaches an outside service declares a credential type. A
+ * connection is a keyring credential of one type, owned by one level (a
+ * person, a team or the org), with a name. A node names its connection in its
+ * config (`"connection": "<name>"`); a run finds that name of the node's type
+ * as the caller's own, else their home team's, else the organization's. A
+ * connection of that name that is disabled, or does not allow what the node
+ * asks for, refuses the run. These are the shapes the `rrext_credentials`
+ * command's subcommands take and answer with. No answer here ever carries a
+ * secret; only the secret fields a person sends to `create` or `update` do.
+ */
+/** Whose credential it is: the person's own, a team's, or the org's. */
+export type CredentialScope = "user" | "team" | "org";
+/** Whether a credential can be used now: an OAuth credential may need a new sign-in. */
+export type CredentialStatus = "active" | "disabled" | "auth_required";
+/**
+ * What a connection allows for one setting of its nodes. `'*'` is every
+ * choice, those added later included. A list holds choices' values, or text
+ * values; a text value holding `*`, `?`, `[` or `]` is a pattern. A range is
+ * for a number setting.
+ */
+export type CredentialScopeValue = "*" | string[] | {
+    min: number;
+    max: number;
+};
+/** What a connection allows, by setting name. A setting absent from the map allows nothing. */
+export type CredentialScopes = Record<string, CredentialScopeValue>;
+/** One setting a refused node asks for that its connection does not allow: the setting's name and the value asked for. */
+export interface ScopeShortfall {
+    /** The setting's name. */
+    field: string;
+    /** The value the node asks for, as the server sends it (`null` when the node gives none). */
+    value: unknown;
+}
+/** A keyring credential as a person may see it: everything but its fields and secret. */
+export interface CredentialSummary {
+    /** The keyring row id; a rename keeps it. */
+    id: string;
+    /** Whose credential it is. */
+    scope: CredentialScope;
+    /** The owner's id: the person's, the team's (which team) or the org's. */
+    scopeId: string;
+    /** The owner's display name (the person, the team or the org), or its id when the server has no name for it. */
+    scopeName: string;
+    /** The credential type (a provider of the egress catalog, such as `qdrant`). */
+    type: string;
+    /** Its name: what a node's config names (`"connection": "<name>"`) to use it. */
+    name: string;
+    /** The upstream origin it names, or '' when the provider's fixed origin applies. */
+    origin: string;
+    /** Whether it can be used now. */
+    status: CredentialStatus;
+    /** Whether the person may change or delete it: their own always, a team's as its team admin, the org's as an org admin. */
+    canEdit: boolean;
+    /**
+     * Whether it is the one its name finds for the person: their own of this
+     * type and name, else their home team's, else the organization's. A team's
+     * or the organization's that one of the person's own overrides is false.
+     */
+    used: boolean;
+    /** What it allows, by setting name. */
+    scopes: CredentialScopes;
+    /** Which write of it this is: an editor sends it back with `update`, which refuses a save once another write moved it. */
+    revision: string;
+    /** On a create or update answer, what the saved fields ask for that its node will not do, one sentence each (a region a custom endpoint replaces); absent when there is none. The save stands. */
+    warnings?: string[];
+}
+/** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
+export interface CreateCredentialParams {
+    /** The credential type. */
+    type: string;
+    /** Whose credential it becomes: the caller, a team they administer, or their org. */
+    scope: CredentialScope;
+    /** For `team`: the team, one the caller administers; their home team when omitted. */
+    teamId?: string;
+    /** Its name: what a node's config names (`"connection": "<name>"`) to use it. One owner has one connection of a type by a name, compared without regard to case. */
+    name: string;
+    /** The non-secret fields, keyed by the field's path. */
+    fields?: Record<string, unknown>;
+    /** The secret fields, keyed by the field's path, each non-empty; the keyring seals them together. */
+    secretFields: Record<string, string>;
+    /** What the connection allows, by setting name. Each setting it leaves out, every one when it is absent, allows everything: every choice, a number setting's whole range and every text value (`['*']`). An empty list allows nothing. */
+    scopes?: CredentialScopes;
+}
+/** A credential as the person's credential list shows it: the summary and its non-secret fields. */
+export interface CredentialRecord extends CredentialSummary {
+    /** The non-secret fields, keyed by the field's path. */
+    fields: Record<string, unknown>;
+    /** When it was added, ISO 8601 in UTC, or null when the keyring does not know. */
+    createdAt: string | null;
+    /** When it last changed, ISO 8601 in UTC, or null when the keyring does not know. */
+    updatedAt: string | null;
+    /**
+     * Where its key goes, on an `update` that carried the key: its plain sending fields (endpoint, region,
+     * host, port, TLS) as the proxy reads them, never a secret, so the person entering the key sees where
+     * it will go. Absent on every other answer.
+     */
+    sendingTo?: Record<string, unknown>;
+    /**
+     * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
+     * A credential saved with an address of its own before its type had a fixed one has it. It is
+     * still listed, and may still be changed or deleted.
+     */
+    problem?: string;
+    /** On a `get` answer, the names of the secret fields it holds, sorted, never a value; absent otherwise and when `heldUnknown`. */
+    secretFieldsHeld?: string[];
+    /** On a `get` answer, set when the server cannot say which secret fields it holds (not active, or a saved secret that does not open); never beside `secretFieldsHeld`. */
+    heldUnknown?: boolean;
+    /** Why `heldUnknown`, in words a person reads. */
+    heldUnknownReason?: string;
+}
+/** Which of the person's credentials a list answers: each filter is optional. */
+export interface CredentialListFilter {
+    /** Only credentials of this type. */
+    type?: string;
+    /** Only the person's own, their teams' or the org's. */
+    scope?: CredentialScope;
+    /** Only credentials in this status. */
+    status?: CredentialStatus;
+}
+/** What changing a credential sends: each change is optional, at least one is given. */
+export interface UpdateCredentialParams {
+    /** A new name. A node's config that names the old one no longer finds it. */
+    name?: string;
+    /** New non-secret fields, replacing the old. */
+    fields?: Record<string, unknown>;
+    /**
+     * Secret fields to set, each non-empty: each replaces the field it names,
+     * and every other secret field the connection holds is kept; the keyring
+     * seals them together. On an update whose `fields` change where the key
+     * goes, they replace the held ones whole instead, every required one
+     * included. `{}` is refused: a field left out is kept, so it would change
+     * nothing (a connection's secret is removed by deleting the connection).
+     */
+    secretFields?: Record<string, string>;
+    /**
+     * Held optional secret fields to remove, by path, at least one, none of
+     * them in `secretFields`. A required one is refused: it can only be
+     * replaced. One the credential does not hold removes nothing; `get` says
+     * which it holds.
+     */
+    clearSecretFields?: string[];
+    /**
+     * Beside `secretFields`, on a type whose fields decide where
+     * its key goes: those sending fields as the person entering the key sees
+     * them (as `sendingTo` reports them: a default filled, a blank left out),
+     * such as `{ url: 'https://...' }`. The server refuses the key when the
+     * connection will send it anywhere else after this update, and refuses
+     * `secretFields` without it.
+     */
+    destination?: Record<string, unknown>;
+    /** Enable or disable it (`auth_required` is the keyring's to set). A disabled connection refuses every run whose node names it. */
+    status?: "active" | "disabled";
+    /**
+     * What the connection allows from now, by setting name: it replaces the whole map. A setting or a choice no
+     * node of the type knows now is dropped, with a warning, when the connection already holds it.
+     */
+    scopes?: CredentialScopes;
+    /**
+     * The connection's `revision` as the editor loaded it. When the connection has been written since, nothing
+     * is written and the update is refused naming `revision` (`TASK_INVALID_ARGUMENT`, `field: 'revision'`):
+     * reload it. Without it the last write wins.
+     */
+    revision?: string;
+}
+/** One request of a credential's test: for one target of a type with targets, else the one request. */
+export interface CredentialTargetResult {
+    /** The target it was run for; absent for a type with no targets. */
+    scope?: string;
+    /** Whether it passed: the provider answered one of the statuses the type expects. */
+    ok: boolean;
+    /** The HTTP status the provider answered; absent when none came back. */
+    status?: number;
+    /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
+    code?: string;
+    /** What it found, in words a person reads; never a body, a header's value or a secret. */
+    message: string;
+    /** A database login's user: the connection's (`write`) or its read-only user (`read`). */
+    tier?: "write" | "read";
+    /** Whether pgvector is installed in the database (a Postgres connection's test). */
+    pgvector?: boolean;
+}
+/** The result of a credential's test: one cheap request the keyring runs against the provider. */
+export interface CredentialTestResult {
+    /** Whether the provider accepted the credential (no verdict when `available` is false). */
+    ok: boolean;
+    /**
+     * Whether the credential's type has a test at all: false while the catalog
+     * names none, and `ok` then says nothing about the credential.
+     */
+    available: boolean;
+    /** What the test found or why it failed, in words a person reads. */
+    message?: string;
+    /** One per request sent, in order; absent when no request was sent. */
+    results?: CredentialTargetResult[];
+    /** The targets past the most one test runs for, which were not tested. */
+    untested?: string[];
+}
+/** A team, as the Agent Connections screens name it. */
+export interface ConnectionsTeam {
+    /** The team's id. */
+    id: string;
+    /** Its display name, or its id when the server has no name for it. */
+    name: string;
+}
+/** Who the person is to the Agent Connections screens (`context`). */
+export interface ConnectionsContext {
+    /** The person. */
+    user: {
+        id: string;
+        name: string;
+    };
+    /** Their home team, whose connections a name a node gives is found among after their own; null without one. */
+    homeTeam: ConnectionsTeam | null;
+    /** The teams they administer, in their team order. */
+    teamsAdministered: ConnectionsTeam[];
+    /** The workspace (the org). */
+    workspace: {
+        id: string;
+        name: string;
+    };
+    /** Whether they administer the workspace. */
+    workspaceAdmin: boolean;
+}
+/** One choice of a setting a connection narrows, as one service of the type declares it. */
+export interface CredentialScopeChoice {
+    /** The value a node's config stores and a connection's map lists. */
+    value: string;
+    /** Its display name. */
+    title: string;
+    /** The service that declares it. */
+    service: string;
+    /** That service's display name. */
+    serviceTitle: string;
+    /** What kind of node that service is: the first word of its catalog `classType` (`llm`, `image`, `embedding`, `audio`...); absent when it names none. */
+    serviceKind?: string;
+    /** True on a choice its service marks deprecated; absent otherwise. */
+    deprecated?: boolean;
+}
+/**
+ * One setting a connection of a type narrows. A `choice` setting is allowed
+ * as `'*'` or a list of its choices' values, a `number` setting as a range
+ * inside `min` and `max`, a `text` setting as a list of values and patterns.
+ */
+export interface CredentialTypeScope {
+    /** The setting's name, as the node declares it. */
+    field: string;
+    /** How a connection allows it. */
+    kind: "choice" | "number" | "text";
+    /** Its display name. */
+    title: string;
+    /** For a `choice`: every choice the type's services declare for it. */
+    choices?: CredentialScopeChoice[];
+    /**
+     * For a `choice`: true when some service of the type also takes a value typed
+     * by hand (a selector's branch holding a free-text field, such as a model id
+     * the list does not hold). That branch is none of `choices`, and only `'*'`
+     * allows what is typed there. Absent otherwise.
+     */
+    typed?: boolean;
+    /** For a `number`: the least value the setting takes. */
+    min?: number;
+    /** For a `number`: the greatest value the setting takes. */
+    max?: number;
+    /**
+     * For a `text`: true when some service of the type puts the value into a URL
+     * as one path segment, so a value holds no `/` and a pattern's `*` never
+     * crosses one. Absent otherwise.
+     */
+    segment?: boolean;
+}
+/** A credential type: what a connection of it is made of (`types`). */
+export interface CredentialTypeInfo {
+    /** The type's id (`qdrant`). */
+    type: string;
+    /** Its display name (`Qdrant`). */
+    label: string;
+    /**
+     * Its label made a valid connection name (`SharePoint (app)` gives
+     * `SharePoint app`): the name offered when a connection of the type is
+     * added, and the one a node's config usually names. `null` for a type
+     * whose label holds no character a name may have.
+     */
+    standardName: string | null;
+    /** A sentence for people. */
+    description: string;
+    /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
+    fields: Record<string, unknown>[];
+    /**
+     * The settings a connection of the type narrows, one entry each. For a
+     * choice, the union of the choices every service of the type declares for
+     * that setting, each tagged with the service it comes from. Absent on a
+     * type none of whose services scopes a setting.
+     */
+    scopes?: CredentialTypeScope[];
+    /**
+     * The paths of the fields that decide where its key goes, or how safely (its endpoint, region, host, port, TLS):
+     * an edit that changes one must send the key again, or `update` refuses it. Absent from a server before it.
+     */
+    sendingFields?: string[];
+}
+/**
+ * The connection one node of a run uses: the start, `use` and `submit`
+ * results' `credentials`, by node id. Never a secret.
+ */
+export interface NodeConnection {
+    /** The connection's id. */
+    id: string;
+    /** Its name: the one the node's config names. */
+    name: string;
+    /** Whose it is: the caller's own, their home team's or the organization's. */
+    level: CredentialScope;
+}
+/**
+ * Why a run asks before it starts, as a `TASK_AUTH_REQUIRED` refusal's
+ * `missing` entry says it (never a validation's):
+ * - `consent_needed`: the person starting the run may allow the use and has not.
+ * - `admin_consent_needed`: only an admin of the connection's level may allow it.
+ */
+export type ConsentReason = "consent_needed" | "admin_consent_needed";
+/** What a question is about: one pipeline publication, or one app as a whole. */
+export type ConsentSubjectKind = "pipeline" | "app";
+/** What a person is asked to allow. */
+export interface ConsentSubject {
+    /** A pipeline publication (or a pipeline the person sent), or an app. */
+    kind: ConsentSubjectKind;
+    /** The publishing organization: who the publisher is. */
+    publisherOrgId: string;
+    /** The developer id the name is in. */
+    publisher: string;
+    /** The publishing organization's display name, null when it is not known; a question and a record carry it, an answer need not send it. */
+    publisherName?: string | null;
+    /** The registry name (`developerId.pipeId`), the app's id, or a sent pipeline's project id. */
+    name: string;
+    /** The agent's or the app's display name, null when it is not known; a question and a record carry it, an answer need not send it. */
+    title?: string | null;
+    /** The version the person meets; null for a pipeline they sent. */
+    version: number | null;
+}
+/** One use as an answer or a request sends it back, and as a record keeps it. */
+export interface ConsentUseAnswer {
+    /** The connection's type. */
+    type: string;
+    /** The connection's name, as the node names it. */
+    name: string;
+    /** The connection's id: the one the name found for the question. */
+    connectionId: string;
+    /** The node's scoped settings and the values it stores. */
+    settings?: Record<string, unknown>;
+    /** The node's id. */
+    node?: string;
+    /** The node's title. */
+    title?: string;
+    /** The type's display name. */
+    label?: string;
+    /** The node's provider. */
+    provider?: string;
+    /** Whether the node is a platform node; one that is not receives the key itself. */
+    platformNode?: boolean;
+    /** For a node that is not a platform node: the node store's level that serves it (`=user/<uid>`, `=team/<tid>`, `=org/<oid>` or `@public`; empty when it serves no row of it). An answer covers the node from that level, its new uploads included; a copy served from another level asks again. Send it back as the question gave it. */
+    nodeLevel?: string;
+    /** For an app: the pipeline file the node is in. */
+    pipe?: string;
+}
+/** A request that waits for a level's admins to answer a use (`client.consent.request`). */
+export interface ConsentRequested {
+    /** When it was last asked (ISO 8601); null when the server does not say. */
+    at: string | null;
+    /** Whose admins it waits for: the connection's level, `team` or `org`. */
+    of: CredentialScope;
+}
+/** One use a question lists: what the node will use, whose it is, and where the answer stands. */
+export interface ConsentUse extends ConsentUseAnswer {
+    /** The node's id. */
+    node: string;
+    /** The node's scoped settings and the values it stores. */
+    settings: Record<string, unknown>;
+    /** Whether the node is a platform node. */
+    platformNode: boolean;
+    /** Whose connection the name found. */
+    level: CredentialScope;
+    /** The person starting the run may allow it (their own, or a level they administer). */
+    answerable: boolean;
+    /** Its owner allowed it already. */
+    granted: boolean;
+    /** For a use not allowed that an earlier grant of this agent allowed with other settings: the settings granted then, to show against `settings`. */
+    grantedSettings?: Record<string, unknown>;
+    /** For a use not allowed that a member of the level already asked its admins for, and whose answer would cover it: that request, so a screen says it waits instead of offering to ask again. */
+    requested?: ConsentRequested;
+}
+/** The question a `TASK_AUTH_REQUIRED` refusal carries (`DAPException.consent`). */
+export interface ConsentQuestion {
+    /** What is asked about. */
+    subject: ConsentSubject;
+    /** Every use that needs its owner's consent, granted or not. */
+    uses: ConsentUse[];
+}
+/** How far an answer reaches: this agent, or every agent of its publisher (platform nodes only). */
+export type ConsentScope = "subject" | "publisher";
+/** What `client.consent.answer` sends. */
+export interface ConsentAnswerParams {
+    /** The subject, as the question gave it. */
+    subject: ConsentSubject;
+    /** The uses to allow, each as the question listed it. */
+    uses: ConsentUseAnswer[];
+    /** `subject` (the default) or `publisher`. */
+    scope?: ConsentScope;
+}
+/** What `client.consent.request` sends. */
+export interface ConsentRequestParams {
+    /** The subject, as the question gave it. */
+    subject: ConsentSubject;
+    /** The uses an admin is asked to allow. */
+    uses: ConsentUseAnswer[];
+}
+/** One record: an owner's grant, or a member's request waiting for that level's admins. */
+export interface ConsentRecord {
+    /** The record's id, which `revoke` and `refuse` take. */
+    id: string;
+    /** `granted` or `waiting`. */
+    state: "granted" | "waiting";
+    /** Whose connections it answers for. */
+    owner: {
+        kind: CredentialScope;
+        id: string;
+        name: string;
+    };
+    /**
+     * What it is for; `kind` `publisher` (and `name` empty) for a trust of every agent of the publisher.
+     * `publisherName` is the publishing organization's display name and `title` the agent's or app's, each null
+     * when it is not known.
+     */
+    subject: {
+        kind: ConsentSubjectKind | "publisher";
+        publisherOrgId: string;
+        publisher: string;
+        publisherName: string | null;
+        name: string;
+        title: string | null;
+        version: number | null;
+    };
+    /** The uses it holds. */
+    uses: ConsentUseAnswer[];
+    /** The member who asked, or null. */
+    requestedBy: string | null;
+    /** How the member who asked is shown (their display name, else their email), or null. */
+    requestedByName?: string | null;
+    /** The person who granted it, or null while it waits. */
+    answeredBy: string | null;
+    /** When it was first written (ISO 8601). */
+    createdAt: string | null;
+    /** When it last changed (ISO 8601). */
+    updatedAt: string | null;
+}
+/** A use an answer or a request did not take, named, with why. */
+export interface ConsentRefused {
+    /** The connection's type. */
+    type: string;
+    /** The connection's name. */
+    name: string;
+    /** The connection's id. */
+    connectionId: string;
+    /** Why, in the server's words. */
+    text: string;
+}
+/** What `answer` returns: the grants written (one per owner) and the uses refused. */
+export interface ConsentAnswerResult {
+    grants: ConsentRecord[];
+    refused: ConsentRefused[];
+}
+/** What `request` returns: the waiting requests written (one per owner) and the uses refused. */
+export interface ConsentRequestResult {
+    requests: ConsentRecord[];
+    refused: ConsentRefused[];
+}
+/** What `revoke` returns: the grant revoked, and how many live runs that rested on it this server process ended. */
+export interface ConsentRevokeResult {
+    id: string;
+    revoked: boolean;
+    /** The runs this server process ended; the other processes end their own. Absent when its runs could not be reached. */
+    ended?: number;
+}
+/** What `list` returns: the grants the person may revoke and the requests they may answer. */
+export interface ConsentListing {
+    grants: ConsentRecord[];
+    requests: ConsentRecord[];
+}
+/**
+ * JSON Schema / UI schema pair for a single configuration section of a
+ * service driver (e.g. "Pipe", "Source", "Global").
+ */
+export interface ServiceSection {
+    /** JSON Schema describing the section's configurable properties. */
+    schema: Record<string, unknown>;
+    /** UI schema hints for rendering the section in the pipeline editor. */
+    ui: Record<string, unknown>;
+}
+/**
+ * Invoke slot descriptor for a service that supports control-plane invoke.
+ * Each key in the invoke map names a slot (e.g. 'llm', 'tool', 'memory').
+ */
+export interface ServiceInvokeSlot {
+    /** Human-readable description of what this slot expects. */
+    description: string;
+    /** Minimum number of connections required (0 = optional). */
+    min: number;
+    /** Maximum number of connections allowed (omitted = unlimited). */
+    max?: number;
+}
+/**
+ * Describes one input lane and its possible output lanes.
+ */
+export interface ServiceInputLane {
+    /** The input lane name. */
+    lane: string;
+    /** Output lanes this input can produce. */
+    output?: Array<{
+        lane: string;
+    }>;
+}
+/**
+ * The credential a node runs on: its resolved `credentials` block. A node
+ * with one takes its key from a connection of that credential type, never
+ * from its own config. The node names the connection in its config
+ * (`"connection": "<name>"`); a run finds that name as the caller's own, else
+ * their home team's, else the organization's. A connection of that name that
+ * is disabled, or does not allow what the node asks for, refuses the run.
+ */
+export interface ServiceCredentials {
+    /** The credential type a connection must be of (e.g. "postgres"). */
+    type: string;
+    /** The type's display name. */
+    label?: string;
+    /**
+     * The node's settings a connection of the type narrows, one
+     * `{ field: '<setting>' }` each: the setting's value must be one the
+     * connection allows. `segment: true` says the value goes into a URL as one
+     * path segment, so it holds no `/` and a pattern's `*` never crosses one.
+     */
+    scopes?: Array<{
+        field: string;
+        segment?: boolean;
+    }>;
+    /**
+     * When the block applies: each root setting named maps to the values that
+     * make it apply (`null` is the setting absent or empty), and every setting
+     * named must hold one; with no `when`, the node always takes a connection.
+     */
+    when?: Record<string, Array<string | null>>;
+}
+/**
+ * One setting of a node's own config that holds a secret (a property
+ * flagged `"secret": true`), described by where it is written, never by a
+ * value.
+ */
+export interface ServiceSecretField {
+    /** Where the setting sits in the node's config (the property's resolved `path`). */
+    path: string;
+    /** The setting's title; its name when it has none. */
+    title: string;
+    /** Whether the node needs it. False for a setting inside each row of a list. */
+    required: boolean;
+}
+/**
+ * A service SUMMARY as returned per-entry by the list form of
+ * `rrext_services` (`getServices()`): the display fields a client needs to
+ * render the canvas / node palette. The node's icon is referenced by id
+ * into the response's deduplicated {@link ServicesResponse.icons} table.
+ * Configuration schema is NOT included — fetch the full
+ * {@link ServiceDefinition} via `getService()` when the user opens the
+ * configure panel. `credentials` and `secrets` say, for the whole catalog
+ * from the list alone, which nodes need a credential and of which type.
+ *
+ * @example
+ * ```typescript
+ * const { services } = await client.getServices();
+ * const ocr = services['rocketride.ocr'];
+ * console.log(ocr.title, ocr.classType);
+ * ```
+ */
+export interface ServiceSummary {
+    /** Human-readable display name. */
+    title: string;
+    /** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
+    protocol: string;
+    /** URL prefix used for default URL mapping. */
+    prefix: string;
+    /** Account plans this driver is available for (null = all plans). */
+    plans: string[] | null;
+    /** Bitmask of {@link PROTOCOL_CAPS} flags. */
+    capabilities: number;
+    /** Categorisation tags (e.g. ["source"], ["agent", "tool"]). */
+    classType: string[];
+    /** Bitmask of supported UI actions (deletion, export, download). */
+    actions: number;
+    /** Human-readable description of the driver. */
+    description?: string;
+    /** Lane mapping: input lane name -> array of output lane names. */
+    lanes?: Record<string, string[]>;
+    /** Structured input/output lane definitions. */
+    input?: ServiceInputLane[];
+    /** Control-plane invoke slot definitions. */
+    invoke?: Record<string, ServiceInvokeSlot>;
+    /**
+     * How work reaches a source: every unit of work arrives as a caller's
+     * request, it listens on an outside channel, or it reads a store on its
+     * own. Declared by sources only; a source that declares none is a scan.
+     */
+    sourceKind?: "request" | "listener" | "scan";
+    /** Tile/card rendering hint for the pipeline editor. */
+    tile?: Record<string, unknown>;
+    /**
+     * Opaque id into the response's deduplicated {@link ServicesResponse.icons}
+     * table. Absent when the node ships no icon (or the file is unreadable)
+     * — clients render their built-in unknown icon. Ids are stable only
+     * within one response; never persist them across reloads.
+     */
+    icon?: string;
+    /** External documentation URL. */
+    documentation?: string;
+    /** The credential the node runs on. Present only on a node with a `credentials` block. */
+    credentials?: ServiceCredentials;
+    /**
+     * The settings of the node's own config that hold a secret. Present only
+     * on a node with no `credentials` block that has such settings.
+     */
+    secrets?: ServiceSecretField[];
+    /**
+     * The digest of the node version the server serves this caller: for a
+     * node the rail serves, its publish row's digest; for a node the engine
+     * serves itself, a digest of its full definition, so an edited definition
+     * gives another digest. A client that keeps definitions (the workspace
+     * catalog sync) asks again only for a node whose digest changed. A server
+     * that predates it sends none.
+     */
+    sha256?: string;
+}
+/**
+ * One resolved configuration property of a service, as the engine emits
+ * it in the full definition's `properties`. Besides the authored members
+ * (`type`, `title`, `enum`, a group's `properties`, ...) every leaf
+ * carries its `path`.
+ *
+ * A list `enum` entry is a bare value, a `[value, label]` pair, or a pair
+ * with its flags as a third member (`["echo", "Echo", { "deprecated": true }]`).
+ * A selector's `enum` maps each choice to its branch,
+ * `{ title?, deprecated?, properties? }`. A deprecated choice is accepted
+ * where it is stored and is never a default: a declared default that is one
+ * gives way to the first choice that is not.
+ */
+export interface ServiceProperty {
+    /** The property's (short) name. */
+    name: string;
+    /**
+     * The dotted key the leaf's value is stored under in a node's config
+     * (e.g. `access`, `service.customerId`). A property referenced by the
+     * identical specifier in every branch of a selector is hoisted to the
+     * parent path; otherwise a branch property is at `parent.branch.leaf`.
+     * Absent on a grouped subsection, whose children carry the dotted path.
+     */
+    path?: string;
+    /**
+     * Kept where it is in use and no longer offered: a form hides the
+     * property unless a value is stored for it, and validation warns of it.
+     * A deprecated property is never required.
+     */
+    deprecated?: boolean;
+    /** The remaining authored members, passed through by the engine. */
+    [member: string]: unknown;
+}
+/**
+ * The value space of a pipeline parameter. `param` is legal only on
+ * plain-field and enum-selector scalars, so a parameter value is always
+ * one of these.
+ */
+export type ServiceParamValue = string | number | boolean;
+/**
+ * The self-contained descriptor of one pipeline parameter: a property the
+ * node flagged `"param": true`. Copied from the resolved leaf, so a value
+ * is validated from the descriptor alone.
+ */
+export interface ServiceParamDescriptor {
+    /** The target leaf's `path` (the `configKey` of a `parameters` map entry). */
+    field: string;
+    /** The leaf's type (`string`, `integer`, `number`, `boolean`, ...). */
+    type: string | null;
+    /** Display title. */
+    title: string | null;
+    /** Description. */
+    description: string | null;
+    /** The leaf's default; `null` when the node declares none. */
+    default: ServiceParamValue | null;
+    /** Allowed values, when the leaf is an enum. */
+    enum?: ServiceParamValue[];
+    /** Lower bound, when the leaf declares one. */
+    minimum?: number;
+    /** Upper bound, when the leaf declares one. */
+    maximum?: number;
+}
+/**
+ * A FULL service definition, returned by the single-service
+ * `rrext_services` call (`getService()`). Extends the summary with the
+ * resolved configuration schema: the `properties` tree and the `params`
+ * descriptors.
+ */
+export interface ServiceDefinition extends ServiceSummary {
+    /** The resolved configuration properties, every leaf with its `path`. */
+    properties?: ServiceProperty[];
+    /** Descriptors of the `param`-flagged properties, in schema order. */
+    params?: ServiceParamDescriptor[];
+    /**
+     * On `getService(name)`'s answer: the digest of the version this answer
+     * is, which can be newer than the list's when a node was published
+     * between the two requests. It describes the answer and is not part of
+     * the definition; the workspace catalog sync records it and writes the
+     * definition without it. A server that predates it sends none.
+     */
+    sha256?: string;
+    /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
+    [section: string]: unknown;
+}
+/**
+ * Response from `getServices()`: a map of logical type names to their
+ * service summaries, the deduplicated icon table, and a version field.
+ */
+export interface ServicesResponse {
+    /** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
+    services: Record<string, ServiceSummary>;
+    /**
+     * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
+     * byte-identical icons, so each distinct SVG appears once and services
+     * reference it via their `icon` id. Sanitize before injecting into the
+     * DOM.
+     */
+    icons?: Record<string, string>;
+    /** Engine services version. */
+    version?: number;
+}
+/**
+ * A single validation error or warning from pipeline validation.
+ */
+export interface ValidationError {
+    /** Human-readable error/warning message. */
+    message: string;
+    /** Component ID that caused the issue (if applicable). */
+    id?: string;
+}
+/**
+ * Why a node cannot run on the connection it names: the reason a
+ * `TASK_AUTH_REQUIRED` refusal's `missing` entry and a validation's
+ * `credentials` entry carry.
+ *
+ * - `no_connection_name`: the node's config names no connection.
+ * - `name_not_found`: no connection of the node's type has that name among
+ *   the caller's own, their home team's and the organization's.
+ * - `connection_disabled`: the connection the name found is disabled.
+ * - `sign_in_needed`: the connection the name found needs signing in again.
+ * - `not_allowed`: the connection the name found does not allow what the node asks for.
+ * - `connection_mismatch`: the connection is for another account than the node's config names.
+ * - `no_keyring`: the server keeps no connections.
+ * - `unavailable`: the run is another person's.
+ *
+ * A connection that is disabled, needs signing in or does not allow what the
+ * node asks for refuses the run: the next level's connection of that name is
+ * never used in its place.
+ */
+export type CredentialBindingReason = "no_connection_name" | "name_not_found" | "connection_disabled" | "sign_in_needed" | "not_allowed" | "connection_mismatch" | "no_keyring" | "unavailable";
+/**
+ * Whether one node that needs a connection now (its `credentials` block
+ * applies) can run on the one its config names, for the caller, as
+ * `validate()` found it: the lookup a start makes, stopped before any secret
+ * is opened. Validation writes nothing.
+ */
+export interface CredentialBinding {
+    /** The node's id. */
+    node: string;
+    /** The node's title: the name the pipeline gives the component, else its service's title. */
+    title?: string;
+    /** The credential type it needs. */
+    type: string;
+    /** The type's display name. */
+    label: string;
+    /** The connection name its config gives, or null when it names none. */
+    name: string | null;
+    /**
+     * `bound`: the name finds an active connection that allows what the node asks for.
+     * `insufficient`: it finds one that does not (`not_allowed`, `connection_mismatch`).
+     * `unbound`: the node cannot run for another reason (`reason`).
+     * `unchecked`: the server keeps no connections (`no_keyring`).
+     */
+    status: "bound" | "unbound" | "insufficient" | "unchecked";
+    /** Why, when not bound. */
+    reason?: CredentialBindingReason;
+    /** The node's own sentence, naming its connection and never the node, as a refusal's entry says it: present with `reason`. */
+    message?: string;
+    /** Whose connection the name found: the caller's own, their home team's or the organization's; present when one was found. */
+    level?: "user" | "team" | "org";
+    /** The connection the name found, when the caller may see it. */
+    connection?: {
+        id: string;
+        name: string;
+    };
+    /** Each setting the node asks for a value of that the connection does not allow, with that value: present for `not_allowed`. */
+    missing?: ScopeShortfall[];
+}
+/**
+ * Result of a pipeline validation via `validate()`.
+ *
+ * The engine checks required fields and component references, then the
+ * pipeline against the services it names: providers, control entries and
+ * lanes. The result contains any errors and warnings found.
+ */
+export interface ValidationResult {
+    /** Validation errors — a run can start despite a wiring error. */
+    errors: ValidationError[];
+    /** Validation warnings — pipeline may still execute. */
+    warnings: ValidationError[];
+    /**
+     * Each node that needs a connection now, bound or not for the caller, in
+     * the pipeline's order: present when any node needs one.
+     */
+    credentials?: CredentialBinding[];
+    /** Additional fields from the engine response. */
+    [key: string]: unknown;
+}
+/**
+ * Protocol capability flags for service drivers.
+ *
+ * Each flag is a single bit in a uint32 bitmask describing what a service
+ * driver supports. Values are returned by the engine in the `capabilities`
+ * field of a service definition and can be tested with bitwise AND.
+ *
+ * @example
+ * ```typescript
+ * const services = await client.getServices();
+ * const svc = services.services['my_driver'];
+ * if (svc.capabilities & PROTOCOL_CAPS.GPU) {
+ *   console.log('Driver requires a GPU');
+ * }
+ * ```
+ */
+export declare enum PROTOCOL_CAPS {
+    /** No capabilities */
+    NONE = 0,
+    /** Supports the file permissions interface */
+    SECURITY = 1,
+    /** Is a filesystem interface */
+    FILESYSTEM = 2,
+    /** Supports the substream interface */
+    SUBSTREAM = 4,
+    /** Uses a network interface */
+    NETWORK = 8,
+    /** Uses datanet or streamnet interfaces */
+    DATANET = 16,
+    /** Uses delta queries to track changes */
+    SYNC = 32,
+    /** Internal — will not be returned in services.json */
+    INTERNAL = 64,
+    /** Supports data catalog operations */
+    CATALOG = 128,
+    /** Do not monitor for excessive failures */
+    NOMONITOR = 256,
+    /** Source endpoint does not use include */
+    NOINCLUDE = 512,
+    /** Driver supports the invoke function */
+    INVOKE = 1024,
+    /** Driver supports remoting execution */
+    REMOTING = 2048,
+    /** Driver requires a GPU */
+    GPU = 4096,
+    /** Driver is not SaaS compatible */
+    NOSAAS = 8192,
+    /** Focus on this driver */
+    FOCUS = 16384,
+    /** Driver is deprecated */
+    DEPRECATED = 32768,
+    /** Driver is experimental */
+    EXPERIMENTAL = 65536,
+    /** Retired: the server sets it on no node and reads it nowhere (engines share by shape) */
+    MULTITENANT = 131072
+}
+/**
+ * One node a run cannot start for want of its connection: one entry of a
+ * `TASK_AUTH_REQUIRED` refusal's `missing`.
+ *
+ * A node names its connection in its config (`"connection": "<name>"`). The
+ * name is found as the caller's own, else their home team's, else the
+ * organization's; a connection of that name that is disabled, needs signing
+ * in again, or does not allow what the node asks for refuses the run. So does
+ * one its owner has not allowed for the run (a {@link ConsentReason}), the
+ * question then carried by `DAPException.consent`.
+ */
+export interface MissingCredential {
+    /** The node's component id in the pipeline. */
+    node: string;
+    /** The node's title for people: the name the pipeline gives the component, else its service's title. */
+    title?: string;
+    /** The credential type the node declares (a provider, such as `qdrant`). */
+    type: string;
+    /** The type's display name (`Qdrant`). */
+    label: string;
+    /** The connection name the node's config gives; absent for `no_connection_name`. */
+    name?: string;
+    /** Why the node cannot run (see {@link CredentialBindingReason} and {@link ConsentReason}). */
+    reason: CredentialBindingReason | ConsentReason;
+    /** For an app's question: the pipeline file the node is in. */
+    pipe?: string;
+    /** Whose connection the name found: the caller's own, their home team's or the organization's; present when one was found. */
+    level?: CredentialScope;
+    /** The connection the name found, when the caller may see it. */
+    credentialId?: string;
+    /** For `not_allowed`: each setting the node asks for a value of that the connection does not allow, with that value. */
+    scopes?: ScopeShortfall[];
+    /** One sentence saying why, in the server's words, naming the node's connection (`Sales DB (yours) is disabled`). */
+    text: string;
+}
+/**
+ * The Settings section of the Agent Connections page: where a
+ * `TASK_AUTH_REQUIRED` refusal's `authUrl` sends a person. The server's
+ * `CONNECTIONS_LANDING_SECTION`, the same value, so the section an `authUrl`
+ * names is the one the Settings page lists.
+ */
+export declare const CONNECTIONS_LANDING_SECTION = "agent-connections:agents";
+/**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
  *
  * This exception wraps DAP error responses to provide structured access to
@@ -125,8 +1056,10 @@ export declare class DAPException extends Error {
      * Machine-readable error code sent by the server, when the failure has one.
      *
      * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
-     * `TASK_COMPLETED`, `TASK_STOPPED`); classify on it rather than on the
-     * message text, which is written for people and may be reworded.
+     * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
+     * cannot run on the connection they name, listed in `missing`, with
+     * `authUrl`); classify on it rather than on the message text, which
+     * is written for people and may be reworded.
      */
     readonly code?: string;
     /**
@@ -136,6 +1069,68 @@ export declare class DAPException extends Error {
      * user without the developer checklist.
      */
     readonly hint?: string;
+    /**
+     * The nodes a `TASK_AUTH_REQUIRED` refusal names: every node of the
+     * pipeline that cannot run on the connection it names, one entry each,
+     * so a caller fixes them all at once. Every exception this SDK constructs
+     * sets the field: an empty array for any other failure. It is declared
+     * optional only so that an exception type of an older contract, which
+     * predates the field, stays assignable to this one; read it as
+     * `err.missing ?? []`.
+     */
+    readonly missing?: readonly MissingCredential[];
+    /**
+     * Why a refusal was made when no node is to blame, so `missing` is
+     * empty: `publisher_left` on a `TASK_AUTH_REQUIRED` refusal of a personal
+     * publication's run with no person (a schedule, a webhook, a run-now)
+     * whose publisher is no longer a member of the organization. Absent when
+     * the packet carries none.
+     */
+    readonly reason?: string;
+    /**
+     * Where a person manages the connections a `TASK_AUTH_REQUIRED` refusal
+     * names: the cloud's Settings, at the Agent Connections page.
+     * Absent on a server with no public web origin (OSS, desktop): open
+     * Settings › Agent Connections there instead.
+     */
+    readonly authUrl?: string;
+    /**
+     * The question a `TASK_AUTH_REQUIRED` refusal carries when connections
+     * their owners have not allowed would be handed to an agent from another
+     * organization or to a node that is not a platform node: the subject and
+     * every use that needs consent, each with whether the person may answer
+     * for it (`answerable`) and whether it is allowed already (`granted`).
+     * Answer it with `client.consent.answer`, or `client.consent.request` for
+     * the uses an admin must allow. Absent on any other failure.
+     */
+    readonly consent?: ConsentQuestion;
+    /**
+     * The argument a `TASK_INVALID_ARGUMENT` refusal names, by its name
+     * (`name`, `scopes`, a node's id), never its value: the input a form
+     * shows the refusal at, as for a connection name another connection of
+     * the type already has.
+     */
+    readonly field?: string;
+    /**
+     * The argument that answers a `TASK_INVALID_ARGUMENT` refusal, when one
+     * does: `secretFields` when a connection update changes where its key
+     * goes, or how safely, without the key. A form keys on this, never on the
+     * message text.
+     */
+    readonly requires?: string;
+    /**
+     * Every argument a `TASK_INVALID_ARGUMENT` refusal names, when it names
+     * several (each field a connection update moved without the key), `field`
+     * being the first: a form marks them all at once.
+     */
+    readonly fields?: string[];
+    /**
+     * Wraps a DAP error packet: its `message` becomes the error message, and
+     * its `code`, `hint`, `missing`, `reason`, `authUrl`, `consent`, `field`,
+     * `requires` and `fields` are read into typed fields.
+     *
+     * @param dapResult - The server's error packet (or one the SDK built).
+     */
     constructor(dapResult: Record<string, unknown>);
 }
 /**
@@ -180,6 +1175,14 @@ export type LoginAttemptCancellationReason = "superseded" | "logout" | "detached
 export declare class LoginAttemptCancelledError extends Error {
     readonly reason: LoginAttemptCancellationReason;
     constructor(reason: LoginAttemptCancellationReason);
+}
+/**
+ * A command the server refused, such as starting or validating a pipeline.
+ *
+ * `code` says why, e.g. `NODE_NOT_ENTITLED`.
+ */
+export declare class CommandException extends RocketRideException {
+    constructor(dapResult: Record<string, unknown>);
 }
 /**
  * Exception raised for data pipe operations.
@@ -517,6 +1520,167 @@ export declare class DocGroupHelper {
     static splitByChunkRange(group: DocGroup, chunkSize: number): DocGroup[];
 }
 /**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/**
+ * Response structures from RocketRide pipeline data processing operations.
+ *
+ * These interfaces represent the different types of responses returned when data
+ * is sent through pipelines, depending on the processing method and MIME type handling.
+ */
+/**
+ * Pipeline response structure with optional processing information.
+ *
+ * This is returned from all pipeline operations. When data is sent without
+ * MIME type specification, only basic fields are present. When MIME type
+ * is specified and processing occurs, additional result_types and dynamic
+ * fields are included.
+ */
+export interface PIPELINE_RESULT {
+    /** Unique identifier for this processing result (UUID format) */
+    name: string;
+    /** File path context (typically empty for direct data sends) */
+    path: string;
+    /** Unique object identifier for tracking processed items (UUID format) */
+    objectId: string;
+    /**
+     * Map of field names to their data type identifiers.
+     *
+     * The key is the name of a field that exists in this response object.
+     * The value indicates what type of data that field contains.
+     *
+     * Examples:
+     * - { "text": "text" } → look for response.text containing string array
+     * - { "my_text": "text", "my_answers": "answers" } → look for response.my_text and response.my_answers
+     * - { "answers": "answers" } → look for response.answers containing AI-generated responses
+     */
+    result_types?: Record<string, string>;
+    /**
+     * Dynamic fields containing processed data based on result_types mapping.
+     *
+     * Field names and types are determined by the result_types object:
+     * - Fields with type "text": string[] (array of text segments)
+     * - Fields with type "answers": string[] (AI-generated chat responses)
+     * - Other types: depends on pipeline configuration
+     *
+     * Common field names: "text", "output", "content", "data", "result", "answers"
+     */
+    [key: string]: any;
+}
+/**
+ * File upload result structure with processing outcome and metadata.
+ *
+ * This represents the complete result of a file upload operation, including
+ * upload statistics, processing results, and any error information.
+ */
+export interface UPLOAD_RESULT {
+    /** Upload completion status - 'complete' indicates successful upload and processing */
+    action: "open" | "write" | "close" | "complete" | "error";
+    /** Original filename as provided during upload */
+    filepath: string;
+    /** Number of bytes successfully transmitted to the server */
+    bytes_sent: number;
+    /** Total size of the uploaded file in bytes */
+    file_size: number;
+    /** Time taken for the upload operation in seconds */
+    upload_time: number;
+    /**
+     * Processing result from the pipeline after successful upload.
+     * Contains the same structure as PIPELINE_RESULT with processed content.
+     * Only present when action is 'complete' and processing succeeded.
+     */
+    result?: PIPELINE_RESULT;
+    /** Error message if upload or processing failed (when action is 'error') */
+    error?: string;
+}
+/**
+ * A tool the model may call in a turn-mode Question. `name` is yours and may contain
+ * dots; the engine maps it to a name the provider accepts and maps calls back.
+ */
+export interface Tool {
+    name: string;
+    description?: string;
+    /** JSON Schema with `type: 'object'` at the top. Defaults to an object with no properties. */
+    inputSchema?: Record<string, unknown>;
+}
+/** Plain text inside a message. */
+export interface TextBlock {
+    type: "text";
+    text: string;
+}
+/**
+ * A call the model asked for. Answer it with a ToolResultBlock carrying the same `id`.
+ * `args` is the raw string when the provider's arguments were not valid JSON.
+ */
+export interface ToolCallBlock {
+    type: "tool_call";
+    id: string;
+    name: string;
+    args: Record<string, unknown> | string;
+}
+/** The result of one tool call, sent back in the next user message. */
+export interface ToolResultBlock {
+    type: "tool_result";
+    callId: string;
+    content: string;
+    isError?: boolean;
+}
+/** Model reasoning the provider needs back. `text` is for display; keep `state` unchanged. */
+export interface ReasoningBlock {
+    type: "reasoning";
+    text?: string;
+    state?: unknown;
+}
+/** A user turn: text, and the results of the calls in the assistant turn before it. */
+export interface UserMessage {
+    role: "user";
+    content: string | Array<TextBlock | ToolResultBlock>;
+}
+/** A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. */
+export interface AssistantMessage {
+    role: "assistant";
+    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock>;
+}
+/** One turn of a turn-mode conversation. */
+export type Message = UserMessage | AssistantMessage;
+export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal";
+/**
+ * Why a turn produced no message. `tools_unsupported` and `invalid_request` are decided
+ * before any provider call. `invalid_request` means two tool names become the same provider
+ * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
+ * A Question sent with a broken turn rule is refused when the engine reads it.
+ * `provider_error` gives only the exception type; the full text is in the engine log.
+ * A value the node's connection does not allow (a model it does not list) is an
+ * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
+ * call, and `message` is the server's sentence naming the connection.
+ */
+export interface AnswerError {
+    code: "tools_unsupported" | "invalid_request" | "provider_error";
+    message: string;
+    /** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
+    reason?: "not_allowed";
+}
+/**
  * Defines different types of questions and queries you can ask.
  */
 export declare enum QuestionType {
@@ -568,7 +1732,22 @@ export interface QuestionText {
  * Handles AI responses from RocketRide chat operations.
  */
 export declare class Answer {
+    /** Set only for a turn-mode Question: the model's turn. */
+    message?: AssistantMessage;
+    /** Why the model stopped. `tool_use` means `toolCalls` are waiting for results. */
+    stopReason?: StopReason;
+    /** Set instead of `message` when the turn failed. */
+    error?: AnswerError;
+    /** Token usage of the turn. */
+    tokens?: Record<string, unknown>;
     constructor(expectJson?: boolean);
+    /**
+     * Read the answer a turn-mode `client.chat()` call returned (the last entry under `key`).
+     * A text entry, which an engine that predates turn mode returns, gives a text Answer.
+     */
+    static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
+    /** The calls in this turn, in the order the model made them. Empty for a text answer. */
+    get toolCalls(): ToolCallBlock[];
     /**
      * Extract Python code from AI response.
      */
@@ -578,7 +1757,7 @@ export declare class Answer {
      */
     setAnswer(value: string | object | unknown[]): void;
     /**
-     * Get the response as plain text.
+     * Get the response as plain text. For a turn, the text of `message`.
      */
     getText(): string;
     /**
@@ -597,6 +1776,12 @@ export declare class Question {
     type: QuestionType;
     filter: DocFilter;
     expectJson: boolean;
+    /**
+     * Set to true when this prompt will be sent again with only its context, documents,
+     * goals or questions changed (an agent loop). Providers that support prompt caching
+     * may then cache the unchanging start of the prompt. Providers without it ignore this.
+     */
+    cachePrefix: boolean;
     role: string;
     instructions: QuestionInstruction[];
     history: QuestionHistory[];
@@ -605,10 +1790,20 @@ export declare class Question {
     goals: string[];
     documents: Doc[];
     questions: QuestionText[];
+    /**
+     * The conversation, sent as real provider turns. Non-empty switches the Question to
+     * turn mode: the system prompt is role + instructions + examples, context, documents
+     * and goals are added to the last user message, and history, questions and
+     * expectJson are not allowed.
+     */
+    messages: Message[];
+    /** Tools the model may call. Turn mode only. */
+    tools: Tool[];
     constructor(options?: {
         type?: QuestionType;
         filter?: DocFilter;
         expectJson?: boolean;
+        cachePrefix?: boolean;
         role?: string;
     });
     /**
@@ -635,6 +1830,21 @@ export declare class Question {
      * Add a question to ask the AI.
      */
     addQuestion(question: string): void;
+    /**
+     * Append a message to the conversation, switching the Question to turn mode.
+     * Throws, leaving the Question as it was, if the Question uses a field turn mode does not allow.
+     */
+    addMessage(message: Message): void;
+    /**
+     * Check the turn-mode rules. `fromDict` runs this; call it after editing fields by hand.
+     * Throws an Error naming the broken rule.
+     */
+    checkTurn(): void;
+    /**
+     * Add the result of a tool call to the user message that answers it, opening that
+     * message after an assistant turn. Throws if no assistant turn before it made the call.
+     */
+    addToolResult(callId: string, content: string, isError?: boolean): void;
     /**
      * Add specific documents for the AI to reference.
      */
@@ -694,6 +1904,12 @@ export interface ApiKeyRecord {
     teamName: string | null;
     /** Array of permission strings granted to this key. */
     permissions: string[];
+    /**
+     * The key's task-address scope: patterns (`developerId.pipelineId.source`
+     * or `developerId.pipelineId.*`) the key may send to; null or absent for
+     * an unscoped key. Frozen at mint, like the team.
+     */
+    endpoints?: string[] | null;
     /** ISO timestamp of when the key was created, or null. */
     createdAt: string | null;
     /** ISO timestamp of when the key expires, or null for no expiry. */
@@ -719,6 +1935,15 @@ export interface OrgDetail {
     memberCount: number;
     /** Total number of teams within the organization. */
     teamCount: number;
+}
+/** The `deleteOrgPrecheck` dry-run result: what deleting the org involves —
+ *  the confirm dialog names the member count and the billing blocker before
+ *  anything is destroyed. */
+export interface DeleteOrgPrecheck {
+    /** How many members lose the workspace (and all of its data). */
+    members: number;
+    /** True when an active subscription blocks deletion (cancel billing first). */
+    subscriptionActive: boolean;
 }
 /** A single organization member record returned from the server. */
 export interface MemberRecord {
@@ -780,6 +2005,89 @@ export interface TeamMemberRecord {
  * Controls which tab panel is active and which data is fetched.
  */
 export type AccountSection = "profile" | "billing" | "api-keys" | "organization" | "teams" | "members";
+/** An app named on an inbox line. */
+export interface InboxApp {
+    /** The app's project id. */
+    id: string;
+    /** The app's display name. */
+    name: string;
+}
+/** A team named on an inbox line; `whole` means the whole workspace, and `name` is then the workspace's name. */
+export interface InboxTeam {
+    /** The team's id. */
+    id: string;
+    /** The team's name, or the workspace's name when `whole` is true. */
+    name: string;
+    /** True when the line is about the whole workspace rather than one team. */
+    whole: boolean;
+}
+/**
+ * One line of the signed-in person's inbox in the active workspace.
+ * `key` is stable across reads; `at` is epoch seconds (server time).
+ * `tokens` (admins only) is the workspace out of tokens or running low;
+ * `payment_failed` (admins only) is a subscription of the workspace past due;
+ * `team_added`, `team_version` and `team_removed` are a team (or the whole
+ * workspace) adding an app, moving an app on the reader's Desktop to a newer
+ * `version`, and taking an app off; `team_joined` is the reader added to a
+ * team; `asked` is a member's open request for an app (admins only; `who` is
+ * the asker's display name, `givenName` their first name when the server
+ * sends it); `request` is the asker's own request once answered. A newer
+ * server may send kinds not listed here; a reader skips a kind it does not know.
+ */
+export type InboxLine = {
+    key: string;
+    kind: "tokens";
+    at: number;
+    state: "out" | "low";
+    paid: boolean;
+    workspace: string;
+} | {
+    key: string;
+    kind: "payment_failed";
+    at: number;
+} | {
+    key: string;
+    kind: "team_added";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "team_joined";
+    at: number;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "team_version";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+    version: number;
+} | {
+    key: string;
+    kind: "team_removed";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "asked";
+    at: number;
+    who: string;
+    givenName?: string | null;
+    app: InboxApp;
+    status: "open";
+} | {
+    key: string;
+    kind: "request";
+    at: number;
+    status: "granted" | "declined";
+    app: InboxApp;
+};
+/** The reply of `getInbox`: the lines, standing ones first, then newest first. */
+export interface InboxReply {
+    lines: InboxLine[];
+}
 /**
  * The set of mutable profile fields submitted when saving profile edits.
  * All fields are strings; an empty string means no change.
@@ -810,6 +2118,13 @@ export interface CreateKeyParams {
     expiresAt?: string;
     /** Optional team UUID to scope this key to. Omit for all teams. */
     teamId?: string;
+    /**
+     * Optional task-address scope: exact `developerId.pipelineId.source` entries or
+     * `developerId.pipelineId.*` for any source of that pipe. Omit for every address
+     * the account may reach. A key created with a scoped key inherits that key's
+     * scope and may only narrow it.
+     */
+    endpoints?: string[];
 }
 /** Parameters for inviting a new member to an organization. */
 export interface InviteMemberParams {
@@ -829,6 +2144,29 @@ export interface InviteMemberParams {
         teamId: string;
         permissions: string[];
     }>;
+    /**
+     * Optional HOME team for the invitee (first in their team order). It must be
+     * one of the `teamAssignments` teams with `task.control` (any org team when
+     * `role` is "admin"). When omitted the server picks one if only one team qualifies.
+     */
+    devTeamId?: string;
+}
+/** The membership the server created for an invite. */
+export interface InvitedMember {
+    /** Unique identifier of the invited user. */
+    userId: string;
+    /** The invitee's display name. */
+    displayName: string;
+    /** The invitee's email address. */
+    email: string;
+    /** The organization-level role assigned. */
+    role: string;
+    /** "pending" until the invitee sets a password, "active" if their account already existed. */
+    status: string;
+    /** The invitee's HOME team (first in their team order), or null when they were assigned no team. */
+    devTeamId: string | null;
+    /** The invitee's team order as recorded. */
+    teamOrder: string[];
 }
 /** Parameters for adding or updating a team member. */
 export interface TeamMemberParams {
@@ -838,6 +2176,35 @@ export interface TeamMemberParams {
     userId: string;
     /** Permissions to grant within the team. */
     permissions: string[];
+}
+/** One member's request for a paid app, as the workspace's admins and the asker see it. */
+export interface AppRequestRecord {
+    /** The request's id. */
+    id: string;
+    /** The organization the request was made in. */
+    orgId: string;
+    /** The asker's user ID. */
+    userId: string;
+    /** The asker's display name. */
+    displayName: string;
+    /** The asker's first name, when the account has one. */
+    givenName?: string | null;
+    /** The requested app's id. */
+    appId: string;
+    /** The app's public listing name, else its id. */
+    appName: string;
+    /** The asker's team at ask time, or null when they were on no team. */
+    teamId: string | null;
+    /** That team's name, or null when the team is gone. */
+    teamName: string | null;
+    /** "open" until it is granted (the app reaches the asker) or declined. */
+    status: "open" | "granted" | "declined";
+    /** Whether the workspace has an active subscription to the app. */
+    subscribed: boolean;
+    /** When the request was made (ISO 8601, UTC). */
+    createdAt: string;
+    /** When it was granted or declined (ISO 8601, UTC), else null. */
+    answeredAt: string | null;
 }
 /**
  * MIT License
@@ -1006,6 +2373,266 @@ export interface UsageRollup {
     /** Consumption per resource type (absolute values — always positive). */
     credits: Record<string, number>;
 }
+/**
+ * One publication's share of the org's own named-pipe usage, returned by
+ * usage_by_publication. Computed from the VIEWER's org rows only: the org's
+ * calls through each publication, never other orgs' calls to it.
+ */
+export interface PublicationUsage {
+    /** Published pipe name, `developerId.pipeId`. */
+    pipe: string;
+    /** Rung that answered: `me`, `team`, `org` or `public`. A pipeline a person sent answers on `me`. */
+    rung: string;
+    /** Answering team (the publication's audience slot), or null when no publication answered (a pipeline a person sent). */
+    team: string | null;
+    /** Display name of the answering team when it is one of the org's own teams, else null. */
+    teamName: string | null;
+    /** Artifact version that answered, or null when no publication answered (a pipeline a person sent). */
+    version: number | null;
+    /** Requests served in the period. */
+    requestCount: number;
+    /** Consumption per resource type (absolute values — always positive). */
+    credits: Record<string, number>;
+}
+/**
+ * Result of the `subscribe` subcommand: what the browser must confirm with
+ * Stripe, if anything, to finish the checkout.
+ */
+export interface SubscribeResult {
+    /** Stripe client secret to confirm, or null when nothing is left to confirm ($0 first invoice, or a trial with a card on file). */
+    clientSecret: string | null;
+    /** Stripe sub_* identifier of the subscription created. */
+    subscriptionId: string;
+    /** Subscription status as Stripe reports it (e.g. incomplete, active, trialing). */
+    status: string;
+    /** What `clientSecret` confirms: a payment, or (for a free trial) the setup of the card; null when there is no secret. */
+    intentType?: "payment" | "setup" | null;
+    /** The plan's free-trial length in days (0 = no trial). */
+    trialDays?: number;
+}
+/**
+ * One lot of an org, returned by the `lots` subcommand. Tokens, and every
+ * other resource, are granted in lots and used in a fixed order: `order` says
+ * which is used next. A lot holds ONE resource, so its amounts are `units` of
+ * that resource (tokens only when `resource` is "tokens").
+ */
+export interface TokenLot {
+    /** Lot id. */
+    id: number;
+    /** ISO 8601 datetime (UTC) the lot was granted. */
+    grantedAt: string | null;
+    /** Where the lot came from. */
+    source: "topup" | "allowance" | "promo" | "trial" | "bootstrap" | "opening";
+    /** Resource the lot holds (e.g. "tokens", "video"). */
+    resource: string;
+    /** Units of the resource granted. */
+    units: number;
+    /** Units left (0 for a lot that is used up or expired). */
+    remaining: number;
+    /** What was paid for the lot, in cents (its share of the payment); null for a free lot. */
+    paidCents: number | null;
+    /** ISO 8601 datetime (UTC) the lot expires, or null when it does not. */
+    expiresAt: string | null;
+    /** Position in the order of use within its resource (1 = used next); null for a lot no longer open. */
+    order: number | null;
+}
+/** How usage is grouped: by one fact, or `detail` for one row per user, team, publication and app together. */
+export type UsageGroupBy = "user" | "team" | "subject" | "app" | "detail";
+/**
+ * One group of an org's usage, returned by `usage_day` and `usage_month`.
+ *
+ * Grouped by one fact, the row carries that fact's id (`userId`, `teamId`,
+ * `subject` or `appId`), absent for the usage that has none. Grouped by
+ * `detail`, it carries all four ids (null when the usage has none) and their
+ * labels, and `key` is the four ids joined by `|`.
+ */
+export interface UsageRow {
+    /** YYYYMM month of the row (`usage_month` only). */
+    period?: number;
+    /** The group's key: its id, `__none__` for usage with none, or the four ids joined by `|` for `detail`. */
+    key: string;
+    /** Display name of the group (the user's, for `detail`). */
+    label: string;
+    /** The user, when grouped by user or by `detail`. */
+    userId?: string | null;
+    /** Display name of the user (`detail` only). */
+    userLabel?: string;
+    /** The team, when grouped by team or by `detail`. */
+    teamId?: string | null;
+    /** Display name of the team (`detail` only). */
+    teamLabel?: string;
+    /** Registry name of the publication that served, when grouped by subject or by `detail`. */
+    subject?: string | null;
+    /** Display name of the publication (`detail` only). */
+    subjectLabel?: string;
+    /** The app the run was made for, when grouped by app or by `detail`. */
+    appId?: string | null;
+    /** Display name of the app (`detail` only). */
+    appLabel?: string;
+    /** Requests in the group. */
+    requests: number;
+    /** Tokens used (the `tokens` resource). */
+    tokens: number;
+    /** Amount used per resource, every resource of the group. */
+    resources: Record<string, number>;
+}
+/**
+ * One UTC day of an org's usage, returned by `usage_day`. A day older than
+ * the detail window (180 days) has no rows and carries `detailUntil`.
+ */
+export interface UsageDayResult {
+    /** The day asked, 'YYYY-MM-DD' (UTC). */
+    day: string;
+    /** The day's totals. */
+    total: {
+        tokens: number;
+        requests: number;
+    };
+    /** The groups, biggest token use first. */
+    rows: UsageRow[];
+    /** The oldest day usage is kept for by day; present only when the day asked is older. */
+    detailUntil?: string;
+}
+/** One day's total of an org's usage, in `usage_days`. */
+export interface UsageDayTotal {
+    /** 'YYYY-MM-DD' (UTC). */
+    day: string;
+    /** Tokens used (the `tokens` resource). */
+    tokens: number;
+    /** Requests that day. */
+    requests: number;
+    /** Amount used per resource. */
+    resources: Record<string, number>;
+}
+/**
+ * An org's daily usage totals, returned by `usage_days`: oldest day first,
+ * days with no usage absent.
+ */
+export interface UsageDaysResult {
+    /** One entry per day with usage. */
+    days: UsageDayTotal[];
+    /** The oldest day usage is kept for by day; present only when the range asked starts before it. */
+    detailUntil?: string;
+}
+/**
+ * One line of an org's billing history, returned by `history`: a payment, a
+ * grant of tokens, a day of usage, or, for months older than the detail
+ * window, a `rollup` of one of the three for one month.
+ */
+export interface BillingHistoryItem {
+    /** Stable id of the line: `payment:<id>`, `lot:<id>`, `usage:<day>` or `rollup:<kind>:<period>`. */
+    id: string;
+    /** What the line is. */
+    kind: "payment" | "grant" | "usage" | "rollup";
+    /** What a `rollup` line rolls up. */
+    rollupKind?: "payment" | "grant" | "usage";
+    /** ISO 8601 datetime, or 'YYYY-MM-DD' for a day of usage (absent on a rollup). */
+    date?: string;
+    /** YYYYMM month of a rollup (0 = usage carried from before the billing cutover). */
+    period?: number;
+    /** Human-readable line. */
+    description: string;
+    /** Requests of a day of usage; payments, grants or requests a rollup covers. */
+    count?: number;
+    /** Tokens granted or used (the `tokens` resource). */
+    tokens?: number;
+    /** Amount charged, in cents (payments and their rollups). */
+    amountCents?: number;
+    /** Payment status: paid, refunded, partial_refund, disputed, dispute_lost. */
+    status?: string;
+}
+/** One page of `history`, newest first. */
+export interface BillingHistoryPage {
+    /** The lines of the page. */
+    items: BillingHistoryItem[];
+    /** Cursor of the next page; absent on the last. */
+    next?: string;
+}
+/**
+ * What a publisher org earned through one published name in one month,
+ * returned by `earnings`. Rows never name who paid.
+ */
+export interface EarningsRow {
+    /** YYYYMM month. */
+    period: number;
+    /** Registry name of the publication or app ('' = usage through no publication). */
+    subject: string;
+    /** Display name of the publication or app. */
+    label: string;
+    /** What earned: usage through the name, or subscriptions to it. */
+    kind: "usage" | "subscription";
+    /** True when the name is an app. */
+    isApp: boolean;
+    /** Requests served (usage), or payments received (subscription). */
+    requests: number;
+    /** Units used through the name, every resource added up. */
+    units: number;
+    /** Net value earned on, in cents (fractions of a cent on usage rows). */
+    valueCents: number;
+    /** The publisher's share applied, 0-100. */
+    sharePct: number;
+    /** Earned, in cents (fractions of a cent on usage rows). */
+    earnedCents: number;
+    /** Taken back by refunds and disputes, in cents. */
+    reversedCents: number;
+    /** Where the month's earnings stand. */
+    state: "accruing" | "held" | "payable" | "paid";
+    /** 'YYYY-MM-DD' the month's earnings are due: 30 days after the month ends. */
+    payDate: string;
+}
+/** Result of `earnings`: the rows of the months asked, and the org's all-time totals in whole cents. */
+export interface EarningsResult {
+    /** One row per published name, kind and month, newest month first. */
+    rows: EarningsRow[];
+    /** ALL TIME for the org, in cents: earned (net of what was taken back), already paid, and owed (earned - paid). */
+    totals: {
+        earnedCents: number;
+        paidCents: number;
+        owedCents: number;
+    };
+}
+/** One monthly payout to a publisher org, returned by `payouts`. */
+export interface Payout {
+    /** Payout id. */
+    id: number;
+    /** YYYYMM month of the earnings paid. */
+    period: number;
+    /** Subscription earnings of the month, in cents. */
+    subscriptionCents: number;
+    /** Usage earnings of the month, in cents. */
+    usageCents: number;
+    /** Carried in from earlier months, in cents (negative after a refund). */
+    carriedCents: number;
+    /** What the payout pays, in cents. */
+    amountCents: number;
+    /** Where the payout stands. */
+    status: "draft" | "approved" | "sent" | "failed" | "held";
+    /** 'YYYY-MM-DD' the payout is due. */
+    payDate: string;
+    /** Stripe transfer id, once the payout was sent. */
+    transferId?: string;
+}
+/** The revenue shares in force for a published name, returned by `shares`. */
+export interface PublicationShares {
+    /** Registry name. */
+    appId: string;
+    /** Publisher share of the net value of usage through the name, 0-100. */
+    usageSharePct: number;
+    /** Publisher share of net subscription revenue, 0-100. */
+    developerSharePct: number;
+}
+/**
+ * What 1,000 requests through a published name used in the last full month,
+ * carried as `costPer1k` by catalog entries that have enough use to show it.
+ */
+export interface CatalogCost {
+    /** Tokens per 1,000 requests. */
+    tokens: number;
+    /** Those tokens at the floor price of a token, in cents. */
+    cents: number;
+    /** YYYYMM month the figure is from. */
+    period: number;
+}
 interface PromoValidation {
     /** Whether the code resolved to an active Stripe promotion code. */
     valid: boolean;
@@ -1029,7 +2656,7 @@ interface PromoValidation {
     durationInMonths?: number | null;
     /** Credits granted on redemption ({resource: amount}) — grant codes only. */
     creditsGranted?: Record<string, number> | null;
-    /** Target app for a grant code (e.g. "rocketride.pipeBuilder"). */
+    /** Target app for a grant code (e.g. "rocketride.platform"). */
     appId?: string | null;
     /** List price in cents of the plan passed as priceId (if any). */
     amountCents?: number;
@@ -1066,28 +2693,154 @@ export interface CreditPack {
     nickname: string;
 }
 /**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
+ * One billing plan of a listing's `billing.plans` — the Stripe-shaped pricing
+ * proposal that rides every deploy (the packed manifest is the listing truth)
+ * and goes live on store approval. Apps carry it in `appManifest.billing`,
+ * pipelines in the `store.billing` block.
  */
+export interface BillingPlan {
+    /** Plan display name ("Starter", "Pro"). */
+    nickname: string;
+    /** Price in cents. */
+    amountCents: number;
+    /** ISO currency code. */
+    currency: string;
+    /** Billing interval ("month", "year", "one_time"). */
+    interval: string;
+    /**
+     * Opaque plan metadata (credits, seats, features, ordering, display
+     * overrides) — preserved verbatim on the save round-trip, never edited
+     * by the listing form.
+     */
+    metadata?: Record<string, unknown>;
+}
+/** The eight keys a `store` block may carry, in the scaffold's order. */
+export declare const STORE_KEYS: readonly [
+    "tagline",
+    "categories",
+    "tags",
+    "icon",
+    "readme",
+    "links",
+    "mode",
+    "billing",
+    "version"
+];
+/**
+ * The pipeline's own version, as an app's is in package.json: major.minor.patch
+ * with an optional pre-release tag. It is what a tile shows; the registry's
+ * version NUMBER stays what a deploy or a pin names.
+ */
+export declare const STORE_VERSION_PATTERN: RegExp;
+/** The monetization modes, the app model. */
+export declare const STORE_MODES: readonly [
+    "free",
+    "subscription",
+    "paywall"
+];
+/** One key of the block. */
+export type StoreKey = (typeof STORE_KEYS)[number];
+/** One monetization mode. */
+export type StoreMode = (typeof STORE_MODES)[number];
+/** The `store` block of a `.pipe`: the pipeline's store listing. */
+export interface PipeStoreBlock {
+    /** The pipeline's own version (major.minor.patch), set by its author as an app's package version is. */
+    version?: string;
+    /** One-line tagline for the store card. */
+    tagline?: string;
+    /** Store categories. */
+    categories?: string[];
+    /** Free tags. */
+    tags?: string[];
+    /** Icon path, relative to the pipe file's directory. */
+    icon?: string;
+    /** README path (the store page), relative to the pipe file's directory. */
+    readme?: string;
+    /** Links the listing shows, label -> URL. */
+    links?: Record<string, string>;
+    /** Monetization mode. */
+    mode?: StoreMode;
+    /** Pricing plans (the app plan machinery). */
+    billing?: {
+        plans: BillingPlan[];
+    };
+}
+/**
+ * The app scaffold's placeholder icon, for a pipeline that wants one. The
+ * pipeline scaffold writes no icon file and the default block names none.
+ */
+export declare const PIPE_ICON_SVG: string;
+/**
+ * The block a new pipeline is stamped with — a fresh object each call. It
+ * names no icon: a pipeline without one leaves `icon` unset.
+ *
+ * @returns The scaffold's default store block.
+ */
+export declare function defaultStoreBlock(): PipeStoreBlock;
+/**
+ * The scaffolded starter README of a pipeline — the pipeline scaffold's twin
+ * of the app scaffold's README: the store listing has a document to grow into.
+ *
+ * @param displayName - The pipeline's display name.
+ * @returns The README.md file content.
+ */
+export declare function pipeReadmeStub(displayName: string): string;
+/**
+ * Normalises a posix path: separators unified, `.` segments dropped, `..`
+ * folded into the segment before it. A `..` with nothing to fold stays, so
+ * the caller can see an escape (`../x` stays `../x`).
+ *
+ * @param rel - The path, either separator.
+ * @returns The normalised posix path ('' for an empty one).
+ */
+export declare function normalizePosixPath(rel: string): string;
+/**
+ * Projects one raw plan into the typed shape — the Stripe fields coerced to
+ * their contracted types, every OTHER key carried verbatim so the load→save
+ * round trip never sheds content it does not understand.
+ *
+ * @param raw - One entry of `billing.plans`, straight from JSON.
+ * @returns The typed plan.
+ * @throws Error on a price that is not a number.
+ */
+export declare function normalizeBillingPlan(raw: unknown): BillingPlan;
+/**
+ * Checks a `store` block and returns it typed, plans normalised.
+ *
+ * @param store - The block as read from the `.pipe` JSON.
+ * @returns The validated block.
+ * @throws Error naming the offending key or value: not an object, an unknown
+ *   key, a non-string tagline, a non-string-list categories/tags, a bad
+ *   icon/readme path, non-string links, an unknown mode, or malformed billing.
+ */
+export declare function validateStoreBlock(store: unknown): PipeStoreBlock;
+/**
+ * The relative files a README references: markdown images and links and
+ * HTML `<img src>`, in order of appearance, de-duplicated, percent-decoded,
+ * with any query string or fragment stripped. URLs (`http(s)://`, `data:`,
+ * `mailto:` and every other scheme), protocol-relative refs and `#anchors`
+ * are skipped, as is anything inside code.
+ *
+ * @param markdown - The README text.
+ * @returns The references, relative to the README.
+ */
+export declare function scanReadmeReferences(markdown: string): string[];
+/**
+ * The files a pipeline's store listing names, as posix paths relative to the
+ * PIPE's directory: the declared readme and icon, and every file the README
+ * references (resolved against the README's own directory). Paths are
+ * normalised; a reference that escapes upward keeps its leading `..` so the
+ * packer can refuse it by name.
+ *
+ * @param store - The validated block (null = no listing).
+ * @param readmeText - The README content (null = none read).
+ * @param readmePath - The README path relative to the pipe's directory.
+ * @returns `declared` ([readme, icon] that are set) and `referenced`.
+ */
+export declare function pipeStoreFiles(store: PipeStoreBlock | null, readmeText: string | null, readmePath: string | null): {
+    declared: string[];
+    referenced: string[];
+};
 /**
  * Data flow connection between pipeline components.
  */
@@ -1116,7 +2869,7 @@ export interface PipelineControlConnection {
 export interface PipelineComponent {
     /** Unique identifier for this component within the pipeline */
     id: string;
-    /** Component type/provider (e.g., 'webhook', 'response', 'ai_chat') */
+    /** Component provider: the node's full name (e.g., 'rocketride.webhook', 'rocketride.response', 'rocketride.llm_openai') */
     provider: string;
     /** Human-readable component name */
     name?: string;
@@ -1132,6 +2885,11 @@ export interface PipelineComponent {
     control?: PipelineControlConnection[];
 }
 /**
+ * The pipeline format marker every pipeline document carries in its root
+ * `schema` field; 2 is the current format.
+ */
+export declare const PIPELINE_FORMAT_SCHEMA = 2;
+/**
  * Pipeline configuration for RocketRide data processing workflows.
  *
  * Defines a complete pipeline with components, data flow connections,
@@ -1144,6 +2902,8 @@ export interface PipelineConfig {
     name?: string;
     /** Pipeline description */
     description?: string;
+    /** The pipeline format marker: {@link PIPELINE_FORMAT_SCHEMA} (2) for the current format. */
+    schema?: number;
     /** Pipeline version number */
     version?: number;
     /** Array of pipeline components that process data */
@@ -1152,6 +2912,20 @@ export interface PipelineConfig {
     source?: string;
     /** Project identifier for organization and permissions */
     project_id?: string;
+    /** The store listing (tagline, categories, tags, icon, readme, links,
+        mode, billing). A pipeline carries one when it is deployed: the
+        packers and the deploy door add the default block to a pipe that has
+        none (a version stored by an earlier release can lack it). The engine
+        never sees it. */
+    store?: PipeStoreBlock;
+    /** Per-call params: public name -> `nodeId.configKey` */
+    parameters?: Record<string, string>;
+    /** The storage roots beyond its run's anchor this pipeline's nodes reach
+        through `self.files` (`'@Development/kb'`, `'=team/<tid>/kb'`,
+        `'@org/shared'`). Resolved through the run's owner when it starts: a
+        root the owner cannot reach refuses the start. A pipeline that
+        declares roots cannot be published to `@public`. */
+    roots?: string[];
     /** UI viewport settings for visual editors */
     viewport?: {
         x: number;
@@ -1172,11 +2946,229 @@ export interface PipelineConfig {
     /** Active editor mode (e.g. 'design', 'status', 'flow') */
     editorMode?: string;
 }
+/**
+ * How much of a request's flow the engine records and sends as FLOW events,
+ * from nothing to every node's input and output: `use()` and `submit()` take
+ * it, and so does a DataPipe for its own transaction.
+ */
+export type PipelineTraceLevel = "none" | "metadata" | "summary" | "full";
+/**
+ * An app's OWN pipe, named by reference: `use({ app })`, `submit({ app })`
+ * and `validate({ app })` take it in place of a pipeline.
+ *
+ * The server loads the pipe itself, from a version of the app it serves
+ * the caller, and runs it only when it is one of the `.pipe` files that
+ * version shipped, unchanged since deploy. The run is then verifiably the
+ * app's, and a body-sent run never shares its control. Each of its nodes
+ * uses the connection its config names, found as the caller's own, else
+ * their home team's, else the organization's. A version deployed before apps recorded their pipes is
+ * refused until it is redeployed.
+ *
+ * In an app on the shell loaded from a deployed version, pass only `pipe`:
+ * the client the app gets from `useShellConnection()` or `useClient()` fills
+ * `appId` and `version` (the version the shell loaded). A dev preview runs
+ * code from no deployed version, and the server serves only deployed
+ * versions and holds no dev state, so there the app passes `version` itself
+ * (a deployed one); a `local.<slug>` preview has no registry name and runs
+ * its pipes by body only. Anywhere else, pass all three.
+ */
+export interface AppPipeRef {
+    /** The app's registry name, `developerId.slug` (filled by the app's client on the shell, except in a `local.<slug>` preview). */
+    appId?: string;
+    /** The pipe's path inside the app's deployed source, as the source zip holds it (`pipelines/summarize.pipe`). */
+    pipe: string;
+    /** The registry version of the app the caller is served (filled by the app's client on the shell for an app loaded from a deployed version; a dev preview passes it). */
+    version?: number;
+}
+/**
+ * What `submit()` returns: the pipe `close` body plus the resolution stamps.
+ *
+ * The close body's own fields (`result_types`, `objects` ...) ride beside these.
+ */
+export interface SUBMIT_RESULT {
+    /**
+     * The control id that answered: an opaque transient handle, valid for the
+     * life of the control, that every data and control verb takes. Never
+     * persist it: it dies with the control. A restart in place keeps it.
+     */
+    token: string;
+    /** The address that answered: `developerId.pipelineId.source` (the stable identity, beside the id) */
+    address?: string;
+    /** The rung that answered (`'@org'` is the org rung, plan 3.2). A pipeline you sent answers on `'@me'`. */
+    resolved: "@me" | "@team" | "@org" | "@public";
+    /** On `@team`: the answering team */
+    team?: string;
+    /** The artifact version that answered (absent when no publication answered: a pipeline you sent) */
+    version?: number;
+    /** The engine the request ran on (its shape key; owner-qualified only for an engine of its own) */
+    engineKey: string;
+    /** `'none'` when a run of yours that already served the pipe answered (as it was, or restarted in place with the pipeline you sent), `'started'` when this call started one */
+    converged: "none" | "started";
+    /**
+     * Arguments the server did not apply: the server-controlled ones a name call
+     * passed (ttl, appId), the `threads` and `args` of a run on a
+     * shared engine, `pipeline` when a run of yours answered without the pipeline
+     * you sent (a `useExisting` attach, or your Play run of that pipe), and `env`
+     * on any start that carried one
+     */
+    ignored: string[];
+    /** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
+    appId?: string;
+    /** The connection each node of the run uses, by node id: the one its config names, found for the caller (on a run of the caller's own) */
+    credentials?: Record<string, NodeConnection>;
+    /** The close body's fields */
+    [key: string]: unknown;
+}
+/** One callable node of an interface: the id to call and a name to show. */
+export interface PipeInterfaceNode {
+    /** The component id — what `tool()` takes as `nodeId`. */
+    nodeId: string;
+    /** The author's display name, else the node id; always present. */
+    name: string;
+}
+/**
+ * The interface map: address → catalog classType → nodes.
+ *
+ * A source component sits under its own address (`acme.docBrain.chat`) with
+ * its classTypes (`source`, `chat`); every other component sits under the
+ * PIPE address (`acme.docBrain`, the default source) under each classType it
+ * carries (`database`, `tool`, `llm`, ...).
+ */
+export type PipeInterfaceMap = Record<string, Record<string, PipeInterfaceNode[]>>;
+/**
+ * One source of a pipeline, as its service declares it.
+ *
+ * The classType words cannot tell sources apart (a Telegram bot and the local
+ * file system both carry `source` alone); this is what the source IS.
+ */
+export interface PipeSource {
+    /** The component id. */
+    nodeId: string;
+    /** The author's display name, else the node id. */
+    name: string;
+    /** The service's title (`Chat`, `Telegram Bot`), else the display name. */
+    title: string;
+    /**
+     * How work reaches it, as its service declares `sourceKind`: every unit
+     * arrives as a caller's `request`, it is a `listener` on an outside
+     * channel, or it is a `scan` that reads a store on its own (a service
+     * that declares none, or a node the catalog does not know).
+     */
+    kind: "request" | "listener" | "scan";
+    /** How a request reaches it: by `tool` call (it hosts tools, or is one), else as `data`. */
+    entry: "data" | "tool";
+    /** The lanes its service declares on `_source`, in its order. */
+    lanes: string[];
+}
+/** What each source is, by the source's own address (the address the interface map gives it). */
+export type PipeSourceMap = Record<string, PipeSource>;
+/**
+ * One per-call parameter of a pipeline, as a caller sees it: the public name
+ * a call sets in `params`, what the value must be, and what a call gets when
+ * it omits it. The node and field behind the name are not told.
+ */
+export interface PipeParameter {
+    /** The public name (the key of `params`). */
+    name: string;
+    /** The value a call gets when it omits the parameter: the publisher's configured value, else the node's default. */
+    default: unknown;
+    /** The value's type (`string`, `integer`, `number`, `boolean`, ...). */
+    type?: string;
+    /** Display title. */
+    title?: string;
+    /** Description. */
+    description?: string;
+    /** Allowed values, when the parameter is an enum. */
+    enum?: unknown[];
+    /** Lower bound, when one is declared. */
+    minimum?: number;
+    /** Upper bound, when one is declared. */
+    maximum?: number;
+    /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
+    items?: {
+        type: string;
+    };
+}
+/** The `interfaces()` answer: which publication would answer, and what it offers. */
+export interface PipeInterfaces {
+    /** The pipe address (`developerId.pipelineId`). */
+    address: string;
+    /** The rung that answers you: `me`, `team`, `org` or `public`. A live run of a pipeline you sent answers on `me`. */
+    rung: "me" | "team" | "org" | "public";
+    /** The registry version that publication points at; null when your live run of a pipeline you sent answered (it has none). */
+    version: number | null;
+    /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
+    name?: string;
+    /** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
+    teamId?: string;
+    /** The map. */
+    interfaces: PipeInterfaceMap;
+    /** What each source is, by its address; absent on a server that predates it. */
+    sources?: PipeSourceMap;
+    /** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
+    parameters?: PipeParameter[];
+}
 /** Denormalized audit identity — survives account deletion. */
 export interface DeployActor {
     userId?: string;
     display?: string;
     email?: string;
+}
+/**
+ * One node of a version's pipelines that takes a connection, as the server
+ * recorded it when the version was created. The author never declares it and
+ * a client never sets it. A version created before the record existed carries
+ * no `uses` at all: read a missing `uses` as "not recorded", never as "uses
+ * nothing".
+ */
+export interface ConnectionUse {
+    /** The node's id in its pipeline. */
+    node: string;
+    /** The node's title: the component's name, else its service's title. */
+    title: string;
+    /** The node's provider, `<namespace>.<name>`. */
+    provider: string;
+    /** The connection type the node declares. */
+    type: string;
+    /** The type's label for people. */
+    label: string;
+    /** The connection name the node gives; null when it gives none. */
+    name: string | null;
+    /** Each setting the connection may narrow that the node stores, with its stored value. */
+    settings: Record<string, unknown>;
+    /** True for a node the platform ships (its provider is in the `rocketride` namespace). */
+    platformNode: boolean;
+    /** On an app version: the path of the pipeline file in the app's bundle. */
+    pipe?: string;
+}
+/**
+ * Why an audience lacks a connection a version uses: the code a start refuses the node with.
+ *
+ * - `no_connection_name`: the node names no connection.
+ * - `name_not_found`: no connection of the node's type has that name at the audience's levels.
+ * - `connection_disabled`: the connection the name finds there is disabled.
+ * - `sign_in_needed`: the connection the name finds there needs signing in again.
+ * - `admin_consent_needed`: the connection is there, but the node is not a platform node: a run with no person (a
+ *   schedule, a webhook) is refused until the connection's owner has allowed that node for this agent.
+ */
+export type UnavailableReason = "no_connection_name" | "name_not_found" | "connection_disabled" | "sign_in_needed" | "admin_consent_needed";
+/** One use of a version that no connection at an audience's levels provides, or that a run with no person can make only once its connection's owner allowed it, and why. */
+export interface UnavailableUse extends ConnectionUse {
+    /** Why the audience's people lack it. */
+    reason: UnavailableReason;
+}
+/**
+ * What a publish to an audience answers of the connections (`deploy.uses()` answers it before the publish).
+ */
+export interface PublicationUses {
+    /** What the version uses; absent for a version that records nothing. */
+    uses?: ConnectionUse[];
+    /**
+     * The entries of `uses` whose connection no level of the audience provides (a team: the team and the
+     * workspace; the workspace or the store: the workspace; a personal space: the publisher's own levels).
+     * Absent when the version records nothing or the server could not check.
+     */
+    unavailable?: UnavailableUse[];
 }
 /** One immutable registry version of a project's pipeline. */
 export interface DeployArtifact {
@@ -1190,6 +3182,29 @@ export interface DeployArtifact {
     publishedAt?: number;
     /** Optional "what changed" note supplied at publish time. */
     comment?: string;
+    /**
+     * Whether `deploy.delete` would take this version right now: no rung pins
+     * it, it is not in review, its build is not queued/running. Computed by
+     * the server on every read; the version card shows its delete mark only
+     * when this is true.
+     */
+    deletable?: boolean;
+    /** What the version uses; absent for a version that records nothing. */
+    uses?: ConnectionUse[];
+}
+/** Body of `deploy.delete`: what was removed from the server. */
+export interface DeployDeleteResult {
+    projectId?: string;
+    version?: number;
+    /** 'pipe' | 'app' | 'node' */
+    kind?: string;
+    /** The deleted artifact's content hash — the history row carries it too. */
+    sha256?: string;
+    deleted?: boolean;
+    /** Unix timestamp (seconds). */
+    deletedAt?: number;
+    /** The organization whose registry the version left. */
+    orgId?: string;
 }
 /** Per-source schedule on a team deployment. */
 export interface DeploymentSchedule {
@@ -1201,7 +3216,7 @@ export interface DeploymentSchedule {
     ttl?: number | null;
     /** Trace verbosity for this source's deploy runs; null/absent = the
         deploy default (full). */
-    traceLevel?: "none" | "metadata" | "summary" | "full" | null;
+    traceLevel?: PipelineTraceLevel | null;
     /** Full task debug output (--trace=debugOut) for this source. */
     debugOut?: boolean;
     /** Unix timestamp (seconds) of the last scheduler dispatch, or null. */
@@ -1209,7 +3224,18 @@ export interface DeploymentSchedule {
 }
 /** One team's deployment of a project, joined with registry info. */
 export interface Deployment {
+    /** The publication's audience, composed by the server: `=user/<uid>`,
+        `=team/<tid>`, `=org/<oid>` or `@public` (the same string as `audience`;
+        the wire keeps this name). Pass it back unchanged; never parse it. */
     teamId?: string;
+    /** The publication's audience (same value as `teamId`). */
+    audience?: string;
+    /** The rung as the reader sees it: `me` (their own personal space),
+        `personal` (another user's), `team`, `org` or `public`. */
+    rung?: "me" | "personal" | "team" | "org" | "public";
+    /** What to show for the audience: `@me`, `@<team>`, `@org`, `@public`,
+        `=team/<tid>` for a team the reader cannot name, or `Personal`. */
+    handle?: string;
     projectId?: string;
     /** The registry version this team currently points at. */
     version?: number;
@@ -1230,6 +3256,16 @@ export interface Deployment {
     sha256?: string;
     publishedAt?: number;
     publishedBy?: DeployActor;
+    /** What the pointed-at version uses; absent for a version that records nothing. */
+    uses?: ConnectionUse[];
+    /**
+     * On the reply to `deploy.deploy()` only: the entries of `uses` whose
+     * connection no level of the audience provides (a team: the team and the
+     * workspace; the workspace or the store: the workspace; a personal space:
+     * the publisher's own levels). A warning; the publish went ahead. Absent
+     * when the version records nothing or the server could not check.
+     */
+    unavailable?: UnavailableUse[];
 }
 /** One immutable audit-trail row (who did what, where, when). */
 export interface DeployHistoryEntry {
@@ -1241,23 +3277,32 @@ export interface DeployHistoryEntry {
     /** Unix timestamp (seconds). */
     at?: number;
     /** `pause`/`resume` appear only on rows written before the
-        enable/disable vocabulary (the trail is immutable). NOTE: app rails
-        additionally carry the review vocabulary (`request`/`approved`/
-        `rejected`/`withdrawn`/`failed`) and the human `reply` row at runtime —
-        the union names the pipe-rail actions only and stays as the frozen
-        v1.3 floor wrote it (widening a returned union would break floor
-        assignability); compare raw strings for the app-rail extras. */
+        enable/disable vocabulary (the trail is immutable). App rails also
+        carry `delete`, a binding's lifecycle as its state (`enabled`/
+        `disabled`/`removed`), the review transitions (`request`/`approved`/
+        `rejected`/`withdrawn`/`failed`), the human `reply` row, and a failed
+        engine's `engine_failed` row (shown without its record, which
+        `deploy.failures` reads as a {@link DeployFailure}) at runtime:
+        the union names the pipe-rail actions only, because the shell contract
+        (append-only) re-exports this type; compare raw strings for the rest,
+        widening first: `(entry.action as string | undefined) === 'delete'`
+        (a literal outside the union does not compile against it directly). */
     action?: "publish" | "deploy" | "rollback" | "enable" | "disable" | "pause" | "resume" | "errored" | "remove";
-    /** `''` on org-wide rows (publish); the team id on pointer changes. */
+    /** `''` on org-wide rows (publish); the audience on pointer changes. */
     teamId?: string;
+    /** On pointer changes: the audience, the reader's rung and the handle to
+        show, exactly as on a `Deployment` row. */
+    audience?: string;
+    rung?: "me" | "personal" | "team" | "org" | "public";
+    handle?: string;
     version?: number;
     actor?: DeployActor;
     /** Row payload — self-describing by contract (rows render without a
         second lookup). `reply` rows carry the review-thread message and its
         side. App audience rows (publish binds, removed/disabled/enabled)
         carry the audience WITH its server-dereferenced display facts
-        (`name`, `handle`), plus `previousVersion` when a publish repointed
-        an existing binding. A `publish` row without an audience is the
+        (`name`, `handle`), plus `previousVersion` when a publish moved an
+        existing binding's pointer. A `publish` row without an audience is the
         registry write (the DEPLOY) and rides the deploy `comment`; review
         transitions carry both endpoints (`from`/`to`). */
     data?: {
@@ -1275,11 +3320,51 @@ export interface DeployHistoryEntry {
         to?: string;
     } | null;
 }
+/** The record of one failure row: why a deployment's shared engine ended, or its schedule was refused. */
+export interface DeployFailureData {
+    /** What happened. */
+    kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
+    /** The fixed sentence for the kind. */
+    sentence?: string;
+    /** At most 2,048 characters: the engine's own text of a failed start
+        the publishing side started, or the server's own refusal of a
+        scheduled run. Absent on a crash and an error exit. */
+    text?: string;
+    /** On a failed start, in place of `text`, when a caller outside the
+        publishing team started the engine. Absent on every other kind. */
+    startedBy?: string;
+    /** The audience the run resolved through. */
+    audience?: string;
+    /** The schedule's source, on a schedule refusal. */
+    source?: string;
+    /** How many more failures of the same version and kind were held back
+        since the last row (a crash loop writes one row, not one per end). */
+    repeated?: number;
+}
+/** One failure row of a deployment's history (action `engine_failed`) with its record. */
+export interface DeployFailure {
+    /**
+     * Stable append-order key: newest first, never ties. Use as the row
+     * identity when rendering.
+     */
+    seq?: number;
+    /** Unix timestamp (seconds). */
+    at?: number;
+    action?: "engine_failed";
+    teamId?: string;
+    /** The version that failed. */
+    version?: number;
+    /** The engine itself: a failure row has no human actor. */
+    actor?: DeployActor;
+    data?: DeployFailureData;
+}
 /** Body of `deploy.add()` — the generic rail door. */
 export interface PublishResult {
     artifact?: DeployArtifact;
     /** Present only when `deployTo` was given (one-step add+deploy; pipes only). */
     deployment?: Deployment;
+    /** With `deployTo`: the entries of the new version's `uses` the target's levels provide no connection for. */
+    unavailable?: UnavailableUse[];
 }
 /** The standard list-API request arguments (page/search/filter/sort). */
 export interface DeployListParams {
@@ -1368,6 +3453,14 @@ export interface LogStreamRef {
      * teamId is set (a team scope is always the deploy continuum).
      */
     runKind?: LogRunKind;
+    /**
+     * The run's owner as its task row carried it (`=user/<uid>`,
+     * `=team/<tid>`, `=org/<oid>`), passed back unchanged: the tree the
+     * run's log lives in, whatever team it was billed to. Wins over teamId.
+     */
+    owner?: string;
+    /** The pinned version of a pinned run (its stream is its own); omitted = the published version's. */
+    version?: number;
 }
 /** One chapter (track) — a run inside the continuum. */
 export interface LogChapter {
@@ -1406,6 +3499,33 @@ export interface LogChaptersResult {
     horizonSeq: number;
     /** True when no run is currently writing the stream. */
     completed: boolean;
+}
+/** A source identity with no scope — what `client.log.streams()` looks up. */
+export type LogStreamIdentity = Pick<LogStreamRef, "projectId" | "source">;
+/** One stream as `client.log.streams()` lists it: its scope plus the chapters body. */
+export interface LogStreamEntry extends LogChaptersResult {
+    /** '' = your own tree. */
+    teamId: string;
+    teamName: string;
+    runKind: LogRunKind;
+    /**
+     * Who owns the runs: 'user' (dev or @me deploy) or 'team'. Matches TASK_CONTROL.owner_kind.
+     * An org-owned stream (the org rung, C.35) arrives as 'org', which this union cannot name:
+     * the shell contract re-exports it and is append-only, so the union stays as frozen. Read
+     * `owner` (`=org/<oid>`) to tell an org stream.
+     */
+    ownerKind: "user" | "team";
+    /** The owner string to pass back as `LogStreamRef.owner`. */
+    owner: string;
+    /**
+     * A pinned version's continuum (C.36): the version to pass back as
+     * `LogStreamRef.version`. Absent on the published version's continuum.
+     */
+    version?: number;
+}
+/** Response of `client.log.streams()`; never-logged scopes are absent. */
+export interface LogStreamsResult {
+    streams: LogStreamEntry[];
 }
 /** Range/paging options for `client.log.read()`. */
 export interface LogReadParams {
@@ -1515,6 +3635,33 @@ export interface LogPlayItem {
 }
 /** The `play()` callback. */
 export type LogPlayCallback = (item: LogPlayItem) => void;
+/**
+ * The state of a stream as of one position: what a view shows for that
+ * moment before any later event arrives.
+ */
+export interface LogSnapshot {
+    /** The position shown (epoch seconds; the wall clock for `'live'`). */
+    position: number;
+    /**
+     * The full task-status snapshot at the position. Null when the stream
+     * holds none there: it has never logged, or the position is before the
+     * first status of the first run.
+     */
+    status: Record<string, unknown> | null;
+}
+/**
+ * Items delivered to the `show()` callback: exactly ONE snapshot first (the
+ * state at the position shown), then every later event in order.
+ */
+export type LogShowItem = {
+    snapshot: LogSnapshot;
+    event?: undefined;
+} | {
+    event: LogEvent;
+    snapshot?: undefined;
+};
+/** The `show()` callback. */
+export type LogShowCallback = (item: LogShowItem) => void;
 /** Options for `client.log.segment()`. */
 export interface LogSegmentParams {
     /** Byte offset to continue from (0 = segment start). */
@@ -1660,7 +3807,8 @@ export interface RocketRideClientConfig {
     /** Server URI (will be converted to WebSocket URI automatically) */
     uri?: string;
     /**
-     * Environment variables dictionary for configuration and variable substitution.
+     * Environment variables dictionary for the client's own connection
+     * (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`); nothing from it is sent to a run.
      * If provided, it is copied and used instead of process.env. If omitted in
      * Node.js, string values are copied from process.env. The SDK does not load .env files.
      */
@@ -1736,6 +3884,12 @@ export interface TeamInfo {
      * Examples: `'task.execute'`, `'task.monitor'`, `'store.read'`.
      */
     permissions: string[];
+    /**
+     * The team's audience as the server composes it (`=team/<tid>`): what a
+     * deploy verb's `teamId` takes for this team. Pass it unchanged; never
+     * build or parse one.
+     */
+    audience?: string;
 }
 /**
  * Describes the organisation the authenticated user belongs to.
@@ -1766,6 +3920,43 @@ export interface OrgInfo {
      * Each entry includes team-scoped permissions.
      */
     teams: TeamInfo[];
+    /**
+     * The org rung's audience as the server composes it (`=org/<oid>`): the
+     * target to pass back unchanged to publish to the organisation (org
+     * admins only). Never parse it.
+     */
+    audience?: string;
+    /**
+     * Id of the organisation's default development team — the team invites
+     * pre-select for new members. Null/absent when the organisation has none.
+     */
+    defaultDevTeamId?: string | null;
+    /**
+     * True when the authenticated user is the organisation's only active
+     * admin. Leaving is refused until another member is promoted. Absent on
+     * OSS servers and on task-scoped synthetic organisations.
+     */
+    isLastAdmin?: boolean;
+}
+/** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
+export interface DesktopGroupApp {
+    id: string;
+    by: string[];
+}
+/** One Desktop group. The first group of a layout has id 'mine'. */
+export interface DesktopGroup {
+    id: string;
+    name: string;
+    collapsed: boolean;
+    apps: DesktopGroupApp[];
+}
+/** The person's Desktop groups in the active organization. Pass `rev` back to `account.setDesktop()`. */
+export interface DesktopLayout {
+    version: 1;
+    rev: number;
+    groups: DesktopGroup[];
+    /** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
+    push?: boolean;
 }
 /**
  * Full identity and authorisation payload returned by the server after a
@@ -1802,12 +3993,19 @@ export interface ConnectResult {
     /** BCP-47 locale tag (e.g. "en-US") representing the user's preferred locale */
     locale: string;
     /**
-     * ID of the user's development team. It carries NO authorization meaning:
-     * it is the billing and environment-layer context for dev runs and for
-     * `@me` publishes. Team-scoped operations always name their team
-     * explicitly — there is no default-team fallback.
+     * ID of the user's HOME team (the first of `teamOrder`). It carries NO
+     * authorization meaning: it is the billing and environment-layer context
+     * for pipelines you send and for `@me` publishes. Team-scoped operations always name
+     * their team explicitly — there is no default-team fallback.
      */
     devTeam: string;
+    /**
+     * The user's TEAM ORDER in the active organization: `@team` name
+     * resolution walks it first to last, the first team is the home team.
+     * `account.setTeamOrder()` reorders it. Optional on the type only because
+     * the frozen 1.x contract floors predate it; every current server sends it.
+     */
+    teamOrder?: string[];
     /**
      * The organisation the authenticated user belongs to, with its own
      * permission set and nested team memberships.  Null when the user
@@ -1836,13 +4034,55 @@ export interface ConnectResult {
      * Set manually in the database, never via API.
      */
     sysPermissions?: string[];
+    /**
+     * The API key's task-address scope: patterns (`developerId.pipelineId.source`
+     * or `developerId.pipelineId.*`) the key may send to; null/absent for an
+     * unscoped key. Enforced server-side where a task address is resolved.
+     */
+    endpoints?: string[] | null;
+    /**
+     * What this server does beyond the wire protocol's base, by name; absent
+     * from a server that names none. `'process'`: a whole small request runs
+     * in one frame, and a request's SSE events reach the connection that
+     * opened it with no subscription.
+     */
+    serverFeatures?: string[];
     /** Credit wallet balance snapshot — resource→balance pairs. */
     credits?: Record<string, unknown>;
+    /**
+     * The org's platform plan: `appId` is the app that sells the plans, `status`
+     * the subscription's status or `''` when the org has no plan, `plan` the
+     * plan's name or null. Absent from a server that sells no plans (open
+     * source): nothing is gated on a plan there.
+     */
+    platformPlan?: {
+        appId: string;
+        status: string;
+        plan: string | null;
+        /** The plan's token allowance for the current period, when the plan has one; `interval` says how often a held plan's tokens come. */
+        allowance?: {
+            tokens: number;
+            periodStart: string | null;
+            periodDays: number;
+            interval?: "month" | "year" | null;
+        } | null;
+    };
+    /**
+     * The person's Desktop groups. Absent from a server that does not store
+     * groups (open source): draw today's grid.
+     */
+    desktopLayout?: DesktopLayout;
     /**
      * True when the user is authenticated but not yet granted full app access.
      * The shell should show a waitlist page instead of the main workspace.
      */
     waitlisted?: boolean;
+    /**
+     * Whether this authentication created the account: true or false when the
+     * server's account provider knows (its upsert reported it), null when it
+     * does not, absent on servers that predate the field.
+     */
+    isNewUser?: boolean | null;
     /**
      * All org memberships the user has (for the org switcher UI).
      * Only present in profile responses, not in the auth handshake.
@@ -1904,6 +4144,58 @@ interface AppManifestEntry {
     seatsUsed?: number;
     /** Feature flags enabled by the subscribed plan (only for subscribed paid apps). */
     features?: string[];
+    /**
+     * The app's settings contribution, in the VS Code `contributes.configuration`
+     * shape (`{ title, properties }`): a permission-gated desktop app, which
+     * never appears in the public probe, still delivers its settings schema.
+     */
+    configuration?: {
+        title?: string;
+        properties: Record<string, unknown>;
+    };
+    /** `'pipe'` on an agent entry: a published pipeline in the catalog or on the desktop. Absent on an app. */
+    kind?: "app" | "pipe";
+    /** An agent entry's address `developerId.pipeId`; `id` carries the same name. Absent on an app. */
+    pipe?: string;
+    /**
+     * The app an agent entry opens, bound to it with `?pipe=<address>`;
+     * `moduleId` is that app's module. Absent on an app.
+     */
+    hostAppId?: string;
+    /** The publisher's developer id, derived by the server from the id's namespace (`acme` for `acme.reports`); never authored. */
+    publisher?: string;
+    /** The publishing organization's display name, how a person is shown who published it. Absent when the organization has no name on record or the server could not read it: show `publisher` then. */
+    publisherName?: string;
+    /** URL of the version's readme (`/apps/<id>/v<N>/...`, `/pipelines/<id>/v<N>/...` for an agent). Absent when the manifest declares none. */
+    readme?: string;
+    /** The shell editions the app serves (`'saas'`, `'oss'`, `'vscode'`). Null or absent: every shell. */
+    shells?: string[] | null;
+    /**
+     * The app's monetization model: `'free'`, `'paywall'` or `'subscription'`
+     * (absent = free). Distinct from `appStatus`, which is this account's
+     * relationship to it.
+     */
+    mode?: string;
+    /** The platform permissions a caller must hold, all of them, to be served the app (SaaS enforces them; empty = none). */
+    requiredPermissions?: string[];
+    /** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
+    rung?: string;
+    /** The answering team's id on a `'team'` rung entry. Absent on every other rung. */
+    teamId?: string;
+    /** An agent entry's one-line pitch from its store block. Absent on an app. */
+    tagline?: string;
+    /** An agent entry's search tags from its store block. Absent on an app. */
+    tags?: string[];
+    /** An agent entry's links from its store block, label to URL. Absent on an app. */
+    links?: Record<string, string>;
+    /** The source an agent entry's address names when it names none. Absent on an app. */
+    defaultSource?: string;
+    /**
+     * What the entry's version uses: one entry per node of its pipelines that
+     * takes a connection (an app's carry `pipe`). Absent for a version that
+     * records nothing: read that as "not recorded", never as "uses nothing".
+     */
+    uses?: ConnectionUse[];
 }
 /**
  * A Stripe pricing tier for a paid app.
@@ -1950,6 +4242,24 @@ export interface ServerInfoResult {
      */
     stripePublishableKey?: string;
     /**
+     * PostHog project token (`phc_*`) configured on this server.
+     *
+     * Lets the shell initialise product telemetry with the key matching
+     * this environment instead of a build-time value; apps never carry a
+     * key at all. Absent on servers without telemetry (OSS) — telemetry is
+     * then structurally off. Always accompanied by {@link ServerInfoResult.posthogHost}.
+     */
+    posthogPublishableKey?: string;
+    /**
+     * The analytics ingestion address telemetry requests go to.
+     *
+     * Present exactly when {@link ServerInfoResult.posthogPublishableKey}
+     * is: the server serves neither unless the operator configured both,
+     * so a self-hosted engine never sends its users' events to a host it
+     * did not choose.
+     */
+    posthogHost?: string;
+    /**
      * The server's public addresses, RESOLVED to absolute URLs.
      *
      * `getServerInfo` substitutes the server's `'origin'` sentinel ("the
@@ -1965,6 +4275,26 @@ export interface ServerInfoResult {
         api: string;
         /** Absolute URL of the environment's web UI. */
         ui: string;
+    };
+    /**
+     * The engine's build, whole, as the server reports it.
+     *
+     * The probe's `version` on the wire is this object — `rocketlib.getVersion()`
+     * returns the version string, the build's hash and its stamp — and
+     * {@link ServerInfoResult.version} above is its `version` member, the string
+     * every released SDK has declared. This carries the rest for callers who
+     * want it.
+     *
+     * Absent when the server sends a plain version string instead of the
+     * object, which is what an older server does.
+     */
+    build?: {
+        /** The engine's version, the same string as {@link ServerInfoResult.version}. */
+        version: string;
+        /** The build's hash. */
+        hash: string;
+        /** The build's stamp. */
+        stamp: string;
     };
 }
 /**
@@ -2033,7 +4363,13 @@ export interface CProfileReportResponse {
     /** Full pstats-formatted text report. */
     report: string;
 }
-/** A single node in the hierarchical call tree returned by rrext_cprofile_report_tree. */
+/**
+ * A single node in the hierarchical call tree returned by rrext_cprofile_report_tree.
+ *
+ * Below the first level the numbers are this path's share of the caller → callee
+ * totals (the profiler records pairs, not paths), so copies of one function add up
+ * to its totals. The exact per-function totals are in CProfileReportTreeResponse.functions.
+ */
 export interface CProfileTreeNode {
     /** Function name. */
     name: string;
@@ -2041,7 +4377,7 @@ export interface CProfileTreeNode {
     file: string;
     /** Source line number. */
     line: number;
-    /** Number of calls from the parent context. */
+    /** Number of calls from the parent context (this path's share, rounded). */
     ncalls: number;
     /** Total time spent in this function (excluding sub-calls). */
     tottime: number;
@@ -2050,14 +4386,58 @@ export interface CProfileTreeNode {
     /** Child function calls. */
     children: CProfileTreeNode[];
 }
+/** One function's totals over the whole session (or thread), as the text report prints them. */
+export interface CProfileFunctionStats {
+    /** Function name. */
+    name: string;
+    /** Source filename. */
+    file: string;
+    /** Source line number. */
+    line: number;
+    /** Total number of calls. */
+    ncalls: number;
+    /** Self time (excluding sub-calls), in seconds. */
+    tottime: number;
+    /** Cumulative time (including sub-calls), in seconds. */
+    cumtime: number;
+}
 /** Response from rrext_cprofile_report_tree. */
 export interface CProfileReportTreeResponse {
     /** Root node of the call tree (synthetic '<root>' wrapper). */
     tree: CProfileTreeNode | null;
-    /** Total cumulative time across all profiled functions. */
+    /**
+     * Per-function totals, filtered like the tree by includeSystem but never pruned.
+     * Absent from servers that predate it.
+     */
+    functions?: CProfileFunctionStats[];
+    /** How long the profiled threads ran — the selected thread, or all of them summed. */
     total_time: number;
     /** Total number of function calls recorded. */
     total_calls: number;
+    /** Error message if no data is available. */
+    error?: string;
+}
+/** One profiled thread, as listed by rrext_cprofile_threads. */
+export interface CProfileThreadInfo {
+    /** Thread id within the session; pass it to rrext_cprofile_report_tree as `thread`. */
+    id: number;
+    /** Thread name, or null if the profiler never resolved one. Not unique. */
+    name: string | null;
+    /** System thread id (Python's threading.get_ident()) — tells apart threads that share a name. */
+    tid: number;
+    /** Time the profiler attributed to this thread, in seconds. */
+    ttot: number;
+    /** Number of times the thread was scheduled while profiled. */
+    sched_count: number;
+    /** Number of distinct functions recorded on this thread. */
+    functions: number;
+    /** Total number of calls recorded on this thread. */
+    calls: number;
+}
+/** Response from rrext_cprofile_threads. */
+export interface CProfileThreadsResponse {
+    /** Threads of the last completed session, busiest first. */
+    threads: CProfileThreadInfo[];
     /** Error message if no data is available. */
     error?: string;
 }
@@ -2141,13 +4521,15 @@ export interface DashboardTask {
     id: string;
     /** Display name (pipeline filename, config name, or source ID). */
     name: string;
+    /** The control's address (`developerId.pipelineId.source`) — what `tool()` and `interfaces()` take. */
+    address?: string;
     /** Project identifier. */
     projectId: string;
     /** Source component identifier. */
     source: string;
     /** Provider name. */
     provider: string;
-    /** 'launch' or 'execute'. */
+    /** 'execute': every task starts by execute. */
     launchType: string;
     /** Unix timestamp when task was created. */
     startTime: number;
@@ -2179,6 +4561,8 @@ export interface DashboardTask {
     rateCount: number;
     /** Current processing rate (bytes/sec). */
     rateSize: number;
+    /** Requests sent to the task's engine process that it has not answered yet (absent from an older server). */
+    requestsInFlight?: number;
 }
 /** Complete response from the rrext_dashboard command. */
 export interface DashboardResponse {
@@ -2243,6 +4627,8 @@ interface DashboardConnectionAdded extends DashboardEventBase {
     clientName?: string | null;
     /** Client version from auth handshake. */
     clientVersion?: string | null;
+    /** Wire protocol the login negotiated: 2, or 1 for a 1.x client that named none. */
+    protocol?: number | null;
     /** Account identifier. */
     clientId?: string | null;
 }
@@ -2302,100 +4688,6 @@ interface DashboardMonitorChanged extends DashboardEventBase {
 /** Discriminated union of all dashboard activity events. */
 export type DashboardEvent = DashboardConnectionAdded | DashboardConnectionRemoved | DashboardTaskStarted | DashboardTaskStopped | DashboardTaskRemoved | DashboardTaskError | DashboardAuthFailed | DashboardMonitorChanged;
 /**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/**
- * Response structures from RocketRide pipeline data processing operations.
- *
- * These interfaces represent the different types of responses returned when data
- * is sent through pipelines, depending on the processing method and MIME type handling.
- */
-/**
- * Pipeline response structure with optional processing information.
- *
- * This is returned from all pipeline operations. When data is sent without
- * MIME type specification, only basic fields are present. When MIME type
- * is specified and processing occurs, additional result_types and dynamic
- * fields are included.
- */
-export interface PIPELINE_RESULT {
-    /** Unique identifier for this processing result (UUID format) */
-    name: string;
-    /** File path context (typically empty for direct data sends) */
-    path: string;
-    /** Unique object identifier for tracking processed items (UUID format) */
-    objectId: string;
-    /**
-     * Map of field names to their data type identifiers.
-     *
-     * The key is the name of a field that exists in this response object.
-     * The value indicates what type of data that field contains.
-     *
-     * Examples:
-     * - { "text": "text" } → look for response.text containing string array
-     * - { "my_text": "text", "my_answers": "answers" } → look for response.my_text and response.my_answers
-     * - { "answers": "answers" } → look for response.answers containing AI-generated responses
-     */
-    result_types?: Record<string, string>;
-    /**
-     * Dynamic fields containing processed data based on result_types mapping.
-     *
-     * Field names and types are determined by the result_types object:
-     * - Fields with type "text": string[] (array of text segments)
-     * - Fields with type "answers": string[] (AI-generated chat responses)
-     * - Other types: depends on pipeline configuration
-     *
-     * Common field names: "text", "output", "content", "data", "result", "answers"
-     */
-    [key: string]: any;
-}
-/**
- * File upload result structure with processing outcome and metadata.
- *
- * This represents the complete result of a file upload operation, including
- * upload statistics, processing results, and any error information.
- */
-export interface UPLOAD_RESULT {
-    /** Upload completion status - 'complete' indicates successful upload and processing */
-    action: "open" | "write" | "close" | "complete" | "error";
-    /** Original filename as provided during upload */
-    filepath: string;
-    /** Number of bytes successfully transmitted to the server */
-    bytes_sent: number;
-    /** Total size of the uploaded file in bytes */
-    file_size: number;
-    /** Time taken for the upload operation in seconds */
-    upload_time: number;
-    /**
-     * Processing result from the pipeline after successful upload.
-     * Contains the same structure as PIPELINE_RESULT with processed content.
-     * Only present when action is 'complete' and processing succeeded.
-     */
-    result?: PIPELINE_RESULT;
-    /** Error message if upload or processing failed (when action is 'error') */
-    error?: string;
-}
-/**
  * Event type enumeration for sophisticated client subscription and event routing.
  *
  * This enumeration defines event categories used for intelligent event filtering
@@ -2406,7 +4698,7 @@ export interface UPLOAD_RESULT {
  * Event Categories:
  * ----------------
  * NONE: Unsubscribe from all events (cleanup and disconnection)
- * ALL: Subscribe to all events regardless of category (comprehensive monitoring)
+ * ALL: Every category except OPS (comprehensive monitoring; OPS is added explicitly)
  * DEBUGGER: Debug-specific events for debugging protocol communication
  * DETAIL: Real-time processing events requiring immediate client attention
  * SUMMARY: Periodic status summaries suitable for dashboard monitoring
@@ -2421,6 +4713,8 @@ export interface UPLOAD_RESULT {
  *
  * ALL: Comprehensive monitoring for administrative clients that need
  *      complete visibility into task execution and debugging activities.
+ *      It does not include OPS (1 << 10), the operator-only stream of a shared
+ *      engine's engine-level output: an operator subscribes ALL | OPS.
  *
  * DEBUGGER: Debug protocol events including breakpoint hits, variable
  *           changes, stack traces, and debugging session management.
@@ -2453,7 +4747,9 @@ export interface UPLOAD_RESULT {
  * Different clients can subscribe to different event types simultaneously:
  * - Debugging clients: DEBUGGER + DETAIL for comprehensive debugging
  * - Monitoring dashboards: SUMMARY for efficient status tracking
- * - Administrative tools: ALL for complete system visibility
+ * - Administrative tools: ALL | OPS for complete system visibility (ALL
+ *   excludes the operator-only OPS stream, which carries a shared engine's
+ *   errors, crashes and other engine-level output)
  * - Log viewers: OUTPUT for message monitoring
  * - Pipeline managers: FLOW + TASK for execution tracking
  *
@@ -2491,7 +4787,9 @@ export declare enum EVENT_TYPE {
     BILLING = 256,
     /** Deployment change events - pointer/state/schedule/run mutations, scoped by org */
     DEPLOY = 512,
-    /** Convenience combination - ALL events except NONE for comprehensive monitoring */
+    /** Engine-level output of SHARED engines (counts, errors, bare prints, start/stop/crash); sys.admin only */
+    OPS = 1024,
+    /** Convenience combination - every category except OPS (an operator opts into that one explicitly) */
     ALL = 1023
 }
 interface TaskRunningEntry {
@@ -2503,6 +4801,13 @@ interface TaskRunningEntry {
     projectId: string;
     /** Source component entry point. */
     source: string;
+    /**
+     * The control the row is about (its registry key, the `token` its calls
+     * send): the `controlId` its later `begin`, `end` and `restart` carry, so
+     * a list seeded from the snapshot keeps up with them. Absent from a server
+     * that predates it.
+     */
+    controlId?: string;
 }
 interface TaskEventRunning {
     action: "running";
@@ -2516,6 +4821,12 @@ interface TaskEventBegin {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /**
+     * The control whose run began: one copy is sent per receiving control,
+     * stamped with it. Key a list of running controls by it, since one
+     * `projectId` + `source` can have several live controls at once.
+     */
+    controlId?: string;
 }
 interface TaskEventEnd {
     action: "end";
@@ -2525,6 +4836,17 @@ interface TaskEventEnd {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /**
+     * Why the run ended, when the server says. `'restart'` when a restart
+     * moved the control off its engine: its run ended, its status reads
+     * stopped with `awaitingRequestAfterRestart`, and its next request sends
+     * `begin` as any engine start does. An engine that stopped for a reason
+     * names it too (`'user'`, `'ttl'`, and `'restart'` when a restart let its
+     * last hold go). Absent when the run ended on its own.
+     */
+    reason?: string;
+    /** The control whose run ended: drop the running entry it names, whatever the reason. */
+    controlId?: string;
 }
 interface TaskEventRestart {
     action: "restart";
@@ -2534,6 +4856,8 @@ interface TaskEventRestart {
     projectId: string;
     /** Source component identifier. */
     source: string;
+    /** The control that was restarted. */
+    controlId?: string;
 }
 /** Discriminated union of all apaevt_task event body shapes. */
 export type TaskEvent = TaskEventRunning | TaskEventBegin | TaskEventEnd | TaskEventRestart;
@@ -2571,216 +4895,6 @@ export interface TaskEventFlow {
     project_id: string;
     /** Source component identifier (e.g. "chat_1"). */
     source: string;
-}
-/**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/**
- * JSON Schema / UI schema pair for a single configuration section of a
- * service driver (e.g. "Pipe", "Source", "Global").
- */
-export interface ServiceSection {
-    /** JSON Schema describing the section's configurable properties. */
-    schema: Record<string, unknown>;
-    /** UI schema hints for rendering the section in the pipeline editor. */
-    ui: Record<string, unknown>;
-}
-/**
- * Invoke slot descriptor for a service that supports control-plane invoke.
- * Each key in the invoke map names a slot (e.g. 'llm', 'tool', 'memory').
- */
-export interface ServiceInvokeSlot {
-    /** Human-readable description of what this slot expects. */
-    description: string;
-    /** Minimum number of connections required (0 = optional). */
-    min: number;
-    /** Maximum number of connections allowed (omitted = unlimited). */
-    max?: number;
-}
-/**
- * Describes one input lane and its possible output lanes.
- */
-export interface ServiceInputLane {
-    /** The input lane name. */
-    lane: string;
-    /** Output lanes this input can produce. */
-    output?: Array<{
-        lane: string;
-    }>;
-}
-/**
- * A service SUMMARY as returned per-entry by the bulk `rrext_services`
- * call: the display fields a client needs to render the canvas / node
- * palette. The node's icon is referenced by id into the response's
- * deduplicated {@link ServicesResponse.icons} table. Configuration
- * schema is NOT included — fetch the full {@link ServiceDefinition} via
- * `getService()` when the user opens the configure panel.
- *
- * @example
- * ```typescript
- * const { services } = await client.getServices();
- * const ocr = services['ocr'];
- * console.log(ocr.title, ocr.classType);
- * ```
- */
-export interface ServiceSummary {
-    /** Human-readable display name. */
-    title: string;
-    /** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
-    protocol: string;
-    /** URL prefix used for default URL mapping. */
-    prefix: string;
-    /** Account plans this driver is available for (null = all plans). */
-    plans: string[] | null;
-    /** Bitmask of {@link PROTOCOL_CAPS} flags. */
-    capabilities: number;
-    /** Categorisation tags (e.g. ["source"], ["agent", "tool"]). */
-    classType: string[];
-    /** Bitmask of supported UI actions (deletion, export, download). */
-    actions: number;
-    /** Human-readable description of the driver. */
-    description?: string;
-    /** Lane mapping: input lane name -> array of output lane names. */
-    lanes?: Record<string, string[]>;
-    /** Structured input/output lane definitions. */
-    input?: ServiceInputLane[];
-    /** Control-plane invoke slot definitions. */
-    invoke?: Record<string, ServiceInvokeSlot>;
-    /** Tile/card rendering hint for the pipeline editor. */
-    tile?: Record<string, unknown>;
-    /**
-     * Opaque id into the response's deduplicated {@link ServicesResponse.icons}
-     * table. Absent when the node ships no icon (or the file is unreadable)
-     * — clients render their built-in unknown icon. Ids are stable only
-     * within one response; never persist them across reloads.
-     */
-    icon?: string;
-    /** External documentation URL. */
-    documentation?: string;
-}
-/**
- * A FULL service definition, returned by the single-service
- * `rrext_services` call (`getService()`). Extends the summary with the
- * dynamic configuration section keys (e.g. "Pipe", "Source", "Global")
- * that each hold a {@link ServiceSection} with `schema` and `ui`.
- */
-export interface ServiceDefinition extends ServiceSummary {
-    /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
-    [section: string]: unknown;
-}
-/**
- * Response from `getServices()`: a map of logical type names to their
- * service summaries, the deduplicated icon table, and a version field.
- */
-export interface ServicesResponse {
-    /** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
-    services: Record<string, ServiceSummary>;
-    /**
-     * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
-     * byte-identical icons, so each distinct SVG appears once and services
-     * reference it via their `icon` id. Sanitize before injecting into the
-     * DOM.
-     */
-    icons?: Record<string, string>;
-    /** Engine services version. */
-    version?: number;
-}
-/**
- * A single validation error or warning from pipeline validation.
- */
-export interface ValidationError {
-    /** Human-readable error/warning message. */
-    message: string;
-    /** Component ID that caused the issue (if applicable). */
-    id?: string;
-}
-/**
- * Result of a pipeline validation via `validate()`.
- *
- * The engine validates structure — required fields and component
- * references. The result contains any errors and warnings found.
- */
-export interface ValidationResult {
-    /** Validation errors — pipeline will not execute with these. */
-    errors: ValidationError[];
-    /** Validation warnings — pipeline may still execute. */
-    warnings: ValidationError[];
-    /** Additional fields from the engine response. */
-    [key: string]: unknown;
-}
-/**
- * Protocol capability flags for service drivers.
- *
- * Each flag is a single bit in a uint32 bitmask describing what a service
- * driver supports. Values are returned by the engine in the `capabilities`
- * field of a service definition and can be tested with bitwise AND.
- *
- * @example
- * ```typescript
- * const services = await client.getServices();
- * const svc = services.services['my_driver'];
- * if (svc.capabilities & PROTOCOL_CAPS.GPU) {
- *   console.log('Driver requires a GPU');
- * }
- * ```
- */
-export declare enum PROTOCOL_CAPS {
-    /** No capabilities */
-    NONE = 0,
-    /** Supports the file permissions interface */
-    SECURITY = 1,
-    /** Is a filesystem interface */
-    FILESYSTEM = 2,
-    /** Supports the substream interface */
-    SUBSTREAM = 4,
-    /** Uses a network interface */
-    NETWORK = 8,
-    /** Uses datanet or streamnet interfaces */
-    DATANET = 16,
-    /** Uses delta queries to track changes */
-    SYNC = 32,
-    /** Internal — will not be returned in services.json */
-    INTERNAL = 64,
-    /** Supports data catalog operations */
-    CATALOG = 128,
-    /** Do not monitor for excessive failures */
-    NOMONITOR = 256,
-    /** Source endpoint does not use include */
-    NOINCLUDE = 512,
-    /** Driver supports the invoke function */
-    INVOKE = 1024,
-    /** Driver supports remoting execution */
-    REMOTING = 2048,
-    /** Driver requires a GPU */
-    GPU = 4096,
-    /** Driver is not SaaS compatible */
-    NOSAAS = 8192,
-    /** Focus on this driver */
-    FOCUS = 16384,
-    /** Driver is deprecated */
-    DEPRECATED = 32768,
-    /** Driver is experimental */
-    EXPERIMENTAL = 65536
 }
 /**
  * MIT License
@@ -3007,9 +5121,9 @@ export interface TASK_STATUS {
     debuggerAttached: boolean;
     /** Current status message describing task activity and progress */
     status: string;
-    /** Warning message history (limited to 50 recent entries) */
+    /** Warning message history (limited to 1000 recent entries) */
     warnings: string[];
-    /** Error message history (limited to 50 recent entries) */
+    /** Error message history (limited to 1000 recent entries) */
     errors: string[];
     /** Name/identifier of the item currently being processed */
     currentObject: string;
@@ -3037,6 +5151,11 @@ export interface TASK_STATUS {
     rateSize: number;
     /** Current processing rate in items per second (instantaneous) */
     rateCount: number;
+    /**
+     * Requests sent to the task's engine process that it has not answered yet; 0 when idle or finished.
+     * Absent in a status from a server that does not report it.
+     */
+    requestsInFlight?: number;
     /** Service operational status - true when ready to process requests */
     serviceUp: boolean;
     /** Process exit code - 0 for success, non-zero for errors */
@@ -3049,6 +5168,15 @@ export interface TASK_STATUS {
     metrics: TASK_METRICS;
     /** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
     tokens: TASK_TOKENS;
+    /**
+     * Counts measured for this caller and not charged, by counter name: the LLM tokens its requests'
+     * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
+     * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
+     * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
+     * they are kept for the run. Only the caller's own control, never an engine-wide total. Absent from an
+     * older server.
+     */
+    advisoryUsage?: Record<string, number>;
     /** Per-component timing accumulated this run (requires tracing). */
     componentStats?: Record<string, TASK_STATUS_COMPONENT_STAT>;
     /** The 10 slowest completions this run, slowest first (requires tracing). */
@@ -3061,6 +5189,37 @@ export interface TASK_STATUS {
     idleLongestSeconds?: number;
     /** Epoch when the longest unused stretch began (0 while none is recorded). */
     idleLongestAt?: number;
+    /**
+     * Run address (`developerId.pipelineId[.source]`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    address?: string;
+    /**
+     * Opaque control id (`=control/<32 hex>`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    controlId?: string;
+    /**
+     * Engine availability projection (`{ availability: 'starting' | 'running' | 'stopped' }`).
+     * Present on status projections; absent on servers that predate it.
+     */
+    engine?: {
+        availability: "starting" | "running" | "stopped";
+    };
+    /**
+     * Engine availability (`'starting' | 'running' | 'stopped'`), matching `engine.availability`.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    engineState?: "starting" | "running" | "stopped";
+    /**
+     * True when a restart moved this control off its engine and no request has
+     * started or joined the engine of its new pipeline yet: the status reads
+     * stopped (`state` CANCELLED, `completed`, `status` 'Stopped', no start
+     * time) because nothing of the new pipeline has run, not because a run
+     * ended. The control's next request (or Play) starts it. Absent from every
+     * other status, so a server that predates the field never sends it.
+     */
+    awaitingRequestAfterRestart?: boolean;
 }
 /**
  * Per-component timing accumulated by the supervisor for one run.
@@ -3128,21 +5287,98 @@ export interface TASK_METRICS {
     cpu_percent: number;
     /** Current CPU memory (RAM) usage in megabytes (per-process) */
     cpu_memory_mb: number;
-    /** Current GPU memory (VRAM) usage in megabytes (per-process) */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     gpu_memory_mb: number;
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always null. GPU usage is
+     * billed from the model timers, not from this field.
+     */
+    gpu_percent?: number | null;
     /** Peak CPU utilization percentage during task execution */
     peak_cpu_percent: number;
     /** Peak CPU memory usage in megabytes during task execution */
     peak_cpu_memory_mb: number;
-    /** Peak GPU memory usage in megabytes during task execution */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     peak_gpu_memory_mb: number;
-    /** Average CPU utilization percentage over task lifetime */
+    /**
+     * Not computed by the server (always 0): status bodies carry counts and bytes only,
+     * never server-side averages or rates; derive from samples client-side.
+     */
     avg_cpu_percent: number;
-    /** Average CPU memory usage in megabytes over task lifetime */
+    /**
+     * Not computed by the server (always 0): status bodies carry counts and bytes only,
+     * never server-side averages or rates; derive from samples client-side.
+     */
     avg_cpu_memory_mb: number;
-    /** Average GPU memory usage in megabytes over task lifetime */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     avg_gpu_memory_mb: number;
 }
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/** Optional analytics context only; never used for authorization or account identity. */
+export type SignupProperties = {
+    schema_version: 1;
+    experiment: string;
+    experiment_revision: string;
+    variant_id: string;
+    assignment_id: string;
+    exposure_id: string;
+    landing_message_revision: string;
+    exposed_at: number;
+    expires_at: number;
+    consent_version: 1;
+    /**
+     * Present only when the visitor had not yet chosen whether to allow analytics. The context then rides the OAuth
+     * state instead of site storage, so it stays in browser history and reaches the identity provider's request logs.
+     */
+    consent_state?: "undecided";
+};
+/** PKCE exchange credentials with optional, consent-aware signup analytics context. */
+export type PkceCredential = {
+    code: string;
+    verifier: string;
+    redirectUri: string;
+    /**
+     * The Zitadel client that MINTED the code (VS Code native app, CLI, ...).
+     * Zitadel binds codes to their client — exchanging with any other id fails
+     * with invalid_client. Omitted = the server's default (web) client. Unlike
+     * {@link PkceCredential.signupProperties}, this IS credential identity and
+     * stays in the reconnect key.
+     */
+    clientId?: string;
+    /** Evaluated immediately before auth is sent; null or a thrown error omits attribution. */
+    signupProperties?: SignupProperties | (() => SignupProperties | null);
+};
 /**
  * MIT License
  *
@@ -3169,7 +5405,7 @@ export interface TASK_METRICS {
 /**
  * SDK version — automatically synced from package.json during build.
  */
-export declare const SDK_VERSION = "1.3.0";
+export declare const SDK_VERSION = "2.0.0";
 /**
  * Default protocol for connections when none is specified.
  */
@@ -3202,6 +5438,46 @@ export declare const CONST_DEFAULT_SERVICE = "https://api.rocketride.ai";
  */
 export declare const CONST_SOCKET_TIMEOUT = 180;
 /**
+ * submit() data up to this many bytes travels inline in ONE request; larger
+ * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
+ * One shared constant with the server and the Python SDK (1 MiB).
+ */
+export declare const SUBMIT_INLINE_MAX: number;
+/**
+ * What a server names in its login answer's `serverFeatures` when it runs a
+ * whole small request in one `process` frame: it numbers its request trees and
+ * sends a tree's SSE events to the connection that opened it, stamped with the
+ * request's own number. A server that does not name it gets a pipe (open,
+ * write, close) and the pipe's own SSE subscription.
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_ONE_FRAME = "process";
+/**
+ * What a server names in `serverFeatures` when a pipe's data may be sent as
+ * `rrext_write_stream` events (no response) with an acknowledged `write` every
+ * STREAM_WINDOW events. Each frame names its place in the pipe's stream
+ * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
+ * is answered once every frame before it has reached the pipeline, with the
+ * first error any of them hit. The last frame of one streamed write is a
+ * `write` that says so (`streamEnd`).
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_STREAM = "stream";
+/** The event a stream frame travels as. Its fields, the data among them, are in the event's body. */
+export declare const STREAM_EVENT = "rrext_write_stream";
+/** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
+export declare const STREAM_CHUNK: number;
+/** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
+export declare const STREAM_WINDOW = 32;
+/** Acknowledged writes that may be unanswered before the sender waits for the oldest. */
+export declare const STREAM_ACKS_OUTSTANDING = 2;
+/**
+ * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
+ * arguments; the server refuses a login whose protocol it does not speak.
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const WIRE_PROTOCOL = 2;
+/**
  * WebSocket ping interval in seconds.
  * Ping frames are sent at this interval to detect dead connections.
  */
@@ -3212,6 +5488,15 @@ export declare const CONST_WS_PING_INTERVAL = 15;
  * the connection is considered dead and will be closed.
  */
 export declare const CONST_WS_PING_TIMEOUT = 60;
+/**
+ * The mask stored environment variables were listed with. Stored variables
+ * have been removed (`account.getEnv` and `account.setEnv` reject), so
+ * nothing answers with it; it stays exported because the public surface is
+ * frozen.
+ *
+ * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+ */
+export declare const CONST_ENV_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
 /**
  * Default store directory for project pipeline files.
  * Use this constant instead of hardcoding '.projects'.
@@ -3437,9 +5722,27 @@ declare class AccountApi {
      */
     updateProfile(fields: ProfileUpdate): Promise<void>;
     /**
-     * Sets the user's DEV team — the team dev-mode runs bill to and whose environment layer applies.
+     * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
+     * The first team that publishes a name answers for it; the first team overall is the HOME
+     * team — runs of pipelines you send bill to it. Teams left out follow in membership order.
      *
-     * @param teamId - The team ID to set as default.
+     * @param order - Team IDs, the home team first (it must carry `task.control`).
+     */
+    setTeamOrder(order: string[]): Promise<void>;
+    /**
+     * Saves the person's Desktop groups for the active organization.
+     *
+     * @param layout - The groups to store (`rev` inside it is ignored).
+     * @param rev - The `rev` this layout was built from; a stale one is refused with an error starting `desktop_stale`.
+     * @returns The new `rev`.
+     */
+    setDesktop(layout: Pick<DesktopLayout, "version" | "groups">, rev: number): Promise<{
+        rev: number;
+    }>;
+    /**
+     * Makes a team the user's HOME team: moves it to the front of their team order.
+     *
+     * @param teamId - The team ID to put first.
      */
     setDevTeam(teamId: string): Promise<void>;
     /**
@@ -3468,8 +5771,57 @@ declare class AccountApi {
      *
      * @param orgId - Organisation UUID.
      * @param name  - The new organization name.
+     * @param options - Optional request settings.
+     * @param options.timeout - Per-request timeout in ms; on expiry the request
+     *   rejects and is dropped from the pending table (the rename may still land
+     *   on the server, so callers should re-read the organization).
      */
-    updateOrgName(orgId: string, name: string): Promise<void>;
+    updateOrgName(orgId: string, name: string, options?: {
+        timeout?: number;
+    }): Promise<void>;
+    /**
+     * Creates a new organization (workspace); the caller becomes its admin.
+     *
+     * On success the server switches the caller's default org to the new one
+     * and pushes `apaext_org_changed` — clients rescope through their normal
+     * org-switch path.
+     *
+     * @param name - The new organization's name (non-empty; normal org-name rules).
+     */
+    createOrg(name: string): Promise<void>;
+    /**
+     * Removes the current user from an organization.
+     *
+     * The server refuses — with a user-presentable message — to let the
+     * organization's last admin leave. Leaving the user's ACTIVE organization
+     * switches them to another membership and pushes a refreshed identity
+     * (`apaext_org_changed`) to all of the user's connections; leaving a
+     * non-active organization pushes nothing, so callers that show
+     * memberships should re-read the profile afterwards.
+     *
+     * @param orgId - Organisation UUID to leave.
+     */
+    leaveOrg(orgId: string): Promise<void>;
+    /**
+     * Dry-run of {@link deleteOrg}: what WOULD deletion involve. Lets the
+     * confirm dialog name the member count and the billing blocker before
+     * anything is destroyed.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The org's member count and whether a subscription is active.
+     */
+    deleteOrgPrecheck(orgId: string): Promise<DeleteOrgPrecheck>;
+    /**
+     * Permanently deletes an organization and ALL of its data (pipelines,
+     * deployments, apps, environment variables, API keys) for every member.
+     * Admin-gated; the server rejects on the caller's last workspace or an
+     * active subscription. Deleting the CURRENT org re-points the default and
+     * pushes `apaext_org_changed` (other members are re-pointed on their next
+     * touch).
+     *
+     * @param orgId - Organisation UUID to delete.
+     */
+    deleteOrg(orgId: string): Promise<void>;
     /**
      * Fetches the list of API keys for the current user.
      *
@@ -3479,7 +5831,7 @@ declare class AccountApi {
     /**
      * Creates a new API key and returns the raw key string.
      *
-     * @param params - Key creation parameters (name, permissions, expiresAt).
+     * @param params - Key creation parameters (name, permissions, expiresAt, teamId, endpoints).
      * @returns Object containing the raw key string.
      */
     createKey(params: CreateKeyParams): Promise<{
@@ -3499,10 +5851,22 @@ declare class AccountApi {
      */
     listMembers(orgId: string): Promise<MemberRecord[]>;
     /**
-     * Sends an invitation to a new organization member.
+     * Invites a person to an organization and returns the membership the
+     * server created. Only org admins can invite.
      *
      * @param orgId  - Organisation UUID.
-     * @param params - Invitation parameters (email, givenName, familyName, role).
+     * @param params - Invitation parameters (email, givenName, familyName, role,
+     *                 optional teamAssignments and devTeamId).
+     * @returns The invited member, including the development team the server recorded.
+     */
+    invite(orgId: string, params: InviteMemberParams): Promise<InvitedMember>;
+    /**
+     * Sends an invitation to a new organization member.
+     *
+     * @deprecated Use {@link invite}, which returns the invited member.
+     * @param orgId  - Organisation UUID.
+     * @param params - Invitation parameters (email, givenName, familyName, role,
+     *                 optional teamAssignments and devTeamId).
      */
     inviteMember(orgId: string, params: InviteMemberParams): Promise<void>;
     /**
@@ -3527,6 +5891,44 @@ declare class AccountApi {
      * @param userId - The pending member's user ID.
      */
     resendInvite(orgId: string, userId: string): Promise<void>;
+    /**
+     * Asks the workspace for a paid app that does not reach the caller yet.
+     * Asking again while a request is open returns that request.
+     *
+     * @param orgId - Organisation UUID.
+     * @param appId - The app's id.
+     * @returns The open request.
+     */
+    askForApp(orgId: string, appId: string): Promise<AppRequestRecord>;
+    /**
+     * Cancels one of the caller's own open app requests.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     */
+    cancelAppRequest(orgId: string, requestId: string): Promise<void>;
+    /**
+     * Fetches the caller's own open app requests in an organization.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The caller's open requests (empty when requests are off).
+     */
+    listMyAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Fetches every open app request in an organization. Only org admins can list them.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The open requests, newest first (empty when requests are off).
+     */
+    listAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Declines an open app request. Only org admins can decline.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     * @returns The closed request.
+     */
+    declineAppRequest(orgId: string, requestId: string): Promise<AppRequestRecord>;
     /**
      * Fetches the flat list of teams in the organization.
      *
@@ -3581,29 +5983,50 @@ declare class AccountApi {
         userId: string;
     }): Promise<void>;
     /**
-     * Returns the available ROCKETRIDE_* key names from the merged environment.
-     * Does not return values — only key names for use in dropdowns.
+     * Refused: stored environment variables have been removed.
      *
-     * @returns Array of key names (e.g. ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_OPENAI_KEY']).
+     * Nothing reads stored variables, so there are no names to list. Rejects
+     * with a {@link CommandException} carrying that sentence, without sending
+     * anything to the server.
+     *
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @returns Never resolves; always rejects.
      */
     getEnvironmentKeys(): Promise<string[]>;
     /**
-     * Reads the environment dict for a scope (org, team, or user).
+     * Refused: stored environment variables have been removed.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit (uses current user).
-     * @returns Decrypted key-value dict.
+     * Nothing reads stored variables, so there is nothing to list at any
+     * scope. Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
+     *
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
+     * @returns Never resolves; always rejects.
      */
     getEnv(scope: "org" | "team" | "user", scopeId?: string): Promise<Record<string, string>>;
     /**
-     * Writes the full environment dict for a scope (org, team, or user).
-     * Replaces the entire set of keys at that scope level.
+     * Refused: stored environment variables have been removed.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param env     - Full key-value dict to store.
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit.
+     * Nothing reads stored variables, so nothing is stored at any scope.
+     * Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
+     *
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param env     - Names and values (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
      */
-    setEnv(scope: "org" | "team" | "user", env: Record<string, string>, scopeId?: string): Promise<void>;
+    setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
+    /**
+     * Read the signed-in person's inbox for one workspace: the lines the
+     * bell shows. The server builds them when read; nothing is stored.
+     *
+     * @param orgId - The workspace to read lines for.
+     * @returns The lines, standing ones first, then newest first.
+     */
+    getInbox(orgId: string): Promise<InboxReply>;
 }
 declare class BillingApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
@@ -3623,7 +6046,7 @@ declare class BillingApi {
      * Stripe product internally and calls `stripe.Price.list()` so pricing
      * changes in the Stripe dashboard are reflected immediately.
      *
-     * @param appId - App identifier (e.g. "rocketride.pipeBuilder").
+     * @param appId - App identifier ("rocketride.platform" for RocketRide's own plans).
      * @returns Array of AppPrice rows from the local database.
      */
     getProductPrices(appId: string): Promise<AppPrice[]>;
@@ -3637,15 +6060,33 @@ declare class BillingApi {
      * promotion code) — the subscription is already active and no payment
      * step is needed.
      *
+     * `intentType` says what the secret confirms: `'payment'`
+     * (`stripe.confirmPayment()`), or `'setup'` for a plan with a free trial,
+     * where the card is saved and nothing is charged yet
+     * (`stripe.confirmSetup()`). `trialDays` is the plan's trial length (0 for
+     * none); with a trial and a card already on file `clientSecret` is `null`
+     * and the trial has started.
+     *
      * @param orgId         - Organisation UUID to subscribe.
      * @param appId         - App being subscribed (e.g. "brandi").
      * @param priceId       - Stripe price_* identifier for the plan.
      * @param promotionCode - Optional promo code to apply (validated server-side).
-     * @returns Object with client_secret (or null), subscription_id, and status.
+     * @returns The client secret (or null), what it confirms, the subscription id, its status and the trial length.
      */
-    createCheckoutSession(orgId: string, appId: string, priceId: string, promotionCode?: string): Promise<{
-        clientSecret: string | null;
-        subscriptionId: string;
+    createCheckoutSession(orgId: string, appId: string, priceId: string, promotionCode?: string): Promise<SubscribeResult>;
+    /**
+     * Tells the server the checkout was confirmed in the browser, before
+     * Stripe's webhook lands, so the app shows as pending (or active, or
+     * trialing, when Stripe already reports that) at once. The server checks
+     * with Stripe that the subscription belongs to this org and app. Org
+     * admins only.
+     *
+     * @param orgId          - Organisation UUID that subscribed.
+     * @param appId          - App that was subscribed.
+     * @param subscriptionId - The `subscriptionId` {@link createCheckoutSession} returned.
+     * @returns The subscription's status as recorded: `incomplete`, `active`, `trialing` or `past_due`.
+     */
+    confirmPending(orgId: string, appId: string, subscriptionId: string): Promise<{
         status: string;
     }>;
     /**
@@ -3709,7 +6150,7 @@ declare class BillingApi {
      * before the response is returned.
      *
      * @param orgId      - Organisation UUID that owns the subscription.
-     * @param appId      - App whose plan is changing (e.g. "rocketride.pipeBuilder").
+     * @param appId      - App whose plan is changing ("rocketride.platform" for RocketRide's own plans).
      * @param newPriceId - Stripe price_* identifier for the target plan.
      * @returns Object with status, new plan details, and subscription ID.
      */
@@ -3805,6 +6246,101 @@ declare class BillingApi {
      */
     getUsageByTeam(orgId: string): Promise<UsageRollup[]>;
     /**
+     * Fetches the org's own named-pipe usage grouped by the publication that
+     * served it (pipe, rung, answering team, version). Only the org's rows
+     * are read, so a publisher never sees other orgs' calls.
+     *
+     * @param orgId - Organisation UUID.
+     * @param options - Period: `since` (first UTC day counted) and `until` (first UTC day not counted), ISO datetimes.
+     * @returns One row per publication, ordered by total consumption descending.
+     */
+    getUsageByPublication(orgId: string, options?: {
+        since?: string;
+        until?: string;
+    }): Promise<PublicationUsage[]>;
+    /**
+     * Fetches the org's token lots: the open ones in the order they are used
+     * (`order` 1 is used next), then the ones used up or expired in the last
+     * 180 days. Any org member may read them.
+     *
+     * @param orgId    - Organisation UUID.
+     * @param resource - Only this resource (e.g. "tokens"); every resource when omitted.
+     * @returns The lots.
+     */
+    getLots(orgId: string, resource?: string): Promise<TokenLot[]>;
+    /**
+     * Fetches one UTC day of the org's usage, grouped, biggest token use first.
+     * A day older than the detail window (180 days) answers no rows and
+     * `detailUntil`, the oldest day kept. Org admins only.
+     *
+     * @param orgId   - Organisation UUID.
+     * @param day     - The day, 'YYYY-MM-DD' (UTC).
+     * @param groupBy - 'user', 'team', 'subject' (the publication), 'app', or 'detail' (one row per user, team, publication and app).
+     * @returns The day, its totals and its rows.
+     */
+    getUsageDay(orgId: string, day: string, groupBy: UsageGroupBy): Promise<UsageDayResult>;
+    /**
+     * Fetches the org's daily usage totals over a range of UTC days, oldest
+     * first; days with no usage are absent. Org admins only.
+     *
+     * @param orgId - Organisation UUID.
+     * @param since - First day, 'YYYY-MM-DD' (inclusive).
+     * @param until - The day after the last one, 'YYYY-MM-DD' (exclusive).
+     * @returns The days, and `detailUntil` when the range starts before the detail window.
+     */
+    getUsageDays(orgId: string, since: string, until: string): Promise<UsageDaysResult>;
+    /**
+     * Fetches the org's usage per month and group over a range of months,
+     * newest month first. Monthly totals are kept without limit. Org admins only.
+     *
+     * @param orgId   - Organisation UUID.
+     * @param from    - First month, YYYYMM (inclusive; 0 includes usage from before the billing cutover).
+     * @param to      - Last month, YYYYMM (inclusive).
+     * @param groupBy - 'user', 'team', 'subject', 'app' or 'detail'.
+     * @returns One row per month and group.
+     */
+    getUsageMonth(orgId: string, from: number, to: number, groupBy: UsageGroupBy): Promise<UsageRow[]>;
+    /**
+     * Fetches one page of the org's billing history, newest first: payments,
+     * token grants and days of usage for the last 180 days, then one `rollup`
+     * line per kind per month before that. Org admins only.
+     *
+     * @param orgId   - Organisation UUID.
+     * @param options - `cursor` (the `next` of the previous page) and `limit` (default 50, at most 200).
+     * @returns The page's lines, and `next` when there are more.
+     */
+    getHistory(orgId: string, options?: {
+        cursor?: string;
+        limit?: number;
+    }): Promise<BillingHistoryPage>;
+    /**
+     * Fetches what the org earned as a publisher over a range of months: one
+     * row per published name, kind (usage or subscription) and month, with
+     * where each stands (accruing, held, payable, paid) and its pay date.
+     * Rows never name who paid. Org admins only.
+     *
+     * @param orgId - The publisher's organisation UUID.
+     * @param from  - First month, YYYYMM (inclusive).
+     * @param to    - Last month, YYYYMM (inclusive).
+     * @returns The rows and their totals.
+     */
+    getEarnings(orgId: string, from: number, to: number): Promise<EarningsResult>;
+    /**
+     * Fetches the org's payouts as a publisher, newest month first. Org admins only.
+     *
+     * @param orgId - The publisher's organisation UUID.
+     * @returns The payouts.
+     */
+    getPayouts(orgId: string): Promise<Payout[]>;
+    /**
+     * Fetches the revenue shares in force for a name the caller's org
+     * publishes (read-only). Any member of the publisher org may read them.
+     *
+     * @param appId - Registry name (an app id, or a pipe's `developerId.pipeId`).
+     * @returns The usage share and the subscription share, in percent.
+     */
+    getShares(appId: string): Promise<PublicationShares>;
+    /**
      * Creates a one-off Stripe Checkout session for a credit pack purchase
      * and returns the redirect URL.
      *
@@ -3820,12 +6356,162 @@ declare class BillingApi {
     createCreditCheckout(orgId: string, packId: string, returnUrl: string): Promise<{
         url: string;
     }>;
+    /**
+     * Starts a hosted Stripe Checkout session for a token top-up pack, named by
+     * its Stripe price id. Unlike {@link purchaseTopup} it needs no card on file
+     * and no subscription: the buyer pays in Checkout and is sent back to
+     * `returnUrl`; the tokens are credited when Stripe confirms the payment.
+     * Org admins only.
+     *
+     * @param orgId     - Organisation UUID that the tokens belong to.
+     * @param priceId   - Stripe price_* identifier of the top-up pack.
+     * @param returnUrl - Where Stripe sends the buyer after payment.
+     * @returns Object with the Stripe checkout URL.
+     */
+    createTopupCheckout(orgId: string, priceId: string, returnUrl: string): Promise<{
+        url: string;
+    }>;
+}
+declare class ConsentApi {
+    /** @param client - The parent RocketRideClient that owns this namespace. */
+    constructor(client: RocketRideClient);
+    /**
+     * An answer's arguments from a question: its subject, and each use the
+     * person may answer for that is not allowed yet, as the question listed it.
+     *
+     * @param question - The question a refusal carried.
+     * @returns The subject and the uses, for {@link answer}.
+     */
+    static answerFor(question: ConsentQuestion): ConsentAnswerParams;
+    /**
+     * Allows uses: each whose connection the person may change (their own; a
+     * team's or the workspace's as its admin), for this agent (`subject`) or
+     * for every agent of its publisher (`publisher`, platform nodes only). The
+     * others are refused, each named.
+     *
+     * @param params - The subject and the uses, as the question gave them, and the scope.
+     * @returns The grants written, one per owner, and the uses refused.
+     */
+    answer(params: ConsentAnswerParams): Promise<ConsentAnswerResult>;
+    /**
+     * Asks the admins: for each use whose connection is a team's or the
+     * workspace's that the person may not change, a request that waits in
+     * that level's admins' {@link list}. The others are refused, each named.
+     * Asking again for the same use refreshes the request that waits; a
+     * start asked again says it waits (`ConsentUse.requested`).
+     *
+     * @param params - The subject and the uses, as the question gave them.
+     * @returns The waiting requests written, one per owner, and the uses refused.
+     */
+    request(params: ConsentRequestParams): Promise<ConsentRequestResult>;
+    /**
+     * The grants the person may revoke (their own; a team's or the
+     * workspace's they administer) and the waiting requests they may answer.
+     *
+     * @returns Both, each the newest change first.
+     */
+    list(): Promise<ConsentListing>;
+    /**
+     * Revokes a grant. The live runs that rested on it end, in every server
+     * process (their listeners hear the run end with reason `consent revoked`),
+     * and the next start it covered asks again. A run another grant still
+     * covers goes on.
+     *
+     * @param id - The grant's id, from {@link list}.
+     * @returns The grant revoked, and `ended`: how many of its live runs the server process that took the revoke ended.
+     */
+    revoke(id: string): Promise<ConsentRevokeResult>;
+    /**
+     * Refuses a waiting request: it goes, and nothing is allowed. Nothing ran
+     * on a request, so no run ends.
+     *
+     * @param id - The request's id, from {@link list}.
+     */
+    refuse(id: string): Promise<void>;
+}
+declare class CredentialsApi {
+    /** @param client - The parent RocketRideClient that owns this namespace. */
+    constructor(client: RocketRideClient);
+    /**
+     * Reads who the person is to the Agent Connections screens.
+     *
+     * @returns The person, their home team, the teams they administer, the workspace and whether they administer it.
+     */
+    context(): Promise<ConnectionsContext>;
+    /**
+     * Lists the credential types a connection can be of.
+     *
+     * @returns Each type with its label, standard name, description and resolved fields, by label.
+     */
+    types(): Promise<CredentialTypeInfo[]>;
+    /**
+     * Asks for a credential's test. The server answers that testing is not
+     * available (`available` false) for every type: a node reaches its
+     * provider itself, with its connection's fields.
+     *
+     * @param credentialId - An active connection of one of the person's levels.
+     * @returns `ok` and `available` false and a message that testing is not available, with no provider verdict.
+     */
+    test(credentialId: string): Promise<CredentialTestResult>;
+    /**
+     * Adds a connection for the person, a team they administer or their org. A
+     * team connection needs `team.admin` on that team, an org connection an org admin.
+     * Its origin is its type's: the server takes none from the call.
+     *
+     * A team's or the organization's connection is shared with every member of
+     * that level, in any pipeline they run that names it. One of the person's
+     * own with the name of a team's or the organization's overrides it for them.
+     *
+     * @param params - The type, scope (and team), name, non-secret fields, secret fields and what it allows.
+     * @returns The new credential's summary; it never carries a secret.
+     */
+    create(params: CreateCredentialParams): Promise<CredentialSummary>;
+    /**
+     * Lists every connection the person can see, whatever its status: their own,
+     * their home team's, those of the teams they administer and the org's, with
+     * whether they may change each (`canEdit`) and whether it is the one its
+     * name finds for them (`used`).
+     *
+     * @param filter - Only this type, scope or status; each optional.
+     * @returns Their own first, then each team's, then the org's; none carries a secret.
+     */
+    list(filter?: CredentialListFilter): Promise<CredentialRecord[]>;
+    /**
+     * One credential the caller can see, as {@link list} shows it, with which
+     * secret fields it holds: `secretFieldsHeld` (names, sorted, never a
+     * value), or `heldUnknown` with `heldUnknownReason` when the server cannot
+     * say (a credential not active, or a saved secret that does not open),
+     * never both. One the caller cannot see is refused as an id no credential has.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     * @returns The credential; it never carries a secret.
+     */
+    get(credentialId: string): Promise<CredentialRecord>;
+    /**
+     * Changes a credential: renames it, seals new secret fields, changes its
+     * fields or what it allows, or enables or disables it. Their own needs no
+     * role, a team's `team.admin` on it, the org's an org admin; the server
+     * refuses any other with one message.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     * @param changes - What changes; at least one.
+     * @returns The credential as it now is; it never carries a secret.
+     */
+    update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord>;
+    /**
+     * Deletes a credential. A node's config that names it then finds the next
+     * one of that name: the home team's after the person's own, then the
+     * organization's. The same roles as {@link update}.
+     *
+     * @param credentialId - The credential's id, from {@link list}.
+     */
+    delete(credentialId: string): Promise<void>;
 }
 /**
  * Constructor shape of the `Sequelize` class, injected by the caller so the
  * RocketRide client never statically (runtime) imports the `sequelize`
  * package. `sequelize` transitively pulls in Node built-ins (`util`, `debug`)
- * that cannot be bundled for browser targets (dropper-ui, chat-ui, etc.).
+ * that cannot be bundled for browser targets (the platform apps, the shell).
  * Callers pass their own `import { Sequelize } from 'sequelize'` through.
  */
 export type SequelizeConstructor = new (options?: Options) => Sequelize;
@@ -3863,13 +6549,112 @@ export interface CreateSequelizeOptions {
  */
 export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize;
 /**
+ * One database transaction on a pipe of its own, from
+ * `client.database.transaction()`.
+ *
+ * `query` runs a statement inside it; `commit` or `rollback` ends it and
+ * closes the pipe; `close` closes the pipe without a commit, which rolls the
+ * transaction back. A failed statement leaves the transaction open, as the
+ * node does: roll back, or `ROLLBACK TO SAVEPOINT <name>` after a
+ * `SAVEPOINT <name>`, before sending more (on PostgreSQL the transaction stays
+ * aborted until then and commit is refused).
+ *
+ * A rollback undoes only what the database can roll back. Work a statement
+ * commits by itself (a COMMIT sent as SQL, DDL on MySQL and MariaDB) and
+ * writes to a table engine or database without transactions (MySQL's MyISAM,
+ * ClickHouse) stay committed: no rollback, close or reap undoes them, and a
+ * rollback still answers `ok: true`.
+ *
+ * The server reaps a pipe that receives no call for 60 seconds and rolls its
+ * transaction back. The SDK sends no keepalive: keep a transaction's
+ * statements together, and do not hold one open across a wait for a person.
+ * After a reap the next call on the transaction fails with the server's
+ * error, and nothing of it is committed but what no rollback undoes (above).
+ */
+export interface DatabaseTransaction {
+    /** Whether the transaction still takes statements (no commit, rollback or close yet). */
+    readonly isOpen: boolean;
+    /**
+     * Run one statement inside the transaction; options as `DatabaseApi.query` takes them, without `token`/`nodeId`.
+     * `params` is a positional array only (`[7]` for `$1`): only SQL nodes hold transactions, and they take no
+     * named values, so every overload types it as an array and an object passed without the types is refused
+     * before anything is sent. Named binds for graph (Cypher) nodes go through `DatabaseApi.query`.
+     */
+    query(options: {
+        sql: string;
+        params?: unknown[];
+        rowMode: "array";
+    }): Promise<{
+        rows: unknown[][];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    query(options: {
+        sql: string;
+        params?: unknown[];
+        rowMode?: "object";
+    }): Promise<{
+        rows: Record<string, unknown>[];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    query(options: {
+        sql: string;
+        params?: unknown[];
+        rowMode?: "object" | "array";
+    }): Promise<{
+        rows: unknown[][] | Record<string, unknown>[];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    /**
+     * Commit and close the pipe, whatever the commit answers. Rejects once the
+     * transaction has ended. A refusal carries the PipeException `code`
+     * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
+     * statement or insert batch ran in it, savepoint statements aside), so
+     * nothing of it can be in the database. Every other failure (any other
+     * refusal, the database failing the COMMIT, an answer that never came)
+     * leaves the outcome unknown: some or all of it may have been committed.
+     */
+    commit(): Promise<{
+        ok: boolean;
+    }>;
+    /**
+     * Roll back and close the pipe. Once the transaction has ended it never
+     * rejects, so a rollback in a `catch` never replaces the error it handles:
+     * `ok: true` only when it certainly ended without a commit (rolled back,
+     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * once the pipe has closed when another rollback or close is still under
+     * way; `ok: false` when it committed or when a commit's outcome is unknown
+     * (any other commit failure, or an answer that never came or has not come
+     * yet): the server may have applied it, so do not repeat its work then.
+     * `ok` speaks of the transaction's own end only: a rollback cannot undo work
+     * a statement committed by itself, or writes to a table engine or database
+     * without transactions (see {@link DatabaseTransaction}), and still answers
+     * `ok: true`.
+     */
+    rollback(): Promise<{
+        ok: boolean;
+    }>;
+    /** Close the pipe; a transaction not committed is rolled back by the server. Never rejects. */
+    close(): Promise<void>;
+}
+/**
  * Structural interface satisfied by `DatabaseApi` (and test doubles) for the
- * Sequelize pg-compatible shim.  Only the four methods the shim needs are
- * required, so the interface remains stable across future `DatabaseApi`
- * additions without forcing shim changes.
+ * Sequelize pg-compatible shim.  The shim runs statements with `query` and
+ * transactions with `transaction`, so the interface remains stable across
+ * future `DatabaseApi` additions without forcing shim changes.
+ *
+ * This shape is part of the frozen SDK contract: consumers implement it, so
+ * its requirements must never be strengthened. That is why `transaction` is
+ * optional (a double without it cannot open a transaction, and the shim says
+ * so) and why the session-id members `beginTransaction`, `commit` and
+ * `rollback` are still required although nothing calls them: on `DatabaseApi`
+ * they refuse. Drivers that need positional rows consume
+ * {@link DrizzleDatabaseLike} instead.
  */
 export interface DatabaseLike {
-    /** Execute a raw SQL statement. */
+    /** Execute a raw SQL statement: a standalone tool call, committed when it succeeds. */
     query(options: {
         token: string;
         sql: string;
@@ -3879,15 +6664,16 @@ export interface DatabaseLike {
     }): Promise<{
         rows: Record<string, unknown>[];
         affected_rows: number;
+        truncated?: boolean;
     }>;
-    /** Begin a database transaction. */
+    /** Removed: a session-id transaction. Required by the frozen contract only; `DatabaseApi` refuses it. */
     beginTransaction(options: {
         token: string;
         nodeId?: string;
     }): Promise<{
         session_id: string;
     }>;
-    /** Commit an open transaction. */
+    /** Removed: commit by session id. Required by the frozen contract only; `DatabaseApi` refuses it. */
     commit(options: {
         token: string;
         sessionId: string;
@@ -3895,7 +6681,7 @@ export interface DatabaseLike {
     }): Promise<{
         ok: boolean;
     }>;
-    /** Roll back an open transaction. */
+    /** Removed: roll back by session id. Required by the frozen contract only; `DatabaseApi` refuses it. */
     rollback(options: {
         token: string;
         sessionId: string;
@@ -3903,6 +6689,86 @@ export interface DatabaseLike {
     }): Promise<{
         ok: boolean;
     }>;
+    /** Begin a transaction on a pipe of its own, as `DatabaseApi.transaction` does. The shim needs it for `BEGIN`. */
+    transaction?(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<DatabaseTransaction>;
+}
+/**
+ * Structural interface satisfied by `DatabaseApi` (and test doubles),
+ * consumed by the Drizzle-over-pipes driver (`rocketride/drizzle`).  Extends
+ * the {@link DatabaseLike} transport with `rowMode: 'array'`, which Drizzle's
+ * positional result mappers require (dict rows would silently collapse
+ * duplicate column names in joins). Frozen like {@link DatabaseLike}, with
+ * the same optional `transaction` and the same refusing session-id members.
+ */
+export interface DrizzleDatabaseLike {
+    /** Execute a raw SQL statement. `rowMode: 'array'` returns positional rows. */
+    query(options: {
+        token: string;
+        sql: string;
+        nodeId?: string;
+        sessionId?: string;
+        params?: unknown[];
+        rowMode: "array";
+    }): Promise<{
+        rows: unknown[][];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    query(options: {
+        token: string;
+        sql: string;
+        nodeId?: string;
+        sessionId?: string;
+        params?: unknown[];
+        rowMode?: "object";
+    }): Promise<{
+        rows: Record<string, unknown>[];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    query(options: {
+        token: string;
+        sql: string;
+        nodeId?: string;
+        sessionId?: string;
+        params?: unknown[];
+        rowMode?: "object" | "array";
+    }): Promise<{
+        rows: unknown[][] | Record<string, unknown>[];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    /** Removed: a session-id transaction. Required by the frozen contract only; `DatabaseApi` refuses it. */
+    beginTransaction(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<{
+        session_id: string;
+    }>;
+    /** Removed: commit by session id. Required by the frozen contract only; `DatabaseApi` refuses it. */
+    commit(options: {
+        token: string;
+        sessionId: string;
+        nodeId?: string;
+    }): Promise<{
+        ok: boolean;
+    }>;
+    /** Removed: roll back by session id. Required by the frozen contract only; `DatabaseApi` refuses it. */
+    rollback(options: {
+        token: string;
+        sessionId: string;
+        nodeId?: string;
+    }): Promise<{
+        ok: boolean;
+    }>;
+    /** Begin a transaction on a pipe of its own, as `DatabaseApi.transaction` does. The driver needs it for `db.transaction()`. */
+    transaction?(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<DatabaseTransaction>;
 }
 /**
  * Underlying database engine a pipeline is connected to.
@@ -3928,18 +6794,29 @@ export declare class DatabaseApi {
     /**
      * Execute a raw SQL or Cypher statement against a database pipeline node.
      *
-     * Invokes the `execute` tool function on the target database node,
-     * bypassing LLM translation and SQL safety checks.
+     * Invokes the `execute` tool function on the target database node as a
+     * standalone tool call, bypassing LLM translation and SQL safety checks.
+     * The statement is committed when it succeeds and rolled back when it
+     * fails. To run statements inside one transaction, use `transaction()`.
      *
      * @param options.token - Pipeline token for authentication and resource access.
      * @param options.sql - Raw SQL or Cypher statement to execute.
      * @param options.nodeId - Target database node ID.  When empty the call
      *   broadcasts to all tool-lane nodes; the first database node handles it.
-     * @param options.sessionId - Optional transaction session ID returned by
-     *   `beginTransaction`.  When provided the statement runs within that session.
-     * @param options.params - Optional positional parameters bound to the statement
-     *   (e.g. `[1, 'foo']` for `$1`, `$2` placeholders).
-     * @returns Object with `rows` (array of row objects) and `affected_rows` (number).
+     * @param options.sessionId - Removed. Transactions no longer have a session
+     *   id: a non-empty value throws, naming `transaction()`. Kept in the
+     *   signature because the frozen contract requires it.
+     * @param options.params - Optional parameters bound to the statement: a
+     *   positional array for SQL nodes (e.g. `[1, 'foo']` for `$1`, `$2`), or an
+     *   object keyed by placeholder name for graph (Cypher) nodes (e.g.
+     *   `{ rows: [...] }` for `UNWIND $rows`). Graph nodes return row objects,
+     *   so named params pair with the default `rowMode: 'object'` only.
+     * @param options.rowMode - Row shape: `'object'` (default) returns rows as
+     *   objects keyed by column name; `'array'` returns positional arrays
+     *   (column order preserved, duplicate column names kept) — the shape ORM
+     *   drivers such as Drizzle require.
+     * @returns Object with `rows` (row objects, or positional arrays with `rowMode: 'array'`) and `affected_rows` (number); `graph_falkordb` adds `truncated: true` when it saved a write but cut its rows, at `max_execute_rows` or at the server's `RESULTSET_SIZE`.
+     * @throws Error if `token` or `sql` is empty, or a `sessionId` is given.
      */
     query(options: {
         token: string;
@@ -3947,36 +6824,95 @@ export declare class DatabaseApi {
         nodeId?: string;
         sessionId?: string;
         params?: unknown[];
+        rowMode: "array";
+    }): Promise<{
+        rows: unknown[][];
+        affected_rows: number;
+        truncated?: boolean;
+    }>;
+    query(options: {
+        token: string;
+        sql: string;
+        nodeId?: string;
+        sessionId?: string;
+        params?: unknown[] | Record<string, unknown>;
+        rowMode?: "object";
     }): Promise<{
         rows: Record<string, unknown>[];
         affected_rows: number;
+        truncated?: boolean;
+    }>;
+    query(options: {
+        token: string;
+        sql: string;
+        nodeId?: string;
+        sessionId?: string;
+        params?: unknown[];
+        rowMode?: "object" | "array";
+    }): Promise<{
+        rows: unknown[][] | Record<string, unknown>[];
+        affected_rows: number;
+        truncated?: boolean;
     }>;
     /**
-     * Begin a database transaction on a pipeline node.
+     * Begin a database transaction on a pipe of its own.
      *
-     * Returns a `session_id` that must be threaded through subsequent
-     * `query`, `commit`, and `rollback` calls to keep them within the
-     * same transaction.
+     * Opens a pipe on the control `token` names and sends `begin` on it; the
+     * transaction runs its statements on that pipe and closes it when it ends.
+     * A refused `begin` closes the pipe before the error is thrown.
      *
-     * @param options.token - Pipeline token for authentication and resource access.
-     * @param options.nodeId - Target database node ID.
-     * @returns Object containing the `session_id` string for the new transaction.
+     * Without `fn` it returns the begun {@link DatabaseTransaction}: end it with
+     * `commit()` or `rollback()`, and call `close()` in a `finally` so the pipe
+     * is released on every path. With `fn` it runs the callback with the
+     * transaction, commits when the callback resolves, rolls back when it
+     * rejects (a failing rollback never replaces the callback's error), and
+     * closes the pipe either way.
+     *
+     * @param options.token - Pipeline token (control id or address) for the pipe.
+     * @param options.nodeId - Target database node ID. When empty, `begin`
+     *   broadcasts to the pipe's tool-lane nodes and the first database node
+     *   takes it; the transaction's later calls go to the node that answered
+     *   (`begin` names it), so no other node with an `execute` tool runs a
+     *   statement outside the transaction. A server whose `begin` names no node
+     *   leaves them broadcast: pin it then when the pipeline has more than one
+     *   node with an `execute` tool.
+     * @param fn - Optional callback that runs inside the transaction.
+     * @returns The transaction, or the callback's result.
+     * @throws Error if `token` is empty; PipeException if the pipe cannot be opened or `begin` is refused.
      */
-    beginTransaction(options: {
+    transaction(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<DatabaseTransaction>;
+    transaction<T>(options: {
+        token: string;
+        nodeId?: string;
+    }, fn: (tx: DatabaseTransaction) => Promise<T>): Promise<T>;
+    /**
+     * Removed: a transaction is no longer a session id. Always rejects, naming
+     * `transaction()`, which returns the transaction itself. Kept because the
+     * frozen contract requires the member.
+     *
+     * @param _options - Ignored.
+     * @returns Never resolves.
+     * @throws Error always.
+     */
+    beginTransaction(_options: {
         token: string;
         nodeId?: string;
     }): Promise<{
         session_id: string;
     }>;
     /**
-     * Commit an open transaction session, making all its changes permanent.
+     * Removed: commit the transaction itself with `tx.commit()`. Always
+     * rejects: a session id names no transaction any more. Kept because the
+     * frozen contract requires the member.
      *
-     * @param options.token - Pipeline token for authentication and resource access.
-     * @param options.sessionId - Transaction session ID returned by `beginTransaction`.
-     * @param options.nodeId - Target database node ID.
-     * @returns Object with `ok: true` on success.
+     * @param _options - Ignored.
+     * @returns Never resolves.
+     * @throws Error always.
      */
-    commit(options: {
+    commit(_options: {
         token: string;
         sessionId: string;
         nodeId?: string;
@@ -3984,14 +6920,15 @@ export declare class DatabaseApi {
         ok: boolean;
     }>;
     /**
-     * Roll back an open transaction session, discarding all its changes.
+     * Removed: roll the transaction itself back with `tx.rollback()`. Always
+     * rejects: a session id names no transaction any more. Kept because the
+     * frozen contract requires the member.
      *
-     * @param options.token - Pipeline token for authentication and resource access.
-     * @param options.sessionId - Transaction session ID returned by `beginTransaction`.
-     * @param options.nodeId - Target database node ID.
-     * @returns Object with `ok: true` on success.
+     * @param _options - Ignored.
+     * @returns Never resolves.
+     * @throws Error always.
      */
-    rollback(options: {
+    rollback(_options: {
         token: string;
         sessionId: string;
         nodeId?: string;
@@ -4007,18 +6944,42 @@ export declare class DatabaseApi {
      * @param options.nodeId - Target database node ID.  When empty the call
      *   broadcasts to all tool-lane nodes; the first database node handles it.
      * @returns The dialect reported by the node.
-     * @throws If `token` is empty or the response is not a recognized dialect.
+     * @throws If `token` is empty or the response is not a recognized dialect. A node
+     *   that names a database this enum does not list (ArangoDB's `'arango'`, say) is
+     *   refused with a message that points to {@link DatabaseApi.dialectName}.
      */
     dialect(options: {
         token: string;
         nodeId?: string;
     }): Promise<DatabaseDialect>;
     /**
-     * Build a Sequelize ORM instance that transports its SQL over this RocketRide
-     * pipe (via `query`/`beginTransaction`/`commit`/`rollback`) instead of a TCP socket.
+     * The database a pipeline node reports, as the node names it.
      *
-     * Passes `this` as the `DatabaseLike` transport — TypeScript confirms structural
-     * compatibility at compile time.
+     * Invokes the same `dialect` tool function as {@link DatabaseApi.dialect}, but returns
+     * the node's identifier as a plain string rather than a member of `DatabaseDialect`:
+     * `'postgres'`, `'mysql'`, `'neo4j'`, `'arango'`, or whatever identifier a later
+     * database node reports. The type is a string so that a new database never needs
+     * the return type widened.
+     *
+     * @param options.token - Pipeline token for authentication and resource access.
+     * @param options.nodeId - Target database node ID.  When empty the call
+     *   broadcasts to all tool-lane nodes; the first database node handles it.
+     * @returns The identifier the node reported.
+     * @throws If `token` is empty, or the node answered no identifier (an empty or
+     *   non-string `dialect`, as from a node that is not a database).
+     */
+    dialectName(options: {
+        token: string;
+        nodeId?: string;
+    }): Promise<string>;
+    /**
+     * Build a Sequelize ORM instance that transports its SQL over this RocketRide
+     * pipe (via `query`, and `transaction` for a Sequelize transaction) instead of a TCP socket.
+     *
+     * @deprecated Prefer the Drizzle driver (`import { drizzle } from 'rocketride/drizzle'`),
+     * which has no Node built-in requirements and is browser-bundle safe. This surface is
+     * retained because it is part of the frozen SDK contract; it will be removed only with
+     * a coordinated major release.
      *
      * The `sequelize` package is a peer dependency, not a hard dependency: it pulls
      * in Node built-ins (`util`, `debug`) that cannot be bundled for browser targets.
@@ -4036,6 +6997,15 @@ export declare class DatabaseApi {
         nodeId?: string;
         sequelizeOptions?: import("sequelize").Options;
     }): import("sequelize").Sequelize;
+}
+/** The result of {@link scaffoldPipe}. */
+export interface CreatedPipe {
+    /** Workspace-relative POSIX path of the created folder. */
+    folder: string;
+    /** Workspace-relative POSIX path of the `.pipe` file. */
+    pipePath: string;
+    /** Workspace-relative POSIX paths of the files written. */
+    files: string[];
 }
 /** One verification check's outcome. */
 export interface AppVerifyCheck {
@@ -4059,7 +7029,7 @@ export interface AppVerifyReport {
 }
 /** The result of {@link createAppWorkspace}. */
 export interface CreatedApp {
-    /** The full app id (`<developerId>.<slug>`). */
+    /** The app id: the slug the manifest carries (the registry name is composed at deploy). */
     appId: string;
     /** Workspace-relative POSIX path of the created folder. */
     folder: string;
@@ -4104,9 +7074,11 @@ declare class DeployApi {
      * @param options.metadata - Optional metadata blob (e.g. projectId
      *   provenance, appRoot for workspace-relative app zips).
      * @param options.comment - "What changed" note kept in the registry.
-     * @param options.deployTo - Team id to deploy the new version to
+     * @param options.deployTo - The target to deploy the new version to (`'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@public'`)
      *   immediately (one-step add+deploy; pipes only).
      * @returns The artifact entry, plus the deployment when `deployTo` was given.
+     * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+     *   (JSON would carry it as `null`)
      */
     add(options: {
         kind?: "pipe" | "app" | "node";
@@ -4126,7 +7098,7 @@ declare class DeployApi {
      * Verify → pack → send: the pack applies the canonical rules
      * (workspace-rooted zip layout, `appManifest.include` honored,
      * hierarchical gitignore filtering with the hard baseline
-     * node_modules/dist/.git, symlink containment, 50MB zipped / 512MB
+     * node_modules/dist/.git, symlink containment, 50MB zipped / 100MB
      * uncompressed caps) and every step can narrate through `onProgress`.
      * Deploying never activates anything — bind an audience with
      * `publishApp` afterwards. Run `verifyApp` first for a no-side-effect
@@ -4139,8 +7111,10 @@ declare class DeployApi {
      *   (default: `process.cwd()`).
      * @param options.comment - "What changed" note kept in the registry.
      * @param options.metadata - Extra metadata merged over the packed
-     *   defaults (e.g. projectId provenance); `appRoot` is always set from
-     *   the pack.
+     *   defaults; `appRoot` is always set from the pack, and `projectId`
+     *   provenance defaults to the working copy's appManifest projectId.
+     *   Deploying never writes it — the id is stamped at creation and by
+     *   the editor, so CI and read-only checkouts deploy unchanged.
      * @param options.onProgress - Receives one line per pack step (include
      *   checks, per-file adds, totals) for hosts that surface progress.
      * @returns The artifact entry for the new version.
@@ -4152,26 +7126,58 @@ declare class DeployApi {
         onProgress?: (line: string) => void;
     }): Promise<PublishResult>;
     /**
+     * Packs one pipeline and deploys it as the next immutable registry
+     * version — the call behind the DEPLOY card and the CLI's
+     * `deploy add <pipe>` (Node.js only; plan §9).
+     *
+     * The pipe rides as the artifact; the zip beside it carries the pipe at
+     * its root plus the readme and icon its `store` block declares and every
+     * file the README references, laid out relative to the pipe file's
+     * directory. A pipe without a `store` block is packed with the default
+     * block added (its `readme` kept only when README.md sits beside the
+     * pipe); the file on disk is left as it is. A declared or referenced file
+     * that is missing, or that resolves outside the pipe's directory, is
+     * refused by name before any call; `deploy.add({ kind: 'pipe', pipeline })`
+     * stays the raw door for a pipeline dict.
+     *
+     * @param pipePath - The `.pipe` file.
+     * @param options.comment - "What changed" note kept in the registry.
+     * @param options.deployTo - The target to deploy the new version to (`'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@public'`)
+     *   immediately (one-step add+deploy).
+     * @returns The artifact entry, plus the deployment when `deployTo` was given.
+     */
+    addPipe(pipePath: string, options?: {
+        comment?: string;
+        deployTo?: string;
+    }): Promise<PublishResult>;
+    /**
      * Scaffolds a new app in the workspace — the programmatic twin of the
      * App Builder's New App wizard, rendering the identical templates
-     * (Node.js only). Writes `./apps/<slug>`, ensures the pnpm workspace
+     * (Node.js only). Writes `./apps/<slug>-ui`, ensures the pnpm workspace
      * file and ignore hygiene, vendors the connected server's shell +
      * client packages, and runs the workspace install. Scaffolding only —
      * nothing is deployed; the normal lifecycle (edit → `verifyApp` →
      * `addApp` → `publishApp`) follows.
      *
      * @param slug - The app-name slug (lowercase; digits/-/_ after the
-     *   first character). The id becomes `<developerId>.<slug>`.
-     * @param options - Template, display name, developer id (default
-     *   'local'), frame options, install toggle, `onProgress`, and
+     *   first character). The files carry the slug alone; the organization
+     *   that deploys the app attaches its developer id, so the registry
+     *   name becomes `<developerId>.<slug>` at deploy.
+     * @param options - Template, display name,
+     *   frame options, install toggle, `onProgress`, and
      *   `workspaceRoot` (default `process.cwd()`). The server base URL for
-     *   vendoring defaults to this client's own connection.
+     *   vendoring defaults to this client's own connection. `developerId`
+     *   is deprecated and ignored: it was the namespace an SDK 1.x caller
+     *   typed, and the namespace now comes from the organization that
+     *   deploys the app. The option stays so that code written for 1.x
+     *   compiles and runs.
      * @returns The created app's identity and a report of what ran.
      */
     createApp(slug: string, options?: {
         workspaceRoot?: string;
         template?: "Blank" | "Dashboard";
         displayName?: string;
+        /** @deprecated Ignored. The organization that deploys the app attaches its developer id. */
         developerId?: string;
         sidebar?: boolean;
         statusFooter?: boolean;
@@ -4180,6 +7186,29 @@ declare class DeployApi {
         serverBaseUrl?: string;
         onProgress?: (line: string) => void;
     }): Promise<CreatedApp>;
+    /**
+     * Scaffolds a new pipeline in the workspace — the programmatic twin of
+     * `rocketride pipe new` and `createApp`'s pipeline counterpart (Node.js
+     * only). Writes `<dir>/<pipeId>/<pipeId>.pipe` carrying the default
+     * `store` block, a `README.md` stub and an empty `assets/` directory; no
+     * icon file is written. Scaffolding only — nothing is deployed; the
+     * normal lifecycle (edit → `addPipe` → publish) follows.
+     *
+     * @param pipeId - The pipeline id: one dot-free segment of letters,
+     *   digits, `_` or `-`. The file carries the id alone; the organization
+     *   that deploys the pipe attaches its developer id.
+     * @param options.workspaceRoot - The workspace folder (default
+     *   `process.cwd()`).
+     * @param options.name - Display name (default, and when empty: the id).
+     * @param options.dir - The pipelines directory, workspace-relative
+     *   (default `pipelines`).
+     * @returns The created folder, pipe path and files, workspace-relative.
+     */
+    createPipe(pipeId: string, options?: {
+        workspaceRoot?: string;
+        name?: string;
+        dir?: string;
+    }): Promise<CreatedPipe>;
     /**
      * Pre-checks everything `addApp` needs, WITHOUT deploying (Node.js
      * only, purely local — no server call). Verifies the manifest shape and
@@ -4199,25 +7228,58 @@ declare class DeployApi {
         workspaceRoot?: string;
     }): Promise<AppVerifyReport>;
     /**
-     * Points a team at a published version.
+     * Points an audience at a published version.
      *
      * Promotion (Staging → Production) and rollback (v3 → v2) are both this
-     * call — the team's pointer moves, nothing else changes. The team is
-     * always explicit; requires `task.control` on it.
+     * call — the audience's pointer moves, nothing else changes. The audience
+     * is always explicit: a team (requires `task.control` on it), `'@me'`
+     * (your own space), or `'@public'` (the store: on a server that reviews,
+     * only an approved `'ready'` version; your organization needs a developer
+     * id). When its schedules or a run-now fire a pointer, the run is billed
+     * by its rung (plan 8.3): an `'@me'` pointer to your development team as
+     * stamped when you published it; a team's to that team; an `'@public'`
+     * (or `'@org'`) one to the organization, with no ledger team.
      *
      * @param projectId - The project whose artifact to deploy.
-     * @param version - The registry version to point the team at.
-     * @param teamId - The target team (the environment).
+     * @param version - The registry version to point the audience at.
+     * @param teamId - The target (plan 2.5): `'@me'`, `'@<team>'` (a team by name), `'=team/<tid>'` (or a row's
+     *   `teamId`, its audience, passed back unchanged) or `'@public'`; a bare team id is refused.
      * @returns The updated deployment record, registry-joined.
      */
     deploy(projectId: string, version: number, teamId: string): Promise<Deployment>;
     /**
+     * The check before a publish: what publishing to `target` would answer of the connections, changing
+     * nothing. The answer is the publish's own: `uses`, what the version uses, and `unavailable`, the entries
+     * of `uses` no connection at the target's levels provides, each with its `reason`.
+     *
+     * Asked of a pipeline version (`{ projectId, version }`, as {@link deploy} publishes it), of a pipeline
+     * not yet a version (`{ pipeline }`, its body, as {@link add} with `deployTo` would record it), or of an
+     * app version (`{ appId, version }`, as `publishApp` publishes it). A caller who could not publish there
+     * is refused as that publish refuses them.
+     *
+     * @param target - The audience: `'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@org'` or `'@public'`.
+     * @param of - The version or the pipeline body asked about.
+     * @returns `{ uses, unavailable }`: no `unavailable` when the server could not check; neither for a
+     *   version that records nothing.
+     * @throws Error naming the path of a `NaN` or `Infinity` in `of.pipeline`, before anything is sent
+     */
+    uses(target: string, of: {
+        projectId: string;
+        version: number;
+    } | {
+        pipeline: PipelineConfig;
+    } | {
+        appId: string;
+        version: number;
+    }): Promise<PublicationUses>;
+    /**
      * Deployments visible to the caller, as the standard list envelope.
      *
      * @param params - Optional team scope + list-API params.
-     * @param params.teamId - Restrict to one team; omitted = the visibility
-     *   model: the caller's member teams plus their own personal space, and
-     *   the whole org for an org admin.
+     * @param params.teamId - Restrict to one team, `'@me'` or `'@public'`;
+     *   omitted = the visibility model: the caller's member teams, their own
+     *   personal space and the organization's store rows (`teamId: '@public'`),
+     *   and the whole org for an org admin.
      * @returns `{rows, total, page, pageSize}` of {@link Deployment} rows.
      */
     list(params?: DeployListParams & {
@@ -4243,18 +7305,25 @@ declare class DeployApi {
     /**
      * Starts one deployed source NOW (manual trigger).
      *
-     * The same trusted team dispatch the scheduler uses — the run executes
-     * as the team and carries NO human identity; billing attributes to the
-     * org and team, and who fired it is recorded only in the deployment's
-     * audit history. The deployment must be enabled.
+     * The same trusted dispatch the scheduler uses — the run has no CALLER:
+     * who fired it is recorded only in the deployment's audit history, never
+     * as the run's identity. Its owner and ledger follow the rung it runs on
+     * (plan 8.3): a team publication is that team's (billed to it, no ledger
+     * user); an `@org` or `@public` one is the org's, with no ledger team and
+     * no user; an `@me` one is the publisher's, who is its ledger user, billed
+     * to the team stamped when it was published. The deployment must be
+     * enabled.
      *
      * @param projectId - The deployed project.
      * @param sourceId - The pipeline source to fire.
      * @param teamId - The team whose deployment to run.
-     * @returns The started run's token and the version that ran.
+     * @returns The started run's `token` (the control id: opaque, transient,
+     *          valid for the life of the control; never persist it), its
+     *          `address` beside it, and the version that ran.
      */
     run(projectId: string, sourceId: string, teamId: string): Promise<{
         token?: string;
+        address?: string;
         version?: number;
     }>;
     /**
@@ -4288,6 +7357,36 @@ declare class DeployApi {
         teamId?: string;
     }): Promise<DeployListEnvelope<DeployHistoryEntry>>;
     /**
+     * A deployment's failure record, newest first, as the standard list
+     * envelope: why its shared engine failed to start, stopped unexpectedly
+     * or exited with an error, or why its schedule was refused.
+     *
+     * Each row is a history row (action `engine_failed`) with its record in
+     * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
+     * start the publishing side started, or the server's own refusal of a
+     * scheduled run) or `startedBy` (in its place, on a failed start a caller
+     * outside the publishing team started), `audience`, `source` and
+     * `repeated`. A crash or an error exit carries neither `text` nor
+     * `startedBy`. `history` shows the same rows without `data`.
+     *
+     * A version's rows are readable by an org admin. Any other caller needs
+     * `task.monitor` on at least one team, and then reads a version it
+     * published itself, or every version of a deployment that someone else
+     * pointed (a deploy or a rollback) at a team it monitors; a pointer the
+     * caller set does not count. With `version`, a caller who may not read
+     * it is answered as for a version that does not exist; without it, the
+     * rows are those of every version the caller may read.
+     *
+     * @param projectId - The project whose failures to read.
+     * @param params - Optional version + list-API params (`filters.at__gte`
+     *   / `at__lte` take epoch seconds).
+     * @param params.version - Restrict to one registry version.
+     * @returns `{rows, total, page, pageSize}` of {@link DeployFailure} rows.
+     */
+    failures(projectId: string, params?: DeployListParams & {
+        version?: number;
+    }): Promise<DeployListEnvelope<DeployFailure>>;
+    /**
      * Disables one team's deployment — the kill switch: NOTHING runs
      * (schedules stop firing and manual runs are refused) until it is
      * enabled again.
@@ -4318,7 +7417,28 @@ declare class DeployApi {
      */
     remove(projectId: string, teamId: string): Promise<Deployment>;
     /**
-     * Sets (or clears) one source's schedule on a team deployment.
+     * Deletes one deployed version from the server (apps and pipes alike).
+     *
+     * Allowed only while nothing points at the version: refused with a clear
+     * message when any rung pins it (unpublish it first), when it is in the
+     * review queue (withdraw it first), or while its build is queued or
+     * running. What goes is ALL of the version's server storage (the registry
+     * JSON, its content dir, its registry entry); the history keeps the
+     * deploy line and gains a delete line, and the version number is never
+     * reused. {@link versions} rows carry `deletable`: whether this call
+     * would succeed right now.
+     *
+     * @param projectId - The project (a pipe's short id, or an app id).
+     * @param version - The registry version to delete.
+     * @returns What was removed (`{ projectId, version, kind, sha256, deleted, orgId }`).
+     */
+    delete(projectId: string, version: number): Promise<DeployDeleteResult>;
+    /**
+     * Sets (or clears) one source's schedule on a deployment: a team's,
+     * `'@me'`, `'@org'` or `'@public'` — any publication of the pipe can run
+     * on a schedule. Attribution follows the rung, as for `run()`: a team's
+     * schedule bills that team, an `@org` or `@public` one is the org's with
+     * no ledger team, an `@me` one bills the team stamped when it was published.
      *
      * The paused flag is untouched — editing cron/ttl preserves it (a new
      * schedule starts unpaused); {@link pauseSchedule}/{@link resumeSchedule}
@@ -4328,7 +7448,7 @@ declare class DeployApi {
      * @param sourceId - The pipeline source the schedule fires.
      * @param schedule - 5-field cron expression; `null` or `'manual'` clears
      *   the schedule.
-     * @param teamId - The team whose deployment to schedule.
+     * @param teamId - The deployment to schedule: a target as for `deploy()` (a row's `teamId` passed back unchanged).
      * @param options - Optional schedule options.
      * @param options.ttl - Run window in seconds ('fixed window'); omitted
      *   runs each task until the pipeline finishes.
@@ -4354,7 +7474,7 @@ declare class DeployApi {
      * @returns The updated deployment record.
      */
     setSourceConfig(projectId: string, sourceId: string, teamId: string, options?: {
-        traceLevel?: "none" | "metadata" | "summary" | "full" | null;
+        traceLevel?: PipelineTraceLevel | null;
         debugOut?: boolean;
     }): Promise<Deployment>;
     /**
@@ -4394,6 +7514,102 @@ declare class DeployApi {
  *
  * Create via {@link LogApi.openEventStream}; dispose with
  * {@link closeEventStream}.
+ *
+ * OWNERSHIP: ONE generation, and the last transport call wins.
+ *
+ * The transport calls are `seek(pos)`, `show(pos)`, `play(pos)`, `play()`
+ * (positionless: a resume), `pause()` and `closeEventStream()`. Each takes
+ * the session's one generation the moment it is called (`take()`).
+ * Whatever an earlier call still has in flight compares its own generation
+ * after every await and stops when it is no longer the newest, so a server
+ * answer that arrives late never positions, snapshots, starts or re-pins
+ * anything. The `get*()` reads and `ingestLive()` take nothing.
+ *
+ * What each call does at once, before its first await:
+ *
+ * | call         | the position                | the delivery under way                         |
+ * |--------------|-----------------------------|------------------------------------------------|
+ * | `seek(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `show(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `play(pos)`  | unchanged until it is read  | stopped; arrivals are kept                     |
+ * | `play()`     | kept, watermark included    | restarted: ONE loop, the new callback and speed|
+ * | `pause()`    | frozen where it is, unpinned| stopped                                        |
+ * | close        | (the session is unusable)   | stopped                                        |
+ *
+ * and then, only if it is still the newest call: `seek` commits the
+ * position and delivers nothing (the next `play()`/`show()` does);
+ * `show` commits the position, sends its ONE snapshot and starts
+ * delivering, going live where the recording ends; `play(pos)` commits
+ * the position and starts delivering, pausing where a finished recording
+ * ends.
+ *
+ * What a call still in flight does when a later call lands on it. The
+ * later call is the column; every cell is pinned by a test in
+ * `tests/log-stream-show.test.ts`:
+ *
+ * | in flight                                | `seek` / `show` / `play(pos)` | `play()`                  | `pause()`              | close     |
+ * |------------------------------------------|-------------------------------|---------------------------|------------------------|-----------|
+ * | a positioning read (seek, show, play(pos))| commits nothing; a show or play(pos) then never starts | commits nothing: the position stays where the resume found it | commits nothing: the position stays frozen | commits nothing |
+ * | a show positioned (before or inside its snapshot handler) | delivers no event | delivers no event | delivers no event | delivers no event |
+ * | a show's retry (server unreachable)      | cancelled                     | cancelled                 | cancelled              | cancelled |
+ * | a delivery (the history loop, live arrivals, a read's retry) | stopped at once; arrivals are kept and belong to the call that starts the next delivery | restarted with the new callback | stopped | stopped |
+ *
+ * A `seek` and a `play(pos)` have no window of their own after the
+ * position: a seek ends when it commits, and a play(pos) starts delivering
+ * in the same step.
+ *
+ * A read that fails is not a replacement: a show's positioning is tried
+ * again with the generation it took, and a delivery read is made again
+ * from the delivered watermark, each every second until it succeeds or a
+ * later call takes the transport.
+ *
+ * LIVE ARRIVALS: an arrival is delivered directly ONLY when the delivery
+ * loop has nothing left to deliver.
+ *
+ * Every arrival goes into the live bucket first. The delivery loop walks
+ * the recording in the CATALOG's order, from the segment that holds the
+ * next seq, and reaches the bucket LAST. Only when that walk has run out
+ * does the loop hand over (`direct`), and from then on an arrival that is
+ * the very next seq goes straight to the callback. Until then an arrival
+ * waits its turn in the bucket, whatever the loop is doing: not started (a
+ * `play()` whose loop has made no read yet), reading (a positioning read,
+ * the history walk), pacing (timed playback), or waiting to make a failed
+ * read again. Delivered at once it would move the watermark past events
+ * the disk holds and the loop has not delivered yet, and those would never
+ * be delivered. Every transport call ends the direct state together with
+ * the delivery it stops (`take()`), so the next loop starts with its own
+ * walk to finish.
+ *
+ * DISK FIRST: the disk is the record, the wire a faster copy of part of it.
+ *
+ * The server records every event before it sends it, and records more than
+ * it sends (the run-begin and run-end markers; whatever was sent while this
+ * connection was down). So the wire alone cannot be trusted to be complete:
+ *
+ * - in the direct state an arrival is delivered only when it is the very
+ *   next seq. A gap sends the stream back to the delivery loop, which reads
+ *   the disk up to that arrival, delivers what it finds, then the arrival;
+ * - a connection that comes back does the same without waiting for an
+ *   arrival to reveal the gap (none may come: the run may have ended);
+ * - the loop itself delivers a bucket event across a gap only when the
+ *   catalog and the last segment were read AFTER that event arrived: a
+ *   read asked later holds everything recorded before it. It judges that
+ *   on the catalog its own walk used, never on one stored meanwhile;
+ * - a run's end is followed by one more read of the disk a moment later:
+ *   the run-end marker is recorded after the last event sent, so no
+ *   arrival would ever reveal it.
+ *
+ * A gap the disk does not fill either (a seq the server gave an event it
+ * sent to no one) is then crossed. The disk reads a gap asks for are paced
+ * wherever the loop makes them (`CATCH_UP_MS`), so a wire that skips seqs
+ * constantly costs a read per interval; arrivals wait in the bucket
+ * meanwhile and nothing is lost. A stream that is live keeps its playback
+ * clock at now through a catch-up, so a paced playback (speed above 0)
+ * never holds a live event back by the time it sat idle.
+ *
+ * A CALLBACK THAT FAILS does not stop the stream: the failure is reported
+ * through the client's debug channel (`debugMessage`) and delivery goes on
+ * with the next event.
  */
 export declare class LogEventStream {
     /** @param client - Owning client. @param stream - Identity tuple. */
@@ -4407,6 +7623,11 @@ export declare class LogEventStream {
     /**
      * Position the session. Subsequent `get*()` calls answer as of this
      * position; `play()` continues from it.
+     *
+     * A seek only positions: it stops the current delivery at once (events
+     * that arrive meanwhile are kept), and nothing is delivered until the
+     * next `play()` or `show()`. A later transport call supersedes a seek
+     * still reading: it then positions nothing (see OWNERSHIP).
      *
      * @param pos - Epoch seconds, or 'live' to pin to now.
      */
@@ -4463,17 +7684,64 @@ export declare class LogEventStream {
      * @param cb - Receives `{ event }` items.
      */
     play(pos: LogPosition | undefined, speed: number, cb: LogPlayCallback): Promise<void>;
-    /** Freeze the position (unpins live; a later play resumes from here). */
+    /**
+     * Show this time, and play forward: the whole protocol in one call.
+     *
+     * Positions the session at `pos`, delivers ONE snapshot of the state there
+     * (`{ snapshot }`), then every later event (`{ event }`) in order, paced by
+     * `speed`, rolling into live when it catches the wall clock. It works
+     * whether or not a log exists at the position:
+     *
+     * - a stream that has never logged, or a position before its first run,
+     *   gives a snapshot with a null status and then the first run's events
+     *   when one starts;
+     * - a position between two runs gives the state the earlier run ended
+     *   in, then the next run's events when the playback clock reaches them;
+     * - where `play()` pauses at the end of a completed recording, a shown
+     *   stream goes live there, and the next run is delivered as it starts;
+     * - a server that cannot be reached yet is tried again every second,
+     *   and the snapshot arrives once it answers. Nothing is delivered
+     *   before the snapshot, and live events that arrive meanwhile are kept
+     *   and delivered after it, in order;
+     * - a read that fails AFTER the snapshot (the connection dropped) is
+     *   made again every second from the last event delivered: delivery
+     *   resumes there, with no second snapshot.
+     *
+     * Any later transport call (`seek()`, `show()`, `play()`, `pause()`,
+     * `closeEventStream()`) replaces this one: nothing of it reaches its
+     * callback afterwards (see OWNERSHIP).
+     *
+     * @param pos - Epoch seconds, or 'live' for now.
+     * @param speed - 0 = as fast as possible; 0.25/1/10 = time-scaled.
+     * @param cb - Receives one `{ snapshot }`, then `{ event }` items.
+     * @returns When the position was reached and delivery started, or the first attempt failed and a retry is pending.
+     */
+    show(pos: LogPosition, speed: number, cb: LogShowCallback): Promise<void>;
+    /**
+     * Freeze the position (unpins live; a later play resumes from here).
+     *
+     * Frozen means frozen: a show, play or seek still reaching a position
+     * when the pause lands is superseded, so its late answer never moves
+     * the position afterwards (nor starts delivery, nor re-pins to live);
+     * a show's pending retry and a delivery read's retry are dropped too.
+     */
     pause(): void;
     /**
-     * Feed one live event from the host's subscription. While pinned and
-     * playing, it is delivered to the callback immediately (arrival paces
-     * live delivery); otherwise it is retained for later catch-up.
+     * Feed one live event from the host's subscription. It is delivered to
+     * the callback immediately only when the delivery loop has nothing left
+     * to deliver AND it is the very next event (arrival then paces live
+     * delivery); otherwise it is retained and the loop delivers it in its
+     * turn (see LIVE ARRIVALS and DISK FIRST).
+     *
+     * A host's feed is the stream's own, so a body need not name the stream;
+     * but a stamp it does carry must agree with it (its project, source, run
+     * kind, audience, version): an event of another continuum is refused
+     * here as it is on the client's own feed.
      *
      * @param msg - A stamped event message from the live feed.
      */
     ingestLive(msg: LogEvent): void;
-    /** Dispose the session (stops playback, clears caches). */
+    /** Dispose the session (stops playback, clears caches). A second call does nothing. */
     closeEventStream(): void;
 }
 declare class LogApi {
@@ -4502,6 +7770,20 @@ declare class LogApi {
      * @returns Chapters, activity spans, and stream timeline metadata.
      */
     chapters(stream: LogStreamRef): Promise<LogChaptersResult>;
+    /**
+     * Lists the continua of one source in each scope you may read, each with its chapters.
+     *
+     * Covers your own dev stream, your own @me deploy stream, the deploy
+     * stream of each team you can monitor, and the organization's for an org
+     * admin. A pinned version's run (`:<version>`) logs into a continuum of
+     * its own: each scope lists its published version's continuum first,
+     * then each pinned version's, ascending, carrying `version` (pass it back
+     * on the stream reference to open that one). Never-logged streams are absent.
+     *
+     * @param identity - Source identity (projectId + source); the scopes come from your permissions.
+     * @returns One entry per readable stream: the `chapters()` body tagged with `teamId`, `teamName`, `runKind`, `ownerKind` and `owner`, and `version` on a pinned version's.
+     */
+    streams(identity: LogStreamIdentity): Promise<LogStreamsResult>;
     /**
      * Reads a seq/time range of events from the continuum, paged.
      *
@@ -4562,6 +7844,12 @@ declare class LogApi {
  * 3. Call write() multiple times with data chunks
  * 4. Call close() to finalize and get results
  *
+ * A request runs until the pipeline answers: neither the SDK nor the server
+ * adds a deadline of its own (a `requestTimeout` configured on the client still
+ * applies, as the caller's own bound). To stop one, call cancel() from another
+ * task; the write in flight then rejects with code `TASK_CANCELLED` at the next
+ * node boundary and close() still runs.
+ *
  * @example
  * ```typescript
  * const pipe = await client.pipe(token, { filename: 'data.json' }, 'application/json');
@@ -4575,14 +7863,25 @@ export declare class DataPipe {
      * Creates a new DataPipe instance.
      *
      * @param client - The RocketRideClient instance managing this pipe
-     * @param token - Task token for the pipeline receiving the data
+     * @param token - The control id (a `use()`/`submit()` result's `token`) of the control receiving the data, or an
+     *                address the open resolves (its answer's control id then names the pipe on every later frame)
      * @param objinfo - Metadata about the object being sent (e.g., filename, size)
      * @param mimeType - MIME type of the data being sent (default: 'application/octet-stream')
      * @param provider - Optional provider name for the data source
      * @param onSSE - Optional async callback invoked for each SSE event emitted by
      *                the pipeline node for this specific pipe
+     * @param team - Retired: pass `undefined`. A rooted address in `token` names the rung
+     *               (`@<team>/...`, `=team/<tid>/...`); any value throws
+     * @param params - Per-call parameter values by public name; they ride the open,
+     *                 the one door every per-call value enters by
+     * @param pipelineTraceLevel - The trace level of this pipe's transaction (open,
+     *                 writes, close): 'none' | 'metadata' | 'summary' | 'full'. It rides
+     *                 the open and the engine binds the pipe at it, so the request's flow
+     *                 events follow it even on an engine shared by every caller of a
+     *                 published pipeline. Omitted, the control's own level applies.
+     * @throws Error if `team` is passed (the per-call team option is retired)
      */
-    constructor(client: RocketRideClient, token: string, objinfo?: Record<string, unknown>, mimeType?: string, provider?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>);
+    constructor(client: RocketRideClient, token: string, objinfo?: Record<string, unknown>, mimeType?: string, provider?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, pipelineTraceLevel?: PipelineTraceLevel);
     /**
      * Check if the pipe is currently open for writing.
      *
@@ -4598,6 +7897,15 @@ export declare class DataPipe {
      * @returns The server-assigned pipe ID, or undefined if not yet opened
      */
     get pipeId(): number | undefined;
+    /**
+     * The request tree this pipe started, as the wire names it (`nodeId.engineId.n`).
+     *
+     * Never reused: every event of this request (flow, SSE) carries it. Opaque
+     * to callers.
+     *
+     * @returns The wire traceId, or undefined before open()
+     */
+    get traceId(): string | undefined;
     /**
      * Open the pipe for data transmission.
      *
@@ -4622,14 +7930,102 @@ export declare class DataPipe {
      */
     write(buffer: Uint8Array): Promise<void>;
     /**
+     * Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
+     *
+     * The buffer goes out in frames of `STREAM_CHUNK` bytes. `STREAM_WINDOW` of
+     * them travel as `rrext_write_stream` events, which have no response; the
+     * next is an ordinary acknowledged `write`; and so on, the last frame always
+     * a `write`. Every frame names its place in the pipe's stream (`streamSeq`),
+     * so the task puts them in order whatever order they arrive in. A `write` is
+     * answered once every frame before it has reached the pipeline, with the
+     * first error any of them hit. The last `write` says the streamed write ends
+     * with it (`streamEnd`): a lane that takes one value per write (JSON, a
+     * question) gets the buffer as one value then, so each call is one write to
+     * the pipeline and keeps its place among the pipe's other writes.
+     *
+     * The sender does not stop at a window's edge: it sends the `write` and goes
+     * on with the next window, and waits only while `STREAM_ACKS_OUTSTANDING`
+     * writes are unanswered. Every acknowledgement is in before this resolves.
+     *
+     * Only for a server that names `FEATURE_STREAM` in its `serverFeatures`.
+     *
+     * One write of a pipe runs at a time: a call made while another write of the
+     * pipe is still out starts when that one has settled, so two streamed writes
+     * never mix their frames.
+     *
+     * A stream that does not finish (a refused frame, a timeout) leaves frames
+     * that are part of an object, not the object. The server finishes no such
+     * object: a `close()` on a streamed write it did not take whole fails. The
+     * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
+     * of the cancel is ignored.
+     *
+     * @param buffer - Data to send, must be a Uint8Array
+     * @throws Error if the pipe is not opened or buffer is invalid
+     * @throws PipeException if the server reports a write failure, for any frame
+     */
+    writeStreamed(buffer: Uint8Array): Promise<void>;
+    /**
+     * Cancel the request this pipe is running.
+     *
+     * Sets a flag on the pipe inside the engine. The write (or tool call) in flight
+     * fails at the next node boundary with a PipeException whose `code` is
+     * `TASK_CANCELLED`; a node in the middle of its own work finishes that step
+     * first. The pipe stays open: call close() afterwards to release it. After an
+     * accepted cancel, close() finishes nothing (what the pipe still held is
+     * dropped, and no node's close-time work completes the object) and rejects
+     * with a PipeException whose `code` is `TASK_CANCELLED`. A cancel is accepted
+     * until the engine's close pass begins: while close() frames the end of the
+     * object and while the nodes' flush pass runs (where a text body is worked on,
+     * and the nodes finish their output), it still lands. A cancel sent once the
+     * close pass has begun is refused with a PipeException saying it is too late,
+     * because a node may already have committed the object, and close() then
+     * returns the object's result as usual. Work a node finished before the cancel
+     * landed is not undone.
+     * Cancelling a pipe with nothing in flight makes its next write fail at once. This is how a caller stops a request:
+     * neither the SDK nor the server adds a deadline of its own (a `requestTimeout`
+     * configured on the client still applies, as the caller's own bound).
+     * Cancellation is cooperative: a node in the middle of its step finishes it
+     * first, and a cancel that arrives while the LAST node runs lets that write
+     * complete.
+     *
+     * @throws Error if the pipe is not open
+     * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
+     *
+     * @example
+     * ```typescript
+     * const timer = setTimeout(() => {
+     *   pipe.cancel().catch((err) => console.warn('cancel refused', err));
+     * }, 60_000);
+     * try {
+     *   await pipe.write(data);
+     * } finally {
+     *   clearTimeout(timer);
+     *   await pipe.close();
+     * }
+     * ```
+     */
+    cancel(): Promise<void>;
+    /**
      * Close the pipe and get the processing results.
      *
      * Finalizes the data stream and signals the server that no more data will be sent.
-     * The server processes any buffered data and returns the final result. After closing,
-     * the pipe cannot be reopened or written to again.
+     * The server processes any buffered data and returns the final result. After an
+     * accepted cancel(), close() rejects with PipeException code `TASK_CANCELLED`
+     * instead of returning a result; it still releases the pipe. After closing, the pipe
+     * cannot be reopened or written to again.
+     *
+     * The close takes its turn among the pipe's writes: called while a write of the
+     * pipe is still out (one not awaited, or one of a `Promise.all`), it is sent once
+     * that write has settled, so it never reaches the server ahead of the write's
+     * data. It waits for as long as the write does; cancel() is how a caller ends a
+     * write that does not return. When that write failed, the close is still sent,
+     * to release the pipe, and answers as the server left the object: a streamed
+     * write that did not finish has cancelled the pipe's request, so the close
+     * rejects with PipeException code `TASK_CANCELLED`; the write's own error goes
+     * to whoever awaits the write.
      *
      * @returns The processing result from the server, or undefined if already closed
-     * @throws PipeException if the server reports a failure while finalizing the pipe
+     * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed), which includes the cancel a failed streamed write sends
      */
     close(): Promise<PIPELINE_RESULT | undefined>;
     /**
@@ -4668,17 +8064,23 @@ export declare class DataPipe {
 /**
  * Identifies a monitor subscription key.
  *
- * - `{ token }` — monitors a specific running task by its session token.
- * - `{ projectId, source }` — monitors the CALLER's own dev run of the
- *   project/source (the server binds the connection's user identity).
+ * - `{ token }` — monitors one control by its control id (a `use()`/`submit()`
+ *   result's `token`); a restart keeps the id, so the subscription stays.
+ * - `{ projectId, source }` — monitors the CALLER's own run of a pipeline
+ *   they sent for the project/source (runKind `'dev'`; the server binds the
+ *   connection's user identity).
  * - `{ teamId, projectId, source }` — monitors the team's DEPLOYED run.
  * - `{ runKind: 'deploy', projectId, source }` — monitors the CALLER's own
  *   PERSONAL (@me) deploy run: deploy-kind but user-owned, the one case
  *   teamId-presence cannot express.
  *
  * teamId present always addresses the team's deploy continuum (runKind is
- * ignored there); absent, the optional runKind selects between your dev
- * run (default) and your personal deploy run.
+ * ignored there); absent, the optional runKind selects between your run of
+ * a pipeline you sent (`'dev'`, the default) and your personal deploy run.
+ * teamId also takes a row's
+ * audience as the server returned it (`=org/<oid>` watches the org's run).
+ * `version` subscribes a PINNED run (a version other than its rung's
+ * published one), which publishes under its own key.
  */
 export type MonitorKey = {
     token: string;
@@ -4688,18 +8090,57 @@ export type MonitorKey = {
     source: string;
     pipeId?: number;
     runKind?: "dev" | "deploy";
+    version?: number;
 };
 export declare class RocketRideClient extends DAPClient {
-    /** Maps pipe_id → SSE callback for pipe-scoped real-time event dispatch. */
+    /**
+     * SSE callbacks by pipe slot. A slot is reused by the next binding once a
+     * pipe closes, so delivery also checks the event's `traceId` against
+     * `_sseTraceCallbacks` (the member types are part of the append-only shell
+     * contract, so the map keeps its key).
+     */
     readonly _ssePipeCallbacks: Map<number, (type: string, data: Record<string, unknown>) => Promise<void>>;
+    /**
+     * SSE callbacks by the request tree's wire `traceId`: the key delivery
+     * uses. A slot number is engine-local and reused, so two open pipes on two
+     * engines can share one; a traceId names its server and launch and is never
+     * reused. `_ssePipeCallbacks` keeps its frozen type and is no longer read.
+     */
+    readonly _sseTraceCallbacks: Map<string, (type: string, data: Record<string, unknown>) => Promise<void>>;
+    /**
+     * Whether the connected server runs a whole small request in one `process`
+     * frame. It says so in its login answer (`serverFeatures`). Such a server
+     * numbers its request trees and delivers a tree's SSE events to the
+     * connection that opened it, stamped with the request's own number. A
+     * server that does not say so gets a pipe (open, write, close) and the
+     * pipe's own SSE subscription.
+     *
+     * @returns True when the server named the feature at this login
+     */
+    get _oneFrame(): boolean;
+    /**
+     * Whether the connected server takes streamed writes (`DataPipe.writeStreamed`).
+     *
+     * @returns True when the server named `FEATURE_STREAM` at this login
+     */
+    get _streams(): boolean;
+    /**
+     * Send a message that has no response (the event of a stream frame) as it is.
+     *
+     * @param message - The event to send
+     * @throws Error if the client is not connected
+     */
+    _sendFrame(message: DAPMessage): Promise<void>;
     /**
      * Creates a new RocketRideClient instance.
      *
      * `config.env` is copied as the configured environment map when provided;
      * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
-     * `config.uri` overrides `ROCKETRIDE_URI`; `config.auth` supplies the fallback
-     * credential used when `login()` receives no credential and the configured environment
-     * has no `ROCKETRIDE_APIKEY`.
+     * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
+     * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
+     * `ROCKETRIDE_URI`; `config.auth` is the credential used when `login()` receives
+     * none, and wins over `ROCKETRIDE_APIKEY` in the configured environment (an empty
+     * `auth` falls through to it), as in the Python client.
      *
      * The client does not load `.env` files; load them into `process.env` before construction
      * (for example, start Node with `--env-file=.env`).
@@ -4708,7 +8149,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param config.auth - Optional initial API key; `login()` can also use
      *   `ROCKETRIDE_APIKEY` from the configured environment
      * @param config.uri - Server URI (default: CONST_DEFAULT_WEB_CLOUD)
-     * @param config.env - Environment variables dictionary for configuration and substitution
+     * @param config.env - Environment variables dictionary for the client's own connection
      * @param config.onEvent - Callback for server events
      * @param config.onConnected - Callback when connection is established
      * @param config.onDisconnected - Callback when connection is lost
@@ -4724,15 +8165,14 @@ export declare class RocketRideClient extends DAPClient {
      *   auth: 'your-api-key',
      *   uri: 'wss://your-server.com',
      *   persist: true,
-     *   onEvent: (event) => console.log('Event:', event)
+     *   onEvent: async (event) => console.log('Event:', event)
      * });
      *
      * // Using custom env dictionary
      * const client = new RocketRideClient({
      *   env: {
      *     ROCKETRIDE_APIKEY: 'your-api-key',
-     *     ROCKETRIDE_URI: 'wss://your-server.com',
-     *     ROCKETRIDE_PROJECT_ID: 'my-project'
+     *     ROCKETRIDE_URI: 'wss://your-server.com'
      *   }
      * });
      * ```
@@ -4815,14 +8255,12 @@ export declare class RocketRideClient extends DAPClient {
      * @param options - Optional URI override and/or timeout.
      * @returns ConnectResult with user identity on success.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment. The server ends a connection
+     * whose login it refused, so the client closes it too and the next login opens a new one. The
+     * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
      */
-    login(credential?: string | {
-        code: string;
-        verifier: string;
-        redirectUri: string;
-    }, options?: {
+    login(credential?: string | PkceCredential, options?: {
         uri?: string;
         timeout?: number;
     }): Promise<ConnectResult>;
@@ -4850,14 +8288,10 @@ export declare class RocketRideClient extends DAPClient {
      * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
      * @param options - Optional overrides: uri and/or timeout.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication).
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment.
      */
-    connect(credential?: string | {
-        code: string;
-        verifier: string;
-        redirectUri: string;
-    }, options?: {
+    connect(credential?: string | PkceCredential, options?: {
         uri?: string;
         timeout?: number;
     }): Promise<ConnectResult>;
@@ -4876,13 +8310,14 @@ export declare class RocketRideClient extends DAPClient {
      */
     disconnect(): Promise<void>;
     /**
-     * Update the environment variables used for pipeline substitution.
+     * Update the environment variables the client reads for its own connection.
      *
      * Replaces the client's env dictionary (seeded from `config.env` or, in
-     * Node, from `process.env`) with a copy of the given map. {@link use} reads
-     * it to build the `ROCKETRIDE_*` substitution env sent with the pipeline.
-     * `login()` also consults `ROCKETRIDE_APIKEY` from it when no explicit
-     * credential is supplied. Mirrors the Python SDK's `set_env`.
+     * Node, from `process.env`) with a copy of the given map. From this call
+     * on, the map's `ROCKETRIDE_APIKEY` (when set and not blank) is the
+     * credential the next `login()` sends when it is given none, ahead of the
+     * constructor `auth`. Nothing from it is sent to a run. Mirrors the Python
+     * SDK's `set_env`.
      *
      * @param env - The new environment map; copied, so later caller-side
      *   mutations have no effect.
@@ -4899,19 +8334,44 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Validate a pipeline configuration.
      *
-     * Sends the pipeline to the server for structural validation, checking
-     * required fields and component references.
+     * Sends the pipeline to the server, which checks required fields and
+     * component references, then checks the pipeline against the services
+     * it names: each provider is a service on the engine, each control
+     * entry sits on the node being called, and each input's lane is one
+     * its upstream node produces and its node takes. A node with no lanes,
+     * such as a tool, is not checked for the lanes it takes, and a `"*"`
+     * in a node's lanes matches any lane.
      *
      * Source resolution follows the same logic as {@link use}:
      * 1. Explicit `source` option (if provided)
      * 2. `source` field inside the pipeline config
      * 3. Implied source: the single component whose config.mode is 'Source'
      *
-     * @param options.pipeline - Pipeline configuration to validate
+     * An app's own pipe validates by reference too (`app` in place of
+     * `pipeline`, as on {@link use}): the server loads it from the app's
+     * version exactly as a run does, and checks its connections.
+     * A by-reference validate answers its diagnostics only (no `pipeline` or
+     * `component`): the pipe is the publisher's, not the caller's;
+     * its text is the app's own file (`pipe`), read from the app's source.
+     *
+     * Each node that needs a connection now is looked up as a start would:
+     * the name its config gives (`"connection": "<name>"`), found as the
+     * caller's own, else their home team's, else the organization's. The
+     * answer's `credentials` says, per node, whether it can run on that
+     * connection and, if not, why. Validation writes nothing.
+     *
+     * @param options.pipeline - Pipeline configuration to validate (XOR with app)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
+     * @param options.appId - The app a `pipeline` is labelled for, `developerId.slug`, exactly as on {@link use}; never beside `app`
      * @returns Promise resolving to validation result with errors, warnings,
-     *          and resolved component
-     * @throws Error if the server returns a validation error
+     *          and resolved component; `credentials` (when any node needs one) says, per node,
+     *          whether the connection it names serves it for the caller, and if not why (`CredentialBinding`)
+     * @throws Error when not exactly one of pipeline or app is given, `app` lacks `appId` or `version`, or `app` comes with `appId`
+     * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+     *         (JSON would carry it as `null`)
+     * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
+     *         a pipeline that fails validation resolves, with its problems in `errors`
      *
      * @example
      * ```typescript
@@ -4928,14 +8388,17 @@ export declare class RocketRideClient extends DAPClient {
      * them empty, never absent.
      */
     validate(options: {
-        pipeline: PipelineConfig | Record<string, unknown>;
+        pipeline?: PipelineConfig | Record<string, unknown>;
+        app?: AppPipeRef;
         source?: string;
+        appId?: string;
     }): Promise<ValidationResult>;
     /**
      * Start an RocketRide pipeline for processing data.
      *
-     * This method loads a pipeline configuration and sends the client's configured
-     * `ROCKETRIDE_*` values plus any per-use overrides to the server for substitution.
+     * This method loads a pipeline configuration and sends it to the server. No
+     * environment values go with it: nothing fills a `${...}` in a pipeline,
+     * which is text like any other in its setting.
      *
      * When loading from a file via `filepath`, the client automatically unwraps `.pipe` files
      * that use the `{ "pipeline": { ... } }` wrapper format. If the file contains a top-level
@@ -4943,21 +8406,100 @@ export declare class RocketRideClient extends DAPClient {
      *
      * When passing a `pipeline` object directly, provide a flat `PipelineConfig` with
      * `components`, `source`, and `project_id` at the top level — do NOT wrap it in
-     * `{ pipeline: { ... } }`.
+     * `{ pipeline: { ... } }`. `project_id` is REQUIRED: a spec without one is
+     * refused with `invalid_argument` naming the field.
+     *
+     * A pipeline you send runs as your own run, on `@me`. The server answers the
+     * call with what already serves that pipe for you:
+     * - Nothing serves it: a new run of yours starts (`converged: 'started'`,
+     *   `reused: false`).
+     * - Your run of the pipe runs the same pipeline: it answers as it is, and
+     *   the same `token` comes back.
+     * - Your run of the pipe runs another pipeline: it is restarted in place with
+     *   the one you sent, with this call's `ttl` and `pipelineTraceLevel`. It
+     *   keeps its `token` and your monitors; requests already open finish on
+     *   what they opened on. A run you reached by name from a published pipe
+     *   becomes your own run of the pipeline you sent.
+     * In the last two cases the reply has `converged: 'none'` and `reused: true`.
+     * Only your own run is ever changed by what you send: other people's runs of
+     * the same pipe are never touched.
+     *
+     * "The same pipeline" compares the resolved configuration, the roots, the
+     * parameters, the pipeline's shape and the version of every node. The name,
+     * description, layout, notes, `ttl` and `pipelineTraceLevel` are not
+     * compared.
+     *
+     * Runs of the same pipeline shape and node versions share one engine,
+     * whoever started them. A shared engine runs on standard settings: the
+     * `threads` and `args` you pass are not applied, and the reply lists them in
+     * `ignored`. The builder's Play runs on an engine of its own, where they
+     * apply. While your Play run of a pipe is live, it answers your other calls
+     * for that pipe as it is, except a call by name that names a version, with
+     * `pipeline` in `ignored` when the pipeline differs. A pipeline whose source drives itself (a scan or a listener)
+     * keeps an engine of its own, paid by its owner.
+     *
+     * Every start and restart checks your organization's credit, and is refused
+     * with `OUT_OF_CREDITS` when it has none left. A call that would start a
+     * new run is refused with `TASK_ENGINE_UNAVAILABLE` when your organization
+     * already has as many active runs as its plan allows; the message names
+     * the limit. An idle run counts until its ttl ends. Open source sets no
+     * such limit.
+     *
+     * An app that runs its own pipeline passes its `appId` (its registry name,
+     * `developerId.slug`). It is attribution only: the server checks its
+     * grammar, runs the spec in the APP's developer namespace (so `address`
+     * reads `<app developerId>.pipelineId.source`, and an organization that
+     * has claimed no developer id can still run a store app's pipeline) and
+     * stamps the usage with the app. You pay for the run exactly as without
+     * it. A control started for an app is that app's alone: the same spec
+     * without `appId`, or with another one, is another control.
+     *
+     * In an app on the shell the id is added for you: the client an app gets
+     * from `useShellConnection()` or `useClient()` stamps the app's registry
+     * name on a spec `use()` or `submit()` that sets no `appId` (a call's own
+     * `appId` wins). A client from `getClient()`, and any client outside the
+     * shell, adds nothing, so pass it yourself there.
+     *
+     * An app runs its OWN pipe by reference with `app` in place of
+     * `pipeline`/`filepath`: `use({ app: { appId, pipe: 'pipelines/summarize.pipe', version } })`.
+     * The server loads the pipe from that version of the app, which must be
+     * one it serves you, and runs it only when it is one of the `.pipe` files
+     * the version shipped, unchanged (see {@link AppPipeRef}). A body-sent run
+     * of the same app never shares its control.
+     *
+     * Each node that takes a connection uses the one its config names
+     * (`"connection": "<name>"`), found as your own, else your home team's,
+     * else the organization's. A node that names none, a name that finds no
+     * connection, and a connection that is disabled or does not allow what the
+     * node asks for refuse the start with `TASK_AUTH_REQUIRED`, every such
+     * node listed in the exception's `missing`. In an app on the shell
+     * loaded from a deployed version, pass only `pipe`: the app's client fills
+     * `appId` and the version the shell loaded. A dev preview has no version
+     * (the server serves only deployed versions and holds no dev state), so
+     * there the app passes `version` itself, a deployed one; a `local.<slug>`
+     * preview has no registry name, so it runs its pipes by body only. No
+     * `token` or `appId` option goes with `app`.
      *
      * @param options - Pipeline execution options
-     * @param options.token - Custom token for the pipeline (auto-generated if not provided)
+     * @param options.token - Overrides the pipeline-id segment of the task address (the `project_id` of the spec): the run is addressed `developerId.<token>.source`. One segment of letters, digits, `_` and `-`. Not a credential, and NOT the value the result's `token` carries: the developer id and the owner come from the account
      * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
      * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
      * @param options.source - Override pipeline source
-     * @param options.threads - Number of threads for execution (default: 1)
-     * @param options.useExisting - Use existing pipeline instance
-     * @param options.args - Command line arguments to pass to pipeline
+     * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
+     * @param options.useExisting - Validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+     * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
-     * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
+     * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
+     * @param options.env - Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection
+     * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
+     * @param options.sentFrom - The app whose code sent this run, `developerId.slug`. The shell sets it on every run an app's client sends, whatever the call passes; the server keeps it on the run, and a run sent from an app published outside your organization asks for consent before it uses your connections. The mark is a convention, not a boundary: an app's code runs in the shell's own page and can send a run without it, which is then yours, so it labels the runs of honest apps and cannot stop a hostile one. Leave it unset outside the shell
      *
-     * @returns Promise resolving to an object containing the task token and other metadata
-     * @throws Error if neither pipeline nor filepath is provided
+     * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app. `reused` and `converged` say whether a run of yours answered (`true`, `'none'`) or this call started one (`false`, `'started'`); `ignored` lists what of the call was not applied; `credentials` names the connection each node uses (`{ id, name, level }` by node id)
+     * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
+     * @throws CommandException with code `TASK_AUTH_REQUIRED` when a node cannot run on the connection it names, each such node in `missing`
+     * @throws Error naming the path of a `NaN` or `Infinity` in the pipeline, before anything is sent (JSON would carry it as `null`)
+     * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` or `sentFrom` is not `developerId.slug`
      *
      * @example
      * ```typescript
@@ -4982,17 +8524,129 @@ export declare class RocketRideClient extends DAPClient {
         useExisting?: boolean;
         args?: string[];
         ttl?: number;
-        /** Pipeline trace level. When set, captures every lane write and invoke call in the response under '_trace'. */
-        pipelineTraceLevel?: "none" | "metadata" | "summary" | "full";
+        /** Pipeline trace level. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field. */
+        pipelineTraceLevel?: PipelineTraceLevel;
         /** Optional display name for the task (e.g. shown in dashboard). */
         name?: string;
-        /** Unfiltered per-use values merged over the filtered `ROCKETRIDE_*` client environment. */
+        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
         env?: Record<string, string>;
+        /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
+        appId?: string;
+        /** An app's own pipe, by reference, in place of `pipeline`/`filepath`: the server loads it from a version of the app it serves you. */
+        app?: AppPipeRef;
+        /** The app whose code sent this run (`developerId.slug`): set by the shell for an app's client; leave it unset outside the shell. */
+        sentFrom?: string;
     }): Promise<Record<string, unknown> & {
         token: string;
+        credentials?: Record<string, NodeConnection>;
     }>;
     /**
+     * Run ONE request through a named or inline pipeline: `use()` plus one `send()`.
+     *
+     * Exactly one of `name`, `pipeline` or `filepath`. A `name` is the address
+     * `[<root>/]developerId.pipelineId[.source]`. A name call is resolved rung
+     * by rung: `@me`, the teams in your team order, `@org`, then `@public`. On
+     * each rung your run there (on `@me`, one you sent included) answers as it
+     * is, else that rung's publication starts one, before any later rung is
+     * looked at. A name with a `:<version>` (`acme.docBrain:2`) is always
+     * answered by a run of that published version, never by a run you sent or
+     * your Play run, which are left as they are and keep answering your calls
+     * that name no version. Different versions can be live at once, each on a
+     * run of its own. A rooted name walks only the rung its root
+     * names and never falls through: `@me/`, `@public/`, `@<team>/` or
+     * `=team/<tid>/` (one of your teams).
+     *
+     * A `pipeline`/`filepath` runs as your own run, on `@me`, by the same rules
+     * as `use()`: nothing serves the pipe for you, and a new run starts
+     * (`converged: 'started'`); your run of it runs the same pipeline, and it
+     * answers as it is; it runs another pipeline, and it is restarted in place
+     * with the one you sent, keeping its `token`, except your Play run, which
+     * answers as it runs (both `converged: 'none'`). A
+     * run you reached by name from a published pipe becomes your own run of the
+     * pipeline you sent. Only your own run is ever changed by what you send.
+     * `project_id` is REQUIRED on a spec call (`invalid_argument` naming the
+     * field).
+     *
+     * The pipeline stays up after the call and expires on its idle ttl.
+     * `ttl` and `appId` apply to spec calls only; a name call ignores them and
+     * lists them in `ignored`. Runs of the same pipeline shape and node versions
+     * share one engine on standard settings: on a shared engine `threads` and
+     * `args` are not applied and are listed in `ignored`. The builder's Play
+     * runs on an engine of its own, where they apply.
+     * Credit and your organization's limit on active runs are checked as on
+     * `use()`. `appId` names the app a spec is
+     * run for, exactly as on `use()`: attribution only, the server runs the
+     * spec in the app's namespace and stamps the usage with it; a named
+     * pipeline's usage is attributed to its own publication, whoever calls it.
+     * In an app on the shell, the app's client adds the app's `appId` to a
+     * spec call that sets none, as on `use()`. An `app` (an app's own pipe,
+     * by reference, as on `use()`) is a spec call the server loads from the
+     * app's version: on the shell, in an app loaded from a deployed version,
+     * pass `{ pipe }` and the app's client fills `appId` and `version`; a dev
+     * preview has no version, so there the app passes `version` itself (as on
+     * `use()`).
+     * Data up to `SUBMIT_INLINE_MAX` bytes
+     * travels inline in the one request; larger data streams through a pipe on
+     * the control the server answered with. A call with `onSSE` goes inline
+     * to a server that names one-frame requests among its login answer's
+     * `serverFeatures` (it stamps the request's events with the request's
+     * number); to any other it streams.
+     *
+     * @param options.name - The pipeline's address (XOR with pipeline/filepath)
+     * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
+     * @param options.filepath - A `.pipe`/JSON file, loaded here (Node only, XOR)
+     * @param options.source - The entry component; overrides the address's third segment
+     * @param options.params - Per-call parameter values by public name
+     * @param options.data - The payload (a string is sent as UTF-8)
+     * @param options.objinfo - Object metadata for the payload
+     * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
+     *                 `text/plain` and binary as `application/octet-stream`, whether the payload
+     *                 travels inline or through a pipe
+     * @param options.onSSE - Callback for the request's SSE events
+     * @param options.threads - Engine threads (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
+     * @param options.args - Engine arguments (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
+     * @param options.ttl - Idle ttl in seconds (spec calls only)
+     * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
+     * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
+     * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
+     * @param options.sentFrom - The app whose code sent this run, `developerId.slug` (spec and `app` calls only), exactly as on {@link use}: set by the shell for an app's client; leave it unset outside the shell
+     * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
+     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
+     *
+     * @example
+     * ```typescript
+     * const result = await client.submit({ name: 'acme.docBrain', data: 'What is in this file?' });
+     * console.log(result.resolved, result.answers);
+     * ```
+     */
+    submit(options?: {
+        name?: string;
+        pipeline?: PipelineConfig;
+        filepath?: string;
+        source?: string;
+        params?: Record<string, unknown>;
+        data?: string | Uint8Array;
+        objinfo?: Record<string, unknown>;
+        mimetype?: string;
+        onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+        threads?: number;
+        args?: string[];
+        ttl?: number;
+        pipelineTraceLevel?: PipelineTraceLevel;
+        /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
+        appId?: string;
+        /** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
+        app?: AppPipeRef;
+        /** The app whose code sent this run (`developerId.slug`; spec and `app` calls only): set by the shell for an app's client; leave it unset outside the shell. */
+        sentFrom?: string;
+    }): Promise<SUBMIT_RESULT>;
+    /**
      * Terminate a running pipeline.
+     *
+     * @param token - The control id a `use()`/`submit()` result returned. The
+     *                control is removed at once; its id is dead afterwards.
+     * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+     * @throws Error for any other failure (the connection lost, a timeout)
      */
     terminate(token: string): Promise<void>;
     /**
@@ -5000,8 +8654,9 @@ export declare class RocketRideClient extends DAPClient {
      *
      * Returns the tasks visible to the authenticated user (running and
      * recently completed pipeline executions), as reported by the server.
-     * Each row includes the task token plus display fields such as name,
-     * state, and timing; the exact field set is server-defined.
+     * Each row carries the control id (`controlId`) beside its `address`,
+     * plus display fields such as name, state, and timing; the exact field
+     * set is server-defined.
      *
      * Mirrors the Python SDK's `get_tasks`.
      */
@@ -5009,14 +8664,26 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Restart a running pipeline with a new configuration.
      *
-     * Looks up the existing task by project/source, terminates it, and
-     * starts a new execution in one server round-trip.
+     * The new pipeline goes on the control `token` names IN PLACE, in one
+     * server round-trip: the control and its id stay, so keep sending to the
+     * id you hold and keep your monitors. Nothing is started by the restart:
+     * when the new pipeline needs another engine, the control's next request
+     * starts it (the control reads stopped until then). Requests already
+     * open finish on what they opened on. The IDEs' Restart action is this
+     * call (Play is `use()`).
      *
-     * @param options.token - Existing task token (optional, resolved server-side if omitted).
+     * No environment values go with a restart: the pipeline carries its own
+     * settings, and the client's environment is read only for its own connection.
+     *
+     * @param options.token - The existing control id. Optional in the type, as it was in SDK 1.x, where the server looked the run up; a restart now needs it, so a call without one throws before anything is sent. Resolve it with `getTaskToken()` first when you hold only project/source.
      * @param options.projectId - The project identifier.
      * @param options.source - The source component identifier.
      * @param options.pipeline - The pipeline configuration to restart with.
-     * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+     * @param options.teamId - Address the team's DEPLOY run; omit for your own run of a pipeline you sent.
+     * @param options.sentFrom - The app whose code sends the new pipeline, `developerId.slug`, as on {@link use}: set by the shell for an app's client; leave it unset outside the shell. A run is restarted only from where it was sent from.
+     * @throws Error when `options.token` is missing or empty, or when the pipeline holds a `NaN` or
+     *   `Infinity` (named by its path, before anything is sent: JSON would carry it as `null`).
+     * @throws CommandException with code `TASK_INVALID_ARGUMENT` (`field: 'sentFrom'`) when the run was sent from another app, or from none
      */
     restart(options: {
         token?: string;
@@ -5024,6 +8691,7 @@ export declare class RocketRideClient extends DAPClient {
         source: string;
         pipeline: Record<string, unknown>;
         teamId?: string;
+        sentFrom?: string;
     }): Promise<void>;
     /**
      * Get the current status of a running pipeline.
@@ -5031,46 +8699,109 @@ export declare class RocketRideClient extends DAPClient {
      * By default this call is bounded to 15s so callers/tests don't hang forever if the engine
      * stops responding mid-request (especially important in CI). Pass `{ timeout: false }` to
      * restore the previous behavior of using only the client-level request timeout (if any).
+     *
+     * @param token - The control id a `use()`/`submit()` result returned; the body carries `controlId` beside the status fields.
+     * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+     * @throws Error for any other failure (the connection lost, the timeout)
      */
     getTaskStatus(token: string, options?: {
         timeout?: number | false;
     }): Promise<TASK_STATUS>;
     /**
-     * Resolve a running task's token from its project ID and source component.
+     * Resolve a running task's control id from its project ID and source component.
      *
-     * The token is required for operations like terminate and restart.
-     * Returns undefined if no task is currently running for the given project/source.
+     * The control id is what terminate, restart, send and the status verbs
+     * take. Use it to find a control another session started (the id a
+     * `use()` or `submit()` returned stays valid across a restart).
      *
-     * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
-     * omit it to resolve your own dev run.
+     * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run.
+     * Omit it and the first run that answers is resolved: your own run of a
+     * pipeline you sent, your own deployment's, your teams' in team order,
+     * your organization's, then yours on the store, so it may be a deployment's.
      *
-     * @param options.projectId - The project identifier.
+     * THROWS when there is no such run, and when there is one the caller may
+     * not see: the server resolves the run and checks `task.monitor` through
+     * one path, so a missing run and a refused one both come back as an error
+     * rather than as a value. There is no "not found" return to read -- a
+     * successful answer always carries the control id.
+     *
+     * @param options.projectId - The pipeline's own id, or its full name (`developerId.pipelineId`, as a deployment
+     *   row has it); your run of another publisher's store pipeline is found by the full name only.
      * @param options.source - The source component identifier.
-     * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+     * @param options.teamId - Address the team's DEPLOY run: a deployment row's `teamId` passed back unchanged
+     *   (a row of your organization's place or of the store (`@public`) finds the run there; on the store's, only your own run, and a
+     *   schedule's or a run-now's run there only on a local install, where you and the organization have one id), or a team id; omit for
+     *   the first run that answers (above).
+     * @returns The control id.
+     * @throws CommandException - No such run, or one this caller may not monitor.
+     * @throws Error when an untyped caller passes the retired `team`, before anything is sent
      */
     getTaskToken(options: {
         projectId: string;
         source: string;
         teamId?: string;
-    }): Promise<string | undefined>;
+    }): Promise<string>;
     /**
      * Returns the unresolved pipeline for a running task.
      *
-     * The pipeline is returned exactly as stored — ${ROCKETRIDE_*} placeholders are
-     * NOT substituted, so no secrets are included in the response.
+     * The pipeline is returned exactly as stored.
      *
-     * @param token - Task token returned by {@link getTaskToken}.
-     * @returns The unresolved pipeline dict, or undefined if the task is not found.
+     * @param token - The control id returned by {@link getTaskToken} or a `use()` result.
+     * A run of another organization's published pipeline is refused: only the
+     * publisher's organization reads a published pipeline's source.
+     *
+     * THROWS when there is no such task, and when there is one the caller may not
+     * see: the server resolves the control and checks `task.monitor` through one
+     * path, so a missing task and a refused one both come back as an error.
+     *
+     * @returns The unresolved pipeline dict, or undefined when the control carries
+     * no pipeline -- which is a control's state, not a lookup failure.
      */
     getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined>;
     /**
-     * Create a data pipe for streaming operations.
+     * What the publication that answers an address offers a front end: its
+     * callable nodes by address and catalog classType.
+     *
+     * One pure read — no engine is started, no hold is taken, nothing is
+     * billed. The address resolves the way `submit()` resolves a name (your
+     * `@me` publication, your teams in team order, the publisher's `@public`
+     * one; a rooted address such as `@Production/acme.docBrain` reads only that
+     * rung) and the pinned version's spec is projected server-side, so the spec
+     * never leaves the server. Sources sit under their own address
+     * (`acme.docBrain.chat`), every other node under the pipe address
+     * (`acme.docBrain`, the default source). A front end filters with plain
+     * equality on the classType word: `chat`, `dropper`, `database`.
+     * `sources` says what each source is (its kind, entry, title and lanes),
+     * from its service's declaration, by the same address.
+     *
+     * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
+     *                  `submit()`, and the map covers the whole pipe whichever source is named.
+     * @param retired - The retired options slot (`{ team }`): any value throws; root the address instead
+     *                  (`@<team>/...`, `=team/<tid>/...`).
+     * @returns The answering rung and version, and the interface map.
+     * @throws Error when no published rung serves you (`TASK_NOT_REGISTERED`) or the
+     *         address is outside a scoped key's endpoints, or when `retired` is passed.
      */
-    pipe(token: string, objinfo?: Record<string, unknown>, mimeType?: string, provider?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<DataPipe>;
+    interfaces(address: string, retired?: unknown): Promise<PipeInterfaces>;
+    /**
+     * Create a data pipe for streaming operations.
+     *
+     * `token` is the control id, or an address (bare or rooted, `@<team>/...`) the open
+     * resolves the way `submit()` resolves a name, starting a published rung when
+     * nothing is live. `team` is retired: pass `undefined` (any value throws); a
+     * rooted address names the rung. `pipelineTraceLevel` is the trace level of
+     * the pipe's transaction ('none' | 'metadata' | 'summary' | 'full'): it rides
+     * the open and the engine binds the pipe at it; omitted, the control's own
+     * level applies.
+     */
+    pipe(token: string, objinfo?: Record<string, unknown>, mimeType?: string, provider?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, pipelineTraceLevel?: PipelineTraceLevel): Promise<DataPipe>;
     /**
      * Send data to a running pipeline.
+     *
+     * `token` is the control id, or an address (bare or rooted) resolved by the open.
+     * `team` is retired: pass `undefined` (any value throws); a rooted address names the rung.
      */
-    send(token: string, data: string | Uint8Array, objinfo?: Record<string, unknown>, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<PIPELINE_RESULT | undefined>;
+    send(token: string, data: string | Uint8Array, objinfo?: Record<string, unknown>, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>): Promise<PIPELINE_RESULT | undefined>;
     /**
      * Upload multiple files to a pipeline with progress tracking and parallel execution.
      *
@@ -5082,17 +8813,24 @@ export declare class RocketRideClient extends DAPClient {
      * (matching Python client behavior) rather than through a callback parameter.
      *
      * @param files - Array of file objects with optional metadata and MIME types
-     * @param token - Pipeline task token to receive the uploads
+     * @param token - The control id of the control receiving the uploads, or its address (resolved by each open)
      * @param maxConcurrent - Maximum number of concurrent uploads (default: 5)
      *
      * @returns Promise resolving to array of UPLOAD_RESULT objects in the same order as input
      *
      * @example
      * ```typescript
-     * // Subscribe to upload events
-     * client.on('apaevt_status_upload', (event) => {
-     *   console.log(`${event.body.filepath}: ${event.body.bytes_sent}/${event.body.file_size}`);
+     * // Progress arrives on the client's onEvent callback
+     * const client = new RocketRideClient({
+     *   auth: 'your-api-key',
+     *   uri: 'wss://your-server.com',
+     *   onEvent: async (event) => {
+     *     if (event.event !== 'apaevt_status_upload') return;
+     *     const upload = event.body as unknown as UPLOAD_RESULT;
+     *     console.log(`${upload.filepath}: ${upload.bytes_sent}/${upload.file_size}`);
+     *   },
      * });
+     * await client.connect();
      *
      * // Upload files
      * const results = await client.sendFiles(
@@ -5119,6 +8857,30 @@ export declare class RocketRideClient extends DAPClient {
         question: Question;
         onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
     }): Promise<PIPELINE_RESULT>;
+    /**
+     * Hear every server event this client receives, beside the caller's own
+     * `onEvent`. For the SDK's own sessions: a `LogEventStream` takes its
+     * stream's live events from here, so a host never has to route them in.
+     *
+     * @param listener - Called synchronously with each event message, in arrival order.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeEvents(listener: (message: DAPMessage) => void): () => void;
+    /**
+     * Hear every completed login of this client (the first, and each one
+     * after a dropped connection), beside the caller's own `onConnected`.
+     * For the SDK's own sessions: a `LogEventStream` reads the disk again
+     * for whatever was recorded while the connection was down. It is on
+     * the client's public type (and so in the contract floors) only because
+     * the session is a separate class and has to call it; an application
+     * uses `onConnected`.
+     *
+     * @param listener - Called synchronously once the login is accepted and the monitors are subscribed again.
+     * @returns A function that removes the listener.
+     * @internal
+     */
+    subscribeConnected(listener: () => void): () => void;
     /**
      * Handle incoming events from the RocketRide server.
      */
@@ -5152,7 +8914,7 @@ export declare class RocketRideClient extends DAPClient {
      * Add a monitor subscription. If the key already exists, the new types are
      * merged via reference counting and the merged set is sent to the server.
      *
-     * @param key - Monitor key: `{ token }` for a running task, or `{ projectId, source }` for a project.
+     * @param key - Monitor key: `{ token }` (the control id) for one control, or `{ projectId, source }` for a project.
      * @param types - Event types to subscribe to (e.g. `['summary', 'flow']`).
      */
     addMonitor(key: MonitorKey, types: string[]): Promise<void>;
@@ -5329,12 +9091,28 @@ export declare class RocketRideClient extends DAPClient {
      */
     fsClose(handle: string, mode: "r" | "w"): Promise<void>;
     /**
-     * Delete a file.
+     * Delete a file; with `options.ifVersion`, only while it is at that version.
      *
      * @param path - Relative path within the account store
-     * @throws Error if file does not exist or delete fails
+     * @param options - `ifVersion`: a version {@link fsReadJsonVersioned}
+     *   returned. The server then deletes the file only while it is still at
+     *   that version (a file that is gone is a mismatch too). On S3 the version
+     *   is checked and then the file deleted, not in one atomic step: a writer
+     *   that replaces the file between the two can have its file deleted. The
+     *   version is an OPAQUE string: compare it for equality only, never parse
+     *   it. A server that predates versions ignores it and deletes
+     *   unconditionally. An empty string or `null` is refused before anything
+     *   is sent: `null` means "only while no file is there" for a write, which
+     *   a delete cannot mean.
+     * @throws Error if `ifVersion` is given but is not a non-empty string
+     *   (nothing is sent)
+     * @throws CommandException if the file does not exist or the delete fails;
+     *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
+     *   or gone (the refused attempt deleted nothing)
      */
-    fsDelete(path: string): Promise<void>;
+    fsDelete(path: string, options?: {
+        ifVersion?: string;
+    }): Promise<void>;
     /**
      * List immediate children of a directory.
      *
@@ -5359,7 +9137,7 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Remove a directory.
      *
-     * @param path - Relative directory path
+     * @param path - Relative directory path (a leading `/` or `\` is refused before anything is sent)
      * @param recursive - If true, delete contents recursively (default: false)
      * @throws Error if directory is not empty (when recursive is false) or delete fails
      */
@@ -5382,8 +9160,8 @@ export declare class RocketRideClient extends DAPClient {
      * On object stores this is implemented as copy + delete. For directories,
      * all contents are moved recursively.
      *
-     * @param oldPath - Current relative path within the account store
-     * @param newPath - New relative path within the account store
+     * @param oldPath - Current relative path within the account store (a leading `/` or `\` is refused)
+     * @param newPath - New relative path within the account store (a leading `/` or `\` is refused)
      * @throws Error if oldPath does not exist or rename fails
      */
     fsRename(oldPath: string, newPath: string): Promise<void>;
@@ -5397,7 +9175,7 @@ export declare class RocketRideClient extends DAPClient {
      * The returned URL can be used directly as `src` on `<img>`, `<video>`,
      * `<audio>`, and `<iframe>` elements for native browser streaming.
      *
-     * @param path - Relative path within the account store
+     * @param path - Relative path within the account store (a leading `/` or `\` is refused before anything is sent)
      * @param expiresIn - URL validity in seconds (default 3600)
      * @param downloadName - If set, the URL forces a browser download with this
      *   filename (`Content-Disposition: attachment`). This is the only reliable
@@ -5414,7 +9192,7 @@ export declare class RocketRideClient extends DAPClient {
      * open/read/close is too chatty. Missing/unreadable files are per-entry
      * results (`ok: false`), never a call failure.
      *
-     * @param paths - Store paths to read (max 256 per call; 32 MiB total).
+     * @param paths - Store paths to read (max 256 per call; 32 MiB total), each relative (a leading `/` or `\` is refused before anything is sent).
      * @returns One entry per requested path IN ORDER: `{path, ok, data?, error?}`.
      */
     fsReadMany(paths: string[]): Promise<Array<{
@@ -5432,7 +9210,8 @@ export declare class RocketRideClient extends DAPClient {
      * (`buildStatus` — 'ok' = servable bytes exist — plus the `buildPhase`
      * it reached and `buildEndedAt`), and the `rungs` naming the audiences
      * serving it. No error text rides the rail: build detail is served on
-     * demand by the build-log verb.
+     * demand by the build-log verb. `uses` is what the version uses, absent
+     * for a version that records nothing.
      *
      * @param appId - App id
      * @returns Rail entries, newest first
@@ -5449,6 +9228,8 @@ export declare class RocketRideClient extends DAPClient {
         buildPhase: string;
         buildEndedAt?: number | null;
         rungs: string[];
+        deletable?: boolean;
+        uses?: ConnectionUse[];
     }>>;
     /**
      * Submit a deployed version for store review — flips the DEPLOYMENT's own
@@ -5511,15 +9292,23 @@ export declare class RocketRideClient extends DAPClient {
      * Bind a deployment to an audience — first publish, update, promote, and
      * rollback are all this one verb ("repoint, never rebuild"). The binding
      * is a pure pointer; '@public' requires the deployment be 'ready'
-     * (approved), '@me'/'@team' accept any non-'failed' deployment.
+     * (approved), '@me' and a team accept any non-'failed' deployment.
      *
      * @param appId - App id
      * @param registryVersion - Registry version number from the rail
-     * @param target - '@me', '@team/<name-or-id>', or '@public' ('@user' = legacy alias)
-     * @returns The binding row ({audience, version, state, artifactState, ...})
+     * @param target - '@me', '@<team>' (a team of yours by name), '@public', or an audience a row or the
+     *                 ConnectResult carried ('=team/<tid>'), passed back unchanged. The retired '@team/...'
+     *                 and '@user' are refused; '@org' (org admins) is the org rung
+     * @returns The binding row ({audience, version, state, artifactState, ...}); `uses`, what the version
+     *          uses, and `unavailable`, the entries of `uses` no connection at the audience's levels provides,
+     *          each with its `reason` (a warning: the publish went ahead; `deploy.uses()` asks the same before
+     *          the publish). Both absent for a version that records nothing;
+     *          `unavailable` also when the server could not check
      */
     publishApp(appId: string, registryVersion: number, target: string): Promise<{
         publish: Record<string, unknown>;
+        uses?: ConnectionUse[];
+        unavailable?: UnavailableUse[];
     }>;
     /**
      * Remove an audience binding — the app stops serving to that audience.
@@ -5527,7 +9316,9 @@ export declare class RocketRideClient extends DAPClient {
      * to the audience again revives it.
      *
      * @param appId - App id
-     * @param target - '@me', '@team/<name-or-id>', or '@public' ('@user' = legacy alias)
+     * @param target - '@me', '@<team>' (a team of yours by name), '@public', or an audience a row or the
+     *                 ConnectResult carried ('=team/<tid>'), passed back unchanged. The retired '@team/...'
+     *                 and '@user' are refused; '@org' (org admins) is the org rung
      * @returns The final binding row (state 'removed')
      */
     removeAppPublish(appId: string, target: string): Promise<{
@@ -5540,7 +9331,9 @@ export declare class RocketRideClient extends DAPClient {
      * the binding.
      *
      * @param appId - App id
-     * @param target - '@me', '@team/<name-or-id>', or '@public' ('@user' = legacy alias)
+     * @param target - '@me', '@<team>' (a team of yours by name), '@public', or an audience a row or the
+     *                 ConnectResult carried ('=team/<tid>'), passed back unchanged. The retired '@team/...'
+     *                 and '@user' are refused; '@org' (org admins) is the org rung
      * @returns The binding row (state 'disabled')
      */
     disableAppPublish(appId: string, target: string): Promise<{
@@ -5550,24 +9343,182 @@ export declare class RocketRideClient extends DAPClient {
      * The reverse index: which audiences serve which version of an app.
      *
      * @param appId - App id
-     * @returns Pin rows ({rung, handle, version, appVersion, state, deployedAt})
+     * @returns Pin rows ({rung, handle, audience, version, appVersion, state, deployedAt}): show `handle`,
+     *          pass `audience` back unchanged as the publish/remove target
      */
     whereApp(appId: string): Promise<Array<{
         rung: string;
         handle: string;
+        audience: string;
         version: number;
         appVersion: string;
         state: string;
         deployedAt?: number;
     }>>;
+    /**
+     * Wait for one app version's server build to finish — deploying returns
+     * at once with `buildStatus: 'queued'`, and publish/submit/serve all
+     * gate on a finished ('ok') build. Polls the version rail.
+     *
+     * @param appId - App id
+     * @param registryVersion - Registry version number from the rail
+     * @param options.timeoutMs - Give up after this long (default 10 minutes)
+     * @param options.intervalMs - Poll interval (default 3 seconds)
+     * @param options.onStatus - Called whenever the build status changes, without being awaited
+     *   (an async one's rejection is reported on the debug channel)
+     * @returns The version's rail entry once its build is 'ok'
+     * @throws Error when the build failed, the version is unknown, or the wait timed out
+     */
+    waitForAppBuild(appId: string, registryVersion: number, options?: {
+        timeoutMs?: number;
+        intervalMs?: number;
+        onStatus?: (status: string) => void;
+    }): Promise<Awaited<ReturnType<RocketRideClient["listDeployments"]>>[number]>;
+    /**
+     * The caller org's developer namespace — the `<developerId>` half of
+     * every app id it owns. Readable on both editions (OSS answers the
+     * fixed namespace its sessions carry; there is no Stripe Connect there).
+     *
+     * @param options - Optional request settings.
+     * @param options.timeout - Per-request timeout in ms; on expiry the request
+     *   rejects and is dropped from the pending table, so a late reply is ignored.
+     * @returns `{developerId, stripeAccountId, stripeAccountStatus}`;
+     *   `developerId` is null until an org admin registers one
+     */
+    developerStatus(options?: {
+        timeout?: number;
+    }): Promise<{
+        developerId: string | null;
+        stripeAccountId: string | null;
+        stripeAccountStatus: string;
+    }>;
+    /**
+     * Claim the caller org's developer id slug (org.admin, self-service,
+     * SaaS only). Apps are then created as `<developerId>.<name>` and can
+     * publish beyond the workspace.
+     *
+     * @param developerId - The slug to claim (lowercase letters/underscores)
+     * @param options - Optional request settings.
+     * @param options.timeout - Per-request timeout in ms; on expiry the request
+     *   rejects and is dropped from the pending table (the claim may still land
+     *   on the server, so callers should re-check developerStatus()).
+     * @returns The server's registration record
+     */
+    registerDeveloper(developerId: string, options?: {
+        timeout?: number;
+    }): Promise<Record<string, unknown>>;
     /** Read a file as a UTF-8 string. */
     fsReadString(path: string): Promise<string>;
-    /** Write a UTF-8 string to a file. */
+    /**
+     * Write a UTF-8 string to a file.
+     *
+     * The write is saved by its close: a write handle still open when the
+     * connection ends is discarded by the server, and the file keeps its
+     * previous content.
+     *
+     * The text goes out in writes of at most `STREAM_CHUNK` bytes on the one
+     * handle. A single write of the whole text could be over the transport's
+     * message limit, which refuses it before anything is sent; the handle,
+     * already open, was then closed with nothing written, and that close
+     * replaced the file with an empty one.
+     *
+     * @param path - Relative path within the account store
+     * @param text - The file's new content
+     * @throws Error when a store call fails
+     */
     fsWriteString(path: string, text: string): Promise<void>;
-    /** Read a JSON file. */
+    /**
+     * Read a JSON file.
+     *
+     * ONE round trip (`fs_get_json`), not open/read/close — see
+     * {@link fsWriteJson} for why that matters.
+     *
+     * @param path - Relative path within the account store
+     * @returns The parsed value
+     */
     fsReadJson<T = any>(path: string): Promise<T>;
-    /** Write an object as JSON. */
-    fsWriteJson(path: string, obj: any): Promise<void>;
+    /**
+     * Read a JSON file with the version of exactly what was read.
+     *
+     * ONE round trip, like {@link fsReadJson}. Pass the version back as
+     * `ifVersion` to {@link fsWriteJson} / {@link fsWriteJsonVersioned} (or
+     * {@link fsDelete}) to have the server refuse the write when another
+     * writer changed the file in between.
+     *
+     * The version is an OPAQUE string: whatever the server's storage backend
+     * uses (an object store's ETag, a filesystem modification time). Compare
+     * it for equality only and never parse it.
+     *
+     * @param path - Relative path within the account store
+     * @returns The parsed value, and its version. The `version` KEY says
+     *   whether the server has versions: a server that does always answers
+     *   it (a string, or `null` when it has none to tell for this file), and
+     *   a server that predates versions never does, so `version` is then
+     *   absent (`'version' in result` is false). Absent means writes to that
+     *   server are never conditional.
+     */
+    fsReadJsonVersioned<T = any>(path: string): Promise<{
+        value: T;
+        version?: string | null;
+    }>;
+    /**
+     * Write an object as JSON.
+     *
+     * ONE round trip (`fs_put_json`). The handle sequence — fs_open,
+     * fs_write, fs_close — takes three round trips, and its write is saved
+     * only by its fs_close: one still open when the connection ends is
+     * discarded. A single request writes the whole document or nothing; one
+     * that never arrives leaves the file exactly as it was.
+     *
+     * The whole value travels in that one message, so this is for complete
+     * documents (it always was — the object is serialised in full either
+     * way). Large payloads still belong on the streaming handle API.
+     *
+     * `options.ifVersion` makes the write conditional, as for
+     * {@link fsWriteJsonVersioned}, which also returns the file's new version.
+     *
+     * @param path - Relative path within the account store
+     * @param obj - Any JSON-serialisable value
+     * @param options - `ifVersion`: see {@link fsWriteJsonVersioned}
+     * @throws CommandException when the write fails; `code` is
+     *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
+     */
+    fsWriteJson(path: string, obj: any, options?: {
+        ifVersion?: string | null;
+    }): Promise<void>;
+    /**
+     * Write an object as JSON in ONE round trip and return the file's new version.
+     *
+     * @param path - Relative path within the account store
+     * @param obj - Any JSON-serialisable value
+     * @param options - `ifVersion`: left out (or undefined), the write
+     *   replaces whatever is there, as {@link fsWriteJson} always has. A version
+     *   string (as {@link fsReadJsonVersioned} returned it): only while the file
+     *   is still at that version. `null`: only while no file is there. The
+     *   server decides atomically (on a filesystem store, among the writers
+     *   that take the store's lock, which the versioned calls do). The version
+     *   is an OPAQUE string: compare it for equality only, never parse it.
+     * @returns Three different answers:
+     *   - a string: the file's new version;
+     *   - `null`: the server has versions but none to tell for this write (an
+     *     unconditional write, or a create whose bytes another writer replaced
+     *     already or that could not be read back). A caller that conditions
+     *     its next write reads the version first;
+     *   - `undefined`: the server predates versions. It also ignored
+     *     `ifVersion` and wrote unconditionally, so nothing written to it is
+     *     conditional; a caller that must not overwrite reads before writing.
+     * @throws CommandException when the write fails; `code` is
+     *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
+     */
+    fsWriteJsonVersioned(path: string, obj: any, options?: {
+        ifVersion?: string | null;
+    }): Promise<string | null | undefined>;
     /**
      * Retrieve a server dashboard snapshot.
      *
@@ -5601,31 +9552,43 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Start a cProfile profiling session on the server process or a pipeline.
      *
-     * @param target  - Task token to profile a pipeline subprocess, or
+     * @param target  - Control id to profile that control's engine subprocess, or
      *                  undefined/null to profile the server process itself.
      * @param session - Optional human-readable session name.
-     * @returns Status object with session info and start time.
+     * @returns Status object with session info and start time. If a session is
+     *          already active, status is 'error' with a message instead.
+     * @throws Error if the caller lacks task.control, or the target is not a
+     *         task the caller may control.
      */
     cprofileStart(target?: string | null, session?: string): Promise<CProfileStatusResponse>;
     /**
      * Stop the active cProfile profiling session.
      *
-     * @param target - Task token if profiling a pipeline, or undefined for server.
-     * @returns Result with session name and runtime.
+     * @param target - Control id if profiling a pipeline, or undefined for server.
+     * @returns Result with session name and runtime. With no active session, or a
+     *          server-process session another connection started, status is
+     *          'error' with a message instead.
+     * @throws Error if the caller lacks task.control, or the target is not a
+     *         task the caller may control.
      */
     cprofileStop(target?: string | null): Promise<CProfileStopResponse>;
     /**
      * Get the current cProfile profiling status.
      *
-     * @param target - Task token if querying a pipeline, or undefined for server.
+     * @param target - Control id if querying a pipeline, or undefined for server.
      * @returns Status indicating active/inactive, owner, runtime.
+     * @throws Error if the caller lacks task.control, or the target is not a
+     *         task the caller may control.
      */
     cprofileStatus(target?: string | null): Promise<CProfileStatusResponse>;
     /**
      * Get the full cProfile report from the last completed session.
      *
-     * @param target - Task token if querying a pipeline, or undefined for server.
-     * @returns Object containing the full pstats text report.
+     * @param target - Control id if querying a pipeline, or undefined for server.
+     * @returns Object containing the full pstats text report, or a placeholder
+     *          message when no session has completed.
+     * @throws Error if the caller lacks task.control, or the target is not a
+     *         task the caller may control.
      */
     cprofileReport(target?: string | null): Promise<CProfileReportResponse>;
     /**
@@ -5635,12 +9598,29 @@ export declare class RocketRideClient extends DAPClient {
      * and icicle visualisations.  Supports optional depth and minimum
      * percentage pruning parameters.
      *
-     * @param target   - Task token if querying a pipeline, or undefined for server.
+     * @param target   - Control id if querying a pipeline, or undefined for server.
      * @param maxDepth - Maximum tree depth (default 50).
      * @param minPct   - Minimum cumtime percentage threshold (default 0.1).
-     * @returns Object containing the tree root, total_time, and total_calls.
+     * @param includeSystem - Keep stdlib/system functions in the tree (server default true).
+     * @param thread   - Thread id from cprofileThreads() for that thread alone;
+     *                   all threads merged when omitted.
+     * @returns Object containing the tree root, functions (exact per-function
+     *          totals; absent from older servers), total_time, and total_calls.
+     *          With no completed session, tree is null and error holds the message.
+     * @throws Error if the caller lacks task.control, or the target is not a
+     *         task the caller may control.
      */
-    cprofileReportTree(target?: string | null, maxDepth?: number, minPct?: number, includeSystem?: boolean): Promise<CProfileReportTreeResponse>;
+    cprofileReportTree(target?: string | null, maxDepth?: number, minPct?: number, includeSystem?: boolean, thread?: number | null): Promise<CProfileReportTreeResponse>;
+    /**
+     * List the threads profiled in the last completed session.
+     *
+     * @param target - Control id if querying a pipeline, or undefined for server.
+     * @returns Object containing the threads, busiest first. With no completed
+     *          session, threads is empty and error holds the message.
+     * @throws Error if the caller lacks task.control, or the target is not a
+     *         task the caller may control.
+     */
+    cprofileThreads(target?: string | null): Promise<CProfileThreadsResponse>;
     /**
      * Async disposal support for 'await using' pattern.
      * Equivalent to Python's __aexit__
@@ -5657,8 +9637,10 @@ export declare class RocketRideClient extends DAPClient {
      * Returns the server's cached service catalog: one SUMMARY per service
      * with the display fields (title, classType, lanes, ...) plus a
      * deduplicated icon table (`icons`) that each summary's `icon` id
-     * points into. Configuration schema is not included — call
-     * {@link getService} when the user opens the configure panel.
+     * points into. A summary also carries `credentials` (the credential
+     * type the node runs on) or `secrets` (the settings of its own config
+     * that hold a secret) when they apply. Configuration schema is not
+     * included — call {@link getService} for one node's full definition.
      *
      * @returns Promise resolving to `{ services, icons, version }` where
      *          services maps service names to their summaries
@@ -5675,7 +9657,7 @@ export declare class RocketRideClient extends DAPClient {
      * }
      *
      * // Render a node's icon
-     * const iconId = services['ocr']?.icon;
+     * const iconId = services['rocketride.ocr']?.icon;
      * if (iconId && icons?.[iconId]) {
      *   renderSvg(icons[iconId]);
      * }
@@ -5689,7 +9671,7 @@ export declare class RocketRideClient extends DAPClient {
      * the summary fields plus the dynamic configuration sections (schema +
      * UI schema per section) the configure panel needs.
      *
-     * @param service - Name of the service to retrieve (e.g., 'ocr', 'embed', 'chat')
+     * @param service - Full name of the service to retrieve (e.g., 'rocketride.ocr', 'rocketride.embedding_openai', 'rocketride.chat')
      * @returns Promise resolving to the service definition
      * @throws Error if the request fails or server returns an error — an
      *         unknown service name is an error, not an undefined result
@@ -5697,7 +9679,7 @@ export declare class RocketRideClient extends DAPClient {
      * @example
      * ```typescript
      * // Get OCR service definition (config sections included)
-     * const ocr = await client.getService('ocr');
+     * const ocr = await client.getService('rocketride.ocr');
      * console.log('OCR sections:', Object.keys(ocr));
      * ```
      */
@@ -5739,6 +9721,34 @@ export declare class RocketRideClient extends DAPClient {
      */
     get billing(): BillingApi;
     /**
+     * Lazily-initialised credentials API namespace: the signed-in person's
+     * connections. A node names its connection in its config
+     * (`"connection": "<name>"`); a run finds that name as the caller's own,
+     * else their home team's, else the organization's.
+     *
+     * @example
+     * ```typescript
+     * // Add a connection a node can name, then see which one each name finds for you.
+     * await client.credentials.create({ type: 'anthropic', scope: 'user', name: 'Anthropic', secretFields: { apikey } });
+     * const used = (await client.credentials.list({ type: 'anthropic' })).filter((c) => c.used);
+     * ```
+     */
+    get credentials(): CredentialsApi;
+    /**
+     * Lazily-initialised consent API namespace: a connection owner's answers.
+     * A start that would hand a connection to an agent from another
+     * organization, or to a node that is not a platform node, before its owner
+     * allowed it is refused with the question (`DAPException.consent`).
+     *
+     * @example
+     * ```typescript
+     * // Allow what a refused start asked, then start again.
+     * await client.consent.answer(ConsentApi.answerFor(err.consent));
+     * const { grants, requests } = await client.consent.list();
+     * ```
+     */
+    get consent(): ConsentApi;
+    /**
      * Lazily-initialised database API namespace.
      *
      * Provides direct SQL/Cypher execution against database pipelines, bypassing
@@ -5760,7 +9770,8 @@ export declare class RocketRideClient extends DAPClient {
      * @example
      * ```typescript
      * const { artifact } = await client.deploy.add({ pipeline, comment: 'v2' });
-     * await client.deploy.deploy('proj-1', artifact.version!, 'team-staging');
+     * // A team by name, or a row's `audience` (=team/<tid>) as the server returned it
+     * await client.deploy.deploy('proj-1', artifact.version!, '@Staging');
      * ```
      */
     get deploy(): DeployApi;
@@ -5791,7 +9802,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param args    - Key/value arguments forwarded in the request.
      * @param options - Optional token (for task-scoped calls) and timeout in ms.
      * @returns The `body` field of a successful DAP response.
-     * @throws Error if the server signals failure.
+     * @throws CommandException if the server signals failure; `code` says why, when the server sends one.
      */
     call<T = any>(command: string, args?: Record<string, unknown>, options?: {
         token?: string;
@@ -5805,25 +9816,220 @@ export declare class RocketRideClient extends DAPClient {
      * through the control plane, and returns the result directly — no
      * Question, Answer, or SSE overhead.
      *
-     * @param options.token - Pipeline token for authentication and resource access
+     * A standalone tool call is a binding of its own: it resolves the address
+     * the way `submit()` does and STARTS the publication's engine when it is
+     * dormant, so a front end may call a node of a pipe nobody has used
+     * recently. A node the entry source did not load fails at the engine.
+     *
+     * @param options.address - The pipe's address (`[<root>/]developerId.pipelineId[.source]`),
+     *                          or the `address` a `use()`/`submit()` result returned beside
+     *                          its control id. Pass the same address an `interfaces()` call
+     *                          was made with (a rooted `@<team>/...` one included), so
+     *                          discovery and execution land on the same publication
+     * @param options.token - Deprecated spelling of `address`; one of the two is required
      * @param options.tool - Name of the @tool_function to invoke (e.g. 'search', 'list', 'execute')
      * @param options.nodeId - Target node ID.  When empty the call broadcasts to all
      *                         tool-lane nodes; the first node that owns the tool handles it.
      * @param options.input - Arguments forwarded to the tool function
      * @param options.timeout - Optional per-request timeout in ms
      * @returns The tool's return value (typically a record/object)
-     * @throws Error if the server signals failure or no node handles the requested tool
+     * @throws Error if the retired `team` option is passed, the server signals failure or no node handles the requested tool
      */
     tool<T = any>(options: {
-        token: string;
+        address?: string;
+        token?: string;
         tool: string;
         nodeId?: string;
         input?: Record<string, unknown>;
         timeout?: number;
     }): Promise<T>;
 }
+/**
+ * Validate transport context; the account service additionally checks its experiment/catalog.
+ *
+ * @param value - Untrusted signup properties to validate.
+ * @param now - Current time in milliseconds since epoch, used for exposure expiry.
+ * @returns A copy of the valid context, or null when its schema or exposure is invalid.
+ */
+export declare function normalizeSignupProperties(value: unknown, now?: number): SignupProperties | null;
+/**
+ * Parses a registry version argument, rejecting anything that is not a
+ * positive integer. A missing or non-numeric value would otherwise become
+ * NaN (null over JSON) or 0 — silently changing deployment state against an
+ * unspecified version.
+ *
+ * @param value - The raw version (number or numeric string).
+ * @returns The validated registry version (v1 is the first).
+ * @throws Error when the value is not a positive integer.
+ */
+export declare function parseRegistryVersion(value: unknown): number;
+/** The version-rail fields version picking reads. */
+export interface AppRailVersion {
+    registryVersion: number;
+    state: string;
+    buildStatus: string;
+}
+/**
+ * Picks the version a bare "publish this app" means: the NEWEST version that
+ * has not failed (review state or build). A newer version that is still
+ * building is the pick — callers wait for its build rather than silently
+ * publishing an older one.
+ *
+ * @param rows - The app's version rail (`listDeployments`), any order.
+ * @returns The picked row, or null when every version failed or none exist.
+ */
+export declare function pickPublishVersion<T extends AppRailVersion>(rows: T[]): T | null;
+/** One deploy target the caller can address. */
+export interface DeployTeamRef {
+    /** What a deploy verb's `teamId` takes for this target, passed unchanged:
+        '@me' for the caller's personal space, or the team's audience as the
+        server composed it (`=team/<tid>`). */
+    id: string;
+    /** Display name. */
+    name: string;
+    /** Caller holds task.control on this team (may deploy/pause/schedule). */
+    canControl: boolean;
+}
+/**
+ * Resolves the caller's deploy targets (names + control rights) from the
+ * authenticated identity:
+ *
+ * - '@me' (the personal space) comes first for any signed-in user — it
+ *   exists even with zero team memberships.
+ * - Each team of the roster is addressed by the `audience` the server
+ *   stamped on it; a team without one is not addressable and is skipped.
+ * - The org rung follows the teams, addressed by the organisation's
+ *   `audience`; only org admins (and sys.admin) control it.
+ * - org.admin (and sys.admin) implies the FULL team permission set — the
+ *   server resolver's documented expansion; per-team rows only carry
+ *   explicit task.* grants for regular members.
+ * - Rosterless identities (the OSS single-team server) derive refs from the
+ *   deployment rows the server marked `rung: 'team'`, named by their
+ *   `handle`, with control assumed — the server enforces the real permission
+ *   on every call. No audience string is parsed here.
+ *
+ * @param client - A connected client (its cached ConnectResult is read), or none.
+ * @param deployments - Deployment rows used as the rosterless fallback.
+ * @returns The addressable team refs.
+ */
+export declare function resolveDeployTeams(client: {
+    getAccountInfo(): ConnectResult | undefined;
+} | null | undefined, deployments: Deployment[]): DeployTeamRef[];
+/**
+ * The slug an app manifest names: the id with anything up to and including
+ * its LAST dot discarded.
+ *
+ * An app's files carry only the slug (`appManifest.id`, the `.rrapp`
+ * trigger, the descriptor literal); the developer namespace is attached by
+ * the organization that deploys it, never read from the file. A manifest
+ * written before this rule may still carry `<developerId>.<slug>`: the
+ * prefix is ignored as if it had never been specified. Pipes are stricter
+ * (a dotted `project_id` is refused), so this is for apps only.
+ *
+ * @param manifestId - `appManifest.id` as written.
+ * @returns The slug ('' when the id is missing).
+ */
+export declare function appSlugOf(manifestId: string | null | undefined): string;
+/**
+ * The registry name an app or pipe is deployed, published and resolved under.
+ *
+ * Every registry row (`deployment_projects`, `deployment_artifacts`,
+ * `published_artifacts`, `deployment_history`), every deploy-change event
+ * and every `apaevt_build*` event carries `<developerId>.<slug>`. Clients
+ * SEND the slug (the server composes the name from the deploying
+ * organization); this is the value to MATCH rows and events against.
+ *
+ * @param slug - The short id the file carries.
+ * @param developerId - The caller organization's developer id, if known.
+ * @returns The registry name, or '' when the developer id is unknown (no
+ *          row can match: nothing deploys without one).
+ */
+export declare function registryIdOf(slug: string, developerId: string | null | undefined): string;
+/** The developer id a build names itself under when its organization has none yet. */
+export declare const LOCAL_DEVELOPER_ID = "local";
+/**
+ * The Module Federation container name of a registry name: the name with
+ * every character outside `[a-zA-Z0-9_$]` as an underscore (`acme.chat` is
+ * `acme_chat`). A served build is named this way by the server from the
+ * registry row; a dev build by the host that runs it.
+ *
+ * @param name - A registry name (`<developerId>.<slug>`).
+ * @returns The container name.
+ */
+export declare function containerNameOf(name: string): string;
+/**
+ * The container name of a DEV build: the slug inside the organization's
+ * developer namespace, or inside the reserved `local` namespace while the
+ * organization has not claimed a developer id. `local` can never be a real
+ * developer id, so a dev build never collides with a served one; the first
+ * dev start after the claim renames the build.
+ *
+ * @param slug - The app slug (appManifest.id).
+ * @param developerId - The organization's developer id, if it has one.
+ * @returns `<developerId>_<slug>` or `local_<slug>`.
+ */
+export declare function devContainerNameOf(slug: string, developerId: string | null | undefined): string;
+/**
+ * The name of the team ref whose `id` is `teamId`, else `teamId` unchanged.
+ *
+ * @deprecated Show a row's `handle` instead: the server composes it for the
+ * reader (plan 2.5). Kept for the frozen contract; it parses nothing.
+ *
+ * @param teams - The resolved team refs.
+ * @param teamId - A ref id or a row's `teamId`, matched exactly.
+ * @param _ownUserId - Unused; kept for the frozen signature.
+ * @returns The matching ref's name, or `teamId`.
+ */
+export declare function teamNameOf(teams: DeployTeamRef[], teamId: string, _ownUserId?: string): string;
+/**
+ * The value to put on the wire for a row's `teamId`: the value itself.
+ *
+ * @deprecated A row's `teamId` is its audience and every deploy verb takes
+ * it back unchanged (plan 2.5); there is nothing to translate. Kept for the
+ * frozen contract.
+ *
+ * @param teamId - The row's `teamId`.
+ * @param _ownUserId - Unused; kept for the frozen signature.
+ * @returns `teamId`, unchanged.
+ */
+export declare function wireTeamIdOf(teamId: string, _ownUserId: string): string;
+/**
+ * What a person typed as a team, passed through for the server to resolve.
+ * The server reads every spelling (`@me`, `@public`, `@<team>` by name
+ * ignoring case, `=team/<tid>`, a row's audience) and refuses an unknown
+ * one; the SDK matches nothing (plan 2.5).
+ *
+ * @param input - The typed team ('' = unscoped/default).
+ * @param _teams - Unused; kept for the frozen signature.
+ * @returns The typed value, trimmed.
+ */
+export declare function resolveTeamArg(input: string, _teams: DeployTeamRef[]): string;
+/**
+ * The registry name for a pipeline file whose JSON carries none — `.pipe`
+ * names live in FILENAMES, and every deploy surface renders pipelineName.
+ *
+ * @param filePath - The pipeline file path (either separator).
+ * @returns The basename without its `.pipe` extension.
+ */
+export declare function pipelineNameFromPath(filePath: string): string;
 interface ShellConnectionState {
-    /** The shared RocketRideClient instance, or `null` if not yet initialised. */
+    /**
+     * The realm's RocketRideClient, or `null` while the realm has none yet.
+     *
+     * In EVERY realm this is a real client: the root's socket-owning instance
+     * at a framework root, and elsewhere the realm client, whose requests
+     * ride the shell bus to the root's one socket. It stays `null` until the
+     * realm is ready to answer truthfully — at the root until `init()`, in a
+     * bus-mirrored realm until the first identity mirror lands (a client
+     * seeded from nothing would confidently report "logged out" over a live
+     * session).
+     *
+     * Inside an app it is the app's view of that client: `use()` and a spec
+     * `submit()` that set no `appId` carry the app's registry name
+     * (`developerId.slug`), so the run is the app's (see appClient.tsx).
+     * First-party apps, a `local.*` dev preview and the shell's own screens
+     * get the client unchanged.
+     */
     client: RocketRideClient | null;
     /** `true` when the WebSocket is authenticated and connected. */
     isConnected: boolean;
@@ -5842,11 +10048,161 @@ interface ShellConnectionState {
  *
  * @example
  * ```tsx
+ * // `client` is non-null in every CONNECTED realm (root or spoke) — gate
+ * // actions on it, but never early-return your whole surface on a null
+ * // client: while the shell is connecting (or before a spoke realm's first
+ * // mirror delivery) that branch would render indefinitely. Render the
+ * // surface in its disconnected/empty state instead.
  * const { client, isConnected } = useShellConnection();
- * if (!client || !isConnected) return <div>Connecting...</div>;
+ * const ready = isConnected && client !== null;
+ * return <Toolbar onRun={ready ? () => client!.restart({ token, projectId, source, pipeline }) : undefined} />;
  * ```
  */
 export declare function useShellConnection(): ShellConnectionState;
+/** One operation's compile-time shape: params in, result out. */
+export interface ShellOpSpec<P, R> {
+    /** Phantom carriers — never read at runtime. */
+    readonly params: P;
+    readonly result: R;
+}
+/**
+ * The base op map a domain's op vocabulary extends — the protocol-map
+ * pattern (ShellConnectionEventMap, ToolOpMap) applied to the bus. A domain
+ * declares, in its own module:
+ *
+ *   interface ClientOps extends ShellOpMap {
+ *       'client.setTeam': ShellOpSpec<{ teamId: string }, void>;
+ *   }
+ *
+ * The interface key is the wire name, so a typo'd string or drifted payload
+ * shape fails to compile at both ends.
+ */
+export interface ShellOpMap {
+}
+/** The params type of one op in a map. */
+export type ShellOpParams<O, K extends keyof O> = O[K] extends ShellOpSpec<infer P, unknown> ? P : never;
+/** The result type of one op in a map. */
+export type ShellOpResult<O, K extends keyof O> = O[K] extends ShellOpSpec<unknown, infer R> ? R : never;
+/** Per-request options. */
+export interface IBusRequestOptions {
+    /** Overrides {@link DEFAULT_BUS_REQUEST_TIMEOUT_MS}. */
+    timeoutMs?: number;
+}
+/** A registered op handler — a plain async function, no transport knowledge. */
+export type BusOpHandler = (params: unknown) => unknown | Promise<unknown>;
+/**
+ * Where an unresolved op goes when this realm is bridged (set by
+ * busBridge.ts). Absent on the framework root (nothing above it) and in
+ * unbridged realms (tests, standalone).
+ */
+export interface IBusForwarder {
+    /** Forwards a request; resolves/rejects with the remote outcome. */
+    request(op: string, params: unknown, timeoutMs: number): Promise<unknown>;
+    /** Forwards a fire-and-forget op invocation. */
+    emitOp(op: string, params: unknown): void;
+    /** Announces a local registration (routing entry at the root). */
+    register(op: string): void;
+    /** Withdraws a local registration. */
+    unregister(op: string): void;
+}
+/** The op lane of one realm's bus. */
+export interface IOpBus {
+    /**
+     * Registers THE handler for an op. One handler per name — a second
+     * registration throws (registration is the allowlist; ambiguity is a
+     * bug, not a fan-out).
+     *
+     * @param op - The wire name (`ns.verb` by convention).
+     * @param handler - Plain async function; its return value answers requests.
+     * @returns An unregister function.
+     */
+    handle(op: string, handler: BusOpHandler): () => void;
+    /**
+     * Invokes an op and awaits its result — local handler first, else the
+     * forwarder (the bridge to the framework root), else rejects with
+     * {@link BusNoHandlerError}.
+     */
+    request(op: string, params: unknown, opts?: IBusRequestOptions): Promise<unknown>;
+    /**
+     * Invokes an op fire-and-forget — the handler runs (local or forwarded),
+     * the return value is discarded, failures are debug-logged, an unknown
+     * op is DROPPED with a debug trace (never buffered at this layer).
+     */
+    emitOp(op: string, params: unknown): void;
+    /** True when THIS realm registered the op. */
+    hasHandler(op: string): boolean;
+    /** The ops this realm registered (the bridge announces these). */
+    localOps(): string[];
+    /** Wires the realm's upstream (bridge-owned; root has none). */
+    setForwarder(forwarder: IBusForwarder | null): void;
+    /** Observes registration changes (the bridge re-announces on change). */
+    onRegistrationChange(cb: (op: string, registered: boolean) => void): () => void;
+}
+/**
+ * Creates one realm's op bus. ConnectionManager holds exactly one and
+ * exposes it as `request`/`handle`/`emitOp`; the bridge and router build on
+ * the same object.
+ *
+ * @returns The op bus.
+ */
+/**
+ * An implementation table for (a subset of) an op map: one function per op
+ * name, FULLY typed against the map — params and result both derive from the
+ * op's ShellOpSpec, so a drifted payload shape or wrong return type fails to
+ * compile in the table itself. THE one way every domain registers —
+ * clientOps, hostOps, and host-specific override tables all ride this.
+ */
+export type OpImplTable<M extends ShellOpMap> = Partial<{
+    [K in keyof M]: (params: ShellOpParams<M, K>) => ShellOpResult<M, K> | Promise<ShellOpResult<M, K>>;
+}>;
+/**
+ * Registers an implementation table on a bus. Per entry: skipped when the
+ * host already registered its own override (`hasHandler`) or when listed in
+ * `skip` — specific-before-shared is the composition rule.
+ *
+ * @param bus - The realm's op bus.
+ * @param impls - One implementation per op name.
+ * @param options - Ops to leave unregistered.
+ * @returns Unregister-all function.
+ */
+export declare function registerOpHandlers<M extends ShellOpMap>(bus: IOpBus, impls: OpImplTable<M>, options?: {
+    skip?: ReadonlySet<string>;
+}): () => void;
+/** The typed facade over a bus for one op map. */
+export interface ITypedBusOps<O extends ShellOpMap> {
+    /** Awaits the op's result. */
+    request<K extends keyof O & string>(op: K, params: ShellOpParams<O, K>, opts?: IBusRequestOptions): Promise<ShellOpResult<O, K>>;
+    /** Fires the op without a result (same handler, return value discarded). */
+    emit<K extends keyof O & string>(op: K, params: ShellOpParams<O, K>): void;
+    /** Registers the op's handler. */
+    handle<K extends keyof O & string>(op: K, handler: (params: ShellOpParams<O, K>) => ShellOpResult<O, K> | Promise<ShellOpResult<O, K>>): () => void;
+}
+/** What {@link useShellApiKey} returns. */
+export interface ShellApiKeyState {
+    /** The key, or null — both once `loading` is false. */
+    apiKey: string | null;
+    /** True until the first answer (or failure) arrives. */
+    loading: boolean;
+    /** Why the request failed, or null. */
+    error: string | null;
+}
+/**
+ * Fetches the connection's API key, from any realm.
+ *
+ * The deliberate replacement for `client.getApiKey()`, which throws in a
+ * realm (see RocketRideClientProxy). Use it only when the credential itself
+ * is needed — to hand to a non-SDK HTTP call, or to pass into a preview
+ * frame. Engine work needs no key: the client already carries the session.
+ *
+ * @returns The key, with its loading and failure states.
+ *
+ * @example
+ * ```tsx
+ * const { apiKey, loading } = useShellApiKey();
+ * if (loading) return <Spinner />;           // NOT "no key" — unknown yet
+ * ```
+ */
+export declare function useShellApiKey(): ShellApiKeyState;
 /**
  * Hook that returns the current authenticated user identity, or null if
  * the shell has not yet completed a successful connectClient() call.
@@ -5868,6 +10224,137 @@ export declare function useAuthUser(): ConnectResult | null;
  * @returns Always null in the current implementation.
  */
 export declare function useLogout(): (() => void) | null;
+/**
+ * The raw pipe a HOST builds a channel over — the transport seam between a
+ * tool's two mounts. Host-internal: tools never see one (DevToolProps
+ * carries only the channel); hosts obtain theirs from the bus peers
+ * (busPeer.ts) or a loopback (toolHost.ts).
+ */
+export interface IToolPeer {
+    /** Send a message to the other mount (buffered briefly while it opens). */
+    post(message: unknown): void;
+    /** Subscribe to messages from the other mount; returns unsubscribe. */
+    subscribe(cb: (message: unknown) => void): () => void;
+}
+declare const ENVELOPE = "__rrtool";
+/** Per-call options for the op lane. */
+export interface IToolCallOptions {
+    /** Overrides {@link DEFAULT_OP_TIMEOUT_MS}. */
+    timeoutMs?: number;
+}
+/** A correlated request on the wire. */
+export interface IToolCallMessage {
+    [ENVELOPE]: "call";
+    id: string;
+    op: string;
+    args?: unknown;
+}
+/** A correlated reply on the wire. */
+export interface IToolReplyMessage {
+    [ENVELOPE]: "reply";
+    id: string;
+    ok: boolean;
+    result?: unknown;
+    error?: string;
+}
+/** A retained state snapshot on the wire. */
+export interface IToolStateMessage {
+    [ENVELOPE]: "state";
+    topic: string;
+    snapshot: unknown;
+}
+/** A fire-and-forget event on the wire. */
+export interface IToolEventMessage {
+    [ENVELOPE]: "event";
+    name: string;
+    payload?: unknown;
+}
+/** Unsubscribe handle. */
+export type ToolChannelUnsubscribe = () => void;
+/**
+ * The typed channel between a tool's controller (devToolSidebar) and its
+ * document views (devToolFrame mounts). See the file header for the model.
+ */
+export interface ToolChannel {
+    /**
+     * CONTROLLER ONLY: publish a state snapshot. Retained — late subscribers
+     * receive the latest immediately. One publisher per topic by contract.
+     *
+     * @param topic - Tool-scoped topic name (e.g. 'connections').
+     * @param snapshot - The full snapshot (replaces the previous one).
+     */
+    publishState(topic: string, snapshot: unknown): void;
+    /**
+     * Subscribe to a state topic. The retained snapshot (if any) is replayed
+     * synchronously before live updates.
+     *
+     * @param topic - The topic to follow.
+     * @param cb - Receives each snapshot.
+     * @returns Unsubscribe.
+     */
+    onState(topic: string, cb: (snapshot: unknown) => void): ToolChannelUnsubscribe;
+    /**
+     * Send an event to the other side (documents → controller, or
+     * controller → documents). Buffered by the host while the other side
+     * opens; an event MAY summon a closed window, so send only for user
+     * actions and directed commands.
+     *
+     * @param name - Tool-scoped event name (e.g. 'saveConnection').
+     * @param payload - Optional payload.
+     */
+    sendEvent(name: string, payload?: unknown): void;
+    /**
+     * Subscribe to an event by name. Events are not retained.
+     *
+     * @param name - The event name to follow.
+     * @param cb - Receives each payload.
+     * @returns Unsubscribe.
+     */
+    onEvent(name: string, cb: (payload: unknown) => void): ToolChannelUnsubscribe;
+    /**
+     * FRAME side of the op lane: ask the controller to execute one operation
+     * and await the result. Untyped core — tools call through the typed
+     * surface (createToolOpClient, toolOps.ts).
+     *
+     * Timeouts are honest: 'did not answer' is NOT 'did not happen' — the
+     * controller may still be executing. No automatic retries, ever.
+     *
+     * @param op - The op's wire name.
+     * @param args - The op's parameters.
+     * @param opts - Timeout override.
+     * @returns The handler's result.
+     */
+    call(op: string, args?: unknown, opts?: IToolCallOptions): Promise<unknown>;
+    /**
+     * CONTROLLER side of the op lane: serve one operation. Replaces any
+     * previous handler for the op. Untyped core — controllers register
+     * through the typed surface (createToolOpServer, toolOps.ts).
+     *
+     * Reply-iff-tracked: a CALL gets a correlated reply; a plain channel
+     * EVENT whose name matches a served op runs the same handler with NO
+     * reply (opt-in correlation — nothing dangles).
+     *
+     * @param op - The op's wire name.
+     * @param handler - Plain async function; a thrown error becomes the
+     *                  caller's rejection (its message crosses the wire).
+     * @returns Unregister for this op.
+     */
+    serveOp(op: string, handler: (params: unknown) => unknown): ToolChannelUnsubscribe;
+}
+/**
+ * Builds a ToolChannel over a host transport pipe. Called by HOST mounts
+ * (one channel per mount); tools receive the result as
+ * {@link DevToolProps.channel} and never construct one themselves.
+ *
+ * The instance keeps a per-realm retained-snapshot map so a component that
+ * subscribes after a snapshot arrived still gets it; cross-realm replay to
+ * freshly attached documents is the host relay's job (it re-delivers its
+ * retained state messages into the new realm, which lands here).
+ *
+ * @param peer - The mount's transport pipe (host-built; see IToolPeer).
+ * @returns The channel.
+ */
+export declare function createToolChannel(peer: IToolPeer): ToolChannel;
 /**
  * Props injected by the shell into the app's main `<App />` component.
  *
@@ -5915,6 +10402,13 @@ export interface AppWorkspaceState {
     prefs: WorkspacePrefs;
     /** Opaque app-owned state. Used by the Documents library to persist open docs, editors, groups, etc. */
     appState: Record<string, unknown>;
+    /**
+     * Setting OVERRIDES this partition OWNS (deltas only — a value equal to
+     * the schema default is deleted, never stored). Settings live in their
+     * owning contributor's partition file; the shell partition's live in
+     * global.json. There is no shared settings file.
+     */
+    settings?: Record<string, SettingValue>;
 }
 /**
  * Top-level workspace state shape.
@@ -5930,6 +10424,19 @@ export interface WorkspaceState {
 }
 /** Value types a setting may hold — mirrors the JSON primitive types. */
 export type SettingValue = string | number | boolean;
+/**
+ * Where a setting's VALUE lives — a partition-routing axis, not new storage:
+ *
+ * - `'workspace'` (the default when absent) — the contributing owner's
+ *   partition file in the current workspace (`<owner>.workspace.json`):
+ *   app/project settings.
+ * - `'user'` — the shell partition (`global.json`): the person's own
+ *   settings within the workspace (theme, appearance).
+ * - `'host'` — the running HOST's own store. A VS Code concept only (the
+ *   extension's configuration store, for connection/machine settings); the
+ *   cloud has no host store, and host-scoped entries never render there.
+ */
+export type SettingStore = "host" | "workspace" | "user";
 /**
  * JSON-Schema-style declaration of a single setting.
  *
@@ -5971,10 +10478,12 @@ export interface SettingSchema {
     /**
      * RocketRide editor extension via the JSON-Schema `format` keyword:
      *
-     * - `'rocketride.envkey'`  — the value is the NAME of a server-side
-     *   Variable (never the secret itself); renders as a Variable picker.
      * - `'rocketride.service'` — the value is a service id from the cached
      *   service catalog; renders as a service dropdown (see `classType`).
+     * - `'rocketride.envkey'`  — named a stored environment variable, which
+     *   has been removed; the setting renders as a plain text field.
+     *
+     * Any other format renders as a plain text field.
      */
     format?: string;
     /** Service classType filter — only used with format 'rocketride.service'. */
@@ -5983,6 +10492,20 @@ export interface SettingSchema {
     required?: boolean;
     /** Extension keyword: placeholder text for empty string inputs. */
     placeholder?: string;
+    /**
+     * Extension keyword: which store holds the value (see {@link SettingStore}).
+     * Absent = `'workspace'`. `'host'`-scoped settings must ALSO be declared in
+     * the VS Code extension's package.json `contributes.configuration` — the
+     * host store is VS Code configuration, and VS Code only stores declared keys.
+     */
+    store?: SettingStore;
+    /**
+     * Extension keyword: shell editions this setting applies to
+     * ('saas' | 'oss' | 'vscode' — the AppManifestEntry.shells vocabulary).
+     * Absent = every shell. The registry drops entries whose list excludes
+     * the running edition, so host-inapplicable settings never render.
+     */
+    shells?: string[];
 }
 /**
  * An app's settings contribution — the exact shape of the
@@ -6035,6 +10558,12 @@ interface AppManifestEntry$1 {
     /** Categories for filtering/grouping in the app store. */
     categories?: string[];
     /**
+     * Shell editions this app serves ('saas' | 'oss' | 'vscode'). Absent means
+     * the app works on every shell. Matches the catalog wire's `shell` filter
+     * vocabulary; hosts hide entries that do not name their edition.
+     */
+    shells?: string[];
+    /**
      * The app's settings contribution (VSCode `contributes.configuration`
      * shape).  Available at boot from the manifest — the settings registry is
      * flattened from the configurations of all desktop apps.
@@ -6046,6 +10575,13 @@ interface AppManifestEntry$1 {
      * a deployed pin's appVersion. Absent when the server sent none.
      */
     version?: string;
+    /**
+     * Registry version number the entry resolves to (the scope-walk winner) —
+     * present for published store apps; absent for built-ins and dev overlays.
+     * The desktop's version drop list matches on this (the wire identity),
+     * never the display semver.
+     */
+    registryVersion?: number;
     /** True when the entry is a dev-overlay override (live watch build). */
     dev?: boolean;
     /**
@@ -6053,10 +10589,46 @@ interface AppManifestEntry$1 {
      * Defaults to true — most apps require the user to be logged in.
      */
     authenticated?: boolean;
+    /**
+     * The app's MONETIZATION MODEL: 'free' | 'paywall' | 'subscription'
+     * (absent = free). Declared in the app's manifest and passed through the
+     * wire. Distinct from {@link appStatus}, which is THIS account's current
+     * relationship to it — a free app never has subscription state, and a
+     * paid app's status varies per account.
+     */
+    mode?: string;
     /** App lifecycle status: auth | free | unsubscribed | subscribed | trialing | past_due | canceled. */
     appStatus?: string;
     /** Whether this app is on the user's desktop. */
     onDesktop?: boolean;
+    /**
+     * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
+     * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`
+     * bound to `pipe`. Absent on an app.
+     */
+    kind?: "app" | "pipe";
+    /** An agent entry's address `developerId.pipeId` (`id` carries the same name). */
+    pipe?: string;
+    /** The app an agent entry opens with `?pipe=<address>`; `moduleId` is that app's module. */
+    hostAppId?: string;
+    /**
+     * What 1,000 requests cost on average across every customer in the last
+     * full month (`period`, `YYYYMM`): `tokens`, and `cents` at the floor price
+     * of a token. The catalog sends it only above its usage thresholds (100
+     * requests from 3 customers); absent otherwise, and the stat is left out.
+     */
+    costPer1k?: {
+        tokens: number;
+        cents: number;
+        period?: number;
+    };
+    /**
+     * What the version the entry resolves to uses, as the server recorded it
+     * when it was published: each connection a node names, its type, the
+     * scoped settings it stores, and whether the node is a platform node. An
+     * app's entries also carry the pipeline file. Absent: nothing recorded.
+     */
+    uses?: ConnectionUse[];
     /**
      * The shell-api contract version this app was built against (stamped into
      * apps.json by the registration step from shell's apiver.ts). The lowest
@@ -6067,6 +10639,11 @@ interface AppManifestEntry$1 {
     /** Async loader — dynamically imports and returns the full AppDescriptor. */
     load: () => Promise<AppDescriptor>;
 }
+/** How the shell's own windows are drawn (Settings, the checkout, buying
+ *  tokens): 'vscode', a settings editor's square corners, borders and accent
+ *  buttons, or 'desktop', the Desktop's floating windows with round corners,
+ *  white cards and ink buttons. */
+export type ShellLook = "vscode" | "desktop";
 /**
  * Full descriptor contributed by each app plugin bundle.
  *
@@ -6078,6 +10655,17 @@ export interface AppDescriptor {
     id: string;
     /** Display name shown in the app switcher. */
     name: string;
+    /**
+     * The app value stamped on this app's events; defaults to `id`. For apps
+     * whose dashboards predate the descriptor id. Chosen once here: the shell
+     * binds the app's reporter to it, so it is fixed for the reporter's
+     * lifetime and per-event props still cannot overwrite it. Honoured only
+     * for first-party apps (`rocketride` or `rocketride.*` ids); the value must
+     * match the events contract's `app` pattern (`^[A-Za-z0-9._-]{1,128}$`),
+     * must not be the reserved stamp 'shell', and must not be another
+     * registered app's id. Anything else falls back to `id`.
+     */
+    telemetryId?: string;
     /** Optional icon shown in the app switcher list. */
     icon?: React$1.ReactNode;
     /** Branding tokens (logo, welcome text) for the app. */
@@ -6089,12 +10677,128 @@ export interface AppDescriptor {
      */
     app: React$1.ComponentType<ShellAppProps>;
     /**
+     * How this app would like the shell's sidebar to open.
+     *
+     * `'collapsed'` opens the rail collapsed each time the app becomes active;
+     * the person can still expand it, and expanding it lasts until they leave
+     * and come back. Absent means the app has no opinion and the sidebar is
+     * left exactly as it is — an app that says nothing can never disturb the
+     * state another app or the person chose.
+     *
+     * For an app whose own content is the reason to open the sidebar rather
+     * than the shell's navigation: a chat list is worth a column when you want
+     * it and a stolen quarter of the window when you do not.
+     *
+     * Ignored below the compact breakpoint, where the sidebar is a drawer and
+     * "collapsed" has no meaning.
+     */
+    sidebar?: "expanded" | "collapsed";
+    /**
+     * How the shell draws its own windows (Settings, the checkout, buying
+     * tokens) while this app is active (default 'vscode'). The Desktop asks
+     * for 'desktop'.
+     */
+    look?: ShellLook;
+    /**
      * Optional cross-app component catalog. Never mounted by the shell —
      * entries are loadable by other apps via `useAppComponent()`.
      */
     components?: {
         [key: string]: React$1.ComponentType<any> | undefined;
     };
+    /**
+     * Dev-tool main surface — mounted DIRECTLY by a host workbench (the VS
+     * Code extension's tool panel, rocket-ui's tool document) instead of
+     * booting the full `app`. Declared by apps carrying the `devTool`
+     * manifest category. Must style exclusively via `var(--rr-*)` tokens —
+     * theming is the ambient CSS custom properties of the mounting document.
+     */
+    devToolFrame?: React$1.ComponentType<DevToolProps>;
+    /**
+     * Dev-tool sidebar — the tool's CONTROLLER, mounted by the host workbench
+     * in ITS sidebar (behind the tool's tab) while `devToolFrame` runs in the
+     * main surface. The two mounts may live in isolated documents (VS Code
+     * webviews). The controller owns AUTHORITY over the tool's shared state
+     * (refcounted/singleton coordination, owner-realm stores) — never
+     * transport: every realm holds its own working client
+     * (`useShellConnection().client`), and there is ONE socket per host
+     * process behind them all. Ephemeral UI coordination rides `peer`.
+     */
+    devToolSidebar?: React$1.ComponentType<DevToolProps>;
+}
+/**
+ * Props every dev-tool component receives from its host workbench.
+ *
+ * NO client member — and none is needed: every mount's realm already holds a
+ * working `RocketRideClient` via `useShellConnection().client` (the root's
+ * real client, or the realm client whose requests ride the shell bus). There
+ * is ONE socket per host process; a controller mount owns AUTHORITY to
+ * coordinate its tool's shared state (refcounted endpoints, single-writer
+ * stores, shared pollers), never the transport. Everything frame↔controller
+ * rides `channel` — ops for that coordination, events for ephemeral UI
+ * coordination, retained state for shared snapshots.
+ *
+ * NO peer member (removed 2026-10-21): the raw post/subscribe pipe is a
+ * host-internal transport seam now (IToolPeer — hosts build the channel over
+ * it). Tools never correlate or envelope by hand.
+ *
+ * No theme member: tools are themed by the ambient `--rr-*` CSS custom
+ * properties of the document they mount into (the shell's active theme
+ * in-browser; the VS Code webview's editor-variable mapping in the editor).
+ */
+export interface DevToolProps {
+    /**
+     * The channel to this tool's OTHER mount (frame ↔ sidebar) — the tool's
+     * ONE transport surface, host-built over its relay (in-memory in-shell;
+     * across webviews in VS Code). Three lanes:
+     *
+     *   - STATE (controller → frames): retained per topic, replayed to late
+     *     subscribers; a publish never summons a window.
+     *   - EVENTS (either direction): fire-and-forget. Direction discipline: a
+     *     sidebar mount sends ONLY in response to a user action (an event to
+     *     a closed frame summons it — a tree click is an implicit "open the
+     *     tool"); the frame PUSHES its state whenever it changes, and the
+     *     host retains the last frame→sidebar payload so a (re)mounted
+     *     sidebar renders without asking. Mount-time handshakes from the
+     *     sidebar side are a bug: every pinned tool's sidebar mount boots
+     *     with the host sidebar, and an ask-on-mount would summon every
+     *     tool's frame.
+     *   - OPS (frame → controller, correlated): the typed request/response
+     *     lane — see toolOps.ts (createToolOpClient / createToolOpServer).
+     */
+    channel: ToolChannel;
+    /**
+     * Host documents — present on hosts that give one tool MULTIPLE top-level
+     * documents (e.g. one tab per database connection). `open` opens or
+     * focuses the tool document for `docKey` with the given tab title,
+     * mounting `devToolFrame` with that key in {@link DevToolProps.docKey};
+     * `close` closes it. Hosts without the capability omit the member — the
+     * tool falls back to its single-frame behavior (an event summons the
+     * frame).
+     */
+    documents?: {
+        /** Opens (or focuses) the tool document for one key. */
+        open(docKey: string, title: string): void;
+        /** Closes the tool document for one key (open elsewhere = no-op). */
+        close(docKey: string): void;
+    };
+    /**
+     * The document key this FRAME mount serves — set when the host opened it
+     * through `documents.open`. Absent on sidebar mounts and on a tool's
+     * single/default frame.
+     */
+    docKey?: string;
+    /**
+     * For SIDEBAR mounts on hosts with `documents`: the key of this tool's
+     * document currently fronted in the host's editor area, or null when the
+     * active editor is NOT one of this tool's documents (another tool, a
+     * text file). Hosts keep it live across tab switches, so a sidebar can
+     * follow the selection — highlight the fronted document's row, clear
+     * highlight and dependent panels on null. Omitted (undefined) by hosts
+     * that cannot tell and on frame mounts; a sidebar then falls back to its
+     * own signals (e.g. the frame's channel-event pushes).
+     */
+    activeDocKey?: string | null;
 }
 /**
  * Branding tokens for a specific app or the login screen.
@@ -6106,10 +10810,26 @@ export interface AppDescriptor {
 export interface ShellBrandingConfig {
     /** App display name used in the sidebar header and tab bar. */
     appName: string;
-    /** Logo rendered in the expanded sidebar header. */
+    /**
+     * Logo rendered in the expanded sidebar header.
+     *
+     * An app that supplies one owns the whole header — the shell draws this
+     * INSTEAD of its own wordmark and the app-name label beneath it, not above
+     * them. For an app carrying its own brand rather than sitting under the
+     * platform's.
+     */
     logo?: React$1.ReactNode;
     /** Compact logo rendered in the collapsed sidebar header. */
     logoCollapsed?: React$1.ReactNode;
+    /**
+     * Whether to keep the announcements ticker out of this app's sidebar.
+     *
+     * The ticker is the platform's channel, not the app's, and it reads as the
+     * host talking over a product that carries its own brand. Opt-in to hiding
+     * rather than opt-out of showing: an app that says nothing keeps it, so
+     * this cannot quietly turn the channel off for everyone.
+     */
+    hideAnnouncements?: boolean;
     /**
      * Theme-aware icon for the sidebar header.
      * The shell picks iconDark on dark palettes, iconLight on light palettes.
@@ -6176,6 +10896,10 @@ export interface ShellApiConfig {
     RR_APIKEY?: string;
     /** Stripe publishable key — required for Stripe Elements checkout. */
     RR_STRIPE_PUBLISHABLE_KEY?: string;
+    /** PostHog project token (phc_*), served by the probe; absent = telemetry off. */
+    RR_POSTHOG_KEY?: string;
+    /** The analytics ingestion address, served by the probe alongside the key. */
+    RR_POSTHOG_HOST?: string;
     /** Zitadel instance base URL — required for PKCE OAuth login. */
     RR_ZITADEL_URL?: string;
     /** Zitadel application client ID — required for PKCE OAuth login. */
@@ -6202,6 +10926,21 @@ export interface ShellConfig {
      * live traffic off the serving host (e.g. CDN-served UI, direct API).
      */
     serverUri?: string;
+    /**
+     * HOST-owned sidebar extras — the platform's announcements ticker +
+     * Documentation row. The shell frames render ONLY what the host
+     * provides here (and withhold it entirely in deep-app/session-locked
+     * tabs); the sidebar components themselves carry no platform content.
+     * `render` produces the expanded block (`padded` for standalone
+     * placements like the workbench panel foot); `onOpenDocs` drives the
+     * collapsed rail's Documentation icon.
+     */
+    sidebarExtras?: {
+        render: (opts?: {
+            padded?: boolean;
+        }) => React$1.ReactNode;
+        onOpenDocs?: () => void;
+    };
     /** All RR_* runtime config — passed through to remote apps via useShellApiConfig(). */
     apiConfig: ShellApiConfig;
     /** Branding shown on the loading screen before any app is mounted. */
@@ -6220,13 +10959,82 @@ export interface ShellConfig {
     /** Called once on mount before auth — use for initial theme application etc. */
     onInit?: () => void;
 }
-interface RegistryEntry {
+/** One registered settings contribution (a non-app contributor's section). */
+export interface SettingsContribution {
+    /** The contributor's app/tool id (also the section's stable id and the
+     *  OWNER of its keys — the partition workspace-scoped values route to). */
+    appId: string;
+    /** Display name — the section-title fallback when the configuration
+     *  declares none. */
+    name: string;
+    /** Shell editions this contribution serves (AppManifestEntry.shells
+     *  vocabulary); absent = every shell. Entry-level `schema.shells` filters
+     *  further within a contribution. */
+    shells?: string[];
+    /**
+     * Nav grouping: sections sharing a group fold as children under one
+     * expandable parent entry in the settings nav (dev tools group under
+     * "Rocket Builder"). Absent = a flat top-level entry.
+     */
+    group?: {
+        id: string;
+        label: string;
+    };
+    /**
+     * STORAGE owner override: the app id whose partition file holds this
+     * contribution's workspace-scoped values. Absent = `appId`. Builtin tools
+     * route here to the product partition (`rocketride.pipeBuilder`) — they
+     * are host-resident and deliberately mint no partition files of their own.
+     */
+    storageAppId?: string;
+    /** Top-level nav position (default 100; lower = higher). */
+    order?: number;
+    /** The contributed settings (contributes.configuration shape). */
+    configuration: AppConfiguration;
+}
+/**
+ * Registers a settings contribution. Re-registering an appId replaces the
+ * previous contribution (idempotent for builtins that register at module
+ * scope across remounts).
+ *
+ * @param contribution - The contributor's section.
+ * @returns Unregister function — removes the contribution (store tools call
+ *          it on unpin; builtins never do).
+ */
+export declare function registerSettings(contribution: SettingsContribution): () => void;
+/**
+ * The registered contributions, in registration order.
+ *
+ * @returns A snapshot array (safe to hold across registrations).
+ */
+export declare function getSettingsContributions(): readonly SettingsContribution[];
+/**
+ * Subscribes to contribution changes (register/replace/unregister).
+ *
+ * @param cb - Change callback.
+ * @returns Unsubscribe function.
+ */
+export declare function onSettingsContributionsChanged(cb: () => void): () => void;
+/** Shell editions a registry build can target (AppManifestEntry.shells
+ *  vocabulary). Absent on a setting/contribution = applies to all. */
+export type ShellKind = "saas" | "oss" | "vscode";
+/**
+ * Reserved pseudo-app id for the shell's own settings section.  Dotted like a
+ * real app id so section ids stay uniform; no manifest entry ever carries it.
+ */
+export declare const SHELL_SECTION_ID = "rocketride.shell";
+/** One declared setting: its full dotted key plus its schema. */
+export interface RegistryEntry {
     /** Full dotted setting key (e.g. 'rocketride.pipeBuilder.pipelineTraceLevel'). */
     key: string;
     /** The setting's JSON-Schema-style declaration. */
     schema: SettingSchema;
+    /** The contributing owner's id (first-wins) — where a workspace-scoped
+     *  value's delta lives ({@link SHELL_SECTION_ID} for shell keys). */
+    owner: string;
 }
-interface RegistrySection {
+/** A nav section on the settings page — one per configuration title. */
+export interface RegistrySection {
     /** Stable section id (the first contributing app's id). */
     id: string;
     /** Display title (configuration.title, falling back to the app name). */
@@ -6235,8 +11043,17 @@ interface RegistrySection {
     appIds: string[];
     /** Ordered setting entries (schema `order` first, then declaration order). */
     entries: RegistryEntry[];
+    /** Nav grouping (from the contribution) — sections sharing a group fold
+     *  under one expandable parent entry. Absent = a flat entry. */
+    group?: {
+        id: string;
+        label: string;
+    };
+    /** Top-level nav position (default 100; lower = higher). */
+    order?: number;
 }
-interface SettingsRegistry {
+/** The flattened settings registry consumed by the settings page and context. */
+export interface SettingsRegistry {
     /** Nav sections in first-contribution order. */
     sections: RegistrySection[];
     /** Every declared schema keyed by full setting key. */
@@ -6244,6 +11061,48 @@ interface SettingsRegistry {
     /** Default values for every key that declares one. */
     defaults: Record<string, SettingValue>;
 }
+/** Options for {@link buildSettingsRegistry}. */
+export interface RegistryBuildOptions {
+    /**
+     * The running shell edition. When given, entries (and whole contributions)
+     * whose `shells` list excludes it are dropped — host-inapplicable settings
+     * never enter the registry. Absent = no filtering (every entry included).
+     */
+    shell?: ShellKind;
+    /**
+     * Registered non-app contributions (builtin/dev tools, host blocks) — the
+     * caller passes getSettingsContributions() and rebuilds on its change
+     * feed. Folded after the shell's section, before desktop apps (first-wins
+     * dedupe protects shell and contribution keys from app redeclaration).
+     */
+    contributions?: readonly SettingsContribution[];
+}
+/**
+ * Builds the settings registry from the current app manifest plus the
+ * registered contributions.
+ *
+ * The shell's own configuration seeds the registry first, so "General" always
+ * exists, tops the nav, and owns its keys.  Registered contributions follow
+ * (builtins and pinned dev tools — see settingsContributions.ts), then only
+ * apps on the user's desktop — an uninstalled app's settings never render.
+ * Sections group by configuration title so contributors that declare a shared
+ * title appear once; duplicate keys are deduplicated first-wins.
+ *
+ * @param appManifest - All app manifest entries (desktop + store).
+ * @param options - Shell-edition filter and registered contributions.
+ * @returns The flattened registry.
+ */
+export declare function buildSettingsRegistry(appManifest: AppManifestEntry$1[], options?: RegistryBuildOptions): SettingsRegistry;
+/**
+ * The store a setting's VALUE lives in — `schema.store`, defaulted to
+ * `'workspace'`. The partition mapping (user → shell partition, workspace →
+ * the entry's `owner` partition) is the VALUE layer's job; this helper only
+ * normalizes the declaration.
+ *
+ * @param schema - The setting's declaration.
+ * @returns The declared store, `'workspace'` when absent.
+ */
+export declare function settingStoreOf(schema: SettingSchema): SettingStore;
 /**
  * Core connection states shared by all hosts.
  *
@@ -6261,6 +11120,19 @@ export declare enum ConnectionState {
     FAILED = "failed",
     /** Authentication was rejected by the server (bad/expired/revoked key). */
     AUTH_FAILED = "auth-failed"
+}
+declare enum AuthPhase {
+    /** No sign-in has ever been attempted in this tab. */
+    FRESH = "fresh",
+    /** A sign-in launched and has not completed. Seen by a LATER page load
+     *  (no ?code=), it means the person abandoned the IdP — show the
+     *  signed-out surface, never re-fire the redirect. */
+    AUTHORIZING = "authorizing",
+    /** A sign-in completed in this tab. */
+    AUTHENTICATED = "authenticated",
+    /** The person EXPLICITLY signed out here — the auth gate shows the
+     *  signed-out surface instead of auto-starting a login. */
+    SIGNED_OUT = "signed-out"
 }
 /**
  * The mode of connection — determines credential requirements and server type.
@@ -6282,6 +11154,12 @@ export type ConnectionMode = "cloud" | "local" | "onprem" | "docker" | "service"
 export interface ConnectionStatus {
     /** Current connection state. */
     state: ConnectionState;
+    /** The tab's auth journey (see {@link AuthPhase}) — persisted per tab,
+     *  surfaced here so consumers track it like any other status field.
+     *  OPTIONAL in the type only for the frozen contract floors (the field
+     *  rides event payloads, a contravariant position); the manager always
+     *  sets it — absent reads as FRESH. */
+    authPhase?: AuthPhase;
     /** How this connection reaches the server. */
     connectionMode: ConnectionMode;
     /** Timestamp of last successful connection. */
@@ -6461,6 +11339,15 @@ interface CheckoutModalBaseProps {
     appName: string;
     /** Short description shown below the app name. */
     appDescription?: string;
+    /** The team the app goes to once paid (an admin approving a member's request); the checkout says so. */
+    team?: string;
+    /**
+     * Id of the app being subscribed to. Optional. It picks the label of the
+     * button shown after a grant or hackathon code is redeemed: the platform
+     * app (`rocketride.platform`, RocketRide's own plans) keeps "Start building",
+     * every other app gets "Continue to <appName>".
+     */
+    appId?: string;
     /** Stripe publishable key (pk_test_* or pk_live_*). */
     stripePublishableKey: string;
     /**
@@ -6485,12 +11372,21 @@ interface CheckoutModalBaseProps {
      *
      * `clientSecret` is `null` when the first invoice is $0 (e.g. a 100%-off
      * promotion code) — the subscription is already active and the payment
-     * step is skipped entirely.
+     * step is skipped entirely. It is also `null` for a trial when the
+     * customer's card is already on file: the trial has started.
      */
     onCreateCheckout: (priceId: string, promotionCode?: string) => Promise<{
         clientSecret: string | null;
         subscriptionId: string;
         status?: string;
+        /**
+         * What `clientSecret` belongs to: `payment` (a paid start, confirmed
+         * with `confirmPayment`) or `setup` (a trial: the pending SetupIntent,
+         * confirmed with `confirmSetup`). Absent or null reads as `payment`.
+         */
+        intentType?: "payment" | "setup" | null;
+        /** The trial length in days when the plan starts with a trial. */
+        trialDays?: number;
     }>;
     /**
      * Notifies the server that payment was confirmed client-side.
@@ -6510,6 +11406,16 @@ interface CheckoutModalBaseProps {
     onActionClick?: (plan: CheckoutPlan, action: PlanAction) => void;
 }
 type CheckoutModalProps = CheckoutModalBaseProps & CheckoutModalPromoProps;
+type TelemetryFact = {
+    /** Event name from the app's telemetry contract (e.g. 'auth:start'). */
+    event: string;
+    /** Flat properties of the fact; the forwarding app adds its own super properties. */
+    props: Record<string, unknown>;
+    /** Wall-clock milliseconds when the fact was observed: the forwarding app's event time. */
+    ts: number;
+    /** Unique within the tab: the forwarding app's once-per-fact key. */
+    id: string;
+};
 interface ShellAppEntry {
     /** Unique app identifier (e.g. 'rocketride.home'). */
     id: string;
@@ -6518,6 +11424,32 @@ interface ShellAppEntry {
     /** Optional description. */
     description?: string;
 }
+/**
+ * One platform notification (the `shell:notify` payload).
+ *
+ * A discriminated union — narrow on `kind`. New notification kinds are
+ * APPENDED as union members; existing members never change shape, so
+ * consumer narrowing stays valid (the same append-only rule as the event
+ * map itself).
+ *
+ * Today every producer is PAGE-LOCAL (the event never rides the wire); a
+ * server-pushed feed may later emit the same event, so consumers must not
+ * assume the producer shares their realm beyond what the payload carries.
+ */
+export type ShellNotification = 
+/**
+ * A store-VFS file changed — any write through the app-dev VFS seam.
+ * `uri` is the full store path; `origin` identifies the writer (a
+ * dev-session id, or a verb like 'scaffold') so writers can skip their
+ * own echo; `rev` is a page-monotonic write counter so a consumer
+ * hearing one change over several transports can dedupe.
+ */
+{
+    kind: "onFsChange";
+    uri: string;
+    origin: string;
+    rev: number;
+};
 /**
  * Canonical map of all shell event names to their payload shapes.
  *
@@ -6573,12 +11505,11 @@ interface ShellConnectionEventMap {
         event: DAPMessage;
     };
     /**
-     * Server-pushed account update (e.g. subscription change, profile edit,
-     * environment variable change).
+     * Server-pushed account update (e.g. subscription change, profile edit).
      *
      * Triggered by the `apaext_account` DAP event. The payload is the
      * updated `ConnectResult` containing identity, organizations, teams,
-     * envKeys, and subscription status.
+     * and subscription status.
      */
     "shell:accountUpdate": ConnectResult;
     /**
@@ -6590,6 +11521,25 @@ interface ShellConnectionEventMap {
      * org. Triggered by the `apaext_org_changed` DAP event.
      */
     "shell:orgChanged": {
+        orgId: string;
+    };
+    /**
+     * The shell is about to RESCOPE to a different workspace in-process (the
+     * browser shell's reaction to `shell:orgChanged` — reconnect + remount
+     * instead of a page reload). Subscribers holding per-workspace work (dev
+     * sessions, running previews, retained per-workspace topics) should stop
+     * and release it now: the workspace subtree unmounts right after.
+     */
+    "shell:workspaceWillChange": {
+        orgId: string;
+    };
+    /**
+     * The in-process workspace rescope finished: the connection is
+     * re-authenticated under the new default org and the workspace subtree
+     * has remounted against its stores. Counterpart of
+     * `shell:workspaceWillChange`.
+     */
+    "shell:workspaceChanged": {
         orgId: string;
     };
     /**
@@ -6619,6 +11569,38 @@ interface ShellConnectionEventMap {
         apps: ShellAppEntry[];
     };
     /**
+     * The general platform notification bus — a typed union; narrow on
+     * `kind` (see {@link ShellNotification}). Page-local today: emitted by
+     * in-page producers (the app-dev VFS seam), never by the server.
+     */
+    "shell:notify": ShellNotification;
+    /**
+     * A dev tool's sidebar tab was selected in the host's sidebar chrome.
+     *
+     * Fired on EVERY selection (no deduplication). What activation means is
+     * the TOOL's decision, made in its devToolSidebar code: a single-pane
+     * tool opens its pane (`documents.open('', name)`); a per-document tool
+     * ignores the event. The FIRST selection is also what lazily mounts the
+     * tool's sidebar, so it arrives before the subscription exists — a tool
+     * that opens on activation therefore also opens on MOUNT (mounting IS
+     * the first activation) and uses this event for re-activations only.
+     */
+    "shell:toolSidebarActivated": {
+        appId: string;
+    };
+    /**
+     * A dev tool's sidebar tab stopped being the selected one — the user
+     * selected a different tab (another tool's, or a fixed mode). Fired
+     * before the successor's `shell:toolSidebarActivated`, and only on a
+     * real change: re-selecting the same tab deactivates nothing, and a
+     * sidebar reload or an externally synced highlight emits neither event.
+     * Typical use: a controller pauses discretionary work (polling,
+     * watchers) while its panel is out of view.
+     */
+    "shell:toolSidebarDeactivated": {
+        appId: string;
+    };
+    /**
      * Successful authentication — identity is now available.
      *
      * Emitted after `connect()` resolves with valid credentials.
@@ -6633,18 +11615,32 @@ interface ShellConnectionEventMap {
      * Sign-in request initiated by the UI (e.g. "Get Started" button).
      *
      * Optional `appId` specifies which app to navigate to after auth completes.
-     * Optional `register` requests Zitadel's sign-up form instead of sign-in
-     * (used by "Get Started" CTAs vs. "Sign In" controls).
+     * Optional `register` marks a sign-up intent ("Get Started" CTAs vs. "Sign In"
+     * controls); it no longer changes the destination. `auto` marks a request
+     * the shell raised itself (the auth gate of an app that requires sign-in)
+     * rather than a click; it is reported on the auth:start telemetry fact.
      */
     "shell:loginRequest": {
         appId?: string;
         register?: boolean;
+        auto?: boolean;
+        signupProperties?: SignupProperties;
     };
     /** Sign-out request initiated by the UI (e.g. "Sign Out" button). */
     "shell:logoutRequest": Record<string, never>;
-    /** Switch the active app without going through the workspace dispatch. */
+    /**
+     * Switch the active app without going through the workspace dispatch.
+     *
+     * Optional `params` are query parameters the app reads from its location
+     * at mount: the shell writes them into the URL before it mounts the app
+     * (an agent tile opens its host as `{ appId: hostAppId, params: { pipe } }`,
+     * landing on `?pipe=<address>`). Keys a previous switch wrote are dropped,
+     * so one launch's binding never reaches the next app. An app already on
+     * screen is not remounted: the URL changes, the app does not.
+     */
     "shell:switchApp": {
         appId: string;
+        params?: Record<string, string>;
     };
     /**
      * User clicked "Subscribe" on a paid app in the marketplace.
@@ -6654,11 +11650,26 @@ interface ShellConnectionEventMap {
      * to payment (used by the web pricing page); omit it to show the picker.
      * The optional `promo` carries a discount code already validated on the
      * pricing page, so the skipped-picker checkout still applies the discount.
+     * The optional `team` names the team the app goes to once paid (an admin
+     * approving a member's request), so the checkout can say so.
      */
     "shell:subscribe": {
         app: ShellAppEntry;
         plan?: CheckoutPlan;
         promo?: PromoValidation$1 | null;
+        team?: string;
+    };
+    /**
+     * The user closed the CheckoutModal for `appId` without subscribing.
+     *
+     * Emitted by the checkout flow, which renders outside the workspace and
+     * does not know the active app. The layout uses it to leave a
+     * subscription app that has no bundle to show (the server withholds it
+     * until the organization subscribes): back to the last app that was
+     * served, or home. A completed purchase does not emit it.
+     */
+    "shell:checkoutDismissed": {
+        appId: string;
     };
     /**
      * User cancelled a subscription for an app from the account/billing UI.
@@ -6670,15 +11681,66 @@ interface ShellConnectionEventMap {
     /** Navigate back to the My Apps launcher screen. */
     "shell:myApps": Record<string, never>;
     /**
+     * A request for an app was sent, cancelled, approved or declined. The
+     * bell reads its lines again, so its dot follows at once.
+     */
+    "shell:requestsChanged": Record<string, never>;
+    /**
+     * A product-telemetry fact the shell observed (`auth:complete`). The shell
+     * has no analytics transport; the active app forwards these to its own.
+     * `auth:start` is never delivered here (the OAuth redirect follows at once):
+     * it is kept in the connection manager's buffer, as are facts raised before
+     * any app subscribed or whose last listener left before their dispatch, and
+     * handed over by `drainTelemetry()`.
+     *
+     * @deprecated The shell owns the telemetry transport now (the reporter is
+     * handed to the app via TelemetryProvider/useReport); this event is typed
+     * for frozen-floor compatibility and is no longer emitted. Removal is a
+     * separate, signed-off contract decision.
+     */
+    "shell:telemetry": TelemetryFact;
+    /**
+     * The device's analytics-consent state changed: a banner or Settings
+     * decision in this tab ('local') or another tab's decision relayed through
+     * storage ('external'). Platform state — apps that gate their own
+     * experiment captures on consent (home-ui's roulette) follow this instead
+     * of owning a consent store.
+     */
+    "shell:consentChange": {
+        state: "undecided" | "accepted" | "rejected";
+        origin: "local" | "external";
+    };
+    /**
      * Request the shell open a built-in overlay (e.g. from a guest app's
      * profile/account menu, which can't render the shell's overlays directly).
-     * The `id` selects which overlay to show.
+     * The `id` selects which overlay to show. 'environment' stays in the
+     * frozen type, but stored environment variables are removed: a request
+     * for it opens nothing.
      */
     "shell:openOverlay": {
         id: "account" | "settings" | "environment";
+        /** Optional deep link: the settings nav section to open at (a registry
+         *  section id or a rich-section id). Ignored by other overlays. */
+        section?: string;
     };
     /** Sidebar is starting to collapse — dependent UI can prepare. */
     "shell:sidebarCollapsing": Record<string, never>;
+    /**
+     * An app asking for the rail collapsed or expanded.
+     *
+     * The counterpart to `shell:sidebarCollapsing`, which only ever ran the
+     * other way: the shell announced, and nothing an app could reach answered.
+     * `AppDescriptor.sidebar` states the same preference declaratively and is
+     * the better place for it — this exists because a descriptor is read only
+     * once the app's bundle has loaded, and an app that wants the rail closed
+     * wants it closed on the first frame, not after its own code arrives.
+     *
+     * The shell remembers the answer per app, so every later load of that app
+     * renders closed rather than collapsing on the way in.
+     */
+    "shell:setSidebarCollapsed": {
+        collapsed: boolean;
+    };
     /**
      * Theme tokens changed.
      *
@@ -6749,7 +11811,7 @@ interface IConnectionManager {
      * Returns the cached `ConnectResult` from the most recent successful
      * authentication, or `null` if never connected.
      *
-     * Contains identity, organizations, teams, envKeys, subscription status.
+     * Contains identity, organizations, teams, subscription status.
      */
     getAccountInfo(): unknown | null;
     /**
@@ -6863,6 +11925,22 @@ on(event: 'shell:orgChanged', handler: (payload: ShellConnectionEventMap['shell:
  * @param handler - Callback invoked when the event fires.
  * @returns An unsubscribe function — call it to remove the handler.
  */
+on(event: 'shell:workspaceWillChange', handler: (payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
+on(event: 'shell:workspaceChanged', handler: (payload: ShellConnectionEventMap['shell:workspaceChanged']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
 on(event: 'shell:servicesUpdated', handler: (payload: ShellConnectionEventMap['shell:servicesUpdated']) => void): () => void;
 /**
  * Registers a handler for a typed shell event.
@@ -6872,6 +11950,30 @@ on(event: 'shell:servicesUpdated', handler: (payload: ShellConnectionEventMap['s
  * @returns An unsubscribe function — call it to remove the handler.
  */
 on(event: 'shell:appsUpdated', handler: (payload: ShellConnectionEventMap['shell:appsUpdated']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
+on(event: 'shell:notify', handler: (payload: ShellConnectionEventMap['shell:notify']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
+on(event: 'shell:toolSidebarActivated', handler: (payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
+on(event: 'shell:toolSidebarDeactivated', handler: (payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void): () => void;
 /**
  * Registers a handler for a typed shell event.
  *
@@ -6927,6 +12029,14 @@ on(event: 'shell:subscribe', handler: (payload: ShellConnectionEventMap['shell:s
  * @param handler - Callback invoked when the event fires.
  * @returns An unsubscribe function — call it to remove the handler.
  */
+on(event: 'shell:checkoutDismissed', handler: (payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
 on(event: 'shell:unsubscribe', handler: (payload: ShellConnectionEventMap['shell:unsubscribe']) => void): () => void;
 /**
  * Registers a handler for a typed shell event.
@@ -6943,6 +12053,30 @@ on(event: 'shell:myApps', handler: (payload: ShellConnectionEventMap['shell:myAp
  * @param handler - Callback invoked when the event fires.
  * @returns An unsubscribe function — call it to remove the handler.
  */
+on(event: 'shell:requestsChanged', handler: (payload: ShellConnectionEventMap['shell:requestsChanged']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
+on(event: 'shell:telemetry', handler: (payload: ShellConnectionEventMap['shell:telemetry']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
+on(event: 'shell:consentChange', handler: (payload: ShellConnectionEventMap['shell:consentChange']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
 on(event: 'shell:openOverlay', handler: (payload: ShellConnectionEventMap['shell:openOverlay']) => void): () => void;
 /**
  * Registers a handler for a typed shell event.
@@ -6952,6 +12086,14 @@ on(event: 'shell:openOverlay', handler: (payload: ShellConnectionEventMap['shell
  * @returns An unsubscribe function — call it to remove the handler.
  */
 on(event: 'shell:sidebarCollapsing', handler: (payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void): () => void;
+/**
+ * Registers a handler for a typed shell event.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function — call it to remove the handler.
+ */
+on(event: 'shell:setSidebarCollapsed', handler: (payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void): () => void;
 /**
  * Registers a handler for a typed shell event.
  *
@@ -7090,6 +12232,26 @@ emit(event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChang
  * @param event   - The event name from `ShellConnectionEventMap`.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:workspaceWillChange', payload: ShellConnectionEventMap['shell:workspaceWillChange']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:workspaceChanged', payload: ShellConnectionEventMap['shell:workspaceChanged']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']): void;
 /**
  * Emits a typed shell event, dispatching to all registered handlers.
@@ -7101,6 +12263,36 @@ emit(event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:ser
  * @param payload - The payload matching the event's type.
  */
 emit(event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:notify', payload: ShellConnectionEventMap['shell:notify']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:toolSidebarActivated', payload: ShellConnectionEventMap['shell:toolSidebarActivated']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:toolSidebarDeactivated', payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']): void;
 /**
  * Emits a typed shell event, dispatching to all registered handlers.
  *
@@ -7170,6 +12362,16 @@ emit(event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe
  * @param event   - The event name from `ShellConnectionEventMap`.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']): void;
 /**
  * Emits a typed shell event, dispatching to all registered handlers.
@@ -7190,6 +12392,36 @@ emit(event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']): v
  * @param event   - The event name from `ShellConnectionEventMap`.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:requestsChanged', payload: ShellConnectionEventMap['shell:requestsChanged']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:consentChange', payload: ShellConnectionEventMap['shell:consentChange']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']): void;
 /**
  * Emits a typed shell event, dispatching to all registered handlers.
@@ -7201,6 +12433,16 @@ emit(event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOve
  * @param payload - The payload matching the event's type.
  */
 emit(event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']): void;
+/**
+ * Emits a typed shell event, dispatching to all registered handlers.
+ *
+ * Public so that any code (sidebar, home app, plugins) can fire UI
+ * coordination events through the connection manager.
+ *
+ * @param event   - The event name from `ShellConnectionEventMap`.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:setSidebarCollapsed', payload: ShellConnectionEventMap['shell:setSidebarCollapsed']): void;
 /**
  * Emits a typed shell event, dispatching to all registered handlers.
  *
@@ -7269,6 +12511,17 @@ export interface IWorkspaceContext {
     appState: Record<string, unknown>;
     /** Update the opaque app-owned state via a functional updater. */
     updateAppState: (updater: (prev: Record<string, unknown>) => Record<string, unknown>) => void;
+    /**
+     * Starts a best-effort save of the workspace's pending debounced state
+     * NOW: the timers are cleared and the writes are sent, not awaited, and
+     * a write the socket drops is not sent again.
+     *
+     * Hand this to Documents as `WorkspaceBinding.flushNow` so a view that
+     * unmounts while its app stays active cannot strand the last change in
+     * a timer that never fires. For a live page only: never call it from
+     * `pagehide`/`beforeunload` (see that binding's doc).
+     */
+    flushWorkspaceNow: () => void;
     /** ID of the currently active app. */
     activeAppId: string;
     /** Lightweight manifest entries for all apps — always available, no bundle load needed. */
@@ -7295,11 +12548,13 @@ export interface IWorkspaceContext {
     /**
      * Set when a switch-to-app failed to load while another app stayed on
      * screen — surfaced by the shell as a modal over the current app.
-     * Null when no failure is pending.
+     * Null when no failure is pending. `params` are the launch parameters of
+     * the switch that failed, so a retry opens what was asked for.
      */
     loadFailure: {
         appId: string;
         name: string;
+        params?: Record<string, string>;
     } | null;
     /** Dismisses the pending load-failure modal. */
     dismissLoadFailure: () => void;
@@ -7341,7 +12596,7 @@ export interface IWorkspaceContext {
     }) => void;
     /** Emit a named event to all subscribers. Does NOT mutate workspace state. */
     /** Emit a named event to all subscribers. Does NOT mutate workspace state. */
-emit: ((event: 'shell:connected', payload: ShellConnectionEventMap['shell:connected']) => void) & ((event: 'shell:disconnected', payload: ShellConnectionEventMap['shell:disconnected']) => void) & ((event: 'shell:statusMessage', payload: ShellConnectionEventMap['shell:statusMessage']) => void) & ((event: 'shell:statusChange', payload: ShellConnectionEventMap['shell:statusChange']) => void) & ((event: 'shell:error', payload: ShellConnectionEventMap['shell:error']) => void) & ((event: 'shell:event', payload: ShellConnectionEventMap['shell:event']) => void) & ((event: 'shell:accountUpdate', payload: ShellConnectionEventMap['shell:accountUpdate']) => void) & ((event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChanged']) => void) & ((event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']) => void) & ((event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']) => void) & ((event: 'shell:login', payload: ShellConnectionEventMap['shell:login']) => void) & ((event: 'shell:logout', payload: ShellConnectionEventMap['shell:logout']) => void) & ((event: 'shell:loginRequest', payload: ShellConnectionEventMap['shell:loginRequest']) => void) & ((event: 'shell:logoutRequest', payload: ShellConnectionEventMap['shell:logoutRequest']) => void) & ((event: 'shell:switchApp', payload: ShellConnectionEventMap['shell:switchApp']) => void) & ((event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe']) => void) & ((event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']) => void) & ((event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']) => void) & ((event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']) => void) & ((event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void) & ((event: 'shell:themeChange', payload: ShellConnectionEventMap['shell:themeChange']) => void) & ((event: 'shell:viewActivated', payload: ShellConnectionEventMap['shell:viewActivated']) => void) & ((event: 'shell:manifestRefresh', payload: ShellConnectionEventMap['shell:manifestRefresh']) => void) & ((event: 'app:statusChanged', payload: ShellConnectionEventMap['app:statusChanged']) => void) & ((event: 'store:changed', payload: ShellConnectionEventMap['store:changed']) => void);
+emit: ((event: 'shell:connected', payload: ShellConnectionEventMap['shell:connected']) => void) & ((event: 'shell:disconnected', payload: ShellConnectionEventMap['shell:disconnected']) => void) & ((event: 'shell:statusMessage', payload: ShellConnectionEventMap['shell:statusMessage']) => void) & ((event: 'shell:statusChange', payload: ShellConnectionEventMap['shell:statusChange']) => void) & ((event: 'shell:error', payload: ShellConnectionEventMap['shell:error']) => void) & ((event: 'shell:event', payload: ShellConnectionEventMap['shell:event']) => void) & ((event: 'shell:accountUpdate', payload: ShellConnectionEventMap['shell:accountUpdate']) => void) & ((event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChanged']) => void) & ((event: 'shell:workspaceWillChange', payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void) & ((event: 'shell:workspaceChanged', payload: ShellConnectionEventMap['shell:workspaceChanged']) => void) & ((event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']) => void) & ((event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']) => void) & ((event: 'shell:notify', payload: ShellConnectionEventMap['shell:notify']) => void) & ((event: 'shell:toolSidebarActivated', payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void) & ((event: 'shell:toolSidebarDeactivated', payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void) & ((event: 'shell:login', payload: ShellConnectionEventMap['shell:login']) => void) & ((event: 'shell:logout', payload: ShellConnectionEventMap['shell:logout']) => void) & ((event: 'shell:loginRequest', payload: ShellConnectionEventMap['shell:loginRequest']) => void) & ((event: 'shell:logoutRequest', payload: ShellConnectionEventMap['shell:logoutRequest']) => void) & ((event: 'shell:switchApp', payload: ShellConnectionEventMap['shell:switchApp']) => void) & ((event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe']) => void) & ((event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void) & ((event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']) => void) & ((event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']) => void) & ((event: 'shell:requestsChanged', payload: ShellConnectionEventMap['shell:requestsChanged']) => void) & ((event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']) => void) & ((event: 'shell:consentChange', payload: ShellConnectionEventMap['shell:consentChange']) => void) & ((event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']) => void) & ((event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void) & ((event: 'shell:setSidebarCollapsed', payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void) & ((event: 'shell:themeChange', payload: ShellConnectionEventMap['shell:themeChange']) => void) & ((event: 'shell:viewActivated', payload: ShellConnectionEventMap['shell:viewActivated']) => void) & ((event: 'shell:manifestRefresh', payload: ShellConnectionEventMap['shell:manifestRefresh']) => void) & ((event: 'app:statusChanged', payload: ShellConnectionEventMap['app:statusChanged']) => void) & ((event: 'store:changed', payload: ShellConnectionEventMap['store:changed']) => void);
     /** Subscribe to a named event. Returns an unsubscribe function. */
     /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:connected', handler: (payload: ShellConnectionEventMap['shell:connected']) => void): () => void;
@@ -7360,9 +12615,19 @@ on(event: 'shell:accountUpdate', handler: (payload: ShellConnectionEventMap['she
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:orgChanged', handler: (payload: ShellConnectionEventMap['shell:orgChanged']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:workspaceWillChange', handler: (payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:workspaceChanged', handler: (payload: ShellConnectionEventMap['shell:workspaceChanged']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:servicesUpdated', handler: (payload: ShellConnectionEventMap['shell:servicesUpdated']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:appsUpdated', handler: (payload: ShellConnectionEventMap['shell:appsUpdated']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:notify', handler: (payload: ShellConnectionEventMap['shell:notify']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:toolSidebarActivated', handler: (payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:toolSidebarDeactivated', handler: (payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:login', handler: (payload: ShellConnectionEventMap['shell:login']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
@@ -7376,13 +12641,23 @@ on(event: 'shell:switchApp', handler: (payload: ShellConnectionEventMap['shell:s
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:subscribe', handler: (payload: ShellConnectionEventMap['shell:subscribe']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:checkoutDismissed', handler: (payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:unsubscribe', handler: (payload: ShellConnectionEventMap['shell:unsubscribe']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:myApps', handler: (payload: ShellConnectionEventMap['shell:myApps']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:requestsChanged', handler: (payload: ShellConnectionEventMap['shell:requestsChanged']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:telemetry', handler: (payload: ShellConnectionEventMap['shell:telemetry']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:consentChange', handler: (payload: ShellConnectionEventMap['shell:consentChange']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:openOverlay', handler: (payload: ShellConnectionEventMap['shell:openOverlay']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:sidebarCollapsing', handler: (payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void): () => void;
+/** Subscribe to a named event. Returns an unsubscribe function. */
+on(event: 'shell:setSidebarCollapsed', handler: (payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
 on(event: 'shell:themeChange', handler: (payload: ShellConnectionEventMap['shell:themeChange']) => void): () => void;
 /** Subscribe to a named event. Returns an unsubscribe function. */
@@ -7443,6 +12718,21 @@ export declare const WorkspaceProvider: React$1.FC<IWorkspaceProviderProps>;
  */
 export declare function useWorkspace(): IWorkspaceContext;
 /**
+ * The workspace, or null where there is none.
+ *
+ * `useWorkspace` throwing is right for the shell's own chrome: inside the shell
+ * a missing provider is a wiring mistake, and failing loudly is how it gets
+ * found. But some components in this package are SHARED with hosts that have no
+ * workspace at all — the VS Code sidebar renders `SidebarFooter` from 'shell'
+ * with no `WorkspaceProvider` in its tree, and the app-gallery previews render
+ * single components standalone. For those, absence is the normal case and not
+ * an error, so they read the context this way and fall back to host-neutral
+ * behaviour.
+ *
+ * @returns The current workspace context value, or null outside a provider.
+ */
+export declare function useOptionalWorkspace(): IWorkspaceContext | null;
+/**
  * Returns the RocketRideClient if connected, or null if not.
  *
  * Replaces the common defensive pattern:
@@ -7452,7 +12742,9 @@ export declare function useWorkspace(): IWorkspaceContext;
  * ```
  *
  * The returned client is guaranteed to be connected when non-null.
- * Re-renders when connection state changes.
+ * Re-renders when connection state changes. Inside an app it is the app's
+ * view of the client, exactly as `useShellConnection().client` is: spec runs
+ * that set no `appId` carry the app's.
  *
  * @returns The connected RocketRideClient, or null.
  *
@@ -7600,10 +12892,161 @@ export declare function useIframeBridge(iframeRef: React$1.RefObject<HTMLIFrameE
  * ```
  */
 export declare function useAppComponent(appId: string, componentName: string): React$1.ComponentType<any> | null;
+/** What a visitor can choose: opt in, or decline. */
+export type ConsentChoice = "accepted" | "rejected";
+/** A choice, or 'undecided' while there is no valid record. */
+export type ConsentState = "undecided" | ConsentChoice;
+type SendOptions = {
+    transport?: "sendBeacon";
+    timestamp?: Date;
+    uuid?: string;
+};
+type Reporter = (event: string, props?: Record<string, unknown>, options?: SendOptions) => void;
+/**
+ * Where a state change came from: this page ('local'), or anything this page did not decide
+ * ('external'): another tab's storage write, or the record reaching its expiry.
+ */
+export type ConsentOrigin = "local" | "external";
+/** Props for the provider the shell wraps the app outlet in. */
+export type TelemetryProviderProps = {
+    /** The active app's bound reporter (host.ts appReporter). */
+    reporter: Reporter;
+    children?: React$1.ReactNode;
+};
+/**
+ * Scopes the bound reporter to the app subtree and marks an app page active
+ * for the transport (shell-owned screens are not pages: no $pageleave, no web
+ * vitals attributed to them).
+ */
+export declare const TelemetryProvider: React$1.FC<TelemetryProviderProps>;
+/**
+ * The active app's bound `report(event, props?, options?)`. Stable identity;
+ * outside a provider (a shell screen) it reports nothing.
+ *
+ * @returns The bound reporter.
+ */
+export declare function useReport(): Reporter;
+/** What useConsent returns: the device's consent state and the way to change it. */
+type ConsentApi$1 = {
+    /** The device's consent record: 'undecided' | 'accepted' | 'rejected'. */
+    state: ConsentState;
+    /** Open the Settings overlay at the Privacy section (the one write surface besides the banner). */
+    openSettings(): void;
+};
+/**
+ * The device's analytics-consent state, live: re-renders on decisions made in
+ * the banner, the Settings toggle, or another tab. Apps that gate their own
+ * experiment captures follow this instead of owning a consent store.
+ *
+ * @returns The state and the Settings affordance.
+ */
+export declare function useConsent(): ConsentApi$1;
+/**
+ * Ask the consent banner to open. The banner is a lazy chunk mounted once the
+ * page has settled, so a request that arrives before it exists is kept until
+ * the banner mounts and takes it (`takePendingOpen`).
+ */
+export declare function openConsentBanner(): void;
+/**
+ * The visitor's consent state (our own record).
+ *
+ * @returns The choice, or 'undecided' when nothing valid is stored.
+ */
+export declare function getConsentState(): ConsentState;
+/**
+ * Listen for consent changes, in this tab ('local') or another ('external');
+ * the banner uses it to close after a decision and to reopen after another
+ * tab's withdrawal, the Settings toggle to render the current state.
+ *
+ * @param fn Called with the new state and where the change came from.
+ * @returns Unsubscribes `fn`.
+ */
+export declare function subscribeConsent(fn: (state: ConsentState, origin: ConsentOrigin) => void): () => void;
+/**
+ * Accepted consent expiry in milliseconds, or null when not accepted/valid.
+ * Pure localStorage read — experiment gates (home-ui's roulette) use it
+ * without starting any SDK.
+ */
+export declare function consentExpiresAt(): number | null;
+/**
+ * The page's own scroller, by contract: every surface that scrolls an inner
+ * column (not the window) tags it with this attribute, and scroll-depth
+ * measurement reads against it. Shared shell/app contract, like
+ * `data-rr-private` for replay masking.
+ */
+export declare const SCROLL_ROOT = "[data-rr-scroll-root]";
+/**
+ * A report bound to one consented session: it sends through the app's own
+ * reporter (sanitised, app-stamped, consent-routed) and returns whether it was
+ * handed to the transport. It refuses, returning false, once the moment the
+ * capture was taken in has passed: consent withdrawn, the SDK gone, or the
+ * session rotated. True does not mean delivered: the event can still be queued,
+ * or dropped at send time by the consent gate (attributionGate). Events sent
+ * through this report are tagged (ATTRIBUTED_TAG) and only they are gated:
+ * the same event sent through the plain reporter is not.
+ */
+export type ConsentedReporter = (event: string, props?: Record<string, unknown>, options?: SendOptions) => boolean;
+/**
+ * What an app gets from getConsentedCapture: the consented session it was
+ * taken in, a report bound to it, and the surface state. Never the SDK: no
+ * app can reconfigure the transport or record a screen through this.
+ */
+export type ConsentedCapture = {
+    /** The app's report, bound to this session (ConsentedReporter). */
+    report: ConsentedReporter;
+    /** The consented instance's session id when this capture was taken. */
+    sessionId: string;
+    /** Subscribe to session rotation on the consented instance; returns the unsubscribe. */
+    onSessionId(callback: (sessionId: string) => void): () => void;
+    /** True only on a known signed-out surface. */
+    signedOut: boolean;
+};
+/**
+ * The explicit-consent measurement seam, the same for every app: the consented
+ * session's id with a report bound to it, or null while there is none (no
+ * consent, SDK not started, no session yet, or the transport chunk not in).
+ * An app that keys a measurement on the session (one exposure per session, a
+ * deterministic uuid from it) takes this, decides, and reports through the
+ * bound report, which drops anything the session no longer covers.
+ *
+ * @param report - The app's bound reporter (useReport, or the one handed to the app).
+ * @returns The consented capture, or null.
+ */
+export declare function getConsentedCapture(report: Reporter): ConsentedCapture | null;
+/**
+ * After a sign-out on this page load, restart the recording once the home app
+ * shows a signed-out surface (its transition screen is gone) — only the app
+ * knows that moment, so it calls this; everything else about the resume is
+ * transport-internal.
+ */
+export declare function resumeSignedOutCapture(): void;
 export declare function useClickOutside(ref: React$1.RefObject<HTMLElement | null>, onClose: () => void): void;
-export declare function useFixedPopupPosition(triggerRef: React$1.RefObject<HTMLElement | null>, isOpen: boolean, placement?: "below" | "above"): {
+/**
+ * A ref whose `.current` always holds the latest render's value.
+ *
+ * @param value - The value to track.
+ * @returns A stable ref to the freshest value.
+ */
+export declare function useLatest<T>(value: T): {
+    readonly current: T;
+};
+/** Options enabling the measured (clamp/flip) mode. */
+export interface FixedPopupOptions {
+    /** The popup element to measure — presence switches on the measured mode. */
+    popupRef?: React$1.RefObject<HTMLElement | null>;
+    /** Horizontal alignment against the trigger: left edges ('start', default) or right edges ('end'). */
+    align?: "start" | "end";
+    /** Gap between trigger and popup in px (default 4). */
+    gap?: number;
+    /** Minimum clearance from the viewport edges in px (default 8). */
+    margin?: number;
+    /** Also report the trigger's width (for popups that match it). */
+    matchWidth?: boolean;
+}
+export declare function useFixedPopupPosition(triggerRef: React$1.RefObject<HTMLElement | null>, isOpen: boolean, placement?: "below" | "above", options?: FixedPopupOptions): {
     top: number;
     left: number;
+    width?: number;
 } | null;
 /**
  * Returns the shared RocketRideClient instance, or `null` if not yet initialised.
@@ -7611,8 +13054,65 @@ export declare function useFixedPopupPosition(triggerRef: React$1.RefObject<HTML
  * Convenience wrapper for call sites that need the client outside of a
  * React component. Prefer `ConnectionManager.getInstance().getClient()` for
  * new code.
+ *
+ * This is the shared client itself, not an app's view of it: it sees no React
+ * scope, so a `use()` or spec `submit()` made through it carries no `appId`.
+ * An app running its own pipeline takes the client from `useShellConnection()`
+ * or `useClient()`, which stamp the app's id, or passes `appId` itself.
  */
 export declare function getClient(): RocketRideClient | null;
+type RetainedSubscriber = (snapshot: unknown) => void;
+interface IRetainedRegistry {
+    /**
+     * Replaces the topic's snapshot and fans out to every subscriber (local
+     * and, via the router's watcher, remote). `undefined` RETRACTS the topic:
+     * the entry is deleted and subscribers are notified with `undefined`.
+     */
+    publish(topic: string, snapshot: unknown): void;
+    /**
+     * Delivers a TRANSIENT payload to the topic's subscribers — same
+     * fan-out as publish, but nothing is stored: read() never sees it and
+     * late subscribers replay nothing. The N-subscriber ephemeral lane
+     * (cross-realm events) the one-owner op model cannot provide.
+     */
+    signal(topic: string, payload: unknown): void;
+    /**
+     * Subscribes to a topic. When a snapshot exists it is REPLAYED first
+     * (async, before any later publish); then every replacement AND every
+     * signal is delivered. Subscribing before the first publish is the
+     * natural case — the callback simply fires on that first publish.
+     *
+     * @returns Unsubscribe.
+     */
+    subscribe(topic: string, cb: RetainedSubscriber): () => void;
+    /** The current snapshot, or `undefined` when never published/retracted.
+     *  Synchronous — only the root (and in-realm users of a local registry)
+     *  can call this; bridged realms read through their async port. */
+    read(topic: string): unknown;
+    /**
+     * Watches EVERY topic change AND signal (the router's remote fan-out
+     * seam) — delivered synchronously with the publish/signal so the router
+     * can order its wire sends; local subscribers still get async delivery.
+     *
+     * @param cb - Receives (topic, value, transient) — transient marks a
+     *             signal (nothing stored).
+     * @returns Unsubscribe.
+     */
+    onChange(cb: (topic: string, value: unknown, transient: boolean) => void): () => void;
+    /** Every retained topic with its snapshot (a late realm's replay seed). */
+    entries(): Array<[
+        string,
+        unknown
+    ]>;
+}
+interface IRetainedPort {
+    publish(topic: string, snapshot: unknown): void;
+    signal(topic: string, payload: unknown): void;
+    subscribe(topic: string, cb: RetainedSubscriber): () => void;
+    /** Async everywhere — a bridged realm cannot read the root's map
+     *  synchronously, and one signature keeps call sites portable. */
+    read(topic: string): Promise<unknown>;
+}
 /**
  * Options for ConnectionManager.initialize().
  */
@@ -7685,16 +13185,53 @@ export declare class ConnectionManager implements IConnectionManager {
      */
     init(options?: InitOptions): void;
     /**
+     * Record a product-telemetry fact the shell observed and broadcast it as
+     * `shell:telemetry`. The shell carries no analytics SDK: the active app
+     * forwards these to its own transport. Facts raised before any app subscribed
+     * (the OAuth callback resolves identity before the home remote mounts) wait
+     * in a bounded buffer until `drainTelemetry()` hands them over; so does a fact
+     * whose last listener left before its dispatch. Never throws.
+     *
+     * @deprecated The shell owns the telemetry transport now: facts go through
+     * the shell's own reporter (telemetry/host.ts shellReporter), whose queue
+     * holds across teardown. Nothing feeds this channel any more — it drains
+     * empty. Kept because `shell:telemetry`/`drainTelemetry` are frozen v8/v9
+     * floor surface; real removal is a separate, signed-off contract decision.
+     *
+     * @param event - Event name from the app's telemetry contract (e.g. 'auth:start').
+     * @param props - Flat properties; the forwarding app adds its own super properties.
+     */
+    reportTelemetry(event: string, props: Record<string, unknown>): void;
+    /**
+     * Hand over every buffered telemetry fact, oldest first, and clear the buffer.
+     * Call once from the app's analytics init, then subscribe to `shell:telemetry`
+     * for the rest.
+     *
+     * @deprecated The shell owns the telemetry transport now; nothing feeds the
+     * channel, so this drains empty. Kept because it is frozen v8/v9 floor
+     * surface — real removal is a separate, signed-off contract decision.
+     *
+     * @returns The buffered facts in the order they were raised.
+     */
+    drainTelemetry(): TelemetryFact[];
+    /**
      * Redirect the browser to the OAuth provider for authorization.
      *
-     * Delegates to the auth provider's ``signIn()`` method. Falls back to
-     * the legacy PKCE flow if no auth provider is configured.
+     * Delegates to the auth provider's ``signIn()`` method.
      *
      * @param register - Retained for compatibility; no longer changes the
      *                   destination. All flows land on Zitadel's login page
      *                   (prompt=login), which offers a Register link.
+     * @param context - What raised the request: the app the visitor was opening
+     *                  (`appId`, else the pending app id) and whether the shell's
+     *                  auth gate raised it rather than a click (`auto`). Reported
+     *                  on the auth:start telemetry fact.
      */
-    startOAuth(register?: boolean): Promise<void>;
+    startOAuth(register?: boolean, context?: {
+        appId?: string;
+        auto?: boolean;
+        signupProperties?: SignupProperties;
+    }): Promise<void>;
     /**
      * Run the one-time auth bootstrap sequence.
      *
@@ -7716,6 +13253,13 @@ export declare class ConnectionManager implements IConnectionManager {
         result: ConnectResult;
         appId: string;
     } | null>;
+    /**
+     * Whether THIS page load has started an OAuth redirect (the one-shot
+     * startOAuth guard). While true, the page is on its way to the IdP —
+     * a present auth-start stamp means the launch in progress, not an
+     * abandoned sign-in from a previous load.
+     */
+    isSignInRedirectPending(): boolean;
     /**
      * Connect to the server using the provided credential.
      *
@@ -7743,10 +13287,33 @@ export declare class ConnectionManager implements IConnectionManager {
      * Clean up all resources. Called on page unload.
      */
     dispose(): Promise<void>;
-    /** Returns the RocketRideClient instance, or null if not initialized. */
+    /**
+     * Returns the RocketRideClient instance, or null if not initialized.
+     *
+     * In a BUS-MIRRORED realm this is the realm's own
+     * {@link RocketRideClientProxy} — a real client whose `call()` rides the
+     * bus to the root's socket. It appears once the first mirror delivery has
+     * seeded it, and not before: a client answering `isAuthenticated()` from
+     * an unseeded handshake would report a confident FALSE over a live
+     * session, which is worse than the null a caller already handles.
+     */
     getClient(): RocketRideClient | null;
     /** Returns true if the WebSocket is authenticated and connected. */
     isConnected(): boolean;
+    /**
+     * Whether this realm knows the connection's state yet. Always true in a
+     * realm that owns its socket. A realm bridged to the root (a VS Code
+     * webview, setRetainedPort) knows it only once a `shell:status` delivery
+     * has carried a settled root state: not before the first delivery, and
+     * not while the root is still starting its engine or connecting, when
+     * isConnected() answers false for a root that is about to be connected.
+     * Once known it stays known: a later reconnect does not hide the
+     * product again. A `shell:statusChange` follows the delivery that makes
+     * this true.
+     *
+     * @returns False only in a bridged realm before its first settled status delivery.
+     */
+    isStatusKnown(): boolean;
     /** Returns true if a connection attempt is in progress. */
     isConnecting(): boolean;
     /** Returns true if disconnected (not connecting or connected). */
@@ -7759,25 +13326,30 @@ export declare class ConnectionManager implements IConnectionManager {
     getAccountInfo(): ConnectResult | undefined;
     /** Returns the resolved server HTTP URL. */
     getHttpUrl(): string;
-    /** Persist a user token to localStorage. */
+    /** Persist a user token to this shell's token store (see devGate.tokenStore). */
     saveToken(token: string): void;
-    /** Load token from localStorage. Migrates the old sessionStorage value once. */
+    /** Load the persisted token from this shell's token store. */
     loadToken(): string;
-    /** Clear the persisted token. */
+    /** Clear the persisted token from this shell's token store. */
     clearToken(): void;
     /** Update the hasCredentials flag based on token availability. */
     updateCredentialsStatus(): void;
-    /** Read session-locked app ID from sessionStorage. */
+    /** Read the session-locked app ID (a view over the tab session).
+     *  @deprecated Prefer `tabSession().appId` — kept as published surface. */
     getSessionAppId(): string;
-    /** Save session-locked app ID to sessionStorage. */
+    /** Save the session-locked app ID (a view over the tab session).
+     *  @deprecated Prefer `updateTabSession` — kept as published surface. */
     setSessionAppId(id: string): void;
-    /** Read the pending app ID (set before OAuth redirect). */
+    /** Read the pending app ID — the in-flight sign-in's initiator. A view
+     *  over the auth-phase record: only an AUTHORIZING tab has one. */
     getPendingAppId(): string;
-    /** Clear the pending app ID. Called when an OAuth round-trip is abandoned
-     *  (user pressed Back from Zitadel) so the stale target can't re-seed the
-     *  auth gate on the next load and bounce them straight back to login. */
+    /** Drop the pending initiator while KEEPING the phase state. Called when
+     *  an OAuth round-trip is abandoned (user pressed Back from Zitadel) so
+     *  the stale target can't re-seed the auth gate on the next load and
+     *  bounce them straight back to login. */
     clearPendingAppId(): void;
-    /** Save pending app ID (for retrieval after OAuth callback). */
+    /** Save the sign-in's initiator app — marks the tab AUTHORIZING (the
+     *  only state that carries one; retrieval after the OAuth callback). */
     setPendingAppId(id: string): void;
     /**
      * Returns the cached service catalog, triggering a lazy fetch on first access.
@@ -7873,6 +13445,22 @@ emit(event: 'shell:orgChanged', payload: ShellConnectionEventMap['shell:orgChang
  * @param event   - The event name from ShellConnectionEventMap.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:workspaceWillChange', payload: ShellConnectionEventMap['shell:workspaceWillChange']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:workspaceChanged', payload: ShellConnectionEventMap['shell:workspaceChanged']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:servicesUpdated']): void;
 /**
  * Emit a typed shell event, dispatching to all registered handlers.
@@ -7882,6 +13470,30 @@ emit(event: 'shell:servicesUpdated', payload: ShellConnectionEventMap['shell:ser
  * @param payload - The payload matching the event's type.
  */
 emit(event: 'shell:appsUpdated', payload: ShellConnectionEventMap['shell:appsUpdated']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:notify', payload: ShellConnectionEventMap['shell:notify']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:toolSidebarActivated', payload: ShellConnectionEventMap['shell:toolSidebarActivated']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:toolSidebarDeactivated', payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']): void;
 /**
  * Emit a typed shell event, dispatching to all registered handlers.
  * Also pushes to the debug log for the ALT+D panel.
@@ -7937,6 +13549,14 @@ emit(event: 'shell:subscribe', payload: ShellConnectionEventMap['shell:subscribe
  * @param event   - The event name from ShellConnectionEventMap.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:checkoutDismissed', payload: ShellConnectionEventMap['shell:checkoutDismissed']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:unsubscribe', payload: ShellConnectionEventMap['shell:unsubscribe']): void;
 /**
  * Emit a typed shell event, dispatching to all registered handlers.
@@ -7953,6 +13573,30 @@ emit(event: 'shell:myApps', payload: ShellConnectionEventMap['shell:myApps']): v
  * @param event   - The event name from ShellConnectionEventMap.
  * @param payload - The payload matching the event's type.
  */
+emit(event: 'shell:requestsChanged', payload: ShellConnectionEventMap['shell:requestsChanged']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:telemetry', payload: ShellConnectionEventMap['shell:telemetry']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:consentChange', payload: ShellConnectionEventMap['shell:consentChange']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
 emit(event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOverlay']): void;
 /**
  * Emit a typed shell event, dispatching to all registered handlers.
@@ -7962,6 +13606,14 @@ emit(event: 'shell:openOverlay', payload: ShellConnectionEventMap['shell:openOve
  * @param payload - The payload matching the event's type.
  */
 emit(event: 'shell:sidebarCollapsing', payload: ShellConnectionEventMap['shell:sidebarCollapsing']): void;
+/**
+ * Emit a typed shell event, dispatching to all registered handlers.
+ * Also pushes to the debug log for the ALT+D panel.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param payload - The payload matching the event's type.
+ */
+emit(event: 'shell:setSidebarCollapsed', payload: ShellConnectionEventMap['shell:setSidebarCollapsed']): void;
 /**
  * Emit a typed shell event, dispatching to all registered handlers.
  * Also pushes to the debug log for the ALT+D panel.
@@ -8080,6 +13732,22 @@ on(event: 'shell:orgChanged', handler: (payload: ShellConnectionEventMap['shell:
  * @param handler - Callback invoked when the event fires.
  * @returns An unsubscribe function.
  */
+on(event: 'shell:workspaceWillChange', handler: (payload: ShellConnectionEventMap['shell:workspaceWillChange']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:workspaceChanged', handler: (payload: ShellConnectionEventMap['shell:workspaceChanged']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
 on(event: 'shell:servicesUpdated', handler: (payload: ShellConnectionEventMap['shell:servicesUpdated']) => void): () => void;
 /**
  * Register a typed handler for a shell event.
@@ -8089,6 +13757,30 @@ on(event: 'shell:servicesUpdated', handler: (payload: ShellConnectionEventMap['s
  * @returns An unsubscribe function.
  */
 on(event: 'shell:appsUpdated', handler: (payload: ShellConnectionEventMap['shell:appsUpdated']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:notify', handler: (payload: ShellConnectionEventMap['shell:notify']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:toolSidebarActivated', handler: (payload: ShellConnectionEventMap['shell:toolSidebarActivated']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:toolSidebarDeactivated', handler: (payload: ShellConnectionEventMap['shell:toolSidebarDeactivated']) => void): () => void;
 /**
  * Register a typed handler for a shell event.
  *
@@ -8144,6 +13836,14 @@ on(event: 'shell:subscribe', handler: (payload: ShellConnectionEventMap['shell:s
  * @param handler - Callback invoked when the event fires.
  * @returns An unsubscribe function.
  */
+on(event: 'shell:checkoutDismissed', handler: (payload: ShellConnectionEventMap['shell:checkoutDismissed']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
 on(event: 'shell:unsubscribe', handler: (payload: ShellConnectionEventMap['shell:unsubscribe']) => void): () => void;
 /**
  * Register a typed handler for a shell event.
@@ -8160,6 +13860,30 @@ on(event: 'shell:myApps', handler: (payload: ShellConnectionEventMap['shell:myAp
  * @param handler - Callback invoked when the event fires.
  * @returns An unsubscribe function.
  */
+on(event: 'shell:requestsChanged', handler: (payload: ShellConnectionEventMap['shell:requestsChanged']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:telemetry', handler: (payload: ShellConnectionEventMap['shell:telemetry']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:consentChange', handler: (payload: ShellConnectionEventMap['shell:consentChange']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
 on(event: 'shell:openOverlay', handler: (payload: ShellConnectionEventMap['shell:openOverlay']) => void): () => void;
 /**
  * Register a typed handler for a shell event.
@@ -8169,6 +13893,14 @@ on(event: 'shell:openOverlay', handler: (payload: ShellConnectionEventMap['shell
  * @returns An unsubscribe function.
  */
 on(event: 'shell:sidebarCollapsing', handler: (payload: ShellConnectionEventMap['shell:sidebarCollapsing']) => void): () => void;
+/**
+ * Register a typed handler for a shell event.
+ *
+ * @param event   - The event name from ShellConnectionEventMap.
+ * @param handler - Callback invoked when the event fires.
+ * @returns An unsubscribe function.
+ */
+on(event: 'shell:setSidebarCollapsed', handler: (payload: ShellConnectionEventMap['shell:setSidebarCollapsed']) => void): () => void;
 /**
  * Register a typed handler for a shell event.
  *
@@ -8217,6 +13949,97 @@ on(event: 'store:changed', handler: (payload: ShellConnectionEventMap['store:cha
      * @returns An unsubscribe function.
      */
     onAny(handler: WildcardHandler): () => void;
+    /**
+     * Invokes an addressed op and awaits its result — the bus's second lane.
+     * Resolution: this realm's handler, else the bridge to the framework
+     * root (router: root handlers -> owning realm -> summon -> reject).
+     *
+     * Op names are `ns.verb` by convention (the `.`/`:` split against events
+     * is voluntary style; the bus matches full strings). Prefer the typed
+     * facade (`typedBusOps<MyOps>(cm.ops())`) at call sites.
+     *
+     * @param op - The op's wire name.
+     * @param params - The op's payload.
+     * @param opts - Timeout override.
+     * @returns The handler's result.
+     */
+    request(op: string, params: unknown, opts?: IBusRequestOptions): Promise<unknown>;
+    /**
+     * Fires an addressed op without awaiting a result — the SAME handler an
+     * equivalent request() would reach; its return value is discarded. The
+     * caller chooses the lane, not the name.
+     *
+     * @param op - The op's wire name.
+     * @param params - The op's payload.
+     */
+    emitOp(op: string, params: unknown): void;
+    /**
+     * Registers THE handler for an op — registration is the allowlist and
+     * the routing entry (one handler per name; a second registration
+     * throws). When this realm is bridged, the registration is announced to
+     * the root router so any realm can address the op.
+     *
+     * @param op - The op's wire name.
+     * @param handler - Plain async function answering the op.
+     * @returns An unregister function.
+     */
+    handle(op: string, handler: BusOpHandler): () => void;
+    /**
+     * The raw op bus — for the bridge/router (busBridge.ts) and the typed
+     * facade (`typedBusOps`). Application code prefers request/handle above.
+     *
+     * @returns This realm's op bus.
+     */
+    ops(): IOpBus;
+    /**
+     * Publishes a retained topic: the root's registry replaces the topic's
+     * snapshot and every subscriber (any realm) receives it; late subscribers
+     * replay it. `undefined` retracts. Doctrine (stated, not enforced): one
+     * writer per topic, static code-shaped names, immutable JSON-safe
+     * snapshots — see ops/retained.ts.
+     *
+     * @param topic - The topic name (e.g. 'shell:account').
+     * @param snapshot - The new current value, or undefined to retract.
+     */
+    publish(topic: string, snapshot: unknown): void;
+    /**
+     * Delivers a TRANSIENT payload to the topic's subscribers — same fan-out
+     * as publish, nothing stored: read() never sees it, late subscribers
+     * replay nothing. Cross-realm events with N readers.
+     *
+     * @param topic - The topic name.
+     * @param payload - The transient payload.
+     */
+    signal(topic: string, payload: unknown): void;
+    /**
+     * Subscribes to a retained topic. The current snapshot (when one exists)
+     * is replayed FIRST — async, never inside this call — then every
+     * replacement is delivered. Subscribing before the first publish is the
+     * natural case: the callback simply fires on that first publish.
+     *
+     * @param topic - The topic name.
+     * @param cb - Receives each snapshot (`undefined` = retraction).
+     * @returns Unsubscribe.
+     */
+    subscribe(topic: string, cb: RetainedSubscriber): () => void;
+    /**
+     * The topic's current snapshot, or undefined when never published (or
+     * retracted). Async everywhere — a bridged realm cannot read the root's
+     * map synchronously, and one signature keeps call sites portable.
+     *
+     * @param topic - The topic name.
+     * @returns The current snapshot.
+     */
+    read(topic: string): Promise<unknown>;
+    /**
+     * Installs the realm's retained transport — called ONCE by the bus-realm
+     * attachment with the wire port from attachRealmToRoot. Every existing
+     * subscription re-points to the new port (and replays off the root's
+     * authority), so subscribe-before-attach works.
+     *
+     * @param port - The wire-backed port.
+     */
+    setRetainedPort(port: IRetainedPort): void;
     /** Returns a snapshot of the debug log (newest last). */
     getDebugLog(): DebugLogEntry[];
     /** Clears all entries from the debug log. */
@@ -8248,6 +14071,854 @@ export declare function PrefsProvider({ value, children }: {
  * @returns The `{ getPref, setPref }` accessor.
  */
 export declare function usePrefs(): IPrefsApi;
+/** The app-state accessor: read one key, write one key. */
+export interface IAppStateApi {
+    /** Current value for `key`, or `undefined` if unset. Caller narrows. */
+    getAppState: (key: string) => unknown;
+    /** Persist `value` under `key` (shallow-merged into the app's slice). */
+    setAppState: (key: string, value: unknown) => void;
+}
+/**
+ * Provides the app's state accessor to every shared component beneath it.
+ *
+ * Mount it where the relevant SLICE is owned — which for a documents-based app
+ * is per document (one provider per open editor), not once at the app root.
+ *
+ * @param props.value - The `{ getAppState, setAppState }` implementation.
+ * @param props.children - The subtree that may read it via {@link useAppState}.
+ * @returns The provider element.
+ */
+export declare function AppStateProvider({ value, children }: {
+    value: IAppStateApi;
+    children: React$1.ReactNode;
+}): React$1.ReactElement;
+/**
+ * Reads the ambient app-state accessor. Returns a no-op accessor when no
+ * provider is mounted, so callers never need to null-check.
+ *
+ * @returns The `{ getAppState, setAppState }` accessor.
+ */
+export declare function useAppState(): IAppStateApi;
+/** One operation's compile-time shape: params in, result out. */
+export interface ToolOpSpec<P, R> {
+    /** Phantom carriers — never read at runtime. */
+    readonly params: P;
+    readonly result: R;
+}
+/**
+ * The base op map every tool's op vocabulary extends. Deliberately empty —
+ * ops are tool-private by nature (unlike state topics, where the host owns
+ * a base set). A tool declares, in its own module:
+ *
+ *   interface MyOps extends ToolOpMap {
+ *       'myTool.verb': ToolOpSpec<{ id: string }, MyResult>;
+ *   }
+ *
+ * Op names are `<tool>.<verb>` by convention; the interface key is the wire
+ * name, so a typo'd string or drifted payload shape fails to compile.
+ */
+export interface ToolOpMap {
+}
+/** The params type of one op in a map. */
+export type ToolOpParams<O, K extends keyof O> = O[K] extends ToolOpSpec<infer P, unknown> ? P : never;
+/** The result type of one op in a map. */
+export type ToolOpResult<O, K extends keyof O> = O[K] extends ToolOpSpec<unknown, infer R> ? R : never;
+/**
+ * The calling function a frame holds: ask this tool's controller to execute
+ * an operation and await the result. Keys and both payload types come from
+ * the tool's op map.
+ */
+export type ToolControllerFn<O extends ToolOpMap = ToolOpMap> = <K extends keyof O & string>(op: K, params: ToolOpParams<O, K>, opts?: IToolCallOptions) => Promise<ToolOpResult<O, K>>;
+/**
+ * The frame's typed controller function over its mount's channel.
+ *
+ * @param channel - The mount's channel (DevToolProps.channel).
+ * @returns The calling function, typed by the tool's op map.
+ */
+export declare function createToolOpClient<O extends ToolOpMap = ToolOpMap>(channel: ToolChannel): ToolControllerFn<O>;
+/** The controller-side registry, typed by the tool's op map. */
+export interface IToolOpServer<O extends ToolOpMap = ToolOpMap> {
+    /**
+     * Serves one operation. Replaces any previous handler for the op.
+     *
+     * @param op - The op's wire name (a key of the tool's op map).
+     * @param handler - Plain async function; a thrown error becomes the
+     *                  caller's rejection (its message crosses the wire).
+     * @returns Unregister for this op.
+     */
+    serve<K extends keyof O & string>(op: K, handler: (params: ToolOpParams<O, K>) => ToolOpResult<O, K> | Promise<ToolOpResult<O, K>>): () => void;
+    /** Unregisters everything this server registered. */
+    dispose(): void;
+}
+/**
+ * The controller's typed op server over its mount's channel. One per
+ * controller mount, created beside its state publishing.
+ *
+ * @param channel - The controller mount's channel (DevToolProps.channel).
+ * @returns The registry, typed by the tool's op map.
+ */
+export declare function createToolOpServer<O extends ToolOpMap = ToolOpMap>(channel: ToolChannel): IToolOpServer<O>;
+/** Wire name of the host connection topic (see toolProtocol.ts for the
+ *  tool-facing surface; defined here so non-browser host processes get it
+ *  without the React import chain). */
+export declare const HOST_CONNECTION_TOPIC = "host:connection";
+/** The `host:connection` snapshot: the controller realm's connection to the
+ *  RocketRide server. Frames hold no connection of their own — a frame's
+ *  run/apply enablement derives from this replicated snapshot. */
+export interface IHostConnectionState {
+    /** Whether the controller realm's server connection is up. */
+    connected: boolean;
+}
+/**
+ * The base STATE map — system topics every tool channel is born with,
+ * published by the HOST (never by a tool). Tools extend this interface
+ * with their own topics; `host:`-prefixed keys stay reserved for the base.
+ */
+export interface ToolStateMap {
+    /** The controller realm's server-connection status. HOST-published: the
+     *  host is the one party that always knows it, whether or not the tool's
+     *  controller has ever run (a restored editor panel must read correctly
+     *  before its sidebar mount first boots). */
+    "host:connection": IHostConnectionState;
+}
+/**
+ * The base EVENT map. Currently empty — tool-tab activation rides the shell
+ * event bus (`shell:toolSidebarActivated`), not the tool channel. Tools
+ * extend this interface with their own events; `host:`-prefixed keys stay
+ * reserved for the base.
+ */
+export interface ToolEventMap {
+}
+/**
+ * A strict-typed view over a {@link ToolChannel}: every topic and event key
+ * comes from the tool's protocol maps, every payload type checks at the
+ * call site. Purely a compile-time view — the runtime object IS the
+ * underlying channel.
+ */
+export interface TypedToolChannel<S extends ToolStateMap = ToolStateMap, E extends ToolEventMap = ToolEventMap> {
+    /** CONTROLLER ONLY (hosts for `host:*` topics): publish a retained state
+     *  snapshot. Late subscribers receive the latest immediately. */
+    publishState<K extends keyof S & string>(topic: K, snapshot: S[K]): void;
+    /** Subscribe to a state topic; the retained snapshot (if any) replays
+     *  synchronously before live updates. */
+    onState<K extends keyof S & string>(topic: K, cb: (snapshot: S[K]) => void): ToolChannelUnsubscribe;
+    /** Send an event to the other side. Buffered while the other side opens;
+     *  an event MAY summon a closed window — send only for user actions and
+     *  directed commands. */
+    sendEvent<K extends keyof E & string>(name: K, payload: E[K]): void;
+    /** Subscribe to an event by name. Events are not retained. */
+    onEvent<K extends keyof E & string>(name: K, cb: (payload: E[K]) => void): ToolChannelUnsubscribe;
+}
+/**
+ * Narrows a raw channel to the tool's typed protocol view. A cast, not a
+ * wrapper: the returned object is the same channel instance.
+ *
+ * @param channel - The mount's channel (DevToolProps.channel, or one built
+ *                  with createToolChannel).
+ * @returns The same channel, typed by the tool's protocol maps.
+ */
+export declare function typedToolChannel<S extends ToolStateMap = ToolStateMap, E extends ToolEventMap = ToolEventMap>(channel: ToolChannel): TypedToolChannel<S, E>;
+/**
+ * The live snapshot of one state topic, or undefined until the first
+ * (possibly retained) snapshot arrives.
+ *
+ * @param channel - The mount's typed channel.
+ * @param topic - The topic to follow.
+ * @returns The latest snapshot, or undefined.
+ */
+export declare function useToolState<S extends ToolStateMap, E extends ToolEventMap, K extends keyof S & string>(channel: TypedToolChannel<S, E>, topic: K): S[K] | undefined;
+/**
+ * Whether the controller realm's server connection is up, from the retained
+ * `host:connection` system topic — TRI-STATE:
+ *
+ *   true       the host said connected
+ *   false      the host said disconnected
+ *   undefined  no snapshot has arrived — NO IDEA YET
+ *
+ * Absence of a snapshot is never evidence of a negative: render a waiting
+ * state on undefined, never a "disconnected" claim (that lie cost a day).
+ * Boolean gates (`if (!ready)`) keep working — undefined gates like false.
+ *
+ * @param channel - The mount's channel (raw or typed).
+ * @returns The host's connection level, or undefined before the first snapshot.
+ */
+export declare function useConnectionReady(channel: ToolChannel | TypedToolChannel): boolean | undefined;
+/**
+ * The raw, string-keyed preference store a HOST implements. Tool and shell
+ * code should not consume this directly — use {@link typedPrefs} for
+ * compile-time keys, and hosts hand tools {@link scopedPrefs} partitions.
+ */
+export interface PrefsStore {
+    /** The current hydrated snapshot (synchronous, from memory). */
+    snapshot(): Record<string, unknown>;
+    /** One key's current value (synchronous). */
+    get(key: string): unknown;
+    /** Writes one key (fire-and-forget merge; notifies subscribers). */
+    set(key: string, value: unknown): void;
+    /** Subscribe to any change; returns unsubscribe. */
+    subscribe(cb: () => void): () => void;
+    /** Resolves once the store has hydrated from its backend. */
+    readonly ready: Promise<void>;
+}
+/**
+ * The SYSTEM partition's typed key map — shell-owned preferences every host
+ * persists. Apps never read or write these through their scoped stores;
+ * extending this interface is the shell's privilege alone (app prefs are
+ * typed in the app's own module and never enter this map).
+ */
+export interface ShellPrefsMap {
+    /** The sidebar chrome style ('rocketride' | 'vscode' | 'cursor'). */
+    sidebarMode?: string;
+    /** DataGrid layout blobs: tableId -> { persistence type -> blob }. */
+    tableLayouts?: Record<string, Record<string, unknown>>;
+    /** What this workspace remembers about first use (see {@link FirstUseRecord}). */
+    firstUse?: FirstUseRecord;
+    /** How the Desktop draws its tiles: 'cards' (Details, the default) or 'icons'. */
+    desktopTiles?: "cards" | "icons";
+    /** The Desktop's wallpaper, by id (shared's components/desktop/wallpapers.ts); absent or unknown means Plain. */
+    desktopWallpaper?: string;
+    /** When the bell was last opened, per workspace: org id -> epoch seconds. */
+    bellSeenAt?: Record<string, number>;
+    /** True once the line under the Catalog's title was closed. */
+    catalogIntroClosed?: boolean;
+    /** True while the Catalog's Made here shows all its rows, not only the first three. */
+    catalogMadeHereOpen?: boolean;
+}
+/**
+ * The first-use record of one workspace: how its owner said they use
+ * RocketRide, plus one flag per app whose first-run introduction is done.
+ *
+ * It lives in the workspace file and not in a database, so it follows the
+ * account to every device and needs no schema. An app id always contains a
+ * dot, so it can never collide with `mode`.
+ *
+ * @example { mode: 'builder', 'rocketride.home': true, 'rocketride.pipeBuilder': true }
+ */
+export interface FirstUseRecord {
+    /** The answer to the desktop's first-use question; absent until it is answered. */
+    mode?: "builder" | "user";
+    /** True once the person has given their name on the desktop's first-use name step. */
+    named?: boolean;
+    /** True once the named app's first-run introduction has been finished or skipped. */
+    [appId: string]: boolean | "builder" | "user" | undefined;
+}
+/** A strict-typed view over a store: keys and value types from one map. */
+export interface TypedPrefsStore<M> {
+    /** The current snapshot, typed by the map. */
+    snapshot(): Partial<M>;
+    /** One key's current value. */
+    get<K extends keyof M & string>(key: K): M[K] | undefined;
+    /** Writes one key. */
+    set<K extends keyof M & string>(key: K, value: M[K]): void;
+    /** Subscribe to any change; returns unsubscribe. */
+    subscribe(cb: () => void): () => void;
+    /** Resolves once hydrated. */
+    readonly ready: Promise<void>;
+}
+/**
+ * Narrows a raw store to a typed view. A cast, not a wrapper — the runtime
+ * object IS the underlying store.
+ *
+ * @param store - The raw store (host-provided, or a scoped partition).
+ * @returns The same store, typed by the owner's key map.
+ */
+export declare function typedPrefs<M>(store: PrefsStore): TypedPrefsStore<M>;
+/**
+ * A derived store confined to one partition: every key maps to
+ * `<partition>.<key>` in the backing store. This is how hosts hand an app
+ * its prefs — the app's handle physically cannot address keys outside its
+ * partition.
+ *
+ * @param store - The backing store.
+ * @param partition - The partition name (e.g. `app:rocketride.sql`).
+ * @returns The confined store.
+ */
+export declare function scopedPrefs(store: PrefsStore, partition: string): PrefsStore;
+/** The retained topic carrying ONE partition's setting OVERRIDES (the
+ *  `settings` section of its file — deltas the partition OWNS, never the
+ *  merged view). Published by the same hosts that publish prefsTopic. */
+export declare function settingsTopic(partition: string): string;
+/** The minimal bus surface a mirrored prefs store needs. */
+export interface IPrefsBus {
+    /** Subscribe to a retained topic (replays the current snapshot). */
+    subscribe(topic: string, cb: (snapshot: unknown) => void): () => void;
+    /** Fire-and-forget op to the workspace manager. */
+    emitOp(op: string, params: unknown): void;
+}
+/**
+ * A MIRRORED prefs store for ONE partition — the shape every realm uses.
+ *
+ * Reads are SYNCHRONOUS off the realm's mirrored copy (never a round-trip,
+ * which is the constraint grid persistence and boot paths impose). Writes go
+ * to the manager as a fire-and-forget `shell.setPref`; it merges,
+ * republishes, and debounces the dump, so every realm converges.
+ *
+ * `shell.prefs.attach` is what makes the first snapshot arrive: the registry
+ * cannot tell the manager that someone subscribed, and a partition the
+ * manager has not loaded has no retained value to replay. The realm
+ * therefore DECLARES its partition and the manager publishes it — even when
+ * empty, so `ready` resolves either way.
+ *
+ * @param bus - The realm's connection manager (subscribe + emitOp).
+ * @param partition - The partition this store is confined to.
+ * @returns The store plus a disposer for its subscription.
+ */
+export declare function createMirroredPrefsStore(bus: IPrefsBus, partition: string): {
+    store: PrefsStore;
+    dispose(): void;
+};
+/** A realm's per-partition prefs stores, created on demand. */
+export interface IPrefsHub {
+    /** The mirrored store for one partition (cached per name). */
+    partition(name: string): PrefsStore;
+    /** Drops every subscription this hub opened. */
+    dispose(): void;
+}
+/**
+ * THE prefs hub for this realm — one per page/webview, created over the
+ * realm's bus on first use.
+ *
+ * Every consumer shares it, so a partition has exactly ONE mirrored store
+ * and one subscription no matter how many components read it. Before this
+ * existed each host built its own hub (and the dev-tool strip kept a third
+ * store of its own), which meant several mirrors of the same partition
+ * racing to answer the same question.
+ *
+ * Never dispose this from a component: it belongs to the realm, not to
+ * whoever happened to read prefs first. `createPrefsHub` stays for the
+ * cases that genuinely need an isolated hub (tests, a second bus).
+ *
+ * @param bus - The realm's bus; used only on the first call.
+ * @returns The realm's hub.
+ */
+export declare function realmPrefsHub(bus: IPrefsBus): IPrefsHub;
+/**
+ * The live value of one preference key (re-renders on store changes).
+ *
+ * @param store - The owner's typed store view.
+ * @param key - The key to follow.
+ * @returns The current value, or undefined before hydration / when unset.
+ */
+export declare function usePref<M, K extends keyof M & string>(store: TypedPrefsStore<M>, key: K): M[K] | undefined;
+/** Prefs key: the one ordered module list. */
+export declare const DEV_TOOL_PINS_KEY = "devToolPins";
+/** Marks an entry the host bundle carries (builtin tool or chrome container). */
+export declare const BUILTIN_PIN_PREFIX = "builtin.";
+/**
+ * The pin id for a chrome container id.
+ *
+ * @param containerId - `tool:<appId>` for a store tool, else a builtin id.
+ * @returns The pin id.
+ */
+export declare function pinIdOf(containerId: string): string;
+/**
+ * The chrome container id for a pin id — the inverse of {@link pinIdOf}.
+ *
+ * @param pinId - A `builtin.<id>` or a store tool's app id.
+ * @returns The container id.
+ */
+export declare function containerIdOf(pinId: string): string;
+/**
+ * Whether a pin names a STORE tool — the entries that have to be loaded.
+ *
+ * @param pinId - The pin id.
+ * @returns True for a store tool.
+ */
+export declare function isStoreToolPin(pinId: string): boolean;
+/**
+ * THE reader: the sidebar's module list. While the stored list is empty or
+ * absent this is {@link DEFAULT_MODULE_LIST}; otherwise it is the stored list
+ * with Files at the top and Modules at the bottom when they are missing.
+ * Nothing else is ever added here: a catalog module enters only through
+ * {@link addModule}, when the person installs it.
+ *
+ * @param prefs - The app partition's prefs snapshot. Before the workspace
+ *                file has loaded it is empty and reads as the default.
+ * @returns The list.
+ */
+export declare function readModuleList(prefs: Record<string, unknown> | undefined): string[];
+/** The prefs bag the writer stores the list in: a realm's PrefsStore satisfies it, and the extension host adapts its WorkspaceStore. */
+export interface ModuleListStore {
+    /** Settles once the bag holds the workspace file's own values (never rejects). */
+    readonly ready: Promise<void>;
+    /** The bag's current values. */
+    snapshot(): Record<string, unknown>;
+    /** Stores one key. */
+    set(key: string, value: unknown): void;
+}
+/** One change to the list: the new list given the list as read, or null for no change. */
+export type ModuleListEdit = (list: readonly string[]) => readonly string[] | null;
+/**
+ * THE writer: applies one edit to the list as read and stores the result,
+ * made whole (Files and Modules in it, each entry once). It waits for the
+ * workspace file to load and reads the list only then, so an edit made
+ * before the load applies to the stored list and never replaces it with one
+ * built from the empty bag. Nothing is stored when the result is the list
+ * already stored.
+ *
+ * @param store - The app partition's prefs bag.
+ * @param edit - The change.
+ * @returns Settles once the edit has been applied.
+ */
+export declare function writeModuleList(store: ModuleListStore, edit: ModuleListEdit): Promise<void>;
+/**
+ * Saves the list as read: the default while the stored list is empty or
+ * absent, Files and Modules put in when they are missing. A host calls it
+ * once the workspace is open; it is the writer with no change of its own.
+ *
+ * @param store - The app partition's prefs bag.
+ * @returns Settles once the list has been saved.
+ */
+export declare function saveModuleList(store: ModuleListStore): Promise<void>;
+/**
+ * Adds a module at the end of the list: a catalog module the person installs,
+ * or a built-in they enable.
+ *
+ * @param pinId - The module's list entry.
+ * @returns The edit (no change when the list holds it already).
+ */
+export declare function addModule(pinId: string): ModuleListEdit;
+/**
+ * Removes a module from the list. Modules itself cannot be removed.
+ *
+ * @param pinId - The module's list entry.
+ * @returns The edit (no change for Modules, or a module the list lacks).
+ */
+export declare function removeModule(pinId: string): ModuleListEdit;
+/**
+ * Moves one module beside another: a drag on any chrome. Every other entry,
+ * a hidden module included, keeps its place.
+ *
+ * @param pinId - The dragged module's list entry.
+ * @param targetId - The entry it was dropped on.
+ * @param after - True to land after the target, false before it.
+ * @returns The edit (no change when either entry is not in the list).
+ */
+export declare function moveModule(pinId: string, targetId: string, after: boolean): ModuleListEdit;
+/**
+ * Offers a built-in module that a setting controls (Source Control): the
+ * first time its setting shows it, it is added at the end unless the list
+ * holds it already. `offeredKey` records that the offer was made, so a
+ * module the person removes afterwards is not added again. The record is one
+ * true/false fact per such module, kept beside the list; it names no other
+ * module and no order.
+ *
+ * @param store - The app partition's prefs bag.
+ * @param pinId - The module's list entry.
+ * @param offeredKey - The prefs key that records the offer.
+ * @returns Settles once the offer has been made, or found made already.
+ */
+export declare function offerModule(store: ModuleListStore, pinId: string, offeredKey: string): Promise<void>;
+/**
+ * The store-tool app ids in the list, in order — what a host must load.
+ *
+ * @param pins - The pin list.
+ * @returns The store tool app ids.
+ */
+export declare function storeToolIds(pins: readonly string[]): string[];
+type Partition = string;
+/** The shell's own cross-app partition (theme, sidePanelOpen). */
+export declare const SHELL_PARTITION: Partition;
+/**
+ * The partition an app's state lives in.
+ *
+ * @param appId - The app id.
+ * @param preview - True when this is an App Builder preview of the app.
+ * @returns The partition name.
+ */
+export declare function appPartition(appId: string, preview?: boolean): Partition;
+/** How a path differs from the base, for badges and review. */
+export type ChangeKind = "added" | "modified" | "deleted";
+/** One commit/undo blocker: the base moved underneath a staged change. */
+export interface StagedConflict {
+    path: string;
+    reason: "changed" | "missing" | "resurrected";
+}
+/** The outcome of commit(): all-or-nothing. */
+export interface CommitResult {
+    /** Paths written/deleted on the base (0 when conflicts exist). */
+    committed: number;
+    /** Non-empty means NOTHING was written. */
+    conflicts: StagedConflict[];
+}
+/** One staged layer's METADATA — entry contents never cross a realm. */
+export interface LayerMeta {
+    /** Stable id (uuid). */
+    id: string;
+    /** Display label (e.g. a turn title). */
+    label: string;
+    /** The agent session that produced it, when any. */
+    sessionId?: string;
+    /** True once commit() retained this layer as inert undo history. */
+    committed?: boolean;
+    /** Number of staged operations in the layer. */
+    entryCount: number;
+}
+/** The one-round-trip pending snapshot (`host.fs.pending`). */
+export interface PendingState {
+    /** Whether any non-retained staged operation exists. */
+    hasPending: boolean;
+    /** Staged path → how it differs from the base. */
+    changedPaths: Record<string, ChangeKind>;
+    /** Paths with unsaved editor overlays (dirty markers). */
+    dirtyPaths: string[];
+}
+/**
+ * A write-through save was REFUSED because the base moved underneath the
+ * buffer (someone else committed this path since it was opened) — the
+ * VS Code "content of the file is newer" condition. The buffer is intact;
+ * the caller resolves by comparing, overwriting deliberately (re-read then
+ * re-save), or reverting.
+ */
+export declare class StaleWriteError extends Error {
+    /** The refused path. */
+    readonly path: string;
+    constructor(path: string);
+}
+/**
+ * The workspace-FS capability a host provides: files, globs, watches, AND
+ * the full change-management surface. Hosts without staging (vscode)
+ * answer the staging verbs trivially — a pending-changes UI simply shows
+ * nothing pending, truthfully.
+ */
+export interface WorkspaceFs {
+    /**
+     * Lists one directory's immediate entries.
+     *
+     * @param dir - Directory path ('' = the root).
+     * @returns Name + kind per entry.
+     */
+    list(dir: string): Promise<{
+        name: string;
+        type: "file" | "dir";
+    }[]>;
+    /**
+     * The type of a path, consulting the authority definitively.
+     *
+     * @param path - Path to classify.
+     * @returns 'file' | 'dir', or null when the path does not exist.
+     */
+    stat(path: string): Promise<"file" | "dir" | null>;
+    /**
+     * Reads one file's content (JSON-serializable; text files read as
+     * strings).
+     *
+     * @param path - The file.
+     * @returns The content.
+     */
+    read(path: string): Promise<unknown>;
+    /**
+     * Reads many files in one round-trip — the batch seam for bulk
+     * consumers (pack, export).
+     *
+     * @param paths - Paths to read.
+     * @returns Path → content; unreadable paths are omitted.
+     */
+    readMany(paths: string[]): Promise<Record<string, unknown>>;
+    /**
+     * Reads a file as UTF-8 text.
+     *
+     * @param path - The file.
+     * @returns The text.
+     */
+    readTextFile(path: string): Promise<string>;
+    /**
+     * Reads a file as base64, size-gated.
+     *
+     * @param path - The file.
+     * @param maxBytes - Files larger than this return null.
+     * @returns The base64 payload, or null (missing / too large).
+     */
+    readFileBase64(path: string, maxBytes: number): Promise<string | null>;
+    /**
+     * Writes one file (JSON-serializable content; strings for text).
+     *
+     * @param path - The file.
+     * @param content - The content, stored per the host's workspace.
+     */
+    write(path: string, content: unknown): Promise<void>;
+    /** Writes UTF-8 text. */
+    writeTextFile(path: string, text: string): Promise<void>;
+    /** Writes binary content carried as base64 (the bus's binary rule). */
+    writeFileBase64(path: string, dataB64: string): Promise<void>;
+    /** Renames a file or directory. */
+    rename(from: string, to: string): Promise<void>;
+    /**
+     * Deletes a file or directory.
+     *
+     * @param path - The target.
+     * @param recursive - Required truthy to delete a non-empty directory on
+     *                    hosts that distinguish (vscode); staged hosts
+     *                    shadow subtrees either way.
+     */
+    delete(path: string, recursive?: boolean): Promise<void>;
+    /** Creates a directory. */
+    mkdir(path: string): Promise<void>;
+    /** Re-walks the authority's inventory (no-op on direct-disk hosts). */
+    refresh(): Promise<void>;
+    /**
+     * Finds files by glob across the workspace.
+     *
+     * @param include - Include glob (e.g. '**\/*.rrapp').
+     * @param exclude - Optional exclude glob.
+     * @returns Paths in the host's spelling.
+     */
+    findFiles(include: string, exclude?: string): Promise<string[]>;
+    /**
+     * The workspace root paths — what result paths are made
+     * display-relative against (possibly empty on single-rooted virtual
+     * hosts).
+     */
+    workspaceRoots(): Promise<string[]>;
+    /**
+     * Watches globs for create/change/delete.
+     *
+     * @param globs - Include globs.
+     * @param onEvent - Receives each changed path; '' is the synthetic
+     *                  "re-evaluate everything" tick.
+     * @returns Unsubscribe.
+     */
+    watch(globs: string[], onEvent: (path: string) => void): () => void;
+    /** The pending snapshot — one round-trip for badges and gates. */
+    pending(): Promise<PendingState>;
+    /**
+     * One path's base-vs-staged comparison.
+     *
+     * @param path - The file.
+     * @returns Text pair; null side = does not exist there.
+     */
+    diff(path: string): Promise<{
+        before: string | null;
+        after: string | null;
+    }>;
+    /**
+     * Commits every pending staged operation to the base — all-or-nothing.
+     *
+     * @param options - retain: keep committed layers as inert undo history.
+     * @returns The outcome (conflicts mean nothing was written).
+     */
+    commit(options?: {
+        retain?: boolean;
+    }): Promise<CommitResult>;
+    /**
+     * Freezes the working layer as a named checkpoint.
+     *
+     * @param label - Display label.
+     * @param sessionId - Producing agent session, when any.
+     * @returns The new layer id, or null when nothing was pending.
+     */
+    checkpoint(label: string, sessionId?: string): Promise<string | null>;
+    /** Rolls staged state back to (and including) one layer. */
+    rollback(layerId: string): Promise<void>;
+    /** Un-commits one retained layer from the base (the undo of a commit). */
+    undoTurn(layerId: string): Promise<CommitResult>;
+    /**
+     * Discards pending staged changes.
+     *
+     * @param path - One path; omitted = everything pending.
+     */
+    discard(path?: string): Promise<void>;
+    /** The staged layers' metadata, oldest first (contents never cross). */
+    layers(): Promise<LayerMeta[]>;
+    /**
+     * Switches write-through (auto-commit) mode. Rejects when pending
+     * changes exist — commit or discard first. Always-on hosts no-op.
+     */
+    setWriteThrough(on: boolean): Promise<void>;
+    /** Resolves once persisted staged layers are rehydrated (trivial where
+     *  there is no staging). */
+    whenReady(): Promise<void>;
+}
+/**
+ * Compiles one include glob to a RegExp over '/'-separated paths.
+ * Supports `**` (any depth), `*` (within a segment), `?` (one char).
+ *
+ * @param glob - The glob.
+ * @returns The matcher.
+ */
+export declare function globToRegExp(glob: string): RegExp;
+/** The generic, host-wide capabilities a workbench hands its tools. */
+export interface ToolHostServices {
+    /** Opens an embedded host page/document by key (see file header). */
+    openPage: (key: string, title?: string) => void;
+    /** Opens a workspace FILE in the host's editor surface. */
+    openFile?: (path: string) => void;
+    /** Workspace/store file access for tool discovery. */
+    workspaceFs?: WorkspaceFs;
+    /** This tool's preference partition — PRE-SCOPED by the host (see
+     *  scopedPrefs): the handle physically cannot address another app's
+     *  keys, and system prefs are not reachable through it. */
+    prefs?: PrefsStore;
+    /** Subscription gate for run affordances. */
+    isSubscribed?: boolean;
+}
+/** The provider a host wraps its sidebar chrome in (one per realm; hosts
+ *  may nest a second provider per tool to override `prefs` with that
+ *  tool's scoped partition). */
+export declare const ToolHostProvider: import("react").Provider<ToolHostServices | null>;
+/**
+ * The host services for the enclosing realm. Throws without a provider —
+ * tools only mount inside a host's chrome. In-repo builtin tools call this
+ * with their extended services type.
+ *
+ * @returns The services.
+ */
+export declare function useToolHost<T extends ToolHostServices = ToolHostServices>(): T;
+/**
+ * A dead-simple in-realm peer for tool mounts that have no isolated
+ * counterpart document: posts loop back to this realm's own subscribers,
+ * asynchronously (matching the real transports' macrotask semantics).
+ * HOST-side — the result feeds createToolChannel, never a tool directly.
+ *
+ * @returns The loopback peer.
+ */
+export declare function createLoopbackPeer(): IToolPeer;
+/** One side of a transport between two realms. */
+export interface IBusEndpoint {
+    /** Sends one message to the other side. */
+    post(message: unknown): void;
+    /** Subscribes to messages from the other side; returns unsubscribe. */
+    subscribe(cb: (message: unknown) => void): () => void;
+}
+/** What attaching a realm yields: the detach function and the realm's
+ *  retained-topic port (install it on the realm's ConnectionManager). */
+export interface IRealmAttachment {
+    /** Detach (rejects this realm's in-flight outbound requests). */
+    detach: () => void;
+    /** The realm's retained-topic transport (publish/subscribe/read over
+     *  the wire — the root's registry is the authority). */
+    retained: IRetainedPort;
+}
+/**
+ * Attaches a realm's op bus to the framework root over one endpoint.
+ *
+ * Outbound: unresolved requests/emitOps forward to the root; local
+ * registrations are announced (including ones made before attach — the bus
+ * replays them into the forwarder); retained publishes and topic interest
+ * ride their own wire kinds. Inbound: requests from the root (ops THIS
+ * realm registered) run against local handlers and answer by id; topic
+ * deliveries dispatch to local subscribers.
+ *
+ * @param bus - This realm's op bus.
+ * @param endpoint - Transport to the root.
+ * @returns The attachment (detach + retained port).
+ */
+export declare function attachRealmToRoot(bus: IOpBus, endpoint: IBusEndpoint): IRealmAttachment;
+/** Summon lookup: an activation thunk when the op's owner is INSTALLED but
+ *  not yet registered, null otherwise. Installed-only is the caller's
+ *  contract (pinned store tools + enabled builtins); summon NEVER installs. */
+export type SummonLookup = (op: string) => (() => void) | null;
+/** Router options. */
+export interface IBusRouterOptions {
+    /** The summon table (see {@link SummonLookup}). Absent = no summoning. */
+    summon?: SummonLookup;
+    /** How long a summoned owner gets to register. */
+    summonTimeoutMs?: number;
+    /** The root's retained-topic registry — THE authority realms publish to
+     *  and subscribe through. Absent = retained traffic from realms is
+     *  dropped (a root without the lane). */
+    retained?: IRetainedRegistry;
+}
+/** The framework root's router. */
+export interface IBusRouter {
+    /**
+     * Attaches one realm. Returns a detach function — detaching clears the
+     * realm's registrations and rejects every in-flight request routed to it.
+     *
+     * @param endpoint - Transport to the realm.
+     * @param label - For diagnostics ('sidebar', 'page:account', ...).
+     */
+    addRealm(endpoint: IBusEndpoint, label: string): () => void;
+    /**
+     * Pushes one fire-and-forget op to EVERY attached realm — the broker's
+     * mirror feed (connection/account/services state into each realm's local
+     * bus). Realms that registered no handler for the op drop it silently;
+     * this is the ONE root→all path, outside the registration routing.
+     */
+    broadcastEmitOp(op: string, params: unknown): void;
+    /** Disposes every realm attachment. */
+    dispose(): void;
+}
+/**
+ * Answers the realm's grid-config channel from a prefs store.
+ *
+ * @param store - The realm's SYSTEM-partition store (holds `tableLayouts`).
+ */
+export declare function useGridConfigAnswering(store: PrefsStore): void;
+interface IBusPeerBus {
+    publish(topic: string, snapshot: unknown): void;
+    signal(topic: string, payload: unknown): void;
+    subscribe(topic: string, cb: (snapshot: unknown) => void): () => void;
+    read(topic: string): Promise<unknown>;
+    emitOp(op: string, params: unknown): void;
+}
+type Peer = IToolPeer;
+/**
+ * The sidebar mount's peer for one tool. Create ONE per tool per realm and
+ * keep it for the realm's lifetime (mounts subscribe and unsubscribe; the
+ * peer's buffers and liveness tracking persist across remounts).
+ *
+ * @param appId - The tool's app id.
+ * @param cm - The realm's bus verbs (its ConnectionManager).
+ * @returns The peer.
+ */
+export declare function createSidebarBusPeer(appId: string, cm: IBusPeerBus): Peer;
+/**
+ * A frame realm's peer for one tool. A host may cache one per tool (the
+ * channel built over it holds one standing subscription); MOUNT liveness is
+ * announced separately via {@link announceFramePresence}.
+ *
+ * @param appId - The tool's app id.
+ * @param cm - The realm's bus verbs (its ConnectionManager).
+ * @returns The peer.
+ */
+export declare function createFrameBusPeer(appId: string, cm: IBusPeerBus): Peer;
+/**
+ * Announces one FRAME MOUNT of a tool to its sidebar peer — HELLO now, BYE
+ * from the returned cleanup. HOST-side, one call per mount lifetime (a React
+ * effect): the hello is what flips the sidebar peer to direct delivery and
+ * flushes its buffered events, and the bye is what re-arms buffering and the
+ * panel summon. Call it AFTER the mount's channel exists, so the flushed
+ * buffer has a live subscriber to land on.
+ *
+ * Hosts whose panels can die without cleanup (VS Code webviews) also publish
+ * the authoritative panel count on the presence topic; the hello is still
+ * required there — it is the flush trigger.
+ *
+ * @param appId - The tool's app id.
+ * @param cm - The realm's bus verbs (its ConnectionManager).
+ * @returns Cleanup — says BYE.
+ */
+export declare function announceFramePresence(appId: string, cm: IBusPeerBus): () => void;
+/**
+ * Composes a tool document's URI.
+ *
+ * @param appId - The tool's app id.
+ * @param docKey - The per-document key; '' (or omitted) = the generic frame.
+ * @returns The document URI.
+ */
+export declare function toolDocUri(appId: string, docKey?: string): string;
+/**
+ * Parses a tool document's URI.
+ *
+ * @param uri - Any document URI.
+ * @returns The appId and docKey ('' = the generic frame), or null when the
+ *          URI is not a tool document.
+ */
+export declare function parseToolDocUri(uri: string): {
+    appId: string;
+    docKey: string;
+} | null;
+/**
+ * The active-doc key one tool's SIDEBAR should see for a fronted document:
+ * the docKey when the document belongs to this tool ('' = generic frame),
+ * or null when another document is fronted (clear highlight).
+ *
+ * @param uri - The fronted document's URI (or null/undefined when none).
+ * @param appId - The sidebar's tool id.
+ * @returns The per-tool activeDocKey value.
+ */
+export declare function activeDocKeyFor(uri: string | null | undefined, appId: string): string | null;
 export declare class CloudAuthProvider implements IAuthProvider {
     /** Returns the singleton CloudAuthProvider instance. */
     static getInstance(): CloudAuthProvider;
@@ -8255,11 +14926,13 @@ export declare class CloudAuthProvider implements IAuthProvider {
      * Initialize with Zitadel configuration.
      * Must be called before signIn().
      *
-     * @param config - Zitadel OAuth2 configuration.
+     * @param config - Zitadel OAuth2 configuration; `relayOrigin` arms the
+     *                 dev relay (top-level dev shells only — see signIn).
      */
     initialize(config: {
         zitadelUrl: string;
         clientId: string;
+        relayOrigin?: string;
     }): void;
     /**
      * Clean up resources.
@@ -8276,8 +14949,9 @@ export declare class CloudAuthProvider implements IAuthProvider {
      * @param register - Retained for compatibility; no longer changes the
      *                   destination. All flows land on Zitadel's login page,
      *                   which offers a Register link for new users.
+     * @param signup - Optional signup analytics; retained only for registration with active consent.
      */
-    signIn(appId?: string, register?: boolean): Promise<void>;
+    signIn(appId?: string, register?: boolean, signup?: SignupProperties | null): Promise<void>;
     /**
      * Handle the OAuth callback after Zitadel redirects back with ?code=.
      *
@@ -8288,11 +14962,7 @@ export declare class CloudAuthProvider implements IAuthProvider {
      * @returns The PKCE exchange object for client.connect(), or null if
      *          the verifier is missing (stale/expired session).
      */
-    handleCallback(code: string): {
-        code: string;
-        verifier: string;
-        redirectUri: string;
-    } | null;
+    handleCallback(code: string): PkceCredential | null;
     /**
      * Store an authentication token.
      *
@@ -8375,31 +15045,48 @@ export interface IVirtualFileSystem {
      */
     read(path: string): Promise<unknown>;
     /**
+     * OPTIONAL batch read: many paths in one backend round trip (transports
+     * with a native batch op implement it; decorators use it for cache
+     * misses). Same per-path content contract as read(); unreadable paths
+     * are omitted from the result rather than failing the batch.
+     *
+     * @param paths - Relative file paths.
+     * @returns Map of path to content for every readable path.
+     */
+    readMany?(paths: string[]): Promise<Record<string, unknown>>;
+    /**
      * Writes content to a file.  The content type matches what read() returns.
      *
      * @param path    - Relative file path.
      * @param content - The content to write.
+     * @param origin  - The writer's identity (a dev-session id, or a verb
+     *                  like 'user'/'agent'), carried into the backend's
+     *                  change announcement so listeners can suppress their
+     *                  own echoes. Backends choose their default when omitted.
      */
-    write(path: string, content: unknown): Promise<void>;
+    write(path: string, content: unknown, origin?: string): Promise<void>;
     /**
      * Renames a file or directory.
      *
      * @param oldPath - Current relative path.
      * @param newPath - New relative path.
+     * @param origin  - The writer's identity (see write()).
      */
-    rename(oldPath: string, newPath: string): Promise<void>;
+    rename(oldPath: string, newPath: string, origin?: string): Promise<void>;
     /**
      * Deletes a file or directory.
      *
      * @param path - Relative path to delete.
+     * @param origin - The writer's identity (see write()).
      */
-    delete(path: string): Promise<void>;
+    delete(path: string, origin?: string): Promise<void>;
     /**
      * Creates a directory.
      *
      * @param path - Relative directory path to create.
+     * @param origin - The writer's identity (see write()).
      */
-    mkdir(path: string): Promise<void>;
+    mkdir(path: string, origin?: string): Promise<void>;
 }
 /**
  * A no-op {@link IVirtualFileSystem} for hosts that drive the Explorer purely
@@ -8421,6 +15108,13 @@ export interface ExplorerEntry {
     type?: "file" | "dir";
     /** Optional unique identifier for the document. */
     documentId?: string;
+    /**
+     * The row's display name, when the document names itself (a pipeline's
+     * `name`, as an app's manifest names the app). Absent: the file name,
+     * through {@link ExplorerConfig.displayName}. The path stays in the
+     * row's tooltip.
+     */
+    label?: string;
     /**
      * Optional child items displayed under this entry when expanded.
      * For pipeline apps: source components.  For other apps: layers, tracks, etc.
@@ -8519,6 +15213,21 @@ export interface IExplorerProps {
     showChildActions?: boolean;
     /** Currently active/open file path (for highlight). */
     activeFilePath?: string;
+    /**
+     * Paths with unsaved edits — rendered as a trailing accent dot on the
+     * file row, rolled up onto collapsed ancestor directories. Distinct from
+     * `statuses` by design: status dots are liveness (running NOW), the
+     * modified dot is editor state; the two never share a glyph.
+     */
+    modifiedPaths?: ReadonlySet<string>;
+    /**
+     * Source-control change decorations, VS Code style: a trailing letter
+     * badge (M/A/D) plus a tinted filename per changed path, with ancestor
+     * directory names tinted so a change is visible inside a collapsed tree.
+     * Distinct from `modifiedPaths` (unsaved editor buffers) by design —
+     * saved-but-uncommitted is source-control state, dirty-in-editor is not.
+     */
+    decorations?: ReadonlyMap<string, "added" | "modified" | "deleted">;
     /** Called when the user clicks a file entry to open it. */
     onOpenFile: (path: string) => void;
     /**
@@ -8600,6 +15309,20 @@ export interface Editor {
 }
 /** Split orientation for layout containers. */
 export type SplitOrientation = "horizontal" | "vertical";
+/** Where the new group lands relative to the one being split. */
+export type SplitPosition = "before" | "after";
+/**
+ * Transient descriptor of a tab drag in flight. Lives OUTSIDE DocumentsState
+ * on purpose: HTML5 drag-and-drop hides the transfer payload until drop, so
+ * hover-time validation (e.g. "don't offer an edge split to a group's only
+ * tab") needs a side channel — and it must never reach workspace persistence.
+ */
+export interface EditorDragSession {
+    /** The editor being dragged. */
+    editorId: string;
+    /** The group the drag started from. */
+    sourceGroupId: string;
+}
 /**
  * An editor group — a pane container that holds an ordered list of editors.
  */
@@ -8647,6 +15370,8 @@ export type LayoutNode = LayoutLeaf | LayoutSplit;
 type Public<T> = {
     [K in keyof T]: T[K];
 };
+type LateDocumentsVerbs = "requestCloseEditor" | "requestCloseGroup" | "saveActiveDocument" | "flushPersistence" | "destroyed" | "setLabel";
+type DocumentsLike = Omit<Public<Documents>, LateDocumentsVerbs> & Partial<Pick<Public<Documents>, LateDocumentsVerbs>>;
 /** Complete documents model state. */
 export interface DocumentsState {
     /** All open documents keyed by URI. */
@@ -8678,6 +15403,64 @@ export interface WorkspaceBinding {
     appState: Record<string, unknown>;
     /** Functional updater to write back to workspace appState. */
     updateAppState: (updater: (prev: Record<string, unknown>) => Record<string, unknown>) => void;
+    /**
+     * Optional: writes the workspace's own pending debounced state NOW.
+     *
+     * Documents debounces into appState and the workspace debounces appState
+     * to disk, so a flush that stops at the first stage still leaves the
+     * change in a timer. Supplying this pushes it down the whole chain.
+     *
+     * For a LIVE page only. This must NOT be wired to `pagehide`: the write
+     * rides the engine socket, and a reload closes it mid-flight — the
+     * server truncates the target file and never receives the body, which
+     * turned a workspace file into zero bytes. A half-second of debounce is
+     * worth losing; the workspace is not.
+     */
+    flushNow?: () => void;
+}
+/** What a dirty-close decision can be. */
+export type DirtyCloseChoice = "save" | "discard" | "cancel";
+/** One unsaved document a close is about to destroy. */
+export interface DirtyDocInfo {
+    /** The document URI. */
+    uri: string;
+    /** The tab label (the editor's label, or the URI). */
+    label: string;
+    /** True for a never-saved document — saving it needs a path first. */
+    isNew: boolean;
+    /** Whether this instance can save it without asking for a path. */
+    canSave: boolean;
+}
+/** The UI policy hooks for a {@link Documents} instance (see file header). */
+export interface DocumentsUi {
+    /**
+     * Decides what happens to documents whose LAST view is closing with
+     * unsaved changes. Called once per close with every affected document,
+     * so a group close asks one question rather than one per tab.
+     *
+     * Omit for the shell's Save/Discard/Cancel dialog; pass null to discard
+     * without asking.
+     */
+    confirmDirtyClose?: ((docs: readonly DirtyDocInfo[]) => Promise<DirtyCloseChoice>) | null;
+    /**
+     * Supplies a path for a never-saved document, so "Save" can be offered
+     * when closing one. Resolve null to abandon the save (the close is then
+     * cancelled too — the user asked to save and we could not).
+     *
+     * The shell has NO default here: a save-as dialog needs the file types
+     * of the app's own documents, which Documents cannot know. Without it,
+     * "Save" is simply not offered for new documents.
+     */
+    pickSavePath?: ((doc: DirtyDocInfo) => Promise<string | null>) | null;
+}
+/** Constructor options for {@link Documents}. */
+export interface DocumentsOptions {
+    /** Virtual file system for reading/writing document content. */
+    vfs?: IVirtualFileSystem | null;
+    /** Workspace binding for automatic persistence. */
+    workspace?: WorkspaceBinding;
+    /** Dirty-close and save-as policy (see {@link DocumentsUi}). */
+    ui?: DocumentsUi;
 }
 /**
  * VS Code-style document model.
@@ -8697,18 +15480,38 @@ export declare class Documents {
     /**
      * Creates a new Documents instance.
      *
-     * @param vfs       - Virtual file system for reading/writing document content.
-     * @param workspace - Optional workspace binding for automatic persistence.
-     *                    When provided, state is restored from appState on creation
-     *                    and debounce-saved back on every change.
+     * Accepts either the positional form (kept verbatim — it is in the frozen
+     * shell contract) or a single options bag, which is the only way to pass
+     * the {@link DocumentsUi} policy. The two are told apart by `read`: every
+     * IVirtualFileSystem has one, no DocumentsOptions does.
+     *
+     * @param vfsOrOptions - A virtual file system, or {@link DocumentsOptions}.
+     * @param workspace    - Optional workspace binding for automatic persistence
+     *                       (positional form only). When provided, state is
+     *                       restored from appState on creation and debounce-saved
+     *                       back on every change.
      */
-    constructor(vfs?: IVirtualFileSystem | null, workspace?: WorkspaceBinding);
+    constructor(vfsOrOptions?: IVirtualFileSystem | null | DocumentsOptions, workspace?: WorkspaceBinding);
+    /**
+     * Writes this instance's state through to persistence immediately,
+     * cancelling the pending debounce.
+     *
+     * Safe to call at any time and when nothing is pending: the write is an
+     * idempotent overwrite of the same value.
+     */
+    flushPersistence(): void;
     /**
      * Returns the current state snapshot without subscribing.
      *
      * @returns The current DocumentsState.
      */
     getState(): DocumentsState;
+    /**
+     * True once destroy() ran: the app tore this instance down (a team
+     * switch, signing out). Its documents leave the state then, but none was
+     * closed, so an editor's save still on its way is kept.
+     */
+    get destroyed(): boolean;
     /**
      * Returns a single document by URI, or undefined.
      *
@@ -8746,7 +15549,7 @@ export declare class Documents {
      * the URI already exists in any group, it is focused instead of creating
      * a duplicate.
      *
-     * @param uri     - Unique identifier for the document (e.g. "monitor", "webview:https://...").
+     * @param uri     - Unique identifier for the document (e.g. "monitor", "tool:rocketride.sql/<docKey>").
      * @param label   - Display label for the tab.
      * @param content - Optional content payload (opaque to Documents).
      * @param groupId - Target editor group (defaults to active group).
@@ -8768,6 +15571,48 @@ export declare class Documents {
      * @param editorId - The editor to close.
      */
     closeEditor(editorId: string): void;
+    /**
+     * Closes one editor, asking about unsaved changes first.
+     *
+     * The prompt happens ONLY when this is the last view of a dirty
+     * document: closing one of two split views of the same document
+     * destroys nothing, so asking would be both spurious and dangerous
+     * (a "discard" would throw away content still on screen).
+     *
+     * @param editorId - The editor to close.
+     * @returns True when the editor closed; false when the user cancelled.
+     */
+    requestCloseEditor(editorId: string): Promise<boolean>;
+    /**
+     * Closes a group, asking once about every unsaved document it is the
+     * last home of ("3 files have unsaved changes").
+     *
+     * One aggregated question, never a loop: the dialog service allows one
+     * dialog at a time, so prompting per tab would ask about the first and
+     * silently refuse the rest.
+     *
+     * @param groupId - The group to close.
+     * @returns True when the group closed; false when the user cancelled.
+     */
+    requestCloseGroup(groupId: string): Promise<boolean>;
+    /**
+     * Saves the document in the active editor of the active group — the
+     * Ctrl+S verb, stated once instead of re-derived in every app's
+     * `tab:save` listener.
+     *
+     * @returns Resolves when the save completed (or there was nothing to do).
+     */
+    saveActiveDocument(): Promise<void>;
+    /**
+     * Set the tab label of every editor showing `uri`, for a document that
+     * names itself (a pipeline's `name`, as an app's manifest names the
+     * app). The URI's file name is the label until this is called; an empty
+     * label goes back to it. A URI with no open editor changes nothing.
+     *
+     * @param uri   - The document URI.
+     * @param label - The display name, or '' for the file name.
+     */
+    setLabel(uri: string, label: string): void;
     /**
      * Force-remove a document and all its editors from state, regardless of
      * dirty status. Used when the backing file has been deleted from disk —
@@ -8804,9 +15649,11 @@ export declare class Documents {
      *
      * @param groupId     - The group to split.
      * @param orientation - Split direction ('horizontal' = side-by-side, 'vertical' = stacked).
+     * @param position    - Which side of the original the new group lands on
+     *                      ('before' = left/top, 'after' = right/bottom). Defaults to 'after'.
      * @returns The new group's ID.
      */
-    splitGroup(groupId: string, orientation: SplitOrientation): string;
+    splitGroup(groupId: string, orientation: SplitOrientation, position?: SplitPosition): string;
     /**
      * Splits a group and opens the same document as the active editor in the
      * new pane.  If the source group has no active editor, creates an empty split.
@@ -8820,6 +15667,8 @@ export declare class Documents {
     splitGroupWithDocument(groupId: string, orientation: SplitOrientation): string;
     /**
      * Moves an editor from its current group to a different group.
+     * If the move empties the source group, the group is auto-collapsed from
+     * the layout tree (VS Code parity, same behavior as closeEditor).
      *
      * @param editorId      - The editor to move.
      * @param targetGroupId - The destination group.
@@ -8878,24 +15727,201 @@ export declare class Documents {
      */
     destroy(): void;
 }
-/**
- * Explorer — a generic file tree panel like VS Code's EXPLORER.
- *
- * Renders a hierarchical file tree from a flat entries array.  Supports
- * inline rename/create, context menus, status indicators, child items
- * with action buttons, and tree/flat view toggle.
- *
- * The component is fully generic — it knows nothing about pipelines,
- * sources, or any app-specific concepts.  The hosting container provides
- * entries, statuses, and callbacks.
- */
 export declare const Explorer: React$1.FC<IExplorerProps>;
+/** One entry of the cached tree inventory. */
+export interface VfsEntry {
+    /** Full relative path (POSIX, '' never appears — the root is implicit). */
+    path: string;
+    /** Entry type. */
+    type: "file" | "dir";
+}
+/**
+ * A live content source layered over one file (typically an editor buffer).
+ * While `isDirty()` is true, `read()` serves `getContent()` instead of the
+ * cache/backend — the overlay is the current truth for that path.
+ */
+export interface VfsOverlay {
+    /** The overlay's current content (same type the backend would return). */
+    getContent(): unknown;
+    /** Whether the overlay differs from the persisted content. */
+    isDirty(): boolean;
+}
+/** Constructor options for {@link CachedVfs}. */
+export interface CachedVfsOptions {
+    /**
+     * Directory NAMES `refresh()` never descends into (derived outputs like
+     * `node_modules`, `dist` — machine truth, not user truth).
+     */
+    skipDirs?: readonly string[];
+}
+/**
+ * A caching, overlay-aware decorator over a backing {@link IVirtualFileSystem}.
+ */
+export declare class CachedVfs implements IVirtualFileSystem {
+    /**
+     * @param backend - The backing VFS every miss and write goes through.
+     * @param options - See {@link CachedVfsOptions}.
+     */
+    constructor(backend: IVirtualFileSystem, options?: CachedVfsOptions);
+    /**
+     * Rebuilds the tree inventory with one recursive backend walk. Cached
+     * content of paths that vanished from the tree is dropped.
+     */
+    refresh(): Promise<void>;
+    /** The full cached inventory (files AND directories), sorted by path. */
+    listEntries(): VfsEntry[];
+    /** The cached type of a path (null = not in the tree). */
+    entryType(path: string): "file" | "dir" | null;
+    /**
+     * The type of a path, loading the tree inventory first when it has not
+     * been walked yet — the ASYNC counterpart of entryType() for callers
+     * that must have a real answer (e.g. a rename's directory guard).
+     *
+     * @param path - The relative path.
+     * @returns 'file' | 'dir', or null when the path does not exist.
+     */
+    stat(path: string): Promise<"file" | "dir" | null>;
+    /**
+     * Records an entry (plus its ancestor directories) without a backend
+     * round trip — for adopting externally announced changes.
+     *
+     * @param path - The relative path.
+     * @param type - The entry type.
+     */
+    upsert(path: string, type: "file" | "dir"): void;
+    /**
+     * Fills the content cache (and the tree) for one file WITHOUT a backend
+     * read — the seam for bulk loaders that fetch many files in one batch.
+     * Does not notify: bulk callers announce once when the sweep completes.
+     *
+     * @param path - The relative file path.
+     * @param content - The file's content.
+     */
+    prime(path: string, content: unknown): void;
+    /**
+     * Drops cached content — one path, or the whole cache when omitted. The
+     * next `read()` goes back to the overlay/backend.
+     *
+     * @param path - The relative file path (omit for all).
+     */
+    invalidate(path?: string): void;
+    /**
+     * The cached content of a path — the BASELINE an open editor buffer was
+     * read from (undefined = never read/primed). Synchronous and side-effect
+     * free: the freshness gate compares this against peekBase() before a
+     * write-through save.
+     *
+     * @param path - The relative file path.
+     * @returns The cached content, or undefined when not cached.
+     */
+    cachedContent(path: string): unknown;
+    /**
+     * Reads CURRENT backend truth, bypassing overlays AND the content cache
+     * — and deliberately NOT updating the cache: the cache is the baseline
+     * an open buffer was read from, and a freshness probe that replaced it
+     * would make the very conflict it just detected invisible to the next
+     * probe (a blind retry-save would then pass the gate).
+     *
+     * @param path - The relative file path.
+     * @returns The backend's current content.
+     */
+    peekBase(path: string): Promise<unknown>;
+    /**
+     * Registers a live content overlay for one file.
+     *
+     * @param path - The relative file path.
+     * @param overlay - The content producer.
+     * @returns Unregister function.
+     */
+    registerOverlay(path: string, overlay: VfsOverlay): () => void;
+    /** Whether a path has unsaved overlay edits. */
+    isDirty(path: string): boolean;
+    /** Every path whose overlay is currently dirty. */
+    dirtyPaths(): Set<string>;
+    /**
+     * Subscribes to change notifications (tree, cache, or dirty flips).
+     *
+     * @param listener - Invoked on every announced change.
+     * @returns Unsubscribe function.
+     */
+    subscribe(listener: () => void): () => void;
+    /**
+     * Announces a change to every subscriber. Public by design: overlay
+     * registrars call it when their dirty state flips — the VFS cannot see
+     * those transitions itself.
+     */
+    notify(): void;
+    /**
+     * Lists a directory from the tree cache (first call triggers the walk).
+     *
+     * @param dir - Relative directory path ('' for root).
+     */
+    list(dir: string): Promise<{
+        name: string;
+        type: "file" | "dir";
+    }[]>;
+    /**
+     * Reads one file: dirty overlay first, then the content cache, then the
+     * backend (whose result is cached).
+     *
+     * @param path - Relative file path.
+     */
+    read(path: string): Promise<unknown>;
+    /**
+     * Reads many files in one call: dirty overlays and cache hits answer
+     * locally; the misses go to the backend in ONE batch when it offers
+     * readMany (falling back to parallel single reads). Unreadable paths
+     * are OMITTED from the result rather than failing the batch.
+     *
+     * @param paths - Relative file paths.
+     * @returns Map of path to content for every readable path.
+     */
+    readMany(paths: string[]): Promise<Record<string, unknown>>;
+    /**
+     * Writes one file through the backend and updates the caches.
+     *
+     * @param path - Relative file path.
+     * @param content - The content to persist.
+     * @param origin - The writer's identity, forwarded to the backend.
+     */
+    write(path: string, content: unknown, origin?: string): Promise<void>;
+    /**
+     * Renames through the backend and migrates the cached state.
+     *
+     * @param oldPath - Current relative path.
+     * @param newPath - New relative path.
+     * @param origin - The writer's identity, forwarded to the backend.
+     */
+    rename(oldPath: string, newPath: string, origin?: string): Promise<void>;
+    /**
+     * Deletes through the backend and evicts the cached subtree.
+     *
+     * @param path - Relative path to delete.
+     * @param origin - The writer's identity, forwarded to the backend.
+     */
+    delete(path: string, origin?: string): Promise<void>;
+    /**
+     * Creates a directory through the backend and records it.
+     *
+     * @param path - Relative directory path.
+     * @param origin - The writer's identity, forwarded to the backend.
+     */
+    mkdir(path: string, origin?: string): Promise<void>;
+}
 /**
  * Props for the DocTabs component.
  */
 export interface DocTabsProps {
-    /** The Documents instance to read state from and dispatch actions to. */
-    docs: Public<Documents>;
+    /**
+     * The Documents instance to read state from and dispatch actions to.
+     *
+     * The policy-aware verbs are OPTIONAL in this type on purpose: the
+     * frozen shell contract pins the Documents shape apps were built
+     * against, so requiring members added later would reject a perfectly
+     * good instance from a v5-era app. Absence is feature-detected below
+     * and falls back to the unconditional close.
+     */
+    docs: DocumentsLike;
     /** The editor group whose tabs should be rendered. */
     groupId: string;
     /** Whether this group is the currently focused group. */
@@ -8924,7 +15950,7 @@ export declare const DocTabs: React$1.FC<DocTabsProps>;
  */
 export interface DocSplitLayoutProps {
     /** The Documents instance to read layout state from. */
-    docs: Public<Documents>;
+    docs: DocumentsLike;
     /** Render function for each leaf pane — receives groupId, returns JSX. */
     renderPane: (groupId: string) => React$1.ReactNode;
 }
@@ -8991,6 +16017,10 @@ export declare const BxRefresh: IconComponent;
 export declare const BxChevronRight: IconComponent;
 export declare const BxChevronDown: IconComponent;
 export declare const BxChevronLeft: IconComponent;
+/** A hamburger, for the compact chrome bar that opens the navigation drawer. */
+export declare const BxMenu: IconComponent;
+/** A cross, for dismissing the navigation drawer. */
+export declare const BxX: IconComponent;
 export declare const BxCheck: IconComponent;
 export declare const BxCog: IconComponent;
 export declare const BxUser: IconComponent;
@@ -9022,7 +16052,8 @@ export interface SidebarProps {
     account: ShellAccountConfig;
     /** When true, the app switcher submenu in the footer is hidden. */
     hideAppSwitcher?: boolean;
-    /** Callback to open a shell overlay (account, settings, environment). */
+    /** Callback to open a shell overlay (account, settings). 'environment'
+     *  stays in the frozen type; the sidebar never requests it. */
     onOverlay: (overlay: "account" | "settings" | "environment") => void;
     /**
      * Server-probed edition flag (the 'saas' capability from the bootstrap
@@ -9032,6 +16063,8 @@ export interface SidebarProps {
      * regardless of the server edition).
      */
     isSaas?: boolean;
+    /** Host-owned sidebar extras (ticker + docs) — absent in deep-app tabs. */
+    sidebarExtras?: ShellConfig["sidebarExtras"];
 }
 /**
  * Props for the NavButton component.
@@ -9071,23 +16104,38 @@ interface BottomPanelProps {
     onClose: () => void;
 }
 export declare const BottomPanel: React$1.FC<BottomPanelProps>;
+/** The sidebar chrome an app asks the shell frame to render. */
+export type ShellSidebarMode = "rocketride" | "vscode" | "cursor";
 /**
- * Debug trace panel that displays a live scrolling log of all shell events.
+ * One sidebar view container — an icon on the activity rail ('vscode') or an
+ * entry in the panel's tab strip ('cursor'), selecting what the panel shows.
  *
- * The panel passively listens to the connectionManager wildcard handler and appends
- * new entries in real time.  It also captures iframe postMessage traffic via
- * a window `message` event listener.
- *
- * Features:
- * - Live auto-scrolling (locks to bottom unless user scrolls up)
- * - Text filter to narrow events by name
- * - Clear button to reset the log
- *
- * @param props.onClose - Callback to hide the debug panel (ALT+D toggle).
+ * `content` is OPTIONAL: a container without its own node shares the app's
+ * registered `sidebar` content, and the shell announces the active container
+ * through the active-view context (`useSidebarActiveView`) so that shared
+ * node can switch what it presents. This is the one-data-instance path — an
+ * app whose sidebar already multiplexes modes internally (a tab strip over
+ * one state owner) adopts the rail without duplicating its data wiring.
  */
-export declare const DebugPanel: React$1.FC<{
-    onClose: () => void;
-}>;
+export interface SidebarViewContainer {
+    /** Stable id — the active-view selection and persistence key. */
+    id: string;
+    /** Rail tooltip ('vscode') / tab label ('cursor') / panel header label. */
+    title: string;
+    /** The rail / tab glyph. Sized by the caller (20px reads well on the rail). */
+    icon: React$1.ReactNode;
+    /** Panel body when this container is active. Omitted = the shared
+        `sidebar` node serves this container (see the interface doc). */
+    content?: React$1.ReactNode;
+    /** Optional rail/tab badge (a count or a short marker). */
+    badge?: number | string;
+    /** Rail/tab position; declaration order where omitted. */
+    order?: number;
+    /** The container the panel opens on when the user has no stored choice.
+        Rail POSITION and startup DEFAULT are independent (VS Code opens on
+        Explorer; this platform opens on Agent). First container when unset. */
+    isDefault?: boolean;
+}
 /** Props for {@link AppLayout}. */
 export interface AppLayoutProps {
     /** The scrolling portion of the sidebar column. Present = two-column app;
@@ -9095,11 +16143,27 @@ export interface AppLayoutProps {
         inside read `useSidebarCollapsed()` to choose their collapsed
         (icon-rail) form. */
     sidebar?: React$1.ReactNode;
+    /** The sidebar chrome this app asks for. With a non-empty `sidebarViews`
+        an omitted mode renders the 'vscode' workbench; without declared views
+        the shell always clamps to 'rocketride' (the classic column — today's
+        behavior, untouched). 'cursor' is the tab-strip panel. The user's
+        `rocketride.general.sidebar` setting overrides the app's request. */
+    sidebarMode?: ShellSidebarMode;
+    /** The app's sidebar view containers — the data behind the richer
+        chromes. A container WITHOUT its own `content` shares the `sidebar`
+        node, which reads `useSidebarActiveView()` to present the selected
+        view (one data owner behind N rail icons). Ignored by 'rocketride'. */
+    sidebarViews?: SidebarViewContainer[];
     /** Show the status bar (stock connection identity). Defaults to false. */
     showStatus?: boolean;
-    /** App content for the status bar's middle slot. Providing it implies
-        `showStatus`. */
+    /** App content for the status bar's app slot, after the connection
+        identity (in the left column when `statusCenter` is set). Providing it
+        implies `showStatus`. */
     status?: React$1.ReactNode;
+    /** App content for the status bar's centred column (e.g. a mode switch).
+        It stays put whatever the `status` slot shows. Providing it implies
+        `showStatus`. */
+    statusCenter?: React$1.ReactNode;
     /** The app's client-area content. */
     children: React$1.ReactNode;
 }
@@ -9140,27 +16204,385 @@ export interface IConfirmDialogProps {
  * @returns The confirm dialog element.
  */
 export declare function ConfirmDialog({ title, message, confirmLabel, cancelLabel, secondaryLabel, onConfirm, onCancel, onSecondary, destructive, confirmDisabled, }: IConfirmDialogProps): React$1.ReactElement;
+/** One selectable action in a {@link ChoiceDialog}. */
+export interface IChoiceOption {
+    /** Stable id resolved to the caller when this action is chosen. */
+    id: string;
+    /** Button label. */
+    label: string;
+    /** Render in the danger style (irreversible: discard, delete). */
+    destructive?: boolean;
+    /** Render as the affirmative action (primary style + initial focus). */
+    primary?: boolean;
+    /** Disable the button (e.g. an action unavailable in this state). */
+    disabled?: boolean;
+}
+/** Props for the {@link ChoiceDialog} component. */
+export interface IChoiceDialogProps {
+    /** Dialog title. */
+    title: string;
+    /** Body message — a plain string or a custom node. */
+    message: React$1.ReactNode;
+    /** The actions, in left-to-right render order. */
+    options: readonly IChoiceOption[];
+    /** Fired with the chosen option's id. */
+    onChoose: (id: string) => void;
+    /** Fired on Escape, the corner ✕, or a dismiss that chose nothing. */
+    onCancel: () => void;
+    /** Box width in px (defaults to the modal default). */
+    width?: number;
+}
+/**
+ * Renders a dialog with any number of actions.
+ *
+ * @param props - {@link IChoiceDialogProps}.
+ * @returns The dialog element.
+ */
+export declare function ChoiceDialog({ title, message, options, onChoose, onCancel, width }: IChoiceDialogProps): React$1.ReactElement;
+/** A {@link showChoiceDialog} request. */
+export interface ChoiceDialogRequest {
+    /** Dialog title. */
+    title: string;
+    /** Body message — a plain string or a custom node. */
+    message: React$1.ReactNode;
+    /** The actions, in left-to-right render order (affirmative last). */
+    options: readonly IChoiceOption[];
+    /**
+     * Id resolved when the dialog is DISMISSED (Escape, the corner ✕, or a
+     * cancel option). Omit and a dismissal resolves null — indistinguishable
+     * from a call that could not be shown, so pass it whenever the
+     * difference matters.
+     */
+    cancelId?: string;
+    /** Box width in px (defaults to the modal default). */
+    width?: number;
+}
+/**
+ * Shows a dialog with any number of actions in THIS realm and resolves with
+ * the chosen option's id. Never rejects.
+ *
+ * Resolves `null` when the choice was never made: the dialog could not be
+ * shown (another is already open), or it was dismissed and no `cancelId`
+ * was given. A `null` must therefore never be treated as an affirmative —
+ * the safe reading is always "do nothing".
+ *
+ * @param request - See {@link ChoiceDialogRequest}.
+ * @returns The chosen option id, the `cancelId` on dismissal, or null.
+ */
+export declare function showChoiceDialog(request: ChoiceDialogRequest): Promise<string | null>;
+/**
+ * Shows the shell's confirmation dialog in THIS realm and resolves with
+ * the user's choice. Never rejects; a call while another dialog is open
+ * resolves false (no stacked modals).
+ *
+ * @param title - Dialog title.
+ * @param message - Body message.
+ * @param confirmLabel - Primary button label (default "Confirm").
+ * @returns True when the user confirmed.
+ */
+export declare function showConfirmDialog(title: string, message: string, confirmLabel?: string): Promise<boolean>;
 export declare const PopupRow: React$1.FC<{
     children: React$1.ReactNode;
     onClick?: (e: React$1.MouseEvent<HTMLDivElement>) => void;
 }>;
+export interface AnchoredPopupProps {
+    /** The trigger element the popup positions against. */
+    anchorRef: React$1.RefObject<HTMLElement | null>;
+    /** Whether the popup is open (closed renders nothing). */
+    open: boolean;
+    /** Dismissal callback (outside mousedown, Escape). */
+    onClose: () => void;
+    /** Preferred side of the anchor (default 'below'; flips when out of room). */
+    placement?: "below" | "above";
+    /** Horizontal alignment against the anchor (default 'start'). */
+    align?: "start" | "end";
+    /** Gap between anchor and popup in px (default 4). */
+    gap?: number;
+    /** Match the popup's width to the anchor's (split buttons, comboboxes). */
+    matchAnchorWidth?: boolean;
+    /** Visual chrome for the popup box (merged over the positional base). */
+    style?: React$1.CSSProperties;
+    children?: React$1.ReactNode;
+}
+export declare const AnchoredPopup: React$1.FC<AnchoredPopupProps>;
+interface IAccountProviderProps {
+    /** Starts a subscription flow (e.g. emit shell:subscribe toward a mounted
+     *  CheckoutFlow). Absent = no subscribe CTA, matching prior behavior. */
+    onSubscribe?: () => void;
+    /** Render ONE collapsed pane (the Settings page's Account group) instead
+     *  of the classic 6-tab view, and load only that pane's data. */
+    embeddedSection?: "profile" | "billing" | "api-keys";
+    /** Settings-nav navigation for embedded cross-links (workspace chip). */
+    onNavigateSection?: (sectionId: string) => void;
+    /** Pre-switch guard: a false return aborts a workspace switch (the
+     *  Settings page uses it so a dirty draft is never saved into the wrong
+     *  workspace — confirm-and-discard before the switch commits). */
+    confirmWorkspaceSwitch?: () => boolean;
+}
 /**
- * Cloud-UI AccountView wrapper.
+ * AccountView wrapper for any framework realm.
  *
- * Fetches account data via DAP commands (`rrext_account_*`) and delegates
- * all rendering to the shared AccountView. Listens for `shell:accountUpdate`
- * bus events to keep the profile in sync with server-pushed updates.
+ * Fetches account data via brokered `client.account.*` / `client.billing.*`
+ * bus ops and delegates all rendering to the shared AccountView. Listens for
+ * `shell:accountUpdate` events to keep the profile in sync with
+ * server-pushed updates (socket-fed at a root; mirror-fed in a spoke realm).
  */
-export declare const AccountProvider: React$1.FC;
+export declare const AccountProvider: React$1.FC<IAccountProviderProps>;
+interface CheckoutFlowProps {
+    /** Stripe publishable key from API config. */
+    stripeKey: string;
+    /** Organization ID from the authenticated identity. */
+    orgId: string;
+}
 /**
- * Shell-owned settings overlay, VSCode-style, rendered entirely from the
- * settings registry.
+ * Listens for `shell:subscribe` events and renders the CheckoutModal
+ * overlay when a user clicks "Subscribe" on a paid app.
  *
- * Two view modes: with no search text only the nav-selected app's section
- * renders; typing a search switches to a cross-app results view spanning
- * every section.  All edits apply immediately (deltas-only persistence).
+ * Wires up the Stripe checkout flow callbacks to the ConnectionManager's
+ * billing API.
  */
-export declare const SettingsProvider: React$1.FC;
+export declare const CheckoutFlow: React$1.FC<CheckoutFlowProps>;
+/** The HOST's store adapter for 'host'-scoped settings (VS Code config).
+ *  Entries declaring `store: 'host'` are HIDDEN when the page has none. */
+export interface SettingsHostStore {
+    /** The host store's current values (only host-scoped keys). */
+    values: Record<string, SettingValue>;
+    /** Writes one key (undefined = reset to default). */
+    update(key: string, value: SettingValue | undefined): void;
+}
+/**
+ * A host-injected RICH section: a self-managed body (Connections, Account)
+ * beside the schema sections. Rich sections own their whole pane INCLUDING
+ * any footer (Save & Reconnect, per-card saves) — they never touch the
+ * schema draft, and the schema Save/Cancel footer appears independently
+ * whenever the draft is dirty.
+ */
+/** What a rich section's render receives from the page: in-page navigation
+ *  and the schema draft's state — so a section can deep-link (the Billing
+ *  workspace chip's "change…") and guard actions that must not run over an
+ *  unsaved draft (the workspace switch). All optional to use. */
+export interface ISettingsRichContext {
+    /** Selects another nav section (registry or rich) in place. */
+    navigate: (sectionId: string) => void;
+    /** Whether the schema draft has unsaved edits right now. */
+    isDirty: () => boolean;
+    /** Discards the schema draft (the footer Cancel). */
+    discardDraft: () => void;
+}
+export interface SettingsRichSection {
+    /** Stable nav id (shares the id space with registry section ids). */
+    id: string;
+    /** Nav label — also the section's ONLY search-match surface. */
+    title: string;
+    /** Nav grouping, same semantics as a contribution's group. */
+    group?: {
+        id: string;
+        label: string;
+    };
+    /** Top-level nav position (default 100; lower = higher). A group sits at
+     *  its lowest member's order. */
+    order?: number;
+    /** Renders the section's whole pane. */
+    render: (ctx?: ISettingsRichContext) => React$1.ReactNode;
+    /** Count badge on the section's nav entry (absent = no badge). A group's
+     *  header shows the sum of its members' counts while it is closed. */
+    count?: number;
+    /** 'error' draws the count badge in --rr-color-error (a group's header
+     *  takes it when any member has it). */
+    severity?: "error";
+    /** Leading nav icon (also the glyph the collapsed icon rail shows). */
+    icon?: React$1.ReactNode;
+}
+/** Props for {@link SettingsPage} — everything a host feeds the page. */
+export interface SettingsPageProps {
+    /** The flattened settings registry (declarations). */
+    registry: SettingsRegistry;
+    /** Committed workspace overrides (deltas only, merged across partitions). */
+    overrides: Record<string, SettingValue>;
+    /** Workspace write (partition-routed by the caller's context). */
+    updateSetting: (key: string, value: SettingValue | undefined) => void;
+    /** Host store adapter for 'host'-scoped entries (VS Code only). */
+    hostStore?: SettingsHostStore;
+    /** Host-injected rich sections (Connections, Account). */
+    extraSections?: SettingsRichSection[];
+    /** Deep link: the nav section to open on mount. */
+    initialSectionId?: string;
+    /** Host notice rendered under the page heading (the cloud passes its
+     *  signed-out warning here; absent = no banner row). */
+    banner?: React$1.ReactNode;
+}
+/**
+ * The one settings surface, VSCode-style, rendered from the registry — the
+ * cloud mounts it via {@link SettingsProvider} (modal overlay), VS Code as an
+ * editor tab over its mirrored stores.
+ */
+export declare const SettingsPage: React$1.FC<SettingsPageProps>;
+/** A registered source of rich settings sections. */
+export interface SettingsSectionSource {
+    /** Stable id; registering the same id again replaces the earlier source. */
+    id: string;
+    /** The source's sections right now (read again after every change it reports). */
+    getSections(): readonly SettingsRichSection[];
+    /**
+     * Starts listening for changes to {@link getSections}; called when the
+     * first settings page mounts (or when the source registers while one is
+     * mounted).
+     *
+     * @param onChange - Called whenever the sections change.
+     * @returns Stops listening (the last settings page unmounted, or the source left).
+     */
+    subscribe(onChange: () => void): () => void;
+}
+/**
+ * Registers a source of rich settings sections. Re-registering an id
+ * replaces the previous source (idempotent for module-scope registrations
+ * that run again on a remount).
+ *
+ * @param source - The source.
+ * @returns Unregister function: removes the source and its sections, or
+ *   nothing once a later registration of the same id replaced this one.
+ */
+export declare function registerSettingsSections(source: SettingsSectionSource): () => void;
+/** How the workspace's owner said they use RocketRide. */
+export type FirstUseMode = NonNullable<FirstUseRecord["mode"]>;
+/** What {@link useFirstUse} returns. */
+export interface IFirstUse {
+    /**
+     * True once the workspace file has been read. Until then every answer
+     * below is unknown, and a first-run introduction must not be shown: a
+     * returning user would see it flash before their record arrives.
+     */
+    ready: boolean;
+    /** The first-use answer, or undefined while it has not been given. */
+    mode: FirstUseMode | undefined;
+    /** Records the first-use answer. */
+    setMode: (mode: FirstUseMode) => void;
+    /** True when the app's first-run introduction has not been shown yet. */
+    isFirstUse: (appId: string) => boolean;
+    /** Records that the app's first-run introduction was finished or skipped. */
+    markUsed: (appId: string) => void;
+    /** Forgets that the app's introduction was seen, so it shows again. */
+    resetUsed: (appId: string) => void;
+}
+/** What {@link useAppTour} returns. */
+export interface IAppTour {
+    /** True while the app's tour should be on screen. */
+    open: boolean;
+    /** Call when the tour ends, finished or skipped. */
+    close: () => void;
+}
+/** What {@link useTourMenu} returns. */
+export interface ITourMenu {
+    /** True when the app on screen has a tour to show. */
+    available: boolean;
+    /** Shows that tour again. */
+    replay: () => void;
+}
+/**
+ * Forgets the whole first-use record of this workspace, as if it had never
+ * been used: the answer, the name step and every app's tour.
+ */
+export declare function forgetFirstUse(): void;
+/**
+ * The workspace's first-use record, live.
+ *
+ * Outside a workspace (a host with no `WorkspaceProvider`, or before sign-in)
+ * `ready` stays false, so callers show no introduction there.
+ *
+ * @returns The record's readers and writers.
+ */
+export declare function useFirstUse(): IFirstUse;
+/**
+ * An app's guided tour: when to show it, and how to end it.
+ *
+ * Mounting this is also what puts "Tour" in the account menus for the app,
+ * so it is called wherever the tour itself is rendered.
+ *
+ * @param appId - The app the tour belongs to; '' while it is not known yet.
+ * @param hold - True while something must come before the tour (a question
+ *   still to be answered): the tour stays closed, but the app still has one.
+ * @returns Whether the tour is open, and the function that closes it.
+ */
+export declare function useAppTour(appId: string, hold?: boolean): IAppTour;
+/**
+ * The "Tour" entry of an account menu, for the app on screen.
+ *
+ * @returns Whether that app has a tour, and the function that shows it again.
+ */
+export declare function useTourMenu(): ITourMenu;
+/** One stop of a tour: an element of the screen and what to say about it. */
+export interface IGuidedTourStop {
+    /** Stable id, reported through `onStop` while this stop is shown. */
+    id: string;
+    /** CSS selector of the element; when several match, one spotlight frames them all. */
+    selector: string;
+    /** The card's heading. */
+    title: string;
+    /** One or two sentences about the element. */
+    text: string;
+    /** A small icon beside the heading. */
+    icon?: React$1.ReactNode;
+}
+/** The card that opens or closes a tour. */
+export interface IGuidedTourCard {
+    /** The card's heading. */
+    title: string;
+    /** One or two sentences under it. */
+    text: string;
+    /** A large icon above the heading. */
+    icon?: React$1.ReactNode;
+    /** Short labels naming what the tour covers. */
+    chips?: readonly string[];
+    /** Label of the card's one button. */
+    action: string;
+    /** Label of the quiet "not now" link; omitted, the card has none. */
+    dismiss?: string;
+}
+/** Props for {@link GuidedTour}. */
+export interface IGuidedTourProps {
+    /** The stops, in order. */
+    stops: readonly IGuidedTourStop[];
+    /** Opening card; omitted, the tour starts on its first stop. */
+    welcome?: IGuidedTourCard;
+    /** Closing card; omitted, the last stop's button ends the tour. */
+    finish?: IGuidedTourCard;
+    /**
+     * Called with the id of the stop being shown, and with null on the
+     * welcome and finish cards. A host uses it to prepare the screen for a
+     * stop, such as opening the hover card the stop points at.
+     */
+    onStop?: (stopId: string | null) => void;
+    /**
+     * Called once when the tour ends.
+     *
+     * @param completed - True when the user went through to the end, false when they skipped.
+     */
+    onClose: (completed: boolean) => void;
+}
+/**
+ * A guided tour over the current screen. Mount it to start the tour; it calls
+ * `onClose` when the user finishes or skips, and the host unmounts it.
+ *
+ * @param props - {@link IGuidedTourProps}.
+ * @returns The tour, drawn over the whole page.
+ */
+export declare function GuidedTour({ stops, welcome, finish, onStop, onClose }: IGuidedTourProps): React$1.ReactElement | null;
+/** The bus surface the client needs (realm or root ConnectionManager). */
+export interface IWorkspaceFsBus {
+    request(op: string, params: unknown): Promise<unknown>;
+    emitOp(op: string, params: unknown): void;
+    /** Registers THIS realm's handler for a pushed op (registration-is-routing). */
+    handle(op: string, handler: (params: unknown) => void): () => void;
+}
+/**
+ * The realm-side WorkspaceFs over the `host.fs.*` op family — one shared
+ * instance per bus (repeat calls return it).
+ *
+ * @param bus - The realm's connection manager.
+ * @returns The capability handed to tools (`ToolHostServices.workspaceFs`)
+ *          or used directly by any component.
+ */
+export declare function createWorkspaceFs(bus: IWorkspaceFsBus): WorkspaceFs;
 /**
  * Sent by the shell to an iframe immediately after the iframe posts `view:ready`.
  *
@@ -9248,6 +16670,12 @@ export interface ViewMenuEntry {
      */
     disabled?: boolean;
     /**
+     * When true, the entry is a drag source AND drop target for TabControl's
+     * `onReorder` (reorderable tabs, e.g. the sidebar's pinned dev tools).
+     * Ignored by SidebarMenu, and by TabControl without `onReorder`.
+     */
+    draggable?: boolean;
+    /**
      * Child entries, making this entry an expandable SECTION in SidebarMenu
      * (one level deep — children never declare children of their own). A
      * section row does not navigate: clicking it expands its children and
@@ -9265,8 +16693,14 @@ export interface ViewMenu {
 }
 /** Visual variant of a {@link Button}. */
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-/** Props for the {@link Button} component. */
-export interface IButtonProps {
+/**
+ * Props for the {@link Button} component. Every `aria-*` attribute is typed
+ * here and set on the element. Every `data-*` attribute is set on the element
+ * too: JSX accepts a hyphenated name on any component without a declared
+ * prop, so none is declared (an index signature would make older props types
+ * unassignable to this one).
+ */
+export interface IButtonProps extends React$1.AriaAttributes {
     /** Visual variant. Defaults to `'primary'`. */
     variant?: ButtonVariant;
     /** Render the compact (26px tall) size. */
@@ -9275,8 +16709,12 @@ export interface IButtonProps {
     mini?: boolean;
     /** Disable the button — dimmed and non-interactive. */
     disabled?: boolean;
-    /** Click handler. */
-    onClick?: () => void;
+    /** Click handler; it receives the mouse event (a handler that takes none is fine). */
+    onClick?: (event: React$1.MouseEvent<HTMLButtonElement>) => void;
+    /** A press of a mouse button other than the main one (the middle button opens in a new tab). */
+    onAuxClick?: (event: React$1.MouseEvent<HTMLButtonElement>) => void;
+    /** A mouse button went down on it, before the click. */
+    onMouseDown?: (event: React$1.MouseEvent<HTMLButtonElement>) => void;
     /** Button label / content. */
     children: React$1.ReactNode;
     /** Native tooltip text. */
@@ -9291,14 +16729,43 @@ export interface IButtonProps {
      * `aria-expanded` so assistive tech knows the popup's open state.
      */
     ariaExpanded?: boolean;
+    /** The kind of popup the button opens, rendered as `aria-haspopup` (a menu). */
+    ariaHasPopup?: "menu";
+    /**
+     * Accessible name for an icon-only button (rendered as `aria-label`): a
+     * glyph such as a close mark is not a name. Omit when the children are the
+     * label; `title` is a tooltip, not a name.
+     */
+    ariaLabel?: string;
+    /**
+     * Let a long label wrap onto further lines instead of running past its
+     * container: the button is never wider than the container and grows in
+     * height (its size's height becomes the minimum). For a label the caller
+     * does not choose, such as a file path. Off by default: a button label is
+     * one line.
+     */
+    wrap?: boolean;
+    /**
+     * A button that holds only an icon: drawn square, as wide as its size is
+     * tall. Explicit, not guessed from the children (an icon and a short
+     * label look alike to the code). Give it `ariaLabel`.
+     */
+    iconOnly?: boolean;
+    /** The element's id. */
+    id?: string;
+    /** `'submit'` submits the form it sits in, `'reset'` resets it. Defaults to `'button'`. */
+    type?: "button" | "submit" | "reset";
+    /** The id of the form it submits or resets when it does not sit inside that form. */
+    form?: string;
 }
 /**
- * Renders a themed action button.
+ * Renders a themed action button. The ref reaches the `<button>` element (to
+ * focus it, or read its form).
  *
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded }: IButtonProps): React$1.ReactElement;
+export declare const Button: React$1.ForwardRefExoticComponent<IButtonProps & React$1.RefAttributes<HTMLButtonElement>>;
 /** Semantic state variant shared by {@link StatusBadge} and {@link StatusDot}. */
 export type StatusVariant = "success" | "info" | "warning" | "error" | "muted";
 /** Props for the {@link StatusBadge} component. */
@@ -9361,22 +16828,882 @@ export interface IBannerProps {
  * @returns The banner element.
  */
 export declare function Banner({ variant, children }: IBannerProps): React$1.ReactElement;
-/** Props for the {@link InputField} component — all standard `<input>` props. */
-export type IInputFieldProps = React$1.InputHTMLAttributes<HTMLInputElement>;
+/** One level, addressed: a team level names its team. */
+export type LevelRef = {
+    kind: "user";
+} | {
+    kind: "team";
+    teamId: string;
+} | {
+    kind: "org";
+};
+interface ITeamRef {
+    /** The team's id. */
+    id: string;
+    /** The team's display name. */
+    name: string;
+}
+/**
+ * The caller, as the screens need them: whose connections they see and at
+ * which levels they may add one.
+ *
+ * Server: `rrext_credentials` `context`, derived from the session.
+ */
+export interface IAgentConnectionsContext {
+    /** The person. */
+    user: {
+        id: string;
+        name: string;
+    };
+    /** Their home team: the team whose connections a name is looked up in after their own. Null without one. */
+    homeTeam: ITeamRef | null;
+    /** The teams they administer (team admins, or every team for a workspace admin), in their team order. */
+    teamsAdministered: ITeamRef[];
+    /** The workspace (the server's org). */
+    workspace: {
+        id: string;
+        name: string;
+    };
+    /** Whether they administer the workspace. */
+    workspaceAdmin: boolean;
+    /**
+     * The server is the open-source one (its account reports the `oss`
+     * capability): one person, so the screens say nothing of whom a
+     * connection is for, and no agent asks to use one. Absent: hosted.
+     */
+    openSource?: boolean;
+}
+/**
+ * A credential type: what a connection of it is made of.
+ *
+ * Server: `rrext_credentials` `types`, the credential types the nodes declare,
+ * as the engine resolved them. What a connection allows is kept beside its
+ * fields, never among them.
+ */
+export interface IConnectionType {
+    /** The type id (`qdrant`). */
+    type: string;
+    /** Its display name (`Qdrant`). */
+    label: string;
+    /** Its label made a connection name (`SharePoint (app)` gives `SharePoint app`): the name offered when one is added; null when the label holds no character a name may have. */
+    standardName: string | null;
+    /** Its fields, resolved property definitions (each leaf with its `path`); null when the catalog has not resolved them. */
+    fields: ServiceProperty[] | null;
+    /**
+     * The paths of the fields that decide where a connection's key goes, or how
+     * safely (its endpoint, region, host, port, TLS), as the server derives them
+     * (`types`' `sendingFields`). An update that changes one sends the key
+     * again, or the server refuses it. Absent: none known.
+     */
+    sendingFields?: string[];
+    /**
+     * The node settings a connection of the type narrows, as the server
+     * describes them (`types`' `scopes`): each setting's name, kind, title,
+     * and its choices or range. What a connection allows is drawn and summed
+     * up from these. Absent: the type narrows nothing.
+     */
+    scopes?: CredentialTypeScope[];
+}
+type ConnectionStatus$1 = "active" | "disabled" | "auth_required";
+/**
+ * One connection the person can see: their own, their home team's, those of
+ * the teams they administer and the workspace's. Never a secret.
+ *
+ * Server: `rrext_credentials` `list`.
+ */
+export interface IConnection {
+    /** The keyring row id; a rename keeps it. */
+    id: string;
+    /** Its credential type. */
+    type: string;
+    /** Its name: what a node's config names to use it. */
+    name: string;
+    /** Whose it is: the person, a team, the workspace. */
+    level: LevelRef;
+    /** The person's, team's or workspace's display name. */
+    ownerName: string;
+    /** Whether it can be used now. */
+    status: ConnectionStatus$1;
+    /** Its plain fields, keyed by the field's path; never a secret. */
+    fields: Record<string, unknown>;
+    /** What it allows, by the node setting it narrows (`{ model: '*' }`, `{ database: ['sales'] }`); a setting absent allows nothing. */
+    scopes: CredentialScopes;
+    /** Whether the person may change or delete it. */
+    canEdit: boolean;
+    /** Whether it is the one the person's runs get for its type and name (theirs, else their home team's, else the workspace's). */
+    used: boolean;
+}
+/** One target's (a database's, a bucket's) outcome within a test. */
+export interface IConnectionTestRow {
+    /** The target it was run for; absent for a type with no targets. */
+    scope?: string;
+    /** Which user a database login was tested as: the connection's (`write`) or its read-only user (`read`). */
+    tier?: "write" | "read";
+    /** Whether it passed. */
+    ok: boolean;
+    /** What it found, in words a person reads: never a server's own message or a secret. */
+    message: string;
+    /** Whether pgvector is installed in the database (a Postgres connection's test reports it). */
+    pgvector?: boolean;
+}
+/** A test's result: one cheap request to the provider. */
+export interface IConnectionTestResult {
+    /** Whether the provider accepted it (no verdict when `available` is false). */
+    ok: boolean;
+    /** Whether a test exists for it at all; absent counts as available. */
+    available?: boolean;
+    /** What the test found, in words a person reads. */
+    message?: string;
+    /** One per target and tier, in order; absent when the server sent none. */
+    results?: IConnectionTestRow[];
+}
+/** Why a node's connection cannot serve it, in the server's codes. */
+export type ConnectionReason = "no_connection_name" | "name_not_found" | "connection_disabled" | "sign_in_needed" | "not_allowed" | "connection_mismatch" | "no_keyring" | "unavailable";
+/** Why a node's connection cannot serve it: the code, the sentence, and the connection the name found, if any. */
+export interface IConnectionProblem {
+    /** The code. */
+    reason: ConnectionReason;
+    /** The sentence a person reads. */
+    text: string;
+    /** The connection the node's name finds, when it finds one. */
+    connection?: IConnection;
+}
+/** Which screen of the connection pane to open. */
+export type ConnectionPaneRequest = (
+/**
+ * Add one of a type; `name` is offered instead of the type's standard name;
+ * `level` is whom it is provided for, honoured only when the person may
+ * create at that level (else it is their own).
+ */
+{
+    mode: "add";
+    type: string;
+    name?: string;
+    level?: LevelRef;
+}
+/** View (read-only) or edit a connection. */
+ | {
+    mode: "view" | "edit";
+    connectionId: string;
+}
+/** A new one of the person's own, of the same type and name: it overrides the one given. */
+ | {
+    mode: "override";
+    connectionId: string;
+}) & {
+    /**
+     * The provider id of the node or feature the screen is opened from (a chat
+     * node's `rocketride.llm_openai`). It only orders and opens the groups of a
+     * choice whose values come from several services: that service's group
+     * first and open. Absent (Settings): every group closed, in the type's order.
+     */
+    service?: string;
+    /**
+     * An add or override draws every part at once, as Settings opens it to
+     * manage connections. Absent: opened from a need (a node, a refused run,
+     * an app), it shows what the person must give, the key, and keeps the
+     * name, whom it is for, what it allows and the rarely used fields under
+     * one closed "More options".
+     */
+    full?: boolean;
+};
+/** Props for {@link ConnectionTestView}. */
+export interface IConnectionTestViewProps {
+    /** The connection type's display word. */
+    typeLabel: string;
+    /** What the test returned. */
+    result: IConnectionTestResult;
+}
+/**
+ * Draws a test's outcome.
+ *
+ * @param props - {@link IConnectionTestViewProps}.
+ * @returns The outcome.
+ */
+export declare function ConnectionTestView({ typeLabel, result }: IConnectionTestViewProps): React$1.ReactElement;
+/** What a sign-in needs from its host. */
+export interface IOAuthEnv {
+    /** The engine's OAuth2 root URL ('' = OAuth unavailable here). */
+    oauth2RootUrl: string;
+    /** The return URL the provider redirects back to. */
+    oauthReturnUrl: string;
+    /** Opens an external browser/window for the consent flow. */
+    onOpenExternal?: (url: string) => void;
+}
+/** The provider a host wraps around the connection screen when it supports a sign-in. */
+export declare const OAuthEnvProvider: import("react").Provider<IOAuthEnv>;
+/**
+ * Settings › Agent Connections, over the realm's connections.
+ *
+ * @returns The page.
+ */
+export declare function AgentConnections(): React$1.ReactElement;
+/** Props for {@link ConnectionPane}. */
+export interface IConnectionPaneProps {
+    /** Which screen to open; null: closed. */
+    request: ConnectionPaneRequest | null;
+    /** Closes the pane. */
+    onClose(): void;
+    /** A connection was created, overridden or edited. */
+    onSaved?(connection: IConnection, request: ConnectionPaneRequest): void;
+    /** A connection was deleted. */
+    onDeleted?(connection: IConnection): void;
+}
+/**
+ * The one connection screen, over the realm's connections.
+ *
+ * @param props - {@link IConnectionPaneProps}.
+ * @returns The pane, or nothing while closed.
+ */
+export declare function ConnectionPane(props: IConnectionPaneProps): React$1.ReactElement;
+/** Props for {@link ConnectionField}. */
+export interface IConnectionFieldProps {
+    /** The node's credential type. */
+    type: string;
+    /** The name the node gives its connection, or undefined. */
+    value: string | undefined;
+    /** The node names a connection: a row was picked. */
+    onChange(name: string): void;
+    /** View, Edit or Add was chosen: the opener opens the connection pane. */
+    onOpenPane(request: ConnectionPaneRequest): void;
+    /** Nothing opens. */
+    disabled?: boolean;
+    /** A read-only canvas: the name and nothing to click. */
+    readOnly?: boolean;
+    /** A line under the field, in the caller's words (the field draws its own frame and label). */
+    description?: string;
+}
+/**
+ * The node screen's Connection field, over the realm's connections.
+ *
+ * @param props - {@link IConnectionFieldProps}.
+ * @returns The field.
+ */
+export declare function ConnectionField(props: IConnectionFieldProps): React$1.ReactElement;
+/** What {@link useConnections} answers. */
+export interface IUseConnections {
+    /** Loading (nothing read yet), ready, or failed (a read refused, or no server to ask). */
+    status: "loading" | "ready" | "error";
+    /** Every connection the person can see. */
+    connections: IConnection[];
+    /** The credential types the server serves. */
+    types: IConnectionType[];
+    /** Who the person is to the screens; null until read. */
+    context: IAgentConnectionsContext | null;
+    /** Reads everything again. */
+    refresh(): Promise<void>;
+}
+interface IIdentityEvents {
+    /** Subscribes to an event; returns its unsubscribe. */
+    on(event: "shell:connected" | "shell:accountUpdate" | "shell:logout", handler: () => void): () => void;
+}
+/**
+ * Subscribes to the events after which the screens may answer for someone
+ * else: a connect (a new session, perhaps another server's) and an account
+ * update (a sign-in, a workspace switch).
+ *
+ * @param manager - The realm's connection manager.
+ * @param listener - Called on either.
+ * @returns Unsubscribes from both.
+ */
+export declare function onIdentityEvents(manager: IIdentityEvents, listener: () => void): () => void;
+/**
+ * Subscribes to the person signing out. The shell emits `shell:logout` once
+ * it has cleared the account and before it disconnects.
+ *
+ * @param manager - The realm's connection manager.
+ * @param listener - Called on a sign-out.
+ * @returns Unsubscribes.
+ */
+export declare function onSignOutEvent(manager: IIdentityEvents, listener: () => void): () => void;
+/**
+ * The realm's connections: one store per realm, refreshed after each action
+ * and when the window gets focus.
+ *
+ * @returns The connections the person can see, the types, the caller, and refresh.
+ */
+export declare function useConnections(): IUseConnections;
+interface ICredentialsDecl {
+    /** The credential type: a provider of the egress catalog (`qdrant`, `google`). */
+    type: string;
+    /**
+     * The credential's own fields. The engine resolves them like a node's
+     * `properties` (each leaf with its `path`); an entry still a bare
+     * definition name was not resolved, and can be skipped but not rendered.
+     */
+    properties: Array<ServiceProperty | string>;
+}
+/**
+ * Reads the `credentials` block of a full service definition. A malformed
+ * block reads as none: the server refuses such a service when it loads, and
+ * the form never guesses at a shape.
+ *
+ * @param service - The full service definition (any object), or undefined.
+ * @returns The block, or undefined when the service declares no credential.
+ */
+export declare function credentialsDeclOf(service: unknown): ICredentialsDecl | undefined;
+/**
+ * The node's schema without the credential's fields. They belong to the
+ * credential, typed only in the Add form and kept in the keyring, so they
+ * neither render nor validate among the node's own properties. A group left
+ * with nothing is dropped; a kept selector loses the fields in its branches.
+ *
+ * @param schema - The node's resolved schema, with its `credentials` block.
+ * @returns The schema the node's own form renders (the same object when nothing is stripped).
+ */
+export declare function withoutCredentialFields(schema: INodeSchema): INodeSchema;
+/** A node's stored configuration: a tree addressed by leaf `path`. */
+export type IConfigTree = Record<string, unknown>;
+interface ISelectorBranch {
+    /** Display label of the branch. */
+    title?: string;
+    /** Kept where it is in use; no longer offered. */
+    deprecated?: boolean;
+    /** The branch's resolved properties (each leaf carries its own `path`). */
+    properties?: ServiceProperty[];
+}
+/** One choice of a plain enum or a selector, as the form reads it. */
+export interface IEnumChoice {
+    /** The value stored when it is chosen. */
+    value: unknown;
+    /** Its display label. */
+    title: string;
+    /** Kept where it is in use; no longer offered. */
+    deprecated: boolean;
+    /** A selector branch that takes a value typed by hand: it holds a text field of its own. */
+    typed?: boolean;
+}
+/**
+ * What a node's connection allows for one setting it narrows, as the form
+ * offers it.
+ */
+export interface IAllowance {
+    /** The connection's entry for the setting: `'*'`, a list, a range; undefined allows nothing. */
+    entry: CredentialScopeValue | undefined;
+    /** The connection's name, as "not allowed by <name>" says it. */
+    connection: string;
+    /** The setting's value is one URL path segment (its service declares the scope `"segment": true`). */
+    segment?: boolean;
+}
+/** What a node's connection allows, by the path of each setting it narrows. */
+export type IAllowedValues = Readonly<Record<string, IAllowance>>;
+/** The resolved schema of one service as the form consumes it. */
+export interface INodeSchema {
+    /** The resolved property tree, every leaf with a `path`. */
+    properties: ServiceProperty[];
+    /** The `param`-flagged leaves, self-contained (plan §5.1). */
+    params?: ServiceParamDescriptor[];
+    /**
+     * The node's `credentials` block, when its service declares one: the form
+     * keeps the connection's own fields out of the node's properties (they
+     * are typed in Settings › Agent Connections).
+     */
+    credentials?: ICredentialsDecl;
+}
+/**
+ * The root key naming the connection a node runs on (rocketlib
+ * CONNECTION_KEY): `"connection": "Sales DB"`. It is no schema property, so
+ * the form draws no field for it and the validator never reports it; it
+ * stays in the config through every edit. The node panel draws the field
+ * that sets it.
+ */
+export declare const CONNECTION_KEY = "connection";
+/**
+ * Collects every declared name in the schema that contains a dot (group,
+ * branch or leaf names such as "gpt-5.2"), so paths can be segmented the way
+ * the server walks the stored tree: one key per declared name.
+ *
+ * @param properties - The resolved property list.
+ * @returns The dotted names; empty for the common schema.
+ */
+export declare function dottedNames(properties: ServiceProperty[] | undefined): ReadonlySet<string>;
+/**
+ * Reads the stored value at `path`.
+ *
+ * @param config - The config tree.
+ * @param path - The leaf path.
+ * @returns The stored value, or undefined when the key is absent (= default).
+ */
+export declare function getAtPath(config: IConfigTree | undefined, path: string, dotted?: ReadonlySet<string>): unknown;
+/**
+ * Writes ONE key, returning a new tree (the input is never mutated). The
+ * intermediate groups are created as needed; sibling keys are preserved,
+ * which is exactly what lets a switched-away branch's block survive.
+ *
+ * @param config - The config tree.
+ * @param path - The leaf path.
+ * @param value - The value to store.
+ * @returns The new tree.
+ */
+export declare function setAtPath(config: IConfigTree | undefined, path: string, value: unknown, dotted?: ReadonlySet<string>): IConfigTree;
+/**
+ * Removes ONE key, returning a new tree. Groups left empty by the removal are
+ * dropped too, so a fully reset block leaves no `{}` behind in the file.
+ *
+ * @param config - The config tree.
+ * @param path - The leaf path.
+ * @returns The new tree.
+ */
+export declare function deleteAtPath(config: IConfigTree | undefined, path: string, dotted?: ReadonlySet<string>): IConfigTree;
+/**
+ * The branches of a selector, in declaration order.
+ *
+ * @param property - A selector property.
+ * @returns `[value, branch]` pairs.
+ */
+export declare function selectorBranches(property: ServiceProperty): Array<[
+    string,
+    ISelectorBranch
+]>;
+/**
+ * Whether a declaration carries `"deprecated": true`: a property, a group, a
+ * selector branch, or the flags of a plain enum's entry.
+ *
+ * @param declared - Any declaration.
+ * @returns True when it is deprecated.
+ */
+export declare function isDeprecated(declared: unknown): boolean;
+/**
+ * Every choice of a plain enum or a selector, in declaration order, deprecated
+ * ones included.
+ *
+ * @param property - A property with an `enum` (a list, or a selector's object).
+ * @returns The choices; empty when the property has no enum.
+ */
+export declare function enumChoices(property: ServiceProperty | Record<string, unknown>): IEnumChoice[];
+/**
+ * A node's config with each setting its connection narrows moved to an
+ * allowed value where nothing is stored for it (its default is untouched)
+ * and what the node would take by itself is not the form's default under the
+ * connection ({@link defaultOf}): a declared default the connection does not
+ * allow, or no default where the connection lists several values. A setting
+ * whose connection allows exactly one value and that declares no default is
+ * left empty: the node takes the connection's one value. A stored value is
+ * never changed: one the person chose shows as not allowed instead.
+ *
+ * Without the node's schema (a catalog summary, before the full definition
+ * is read) no default is known: only a connection's one exact value is
+ * written, at the setting's own name.
+ *
+ * @param properties - The node's resolved properties; undefined when not known.
+ * @param config - The node's config.
+ * @param allowed - What the node's connection allows, by path.
+ * @param dotted - Declared dotted names (see {@link dottedNames}).
+ * @returns The config (the same object when nothing moves).
+ */
+export declare function withAllowedDefaults(properties: ServiceProperty[] | undefined, config: IConfigTree, allowed: IAllowedValues, dotted?: ReadonlySet<string>): IConfigTree;
+/**
+ * Whether a property is flagged (`secret`, `hidden`, `readonly`, `required`, `advanced`).
+ *
+ * @param property - The resolved property.
+ * @param flag - The flag name.
+ * @returns True when the flag is set to true.
+ */
+export declare function isFlagged(property: Record<string, unknown>, flag: string): boolean;
+interface ILeafEntry {
+    /** The leaf's dotted path. */
+    path: string;
+    /** The resolved descriptor. */
+    property: ServiceProperty;
+    /** `[selectorPath, branchValue]` pairs that must hold for the leaf to be reachable. */
+    under: Array<[
+        string,
+        string
+    ]>;
+}
+/**
+ * Flattens a resolved property tree into its leaves — every leaf anywhere,
+ * including every branch of every selector — each with the chain of selector
+ * choices that makes it reachable. The stored value of a selector is itself a
+ * leaf. Array items are NOT leaves (an array is one leaf, plan P25).
+ *
+ * @param properties - The resolved properties.
+ * @returns The leaves, in document order.
+ */
+export declare function flattenLeaves(properties: ServiceProperty[] | undefined): ILeafEntry[];
+/**
+ * The effective value of a leaf: the stored value, else its default
+ * ({@link defaultOf}: never a choice no longer offered). A `constant` always
+ * resolves to its declared default (the resolver ignores a stored value for
+ * it).
+ *
+ * @param config - The config tree.
+ * @param leaf - The leaf descriptor (with `path`).
+ * @param dotted - Declared dotted names (see {@link dottedNames}).
+ * @param allowance - What the node's connection allows for the setting; absent: nothing narrows its default.
+ * @returns The effective value.
+ */
+export declare function effectiveValue(config: IConfigTree | undefined, leaf: ServiceProperty, dotted?: ReadonlySet<string>, allowance?: IAllowance): unknown;
+/**
+ * Whether a leaf is reachable under the current selector values: every
+ * selector on its chain must hold the branch that contains it.
+ *
+ * @param config - The config tree.
+ * @param entry - The leaf entry.
+ * @param byPath - Leaf lookup by path (for the selectors' own defaults).
+ * @returns True when reachable.
+ */
+export declare function isReachable(config: IConfigTree | undefined, entry: ILeafEntry, byPath: Map<string, ILeafEntry>, dotted?: ReadonlySet<string>): boolean;
+/**
+ * Whether a service exposes a user-configurable form: at least one leaf that
+ * is neither hidden nor a constant, anywhere in the tree.
+ *
+ * @param schema - The service's resolved schema (may be a summary without properties).
+ * @returns True when the config panel has something to render.
+ */
+export declare function hasConfigurableSchema(schema: Partial<INodeSchema> | undefined): boolean;
+/**
+ * The root-level `constant` markers of a schema as `{path: default}`. The
+ * server's implied-source rule (`pipeline.py`: the component whose
+ * `config.mode == 'Source'`) and the editor's source lists read this marker
+ * from the stored config, so a new node materializes exactly these — the one
+ * exception to "defaults are never written" (plan §5.6.2), confined here.
+ *
+ * @param schema - The service's resolved schema.
+ * @returns The constant markers.
+ */
+export declare function constantMarkers(schema: Partial<INodeSchema> | undefined): IConfigTree;
+type ServiceWithCredentials = {
+    credentials?: ServiceCredentials;
+    properties?: ServiceProperty[];
+} | undefined;
+/**
+ * A connection as a list row and the Connection field's trigger show it.
+ *
+ * @param connection - The connection.
+ * @returns `<name> · <whose>`.
+ */
+export declare function connectionLabel(connection: Pick<IConnection, "name" | "level" | "ownerName">): string;
+/**
+ * The connections a name finds for the person, one per name, of a type, by name.
+ *
+ * @param connections - The connections the person can see.
+ * @param type - The type.
+ * @returns The ones the person uses, by name.
+ */
+export declare function availableOfType(connections: readonly IConnection[], type: string): IConnection[];
+/**
+ * A connection as a line names it, by its name and its type: the name, then
+ * ` · <type label>`; or, when the name is the type's label (ignoring case),
+ * the name once, then ` connection`. Every line that shows a connection by
+ * name and type says it this way.
+ *
+ * @param name - The connection's name (or the node's title, where a line names the node).
+ * @param label - The type's label.
+ * @returns The name, and the words that follow it.
+ */
+export declare function connectionWithType(name: string, label: string): {
+    name: string;
+    after: string;
+};
+/**
+ * Whether a node takes a connection now: its service declares a credentials
+ * block, and the block's `when`, if any, holds on the config. A `when` maps
+ * root settings to the values that make the block apply; every setting it
+ * names must hold one of its values, and a null among them is held by a
+ * setting absent or empty. A setting with nothing stored is read at its
+ * declared default ({@link defaultOf}, never a deprecated choice), as the
+ * server reads the node's resolved config.
+ *
+ * @param service - The node's service, or undefined when not known.
+ * @param config - The node's config, as stored.
+ * @returns True when the node takes a connection.
+ */
+export declare function takesConnection(service: ServiceWithCredentials, config: IConfigTree): boolean;
+/**
+ * The connection a name finds for the person, among the ones they can see:
+ * the one of that type and name the server marks `used` (names ignore case).
+ *
+ * @param connections - The connections the person can see.
+ * @param type - The credential type.
+ * @param name - The name, or undefined.
+ * @returns The connection, or undefined when the name finds none.
+ */
+export declare function findConnection(connections: IConnection[], type: string, name: string | undefined): IConnection | undefined;
+/**
+ * What the node form's fields may offer under a connection: the connection's
+ * entry for each setting the node's credentials block says it narrows, by
+ * the setting's path in the node's schema, with the connection's name and
+ * whether the value is one path segment.
+ *
+ * @param service - The node's service.
+ * @param connection - The connection the node's name finds, if any.
+ * @returns The allowed values (the form's `allowed`), or undefined when no
+ *   connection is found or the node's connection narrows nothing.
+ */
+export declare function allowedValuesOf(service: ServiceWithCredentials, connection: IConnection | undefined): IAllowedValues | undefined;
+/**
+ * What stops a node's connection from serving it, as far as the client can
+ * tell without a run: no name, a name that finds nothing, a connection
+ * disabled or signed out, or a value it does not allow for a setting it
+ * narrows. Null when the node takes none or nothing is wrong. The server's
+ * answer still has the last word.
+ *
+ * @param service - The node's service, or undefined when not known.
+ * @param config - The node's config.
+ * @param connections - The connections the person can see.
+ * @returns The problem, in the server's codes and words, or null.
+ */
+export declare function connectionProblem(service: ServiceWithCredentials, config: IConfigTree, connections: IConnection[]): IConnectionProblem | null;
+/**
+ * The name to write into a newly dropped node: the type's standard name when
+ * a connection of it is available to the person, else the name of the only
+ * connection of the type available to them, else undefined.
+ *
+ * @param type - The node's credential type, or undefined when not known.
+ * @param connections - The connections the person can see.
+ * @returns The name, or undefined.
+ */
+export declare function initialConnection(type: IConnectionType | undefined, connections: IConnection[]): string | undefined;
+/**
+ * The path of the one field a person fills to add a connection of the type,
+ * when that field is its key: its one secret, every other field optional or
+ * with a default, no choice of branch, and a standard name to add it under.
+ *
+ * @param type - The connection type.
+ * @returns The key field's path, or null when the type needs more than a key (or its fields are not known).
+ */
+export declare function keyFieldOf(type: IConnectionType): string | null;
+/**
+ * Adds the person's own connection of a key-only type through the realm's
+ * store, so every screen that lists connections shows it.
+ *
+ * @param type - The connection type.
+ * @param key - The key, as pasted.
+ * @returns The connection added.
+ */
+export declare function addKeyConnection(type: IConnectionType, key: string): Promise<IConnection>;
+/** How a setting's value is read: whether it is one URL path segment. */
+export interface IScopeReading {
+    /**
+     * The setting's value is one URL path segment (its service declares the
+     * scope `"segment": true`): a pattern admits no value holding `/`. False
+     * (a model id): `*` matches across `/`. Absent: true, as the server's
+     * own default.
+     */
+    segment?: boolean;
+}
+/**
+ * Whether what a connection allows for one setting admits a value: the one
+ * comparison, as the server and the node make it.
+ *
+ * - `'*'` admits every value but an empty one;
+ * - a list admits a value equal to one of its entries that is no pattern,
+ *   and a text value its setting's rule keeps ({@link textValueOk}) and
+ *   holding no pattern character, when a pattern entry matches it;
+ * - a range `{ min, max }` admits a number within it;
+ * - anything else, an absent entry included, admits nothing.
+ *
+ * A value that is a list (an array setting) is admitted when it holds at
+ * least one value and every one is.
+ *
+ * @param allowed - The map's entry for the setting, or undefined when it has none.
+ * @param value - The value a node gives the setting.
+ * @param reading - How the setting's value is read.
+ * @returns True when admitted.
+ */
+export declare function allows(allowed: unknown, value: unknown, reading?: IScopeReading): boolean;
+/**
+ * The one value an entry allows, when it allows exactly one exact value: a
+ * one-entry list whose entry is no pattern, or a range whose ends are equal.
+ *
+ * @param allowed - The map's entry for a setting, or undefined.
+ * @returns The value, or null.
+ */
+export declare function only(allowed: unknown): string | number | null;
+/**
+ * Each scoped setting a node stores, in plain words: the setting's name, then its value.
+ *
+ * @param settings - A use's settings.
+ * @returns One phrase per setting, in order.
+ */
+export declare function consentSettingWords(settings: Record<string, unknown>): string[];
+/** Props for {@link ConsentDialog}. */
+export interface IConsentDialogProps {
+    /** The question a refused start carried (`TASK_AUTH_REQUIRED`'s `consent`). */
+    question: ConsentQuestion;
+    /** How the host names the agent or app; the subject's name when absent. */
+    agentName?: string;
+    /**
+     * Starts the refused run again: after an answer that allowed everything it
+     * asked, and after "Add my own…" saved a connection and answered with it.
+     * The host closes the dialog as it starts the run.
+     */
+    onRun(): void;
+    /** Closes the dialog: Cancel, or Close once a request was sent to the admins. Nothing runs. */
+    onClose(): void;
+    /**
+     * A request was sent to the admins: the words the dialog now shows (when
+     * it was asked, whose admins answer it), for the host to keep beside the
+     * refused run once the dialog closes. While the dialog is still open, an
+     * admin's answer (the shell's account update) calls `onRun`; once it is
+     * closed, the host listens for that update itself.
+     */
+    onWaiting?(words: string): void;
+}
+/**
+ * The consent dialog for a refused start, over the realm's connected client.
+ *
+ * @param props - {@link IConsentDialogProps}.
+ * @returns The dialog.
+ */
+export declare function ConsentDialog({ question, ...props }: IConsentDialogProps): React$1.ReactElement;
+/**
+ * How many consent requests wait for the person's answer: the count the
+ * "Allowed agents and publishers" tab's label shows. It reads the store the
+ * allowed list reads, so the two agree.
+ *
+ * @returns The count; 0 until read.
+ */
+export declare function useWaitingConsentCount(): number;
+/**
+ * "Allowed agents and publishers", over the realm's consent store and connected client.
+ *
+ * @returns The panel.
+ */
+export declare function AllowedAgentsPanel(): React$1.ReactElement;
+/** A trailing action on a row, or a footer row. */
+export interface ISelectMenuAction {
+    /** Its words (`Edit`, `Add connection…`). */
+    label: string;
+    /** Runs it; the list closes first. */
+    onClick: () => void;
+}
+/** One row of the list. */
+export interface ISelectMenuOption {
+    /** Its id, handed to onSelect. */
+    id: string;
+    /** What the row shows. */
+    label: React$1.ReactNode;
+    /** Whether it is the one chosen: a check mark before it. */
+    selected?: boolean;
+    /** Shown muted and not choosable (a line such as "No OpenAI connection is available to you"). */
+    disabled?: boolean;
+    /** A trailing action of its own; clicking it does not choose the row. */
+    action?: ISelectMenuAction;
+    /**
+     * The heading of the group it belongs to. Rows with the same group one
+     * after another are drawn under one heading; a row with none has no heading.
+     */
+    group?: string;
+}
+/** Props for SelectMenu. */
+export interface ISelectMenuProps {
+    /** The trigger's element id (a PropertyField's label points at it). */
+    id?: string;
+    /** What the trigger shows; empty or undefined shows the placeholder. */
+    value?: React$1.ReactNode;
+    /** The trigger's muted words when nothing is shown. */
+    placeholder?: string;
+    /** The rows. */
+    options: ISelectMenuOption[];
+    /** A row was chosen; the list closes. */
+    onSelect: (id: string) => void;
+    /** Rows under a divider after the options, each a verb. */
+    footer?: ISelectMenuAction[];
+    /** Draws the trigger as wrong (the error colour), and sets aria-invalid. */
+    invalid?: boolean;
+    /** Nothing opens. */
+    disabled?: boolean;
+    /** The trigger's accessible name. */
+    "aria-label"?: string;
+    /** The trigger's described-by ids. */
+    "aria-describedby"?: string;
+}
+/**
+ * Renders the trigger and, while open, its list.
+ *
+ * @param props - {@link ISelectMenuProps}.
+ * @returns The control.
+ */
+export declare function SelectMenu({ id, value, placeholder, options, onSelect, footer, invalid, disabled, "aria-label": ariaLabel, "aria-describedby": ariaDescribedBy }: ISelectMenuProps): React$1.ReactElement;
+/**
+ * Sign-in connections: what a sign-in asks the provider for, and the grant it brings back.
+ *
+ * A sign-in connection (the `google` or `microsoft` type) holds a grant, the
+ * tokens the provider's sign-in returned, and allows each of its services an
+ * access level by the service's own setting (`driveAccess`, `excelAccess`).
+ * Signing in asks the provider, through RocketRide's OAuth broker, for the
+ * scopes of every access the connection allows; the broker returns to the
+ * host with the tokens, which this module turns into the connection's grant
+ * and into the accesses the grant really covers. Each sign-in carries a state
+ * of its own, and only the return that echoes it is taken.
+ *
+ * The table below mirrors the services' AccessSpecs (nodes/src/nodes/core
+ * google_access.py and microsoft_access.py), keyed by each service's access
+ * setting. A host that receives the broker's return out of band (VS Code's
+ * deep link) hands it to {@link deliverSignInReturn}; a sign-in in progress
+ * listens with {@link onSignInReturn}.
+ */
+/** The sign-in connection types. */
+export type SignInType = "google" | "microsoft";
+/** What a connection allows of each access setting: its levels, or every level (`'*'`). */
+export type SignInAllowed = Readonly<Record<string, readonly string[] | "*">>;
+/** The broker's return, as the query parameters it put on the return URL. */
+export type SignInReturn = Readonly<Record<string, string>>;
+/** A finished sign-in, as the caller stores it. */
+export interface ISignInResult {
+    /** The grant, as JSON text: the connection's secret field `grant`. */
+    grant: string;
+    /** The accesses the grant covers, by access setting: the connection's allowed part. */
+    allowed: Record<string, string[]>;
+}
+/**
+ * Listen for a broker's return a host hands over ({@link deliverSignInReturn}).
+ *
+ * @param listener - Called with each return.
+ * @returns Stops listening.
+ */
+export declare function onSignInReturn(listener: (params: SignInReturn) => void): () => void;
+/**
+ * Hand a broker's return to the sign-in waiting for it (VS Code's deep link, a page's own URL).
+ *
+ * @param params - The broker's return: `tokens` and `state`, a `refresh_token`, or `oauth_error`.
+ * @returns Whether a sign-in was waiting for it.
+ */
+export declare function deliverSignInReturn(params: SignInReturn): boolean;
+/** Props for {@link SignInControl}. */
+export interface ISignInControlProps {
+    /** The connection's type: which provider to sign in to. */
+    type: SignInType;
+    /** What the connection allows, by access setting: the sign-in asks for exactly these accesses. */
+    allowed: SignInAllowed;
+    /** Whether the connection already holds a grant. */
+    signedIn: boolean;
+    /** Called with the grant and the accesses it covers when a sign-in completes. */
+    onSignedIn: (result: ISignInResult) => void;
+    /** Disabled state (a connection the caller may only view). */
+    disabled?: boolean;
+}
+/**
+ * Renders the sign-in button, or the signed-in state with "Sign in again".
+ *
+ * @param props - {@link ISignInControlProps}.
+ * @returns The control.
+ */
+export function SignInControl({ type, allowed, signedIn, onSignedIn, disabled }: ISignInControlProps): React$1.ReactElement;
+/** Props for the {@link InputField} component — all standard `<input>` props, and `invalid`. */
+export type IInputFieldProps = React$1.InputHTMLAttributes<HTMLInputElement> & {
+    /** Draws the border in the error colour and sets `aria-invalid`. Defaults to false. */
+    invalid?: boolean;
+};
 /**
  * Renders a themed single-line text input.
  *
  * @param props - {@link IInputFieldProps}; `className` and `style` are merged
- *   with the component's own class and base style, all other props pass through.
+ *   with the component's own class and base style, `invalid` draws the error
+ *   border, all other props pass through.
  * @returns The input element.
  */
-export declare function InputField({ className, style, ...rest }: IInputFieldProps): React$1.ReactElement;
+export declare function InputField({ className, style, invalid, ...rest }: IInputFieldProps): React$1.ReactElement;
 /** A single selectable option in a {@link ToggleGroup}. */
 export interface IToggleGroupOption<T extends string> {
     /** Stable value returned via the change callback and matched for the active state. */
     id: T;
     /** Visible label. */
     label: string;
+    /** Tooltip on this option's button (what a short label means). */
+    title?: string;
 }
 interface IToggleGroupBaseProps<T extends string> {
     /** Ordered list of options. */
@@ -9397,6 +17724,19 @@ interface IToggleGroupBaseProps<T extends string> {
      * @deprecated The stock small Button is the only toggle size.
      */
     small?: boolean;
+    /**
+     * Id of the element that names the group (its visible label), set on the
+     * `role="group"` element so the group has an accessible name and assistive
+     * technology can tell one group of options from another.
+     */
+    "aria-labelledby"?: string;
+    /** The group's accessible name, for a group no visible element names. */
+    "aria-label"?: string;
+    /**
+     * Focus the group as it appears: its active option (in multi mode the
+     * first active one), else its first. Defaults to false.
+     */
+    autoFocus?: boolean;
 }
 interface IToggleGroupSingleProps<T extends string> extends IToggleGroupBaseProps<T> {
     /** Single-select is the default; omit or set false. */
@@ -9432,6 +17772,12 @@ export interface IChipProps {
     label: string;
     /** When provided, renders a remove glyph that calls this on activation. */
     onRemove?: () => void;
+    /**
+     * When provided, the chip is a button (a stop for Tab; Enter or Space does
+     * what a click does). With `onRemove` as well, the label is the button and
+     * the remove glyph stays a button of its own beside it.
+     */
+    onClick?: () => void;
 }
 /** Props for the {@link ChipAdd} component. */
 export interface IChipAddProps {
@@ -9446,7 +17792,7 @@ export interface IChipAddProps {
  * @param props - {@link IChipProps}.
  * @returns The chip element.
  */
-export declare function Chip({ label, onRemove }: IChipProps): React$1.ReactElement;
+export declare function Chip({ label, onRemove, onClick }: IChipProps): React$1.ReactElement;
 /**
  * Renders the "add" tag affordance.
  *
@@ -9454,6 +17800,36 @@ export declare function Chip({ label, onRemove }: IChipProps): React$1.ReactElem
  * @returns The add-chip element.
  */
 export declare function ChipAdd({ label, onClick }: IChipAddProps): React$1.ReactElement;
+/** Props for the {@link Checkbox} component. */
+export interface ICheckboxProps {
+    /** Whether the box is ticked. */
+    checked: boolean;
+    /** Called with the new state when the person ticks or unticks it. */
+    onChange: (checked: boolean) => void;
+    /** The words beside the box. Without them, name the box with `aria-label`. */
+    label?: string;
+    /** Disables the box: dimmed, and it cannot be changed. */
+    disabled?: boolean;
+    /** The input's element id. */
+    id?: string;
+    /** The box's accessible name when no visible label names it. */
+    "aria-label"?: string;
+    /** Ids of the elements that describe the box. */
+    "aria-describedby"?: string;
+    /** Announces the box as required. */
+    "aria-required"?: boolean;
+    /** Announces the box as invalid. */
+    "aria-invalid"?: boolean;
+    /** Layout for the row (an indent, a dimmed ghost value); never a restyle of the box. */
+    style?: React$1.CSSProperties;
+}
+/**
+ * Renders a checkbox and its words.
+ *
+ * @param props - {@link ICheckboxProps}.
+ * @returns The row.
+ */
+export declare function Checkbox({ checked, onChange, label, disabled, id, style, ...aria }: ICheckboxProps): React$1.ReactElement;
 /** Props for the {@link DropZone} component. */
 export interface IDropZoneProps {
     /** Primary prompt, e.g. "Drop documents here to ingest". */
@@ -9462,6 +17838,18 @@ export interface IDropZoneProps {
     hint?: string;
     /** Fired with the dropped files. */
     onFiles: (files: FileList) => void;
+    /**
+     * The slim one-row variant: an upload mark, the title and the hint on one
+     * line, for a drop bar pinned under a thread.
+     */
+    compact?: boolean;
+    /** Draws the drag highlight from outside, e.g. while files are dragged over the window. */
+    highlighted?: boolean;
+    /**
+     * When true, the target takes the focus once when it mounts, so Enter or
+     * Space opens the file chooser without a click first.
+     */
+    autoFocus?: boolean;
 }
 /**
  * Renders a dashed file-drop target.
@@ -9469,7 +17857,7 @@ export interface IDropZoneProps {
  * @param props - {@link IDropZoneProps}.
  * @returns The drop-zone element.
  */
-export declare function DropZone({ title, hint, onFiles }: IDropZoneProps): React$1.ReactElement;
+export declare function DropZone({ title, hint, onFiles, compact, highlighted, autoFocus }: IDropZoneProps): React$1.ReactElement;
 /** Props for the {@link Card} component. */
 export interface ICardProps {
     /** Header content — a plain string title or a custom node. */
@@ -9585,6 +17973,30 @@ export declare function Section({ label, children }: ISectionProps): React$1.Rea
  * @returns The row element.
  */
 export declare function LabelValue({ label, children, mono }: ILabelValueProps): React$1.ReactElement;
+/** Props for the {@link Disclosure} component. */
+export interface IDisclosureProps {
+    /** The line's words: what is under it, in a few words. */
+    summary: string;
+    /** Whether what is under it is shown. */
+    open: boolean;
+    /** Called with the state asked for when the line is clicked. */
+    onToggle: (open: boolean) => void;
+    /** What the line opens; drawn only while open. */
+    children?: React$1.ReactNode;
+    /** The element id; what is under it is `<id>-body`. */
+    id?: string;
+    /** Disables the line: dimmed, and it cannot be clicked. */
+    disabled?: boolean;
+    /** Layout for the whole control (an indent); never a restyle of the line. */
+    style?: React$1.CSSProperties;
+}
+/**
+ * Renders a line that opens and closes what is under it.
+ *
+ * @param props - {@link IDisclosureProps}.
+ * @returns The control.
+ */
+export declare function Disclosure({ summary, open, onToggle, children, id, disabled, style }: IDisclosureProps): React$1.ReactElement;
 /** Props for the {@link ContentHeader} component. */
 export interface IContentHeaderProps {
     /** Page / document title. */
@@ -9785,6 +18197,19 @@ export interface ITabControlProps {
     onSelect: (id: string) => void;
     /** Right-aligned slot (e.g. expand icon). Optional. */
     trailing?: React$1.ReactNode;
+    /**
+     * Render each entry's `icon` INSTEAD of its label (the label becomes the
+     * tab's tooltip and accessible name). Entries without an icon keep their
+     * text label, so a mixed menu stays legible. Optional; default false.
+     */
+    iconsOnly?: boolean;
+    /**
+     * Enables drag-reordering of the entries marked `draggable` on the menu.
+     * Fired on drop with the dragged entry, the entry it was dropped on, and
+     * which side of it the drop landed. Entries without `draggable` are
+     * neither drag sources nor drop targets. Optional.
+     */
+    onReorder?: (dragId: string, targetId: string, position: "before" | "after") => void;
 }
 /**
  * Renders a ViewMenu as the top page strip.
@@ -9792,7 +18217,7 @@ export interface ITabControlProps {
  * @param props - {@link ITabControlProps}.
  * @returns The strip element.
  */
-export declare function TabControl({ menu, activeId, onSelect, trailing }: ITabControlProps): React$1.ReactElement;
+export declare function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onReorder }: ITabControlProps): React$1.ReactElement;
 /** One page body in the stack, keyed by its entry id in the panels map. */
 export interface ITabPanelPanel {
     /** The panel's rendered content. */
@@ -9814,6 +18239,51 @@ export interface ITabPanelProps {
 export declare function TabPanel({ panels, activeId }: ITabPanelProps): React$1.ReactElement;
 /** The one canonical close glyph (U+2715 MULTIPLICATION X) used by every dialog. */
 export declare const CLOSE_GLYPH = "\u2715";
+/**
+ * Selector matching the tabbable elements inside a dialog (for focus + trap).
+ * A negative tabindex takes any element out of the Tab order (the items of a
+ * roving-tabindex group other than its current one), so none of them match.
+ */
+export declare const FOCUSABLE_SELECTOR = "a[href]:not([tabindex^=\"-\"]), button:not([disabled]):not([tabindex^=\"-\"]), textarea:not([disabled]):not([tabindex^=\"-\"]), input:not([disabled]):not([tabindex^=\"-\"]), select:not([disabled]):not([tabindex^=\"-\"]), [tabindex]:not([tabindex^=\"-\"])";
+/**
+ * Joins the shared overlay stack as the new topmost layer and (by default) locks
+ * page scroll — the pre-lock overflow is captured by the first layer only, so a
+ * later out-of-order close never re-enables scroll behind a still-open layer.
+ *
+ * `lockScroll: false` joins the stack (so Escape / focus-trap top-gating still
+ * work) WITHOUT locking scroll — for a MODELESS overlay (e.g. a DetailPanel
+ * palette floating over an interactive canvas) whose host surface must stay
+ * scrollable/pannable behind it. The pre-lock overflow is still captured on the
+ * first layer so the eventual restore is correct regardless of open order.
+ *
+ * @param lockScroll - Whether to lock `document.body` scroll while open (default true).
+ * @returns The layer's identity token, for {@link isTopOverlayLayer} and
+ *   {@link releaseOverlayLayer}.
+ */
+export declare function acquireOverlayLayer(lockScroll?: boolean): object;
+/**
+ * Whether `layer` is currently the topmost open overlay — the only layer that
+ * may react to Escape / Tab.
+ *
+ * @param layer - The token returned by {@link acquireOverlayLayer}.
+ * @returns True while the layer is top-of-stack.
+ */
+export declare function isTopOverlayLayer(layer: object): boolean;
+/**
+ * Removes a layer from the stack (indexOf, not pop, so out-of-order unmounts
+ * are safe) and restores page scroll when the LAST layer is gone.
+ *
+ * @param layer - The token returned by {@link acquireOverlayLayer}.
+ */
+export declare function releaseOverlayLayer(layer: object): void;
+/**
+ * Keeps Tab / Shift+Tab focus cycling within `container` instead of escaping to
+ * the page behind the dialog.
+ *
+ * @param e - The Tab keydown event.
+ * @param container - The dialog box to trap focus inside.
+ */
+export declare function trapFocus(e: KeyboardEvent, container: HTMLElement): void;
 /** Props for the {@link Modal} component. */
 export interface IModalProps {
     /** Header title — a plain string or a custom node. */
@@ -9839,6 +18309,8 @@ export interface IModalProps {
     noBodyPadding?: boolean;
     /** Accessible label when `title` is not a plain string. */
     ariaLabel?: string;
+    /** Classes on the box, for a window that draws its own frame over the stock one (the checkout's Desktop look). */
+    className?: string;
 }
 /**
  * Renders a dialog box over a dimmed, inert backdrop.
@@ -9846,7 +18318,7 @@ export interface IModalProps {
  * @param props - {@link IModalProps}.
  * @returns The modal element.
  */
-export declare function Modal({ title, onClose, children, footer, showClose, closeOnEscape, width, noBodyPadding, ariaLabel, }: IModalProps): React$1.ReactElement;
+export declare function Modal({ title, onClose, children, footer, showClose, closeOnEscape, width, noBodyPadding, ariaLabel, className, }: IModalProps): React$1.ReactElement;
 /** One selectable file type — the OS Save-dialog "Save as type" vocabulary. */
 export interface ISaveFileType {
     /** Human-readable type label, e.g. "RocketRide Pipeline". */
@@ -9963,6 +18435,46 @@ export interface ISidebarCollapsedGateProps {
  * @returns The children while expanded, or null while collapsed.
  */
 export declare const SidebarCollapsedGate: React$1.FC<ISidebarCollapsedGateProps>;
+/** The workbench's view selection, as shared sidebar content sees it. */
+export interface SidebarActiveView {
+    /** The active view container's id. */
+    activeViewId: string;
+    /** Ask the workbench to activate another container (also opens the panel). */
+    setActiveView: (id: string) => void;
+}
+/**
+ * Reads the active-view selection, or null when no view-driven chrome
+ * encloses this content (the classic sidebar column, tests). The compact
+ * drawer of an app WITH declared views provides a selection too — only the
+ * classic column yields null. Shared sidebar content uses the null case to
+ * keep its own switcher.
+ *
+ * @returns The selection handle, or null under the classic chrome.
+ */
+export declare function useSidebarActiveView(): SidebarActiveView | null;
+/** Options for {@link viewsFromMenu}. */
+export interface ViewsFromMenuOptions {
+    /**
+     * What becomes of top-level entries WITHOUT children (e.g. a Dashboard
+     * row above the sections):
+     *   'own-view' (default) — each loose entry becomes its own rail view,
+     *                          in declaration order alongside the sections.
+     *   'ignore'             — loose entries are dropped from the rail; the
+     *                          app keeps rendering them inside the panel.
+     */
+    looseEntries?: "own-view" | "ignore";
+    /** Id of the container the panel opens on by default (isDefault). */
+    defaultId?: string;
+}
+/**
+ * Projects a ViewMenu's top level onto rail view containers (see the module
+ * doc for the contract and the opt-in rule).
+ *
+ * @param menu - The app's existing menu — unchanged, still the one source.
+ * @param options - See {@link ViewsFromMenuOptions}.
+ * @returns Containers for `sidebarViews`, in declaration order.
+ */
+export declare function viewsFromMenu(menu: ViewMenu, options?: ViewsFromMenuOptions): SidebarViewContainer[];
 /** A single item in the popup menu (or a submenu). */
 export interface SidebarFooterMenuItem {
     /** Unique key for React list rendering. */
@@ -9985,6 +18497,8 @@ export interface SidebarFooterMenuItem {
     dividerBefore?: boolean;
     /** If true, render as a non-clickable section header (bold label, no hover). */
     header?: boolean;
+    /** How many things wait for the person behind this item: shown beside its label and, summed over the top-level items, on the account row, titled with `statusText`. */
+    count?: number;
 }
 export interface SidebarFooterProps {
     /** Whether the sidebar is in collapsed (icon-only) mode. */
@@ -9997,7 +18511,26 @@ export interface SidebarFooterProps {
     onOpenDocs?: () => void;
     /** Host-specific menu items shown in the popup. */
     menuItems?: SidebarFooterMenuItem[];
+    /** HOST-owned content above the account row (expanded form only) — the
+     *  platform hosts (rocket-ui's shell config, the VS Code sidebar) put
+     *  their announcements ticker + Documentation row here. The footer
+     *  itself renders NO platform content: a deep-app/branded tab simply
+     *  passes nothing. */
+    extras?: React$1.ReactNode;
 }
+/**
+ * The footer's non-account content: the announcements ticker and the
+ * Documentation row. Extracted from SidebarFooter so the workbench frame can
+ * place it at the PANEL's foot (the account row lives on the rail there),
+ * while the classic/drawer footer keeps rendering it inline above the
+ * account row. One markup, two placements.
+ */
+export declare const SidebarFooterExtras: React$1.FC<{
+    onOpenDocs?: () => void;
+    /** Standalone placements (the workbench panel foot) bring their own
+        8px wrapper padding; inside SidebarFooter the wrapper already has it. */
+    padded?: boolean;
+}>;
 export declare const SidebarFooter: React$1.FC<SidebarFooterProps>;
 /**
  * Declared value type of a grid column — drives which filter control the
@@ -10590,6 +19123,60 @@ export interface IGridConfigClearDetail {
  * @returns A persistence adapter for one or more DataGrids.
  */
 export declare function createMessageGridPersistence(): IDataGridPersistence;
+type ChatRequest = (text: string, onStatus: ChatStatusSink, turn: ChatTurn) => Promise<TextResult[]>;
+/** Options for a TurnController. */
+export interface TurnControllerOptions {
+    /** The saved conversation to start from. */
+    initialMessages?: ChatMessage[];
+    /** The request for a turn, read when the turn begins, so the host's latest one runs. */
+    request: () => ChatRequest;
+    /** Overrides STOP_GRACE_MS; tests pass 0. */
+    stopGraceMs?: number;
+}
+interface ChatSnapshot {
+    readonly messages: ChatMessage[];
+    readonly phase: ChatTurnPhase;
+    readonly returned: ChatTurnView["returned"];
+    /** The running turn's waiting cards, oldest first; [] when none. */
+    readonly asks: readonly ChatAskView[];
+}
+/** One chat's rows and its single turn slot. */
+export declare class TurnController {
+    constructor(o: TurnControllerOptions);
+    /** Adds a change listener; returns its unsubscribe. */
+    readonly subscribe: (listener: () => void) => (() => void);
+    /** The current rows, phase and hand-back. */
+    readonly snapshot: () => ChatSnapshot;
+    /** The composer's unsent text (`ChatTurnView.draft`), which outlives a composer drawn again. */
+    readonly draft: {
+        get: () => string;
+        set: (text: string) => void;
+    };
+    /** Sends a user message: it opens a turn when the chat is idle, and queues otherwise. */
+    send(text: string): void;
+    /**
+     * Hands every queued message back to the composer and stops the running turn by aborting its
+     * signal. While stopping it still hands back, so teardown's stop leaves nothing to run next.
+     */
+    stop(): void;
+    /**
+     * Answers a waiting card: it leaves the bottom of the thread, its row goes
+     * into the thread (before any queued row), and the request hears the
+     * answer. An id that no longer waits does nothing.
+     *
+     * @param id - The card's id, from the snapshot.
+     * @param answer - The button the user pressed, or the request's own approve().
+     */
+    answerAsk(id: number, answer: Exclude<ChatAskAnswer, "stopped">): void;
+    /** Takes a queued message out and hands its text back to the composer. */
+    editQueued(id: number): void;
+    /** Takes a queued message out. */
+    removeQueued(id: number): void;
+    /** Adds a system row. */
+    addSystemMessage(text: string): void;
+    /** Drops any turn without a closing row and leaves only the welcome row. */
+    clear(welcome: string): void;
+}
 /** A single message in the conversation. */
 export interface ChatMessage {
     /** Unique monotonic ID — never collides even within the same millisecond. */
@@ -10608,7 +19195,57 @@ export interface ChatMessage {
     meta?: string;
     /** When true, the message renders as an in-thread error Banner instead of a bubble. */
     isError?: boolean;
+    /**
+     * On a user row: sent while a turn was running, and not yet taken by it.
+     * Queued rows are always the last rows of the list. A load clears the flag.
+     */
+    queued?: true;
+    /** On a bot row: a card under the bubble, saved with the row. The view shows it; the host's onCardAction handles its links and buttons. */
+    card?: ChatCard;
+    /**
+     * Host-drawn content inside the bubble (an upload list, a progress line,
+     * a result layout). Plain JSON data, so a conversation saves verbatim;
+     * the host draws it through `MessageList`'s `renderBody`. A message whose
+     * body is not drawn falls back to its `text`.
+     */
+    body?: ChatMessageBody;
 }
+/** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
+export interface ChatCard {
+    /** The colour of its heading. */
+    tone: "success" | "danger" | "info" | "neutral";
+    /** The heading ("Done", "Needs you"). */
+    title: string;
+    /** Short lines under the heading. */
+    lines?: string[];
+    /** Workspace paths, shown as links. */
+    files?: string[];
+    /** Buttons; a disabled one shows but does nothing. */
+    actions?: Array<{
+        id: string;
+        label: string;
+        disabled?: boolean;
+    }>;
+}
+/** A press on a card: one of its file links, or one of its buttons by id. */
+export type ChatCardAction = {
+    kind: "file";
+    path: string;
+} | {
+    kind: "action";
+    id: string;
+};
+/** The data behind a host-drawn bubble body (see {@link ChatMessage.body}). */
+export interface ChatMessageBody {
+    /** What the body is, as the host names it (e.g. 'upload', 'answer'). */
+    kind: string;
+    /** The body's data: plain JSON only, so the message stays serializable. */
+    data?: unknown;
+    /** When true, the bubble takes the thread's full width (tables, galleries). */
+    wide?: boolean;
+}
+/** Draws a message's {@link ChatMessage.body}; null falls back to the text. */
+export type ChatMessageBodyRenderer = (message: ChatMessage) => React$1.ReactNode;
 /** Props for the top-level ChatView component. */
 export interface IChatViewProps {
     /** Current message list managed by the host via useChatMessages. */
@@ -10625,8 +19262,21 @@ export interface IChatViewProps {
     emptyTitle?: string;
     /** Description for the EmptyState shown when the conversation has no messages. */
     emptyDescription?: string;
+    /** Rich replacement for the stock EmptyState (e.g. example-prompt cards). */
+    emptySlot?: React$1.ReactNode;
     /** Optional node rendered before the input field (reserved for future attachments). */
     leadingInputSlot?: React$1.ReactNode;
+    /** The host's controls along the bottom edge of the composer's box (see ChatInputFieldProps.controlsRow). */
+    controlsRow?: {
+        start?: React$1.ReactNode;
+        end?: React$1.ReactNode;
+    };
+    /** Turn controls from `useChatMessages().turn`: Stop (and Esc) while a turn runs, and Edit and Remove on queued messages. Without it the view is v0's. */
+    turn?: ChatTurnView;
+    /** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
+    onCardAction?: (messageId: number, action: ChatCardAction) => void;
+    /** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. */
+    renderBody?: ChatMessageBodyRenderer;
 }
 /** Options for useChatMessages. */
 export interface UseChatMessagesOptions {
@@ -10634,6 +19284,99 @@ export interface UseChatMessagesOptions {
     welcomeMessage?: string;
     /** Seed messages to restore a previous conversation (preserves sender, timestamp, etc.). */
     initialMessages?: ChatMessage[];
+    /**
+     * Injected transport: when provided, sendMessage awaits this instead of the
+     * built-in chat API (the `client`/`authToken` arguments are then unused).
+     * Each returned TextResult renders as one bot message. The hook always passes a status sink
+     * ({@link ChatStatusSink}) and the running turn; both are typed optional only because v0 is frozen.
+     */
+    request?: (text: string, onStatus?: ChatStatusSink, turn?: ChatTurn) => Promise<TextResult[]>;
+    /**
+     * A chat that outlives the component showing it: one conversation drawn again by a layout change,
+     * or shown in two tabs. The hook shows and drives it, makes no controller of its own, and never stops
+     * it; its owner does. Leave it out and the hook makes one (returned as `controller`), which it stops on
+     * unmount unless the caller has passed it back by then. When given, `initialMessages` and `request` are
+     * the controller's own business. Pass the same controller on every render.
+     */
+    controller?: TurnController;
+}
+type ChatStatusSink = (type: string, text: string) => void;
+/** A question for the user's OK, as an injected request asks it. The shell knows nothing of what it means. */
+export interface ChatAskCard {
+    /** The action and its target, in the user's words ("Publish Daybook v3 to everyone"). The answered line repeats it. */
+    readonly title: string;
+    /** What happens, in a sentence or two, shown under the title while the card waits. */
+    readonly detail?: string;
+    /** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
+    readonly alwaysLabel?: string;
+}
+/** How a card ended. 'stopped': the turn ended first (Stop, the turn settling, a clear, an unmount), so nobody answered it. */
+export type ChatAskAnswer = "approve" | "always" | "deny" | "stopped";
+/** A card the request is waiting on. */
+export interface ChatAsking {
+    /** Settles once, with how the card ended. Never rejects. */
+    readonly answer: Promise<ChatAskAnswer>;
+    /**
+     * Answers approve for the user, when something the request reads changed so
+     * the card no longer needs asking (the user switched the agent to Auto). The
+     * card closes as approved. Does nothing once the card has ended.
+     */
+    approve(): void;
+}
+interface ChatAskView {
+    /** The card's id, for `answerAsk`. */
+    readonly id: number;
+    readonly card: ChatAskCard;
+}
+/**
+ * The running turn, as an injected `request` sees it. Once the turn settles
+ * (its answer or error, or Stop's grace running out) it is inert: the status
+ * sink drops rows and `takeQueued` returns [].
+ */
+export interface ChatTurn {
+    /** The rows before this turn's opening user row: the conversation the turn answers in. */
+    readonly history: readonly ChatMessage[];
+    /** Aborted when the user stops the turn, or the chat stops it: a chat the hook made stops when its component unmounts, and a passed-in controller when its owner stops it. */
+    readonly signal: AbortSignal;
+    /**
+     * Takes the messages the user sent since the turn began (or since the last
+     * take), oldest first. They then belong to this turn and never open one of
+     * their own. Returns [] once the turn is stopping.
+     */
+    takeQueued(): string[];
+    /**
+     * Shows a "Needs your OK" card at the bottom of the thread and waits for
+     * the user. The card is not a row: it lives on the turn, is never saved,
+     * and ends with the turn. Once answered, one status row records it
+     * ("Approved: …", "Denied: …", "Not answered: …"). Asked on a turn that is
+     * stopping or settled, it shows nothing and answers 'stopped' at once.
+     */
+    ask(card: ChatAskCard): ChatAsking;
+}
+type ChatTurnPhase = "idle" | "running" | "stopping";
+interface ChatTurnView {
+    readonly phase: ChatTurnPhase;
+    /** Text handed back to the composer by Stop (every queued message) or Edit (one); a new `id` each time. */
+    readonly returned: {
+        readonly id: number;
+        readonly text: string;
+    } | null;
+    stop(): void;
+    editQueued(id: number): void;
+    removeQueued(id: number): void;
+    /** The cards waiting in the running turn, oldest first. While any waits the typing indicator reads "Waiting for your OK". */
+    readonly asks: readonly ChatAskView[];
+    /** Answers a waiting card (its buttons). An id that no longer waits does nothing, so a click after Stop is ignored. */
+    answerAsk(id: number, answer: Exclude<ChatAskAnswer, "stopped">): void;
+    /** The composer's unsent text, held by the chat, so a composer drawn again by a layout change starts from it. Without it the composer keeps its own. */
+    readonly draft?: {
+        get(): string;
+        set(text: string): void;
+    };
+}
+export interface TextResult {
+    text: string;
+    key: string;
 }
 /**
  * Renders the chat surface (message thread + composer).
@@ -10641,7 +19384,10 @@ export interface UseChatMessagesOptions {
  * @param props - {@link IChatViewProps}. The composer is disabled whenever
  *   `isConnected` is false; `emptyTitle` / `emptyDescription` configure the
  *   EmptyState for new conversations; `leadingInputSlot` is rendered before the
- *   input (reserved for future attachments).
+ *   input (reserved for future attachments); `controlsRow` makes the composer
+ *   one box with the host's controls along its bottom edge; `turn` adds Stop (and Esc) while
+ *   a turn runs and Edit and Remove on queued messages; `onCardAction` handles
+ *   the links and buttons of a row's card; `renderBody` draws a row's host body.
  * @returns The chat view element.
  */
 export declare const ChatView: React$1.FC<IChatViewProps>;
@@ -10652,6 +19398,13 @@ interface MessageListProps {
     emptyTitle?: string;
     /** Description for the EmptyState shown when there are no messages. */
     emptyDescription?: string;
+    /** Rich replacement for the stock EmptyState (e.g. example-prompt cards). */
+    emptySlot?: React$1.ReactNode;
+    /** Turn controls, for the queued messages' Edit and Remove and the typing label. */
+    turn?: ChatTurnView;
+    onCardAction?: (messageId: number, action: ChatCardAction) => void;
+    /** Draws a message's host `body` inside its bubble (see ChatMessage.body). */
+    renderBody?: ChatMessageBodyRenderer;
 }
 /**
  * Renders the scrollable message thread with scroll-locked autoscroll.
@@ -10660,8 +19413,82 @@ interface MessageListProps {
  * @returns The thread element (or an EmptyState when empty).
  */
 export declare const MessageList: React$1.FC<MessageListProps>;
+export interface ChatInputFieldProps {
+    onSend: (text: string) => void;
+    disabled?: boolean;
+    placeholder?: string;
+    /** Optional node rendered before the input field (reserved for attachments). */
+    leadingInputSlot?: React$1.ReactNode;
+    /**
+     * The host's controls along the bottom edge of the composer, which is then
+     * one bordered box at the chat column's width with the input on top: `start`
+     * at the left, `end` at the right before Stop and Send. The bar wraps in a
+     * narrow container.
+     */
+    controlsRow?: {
+        start?: React$1.ReactNode;
+        end?: React$1.ReactNode;
+    };
+    /** Turn controls: a Stop button and Esc while a turn runs, text handed back by Stop or Edit lands in the box, and the box keeps its text in `turn.draft` when it has one. */
+    turn?: ChatTurnView;
+    /** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
+    allowEmpty?: boolean;
+    /** Optional one-line hint under the row (e.g. what the agent takes). */
+    hint?: React$1.ReactNode;
+    /**
+     * When true, the input takes the focus once, as soon as it is enabled
+     * after mounting (a composer that mounts while connecting is disabled, and
+     * a disabled textarea cannot hold the focus). Later re-enables leave the
+     * focus where the user put it.
+     */
+    autoFocus?: boolean;
+}
+/**
+ * Renders the composer row.
+ *
+ * @param props - {@link ChatInputFieldProps}.
+ * @returns The composer element.
+ */
+export declare const ChatInputField: React$1.FC<ChatInputFieldProps>;
+/**
+ * Whether a published document's image may load: only from our own artifact
+ * store (a same-origin `/apps/…` or `/pipelines/…` path, the document's own
+ * relative images once resolved against its base) or inlined as a
+ * `data:image`. A remote image would tell its host who opened the document,
+ * so it shows as its alt text instead.
+ *
+ * @param src - The image's source, as resolved.
+ * @returns True when the image may load.
+ */
+export declare function readmeImageAllowed(src: string | undefined): boolean;
 interface MarkdownRendererProps {
     content: string;
+    /**
+     * The URL of the document the markdown came from (a served README);
+     * relative image sources and links resolve against its directory.
+     */
+    baseUrl?: string;
+    /**
+     * Content from a source the host does not control (model output, tool or
+     * pipeline data). Raw HTML shows as text, images show only their alt text
+     * so nothing is fetched, and html blocks show as code. Charts still draw:
+     * a chartjs block is JSON on a canvas and cannot fetch. Links still render
+     * and need a click: http(s), mailto and same-origin artifact paths.
+     */
+    untrusted?: boolean;
+    /**
+     * For a host that styles its own text (a canvas note with its own colors
+     * and sizes): the text takes its color and size from the container, and
+     * a code block keeps its typeface but not its size.
+     */
+    inheritText?: boolean;
+    /**
+     * A document a third party published (a store listing's README): its HTML
+     * renders sanitized, but an image loads only from our artifact store or as
+     * an inline data:image (any other shows its alt text), and html blocks show
+     * as code. Charts still draw. `untrusted`, when also set, wins.
+     */
+    readme?: boolean;
 }
 export declare const MarkdownRenderer: React$1.FC<MarkdownRendererProps>;
 interface UseChatMessagesReturn {
@@ -10670,15 +19497,23 @@ interface UseChatMessagesReturn {
     sendMessage: (text: string, client: any, authToken: string) => Promise<void>;
     clearMessages: () => void;
     addSystemMessage: (text: string) => void;
+    /** Turn controls for ChatView's `turn` prop: Stop, Edit and Remove on queued messages, and the running turn's waiting cards. */
+    turn: ChatTurnView;
+    /**
+     * The chat this hook drives: the `controller` passed in, or the one the hook made. A caller that
+     * keeps it and passes it back as `controller` keeps the chat, and its running turn, past this
+     * component's unmount.
+     */
+    controller: TurnController;
 }
 /**
- * Manages chat message state and RocketRide API communication.
- *
- * IMPORTANT: always use the internal updateMessages helper — never call
- * setMessages directly. Direct setMessages calls bypass the messagesRef
- * sync and will cause sendMessage to build history from a stale snapshot.
+ * Manages one chat's transcript and its single turn, over a TurnController.
+ * One turn runs at a time: a send during a turn adds a queued message, which
+ * the running request may take and which otherwise runs next. Unmounting
+ * stops a running turn of a controller the hook made; a controller the
+ * caller passes in (`controller`) is the caller's, and only the caller stops it.
  */
-export declare function useChatMessages({ welcomeMessage, initialMessages }?: UseChatMessagesOptions): UseChatMessagesReturn;
+export declare function useChatMessages(options?: UseChatMessagesOptions): UseChatMessagesReturn;
 /** Props for the {@link ConnectionCard} component. */
 export interface IConnectionCardProps {
     /** Optional source icon (rendered at 30px, inherits the card's icon colour). */
@@ -10864,8 +19699,15 @@ export type ThemeTokens = {
     "--rr-palette-mode": string;
     "--rr-bg-default": string;
     "--rr-bg-paper": string;
-    "--rr-bg-surface": string;
+    "--rr-bg-card": string;
+    "--rr-bg-panel": string;
     "--rr-bg-surface-alt": string;
+    "--rr-doctabs-bg": string;
+    "--rr-doctabs-tab-active-bg": string;
+    "--rr-doctabs-tab-hover-bg": string;
+    "--rr-doctabs-fg-active": string;
+    "--rr-doctabs-fg-inactive": string;
+    "--rr-doctabs-border": string;
     "--rr-fg-titleBar-active": string;
     "--rr-fg-titleBar-inactive": string;
     "--rr-bg-titleBar-active": string;
@@ -10889,6 +19731,9 @@ export type ThemeTokens = {
     "--rr-color-warning": string;
     "--rr-color-info": string;
     "--rr-color-success": string;
+    "--rr-scm-added": string;
+    "--rr-scm-modified": string;
+    "--rr-scm-deleted": string;
     "--rr-border": string;
     "--rr-border-hover": string;
     "--rr-sash-hover": string;
@@ -10904,6 +19749,10 @@ export type ThemeTokens = {
     "--rr-btn-sm-font-size": string;
     "--rr-btn-sm-radius": string;
     "--rr-bg-input": string;
+    "--rr-bg-rail": string;
+    "--rr-bg-rail-hover": string;
+    "--rr-fg-rail": string;
+    "--rr-fg-rail-active": string;
     "--rr-bg-list-hover": string;
     "--rr-bg-list-active": string;
     "--rr-fg-list-active": string;
@@ -10937,6 +19786,26 @@ export type ThemeTokens = {
     "--rr-chart-purple": string;
     "--rr-chart-orange": string;
     "--rr-chart-red": string;
+    "--rr-chart-1": string;
+    "--rr-chart-2": string;
+    "--rr-chart-3": string;
+    "--rr-chart-4": string;
+    "--rr-chart-5": string;
+    "--rr-chart-6": string;
+    "--rr-chart-7": string;
+    "--rr-chart-8": string;
+    "--rr-chart-9": string;
+    "--rr-chart-10": string;
+    "--rr-chart-11": string;
+    "--rr-chart-12": string;
+    "--rr-chart-13": string;
+    "--rr-chart-14": string;
+    "--rr-chart-15": string;
+    "--rr-chart-16": string;
+    "--rr-chart-17": string;
+    "--rr-chart-18": string;
+    "--rr-chart-19": string;
+    "--rr-chart-20": string;
     [key: string]: string;
 };
 /**
@@ -10944,6 +19813,23 @@ export type ThemeTokens = {
  * Works in any document context (main app, iframe, webview).
  */
 export declare function applyTheme(tokens: ThemeTokens): void;
+/**
+ * The theme id for a plain light or dark choice: the Desktop's own Light and
+ * Dark controls pick between the two RocketRide themes.
+ *
+ * @param mode - 'light' or 'dark'.
+ * @returns The theme id to pass to the shell's theme switch.
+ */
+export declare function themeIdForMode(mode: "dark" | "light"): string;
+/**
+ * Hide the shell's corner watermark while the calling component is mounted.
+ *
+ * For a host that draws its own full frame over the client area: the mark
+ * is the shell's identity for chrome-less apps, and a frame of the host's
+ * own already carries it. Unmounting brings the mark back (unless another
+ * mounted view still asks).
+ */
+export declare function useHideWatermark(): void;
 /**
  * VSCode integration utilities
  */
@@ -10955,13 +19841,13 @@ export declare function applyTheme(tokens: ThemeTokens): void;
  */
 export declare const isInVSCode: () => boolean;
 /**
- * OAuth configuration for the shared social-login buttons.
+ * OAuth configuration for the sign-in connections' sign-in.
  *
- * User-OAuth (Google/Microsoft/Slack) is brokered by a RocketRide-hosted
+ * Signing in to Google or Microsoft is brokered by a RocketRide-hosted
  * function — NOT by the local engine. Self-hosters never register their own
  * Google OAuth app or client secret; a single hosted broker owns the verified
- * consent screen, the client secret, and the token-refresh proxy. See the
- * social-button widgets and `useOAuthCallbacks` for the consuming flow.
+ * consent screen, the client secret, and the token-refresh proxy. See
+ * `SignInControl` for the consuming flow.
  *
  * The value is inlined at build time from `REACT_APP_OAUTH_ROOT_URL`: every
  * bundler that consumes shared `define`s it to a string literal (see
@@ -10973,7 +19859,7 @@ export declare const OAUTH_ROOT_URL: string;
 /**
  * Generic form data record type for dynamic form submissions.
  * Intentionally uses `any` to accommodate the wide variety of field types
- * produced by RJSF forms.
+ * a node's configuration tree holds.
  */
 export type IFormData = Record<string, any>;
 /**
@@ -10996,7 +19882,7 @@ export interface IDimensions {
 }
 /**
  * User-configured form data for a pipeline component.
- * Contains key/value pairs from the RJSF configuration form.
+ * Contains the node's configuration tree, addressed by leaf path.
  */
 export type INodeConfig = Record<string, any>;
 /**
@@ -11023,7 +19909,7 @@ export declare enum IServiceCapabilities {
     Experimental = 65536
 }
 /**
- * Pairs a JSON Schema with its corresponding RJSF UI schema for a single
+ * Pairs a JSON Schema with its corresponding UI schema for a single
  * form section (e.g. Pipe, Source, Target).
  *
  * The schema defines the data shape and validation rules. The ui schema
@@ -11032,7 +19918,7 @@ export declare enum IServiceCapabilities {
 export interface IServiceSchema {
     /** JSON Schema defining the data shape and validation rules. */
     schema: Record<string, any>;
-    /** RJSF UI schema controlling widget rendering and layout. */
+    /** UI schema controlling widget rendering and layout. */
     ui: Record<string, any>;
 }
 interface IInvokeChannel {
@@ -11086,6 +19972,14 @@ export interface IService {
     lanes?: Record<string, IServiceLaneEntry[]>;
     /** Execution plan identifiers. */
     plans?: string[];
+    /**
+     * The resolved configuration properties, every leaf with its `path`
+     * (present on a FULL definition, absent on the bulk summary). The
+     * node-config form renders this tree directly.
+     */
+    properties?: ServiceProperty[];
+    /** Descriptors of the `param`-flagged properties, in schema order. */
+    params?: ServiceParamDescriptor[];
     /** Pipe configuration schema (compiled from fields/shape/preconfig by the engine). */
     Pipe?: IServiceSchema;
     /** Source configuration schema. */
@@ -11204,23 +20098,6 @@ export interface IToolchainState {
 }
 export declare const DEFAULT_TOOLCHAIN_STATE: IToolchainState;
 /**
- * The stable serving URL of one registry version's entry.
- *
- * Relative — the shell document is served from the same origin, exactly
- * like the manifest's own entries. Immutable bytes live behind it; the
- * server enforces entitlement on every request, so constructing a URL the
- * caller is not entitled to yields a 404 at load, never a leak.
- *
- * The id is encoded as ONE path segment: this function is reachable from app
- * code through shellApi, and an id carrying '/', '..', '?' or '#' would
- * otherwise re-aim the path at a different same-origin script.
- *
- * @param appId - The app id.
- * @param version - The registry version number (ints only).
- * @returns The versioned remoteEntry URL.
- */
-export declare function versionedEntryUrl(appId: string, version: number): string;
-/**
  * One app's session version override.
  *
  * `version` is the registry version number (a `?version=` semver deep link
@@ -11266,6 +20143,338 @@ export declare function getAppVersionOverride(appId: string): AppVersionOverride
  * @returns 'ready' when the switch can proceed in-place, else 'reload-required'.
  */
 export declare function applyAppVersionOverride(appId: string, moduleId: string, override: AppVersionOverride | null): "ready" | "reload-required";
+/** What the UI calls a published pipeline (the external naming rule): the tile's sublabel. */
+export declare const AGENT_LABEL = "Agent";
+/** The entry facts a launch reads (an app entry, a catalog entry, a desktop tile). */
+export interface LaunchableEntry {
+    /** The app id, or the agent's address. */
+    id: string;
+    /** `'pipe'` on an agent. */
+    kind?: string;
+    /** An agent's address. */
+    pipe?: string;
+    /** The app an agent opens. */
+    hostAppId?: string;
+}
+/**
+ * Whether an entry is an agent (a published pipeline) rather than an app.
+ *
+ * @param entry - The entry.
+ * @returns True for `kind: 'pipe'`.
+ */
+export declare function isAgent(entry: Pick<LaunchableEntry, "kind">): boolean;
+/**
+ * The `shell:switchApp` request that opens an entry.
+ *
+ * An app opens by its id. An agent opens its host app with `params.pipe`
+ * set to its address, which the shell writes into the location before the
+ * host mounts. An agent entry missing either fact opens nothing better than
+ * its id (the shell warns about an unknown app), never a host bound to
+ * nothing.
+ *
+ * @param entry - The entry to open.
+ * @returns The event payload.
+ */
+export declare function switchAppRequestOf(entry: LaunchableEntry): ShellConnectionEventMap["shell:switchApp"];
+/**
+ * The label a person reads for a stored catalog category. Only the label
+ * changes: callers keep the stored value as their key.
+ *
+ * @param cat - The category as stored in the manifest (e.g. "tools", "pipeline").
+ * @returns The display label (e.g. "Tools", "Agents").
+ */
+export declare function formatCategory(cat: string): string;
+interface ServedEntry {
+    /** The app's id; its first part is its publisher's developer id. */
+    id?: string;
+    /** The app's monetization model: 'free' | 'paywall' | 'subscription'. */
+    mode?: string;
+    /** This account's relationship to the app, as the server stated it. */
+    appStatus?: string;
+    /** The app's manifest categories; 'devTool' marks a dev tool. */
+    categories?: readonly string[];
+}
+/**
+ * Whether an app's bundle is withheld from this account until it subscribes.
+ *
+ * A subscription app is withheld until the org subscribes to it; one of
+ * RocketRide's dev tools, whatever its mode, until the org holds a platform
+ * plan (the server then states it `free`).
+ *
+ * @param entry - The app's manifest entry, or undefined for an unknown app.
+ * @returns True for a subscription app or a RocketRide dev tool whose status is one the server does not serve.
+ */
+export declare function awaitsSubscription(entry: ServedEntry | undefined): boolean;
+/**
+ * The app whose checkout serves a withheld entry. A RocketRide dev tool is sold by the
+ * platform plan, not by itself (it has no prices of its own), so its
+ * checkout is the platform app's; any other app's is its own.
+ *
+ * @param entry - The withheld app's manifest entry.
+ * @returns The platform app (id and name) for a RocketRide dev tool, else the entry itself.
+ */
+export declare function checkoutAppOf<T extends ServedEntry & {
+    id: string;
+    name: string;
+}>(entry: T): T | {
+    id: string;
+    name: string;
+};
+/** One validation problem, anchored to a leaf path where there is one. */
+export interface IConfigProblem {
+    /** The leaf path (empty for a problem with no single leaf, e.g. an unknown key's parent). */
+    path: string;
+    /** The human-readable message, in the server's wording. */
+    message: string;
+    /** The stored key has no place in the schema at all (the server's
+     *  resolver refuses it the same way). */
+    unknownKey?: true;
+}
+/** One warning: something that works and should change, such as a deprecated value in use. */
+export interface IConfigWarning {
+    /** The path of the field or group it is about. */
+    path: string;
+    /** One sentence naming it: `Model: "Claude Opus 4.1" is deprecated`. */
+    message: string;
+}
+/**
+ * What {@link validateConfig} returns: the problems, as a plain list, with
+ * the warnings beside them. `warnings` is not an enumerable member, so a
+ * caller that reads only the problems sees, counts and compares exactly the
+ * list it always did.
+ */
+export interface IConfigProblems extends Array<IConfigProblem> {
+    /** The warnings; never a reason to refuse a save. */
+    readonly warnings: IConfigWarning[];
+}
+/**
+ * Validates a node's stored config against its resolved schema — the rules of
+ * `rocketlib.resolveConfig`, minus the flatten (the form never needs the view).
+ *
+ * Step 0: a declared credential's fields are the credential's, typed in its
+ * Add form and kept in the keyring, so they are not the node's to validate.
+ * Step 1: every stored key must have a place in the schema (a leaf or a
+ * group/branch prefix); root `name`, the root `connection` (the name of the
+ * connection the node runs on) and a retired root key an old pipe may still
+ * carry (`RETIRED_ROOT_KEYS`) are tolerated.
+ * Step 2: a reachable selector must hold a declared branch.
+ * Step 3: every reachable leaf validates against its descriptor. A secret
+ * held securely elsewhere is the form's to excuse (its `heldSecrets`): the
+ * config alone never says a value is held.
+ * Step 4: a deprecated field, group or choice in use is a warning.
+ *
+ * @param schema - The service's resolved schema (or the full service definition).
+ * @param config - The node's stored config.
+ * @returns The problems, empty when the config is valid, with the warnings beside them.
+ */
+export declare function validateConfig(schema: Partial<INodeSchema> | undefined, config: IConfigTree | undefined, provider?: string): IConfigProblems;
+/**
+ * The config a save asks the server to validate: the stored config without
+ * the values {@link isStaleCredentialValue} passes over, which the server's
+ * resolver would refuse as unknown keys. The node keeps them (removing one
+ * is an edit of the pipeline file); only the check leaves them out.
+ *
+ * @param schema - The node's resolved schema (or the full service definition).
+ * @param config - The node's config.
+ * @returns The config without them (the same object when it holds none).
+ */
+export declare function withoutStaleCredentialValues(schema: Partial<INodeSchema> | undefined, config: IConfigTree): IConfigTree;
+/** Imperative handle — the container's Save button drives the submit. */
+export interface INodeConfigFormHandle {
+    /**
+     * Validates; on success calls `onSubmit`, else `onError`. Returns whether it
+     * passed. A value left under a credential's field does not fail it (see
+     * `isStaleCredentialValue`); `onSubmit` gets the config with it kept.
+     */
+    submit(): boolean;
+}
+/** The expose-chip contract the container (owner of the `parameters` map) provides. */
+export interface INodeConfigExposure {
+    /** The canvas node id — targets in the map are `nodeId.path`. */
+    nodeId: string;
+    /** The node's display title (dialog subtitle). */
+    nodeTitle: string;
+    /** The pipeline's current `parameters` map (public name → `nodeId.path`). */
+    parameters: Record<string, string>;
+    /** Exposes (or renames) a property under `name`. */
+    onExpose: (path: string, name: string) => void;
+    /** Removes a property's exposure. */
+    onUnexpose: (path: string) => void;
+    /** Renders a target for the collision message ("Depth Estimation · max_edge"). */
+    describeTarget: (target: string) => string;
+}
+interface INodeConfigFormProps {
+    /** The service's resolved schema (`properties` with paths, `params`, a `credentials` block). */
+    schema: INodeSchema;
+    /** The node's stored config — the container owns it. */
+    config: IConfigTree;
+    /** Fired with the new config on every edit. */
+    onChange: (config: IConfigTree) => void;
+    /** Fired with the config when a submit passes validation. */
+    onSubmit: (config: IConfigTree) => void;
+    /** Fired with the problems on a failed submit. Optional. */
+    onError?: (problems: IConfigProblem[]) => void;
+    /** Disables every field (e.g. while the container saves). Optional. */
+    disabled?: boolean;
+    /** The node's logical type: the validator tolerates a root `type` that echoes it. Optional. */
+    provider?: string;
+    /** The canvas node id, in each field's element id. Optional. */
+    nodeId?: string;
+    /** Expose-chip support; absent → no chips (hosts without a parameters map). Optional. */
+    exposure?: INodeConfigExposure;
+    /**
+     * The container's own inline notes, by field path, shown at the field as
+     * its message when the field has none of its own (a connection whose key
+     * must be entered again). Optional.
+     */
+    notes?: Readonly<Record<string, string>>;
+    /**
+     * The field paths whose values are saved securely, held outside the config
+     * (an Agent Connection's sealed secrets). Such a secret field shows masked
+     * ("Saved securely", with Replace) and satisfies its requirement without a
+     * value; clearing one (Remove, Disconnect) drops it from the form's held
+     * list until the host hands a new list. Absent: nothing is held. Optional.
+     */
+    heldSecrets?: readonly string[];
+    /**
+     * Called with the form's new held list whenever the person clears a held
+     * secret (Remove, Disconnect). Clearing one changes the held list but not
+     * the config (the value was never in it), so a host that tracks unsaved
+     * edits learns of the reset here. Not called for a list the host hands in.
+     * Optional.
+     */
+    onHeldSecretsChange?: (held: readonly string[]) => void;
+    /**
+     * The held secret field paths the person may remove (an Agent Connection's
+     * optional secrets it is known to hold). Such a field shows Remove beside
+     * Replace; Remove drops it from the held list, as a cleared upload does,
+     * and the host sends the removal when it saves. Absent: no Remove.
+     * Optional.
+     */
+    removableSecrets?: readonly string[];
+    /**
+     * What the node's connection allows, by the path of each setting it
+     * narrows (the connection's entry for the setting, its name, and whether
+     * the value is one path segment). Each such field offers only what is
+     * allowed: a choice lists the allowed choices that are not deprecated; a
+     * number is held to the allowed range; text becomes a dropdown of the
+     * listed values, or stays a text box checked as typed when a listed value
+     * is a pattern; a field whose connection allows exactly one value is
+     * drawn fixed at it; one left to choose asks for a value (see the file's
+     * comment). A stored value that is not allowed
+     * stays, marked "not allowed by <connection>". Absent: nothing narrows
+     * the fields. Optional.
+     */
+    allowed?: IAllowedValues;
+    /**
+     * The field paths another form over the same config draws (the connection
+     * screen keeps its rarely used fields under "More options"). This form
+     * draws no field for them and lists none of their problems; their problems
+     * still block a submit and reach `onError`. Optional.
+     */
+    drawnElsewhere?: ReadonlySet<string>;
+}
+/**
+ * Renders the node configuration form.
+ *
+ * @param props - {@link INodeConfigFormProps}.
+ * @returns The form element.
+ */
+export declare const NodeConfigForm: import("react").ForwardRefExoticComponent<INodeConfigFormProps & import("react").RefAttributes<INodeConfigFormHandle>>;
+/**
+ * The `.pipe` schema version stamped into validate payloads built from a
+ * single configured component. Must match the server's IServices::VERSION
+ * (engine-lib).
+ */
+export declare const PIPELINE_SCHEMA_VERSION = 1;
+/**
+ * Extracts the human-readable problem from a validate-pipeline response —
+ * shared so every NodeConfigForm container reports identical messages. Only
+ * errors are a problem: a warning (a deprecated choice in use) never refuses
+ * a save, and is shown where the node is drawn.
+ *
+ * @param resp - The response from `handleValidatePipeline` / the validate call.
+ * @returns The problem string, or null when the response has no error.
+ */
+export declare function validationProblemFromResponse(resp: unknown): string | null;
+/** A public name: `[A-Za-z0-9_]+` (plan §5.4 item 1). */
+export declare const PUBLIC_NAME_PATTERN: RegExp;
+/**
+ * The live collision check: the name must be well-formed and not used by a
+ * DIFFERENT target in the map.
+ *
+ * @param name - The candidate public name.
+ * @param target - This property's `nodeId.path` target.
+ * @param parameters - The pipeline's `parameters` map.
+ * @param describeTarget - Renders a target for the message.
+ * @returns The problem text, or null when the name is free.
+ */
+export declare function publicNameProblem(name: string, target: string, parameters: Record<string, string>, describeTarget: (target: string) => string): string | null;
+interface IExposeState {
+    /** The public name the property is exposed under, or undefined when not exposed. */
+    publicName?: string;
+    /** Opens the naming popup. */
+    onClick: () => void;
+}
+interface IPropertyFieldProps {
+    /** The control's element id (label `htmlFor`). */
+    id: string;
+    /** Display title. */
+    title: string;
+    /** Description (HTML allowed; sanitized). */
+    description?: string;
+    /** Required marker. */
+    required?: boolean;
+    /** Whether the shown value is the node's default (nothing stored). */
+    ghost?: boolean;
+    /** Reset-to-default handler; shown only while a value is stored and a default exists. */
+    onReset?: () => void;
+    /** Inline validation message. */
+    error?: string | null;
+    /** Expose chip (only for `param` properties). */
+    expose?: IExposeState;
+    /** The control. */
+    children: React$1.ReactNode;
+}
+/**
+ * Renders the field frame around a widget.
+ *
+ * @param props - {@link IPropertyFieldProps}.
+ * @returns The field element.
+ */
+export function PropertyField({ id, title, description, required, ghost, onReset, error, expose, children }: IPropertyFieldProps): React$1.ReactElement;
+interface IEnumWidgetProps {
+    /** The control's element id. */
+    id: string;
+    /** `[value, label]` options in declaration order. */
+    options: Array<[
+        unknown,
+        string
+    ]>;
+    /** The effective value. */
+    value: unknown;
+    /** Whether the value is the ghost default. */
+    ghost?: boolean;
+    /** Stores the chosen value. */
+    onChange: (value: unknown) => void;
+    /** Disabled state. */
+    disabled?: boolean;
+    /** Invalid state (error border). */
+    invalid?: boolean;
+    /** Ids of the message / help elements the control is described by. */
+    describedBy?: string;
+    /** Required state, announced on the control. */
+    required?: boolean;
+    /** Accessible name when no visible label targets the control (array items). */
+    label?: string;
+}
+/**
+ * Renders the select.
+ *
+ * @param props - {@link IEnumWidgetProps}.
+ * @returns The control.
+ */
+export function EnumWidget({ id, options, value, ghost, onChange, disabled, invalid, describedBy, required, label }: IEnumWidgetProps): React$1.ReactElement;
 /**
  * Formatting utilities for the Server Monitor module.
  */
@@ -11286,6 +20495,185 @@ export declare function formatDayTime(timestamp: number): string;
 export declare function formatTimeAgo(timestamp: number): string;
 /** Format a number with locale-appropriate thousands separators. */
 export declare function formatNumber(n: number): string;
+type UsageGroupBy$1 = "detail" | "user" | "team" | "subject" | "app";
+interface TokenLot$1 {
+    /** Lot id. */
+    id: string | number;
+    /** When the lot was granted (wire datetime, UTC). */
+    grantedAt: string | null;
+    /** Where it came from: topup, allowance, promo, trial, bootstrap, opening. */
+    source: string;
+    /** Metered resource the lot holds. */
+    resource: string;
+    /** Units of the resource granted. */
+    units: number;
+    /** Units not yet used. */
+    remaining: number;
+    /** What the customer paid for the lot, in cents; null for a free lot. */
+    paidCents: number | null;
+    /** When an allowance lot expires (wire datetime, UTC), else null. */
+    expiresAt: string | null;
+    /** Draw order: 1 is used next; null on a lot with nothing left to draw. */
+    order: number | null;
+}
+interface UsageRow$1 {
+    /** Group key (a user id, team id, registry name or app id; may be empty). */
+    key: string;
+    /** Display name of the group, resolved by the server. */
+    label: string;
+    /** User the row belongs to, when the grouping names one. */
+    userId?: string | null;
+    /** The user's display name (`detail` rows). */
+    userLabel?: string | null;
+    /** Team the row belongs to, when the grouping names one. */
+    teamId?: string | null;
+    /** The team's display name (`detail` rows). */
+    teamLabel?: string | null;
+    /** Publication (registry name) that served the usage, when known. */
+    subject?: string | null;
+    /** The publication's display name (`detail` rows). */
+    subjectLabel?: string | null;
+    /** App the run was started for, when one passed its app id. */
+    appId?: string | null;
+    /** Requests served. */
+    requests: number;
+    /** Tokens used. */
+    tokens: number;
+}
+interface UsageDayReply {
+    /** The day answered, `YYYY-MM-DD` (UTC). */
+    day: string;
+    /** The day's totals. */
+    total: {
+        tokens: number;
+        requests: number;
+    };
+    /** Groups, largest first. */
+    rows: UsageRow$1[];
+    /** Oldest day still kept in daily detail; sent when the day asked is older. */
+    detailUntil?: string;
+}
+interface UsageDayTotal$1 {
+    /** The day, `YYYY-MM-DD` (UTC). */
+    day: string;
+    /** Tokens used that day. */
+    tokens: number;
+    /** Requests served that day. */
+    requests: number;
+}
+interface UsageDaysReply {
+    /** One entry per day that had usage. */
+    days: UsageDayTotal$1[];
+    /** Oldest day still kept in daily detail; sent when the range starts before it. */
+    detailUntil?: string;
+}
+interface UsageMonthRow extends UsageRow$1 {
+    /** The month, `YYYYMM`. */
+    period: number;
+}
+interface UsageMonthReply {
+    /** One row per month and group. */
+    rows: UsageMonthRow[];
+}
+interface HistoryItem {
+    /** A payment, a grant of tokens, usage, or a monthly rollup of an old month. */
+    kind: "payment" | "grant" | "usage" | "rollup";
+    /** When it happened (wire datetime or day, UTC); absent on a rollup. */
+    date?: string | null;
+    /** The month a rollup covers, `YYYYMM`. */
+    period?: number | null;
+    /** What the line is, in the server's words. */
+    description: string;
+    /** What a rollup line totals: payments, grants or usage. */
+    rollupKind?: "payment" | "grant" | "usage" | null;
+    /** How many records a rollup stands for. */
+    count?: number | null;
+    /** Tokens added (positive) or used (negative). */
+    tokens?: number | null;
+    /** Money charged, in cents. */
+    amountCents?: number | null;
+    /** Payment status (paid, refunded, ...). */
+    status?: string | null;
+}
+interface HistoryReply {
+    /** The page's lines. */
+    items: HistoryItem[];
+    /** Cursor of the next page; absent on the last one. */
+    next?: string | null;
+}
+type EarningsState = "accruing" | "held" | "payable" | "paid";
+interface EarningsRow$1 {
+    /** The month, `YYYYMM`. */
+    period: number;
+    /** The publication (registry name) that earned. */
+    subject: string;
+    /** Usage share, or a subscription's net. */
+    kind: "usage" | "subscription";
+    /** True when the publication is an app. */
+    isApp: boolean;
+    /** Requests served. */
+    requests: number;
+    /** Units used, every resource added up. */
+    units: number;
+    /** Net value earned on, in cents. */
+    valueCents: number;
+    /** Share of net in force, in percent. */
+    sharePct: number;
+    /** Earned, in cents. */
+    earnedCents: number;
+    /** Taken back by refunds and disputes, in cents. */
+    reversedCents: number;
+    /** Where the month stands. */
+    state: EarningsState;
+    /** The day the month is paid (`YYYY-MM-DD`), when known. */
+    payDate: string | null;
+}
+interface EarningsReply {
+    /** One row per month, publication and kind. */
+    rows: EarningsRow$1[];
+    /** Earned, paid and still owed, in cents. */
+    totals: {
+        earnedCents: number;
+        paidCents: number;
+        owedCents: number;
+    };
+}
+interface Payout$1 {
+    /** Payout id. */
+    id: string | number;
+    /** The earnings month paid, `YYYYMM`. */
+    period: number;
+    /** Subscription earnings in the transfer, in cents. */
+    subscriptionCents: number;
+    /** Usage share in the transfer, in cents. */
+    usageCents: number;
+    /** Carried from earlier runs (refunds after a payout, failed transfers), in cents. */
+    carriedCents: number;
+    /** The transfer's amount, in cents. */
+    amountCents: number;
+    /** draft, approved, sent, failed or held. */
+    status: string;
+    /** The day the transfer is due or was sent (`YYYY-MM-DD`). */
+    payDate: string | null;
+    /** Stripe transfer id, once sent. */
+    transferId?: string | null;
+}
+interface IBillingReads {
+    /** The org's token lots, in draw order. */
+    lots(resource?: string): Promise<TokenLot$1[]>;
+    /** One UTC day of usage, grouped. */
+    usageDay(day: string, groupBy: UsageGroupBy$1): Promise<UsageDayReply>;
+    /** Daily totals from `since` up to, not including, `until` (days, UTC). */
+    usageDays(since: string, until: string): Promise<UsageDaysReply>;
+    /** Monthly totals from `from` through `to` (periods), grouped. */
+    usageMonth(from: number, to: number, groupBy: UsageGroupBy$1): Promise<UsageMonthReply>;
+    /** One page of billing history, newest first. */
+    history(cursor?: string, limit?: number): Promise<HistoryReply>;
+    /** What the org's publications earned from `from` through `to` (periods). */
+    earnings(from: number, to: number): Promise<EarningsReply>;
+    /** The org's payouts, newest first. */
+    payouts(): Promise<Payout$1[]>;
+}
 interface ActiveTask {
     /** Task identifier. */
     taskId: string;
@@ -11344,6 +20732,12 @@ interface IAccountViewProps {
     usageByUser?: UsageRollup[];
     /** Per-team usage rollup. */
     usageByTeam?: UsageRollup[];
+    /** The org's own usage by the publication that served it (plan 8.3). */
+    usageByPublication?: PublicationUsage[];
+    /** Label of the period the publication breakdown covers (e.g. "November 2026"). */
+    publicationPeriod?: string;
+    /** Why the served-by-publication read failed, or null when it answered (rows or none). */
+    publicationError?: string | null;
     /** Currently running tasks with live token data. */
     activeTasks?: ActiveTask[];
     /** Whether dashboard data is still loading. */
@@ -11365,8 +20759,19 @@ interface IAccountViewProps {
         status: string;
         clientSecret?: string;
     }>;
+    /** Why the price read (allPlans) failed, or null when it answered, packs or none. */
+    pricesError?: string | null;
+    /** Reads the prices again after a failed read. */
+    onRetryPrices?: () => void;
     /** Called when the user confirms a plan upgrade/downgrade from the billing panel. */
     onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
+    /**
+     * The on-demand billing reads (token lots, usage by day and by month,
+     * history, earnings, payouts), bound by the host to its client and org.
+     * Optional so a host written for an earlier contract still compiles:
+     * without them the Billing pane renders as it did before.
+     */
+    billingReads?: IBillingReads;
     /** The currently active section / tab. */
     section: AccountSection;
     /** Called when the user switches tabs. */
@@ -11375,10 +20780,43 @@ interface IAccountViewProps {
     activeTeamId: string | null;
     /** Called when the user drills into / backs out of a team. */
     onActiveTeamIdChange: (id: string | null) => void;
+    /** Render ONE pane with no tab strip: the collapsed 3-section IA inside
+     *  the Settings nav — 'profile' (identity + workspace master card,
+     *  absorbing the old Organization/Teams/Members tabs), 'billing', or
+     *  'api-keys'. Absent = the classic 6-tab view (unchanged). */
+    embeddedSection?: "profile" | "billing" | "api-keys";
+    /** Settings-nav navigation for embedded cross-links (the Billing / API
+     *  Keys workspace chip's "change…" jumps to the Profile section). */
+    onNavigateSection?: (sectionId: string) => void;
+    /** Renames ANY workspace by id (the manage-workspaces drawer). */
+    onRenameWorkspace?: (orgId: string, name: string) => Promise<void>;
+    /** Creates a new workspace; the server switches the caller into it. */
+    onCreateWorkspace?: (name: string) => Promise<void>;
+    /** Leaves a workspace the user belongs to (server enforces the rules). */
+    onLeaveWorkspace?: (orgId: string) => Promise<void>;
+    /** Deletes a workspace the user administers (destroys its data). */
+    onDeleteWorkspace?: (orgId: string) => Promise<void>;
+    /** Dry-run for the delete confirm: member count + billing blocker. */
+    onDeleteWorkspacePrecheck?: (orgId: string) => Promise<{
+        members: number;
+        subscriptionActive: boolean;
+    }>;
     /** Persists updated profile fields. */
     onSaveProfile: (fields: ProfileUpdate) => Promise<void>;
-    /** Sets the user's dev team (dev-run billing + env layer). */
-    onSetDevTeam: (teamId: string) => Promise<void>;
+    /**
+     * Persists the user's team order in the active org (B39): home team first.
+     * Optional so a host written for contract v14, which passes `onSetDevTeam`
+     * instead, still compiles: without it the Teams card shows the order and
+     * offers no way to change it.
+     */
+    onSetTeamOrder?: (order: string[]) => Promise<void>;
+    /**
+     * @deprecated Ignored. The development team became the team order (B39):
+     * the home team is the first team in the order, set through
+     * `onSetTeamOrder`. Kept optional so a host written for contract v14 still
+     * compiles; the view never calls it.
+     */
+    onSetDevTeam?: (teamId: string) => Promise<void>;
     /** Switches the user's active organization. */
     onSetDefaultOrg: (orgId: string) => Promise<void>;
     /**
@@ -11401,6 +20839,7 @@ interface IAccountViewProps {
         permissions: string[];
         expiresAt?: string;
         teamId?: string;
+        endpoints?: string[];
     }) => Promise<{
         key: string;
     }>;
@@ -11455,54 +20894,134 @@ interface IAccountViewProps {
  * to the host via async callback props defined in IAccountViewProps.
  */
 export declare const AccountView: React$1.FC<IAccountViewProps>;
-/** Possible environment scope levels. */
-export type EnvironmentScope = "org" | "team" | "user";
-/** Connection state and permissions for a single connection slot. */
-export interface EnvironmentSlotConfig {
-    /** Slot identifier (e.g. 'development', 'deployment', 'default'). */
-    id: string;
-    /** Display label for the tab (e.g. "Development", "Deployment"). */
-    label: string;
-    /** Whether this slot's server is connected. */
-    isConnected: boolean;
-    /** Whether the server is SaaS (true) or OSS (false). */
-    isSaas: boolean;
-    /** Whether the current user is an org admin on this slot. */
-    isOrgAdmin: boolean;
-    /** Whether the current user is a team admin on this slot. */
-    isTeamAdmin: boolean;
-    /** Organization ID (SaaS only). */
-    orgId?: string;
-    /** Team ID (SaaS only). */
-    teamId?: string;
+/**
+ * The app that sells RocketRide's own plans and token packs. Only billing staff
+ * (sys.billing) can open it; customers buy its plans by id.
+ */
+export declare const PLATFORM_APP_ID = "rocketride.platform";
+/** The name a checkout of the platform's plans shows. */
+export declare const PLATFORM_APP_NAME = "RocketRide";
+/**
+ * Whether an app is one RocketRide publishes itself. An app's id is
+ * `<developer id>.<name>`, and the server gives an org its developer id, so
+ * the id's first part says who published it.
+ *
+ * @param appId - The app's id.
+ * @returns True when the id is under RocketRide's developer id.
+ */
+export declare function isPlatformAppId(appId: string | undefined | null): boolean;
+/** What the ring measures against; absent where the server does not send it. */
+export interface PlanAllowance {
+    /** The tokens the plan gives each period. */
+    tokens: number;
+    /** When the current period started (ISO), or null when no grant is on record. */
+    periodStart: string | null;
+    /** The period's length in days. */
+    periodDays: number;
+    /** How often a held plan's tokens come: 'month' or 'year'; absent for the Free plan, whose period is {@link periodDays}. */
+    interval?: "month" | "year" | null;
 }
-interface EnvironmentViewProps {
-    /** Connection slots to display. Single slot = no tabs, multiple = tab panel. */
-    slots: EnvironmentSlotConfig[];
-    /**
-     * Loaded env dicts keyed by `slotId:scope:scopeId`.
-     * A key with `undefined` means loading; missing key means not yet requested.
-     */
-    envs: Record<string, Record<string, string> | undefined>;
-    /** Requests the host to load env data for a scope. */
-    onLoadEnv: (slotId: string, scope: EnvironmentScope, scopeId?: string) => void;
-    /** Saves env data for a scope. */
-    onSaveEnv: (slotId: string, scope: EnvironmentScope, env: Record<string, string>, scopeId?: string) => Promise<void>;
-    /** Keys that must have non-empty values before save is allowed (user scope only). */
-    requiredKeys?: string[];
-    /** Page-level error message. */
-    error?: string | null;
+/** The org's platform plan as the sign-in reply carries it; undefined on a server that sells no plans. */
+export interface PlatformPlan {
+    /** The app that sells the plans. */
+    appId: string;
+    /** The subscription's status, or '' when the org has no plan. */
+    status: string;
+    /** The plan's name, or null. */
+    plan: string | null;
+    /** What the plan gives each period, where the server sends it. */
+    allowance?: PlanAllowance | null;
 }
 /**
- * EnvironmentView — host-agnostic environment variable management page.
+ * The plan the Desktop's plan box shows: none on a server that sells no
+ * plans, and none while the server could not read the org's plan (a guess
+ * would offer a paying org the Free plan's checkout).
  *
- * Renders env scope cards for one or more connection slots. When there
- * is a single slot, cards render directly. When there are multiple
- * slots, a TabControl strip switches between them.
- *
- * @param props - Environment view configuration and callbacks.
+ * @param plan - The sign-in reply's platformPlan.
+ * @returns The plan, or undefined.
  */
-export declare const EnvironmentView: React$1.FC<EnvironmentViewProps>;
+export declare function shownPlan(plan: PlatformPlan | undefined | null): PlatformPlan | undefined;
+/**
+ * Whether an org holds a platform plan.
+ *
+ * @param plan - The sign-in reply's platformPlan.
+ * @returns True when the plan's subscription is active, trialing or past due.
+ */
+export declare function holdsPlatformPlan(plan: PlatformPlan | undefined | null): boolean;
+/** The two looks of a tile icon. */
+export type TileIconTone = "ink" | "paper";
+/** Props for {@link TileIcon}. */
+export interface TileIconProps {
+    /** The icon's size in px (width and height). */
+    size: number;
+    /** The image to draw; absent, the glyph. */
+    src?: string;
+    /** Ink or paper (default paper). */
+    tone?: TileIconTone;
+    /** An agent (a published pipeline) gets the agent glyph. */
+    agent?: boolean;
+    /** Dimmed and grey (a paid app whose plan ended). */
+    dim?: boolean;
+    /** Extra styles on the square. */
+    style?: React$1.CSSProperties;
+}
+/**
+ * An app's tone: ink for one made inside the workspace (not public, or
+ * published under the workspace's developer id), paper otherwise.
+ *
+ * @param app - The app's id and, when known, its audience flag.
+ * @param developerId - The workspace's developer id, when known.
+ * @returns The tone.
+ */
+export declare function tileToneOf(app: {
+    id: string;
+    public?: boolean;
+}, developerId?: string | null): TileIconTone;
+/**
+ * An app's or agent's icon.
+ *
+ * @param props - See {@link TileIconProps}.
+ * @returns The icon.
+ */
+export declare function TileIcon({ size, src, tone, agent, dim, style }: TileIconProps): React$1.ReactElement;
+/** The parts of the sign-in reply the rules read (structural: the reply assigns unchanged). */
+export interface ShareIdentity {
+    organization?: {
+        id?: string;
+        name?: string;
+        permissions?: readonly string[];
+        audience?: string;
+        defaultDevTeamId?: string | null;
+        teams?: ReadonlyArray<{
+            id: string;
+            name: string;
+            permissions?: readonly string[];
+            audience?: string;
+        }>;
+    } | null;
+}
+/** One list an app can be shared with: the whole workspace, or a team. */
+export interface ShareTarget {
+    /** The team's id, or 'org' for the whole workspace. */
+    id: string;
+    /** The team's name, or the workspace's. */
+    name: string;
+    /** The publish target, passed to `publishApp` unchanged. */
+    audience: string;
+    /** The whole workspace. */
+    everyone: boolean;
+    /** The workspace's default team. */
+    isDefault: boolean;
+}
+/**
+ * The lists the person may share an app with: for an org admin first the
+ * whole workspace, then every one of her teams; for anyone else their teams
+ * where they hold 'app.publish'. Teams in the workspace's order.
+ *
+ * @param identity - The sign-in reply, if any.
+ * @returns The lists, each with its publish target (the server's audience, else `=team/<id>` or `=org/<id>`).
+ */
+export declare function shareTargets(identity: ShareIdentity | null | undefined): ShareTarget[];
 /**
  * Two-step checkout modal: PlanPicker (step 1) then Stripe Elements (step 2).
  *
@@ -11576,20 +21095,19 @@ interface PlanPickerProps {
      */
     cardImageAspect?: number;
     /**
-     * When true, every card's feature list is padded (with invisible spacer
-     * rows) to the largest description length across ALL passed plans — both
-     * intervals included. Because the grid stretches cards to equal height, this
-     * keeps card height constant when toggling Monthly/Annual, even though the
-     * annual tiers carry extra bonus lines. Default ``false`` (checkout/upgrade
-     * modals render their natural, unpadded height).
+     * When true, each billable card also lays out its tier's feature list from
+     * the other interval, hidden, in the same space, so it reserves the taller of
+     * its Monthly and Annual lists as wrapped at the card's real width. Because
+     * the grid stretches cards to equal height, card height holds across the
+     * Monthly/Annual toggle (when both intervals show the same tiers), even
+     * though the annual tiers carry extra bonus lines. Default ``false``
+     * (checkout/upgrade modals render their natural height).
      */
     uniformCardHeight?: boolean;
     /**
-     * Overrides the feature-line font size (in px). When set, feature lines are
-     * also forced onto a single line (``white-space: nowrap``) so the larger
-     * size does not wrap inside the card. Default undefined → the base 11px with
-     * wrapping allowed (checkout/upgrade modals). The pricing page passes a
-     * larger value for bigger, single-line bullets.
+     * Overrides the feature-line font size (in px). Default undefined → the base
+     * 11px (checkout/upgrade modals). The pricing page passes a larger value for
+     * bigger bullets. Lines wrap in a card too narrow for them.
      */
     featureFontSize?: number;
 }
@@ -11627,6 +21145,246 @@ interface UpgradeModalProps {
  * Stripe subscription modification with proration.
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
+/** The Settings section the Manage plan button opens: SettingsProvider's Billing entry. */
+export declare const BILLING_SECTION_ID = "account:billing";
+/** Opens Settings on its Billing section, where a plan is managed. */
+export declare function openBillingSettings(): void;
+interface PlanBoxProps {
+    /** True to fold the box to its ring (default false). */
+    minimised?: boolean;
+    /** Saves the minimise choice; without it the box cannot be minimised. */
+    onMinimise?: (next: boolean) => void;
+    /** True to fold or open at once, without the morph (default false). */
+    instant?: boolean;
+    /** Takes the fold button. */
+    foldRef?: React$1.Ref<HTMLButtonElement>;
+}
+/**
+ * The org's plan and tokens, folded as the Desktop says. Draws nothing when
+ * nobody is signed in or the server sells no plans.
+ *
+ * @param props - {@link PlanBoxProps}.
+ * @returns The box, or null.
+ */
+export declare function PlanBox({ minimised, onMinimise, instant, foldRef }: PlanBoxProps): React$1.ReactElement | null;
+/**
+ * The org's plan and tokens, for a host to place above its apps: always
+ * open. Draws nothing when nobody is signed in or the server sells no plans.
+ *
+ * @returns The card, or null.
+ */
+export declare function PlanTokensCard(): React$1.ReactElement | null;
+declare function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Promise<string | null>;
+/** What an Approve did. */
+export type ApproveResult = {
+    state: "checkout";
+} | {
+    state: "shared";
+} | {
+    state: "failed";
+    error: string;
+};
+declare function approve(r: AppRequestRecord): Promise<ApproveResult>;
+declare function decline(r: AppRequestRecord): Promise<string | null>;
+/** Approve, Decline and the share, for every screen that answers a request. */
+export declare const requestsActions: {
+    approve: typeof approve;
+    decline: typeof decline;
+    shareWithTeam: typeof shareWithTeam;
+};
+/** A toast's one button. */
+export interface ToastAction {
+    /** The button's words, e.g. "Open". */
+    label: string;
+    /** Runs on press; the toast closes first. */
+    onAction(): void;
+}
+/**
+ * Shows a toast, replacing the one showing.
+ *
+ * @param text - The message.
+ * @param action - Its one button, if any (5 seconds instead of 3.2).
+ */
+export declare function showToast(text: string, action?: ToastAction): void;
+/** Props for {@link ToastHost}. */
+export interface ToastHostProps {
+    /** True while the host has a sheet open: the toast fades out under it. */
+    hidden?: boolean;
+}
+/**
+ * Draws the toast showing now into `document.body`. The live region stays
+ * mounted while no toast shows, so a screen reader hears each new message.
+ * When several hosts are mounted, only the one rendered first draws.
+ *
+ * @param props - {@link ToastHostProps}.
+ * @returns The live region, holding the toast when one is showing.
+ */
+export declare function ToastHost({ hidden }?: ToastHostProps): React$1.ReactElement | null;
+/** Inject the sheet's stylesheet once per document. */
+export declare function injectSheetStyles(): void;
+/** The sheet's class names, for every sheet drawn this way. */
+export declare const SHEET: {
+    readonly wrap: "rr-dk-sheet-wrap";
+    readonly scrim: "rr-dk-sheet-scrim";
+    readonly sheet: "rr-dk-sheet";
+    readonly open: "is-open";
+    readonly grab: "rr-dk-sheet-grab";
+    readonly x: "rr-dk-sheet-x";
+    readonly body: "rr-dk-sheet-body";
+    readonly top: "rr-dk-sheet-top";
+    readonly h2: "rr-dk-sheet-h2";
+    readonly p: "rr-dk-sheet-p";
+    readonly prov: "rr-dk-info-prov";
+    readonly actions: "rr-dk-sheet-actions";
+    readonly btn: "rr-dk-btn";
+    readonly ink: "is-ink";
+    readonly meta: "rr-dk-info-meta";
+    readonly link: "rr-dk-info-link";
+    readonly versions: "rr-dk-info-versions";
+    readonly version: "rr-dk-info-version";
+};
+/** The fields the rule reads. AppManifestEntry and the Desktop search entry both fit it as they are. */
+export interface RequestEntry {
+    /** The app's id. */
+    id: string;
+    /** The app's monetization model: 'free' | 'paywall' | 'subscription'. */
+    mode?: string;
+    /** This account's relationship to the app, as the server stated it. */
+    appStatus?: string;
+    /** Whether the app is on the person's Desktop already. */
+    onDesktop?: boolean;
+    /** The nearest audience the app reaches the person through: 'personal' | 'team' | 'org' | 'public'. */
+    rung?: string;
+}
+/**
+ * Whether the signed-in person is an admin of their workspace.
+ *
+ * @param identity - The sign-in reply, if any.
+ * @returns True when their organization grants 'org.admin'.
+ */
+export declare function isOrgAdminOf(identity: unknown): boolean;
+/**
+ * Whether this server takes app requests.
+ *
+ * @param identity - The sign-in reply, if any.
+ * @returns True only when the reply's `desktopLayout.push` is true.
+ */
+export declare function requestsOn(identity: unknown): boolean;
+/**
+ * Whether a member must ask the workspace for an app rather than add it.
+ *
+ * @param entry - The app.
+ * @param identity - The sign-in reply, if any.
+ * @returns True for a paid app that does not reach this member.
+ */
+export declare function needsAppRequest(entry: RequestEntry, identity: unknown): boolean;
+/**
+ * A day as people read it in a list.
+ *
+ * @param iso - An ISO 8601 time.
+ * @returns Day and short month in the viewer's zone, e.g. "20 Dec".
+ */
+export declare function dayOf(iso: string): string;
+/**
+ * The label of a member's open request.
+ *
+ * @param createdAt - When they asked.
+ * @returns e.g. "Requested · 20 Dec".
+ */
+export declare function requestedLabel(createdAt: string): string;
+/**
+ * A person's first name from their display name: its first word.
+ *
+ * @param displayName - The display name.
+ * @returns The first word, or the whole name when it has none.
+ */
+export declare function firstNameOf(displayName: string): string;
+/** The section's id. Fixed: other screens link to it. */
+export declare const REQUESTS_SECTION_ID = "account:requests";
+/** Class names for the box's parts. */
+export declare const PB: {
+    readonly box: "rr-dk-pb";
+    readonly folded: "is-folded";
+    readonly alerted: "has-alert";
+    readonly top: "rr-dk-pb-top";
+    readonly slot: "rr-dk-pb-slot";
+    readonly ring: "rr-dk-pb-ring";
+    readonly track: "rr-dk-pb-track";
+    readonly arc: "rr-dk-pb-arc";
+    readonly empty: "is-empty";
+    readonly n: "rr-dk-pb-n";
+    readonly alert: "rr-dk-pb-alert";
+    readonly pop: "is-pop";
+    readonly id: "rr-dk-pb-id";
+    readonly fx: "rr-dk-pb-fx";
+    readonly clip: "rr-dk-pb-clip";
+    readonly in: "rr-dk-pb-in";
+    readonly full: "is-full";
+    readonly more: "is-more";
+    readonly name: "rr-dk-pb-name";
+    readonly cap: "rr-dk-pb-cap";
+    readonly badge: "rr-dk-pb-badge";
+    readonly info: "is-info";
+    readonly warning: "is-warning";
+    readonly fold: "rr-dk-pb-fold";
+    readonly tip: "rr-dk-pb-tip";
+    readonly tipAlert: "rr-dk-pb-tip-alert";
+    readonly low: "rr-dk-pb-low";
+    readonly sentence: "rr-dk-pb-sentence";
+    readonly actions: "rr-dk-pb-actions";
+    readonly quiet: "is-quiet";
+    readonly cta: "rr-dk-pb-cta";
+    readonly link: "rr-dk-pb-link";
+    readonly instant: "is-instant";
+};
+/** A window's inner size, in CSS pixels. */
+export interface ViewportSize {
+    w: number;
+    h: number;
+}
+/**
+ * The window's inner size, updated at most once a frame while it is resized.
+ *
+ * @returns `{ w, h }` in px.
+ */
+export declare function useViewportSize(): ViewportSize;
+/** Start tracking keyboard use. Safe to call any number of times; the listeners are added once. */
+export declare function installKeyboardMode(): void;
+interface IChoiceTileProps {
+    /** Whether this is the current choice. */
+    on: boolean;
+    /** The picture above the name. */
+    art: React$1.ReactNode;
+    /** The small icon before the name. */
+    icon: React$1.ReactNode;
+    /** The name. */
+    label: string;
+    /** Picks it. */
+    onPick: () => void;
+}
+/**
+ * One choice in a row of pictured choices (a theme, a tile style).
+ *
+ * @param props - See {@link IChoiceTileProps}.
+ * @returns The button.
+ */
+export declare const ChoiceTile: React$1.FC<IChoiceTileProps>;
+/**
+ * A theme's picture.
+ *
+ * @param id - The theme id.
+ * @returns The picture.
+ */
+export declare function themeArt(id: string): React$1.ReactNode;
+/**
+ * The icon for a theme: sun for light, moon for dark, a palette otherwise.
+ *
+ * @param id - The theme id.
+ * @returns The icon.
+ */
+export declare function themeIcon(id: string): React$1.ReactNode;
+/** The home app shown to unauthenticated users (SaaS). */
+export declare const HOME_APP_ID = "rocketride.home";
 /**
  * The curated set of value symbols shell exposes to remote apps.
  *
@@ -11635,7 +21393,7 @@ export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
  * becomes the versioned contract enforced against shell's own compilation.
  */
 export declare const shellApi: {
-    readonly Button: typeof Button;
+    readonly Button: import("react").ForwardRefExoticComponent<IButtonProps & import("react").RefAttributes<HTMLButtonElement>>;
     readonly StatusBadge: typeof StatusBadge;
     readonly StatusDot: typeof StatusDot;
     readonly EmptyState: typeof EmptyState;
@@ -11644,6 +21402,7 @@ export declare const shellApi: {
     readonly ToggleGroup: typeof ToggleGroup;
     readonly Chip: typeof Chip;
     readonly ChipAdd: typeof ChipAdd;
+    readonly Checkbox: typeof Checkbox;
     readonly DropZone: typeof DropZone;
     readonly Card: typeof Card;
     readonly MiniCard: typeof MiniCard;
@@ -11663,7 +21422,12 @@ export declare const shellApi: {
     readonly SidebarCollapsedProvider: import("react").FC<ISidebarCollapsedProviderProps>;
     readonly SidebarCollapsedGate: import("react").FC<ISidebarCollapsedGateProps>;
     readonly useSidebarCollapsed: typeof useSidebarCollapsed;
+    readonly useSidebarActiveView: typeof useSidebarActiveView;
     readonly SidebarFooter: import("react").FC<SidebarFooterProps>;
+    readonly SidebarFooterExtras: import("react").FC<{
+        onOpenDocs?: () => void;
+        padded?: boolean;
+    }>;
     readonly DataGrid: <Row extends Record<string, unknown>>(props: IDataGridProps<Row> & {
         ref?: import("react").Ref<IDataGridHandle>;
     }) => import("react").ReactElement;
@@ -11696,6 +21460,8 @@ export declare const shellApi: {
         section: import("react").CSSProperties;
         sectionHeader: import("react").CSSProperties;
         sectionHeaderLabel: import("react").CSSProperties;
+        paneHeaderActions: (visible: boolean) => import("react").CSSProperties;
+        paneHeaderButton: import("react").CSSProperties;
         buttonPrimary: import("react").CSSProperties;
         buttonDanger: import("react").CSSProperties;
         buttonDangerOutline: import("react").CSSProperties;
@@ -11711,7 +21477,6 @@ export declare const shellApi: {
         toggleGroup: import("react").CSSProperties;
         splitHeader: import("react").CSSProperties;
         tabContent: import("react").CSSProperties;
-        viewPadding: import("react").CSSProperties;
         columnFill: import("react").CSSProperties;
         headerBar: import("react").CSSProperties;
         divider: import("react").CSSProperties;
@@ -11742,13 +21507,60 @@ export declare const shellApi: {
         indicatorWarning: import("react").CSSProperties;
         indicatorError: import("react").CSSProperties;
         indicatorMuted: import("react").CSSProperties;
+        srOnly: import("react").CSSProperties;
     };
     readonly useShellConnection: typeof useShellConnection;
+    readonly useShellApiKey: typeof useShellApiKey;
+    readonly TelemetryProvider: import("react").FC<TelemetryProviderProps>;
+    readonly useReport: typeof useReport;
+    readonly useConsent: typeof useConsent;
+    readonly openConsentBanner: typeof openConsentBanner;
+    readonly getConsentState: typeof getConsentState;
+    readonly subscribeConsent: typeof subscribeConsent;
+    readonly consentExpiresAt: typeof consentExpiresAt;
+    readonly getConsentedCapture: typeof getConsentedCapture;
+    readonly resumeSignedOutCapture: typeof resumeSignedOutCapture;
     readonly useAuthUser: typeof useAuthUser;
     readonly useLogout: typeof useLogout;
     readonly useWorkspace: typeof useWorkspace;
     readonly useClient: typeof useClient;
     readonly useShellEvent: typeof useShellEvent;
+    readonly useLatest: typeof useLatest;
+    readonly showConfirmDialog: typeof showConfirmDialog;
+    readonly createToolChannel: typeof createToolChannel;
+    readonly createToolOpClient: typeof createToolOpClient;
+    readonly createToolOpServer: typeof createToolOpServer;
+    readonly typedToolChannel: typeof typedToolChannel;
+    readonly useToolState: typeof useToolState;
+    readonly useConnectionReady: typeof useConnectionReady;
+    readonly HOST_CONNECTION_TOPIC: string;
+    readonly typedPrefs: typeof typedPrefs;
+    readonly scopedPrefs: typeof scopedPrefs;
+    readonly createMirroredPrefsStore: typeof createMirroredPrefsStore;
+    readonly realmPrefsHub: typeof realmPrefsHub;
+    readonly usePref: typeof usePref;
+    readonly useFirstUse: typeof useFirstUse;
+    readonly useAppTour: typeof useAppTour;
+    readonly useTourMenu: typeof useTourMenu;
+    readonly GuidedTour: typeof GuidedTour;
+    readonly containerIdOf: typeof containerIdOf;
+    readonly readModuleList: typeof readModuleList;
+    readonly writeModuleList: typeof writeModuleList;
+    readonly storeToolIds: typeof storeToolIds;
+    readonly DEV_TOOL_PINS_KEY: string;
+    readonly appPartition: typeof appPartition;
+    readonly ToolHostProvider: import("react").Provider<ToolHostServices | null>;
+    readonly useToolHost: typeof useToolHost;
+    readonly createLoopbackPeer: typeof createLoopbackPeer;
+    readonly useGridConfigAnswering: typeof useGridConfigAnswering;
+    readonly createSidebarBusPeer: typeof createSidebarBusPeer;
+    readonly createFrameBusPeer: typeof createFrameBusPeer;
+    readonly announceFramePresence: typeof announceFramePresence;
+    readonly toolDocUri: typeof toolDocUri;
+    readonly parseToolDocUri: typeof parseToolDocUri;
+    readonly activeDocKeyFor: typeof activeDocKeyFor;
+    readonly registerOpHandlers: typeof registerOpHandlers;
+    readonly attachRealmToRoot: typeof attachRealmToRoot;
     readonly useIframeBridge: typeof useIframeBridge;
     readonly useSubscriptions: typeof useSubscriptions;
     readonly usePolling: typeof usePolling;
@@ -11758,6 +21570,7 @@ export declare const shellApi: {
     readonly useClickOutside: typeof useClickOutside;
     readonly useFixedPopupPosition: typeof useFixedPopupPosition;
     readonly usePrefs: typeof usePrefs;
+    readonly useAppState: typeof useAppState;
     readonly getClient: typeof getClient;
     readonly ConnectionManager: typeof ConnectionManager;
     readonly ConnectionState: typeof ConnectionState;
@@ -11765,8 +21578,10 @@ export declare const shellApi: {
     readonly ApiKeyAuthProvider: typeof ApiKeyAuthProvider;
     readonly WorkspaceProvider: import("react").FC<IWorkspaceProviderProps>;
     readonly PrefsProvider: typeof PrefsProvider;
+    readonly AppStateProvider: typeof AppStateProvider;
     readonly Documents: typeof Documents;
     readonly NOOP_VFS: IVirtualFileSystem;
+    readonly CachedVfs: typeof CachedVfs;
     readonly Explorer: import("react").FC<IExplorerProps>;
     readonly DocTabs: import("react").FC<DocTabsProps>;
     readonly DocSplitLayout: import("react").FC<DocSplitLayoutProps>;
@@ -11774,17 +21589,15 @@ export declare const shellApi: {
     readonly Shell: import("react").FC<ShellProps>;
     readonly Sidebar: import("react").FC<SidebarProps>;
     readonly BottomPanel: import("react").FC<BottomPanelProps>;
-    readonly DebugPanel: import("react").FC<{
-        onClose: () => void;
-    }>;
     readonly NavButton: import("react").FC<NavButtonProps>;
     readonly ConfirmDialog: typeof ConfirmDialog;
     readonly PopupRow: import("react").FC<{
         children: React$1.ReactNode;
         onClick?: (e: React$1.MouseEvent<HTMLDivElement>) => void;
     }>;
-    readonly AccountProvider: import("react").FC<{}>;
-    readonly SettingsProvider: import("react").FC<{}>;
+    readonly AnchoredPopup: import("react").FC<AnchoredPopupProps>;
+    readonly AccountProvider: import("react").FC<IAccountProviderProps>;
+    readonly CheckoutFlow: import("react").FC<CheckoutFlowProps>;
     readonly BxPlus: IconComponent;
     readonly BxEditAlt: IconComponent;
     readonly BxTrash: IconComponent;
@@ -11804,9 +21617,165 @@ export declare const shellApi: {
     readonly BxChevronRight: IconComponent;
     readonly BxFolderOpen: IconComponent;
     readonly AppLayout: import("react").FC<AppLayoutProps>;
+    readonly TileIcon: typeof TileIcon;
+    readonly PlanTokensCard: typeof PlanTokensCard;
+    readonly PLATFORM_APP_ID: string;
+    readonly PLATFORM_APP_NAME: string;
+    readonly holdsPlatformPlan: typeof holdsPlatformPlan;
+    readonly isPlatformAppId: typeof isPlatformAppId;
+    readonly showToast: typeof showToast;
+    readonly ToastHost: typeof ToastHost;
+    readonly requestsActions: {
+        approve: typeof approve;
+        decline: typeof decline;
+        shareWithTeam: typeof shareWithTeam;
+    };
+    readonly shareTargets: typeof shareTargets;
     readonly getAppVersionOverride: typeof getAppVersionOverride;
     readonly applyAppVersionOverride: typeof applyAppVersionOverride;
-    readonly versionedEntryUrl: typeof versionedEntryUrl;
+    readonly isAgent: typeof isAgent;
+    readonly switchAppRequestOf: typeof switchAppRequestOf;
+    readonly formatCategory: typeof formatCategory;
+    readonly useOptionalWorkspace: typeof useOptionalWorkspace;
+    readonly awaitsSubscription: typeof awaitsSubscription;
+    readonly NodeConfigForm: import("react").ForwardRefExoticComponent<INodeConfigFormProps & import("react").RefAttributes<INodeConfigFormHandle>>;
+    readonly OAuthEnvProvider: import("react").Provider<IOAuthEnv>;
+    readonly PropertyField: typeof PropertyField;
+    readonly EnumWidget: typeof EnumWidget;
+    readonly getAtPath: typeof getAtPath;
+    readonly setAtPath: typeof setAtPath;
+    readonly deleteAtPath: typeof deleteAtPath;
+    readonly dottedNames: typeof dottedNames;
+    readonly flattenLeaves: typeof flattenLeaves;
+    readonly effectiveValue: typeof effectiveValue;
+    readonly hasConfigurableSchema: typeof hasConfigurableSchema;
+    readonly constantMarkers: typeof constantMarkers;
+    readonly isFlagged: typeof isFlagged;
+    readonly selectorBranches: typeof selectorBranches;
+    readonly isReachable: typeof isReachable;
+    readonly validateConfig: typeof validateConfig;
+    readonly withoutStaleCredentialValues: typeof withoutStaleCredentialValues;
+    readonly credentialsDeclOf: typeof credentialsDeclOf;
+    readonly withoutCredentialFields: typeof withoutCredentialFields;
+    readonly PIPELINE_SCHEMA_VERSION: number;
+    readonly validationProblemFromResponse: typeof validationProblemFromResponse;
+    readonly PUBLIC_NAME_PATTERN: RegExp;
+    readonly publicNameProblem: typeof publicNameProblem;
+    readonly readmeImageAllowed: typeof readmeImageAllowed;
+    readonly ConnectionTestView: typeof ConnectionTestView;
+    readonly AgentConnections: typeof AgentConnections;
+    readonly ConnectionPane: typeof ConnectionPane;
+    readonly ConnectionField: typeof ConnectionField;
+    readonly useConnections: typeof useConnections;
+    readonly takesConnection: typeof takesConnection;
+    readonly findConnection: typeof findConnection;
+    readonly connectionProblem: typeof connectionProblem;
+    readonly initialConnection: typeof initialConnection;
+    readonly ConsentDialog: typeof ConsentDialog;
+    readonly AllowedAgentsPanel: typeof AllowedAgentsPanel;
+    readonly useWaitingConsentCount: typeof useWaitingConsentCount;
+    readonly consentSettingWords: typeof consentSettingWords;
+    readonly SelectMenu: typeof SelectMenu;
+    readonly CONNECTION_KEY: string;
+    readonly isDeprecated: typeof isDeprecated;
+    readonly enumChoices: typeof enumChoices;
+    readonly allows: typeof allows;
+    readonly only: typeof only;
+    readonly allowedValuesOf: typeof allowedValuesOf;
+    readonly withAllowedDefaults: typeof withAllowedDefaults;
+    readonly SignInControl: typeof SignInControl;
+    readonly deliverSignInReturn: typeof deliverSignInReturn;
+    readonly onSignInReturn: typeof onSignInReturn;
+    readonly checkoutAppOf: typeof checkoutAppOf;
+    readonly connectionWithType: typeof connectionWithType;
+    readonly availableOfType: typeof availableOfType;
+    readonly connectionLabel: typeof connectionLabel;
+    readonly Disclosure: typeof Disclosure;
+    readonly keyFieldOf: typeof keyFieldOf;
+    readonly addKeyConnection: typeof addKeyConnection;
+    readonly tileToneOf: typeof tileToneOf;
+    readonly AGENT_LABEL: string;
+    readonly SHEET: {
+        readonly wrap: "rr-dk-sheet-wrap";
+        readonly scrim: "rr-dk-sheet-scrim";
+        readonly sheet: "rr-dk-sheet";
+        readonly open: "is-open";
+        readonly grab: "rr-dk-sheet-grab";
+        readonly x: "rr-dk-sheet-x";
+        readonly body: "rr-dk-sheet-body";
+        readonly top: "rr-dk-sheet-top";
+        readonly h2: "rr-dk-sheet-h2";
+        readonly p: "rr-dk-sheet-p";
+        readonly prov: "rr-dk-info-prov";
+        readonly actions: "rr-dk-sheet-actions";
+        readonly btn: "rr-dk-btn";
+        readonly ink: "is-ink";
+        readonly meta: "rr-dk-info-meta";
+        readonly link: "rr-dk-info-link";
+        readonly versions: "rr-dk-info-versions";
+        readonly version: "rr-dk-info-version";
+    };
+    readonly injectSheetStyles: typeof injectSheetStyles;
+    readonly isOrgAdminOf: typeof isOrgAdminOf;
+    readonly requestsOn: typeof requestsOn;
+    readonly needsAppRequest: typeof needsAppRequest;
+    readonly requestedLabel: typeof requestedLabel;
+    readonly dayOf: typeof dayOf;
+    readonly firstNameOf: typeof firstNameOf;
+    readonly REQUESTS_SECTION_ID: string;
+    readonly onIdentityEvents: typeof onIdentityEvents;
+    readonly onSignOutEvent: typeof onSignOutEvent;
+    readonly PlanBox: typeof PlanBox;
+    readonly BILLING_SECTION_ID: string;
+    readonly openBillingSettings: typeof openBillingSettings;
+    readonly PB: {
+        readonly box: "rr-dk-pb";
+        readonly folded: "is-folded";
+        readonly alerted: "has-alert";
+        readonly top: "rr-dk-pb-top";
+        readonly slot: "rr-dk-pb-slot";
+        readonly ring: "rr-dk-pb-ring";
+        readonly track: "rr-dk-pb-track";
+        readonly arc: "rr-dk-pb-arc";
+        readonly empty: "is-empty";
+        readonly n: "rr-dk-pb-n";
+        readonly alert: "rr-dk-pb-alert";
+        readonly pop: "is-pop";
+        readonly id: "rr-dk-pb-id";
+        readonly fx: "rr-dk-pb-fx";
+        readonly clip: "rr-dk-pb-clip";
+        readonly in: "rr-dk-pb-in";
+        readonly full: "is-full";
+        readonly more: "is-more";
+        readonly name: "rr-dk-pb-name";
+        readonly cap: "rr-dk-pb-cap";
+        readonly badge: "rr-dk-pb-badge";
+        readonly info: "is-info";
+        readonly warning: "is-warning";
+        readonly fold: "rr-dk-pb-fold";
+        readonly tip: "rr-dk-pb-tip";
+        readonly tipAlert: "rr-dk-pb-tip-alert";
+        readonly low: "rr-dk-pb-low";
+        readonly sentence: "rr-dk-pb-sentence";
+        readonly actions: "rr-dk-pb-actions";
+        readonly quiet: "is-quiet";
+        readonly cta: "rr-dk-pb-cta";
+        readonly link: "rr-dk-pb-link";
+        readonly instant: "is-instant";
+    };
+    readonly shownPlan: typeof shownPlan;
+    readonly useViewportSize: typeof useViewportSize;
+    readonly installKeyboardMode: typeof installKeyboardMode;
+    readonly SCROLL_ROOT: string;
+    readonly EASE: string;
+    readonly LIFT_LG: string;
+    readonly trapFocus: typeof trapFocus;
+    readonly FOCUSABLE_SELECTOR: string;
+    readonly forgetFirstUse: typeof forgetFirstUse;
+    readonly ChoiceTile: import("react").FC<IChoiceTileProps>;
+    readonly themeArt: typeof themeArt;
+    readonly themeIcon: typeof themeIcon;
+    readonly HOME_APP_ID: string;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;
@@ -11830,6 +21799,8 @@ export declare const shellApi: {
     readonly BxRefresh: IconComponent;
     readonly BxChevronDown: IconComponent;
     readonly BxChevronLeft: IconComponent;
+    readonly BxMenu: IconComponent;
+    readonly BxX: IconComponent;
     readonly BxCheck: IconComponent;
     readonly BxCloudUpload: IconComponent;
     readonly BxBookOpen: IconComponent;
@@ -11859,7 +21830,7 @@ export type ShellApiShape = typeof shellApi;
  * @returns The frozen `shellApi` object.
  */
 export declare function getShellApi(): ShellApiShape;
-export { AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IConfirmDialogProps as ConfirmDialogProps, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, PromoRedemption$1 as PromoRedemption, PromoValidation$1 as PromoValidation, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData };
-
+export { AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, ConsentApi$1 as ConsentApi, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, PromoRedemption$1 as PromoRedemption, PromoValidation$1 as PromoValidation, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
+export {};
 // ===== END FROZEN BUNDLE =====
 export type ShellApiV1 = ShellApiShape;

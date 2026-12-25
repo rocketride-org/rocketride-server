@@ -401,9 +401,10 @@ class NodeTestHarness:
             self.iinstance.open(entry)
 
     def close_object(self):
-        """Finish processing an object."""
-        if hasattr(self.iinstance, 'closing'):
-            self.iinstance.closing()
+        """Finish processing an object: the flush pass, then the close pass, as the engine runs them."""
+        # The node finishes its output, then releases what it holds
+        if hasattr(self.iinstance, 'flush'):
+            self.iinstance.flush()
         if hasattr(self.iinstance, 'close'):
             self.iinstance.close()
 
@@ -476,7 +477,7 @@ class MockIInstanceBase:
     def open(self, obj):
         pass
 
-    def closing(self):
+    def flush(self):
         pass
 
     def close(self):
@@ -612,6 +613,22 @@ class TestNodeContracts:
         assert service.protocol, f'{service.test_id}: Missing protocol'
         assert service.node_type in ('filter', 'endpoint', ''), (
             f'{service.test_id}: Invalid node_type: {service.node_type}'
+        )
+
+    @pytest.mark.parametrize('service', get_python_services(), ids=lambda s: s.test_id)
+    def test_python_service_names_its_register(self, service: ServiceConfig):
+        """
+        A Python node's definition names the factories the engine registers for it.
+
+        The engine registers a Python node's factories from ``register`` alone
+        (``IServices::registerFactories``): with none it registers nothing, so
+        every start of a pipe holding the node is refused with "Could not find
+        a factory", while validate passes the pipe. The default the discovery
+        above gives a missing value is this file's own, never the engine's.
+        """
+        assert service.raw_data.get('register') in ('filter', 'endpoint'), (
+            f'{service.test_id}: "register" must be "filter" or "endpoint", '
+            f'found {service.raw_data.get("register")!r}; without it no start can load the node'
         )
 
     @pytest.mark.parametrize('service', get_python_services(), ids=lambda s: s.test_id)

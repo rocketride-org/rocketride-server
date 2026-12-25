@@ -194,11 +194,14 @@ export interface CheckoutModalBaseProps {
 	/** Short description shown below the app name. */
 	appDescription?: string;
 
+	/** The team the app goes to once paid (an admin approving a member's request); the checkout says so. */
+	team?: string;
+
 	/**
 	 * Id of the app being subscribed to. Optional. It picks the label of the
-	 * button shown after a grant or hackathon code is redeemed: the pipeline
-	 * builder (`rocketride.pipeBuilder`) keeps "Start building", every other
-	 * app gets "Continue to <appName>".
+	 * button shown after a grant or hackathon code is redeemed: the platform
+	 * app (`rocketride.platform`, RocketRide's own plans) keeps "Start building",
+	 * every other app gets "Continue to <appName>".
 	 */
 	appId?: string;
 
@@ -230,9 +233,22 @@ export interface CheckoutModalBaseProps {
 	 *
 	 * `clientSecret` is `null` when the first invoice is $0 (e.g. a 100%-off
 	 * promotion code) — the subscription is already active and the payment
-	 * step is skipped entirely.
+	 * step is skipped entirely. It is also `null` for a trial when the
+	 * customer's card is already on file: the trial has started.
 	 */
-	onCreateCheckout: (priceId: string, promotionCode?: string) => Promise<{ clientSecret: string | null; subscriptionId: string; status?: string }>;
+	onCreateCheckout: (priceId: string, promotionCode?: string) => Promise<{
+		clientSecret: string | null;
+		subscriptionId: string;
+		status?: string;
+		/**
+		 * What `clientSecret` belongs to: `payment` (a paid start, confirmed
+		 * with `confirmPayment`) or `setup` (a trial: the pending SetupIntent,
+		 * confirmed with `confirmSetup`). Absent or null reads as `payment`.
+		 */
+		intentType?: 'payment' | 'setup' | null;
+		/** The trial length in days when the plan starts with a trial. */
+		trialDays?: number;
+	}>;
 
 	/**
 	 * Notifies the server that payment was confirmed client-side.

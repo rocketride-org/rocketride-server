@@ -43,7 +43,8 @@ node's ``field_changes`` and the top-level viewport delta lands in
 ``PipeDiff.viewport_changes``.
 
 Classes:
-    FieldChange: A single dotted-path change within a component's config/ui.
+    FieldChange: A single dotted-path change within a component's config/ui, or
+        in a top-level field of the pipeline itself.
     NodeChange: An added, removed, re-provisioned, or reconfigured component.
     EdgeChange: An added or removed directed wire between two components.
     PipeDiff: The complete semantic difference between two pipelines.
@@ -59,6 +60,7 @@ from typing import Any, Literal, Optional
 FieldChangeKind = Literal['added', 'removed', 'changed']
 NodeChangeKind = Literal['added', 'removed', 'provider', 'config']
 EdgeChangeKind = Literal['added', 'removed']
+EdgeWire = Literal['input', 'control']
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,9 @@ class FieldChange:
 
     Attributes:
         path: Dotted path to the changed value, relative to the component
-            (prefixed with ``config`` or ``ui`` so it reads as an absolute path).
+            (prefixed with ``config`` or ``ui`` so it reads as an absolute path),
+            or, for a top-level pipeline field, starting with the field's own
+            name (``schema``, ``viewport.x``, ``parameters.q``).
         kind: ``"added"`` (present only in the new pipe), ``"removed"`` (present
             only in the old pipe), or ``"changed"`` (present in both, differing).
         old: The previous value, or ``None`` for an ``"added"`` change.
@@ -134,12 +138,14 @@ class EdgeChange:
         lane: The lane label (data ``lane`` or control ``classType``).
         to_id: The destination component id (the component declaring the wire).
         kind: ``"added"`` (only in the new pipe) or ``"removed"`` (only in the old).
+        wire: ``"input"`` (data lane) or ``"control"`` (agent orchestration wire).
     """
 
     from_id: str
     lane: str
     to_id: str
     kind: EdgeChangeKind
+    wire: EdgeWire = 'input'
 
 
 @dataclass
@@ -148,7 +154,8 @@ class PipeDiff:
     The complete semantic difference between two ``.pipe`` pipelines.
 
     This is the single object handed to every reporter. It separates true
-    semantic change (nodes, edges, version) from cosmetic canvas churn
+    semantic change (nodes, edges, version, the top-level fields a run reads)
+    from cosmetic canvas churn
     (``layout_changed``), which is the entire point of ``rocketride diff``.
 
     Attributes:
@@ -166,6 +173,12 @@ class PipeDiff:
             dotted paths. Populated only when the caller passes
             ``include_layout``; empty otherwise. When non-empty it counts as a
             change, so ``--include-layout`` on a viewport-only edit exits ``1``.
+        pipeline_changes: The differences in the top-level fields a run reads
+            (the ``schema`` format marker, the entry ``source``, ``project_id``,
+            ``roots``, ``parameters`` and ``avoidMocks``), as dotted paths that
+            start with the field name (``schema``, ``parameters.q``). Always
+            computed and always counted, since each decides whether or how the
+            pipeline runs.
     """
 
     node_changes: list[NodeChange] = field(default_factory=list)
@@ -173,6 +186,7 @@ class PipeDiff:
     version_change: Optional[tuple[Any, Any]] = None
     layout_changed: bool = False
     viewport_changes: list[FieldChange] = field(default_factory=list)
+    pipeline_changes: list[FieldChange] = field(default_factory=list)
 
     @property
     def has_semantic_changes(self) -> bool:
@@ -180,12 +194,18 @@ class PipeDiff:
         Whether this diff contains any change that should gate a non-zero exit.
 
         Returns ``True`` when there are node changes, edge changes, a version
-        change, or enumerated ``viewport_changes``. Pure layout churn
-        (``layout_changed`` with nothing enumerated) does **not** count, so a
-        canvas-only move exits ``0`` unless the caller opted layout in with
-        ``include_layout``.
+        change, top-level ``pipeline_changes``, or enumerated
+        ``viewport_changes``. Pure layout churn (``layout_changed`` with nothing
+        enumerated) does **not** count, so a canvas-only move exits ``0`` unless
+        the caller opted layout in with ``include_layout``.
 
         Returns:
             ``True`` if any change that should gate the exit code is present.
         """
-        return bool(self.node_changes or self.edge_changes or self.version_change is not None or self.viewport_changes)
+        return bool(
+            self.node_changes
+            or self.edge_changes
+            or self.version_change is not None
+            or self.viewport_changes
+            or self.pipeline_changes
+        )

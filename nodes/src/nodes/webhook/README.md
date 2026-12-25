@@ -8,7 +8,7 @@ The directory provides four endpoint services that share a long-running, engine-
 
 ## Connections
 
-### Tools (`tools://`)
+### Tools (`rocketride.tools://`)
 
 | Connection | Required | Description |
 | --- | --- | --- |
@@ -44,6 +44,10 @@ Use **Webhook** when another system can send an HTTP request, **Chat** when peop
 On startup, Webhook, Chat, and Dropper publish an interface URL plus a public authorization key and private token in the monitor information. The Chat and Dropper button URLs include the public authorization key as the `auth` query parameter; Tools does not publish a user-facing URL. Treat the private token as a secret and restrict access to monitor information that contains it.
 
 ## Notes
+
+### Calling it from code
+
+To send data to a running pipeline from Python or TypeScript instead of over HTTP, use the SDK's `send()`; see [What send() returns](/quickstart/sdk-integration#what-send-returns) for the result shape and how a node failure is reported. To call the endpoint over HTTP, see the [Webhook Pipeline](/examples/webhook-pipeline) example.
 
 ### Shared server lifecycle
 

@@ -43,12 +43,15 @@ class FakeNodeWebSocket extends EventEmitter {
 	static instances: FakeNodeWebSocket[] = [];
 
 	readonly url: string;
+	/** What the transport passed to the ws constructor besides the URL. */
+	readonly options: unknown;
 	readyState = FakeNodeWebSocket.CONNECTING;
 	sent: unknown[] = [];
 
-	constructor(url: string) {
+	constructor(url: string, options?: unknown) {
 		super();
 		this.url = url;
+		this.options = options;
 		FakeNodeWebSocket.instances.push(this);
 	}
 
@@ -150,6 +153,8 @@ interface WebSocketHarness {
 	uri(label: string): string;
 	waitForAttempts(label: string, count?: number): Promise<void>;
 	attemptCount(label: string): number;
+	/** The socket of the label's latest attempt, whether or not the transport still holds it. */
+	attemptSocket(label: string): TestSocket;
 	currentSocket(transport: TransportWebSocket): TestSocket;
 	captureHandlers(socket: TestSocket): CapturedSocketHandlers;
 	open(label: string, socket: TestSocket): Promise<void>;
@@ -179,6 +184,12 @@ class NodeHarness implements WebSocketHarness {
 
 	attemptCount(label: string): number {
 		return FakeNodeWebSocket.instances.filter(({ url }) => url === this.uri(label)).length;
+	}
+
+	attemptSocket(label: string): FakeNodeWebSocket {
+		const socket = FakeNodeWebSocket.instances.filter(({ url }) => url === this.uri(label)).pop();
+		if (!socket) throw new Error(`No Node WebSocket attempt for ${label}`);
+		return socket;
 	}
 
 	currentSocket(transport: TransportWebSocket): FakeNodeWebSocket {
@@ -253,6 +264,12 @@ class BrowserHarness implements WebSocketHarness {
 
 	attemptCount(label: string): number {
 		return FakeBrowserWebSocket.instances.filter(({ url }) => url === this.uri(label)).length;
+	}
+
+	attemptSocket(label: string): FakeBrowserWebSocket {
+		const socket = FakeBrowserWebSocket.instances.filter(({ url }) => url === this.uri(label)).pop();
+		if (!socket) throw new Error(`No browser WebSocket attempt for ${label}`);
+		return socket;
 	}
 
 	currentSocket(transport: TransportWebSocket): FakeBrowserWebSocket {
@@ -559,7 +576,39 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 			'SEND: {"type":"request","seq":4,"command":"tracedBinary","arguments":{"data":"<3 bytes>","userToken":"<redacted>"}}',
 		]);
 
+		await transport.send({
+			type: 'request',
+			seq: 5,
+			command: 'rrext_validate',
+			arguments: { pipeline: { components: [{ id: 'tool_guild_1', config: { apiKeySecret: 'guild-secret-val', owner: 'o' } }] } },
+		});
+		expect(traces[2]).toContain('"apiKeySecret":"<redacted>"');
+		expect(traces[2]).not.toContain('guild-secret-val');
+		expect(String(socket.sent[socket.sent.length - 1])).toContain('"apiKeySecret":"guild-secret-val"');
+
 		redactSpy.mockRestore();
+		await transport.disconnect();
+	});
+
+	test('a message over the server limit is refused before anything is sent, naming the limit', async () => {
+		const transport = new TransportWebSocket(harness.uri('over-limit'));
+		const connected = transport.connect(CONNECT_TIMEOUT_MS);
+		await harness.waitForAttempts('over-limit');
+		const socket = harness.currentSocket(transport);
+		await harness.open('over-limit', socket);
+		await connected;
+		// A small limit stands in for the server's 250 MiB, so the case allocates nothing large
+		(transport as unknown as { _maxMessageBytes: number })._maxMessageBytes = 64;
+
+		// A binary frame (header + newline + data) and a JSON frame, each over the limit
+		await expect(transport.send({ type: 'request', seq: 1, command: 'big', arguments: { data: new Uint8Array(100) } })).rejects.toThrow(/at most 64 bytes/);
+		await expect(transport.send({ type: 'request', seq: 2, command: 'big', arguments: { text: 'x'.repeat(100) } })).rejects.toThrow(/at most 64 bytes/);
+		expect((socket as { sent: unknown[] }).sent).toEqual([]);
+
+		// The connection is still up: a message within the limit goes out on it
+		await transport.send({ type: 'request', seq: 3, command: 'ok' });
+		expect((socket as { sent: unknown[] }).sent).toHaveLength(1);
+		expect(transport.isConnected()).toBe(true);
 		await transport.disconnect();
 	});
 
@@ -642,7 +691,9 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		const transport = new TransportWebSocket(harness.uri('pre-open-timeout'));
 		const connected = outcome(transport.connect(10));
 		await harness.waitForAttempts('pre-open-timeout');
-		const socket = harness.currentSocket(transport);
+		// By its attempt, not from the transport: after the 10 ms, which a busy host can pass before this
+		// line runs, the transport has let the socket go
+		const socket = harness.attemptSocket('pre-open-timeout');
 
 		await expect(connected).resolves.toMatchObject({
 			status: 'rejected',
@@ -807,4 +858,90 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		expect(harness.listenerCount(oldSocket)).toBe(0);
 		expect(harness.listenerCount(newSocket)).toBe(0);
 	});
+});
+
+test('a refused connect to a host with two addresses names both address errors', async () => {
+	const harness = new NodeHarness();
+	await harness.start();
+	const transport = new TransportWebSocket(harness.uri('two-addresses'));
+	const connected = outcome(transport.connect(CONNECT_TIMEOUT_MS));
+	await harness.waitForAttempts('two-addresses');
+	// Node reports localhost (::1 and 127.0.0.1) as an AggregateError: an empty message and one error per address
+	const errors = [new Error('connect ECONNREFUSED ::1:9'), new Error('connect ECONNREFUSED 127.0.0.1:9')];
+	harness.error(harness.currentSocket(transport), Object.assign(new Error(''), { errors }));
+
+	await expect(connected).resolves.toMatchObject({
+		status: 'rejected',
+		error: { message: `Failed to connect to ${harness.uri('two-addresses')}: connect ECONNREFUSED ::1:9, connect ECONNREFUSED 127.0.0.1:9` },
+	});
+	await transport.disconnect();
+	await harness.cleanup();
+});
+
+test('the node socket accepts an answer as large as the server may send', async () => {
+	const harness = new NodeHarness();
+	await harness.start();
+	const transport = new TransportWebSocket(harness.uri('receive-limit'));
+	const connected = outcome(transport.connect(CONNECT_TIMEOUT_MS));
+	await harness.waitForAttempts('receive-limit');
+
+	// The ws library's own default is 100 MiB; the server sends up to its CONST_WEB_WS_MAX_SIZE, 250 MiB.
+	// perMessageDeflate is disabled to match Python (compression=None) and avoid double-compressing binary payloads.
+	expect(harness.attemptSocket('receive-limit').options).toEqual({
+		maxPayload: 250 * 1024 * 1024,
+		perMessageDeflate: false,
+	});
+
+	await transport.disconnect();
+	await connected;
+	await harness.cleanup();
+});
+
+test('a throwing onDebugProtocol callback does not drop received frames or abort sends', async () => {
+	const harness = new NodeHarness();
+	await harness.start();
+	const received: DAPMessage[] = [];
+	const debugLines: string[] = [];
+	const transport = new TransportWebSocket(harness.uri('proto-cb-throws'));
+	transport.bind({
+		onDebugProtocol: () => {
+			throw new Error('trace boom');
+		},
+		onDebugMessage: (line) => debugLines.push(line),
+		onReceive: async (message) => {
+			received.push(message);
+		},
+	});
+
+	const connected = transport.connect(CONNECT_TIMEOUT_MS);
+	await harness.waitForAttempts('proto-cb-throws');
+	const socket = harness.attemptSocket('proto-cb-throws');
+	await harness.open('proto-cb-throws', socket);
+	await connected;
+
+	const reply: DAPMessage = { type: 'response', seq: 1, request_seq: 1, command: 'rrext_ping', success: true };
+	harness.message(socket, reply);
+	for (let attempt = 0; attempt < 100 && received.length === 0; attempt += 1) {
+		await Promise.resolve();
+	}
+	expect(received).toEqual([reply]);
+	expect(debugLines.some((line) => line.includes('trace boom'))).toBe(true);
+
+	// SEND path is also isolated, even when onDebugMessage throws too
+	transport.bind({
+		onDebugProtocol: () => {
+			throw new Error('send trace boom');
+		},
+		onDebugMessage: () => {
+			throw new Error('debug boom');
+		},
+		onReceive: async (message) => {
+			received.push(message);
+		},
+	});
+	await transport.send({ type: 'request', seq: 2, command: 'rrext_ping' });
+	expect(socket.sent.length).toBeGreaterThanOrEqual(1);
+
+	await transport.disconnect();
+	await harness.cleanup();
 });

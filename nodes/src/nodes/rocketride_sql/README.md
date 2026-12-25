@@ -1,18 +1,22 @@
 # rocketride_sql
 
 A RocketRide database node for asking natural-language questions of, and writing
-structured pipeline data to, the relational database provisioned for the signed-in
-RocketRide tenant. Pick it instead of a connection-configured PostgreSQL node when
-the data belongs in that managed tenant database.
+structured pipeline data to, a RocketRide-managed relational database: your
+organization's, a team's, or your own, as its Database setting says. Pick it
+instead of a connection-configured PostgreSQL node when the data belongs in a
+managed RocketRide database.
 
 ## What it does
 
 On the questions lane, the node asks its connected LLM to produce a SQL query,
 validates a safe query with EXPLAIN, and returns the result as a table, text, or
 answer. On the answers lane, it inserts structured rows into the configured
-table. Use it for relational queries and writes against the tenant database;
-rocketride_vector is the sibling for document embeddings and rocketride_graph is
-the sibling for Cypher graph queries.
+table. Every statement goes through the node's database door (`self.database`):
+the node names only the scope it is configured with, and the server picks the
+database, holds the connection and runs the statement, so no connection string
+reaches the task. Use it for relational queries and writes against the managed
+database; rocketride_vector is the sibling for document embeddings and
+rocketride_graph is the sibling for Cypher graph queries.
 
 ## Connections
 
@@ -38,42 +42,57 @@ unless a function explicitly permits an empty object.
 | Function | Description |
 | --- | --- |
 | get_data | Converts a required natural-language question into safe SQL, executes it, and returns rows. |
-| get_schema | Returns reflected tables, columns, primary keys, and foreign keys; table is optional. |
+| get_schema | Returns the tables, columns, primary keys, and foreign keys, and the scope as database; table is optional. |
 | refresh_schema | Re-reads the schema from the database and returns it with a refreshed_at timestamp. |
 | get_sql | Converts a required question into SQL without executing it. |
-| execute | Runs required raw SQL, with optional positional params and a transaction session_id. |
-| begin | Opens a raw-SQL transaction and returns its session_id. |
-| commit | Commits the required session_id. |
-| rollback | Rolls back the required session_id. |
-| dialect | Returns {"dialect": "postgres"}. |
+| execute | Runs required raw SQL, with optional positional params; inside the pipe's transaction when one is open. |
+| begin | Opens a raw-SQL transaction on the pipe's connection; needs an open pipe. |
+| commit | Commits the pipe's transaction. |
+| rollback | Rolls back the pipe's transaction. |
+| dialect | Returns {"dialect": "postgres"}, or {"dialect": "sqlite"} on a self-hosted server without a database broker; it asks the server, so it can be refused. |
 
 get_data returns {valid, rows, sql, row_limit} for a successful query. A
 generation or execution problem returns valid: false with error, SQL, or an LLM
 answer as applicable. It defaults to 250 rows; a supplied limit is clamped to
 the shared maximum. get_schema reports an unknown requested table as an error
-value rather than throwing; it serves the snapshot the node currently holds —
-the reflection taken at start-up, replaced by each refresh_schema call — so
-refresh_schema is what sees DDL run since the last reflection. refresh_schema
-takes no arguments and returns the re-reflected schema in the same {database,
-tables} shape get_schema returns, plus a refreshed_at UTC ISO-8601 timestamp
-recording when that reflection completed. Alongside replacing that
-database-wide cache it rebuilds the configured table's cached column map from
-the same walk, which is how the next answers-lane insert picks up added or
-dropped columns instead of continuing against the start-up shape; no second
-reflection is needed. A configured table the walk did not find leaves that map
-empty, and the next insert reflects the table itself if it has come back. If the database
-refuses the reflection — a revoked grant, a lock timeout, a table dropped
-mid-walk — the call fails with Schema refresh failed: followed by the
-database's own message (for a table that disappeared mid-walk, the name of
-that table) and leaves both cached schemas exactly as they were.
+value rather than throwing. It serves the schema from the RocketRide server's
+cache, which the server keeps for 60 seconds per database and drops on a
+refresh_schema call or an execute statement that starts with CREATE, ALTER or
+DROP; a change made any other way can take up to a minute to show, and
+refresh_schema sees it at once. refresh_schema takes no arguments and returns
+the schema read again from the database, in the same {database, tables} shape
+get_schema returns, plus a refreshed_at UTC ISO-8601 timestamp recording when
+that read completed. If the database refuses the read, the call fails with
+Schema refresh failed: followed by the database's own message. The answers
+lane does not use this cache: each insert batch reads the configured table's
+columns from the database's catalog, inside the pipe's transaction when one is
+open, so a column added or dropped since is picked up by the next batch.
+
+In what get_schema and refresh_schema return, database is the scope word the
+node reaches (@org, @team, @me or @<team name>), not the name of a database.
+The node names only a scope; the server picks the database for each run and
+never tells the node its name, so there is no name for these tools to report.
+
+dialect also reaches the server: it opens the node's database door, so it
+answers only when the run may reach the scope, and fails with the server's
+sentence otherwise (a team name that does not exist, a team the caller is not
+in). It names the database actually reached: postgres on RocketRide Cloud or
+a server with a database broker, sqlite on a self-hosted server without one.
 
 get_sql returns {sql, valid: true} only for safe generated SQL; unsafe SQL
 returns {error, sql, valid: false}. execute, begin, commit, and rollback raise
-for invalid input, an unknown or expired transaction, or when direct execution
-is disabled. A successful raw execution returns {rows, affected_rows}; begin
-returns {session_id} and transaction completion returns {ok: true}. A failed
+for invalid input (the session_id argument of earlier versions included: it is
+refused rather than ignored), for begin, commit or rollback without an open
+pipe or a commit with no transaction open, or when direct execution is
+disabled. A successful raw execution returns {rows, affected_rows}; commit
+and rollback return {ok: true}, and begin returns {ok: true, nodeId}, where
+nodeId names this node, the one holding the transaction (it is left out when
+the engine gave the node no id). Send the transaction's execute, commit and
+rollback calls to that node: a call sent to no node in particular can reach
+another node of the pipeline that also has an execute tool and run there,
+outside the transaction. A failed
 execute raises "SQL execution failed:" followed by the database's own primary
-message, identically with and without a session_id. What is removed is the
+message, identically inside a transaction and outside one. What is removed is the
 tail: SQLAlchemy's [SQL: ...] / [parameters: ...] echo, PostgreSQL's LINE n:
 quotation of the statement, and its DETAIL, HINT and CONTEXT blocks. The
 primary sentence itself is passed through as PostgreSQL wrote it, so it can
@@ -83,23 +102,87 @@ reaching this tool at all requires direct execution to be enabled, and a
 caller who has it can read the same data with a SELECT. The full text stays
 in the server log.
 
-A failed statement rolls nothing back and leaves the session open; the error
-text is the same on both paths and carries no recovery advice, so the policy
-is stated in the execute tool description instead. Recovery is the client's:
-issue rollback to discard the transaction, or rollback to savepoint <name> to
-undo only the failed portion and continue. PostgreSQL aborts the whole
-transaction on any failure, so every later statement on that session fails
-until one of those runs, and a commit is refused rather than allowed to
-degrade into a silent rollback. The idle reaper is the backstop for a session
-abandoned instead.
+The node holds no connection at all: the RocketRide server runs every
+statement on a connection of the pipe's own, which the server holds (PgBouncer
+pools in front of the cloud database). Outside a transaction two statements
+may run on different server connections, so a plain SET, a temporary table or
+a session advisory lock does not carry from one call to the next; SET LOCAL
+inside a transaction does. An open transaction holds one server connection for
+its whole life. Each pipe's connection is opened by the pipe's first call that
+needs the database, and closed when the pipe ends — closed by the
+client, cancelled, failed, or reaped after 60 seconds with no call, whether or
+not its client is still connected (a call still running is not reaped, and
+each call starts the 60 seconds again), so keep a transaction's calls
+together. A transaction is plain tool calls on one open pipe: open a pipe,
+send begin, execute as often as needed, then commit or rollback, and close the
+pipe; any number of such cycles may run on one pipe. begin takes the
+transaction's mode: `isolation` (`read committed`, the default; `repeatable
+read`; `serializable`; `read uncommitted` runs as read committed),
+`readOnly` and `deferrable` (a serializable read-only transaction that waits
+for a snapshot that can never fail), each optional; `SET TRANSACTION
+ISOLATION LEVEL ...` (or `READ ONLY`, `DEFERRABLE`) sent with execute as the
+transaction's first statement, and `BEGIN ISOLATION LEVEL ...`, do the same.
+After the first statement only `SET TRANSACTION READ ONLY` is taken; any
+other mode is refused in PostgreSQL's words ("must be called before any
+query") and the transaction stays as it was. A serializable or repeatable
+read transaction may fail with SQLSTATE 40001 (could not serialize access),
+answered with that code and PostgreSQL's own sentence: roll it back and run
+it again. On SQLite every transaction is serializable, so any isolation is
+taken; readOnly and deferrable are refused there. A pipe that ends with a
+transaction open has it rolled back. A tool call that names no pipe runs as
+one committed unit on a connection of its own. While a transaction is open on
+a pipe, the insert lanes run inside it on that pipe and see its uncommitted
+writes: an insert batch runs in a savepoint released when the whole batch
+succeeds and rolled back to when it fails. A generated query is refused while a
+transaction is open: get_data, get_sql and the questions lane answer that a
+generated query cannot run inside a transaction, before the LLM is asked and
+before anything reaches the database. Run the SQL directly with execute, or
+commit or roll back first; after that, generated queries run as usual.
+
+On RocketRide Cloud the pooler runs in transaction mode. Outside a transaction,
+two statements of one pipe can run on different server connections, so session
+state (a plain SET, a temporary table, a session advisory lock) does not carry
+from one statement to the next; put such statements inside begin and commit.
+The server also resets and clears the session at the start of each call and
+transaction (see the limitations below), so nothing one call left reaches
+another. The
+hosted pooler should also run `server_reset_query_always = 1` with
+`server_reset_query = DISCARD ALL`, as defence in depth.
+An open transaction holds one of the database's few server connections for its
+whole life, so keep transactions short. The server sets no count of open
+transactions of its own: a transaction that finds the database's server
+connections taken waits in the pooler (60 seconds on RocketRide Cloud). Two
+idle limits end a transaction left open, and the shorter one is the pipe's: a
+pipe with no call for 60 seconds is reclaimed and its transaction rolled back
+(see the limitations below), whether or not its client is still connected.
+The door's own sweep closes a database connection that has had no call for 600
+seconds; it matters only for a connection no pipe reclaim reached first.
+
+A failed statement rolls nothing back and leaves the transaction open; the
+error text is the same inside a transaction and outside one and carries no
+recovery advice, so the policy is stated in the execute tool description
+instead. Recovery is the client's: issue rollback to discard the transaction,
+or rollback to savepoint <name> to undo only the failed portion and continue.
+A statement PostgreSQL refuses aborts the whole transaction, so every later
+statement in it fails until one of those runs, and a commit is refused rather
+than allowed to degrade into a silent rollback. That refusal carries no
+TRANSACTION_NOT_COMMITTED code: the failed statement was sent in the
+transaction, and the code is sent only when nothing was. An execute whose result
+exceeds the execution-row maximum (25,000 rows by default) is different: the
+node refuses the result after PostgreSQL has run the statement, so the
+transaction is not aborted, and a later commit keeps what that statement
+wrote (an INSERT ... RETURNING, for example). To discard it, send rollback
+before the commit, or rollback to savepoint <name> for a savepoint taken
+before it. The pipe's end is the backstop for a transaction abandoned instead.
 
 ## Configuration
 
-There is one built-in profile and no connection panel. RocketRide provisions a
-per-tenant database for its managed database nodes, and this node resolves it
-from the signed-in RocketRide identity instead of a host, user, password, or
-database name you enter. Configure the table and the context supplied to the
-LLM; leave direct execution disabled unless a trusted caller needs it.
+There is one built-in profile and no connection panel. The node names only a
+scope (the Database setting below); the RocketRide server decides which
+database that is for each run and runs every statement there, so no host,
+user, password, database name or connection string ever reaches the pipeline.
+Configure the table and the context supplied to the LLM; leave direct
+execution disabled unless a trusted caller needs it.
 
 ### Table name and database description
 
@@ -116,8 +199,8 @@ as NULL as given. A primary key PostgreSQL is
 not known to generate, and that a row omits, is left out of the statement too
 rather than refused, and PostgreSQL decides.
 
-The reason: whether the database generates a key is read from reflected
-metadata, which does not describe triggers. A uuid or CHAR(36) primary key
+The reason: whether the database generates a key is read from the database's
+catalog, which does not describe triggers. A uuid or CHAR(36) primary key
 populated by a BEFORE INSERT trigger reflects as a key with no default, so
 refusing the row meant the trigger never ran; omitting the column is what lets
 it run, and binding NULL is not the alternative: a BEFORE INSERT trigger fires
@@ -129,9 +212,7 @@ refuses the row and every row of the batch is rolled back; the failure is
 raised as Insert into "<table>" failed: followed by the database's own primary
 message, with the statement echo stripped. On the answers lane that error is
 logged rather than returned to the caller, so check the server log when a batch
-does not land. SQLAlchemy emits a Python SAWarning (once per column per process
-under the default filter) for a statement that leaves a primary key unbound;
-that is expected here.
+does not land.
 
 Database description is empty by default and is included as context when the
 node asks the LLM to write SQL. Change it when the database or table
@@ -156,62 +237,293 @@ executing input. It does not change the questions lane, which only ever runs
 LLM-generated, safety-checked SELECT statements, in a read-only transaction
 with a 60-second statement timeout.
 
-### Database
+Max execute rows caps what one execute call returns: 25,000 rows by default,
+and at most 25,000. A result with more rows fails rather than being cut. Lower
+it to keep a trusted caller's raw queries small.
 
-Database picks which RocketRide cloud database the node uses. It defaults to
-Organization, so existing pipelines keep using the database they already had.
+### Database scope
 
-- **Organization**: the database shared by everyone in the organization the
-  pipeline runs in. Data from before this choice existed lives here.
-- **Team**: the database of the run's team. A run from the builder uses your
-  current dev team and needs run rights (task.control) on it; a deployed
-  pipeline uses the team it is billed to.
-- **Personal**: your own database in this organization. It works only when you
-  are the person running the pipeline: builder runs, store apps you run, and
-  pipelines you deploy for yourself (@me). A pipeline deployed for a team has
-  no person behind it, so it fails at start with an error that says so.
-  Organization admins can reach members' personal databases, and that access
-  is logged.
+Database picks whose RocketRide cloud database the node uses, by a scope word.
+It defaults to @org. The word is resolved for whoever makes the request, not
+for the pipeline: a pipeline another person runs reaches that person's scope
+(their @me, their @team), and a run with no caller resolves it on the rung it
+runs on. @org reaches the organization's database, as the default always did;
+@team and @me reach the caller's team and the caller's own database, so data
+that every caller must share belongs in @org or a named team.
+
+- **@org** (the default): the database shared by everyone in the organization
+  the run is in. Data from before this setting changed lives here.
+- **@team**: your default team's database (the first team in your team order).
+  On a team deployment run with no caller, that team's; an organization
+  deployment has no team, and the node refuses with a sentence that says so.
+- **@me**: your own database in this organization. On a team or organization
+  deployment run with no caller there is no person, and the node refuses.
+- **@<team name>**: a team of the organization you are a member of, by its name
+  in any case (for example @Development). Membership is checked at each run.
+- **=team/<team id>**: a team of your organization by its id: your own team, or
+  another as that team's admin or an organization admin. A person's own run with
+  no caller (a schedule, a listener, a scan) may name a team that person is a
+  member of (any team of the organization for an organization admin), checked
+  live each time the database is opened. A team deployment may name only its
+  own team, and an organization deployment names no team (use @org).
+
+An empty scope is read as @org, the organization's database, as older pipelines
+meant it.
+
+The server resolves the word for every run from its own records, never from the
+pipeline: whose request it is, and which rung it runs on. Nothing reaches
+across organizations. A pipeline exposed through a public link (a chat,
+dropper, webhook, Discord or Telegram source) resolves each visitor's request
+in the visitor's own organization; with a key scoped to its endpoints the key's
+owner is the caller.
 
 Each choice is a separate database. Switching does not move or copy data, and
-a database you have not used yet is created empty on the first run that needs
-it. Tables created in one database are not visible from the others.
+a database you have not used yet is created empty on the first call that needs
+it. Tables created in one database are not visible from the others. One
+database per scope backs all three managed database nodes: this node sees every
+table in it, including the tables rocketride_vector keeps its collections in,
+and rocketride_graph's graphs are Apache AGE graphs in the same database.
 
-A pipeline exposed through a public link (a chat, dropper, webhook, Discord or
-Telegram source) runs as you, so visitors' requests use your team or personal
-database, not their own.
-
-Access is checked when the run starts. If the run may not use the chosen
-database, it does not start, and the error says which database and why. A
-self-hosted engine supports only Organization; Team and Personal fail at start
-because they need RocketRide cloud. Access is approved for the whole run, not
-each node: every node in a run can reach every database the run was approved
-for.
+The server checks access when the node first reaches the database in a run, not
+when the run starts: a scope that resolves to nothing (no default team, a team
+name that does not exist, a team you are not in) fails that call with a
+sentence that names which. Saving or validating the pipeline does not check the
+scope.
 
 ## Limitations
 
-This node is marked noremote and depends on a signed-in RocketRide identity to
-resolve the per-tenant DSN. It cannot start where that cloud identity is not
-available; DSN resolution is deliberately not replaced by host or credential
-fields. On a server without a RocketRide cloud database (for example, a local
-or self-hosted engine with no database broker) the task fails at start with a
-message that says so; use a connection-configured node such as db_postgres
-there. On RocketRide Cloud, missing broker configuration is a server
-configuration error: contact the server operator to restore it and retry.
-LLM-generated queries are limited to the safe SQL path, while raw SQL
-is unavailable until direct execution is explicitly enabled.
+The node reaches its database only through the RocketRide server it runs on.
+On a self-hosted server without a database broker each scope is a SQLite file
+the server keeps for its owner, so the dialect tool answers sqlite there and
+the node writes SQL for SQLite; with a broker configured it is PostgreSQL, as
+on RocketRide Cloud. A server whose store is a bucket (`s3://` or `azure://`)
+refuses the database without a broker, because the SQLite files need a local
+disk. With `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` set, a self-hosted server
+provisions PostgreSQL databases as RocketRide Cloud does. The server counts no
+open transactions of its own; the database's pooler bounds how many server
+connections, and so how many open transactions, a database has at once.
+LLM-generated queries are limited to the safe SQL path, while raw SQL is
+unavailable until direct execution is explicitly enabled.
+
+The database is reached through the server's database door, which bounds what
+one call may do. These differ from the node before the doors:
+
+- **One statement per call.** execute runs one statement; text holding a second
+  is refused, naming the rule.
+- **A transaction ends 60 seconds after its pipe's last call.** It belongs to
+  the pipe that sent begin, and the server reclaims a pipe that has had no call
+  for 60 seconds (a call still running keeps it), rolling the transaction back.
+  There is no setting for it. Before the doors a transaction was held apart
+  from any pipe, by its session id, until it had been idle 300 seconds by
+  default, and the undeclared `tx_idle_timeout` and `tx_max_sessions` keys
+  changed that and the number of sessions; a pipeline that still sets them
+  is refused at validate, start and publish, naming each: remove them.
+- **Statements the door refuses**, in words that name the rule: `COMMIT`
+  or `ROLLBACK` with an option (`AND CHAIN`), `BEGIN IMMEDIATE` and `PREPARE
+  TRANSACTION`, `SET` or `RESET` of a setting that bounds the door (the statement timeout among them), `SET ROLE` and `SET SESSION
+  AUTHORIZATION`, `DISCARD`, session-level advisory locks (`pg_advisory_lock`
+  and its forms; the transaction-level `pg_advisory_xact_lock` stays allowed),
+  `dblink` and the other calls that reach outside the database, and `EXECUTE`
+  of a prepared statement (also behind `EXPLAIN` and as `CREATE TABLE ... AS
+  EXECUTE`). On the read path also `CALL` and `DO`.
+- **A transaction sent as SQL needs an open pipe too.** On one, `BEGIN` (with
+  or without PostgreSQL's modes), `COMMIT` and `ROLLBACK` sent with execute do
+  what the begin, commit and rollback tools do. In a call with no open pipe
+  the node refuses them as it refuses the tools: the transaction would end
+  with the call.
+- **30 seconds per call at most**, a write through execute included, whatever
+  the node's own setting (the 300 seconds the node sends with execute is cut to
+  it), and **16 MiB per result**: the reply the node receives, its JSON. A
+  result past it, or past 25,000 rows, is refused, never cut; ask for fewer
+  rows or fewer columns.
+- **A cursor declared NO SCROLL is never rewound.** On a PostgreSQL server
+  before 15, FETCH FIRST or FETCH ABSOLUTE back to or before where such a
+  cursor stands is refused with PostgreSQL 15's own words, "cursor can only
+  scan forward", as PostgreSQL 15 and later refuse it; nothing is sent, and the
+  transaction is untouched.
+- **LISTEN/NOTIFY:** notifications are not delivered to the node (no node ever
+  read them on develop); NOTIFY still sends.
+- **A transaction's mode is begin's.** `SET TRANSACTION` is taken only as
+  the first statement of the transaction begin opened (or name `isolation`,
+  `readOnly`, `deferrable` in begin); `SET` of `transaction_isolation` stays
+  refused. `SET LOCAL lock_timeout` is the node's own again (see Session
+  settings the door pins).
+- **Session state lives for one unit or transaction.** A temporary table, a
+  cursor declared `WITH HOLD`, a prepared statement, a `LISTEN`, what
+  `currval()` and `lastval()` read, and a plain (session-level) `SET` such as
+  `SET search_path`, `SET TimeZone` or `SET application_name`
+  (each set back to the door's own value) live for the one call that made them,
+  or, inside begin and commit, until that transaction ends; within it they
+  work as before (a held cursor is FETCHed, a temporary table read, the
+  search_path used). At the start of every call and transaction the server
+  returns the session's settings to the role's and database's defaults
+  (`RESET SESSION AUTHORIZATION`, `RESET ROLE`, `RESET ALL`) and clears its
+  objects (`CLOSE ALL`, `DEALLOCATE ALL`, `UNLISTEN *`,
+  `pg_advisory_unlock_all()`, `DISCARD TEMP`, `DISCARD SEQUENCES`), commits
+  that reset and clear before the call's or transaction's own statements
+  begin (in the same round trip), and clears the objects again before a
+  commit, so a later call never sees what another call left: a call that
+  fails or is rolled back does not bring any of it back, and no statement
+  sees, in `pg_listening_channels()`, a channel an earlier call LISTENed to
+  (`UNLISTEN *` takes effect only when a transaction commits, which is why
+  the clear is committed first). This is the same on a direct connection
+  and behind a pooler in transaction mode (the round trip keeps the server
+  connection), so a pipe behaves the same when a pooler is added. On develop
+  the node's own connection kept all of it for the node's life; the change
+  is intended. One limit remains:
+  - After `RESET ALL`, the settings a pooler tracks for the connection
+    (`client_encoding`, `DateStyle`, `TimeZone`, `standard_conforming_strings`,
+    `application_name`, `IntervalStyle`) are set back to the values the
+    server's own client holds. A value holding a quote, a backslash or `%` is
+    not set back and stays at the role's default: in practice only a
+    `TimeZone` written in the POSIX form (`<+05>-05`) or an `application_name`
+    with such a character. This is safe: everything the door depends on
+    (`DateStyle`, `IntervalStyle`, `standard_conforming_strings`,
+    `client_encoding` among it) is pinned again for every call, and the only
+    effect is that the server's own name or time zone for that connection is
+    the role's default.
+- **The scope follows the caller** (see Database scope).
+- **COPY through the client is not available.** `COPY ... TO STDOUT` and
+  `COPY ... FROM STDIN` are refused before they are sent, in every spelling.
+  No node ever ran them: the driver (psycopg2) refuses both on execute, on
+  develop too, but only once the server has started the COPY. Refusing them
+  first leaves no backend mid-COPY. When the driver changes (psycopg 3), turning
+  them on is a decision, not an accident. COPY to or from a server file or a
+  `PROGRAM` is left to the database's own permissions: a file needs
+  `pg_read_server_files` / `pg_write_server_files` and a program
+  `pg_execute_server_program`, which a tenant's role on RocketRide Cloud does
+  not have. COPY to or from a `PROGRAM` or a server file stays allowed: it is
+  the database role's own privilege (`pg_execute_server_program`,
+  `pg_read_server_files`, `pg_write_server_files`), which a self-hosted owner's
+  own role may hold, as on develop.
+- **Every call states its own transaction.** Each call and transaction runs
+  READ COMMITTED and NOT DEFERRABLE (or the modes begin names), read-write or
+  read-only as it is, whatever the session's defaults; `SET` of
+  `default_transaction_isolation`, `default_transaction_deferrable`,
+  `default_transaction_read_only` or `transaction_timeout` is refused, as the
+  door's other bounds are. So is `idle_session_timeout`: set as a role's
+  default, it ended every later session of the tenant before its first
+  statement.
+- **The tenant's account is the database owner's.** `ALTER ROLE`, `ALTER USER`,
+  `ALTER GROUP` and `ALTER DATABASE` in every form (`SET`, `RESET`, `PASSWORD`,
+  `CONNECTION LIMIT`, `VALID UNTIL`, `RENAME`, `OWNER TO`, `WITH ...`), and
+  `DROP OWNED` and `REASSIGN OWNED`, are refused: each "changes the tenant's
+  account for every later session; the database's owner does that, not a
+  node". `ALTER USER MAPPING FOR ...` (a foreign server's mapping, not the
+  account) is not one of them: a role's defaults and password belong to every
+  caller of the database, not to one node. Grants on the tenant's own tables (`GRANT` and
+  `REVOKE` of object privileges, `ALTER DEFAULT PRIVILEGES` for its own
+  objects) stay the node's. The tenant's role cannot run the rest of the
+  family at all (creating or dropping roles, granting a role's membership,
+  `ALTER SYSTEM`, `DROP DATABASE`, `COMMENT ON ROLE` or `DATABASE`, `SECURITY
+  LABEL`), so the database refuses them itself. `DO`, `CREATE FUNCTION` and
+  `CREATE PROCEDURE` are not available on RocketRide-hosted databases (below),
+  so no body the door cannot read runs them.
+- **The server's memory settings are the server's.** The database is a shared
+  server, so `SET`, `SET LOCAL` or `set_config` of `work_mem`,
+  `hash_mem_multiplier`, `maintenance_work_mem`, `temp_buffers` or
+  `logical_decoding_work_mem` is refused in words: every call runs at the
+  database's default. So is a function's or procedure's own `SET` clause of
+  one (`CREATE FUNCTION ... SET work_mem = '1GB'`, `ALTER FUNCTION ... SET
+  work_mem ...`), and an aggregate (or operator) built over `set_config`
+  (`CREATE AGGREGATE ... (SFUNC = set_config, ...)`, the name quoted or not),
+  an `UPDATE` of `pg_settings` and anything made over it. `DO`, `CREATE
+  FUNCTION` and `CREATE PROCEDURE` are not available on RocketRide-hosted
+  databases. Before every statement it sends, the door puts these settings
+  back to the database's default. A database you connect to yourself
+  (`db_postgres`) keeps them free.
+- **An object is no bound value.** A parameter that is an object (a dict), or
+  holds one in a list, is refused naming its placeholder, as the driver
+  refused it on develop: send it as JSON text, `$1::jsonb`. A list may nest at
+  most 6 levels (PostgreSQL's array dimensions); a deeper one is refused in
+  words before anything is sent.
+- **A large bound list costs its own call its own time.** A parameter that is
+  a list of 10,000 elements or more is written into the statement by the door
+  itself, in pieces, byte for byte as the driver would write it, so other
+  calls on the server keep running while it is written. Nothing is refused for
+  its size: a frame-sized list takes its call tens of seconds, within the
+  call's deadline. PostgreSQL has a limit of its own on one array, about 1 GiB,
+  which the database enforces whatever the door does.
+
+Each is stated here so a pipeline that relied on the old behaviour knows what
+changed.
 
 ## Notes
 
 ### Query paths
 
-The node inherits PostgreSQL schema reflection and its structured query surface.
+The node inherits the shared database node's structured query surface; the
+server reflects the schema and caches it for a minute, and refresh_schema reads
+it again.
 The questions lane does not dispatch on Question.type: every question takes the
 same translate-then-execute path, so there is no dialect or raw-SQL branch on
 the lane. The dialect and execute tool functions are how those are reached.
 With direct execution disabled, execute fails the call rather than running;
 when enabled, raw SELECT results are bounded by the shared execution-row
 maximum, while writes report affected_rows.
+
+### Session settings the door pins
+
+A database role can carry default settings (`ALTER ROLE ... SET ...`), and
+every session of that role inherits them, other callers' included. So at the
+start of every transaction the door runs on PostgreSQL it pins, with
+`SET LOCAL`, each setting that changes how it reads what the server sends:
+`standard_conforming_strings = on`, `client_encoding = 'UTF8'`,
+`IntervalStyle = 'postgres'` (under `sql_standard` an interval of
+`-1 day 02:03:04` was read as plus one day), `DateStyle = 'ISO, MDY'`,
+`bytea_output = 'hex'` and `extra_float_digits = 1`. A statement of the
+node's cannot SET or RESET any of them. A transaction the door means to write
+in (an `execute` of its own, or one the node began) starts with
+`transaction_read_only = off`, whatever the role's default; the door's reads
+run read-only. Its time bounds (`statement_timeout`,
+`idle_in_transaction_session_timeout`, the client check) are set in the same
+batch.
+
+These stay the node's own, deliberately: `TimeZone` (a timestamp with time
+zone keeps the offset the server wrote, so the instant is the same in any
+zone), `search_path` (every name in the door's own SQL is schema-qualified),
+`row_security` (a rule of the node's own data) and `lock_timeout` (the
+node's own wait: `SET LOCAL lock_timeout = '2s'` inside a transaction makes a
+lock wait past it fail with SQLSTATE 55P03, lock_not_available, as on
+develop; no wait outlasts the call's own timeout, which the door sets before
+every statement, so a lock_timeout longer than the time left ends as that
+timeout instead).
+
+### Limits on the server
+
+Every statement goes through the RocketRide server, which holds each one to
+fixed limits. None of them is a setting, of the node or of the server:
+
+- **16 MiB a reply, and 16 MiB a request.** A result larger than that is
+  refused in words, never cut and never shrunk to fit: ask for fewer rows at
+  once, or read a large value in parts. A batch of inserted rows larger than
+  one request is written in several statements, inside one transaction, so
+  the batch is written whole or not at all; one row larger than a request is
+  refused.
+- **25,000 rows a result.**
+- **30 seconds an operation.** A shorter timeout of the node is honoured; a
+  longer one runs as 30 seconds.
+- **96 open door connections for one request** (one run's call into the
+  pipeline), across the database, vector and graph nodes together, and 6 for
+  one door object of a node. One past either is refused, naming the limit.
+- **600 seconds idle.** A connection with no call for that long is closed,
+  and a transaction left open on it is rolled back.
+
+Nothing waits for room and nothing is answered "try again": a request that
+does not fit a limit is refused at once, with a sentence naming the limit.
+The server keeps no shared memory budget for door results, so there is
+nothing for an operator to size. Builds before the doors moved onto the
+task's own connection read `RR_DOORS_MEMORY_BYTES`, `RR_DOORS_ORG_SHARE`,
+`RR_DOORS_POOL_WAIT` and `RR_DOORS_MAX_TRANSACTIONS`; nothing reads them now,
+and a server that still sets them starts as if they were unset.
+
+On a self-hosted server without a database broker, where each scope is a
+SQLite file, SQLite itself builds no single value larger than 64 MiB; what
+the node receives is still held to the 16 MiB reply.
+
+A json or jsonb value holding a whole number of more than 4,300 digits fails
+the node's own reading of the reply (Python's limit on the digits of an
+integer), as it failed before the doors.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- Generated by nodes:docs-generate. Do not edit by hand. -->

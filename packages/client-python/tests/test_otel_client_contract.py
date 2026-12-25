@@ -113,7 +113,45 @@ def offline_client(**kwargs) -> RocketRideClient:
 
     client.call = fake_call
     client.is_connected = lambda: True
+    # As after the bridge's connect: the server accepted the login, so monitor requests go out (a client that
+    # is connected but not logged in sends none)
+    client._authenticated = True
+    client._monitor_session_live = True
     return client
+
+
+@pytest.mark.asyncio
+async def test_the_connect_the_bridge_uses_lets_its_monitor_subscription_go_out():
+    """
+    The bridge connects with ``client.connect()`` (attach, then login), at startup and on every reconnect.
+
+    The login's answer is what lets monitor requests go out; without it the bridge's add_monitor would only
+    record locally, and the bridge would see no events. Only the socket is stubbed: connect, login and the
+    event mixin's on_connected run for real.
+    """
+    client = RocketRideClient(uri='http://localhost:5565', auth='TESTKEY')
+    sent = []
+
+    async def attach(timeout=None):
+        return None
+
+    async def request(message, timeout=None):
+        return {'success': True, 'body': {}}
+
+    async def fake_call(command, **kwargs):
+        sent.append((command, kwargs))
+        return {}
+
+    client.attach = attach
+    client.is_attached = lambda: True
+    client.request = request
+    client.call = fake_call
+    client.is_connected = lambda: True
+    assert client._monitor_session_live is False
+    await client.connect()
+    assert client._monitor_session_live is True
+    await client.add_monitor(dict(MONITOR_KEY), list(MONITOR_TYPES))
+    assert [command for command, _ in sent] == ['rrext_monitor']
 
 
 def event_envelope(event: str, body: dict, seq: int = 0) -> dict:
@@ -236,6 +274,7 @@ class TestPrivateEventHookContract:
 class TestBridgeAgainstRealClient:
     """End to end with only the socket faked: real client, real SDK dispatch."""
 
+    @pytest.mark.full
     async def test_events_reach_the_mappers_through_the_real_sdk_dispatch(self):
         client = offline_client()
         task, stop_event, mapper, metrics = await _bridge_session(client)
@@ -244,7 +283,7 @@ class TestBridgeAgainstRealClient:
         # through a fake's hand-rolled emit().
         await client.on_event(event_envelope('apaevt_flow', {'id': 0, 'op': 'begin'}, seq=1))
         await client.on_event(event_envelope('apaevt_task', {'action': 'running'}, seq=2))
-        await client.on_event(event_envelope('apaevt_sse', {'pipe_id': 0, 'type': 'thinking'}, seq=3))
+        await client.on_event(event_envelope('apaevt_sse', {'pipeId': 0, 'type': 'thinking'}, seq=3))
         await client.on_event(event_envelope('apaevt_status_update', {'state': 3}, seq=4))
         # An event the bridge does not consume must not reach either mapper.
         await client.on_event(event_envelope('apaevt_status_upload', {'action': 'write'}, seq=5))
@@ -256,6 +295,7 @@ class TestBridgeAgainstRealClient:
         assert metrics.statuses == [{'state': 3}]
         assert mapper.closed is True
 
+    @pytest.mark.full
     async def test_hook_is_restored_on_the_real_client_after_shutdown(self):
         """A bridge run must leave the real client's hook exactly as it found it."""
         client = offline_client()
@@ -268,6 +308,7 @@ class TestBridgeAgainstRealClient:
         assert await task == 0
         assert vars(client)[CLIENT_EVENT_HOOK] is None
 
+    @pytest.mark.full
     async def test_wildcard_subscription_as_the_real_sdk_encodes_it(self):
         """The documented ingester scope, asserted at the DAP-command level."""
         client = offline_client()
@@ -278,15 +319,17 @@ class TestBridgeAgainstRealClient:
         monitor_calls = [kwargs for command, kwargs in client.calls if command == 'rrext_monitor']
         assert len(monitor_calls) == 1
         assert monitor_calls[0]['token'] == MONITOR_KEY['token'] == '*'
-        assert monitor_calls[0]['types'] == list(MONITOR_TYPES)
+        expected_types = [t.lower() for t in MONITOR_TYPES]
+        assert monitor_calls[0]['types'] == expected_types
 
         # The bridge subscribes exactly once and leans on the SDK to replay the
         # subscription after a reconnect. That replay reads _monitor_keys, so
         # the entry has to survive the call — assert it rather than trusting it.
         assert client._monitor_keys, 'the SDK kept no monitor entry to replay on reconnect'
         recorded = next(iter(client._monitor_keys.values()))
-        assert sorted(recorded) == sorted(MONITOR_TYPES)
+        assert sorted(recorded) == sorted(expected_types)
 
+    @pytest.mark.full
     async def test_fixture_replay_exports_real_spans_and_metrics(self):
         """
         The recorded wire fixture, driven through every real layer.
@@ -351,6 +394,7 @@ class TestLiveOtlpCollector:
     completes without raising after real spans have been handed to it.
     """
 
+    @pytest.mark.full
     async def test_fixture_replay_flushes_to_the_configured_collector(self):
         from rocketride.otelbridge.setup import build_providers
 

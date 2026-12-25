@@ -83,10 +83,12 @@ public final class TikaApi {
 	public static final String MIME_TYPE_VIDEO = "video/";
 	public static final String MIME_TYPE_EMAIL = "message/rfc822";
 
-	// The native input stream can only rewind within an 8 MB buffer
-	// (NativeInputStream). Larger inputs are spooled to a temp file so type
-	// detection and parsing can seek freely (e.g. archives read to their end).
-	private static final long NATIVE_STREAM_REWIND_LIMIT = 8L * 1024 * 1024;
+	// The native input stream can only rewind within its in-memory window
+	// (NativeInputStream.REWIND_LIMIT, 8 MiB held in 256 KiB chunks). Larger
+	// inputs are spooled to a temp file so type detection and parsing can seek
+	// freely (e.g. archives read to their end). Kept in lockstep with
+	// NativeInputStream.REWIND_LIMIT.
+	static final long NATIVE_STREAM_REWIND_LIMIT = NativeInputStream.REWIND_LIMIT;
 
 
 	/**
@@ -405,6 +407,38 @@ public final class TikaApi {
 	}
 
 	/**
+	 * The parser every document is parsed with: Tika's auto-detecting parser over
+	 * the shared configuration, with our email parser in place of Tika's.
+	 *
+	 * Built once and shared. It was built for every document: a new
+	 * AutoDetectParser, its map of every media type to its parser read out,
+	 * the email entry replaced and the map set back. Nothing in it is a
+	 * document's own (a parse keeps its state in the ParseContext and the
+	 * handler it is given), so one serves every thread.
+	 *
+	 * @return the shared parser
+	 */
+	private static AutoDetectParser documentParser() {
+		AutoDetectParser parser = sharedParser;
+		if (parser == null) {
+			synchronized (TikaApi.class) {
+				parser = sharedParser;
+				if (parser == null) {
+					parser = new AutoDetectParser(tikaConfig);
+					Map<MediaType, Parser> parsers = parser.getParsers(new ParseContext());
+					parsers.put(MediaType.parse(MIME_TYPE_EMAIL), new CustomRFC822Parser());
+					parser.setParsers(parsers);
+					sharedParser = parser;
+				}
+			}
+		}
+		return parser;
+	}
+
+	// volatile: published once it is whole (documentParser)
+	private static volatile AutoDetectParser sharedParser;
+
+	/**
 	 * If this is not called, the JVM will refuse to exit
 	 */
 	public static void deinit() {
@@ -507,7 +541,7 @@ public final class TikaApi {
 			Metadata metadata, long flags, boolean printTables) throws Exception {
 		// If we're only extracting metadata, dump any extracted text
 		BodyContentHandler handler = new BodyContentHandler(writer);
-		AutoDetectParser parser = new AutoDetectParser(tikaConfig);
+		AutoDetectParser parser = documentParser();
 		logger.log(Level.INFO, "The flags value is : " + flags);
 
 		// Set Awt headless mode for the Mac
@@ -517,6 +551,7 @@ public final class TikaApi {
 			System.setProperty("java.awt.headless","true");
 		}
 		
+		Exception parseFailure = null;
 		try {
 			// Inputs larger than the native rewind buffer must be spooled to a temp
 			// file first, so type detection and parsing can seek back over the whole
@@ -534,12 +569,8 @@ public final class TikaApi {
 			String mimeType = mediaType.toString();
 
 			// Configure the parse context, sets the OCR configuration and encoding detectors
+			// (the email parser is already replaced with ours: documentParser)
 			ParseContext context = new ParseContext();
-
-			// Replace email parser with our custom parser
-			Map<MediaType, Parser> parsers = parser.getParsers(context);
-			parsers.put(MediaType.parse(MIME_TYPE_EMAIL), new CustomRFC822Parser());
-			parser.setParsers(parsers);
 
 			// Wrap the handler in our filter to exclude non-printable characters
 			StructureContentHandler filter = new StructureContentHandler(handler, metadata);
@@ -648,9 +679,19 @@ public final class TikaApi {
 			} else {
 				e.printStackTrace();
 			}
+			parseFailure = e;
+			throw e;
 		} finally {
-			// Close the input stream
-			stream.close();
+			// Close the input stream without masking a parse exception
+			try {
+				stream.close();
+			} catch (Exception closeEx) {
+				if (parseFailure != null) {
+					parseFailure.addSuppressed(closeEx);
+				} else {
+					throw closeEx;
+				}
+			}
 		}
 
 		return true;
@@ -669,9 +710,13 @@ public final class TikaApi {
 	 */
 	private static boolean extractTextForNative(TikaInputStream stream, String extractPath, Metadata metadata,
 			long flags, long nativeHandle) throws Exception {
+		NativeWriter writer = new NativeWriter(nativeHandle);
 		try {
-			return extractInformation(nativeHandle, stream, extractPath, new NativeWriter(nativeHandle), metadata, flags, false);
+			return extractInformation(nativeHandle, stream, extractPath, writer, metadata, flags, false);
 		} finally {
+			// The document is done: the writer's buffer goes back for this
+			// thread's next document (nothing more is written through it)
+			writer.release();
 			onDocumentParsed(nativeHandle, metadata);
 		}
 	}
@@ -700,15 +745,21 @@ public final class TikaApi {
 	 * @param extractPath  The actual pathname to extract from - this doesn't have
 	 *                     to be real, but the file extension is passed to assist
 	 *                     tika in recognizing the file
+	 * @param contentType  The content type the object was declared with,
+	 *                     parameters included (text/plain; charset=UTF-8); empty
+	 *                     or null for none
 	 * @param length       The overall length of the stream (if unknown, set to 0)
 	 * @param flags        The entry flags (apLib/entry.hpp) plus the SKIP_* media bits
 	 * @param nativeHandle The handle to the context in the native interface
 	 * @throws Exception
 	 */
-	public static boolean extractTextFromStream(InputStream stream, String extractPath, long length, long flags,
-			long nativeHandle) throws Exception {
+	public static boolean extractTextFromStream(InputStream stream, String extractPath, String contentType,
+			long length, long flags, long nativeHandle) throws Exception {
 		logger.log(Level.INFO, "Extracting text to native from stream: " + extractPath);
 		Metadata metadata = new Metadata();
+
+		// The declared content type is tika's hint for the type and the charset
+		declareContentType(metadata, contentType);
 
 		// Set the metadata properties normally set by TikaInputStream.get variants
 		if (!extractPath.isEmpty()) {
@@ -726,6 +777,47 @@ public final class TikaApi {
 
 		TikaInputStream ts = TikaInputStream.get(stream);
 		return extractTextForNative(ts, extractPath, metadata, flags, nativeHandle);
+	}
+
+	/**
+	 * Set the content type an object was declared with on the metadata tika
+	 * starts from, as its hint for the type and the charset.
+	 *
+	 * The type, parameters included, goes in Content-Type: type detection
+	 * narrows by it, and the text parsers' encoding detectors read a charset
+	 * from it. AutoDetectParser replaces Content-Type with the type it
+	 * detected, without parameters, before the parser runs, so a declared
+	 * charset also goes in Content-Encoding, which those detectors read when
+	 * Content-Type names none. Where the bytes cannot tell the charset (plain
+	 * ASCII, which reads as ISO-8859-1 or windows-1252), the declared one is
+	 * used. Nothing is set for no type, or one tika cannot read: detection
+	 * alone, as for any object declared with none.
+	 *
+	 * @param metadata    The metadata the parse starts from
+	 * @param contentType The declared content type; empty or null for none
+	 */
+	public static void declareContentType(Metadata metadata, String contentType) {
+		// No declaration: the object is detected from its bytes alone
+		if (contentType == null || contentType.trim().isEmpty())
+			return;
+
+		// A type tika cannot read is no hint
+		MediaType type = MediaType.parse(contentType.trim());
+		if (type == null) {
+			logger.log(Level.INFO, "Declared content type not understood, not used: " + contentType);
+			return;
+		}
+
+		// The type, with its parameters, as the hint
+		metadata.set(Metadata.CONTENT_TYPE, type.toString());
+
+		// The charset on its own, unquoted, where the encoding detectors still
+		// find it once the detected type has replaced the declared one
+		String charset = type.getParameters().get("charset");
+		if (charset != null)
+			charset = charset.trim().replaceAll("^[\"']+|[\"']+$", "");
+		if (charset != null && !charset.isEmpty())
+			metadata.set(Metadata.CONTENT_ENCODING, charset);
 	}
 
 	/**

@@ -4,12 +4,11 @@
   "components": [
     {
       "id": "dropper_1",
-      "provider": "dropper",
+      "provider": "rocketride.dropper",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "dropper"
+        "type": "rocketride.dropper"
       },
       "ui": {
         "position": {
@@ -22,14 +21,8 @@
     },
     {
       "id": "landing_ai_parse_1",
-      "provider": "landing_ai_parse",
-      "config": {
-        "default": {
-          "model": "dpt-2-latest",
-          "region": "production",
-          "api_key": ""
-        }
-      },
+      "provider": "rocketride.landing_ai_parse",
+      "config": {"connection": "Landing.ai", "model": "dpt-2-latest"},
       "ui": {
         "position": {
           "x": 280,
@@ -47,7 +40,7 @@
     },
     {
       "id": "response_text_1",
-      "provider": "response_text",
+      "provider": "rocketride.response_text",
       "config": {
         "laneName": "text"
       },
@@ -68,7 +61,7 @@
     },
     {
       "id": "response_table_1",
-      "provider": "response_table",
+      "provider": "rocketride.response_table",
       "config": {
         "laneName": "table"
       },
@@ -89,6 +82,7 @@
     }
   ],
   "project_id": "2b3c4d5e-6f70-4a8b-9c0d-1e2f3a4b5c6d",
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "snapToGrid": true,

@@ -1,4 +1,37 @@
 {
+	"chat-with-model": {
+		"title": "Chat with a model",
+		"description": "Ask a model questions in the Playground: your question goes to the model you choose, and its answer comes back",
+		"requires": {
+			"llm": {
+				"classType": "llm",
+				"label": "Model provider"
+			}
+		},
+		"components": [
+			{
+				"id": "chat_1",
+				"provider": "rocketride.chat",
+				"position": { "x": 20, "y": 200 },
+				"input": [],
+				"control": []
+			},
+			{
+				"id": "llm_1",
+				"ref": "llm",
+				"position": { "x": 240, "y": 200 },
+				"input": [{ "lane": "questions", "from": "chat_1" }],
+				"control": []
+			},
+			{
+				"id": "response_answers_1",
+				"provider": "rocketride.response_answers",
+				"position": { "x": 460, "y": 200 },
+				"input": [{ "lane": "answers", "from": "llm_1" }],
+				"control": []
+			}
+		]
+	},
 	"rag-chat": {
 		"title": "RAG Chat",
 		"description": "Ingest + chat: webhook to vector store, then chat queries it via LLM",
@@ -15,21 +48,21 @@
 		"components": [
 			{
 				"id": "webhook_1",
-				"provider": "webhook",
+				"provider": "rocketride.webhook",
 				"position": { "x": -10, "y": -190 },
 				"input": [],
 				"control": []
 			},
 			{
 				"id": "parse_1",
-				"provider": "parse",
+				"provider": "rocketride.parse",
 				"position": { "x": 252, "y": -252 },
 				"input": [{ "lane": "tags", "from": "webhook_1" }],
 				"control": []
 			},
 			{
 				"id": "preprocessor_langchain_1",
-				"provider": "preprocessor_langchain",
+				"provider": "rocketride.preprocessor_langchain",
 				"position": { "x": 492, "y": -170 },
 				"input": [
 					{ "lane": "text", "from": "parse_1" },
@@ -39,7 +72,7 @@
 			},
 			{
 				"id": "embedding_transformer_1",
-				"provider": "embedding_transformer",
+				"provider": "rocketride.embedding_transformer",
 				"position": { "x": 721, "y": -163 },
 				"input": [
 					{ "lane": "documents", "from": "preprocessor_langchain_1" },
@@ -59,7 +92,7 @@
 			},
 			{
 				"id": "chat_1",
-				"provider": "chat",
+				"provider": "rocketride.chat",
 				"position": { "x": -15, "y": 0 },
 				"input": [],
 				"control": []
@@ -73,7 +106,7 @@
 			},
 			{
 				"id": "response_answers_1",
-				"provider": "response_answers",
+				"provider": "rocketride.response_answers",
 				"position": { "x": 1362, "y": -42 },
 				"input": [{ "lane": "answers", "from": "llm_1" }],
 				"control": []
@@ -87,28 +120,28 @@
 		"components": [
 			{
 				"id": "webhook_1",
-				"provider": "webhook",
+				"provider": "rocketride.webhook",
 				"position": { "x": 12, "y": 80 },
 				"input": [],
 				"control": []
 			},
 			{
 				"id": "parse_1",
-				"provider": "parse",
+				"provider": "rocketride.parse",
 				"position": { "x": 242, "y": 80 },
 				"input": [{ "lane": "tags", "from": "webhook_1" }],
 				"control": []
 			},
 			{
 				"id": "response_table_1",
-				"provider": "response_table",
+				"provider": "rocketride.response_table",
 				"position": { "x": 472, "y": 12 },
 				"input": [{ "lane": "table", "from": "parse_1" }],
 				"control": []
 			},
 			{
 				"id": "response_text_1",
-				"provider": "response_text",
+				"provider": "rocketride.response_text",
 				"position": { "x": 472, "y": 138 },
 				"input": [{ "lane": "text", "from": "parse_1" }],
 				"control": []
@@ -127,35 +160,35 @@
 		"components": [
 			{
 				"id": "chat_1",
-				"provider": "chat",
+				"provider": "rocketride.chat",
 				"position": { "x": -38, "y": -46 },
 				"input": [],
 				"control": []
 			},
 			{
 				"id": "agent_rocketride_1",
-				"provider": "agent_rocketride",
+				"provider": "rocketride.agent_rocketride",
 				"position": { "x": 264, "y": -18 },
 				"input": [{ "lane": "questions", "from": "chat_1" }],
 				"control": []
 			},
 			{
 				"id": "memory_internal_1",
-				"provider": "memory_internal",
+				"provider": "rocketride.memory_internal",
 				"position": { "x": 32, "y": 198 },
 				"input": [],
 				"control": [{ "classType": "memory", "from": "agent_rocketride_1" }]
 			},
 			{
 				"id": "tool_chartjs_1",
-				"provider": "tool_chartjs",
+				"provider": "rocketride.tool_chartjs",
 				"position": { "x": 283, "y": 325 },
 				"input": [],
 				"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 			},
 			{
 				"id": "tool_http_request_1",
-				"provider": "tool_http_request",
+				"provider": "rocketride.tool_http_request",
 				"position": { "x": 545, "y": 208 },
 				"input": [],
 				"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
@@ -172,7 +205,7 @@
 			},
 			{
 				"id": "response_answers_1",
-				"provider": "response_answers",
+				"provider": "rocketride.response_answers",
 				"position": { "x": 605, "y": 10 },
 				"input": [{ "lane": "answers", "from": "agent_rocketride_1" }],
 				"control": []

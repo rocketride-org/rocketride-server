@@ -17,10 +17,8 @@ config. Outputs are cleaned shapes (`updatedRange`, `updatedRows`,
 
 | Field | Notes |
 |-------|-------|
-| `google.authType` | `service` (service account) or `user` (OAuth). |
-| `google.serviceKey` / `google.adminEmail` | Service account JSON key; `adminEmail` enables domain-wide delegation (impersonate that user). |
-| `google.oAuthButton` / `google.userToken` | User OAuth: sign in to populate the access token. |
-| `sheets.access` | `readonly` or `write` (default). Resolved by the shared `SHEETS` spec in `core/google_access.py`; scopes are never hand-entered. |
+| `connection` | The node's connection, by name: a Google connection, signed in as a user or holding a service account's key (see Setup). The node holds no credential of its own, and no acting user: that is the connection's. |
+| `sheetsAccess` | `readonly` or `write` (default). Resolved by the shared `SHEETS` spec in `core/google_access.py`; scopes are never hand-entered. Node configuration only, never a pipeline parameter. The connection must allow the level, in either credential mode. |
 
 ### Access tiers → scopes
 
@@ -49,16 +47,45 @@ deletion is a Drive operation and lives in `tool_drive`.
   and sheet deletion all go through it. `sheet_add` / `sheet_delete` /
   `sheet_duplicate` are convenience wrappers over the same endpoint;
   `sheet_copy_to` is the separate `spreadsheets.sheets.copyTo` endpoint.
-- **Diagnostics:** `check_connection` probes the Sheets API with a live call;
-  for user OAuth it also verifies that granted scopes cover the configured
-  access tier (service-account auth has no per-user scope grant to check).
+- **Diagnostics:** `check_connection` probes the Sheets API with a live call.
+  On a sign-in it also checks that the scopes the Google sign-in granted cover
+  the configured access level; a service account has no granted list to check.
 
 ## Setup
 
-Authenticate with either a Google **service account** (`google.serviceKey` JSON,
-optionally `google.adminEmail` for domain-wide delegation) or **user OAuth**
-(click sign-in to populate `google.userToken`). The Sheets API must be enabled
-on the Google Cloud project backing the credential.
+The node takes a **Google** connection, named in its config:
+
+```jsonc
+"config": { "connection": "Google", "sheetsAccess": "write" }
+```
+
+The connection states its credential mode, and Google Sheets takes two:
+
+- **Sign in as a user.** A person creates the connection on the connection
+  screen (Settings > Agent Connections) by signing in with Google. The
+  connection says which levels of `sheetsAccess` it allows, and signing in asks
+  Google for exactly those. The server keeps the sign-in fresh and hands the
+  node a short-lived access token only. The node acts as the Google account
+  that signed in.
+- **Service account**, for runs with no one signing in. The connection holds a
+  Google Cloud service account's JSON key, as Google downloads it, with the
+  Google Sheets API enabled on the account's project; the same connection
+  serves the Google Cloud nodes. The node fetches the key when the pipeline
+  starts and signs in as that service account: acting for the user the
+  connection's **Act as user** names, through the account's domain-wide
+  delegation, or with none as the service account itself, which reaches the
+  spreadsheets shared with its email. The signed token request goes only to the
+  key's `token_uri` (Google's endpoint when the key names none), and the token
+  only to the Sheets API.
+
+In either mode, when the pipeline starts, a node whose `sheetsAccess` the
+connection does not allow is refused (reason `not_allowed`). A connection in the
+API key mode is refused.
+
+Which to choose: a sign-in acts as the person who signed in on the connection,
+and suits a pipeline that acts on that person's own spreadsheets. A service
+account needs no one to sign in, and suits a pipeline other people call, or one
+that runs on a schedule or a webhook.
 
 ## Limits
 
@@ -86,9 +113,15 @@ values_append   { "spreadsheetId": "1AbC...", "range": "Sheet1!A1",
 ## Troubleshooting
 
 - **Scope / 403 errors:** call `check_connection`; if scopes are missing,
-  disconnect and reconnect the Google account at the required access tier.
-- **`access` is read-only:** write operations raise `GoogleAccessError`; raise
-  `sheets.access` to `write`.
+  allow the level on the Google connection and sign in again there. For the
+  service account, share the spreadsheet with the account's email.
+- **Start refused `not_allowed`:** the Google connection does not allow the
+  node's `sheetsAccess`; allow it on the connection and sign in again, or
+  lower the node's level.
+- **Start refused `sign_in_needed`:** Google does not accept the
+  connection's sign-in; sign in again on the connection screen.
+- **`sheetsAccess` is read-only:** write operations raise `GoogleAccessError`;
+  raise `sheetsAccess` to `write`.
 - **Empty `values`:** the range may be outside the populated grid, or
   `valueRenderOption` may be filtering formulas — try `UNFORMATTED_VALUE`.
 

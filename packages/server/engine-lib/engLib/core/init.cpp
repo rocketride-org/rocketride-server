@@ -35,6 +35,14 @@ application::Opt AutoTerm{"--autoterm"};
 
 //-------------------------------------------------------------------------
 /// @details
+///		Set by the server when a launch line is due on stdin:
+///		the launch's secrets, which the task file does not carry
+///		(engLib/launch)
+//-------------------------------------------------------------------------
+application::Opt LaunchLine{"--launch-line"};
+
+//-------------------------------------------------------------------------
+/// @details
 ///		If we are in streaming command mode, this will be set to the
 ///		command that was sent
 //-------------------------------------------------------------------------
@@ -60,13 +68,31 @@ void deinit() noexcept {
 ///		Initializes the engine subsystem
 //-------------------------------------------------------------------------
 Error init() noexcept {
+    // The launch line first, before the monitor, Python, the stdin monitor
+    // or any node: a child a node starts later inherits a stdin that holds
+    // nothing of it. Its first line is the line's alone, so --stream (which
+    // reads a first line too) cannot be given with it. A failure is returned
+    // once the monitor is up, so the cause goes out on the >EXIT frame
+    Error launchError;
+    if (LaunchLine && Stream)
+        launchError = APERR(Ec::InvalidParam,
+                            "--launch-line and --stream both read the first "
+                            "line of stdin; give one");
+    else if (LaunchLine)
+        launchError = launch::read();
+
     // Read the config string from the input
-    if (Stream) {
+    if (Stream && !LaunchLine) {
         std::getline(std::cin, StreamCommand);
     }
 
     // First do the monitor so we can render stuff
     if (auto ccode = monitor::init()) return ccode;
+
+    // No launch line, or one that is refused: the engine does not run. Only
+    // its size is ever logged
+    if (launchError) return launchError;
+    if (LaunchLine) LOG(Job, "Launch line read,", launch::size(), "bytes");
 
     // Setup stdin monitoring (always enabled)
     // When stdin closes (parent dies), exit only if --autoterm specified
@@ -149,6 +175,20 @@ Error init() noexcept {
 
     // Initialize permissions
     if (auto ccode = perms::init()) return ccode;
+
+    // THE ENVIRONMENT IS SEALED HERE, LAST, on a hosted engine. Everything
+    // above this line that legitimately reads the environment has run: the
+    // command line, the user file's `variables`, the paths, and the vars
+    // added at the top of this function. Nothing after it does - every
+    // expansion from here on is a `%name%` substitution, which the seal
+    // leaves alone.
+    //
+    // Last in start rather than at the first task, so there is no window
+    // between the two in which a node global or a binding could be handed
+    // tenant text, and so that "the first task" is not a thing to get right
+    // under concurrency. One way and process wide: see application/api.h for
+    // why a scope carried per thread cannot make this guarantee
+    if (application::hosted()) application::sealEnvironment();
 
     return {};
 }

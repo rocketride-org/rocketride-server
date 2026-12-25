@@ -54,11 +54,24 @@ Usage (Internal):
 """
 
 import json
+import re
 import asyncio
+import weakref
 from typing import Dict, Any, Union, Optional
-from .constants import CONST_DEFAULT_SERVICE, CONST_SOCKET_TIMEOUT, CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT
+from .constants import (
+    CONST_DEFAULT_SERVICE,
+    CONST_SOCKET_TIMEOUT,
+    CONST_WS_MAX_SIZE,
+    CONST_WS_PING_INTERVAL,
+    CONST_WS_PING_TIMEOUT,
+    STREAM_EVENT,
+)
 
 # Optional dependency handling for websockets library
+# Closing handshake cap in seconds: a frozen peer must not block disconnect()
+# for CONST_SOCKET_TIMEOUT (180 s). Matches _internal_logout()'s 5 s deauth cap.
+_WS_CLOSE_TIMEOUT = 5
+
 try:
     import websockets
     import websockets.exceptions
@@ -74,7 +87,104 @@ except ImportError:
     WebSocket = None
     WebSocketDisconnect = None
 
-from .transport import TransportBase
+from .._json_numbers import dumps_json
+from .redaction import traced
+from .transport import MESSAGE_HANDLER_TRANSPORT, TransportBase
+
+
+#: One JSON token, as the header scan reads them: a string, a bracket, a colon or comma, or a bare scalar.
+#: A string with no closing quote ends at the end of the text (a lone backslash there included), so every
+#: alternative that starts to match succeeds: no attempt fails after scanning ahead, and one pass over the
+#: text is the whole cost, whatever quotes and backslashes it holds.
+_JSON_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)|[\[\]{}:,]|[^\s\[\]{}:,"]+', re.DOTALL)
+
+#: The most tokens the header scan reads before it gives up: a bound on the work one unreadable message costs
+_HEADER_SCAN_TOKENS = 100_000
+
+#: The most characters of a message the header scan reads: the members it looks for are top-level ones,
+#: which a sender writes near the start, and past this the work a message costs is bounded however long it is
+_HEADER_SCAN_CHARS = 1024 * 1024
+
+#: What a request too deeply nested to read is answered with
+_TOO_DEEP_MESSAGE = 'The request is nested too deeply to be read as JSON'
+
+#: What the caller awaiting a response too deeply nested to read is failed with
+_TOO_DEEP_RESPONSE_MESSAGE = 'The answer is nested too deeply to be read as JSON'
+
+
+def _json_scalar(token: str) -> Any:
+    """
+    One scalar token's value (a string, number, true, false or null), or None when it is not one.
+
+    Args:
+        token: The token's text.
+
+    Returns:
+        The decoded value, or None.
+    """
+    try:
+        return json.loads(token)
+    except ValueError:
+        return None
+
+
+def _top_level_fields(text: str, names: tuple = ('type', 'seq', 'command')) -> Dict[str, Any]:
+    """
+    The scalar members ``names`` of a JSON object, read at its top level only, without parsing what it nests.
+
+    ``json.loads`` recurses once per level and raises RecursionError for a document nested past the
+    interpreter's limit, so a request that deep could not be told from noise. This scan keeps a depth
+    count instead of a stack: it reads the members of the outermost object whose value is a string,
+    number or literal, and steps over every nested value whatever its depth. It stops once every name
+    is found, when the object ends, after ``_HEADER_SCAN_TOKENS`` tokens, or at the end of the first
+    ``_HEADER_SCAN_CHARS`` characters; the tokenizer reads them in one pass (``_JSON_TOKEN``).
+
+    Args:
+        text: The message's JSON text.
+        names: The member names to read.
+
+    Returns:
+        ``{name: value}`` for each name found at the top level with a scalar value; empty for text
+        that is not a JSON object.
+    """
+    found: Dict[str, Any] = {}
+    depth = 0
+    # The member name just read at the top level, and whether its colon followed: the next scalar is its value
+    key: Optional[str] = None
+    awaiting_value = False
+    # Only the first _HEADER_SCAN_CHARS characters are tokenized: a string cut there ends there
+    for count, match in enumerate(_JSON_TOKEN.finditer(text, 0, _HEADER_SCAN_CHARS)):
+        # Bounded work: a message too long to scan is left unanswered, as one that is not JSON is
+        if count >= _HEADER_SCAN_TOKENS:
+            break
+        token = match.group()
+        if token in ('{', '['):
+            # A nested value is stepped over: no member of it is a top-level one
+            depth += 1
+            key, awaiting_value = None, False
+        elif token in ('}', ']'):
+            # The outermost object closing ends the scan
+            depth -= 1
+            if depth <= 0:
+                break
+        elif depth != 1:
+            continue
+        elif token == ':':
+            awaiting_value = key is not None
+        elif token == ',':
+            key, awaiting_value = None, False
+        elif awaiting_value:
+            # A top-level member's scalar value: kept when its name is one asked for
+            if key in names:
+                found[key] = _json_scalar(token)
+                if len(found) == len(names):
+                    break
+            key, awaiting_value = None, False
+        else:
+            # A member name (a string token); anything else in that place names nothing
+            name = _json_scalar(token) if token.startswith('"') else None
+            key = name if isinstance(name, str) else None
+    return found
 
 
 def _headers_keyword() -> str:
@@ -233,6 +343,16 @@ class TransportWebSocket(TransportBase):
         Args:
             data: Raw message data from WebSocket
         """
+        # This coroutine IS the message task, so setting the variable here puts it in that task's
+        # own context -- and any task a handler starts from here inherits it. That is what lets
+        # wait_for_drain tell a delegated attach (`await asyncio.create_task(client.attach())`
+        # inside an event handler) from an independent caller: the child is not in _message_tasks,
+        # so without this it would wait for a drain that is waiting for its parent.
+        # Store a weakref so asyncio Context copies captured by long-lived
+        # TimerHandles do not pin closed transports (or TaskData -> TaskEngine).
+        MESSAGE_HANDLER_TRANSPORT.set(weakref.ref(self))
+        # Set once the message is parsed: a RecursionError before that is the parse's own (see below)
+        json_message = None
         try:
             if not self._connected:
                 return
@@ -253,27 +373,119 @@ class TransportWebSocket(TransportBase):
                 else:
                     # DAP binary format: JSON header + newline + binary data
                     json_header = data[:newline_pos]
-                    binary_data = data[newline_pos + 1 :]
 
                     # Parse JSON header
                     json_message = json.loads(json_header.decode('utf-8'))
 
-                    # Add binary data to message arguments
-                    if 'arguments' not in json_message:
-                        json_message['arguments'] = {}
+                    # A stream frame's data goes on as a view of the message, never a copy of it:
+                    # a write_stream event (its fields, DAP's way, are in ``body``) and the
+                    # acknowledged write of a stream (it names its ``streamSeq``). Any other
+                    # message's data is cut out of it, as before
+                    holder = 'body' if json_message.get('event') == STREAM_EVENT else 'arguments'
+                    if holder not in json_message:
+                        json_message[holder] = {}
+                    if holder == 'body' or 'streamSeq' in json_message[holder]:
+                        binary_data = memoryview(data)[newline_pos + 1 :]
+                    else:
+                        binary_data = data[newline_pos + 1 :]
 
-                    json_message['arguments']['data'] = binary_data
+                    # Add binary data to the message's arguments (a stream event's body)
+                    json_message[holder]['data'] = binary_data
                     await super()._transport_receive(json_message)
 
         except asyncio.CancelledError:
             # Task cancellation during disconnect is expected
             pass
+        except RecursionError as e:
+            # json.loads raises RecursionError, not ValueError, for a document nested past the interpreter's
+            # limit. Valid JSON from a parser with no such limit arrives this way: a request among it waits for
+            # its answer and gets one, and a response among it fails the request it answers. A RecursionError
+            # after the parse is an error like any other
+            if json_message is None and self._connected:
+                await self._answer_too_deep(data)
+            elif self._connected:
+                self._debug_message(f'Error processing WebSocket message: {e}')
         except Exception as e:
             # Only log errors if still connected
             if self._connected:
                 self._debug_message(f'Error processing WebSocket message: {e}')
 
             return
+
+    async def _answer_too_deep(self, data: Union[str, bytes]) -> None:
+        """
+        Settle a message too deeply nested for ``json.loads`` with a failed response, so no caller waits on it.
+
+        The message is read at its top level only (``_top_level_fields``). A request with a numeric ``seq``
+        is answered over the socket with a failed response naming its seq and command. A response with an
+        integer ``request_seq`` is replaced by a failed response for that request_seq, delivered on the
+        normal receive path, so the request awaiting it fails instead of waiting forever. Any other message
+        (an event, or one naming no such number) is owed nothing and is dropped, as text that is not JSON is.
+
+        Args:
+            data: The message as it arrived: JSON text, or a binary frame whose JSON header ends at its
+                first newline.
+        """
+        # The JSON part: a binary frame's header ends at its first newline
+        if isinstance(data, bytes):
+            try:
+                text = data.split(b'\n', 1)[0].decode('utf-8')
+            except UnicodeDecodeError:
+                self._debug_message('Dropped a WebSocket message nested too deeply to read')
+                return
+        else:
+            text = data
+
+        # The top-level header: a request names its seq, a response the request_seq it answers
+        header = _top_level_fields(text, ('type', 'seq', 'request_seq', 'command'))
+        command = header.get('command')
+
+        # A response: the request awaiting it here is failed through the receive path every response takes
+        if header.get('type') == 'response':
+            request_seq = header.get('request_seq')
+            if isinstance(request_seq, bool) or not isinstance(request_seq, int):
+                self._debug_message('Dropped a WebSocket message nested too deeply to read')
+                return
+            self._debug_message(f'Failed request {request_seq}: its response is nested too deeply to read')
+            try:
+                await super()._transport_receive(
+                    {
+                        'type': 'response',
+                        'seq': 0,
+                        'request_seq': request_seq,
+                        'command': command if isinstance(command, str) else '',
+                        'success': False,
+                        'message': _TOO_DEEP_RESPONSE_MESSAGE,
+                    }
+                )
+            except Exception as e:
+                # A handler failing on it is logged like any failure of a message task, never raised out of it
+                self._debug_message(f'Error delivering a WebSocket response nested too deeply: {e}')
+            return
+
+        # Only a request with a numeric seq has a caller waiting for an answer
+        seq = header.get('seq')
+        if header.get('type') != 'request' or isinstance(seq, bool) or not isinstance(seq, int):
+            self._debug_message('Dropped a WebSocket message nested too deeply to read')
+            return
+
+        # A DAP error response. Its own seq is 0: the transport keeps no message counter, and a caller
+        # matches a response by request_seq alone
+        self._debug_message(f'Refused request {seq}: nested too deeply to read')
+        try:
+            await self.send(
+                {
+                    'type': 'response',
+                    'seq': 0,
+                    'request_seq': seq,
+                    'command': command if isinstance(command, str) else '',
+                    'success': False,
+                    'message': _TOO_DEEP_MESSAGE,
+                }
+            )
+        except Exception as e:
+            # A socket closing meanwhile: logged like any failure of a message task, never raised out of it
+            self._debug_message(f'Error answering a WebSocket message nested too deeply: {e}')
 
     async def _receive_loop(self) -> None:
         """
@@ -286,8 +498,15 @@ class TransportWebSocket(TransportBase):
         Exceptions propagate to the caller (accept or _run_receive_task)
         which owns cleanup; on the way out it reports ``on_closing``.
         """
+        message = None
+        data = None
+        task = None
         try:
             while self._connected:
+                # Release references to the previous frame before suspending on the next read
+                message = None
+                data = None
+                task = None
                 if self._is_fastapi_websocket():
                     # FastAPI WebSocket receiving
                     message = await self._websocket.receive()
@@ -314,6 +533,9 @@ class TransportWebSocket(TransportBase):
                             data = message['bytes']
                         else:
                             continue
+                    else:
+                        continue
+                    message = None
 
                 else:
                     # websockets library receiving
@@ -325,9 +547,14 @@ class TransportWebSocket(TransportBase):
 
                 # Dispatch each message in its own task for concurrent processing
                 task = asyncio.create_task(self._receive_data(data))
+                data = None
                 self._message_tasks.add(task)
                 task.add_done_callback(self._on_message_task_done)
+                task = None
         finally:
+            message = None
+            data = None
+            task = None
             # Before the caller drains in-flight handlers, which can take as long as they run
             await self._transport_closing()
 
@@ -345,7 +572,7 @@ class TransportWebSocket(TransportBase):
 
         except asyncio.CancelledError:
             # disconnect() cancelled us after draining — clean exit
-            reason = 'Disconnected by application'
+            reason = 'Disconnected by request'
             has_error = False
 
         except Exception as e:
@@ -406,9 +633,9 @@ class TransportWebSocket(TransportBase):
                 self._uri,
                 ping_interval=CONST_WS_PING_INTERVAL,
                 ping_timeout=CONST_WS_PING_TIMEOUT,
-                close_timeout=CONST_SOCKET_TIMEOUT,
+                close_timeout=_WS_CLOSE_TIMEOUT,
                 open_timeout=effective_open_timeout,
-                max_size=250 * 1024 * 1024,  # 250MB max message size
+                max_size=CONST_WS_MAX_SIZE,  # the server's own limit, so no answer it may send is refused
                 compression=None,
                 **header_kwargs,
             )
@@ -554,12 +781,18 @@ class TransportWebSocket(TransportBase):
             await self._transport.disconnect()    # wait for completion (normal callers)
 
         Both forms are valid — asyncio.Task is awaitable.
-        Safe to call multiple times.
+
+        Safe to call multiple times, and this is what makes that true: a second
+        call while the first drain is still running returns THAT task rather than
+        starting another, so two callers cannot tear the same socket down twice
+        and either of them can await the one drain that is happening.
         """
         # Set draining synchronously before any event-loop switch so the
         # receive loop stops creating new tasks immediately.
         self._draining = True
-        return asyncio.create_task(self._do_disconnect())
+        if self._drain_task is None or self._drain_task.done():
+            self._drain_task = asyncio.create_task(self._do_disconnect())
+        return self._drain_task
 
     async def send(self, message: Dict[str, Any]) -> None:
         """
@@ -574,7 +807,8 @@ class TransportWebSocket(TransportBase):
 
         Raises:
             ConnectionError: If not connected
-            ValueError: If message is invalid
+            ValueError: If message is invalid, or (on a client connection) over the server's
+                message limit, ``CONST_WS_MAX_SIZE``
         """
         if not self.is_connected():
             raise ConnectionError('WebSocket not connected. Call connect() or accept() first.')
@@ -584,25 +818,33 @@ class TransportWebSocket(TransportBase):
 
         binary_data = None
         arguments = message.get('arguments', {})
+        # A write_stream event carries its data in ``body``, as a DAP event carries its fields.
+        # Only that event: another event's body may hold a ``data`` member that is plain JSON
+        if message.get('event') == STREAM_EVENT and 'data' in (message.get('body') or {}):
+            arguments = message['body']
 
         try:
             if 'data' in arguments:
-                # Binary message - use DAP binary format
-                binary_data = bytes(arguments['data'])
-
-                # Convert to bytes if needed
+                # Binary message - use DAP binary format. The type is looked at before anything is
+                # converted: bytes(...) first would raise on a str, turn an int into that many zero
+                # bytes, and copy a bytearray or memoryview that can be sent as it is
+                binary_data = arguments['data']
                 if isinstance(binary_data, str):
                     binary_data = binary_data.encode('utf-8')
-                elif not isinstance(binary_data, bytes):
-                    binary_data = json.dumps(binary_data).encode('utf-8')
+                elif not isinstance(binary_data, (bytes, bytearray, memoryview)):
+                    binary_data = dumps_json(binary_data).encode('utf-8')
 
-                # Create debug version for logging
-                arguments['data'] = f'<{len(binary_data)} bytes>'
-                self._debug_protocol(f'SEND: {message}')
+                # Create debug version for logging (a memoryview's len counts items, not bytes)
+                size = binary_data.nbytes if isinstance(binary_data, memoryview) else len(binary_data)
+                arguments['data'] = f'<{size} bytes>'
+                if self._debug_protocol_on():
+                    self._debug_protocol(traced('SEND', message))
                 arguments.pop('data', None)
 
-                # Create DAP binary message: JSON header + newline + binary data
-                json_header = json.dumps(message).encode('utf-8')
+                # Create DAP binary message: JSON header + newline + binary data, refused
+                # before it is built when it is over what the server takes
+                json_header = dumps_json(message).encode('utf-8')
+                self._refuse_over_limit(len(json_header) + 1 + size)
                 combined_message = json_header + b'\n' + binary_data
 
                 if self._is_fastapi_websocket():
@@ -612,12 +854,16 @@ class TransportWebSocket(TransportBase):
 
             else:
                 # Standard JSON message
-                self._debug_protocol(f'SEND: {message}')
+                if self._debug_protocol_on():
+                    self._debug_protocol(traced('SEND', message))
 
                 if self._is_fastapi_websocket():
-                    await self._websocket.send_json(message)
+                    await self._websocket.send_text(dumps_json(message, separators=(',', ':'), ensure_ascii=False))
                 else:
-                    await self._websocket.send(json.dumps(message))
+                    # dumps_json writes ASCII only, so the text's length is its size in bytes
+                    text = dumps_json(message)
+                    self._refuse_over_limit(len(text))
+                    await self._websocket.send(text)
 
         except asyncio.TimeoutError:
             self._connected = False
@@ -637,3 +883,54 @@ class TransportWebSocket(TransportBase):
             # Restore binary data field if it was modified
             if binary_data:
                 arguments['data'] = binary_data
+
+    async def send_text_raw(self, text: str) -> None:
+        """Send an already-serialized JSON DAP text frame without re-running json.dumps()."""
+        if not self.is_connected():
+            raise ConnectionError('WebSocket not connected. Call connect() or accept() first.')
+
+        if not self._websocket:
+            raise ConnectionError('WebSocket connection lost before send')
+
+        try:
+            if self._is_fastapi_websocket():
+                await self._websocket.send_text(text)
+            else:
+                self._refuse_over_limit(len(text) if text.isascii() else len(text.encode('utf-8')))
+                await self._websocket.send(text)
+
+        except asyncio.TimeoutError:
+            self._connected = False
+            self._debug_message(f'WebSocket send timeout after {CONST_SOCKET_TIMEOUT}s')
+            raise ConnectionError(f'Send timeout after {CONST_SOCKET_TIMEOUT} seconds')
+
+        except (ConnectionResetError, BrokenPipeError) as e:
+            self._connected = False
+            self._debug_message(f'Connection lost during send: {e}')
+            raise ConnectionError(f'Connection lost during send: {e}')
+
+        except Exception as e:
+            self._debug_message(f'Failed to send message: {e}')
+            raise
+
+    def _refuse_over_limit(self, size: int) -> None:
+        """
+        Refuse a message the server would not take, before a client connection sends it.
+
+        The server closes the connection on a message over its limit (code 1009), which fails
+        every request on it with no word of why; refused here, only this message fails and the
+        connection stays up. A server-side socket (``accept``) is not bounded here: what it
+        sends is its own answer, and the receiving client sets its own limit.
+
+        Args:
+            size: The message's size in bytes, as it would go on the wire.
+
+        Raises:
+            ValueError: The message is over ``CONST_WS_MAX_SIZE``; the error names both sizes.
+        """
+        if self._is_fastapi_websocket() or size <= CONST_WS_MAX_SIZE:
+            return
+        raise ValueError(
+            f'The message is {size} bytes; the server takes at most {CONST_WS_MAX_SIZE} bytes in one '
+            'WebSocket message: send it in parts under the limit (several pipe writes, or several fs_write calls)'
+        )

@@ -27,6 +27,7 @@ start-up, so a run started afterwards loads it like any other node.
 """
 
 import contextlib
+import fnmatch
 import glob
 import hashlib
 import io
@@ -47,8 +48,28 @@ class NodePackageInvalid(RuntimeError):
 # Prefix of the folders a package is unpacked into before it takes its node's name
 _STAGING = '.rrnode-staging-'
 
-# Written into an unpacked node: the digest of the package it came from
+# Written into an unpacked node: the digest of the package it came from. A folder without it is one the
+# server carries, which the engine's nodes scan also reads (services.cpp, UnpackedDigestFile): a
+# change to one name is a change to both
 DIGEST_FILE = '.rrnode.sha256'
+
+# How often a rename is tried, and the pause between tries. On Windows a virus scanner or the
+# indexer can still hold a file that was just written, and renaming its folder is refused
+# (WinError 5) until it lets go, which takes a moment. Elsewhere a rename is tried once.
+_MOVE_TRIES = 10 if os.name == 'nt' else 1
+_MOVE_PAUSE_SECS = 0.1
+
+
+def _move(src: str, dst: str) -> None:
+    """os.replace, tried again while the system refuses it with a permission error (see _MOVE_TRIES)."""
+    for remaining in range(_MOVE_TRIES - 1, -1, -1):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if not remaining:
+                raise
+            time.sleep(_MOVE_PAUSE_SECS)
 
 
 def _sweep(nodes_dir: str) -> None:
@@ -64,7 +85,7 @@ def digest_of(node_dir: str) -> Optional[str]:
     try:
         with open(os.path.join(node_dir, DIGEST_FILE), encoding='utf-8') as file:
             return file.read().strip()
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -80,9 +101,49 @@ def content_digest(files: dict) -> str:
     return digest.hexdigest()
 
 
+def is_requirement_file(path: str) -> bool:
+    """
+    Whether a file of a node is one of its requirement or override files.
+
+    The names a run's installer looks for in a node folder (rocketlib ``depends``): ``requirement*.txt`` and
+    ``overrides.txt``, at any depth. A version keeps them apart from its package (its ``dist/`` folder), so
+    the server can hand a run exactly these before the run has any node.
+
+    Args:
+        path: The file's path inside the node, with ``/`` separators.
+
+    Returns:
+        True for a requirement or override file.
+    """
+    base = path.rsplit('/', 1)[-1]
+    return base == 'overrides.txt' or fnmatch.fnmatchcase(base, 'requirement*.txt')
+
+
+def zip_content_digest(archive: zipfile.ZipFile, name: str) -> str:
+    """Streaming equivalent of ``content_digest(node_files(archive, name))``.
+
+    Hashes each entry under ``<name>/`` in 64 KiB chunks so an archive with
+    large unpacked entries never materializes all unpacked bytes in RAM.
+    """
+    prefix = f'{name}/'
+    by_path = {
+        entry.filename[len(prefix) :]: entry
+        for entry in archive.infolist()
+        if entry.filename.startswith(prefix) and not entry.is_dir()
+    }
+    digest = hashlib.sha256()
+    for path in sorted(by_path):
+        file_hash = hashlib.sha256()
+        with archive.open(by_path[path]) as stream:
+            while chunk := stream.read(65536):
+                file_hash.update(chunk)
+        digest.update(f'{path}\0{file_hash.hexdigest()}\n'.encode('utf-8'))
+    return digest.hexdigest()
+
+
 def _zip_digest(package: zipfile.ZipFile, name: str) -> str:
     """content_digest of <name>/ in a zip: the same files read_package packs."""
-    return content_digest(node_files(package, name))
+    return zip_content_digest(package, name)
 
 
 def node_files(archive: zipfile.ZipFile, name: str) -> dict:
@@ -104,12 +165,18 @@ def pack(name: str, files: dict) -> bytes:
     return buffer.getvalue()
 
 
-def unpack(name: str, data: bytes, sha256: str, nodes_dir: str) -> str:
-    """Unpack a package into nodes_dir/<name>, replacing another digest's copy, and return the node's folder."""
+def unpack(name: str, data: bytes, sha256: str, nodes_dir: str, *, replace_unmarked: bool = False) -> str:
+    """Unpack a package into nodes_dir/<name>, replacing another digest's copy, and return the node's folder.
+
+    The copy being replaced is moved aside first. When the new copy then cannot be moved in, the previous
+    one is put back; when even that fails, it is left in the staging folder the raised error names (which
+    a later unpack sweeps once it is an hour old, like any staging folder left behind).
+    """
     node_dir = os.path.join(nodes_dir, name)
-    if digest_of(node_dir) == sha256:
+    current_digest = digest_of(node_dir)
+    if current_digest == sha256:
         return node_dir
-    if os.path.isdir(node_dir) and digest_of(node_dir) is None:
+    if not replace_unmarked and os.path.isdir(node_dir) and current_digest is None:
         # A node the server carries is never replaced by a package
         return node_dir
     try:
@@ -128,6 +195,8 @@ def unpack(name: str, data: bytes, sha256: str, nodes_dir: str) -> str:
     os.makedirs(nodes_dir, exist_ok=True)
     _sweep(nodes_dir)
     staging = tempfile.mkdtemp(prefix=_STAGING, dir=nodes_dir)
+    replaced = None
+    keep = False
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as package:
             package.extractall(staging)
@@ -135,8 +204,23 @@ def unpack(name: str, data: bytes, sha256: str, nodes_dir: str) -> str:
             file.write(sha256)
         if os.path.isdir(node_dir):
             # Another digest's copy: move it out of nodes/ first, a folder cannot be replaced in one step
-            os.replace(node_dir, os.path.join(staging, 'replaced'))
-        os.replace(os.path.join(staging, name), node_dir)
+            replaced = os.path.join(staging, 'replaced')
+            _move(node_dir, replaced)
+        try:
+            _move(os.path.join(staging, name), node_dir)
+        except OSError as e:
+            if replaced is not None:
+                # Put the previous copy back; one that cannot go back is not deleted here
+                try:
+                    _move(replaced, node_dir)
+                except OSError as restore_error:
+                    keep = True
+                    raise OSError(
+                        f'{name} could not be moved into place ({e}) and its previous copy could not be put back '
+                        f'({restore_error}); the previous copy is kept in {replaced}'
+                    ) from e
+            raise
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        if not keep:
+            shutil.rmtree(staging, ignore_errors=True)
     return node_dir

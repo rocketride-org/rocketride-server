@@ -9,8 +9,14 @@ A fake GitHub API for the credential, write and installation tests.
 ``FakeGitHub`` stands in for ``requests.request``: it answers the App's installation
 lookups and token mints itself and every other call from ``routes``, recording each
 request with the bearer it carried. ``real_node`` builds the node's real IGlobal and
-IInstance from a config, so map parsing, installation lookups, token caches and the
-redaction wrapper all run as in the engine. Every credential here is a fake.
+IInstance from a config, so installation lookups, token caches and the redaction
+wrapper all run as in the engine. Every credential here is a fake.
+
+The node takes its credential from its GitHub connection: ``real_node`` gives it a
+stand-in server whose credential call serves the connection fields the flat config
+names (``apiUrl``, ``credentialMode``, ``pat``, ``appId``, ``privateKey``,
+``installationId``; GitHub.com and the ``pat`` mode unless it names them), or
+``CONNECTION_TOKEN`` on GitHub.com when it names none.
 """
 
 from __future__ import annotations
@@ -23,10 +29,16 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import requests
 
-from ._stubs import scoped_stubs
+from rocketlib.testing.credentials import StandInServer
+
+from ._stubs import GITHUB_COM, conn_config, connection, connection_fields, scoped_stubs
+
+#: The personal access token the GitHub connection holds when a test names no connection fields
+CONNECTION_TOKEN = 'ghp_fake_connection_token'
 
 RATE_HEADERS = {
     'X-RateLimit-Remaining': '4999',
@@ -55,8 +67,22 @@ class Call:
     body: dict | None
 
 
+def install(monkeypatch, send) -> None:
+    """Put ``send`` where the node's requests actually go: ``requests.Session.request``.
+
+    The node sends through a session now -- the control's own, or one the shared helper builds for
+    a call with no control -- so a double on the module-level ``requests.request`` intercepts
+    nothing. Patching the class reaches both, since the helper's session is a subclass of it, and
+    it keeps each double's own signature: the bound ``self`` is dropped here rather than in every
+    one of them.
+    """
+    import requests
+
+    monkeypatch.setattr(requests.Session, 'request', lambda _self, method, url, **kwargs: send(method, url, **kwargs))
+
+
 class FakeGitHub:
-    """``requests.request`` for tests: installation lookups, token mints and routed answers."""
+    """What the node's session answers in tests: installation lookups, token mints, routed answers."""
 
     def __init__(self) -> None:
         self.installations: dict[str, int] = {}
@@ -70,8 +96,8 @@ class FakeGitHub:
         # Seconds each token request takes, so concurrent calls overlap.
         self.mint_delay = 0.0
 
-    def __call__(self, method, url, headers=None, params=None, json=None, timeout=None, stream=False):
-        path = url.removeprefix('https://api.github.com')
+    def __call__(self, method, url, headers=None, params=None, json=None, timeout=None, stream=False, auth=None):
+        path = url.removeprefix(GITHUB_COM)
         bearer = (headers or {}).get('Authorization', '').removeprefix('Bearer ')
         call = Call(method, path, bearer, params, json)
         self.calls.append(call)
@@ -113,20 +139,48 @@ class FakeGitHub:
         return [call for call in self.calls if call.path == path][-1].bearer
 
 
+def connection_server(fields: dict | None = None):
+    """``self.server`` as the engine gives the node its GitHub connection.
+
+    Args:
+        fields: The connection's fields; by default the ones the enclosing ``scoped_stubs``
+            bound, or ``CONNECTION_TOKEN`` as its personal access token when it bound none.
+    """
+    if fields is None:
+        fields = connection_fields() or connection(pat=CONNECTION_TOKEN)
+    return StandInServer({'github': fields})
+
+
+@contextmanager
+def connected(iglobal_class):
+    """``self.server`` of ``iglobal_class`` serves the node's GitHub connection.
+
+    ``server`` is a property of the engine's base class: the node's own class shadows it.
+    """
+    with patch.object(iglobal_class, 'server', connection_server(), create=True):
+        yield
+
+
 @contextmanager
 def real_node(cfg: dict):
-    """The node's real IGlobal (beginGlobal on ``cfg``) under a real IInstance."""
+    """The node's real IGlobal (beginGlobal on ``cfg``) under a real IInstance.
+
+    The connection fields ``cfg`` names are its GitHub connection's (``CONNECTION_TOKEN``
+    when it names none); the rest are the node's own settings.
+    """
     with scoped_stubs(cfg):
         from tool_github.IGlobal import IGlobal
         from tool_github.IInstance import IInstance
 
         glb = IGlobal()
         glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
-        glb.glb = SimpleNamespace(logicalType='tool_github', connConfig={})
-        glb.beginGlobal()
-        inst = IInstance()
-        inst.IGlobal = glb
-        yield inst
+        glb.glb = SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
+        # ``server`` is a property of the engine's base class: the node's own class shadows it
+        with patch.object(IGlobal, 'server', connection_server(), create=True):
+            glb.beginGlobal()
+            inst = IInstance()
+            inst.IGlobal = glb
+            yield inst
 
 
 def dispatch(inst, tool: str, args: dict):
@@ -134,17 +188,9 @@ def dispatch(inst, tool: str, args: dict):
     return inst._collect_tool_methods()[tool](args)
 
 
-def app(pem: str, app_id: str = '111', installation_id: str | None = None) -> dict:
-    """A GitHub App credential object for a credentialMap value."""
-    entry = {'appId': app_id, 'privateKey': pem}
-    if installation_id is not None:
-        entry['installationId'] = installation_id
-    return entry
-
-
 def app_config(pem: str, **overrides) -> dict:
-    """Node config for GitHub App auth without an installation ID."""
-    return {'authType': 'app', 'appId': '111', 'privateKey': pem, 'installationId': '', **overrides}
+    """A flat config whose GitHub connection is in the GitHub App mode, without an installation ID; ``overrides`` may set either."""
+    return {'credentialMode': 'app', 'appId': '111', 'privateKey': pem, 'installationId': '', **overrides}
 
 
 def claims(bearer: str, pem: str) -> dict:

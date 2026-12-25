@@ -1,35 +1,32 @@
 {
 	"title": "Gmail",
-	"protocol": "tool_gmail://",
+	"version": "1.0.0",
+	"protocol": "rocketride.tool_gmail://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
 	"node": "python",
 	"path": "nodes.tool_google_workspace.gmail",
-	"prefix": "gmail",
 	"icon": "gmail.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_google_workspace/gmail",
-	"description": ["Exposes Gmail operations as agent tools.", "Read, search, label, draft, send, and organize mail; permanent delete available with full access.", "Authenticates via a Google service account or user OAuth."],
-	"tile": ["Gmail (${parameters.gmail.access})"],
+	"description": [
+		"Exposes Gmail operations as agent tools.\n",
+		"Read, search, label, draft, send, and organize mail; permanent delete available with full access.\n",
+		"Takes a Google connection: a person's Google sign-in, or, for runs with no one signing in (schedules, ",
+		"webhooks), a service account's key acting for the Google Workspace user the connection names through ",
+		"domain-wide delegation."
+	],
 	"lanes": {},
-	"preconfig": {
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Gmail",
-				"authType": "service",
-				"serviceKey": "",
-				"adminEmail": "",
-				"userToken": "",
-				"access": "modify"
-			}
-		}
-	},
-	"fields": {
-		"gmail.access": {
+	"propertyDefinitions": {
+		"gmailAccess": {
 			"type": "string",
 			"title": "Access level",
-			"description": "Gmail scopes to request. readonly: read only. modify: read + label/organize. send: modify + send mail. settings: modify + filters/IMAP/POP/vacation/forwarding. settings_sharing: settings + sendAs/delegation/S⁠MIME. full: complete mailbox access, required for permanent delete.",
+			"description": [
+				"Gmail scopes to request. readonly: read only. modify: read + label/organize. send: modify + send mail. settings: ",
+				"modify + filters/IMAP/POP/vacation/forwarding. settings_sharing: settings + sendAs/delegation/S⁠MIME. full: ",
+				"complete mailbox access, required for permanent delete."
+			],
 			"default": "modify",
 			"enum": [
 				["readonly", "Read-only"],
@@ -40,18 +37,38 @@
 				["full", "Full (allows permanent delete)"]
 			]
 		},
-		"gmail.allowHardDelete": {
+		"allowHardDelete": {
 			"type": "boolean",
 			"title": "Allow permanent delete",
-			"description": "Enable permanent message/thread deletion (requires full access tier). Disabled by default to protect against accidental data loss.",
+			"description": [
+				"Enable permanent message/thread deletion (requires full access tier). Disabled by default to protect against ",
+				"accidental data loss."
+			],
+			"param": true,
+			"tool": false,
 			"default": false
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Gmail",
-			"properties": ["type", "google.authType", "gmail.access"]
-		}
-	]
+	"properties": ["type", "gmailAccess", "allowHardDelete"],
+	//
+	// Required:
+	//		The node's Google connection (core/services.common.google.json), in
+	//		one of two credential modes: user, the grant the person signed in
+	//		with, or serviceAccount, a service account's key and the Google
+	//		Workspace user it acts for (a service account has no mailbox, so
+	//		Gmail refuses one that names none). beginGlobal reads it with
+	//		self.server.credentials('google') and branches on its
+	//		credentialMode. What the connection allows of gmailAccess (the
+	//		Google accesses this service may use) is held by the connection; a
+	//		node whose level it does not allow is refused when the pipeline
+	//		starts, in either mode.
+	//
+	"credentials": {
+		"type": "google",
+		"label": "Google",
+		"description": "Google, in one of three ways: signed in as a person's Google account, for Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) with the accesses the connection lists, the server keeping the sign-in fresh and handing a node a short-lived token alone; as a Google Cloud service account with its JSON key, for Firestore, Cloud Storage, Vertex AI Vector Search and Google Workspace, acting for the Workspace user the connection names through the account's domain-wide delegation, or as the account itself; or with a Gemini API key, for the Gemini models. A service account connection reaches everything the account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["google.credentialMode"],
+		"credentialModes": ["user", "serviceAccount"],
+		"scopes": [{ "field": "gmailAccess", "title": "Gmail access" }]
+	}
 }

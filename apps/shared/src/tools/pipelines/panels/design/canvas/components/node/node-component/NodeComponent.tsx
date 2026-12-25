@@ -54,13 +54,19 @@ import { Edge, Position } from '@xyflow/react';
 import { useFlowGraph } from '../../../context/FlowGraphContext';
 import { useFlowProject } from '../../../context/FlowProjectContext';
 import { useFlowPreferences } from '../../../context/FlowPreferencesContext';
+import { useFlowConnections } from '../../../context/FlowConnectionsContext';
 import ConditionalRender from '../../ConditionalRender';
 import { INodeData, IService, IServiceCatalog, IServiceLane, INodeLayout, IServiceCapabilities, ITaskState } from '../../../types';
+import { openToolNotesFor } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
+import { pipelineExampleParams } from 'shared/tools/pipelines/panels/params/callExamples';
+import { sourceInputLanes } from 'shared/tools/pipelines/panels/params/callBody';
+import { configWarningsOf, warningBadgeOf } from 'shared/tools/pipelines/nodeWarnings';
 
 import NodeTop from './top';
 import NodeHeader from './header';
 import NodeLanes from './lanes';
 import NodeStatus from './status';
+import { useStartTool } from './status/useStartTool';
 import RunButton from './run-button';
 import { InvokeHandle } from '../../handles';
 
@@ -114,10 +120,10 @@ interface INodeProps {
  */
 export default function NodeComponent({ id, data, type, parentId, children, layout = 'horizontal', handleClick }: INodeProps): ReactElement {
 	// Pull shared canvas state from the flow context
-	const { nodes, edges } = useFlowGraph();
+	const { nodes, edges, parameters } = useFlowGraph();
 	const { taskStatuses, componentPipeCounts, totalPipes, servicesJson } = useFlowProject();
 	const { setQuickAddState } = useFlowGraph();
-	const { onOpenStatus, onOpenLink, serverHost } = useFlowProject();
+	const { onOpenStatus, onOpenLink, onOpenTool, serverHost, onCreateEndpointKey } = useFlowProject();
 	const { isLocked } = useFlowPreferences();
 
 	// =========================================================================
@@ -145,6 +151,18 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	const displayTitle = data.name || service?.title;
 	const displayDescription = data.description || service?.description;
 
+	// What stops this node's connection from serving it, by the one check the
+	// node panel's Save and the "Connections required" dialog also use; it is
+	// recomputed whenever the node's config or the connections change
+	const { problemOf } = useFlowConnections();
+	const connectionProblem = problemOf(id, service, data.config);
+
+	// What the endpoint modal and a source's opened links are called: the
+	// pipeline's display name (its `name`) with this node's title beside it
+	const { currentProject } = useFlowProject();
+	const pipeName = typeof currentProject?.name === 'string' ? currentProject.name.trim() : '';
+	const endpointTitle = pipeName && displayTitle ? `${pipeName} · ${displayTitle}` : pipeName || displayTitle;
+
 	// =========================================================================
 	// Invoke logic
 	// =========================================================================
@@ -154,6 +172,9 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 
 	/** Whether this node's service is flagged as experimental. */
 	const isExperimental = (IServiceCapabilities.Experimental & capabilities) === IServiceCapabilities.Experimental;
+
+	/** How many of this node's fields the pipeline exposes as public parameters (targets are `nodeId.configKey`). */
+	const paramCount = useMemo(() => Object.values(parameters ?? {}).filter((target) => target.split('.')[0] === id).length, [parameters, id]);
 
 	/** Keys of invoke channels this node can source (e.g. ["llm", "memory", "tool"]). */
 	const invokeSourceKeys = useMemo(() => Object.keys(invokeConfig ?? {}), [invokeConfig]);
@@ -188,11 +209,15 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 		return Math.max(taskStatus.failedCount || 0, taskStatus.errors?.length || 0);
 	}, [isSourceNode, taskStatus]);
 
-	/** Warning count for the source node badge. */
-	const warningCount = useMemo(() => {
+	/** Warning count of a source node's run. */
+	const runWarningCount = useMemo(() => {
 		if (!isSourceNode || !taskStatus) return 0;
 		return taskStatus.warnings?.length || 0;
 	}, [isSourceNode, taskStatus]);
+
+	/** The warning badge: what the node's settings warn of (a deprecated choice in use), and a source's run warnings. */
+	const settingsWarnings = useMemo(() => configWarningsOf(service as never, data.config, data.provider), [service, data.config, data.provider]);
+	const warningBadge = warningBadgeOf(runWarningCount, settingsWarnings);
 
 	// =========================================================================
 	// Section visibility flags — drive the bottom cap background color
@@ -201,8 +226,43 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	/** Any lane key (including _ prefixed hidden lanes) means lanes render. */
 	const hasLanes = Object.keys(lanes ?? {}).length > 0;
 
-	/** Status section is visible when running OR when completed status should persist. */
-	const hasStatus = isSourceNode ? !!(taskStatus && taskStatus.state !== ITaskState.NONE) : !!(componentPipeCounts && id in componentPipeCounts && (totalPipes ?? 0) > 0);
+	/** This node's front-end buttons (plan 3.6): its `open-tool` notes, found across every running source's status. */
+	const openTools = useMemo(() => openToolNotesFor(taskStatuses, id), [taskStatuses, id]);
+
+	/**
+	 * A source's endpoint modal: the pipeline's public parameters with the
+	 * values its call examples pass, the API Params page's rule over the live
+	 * map and node configs, and the full definitions the canvas fetches for
+	 * every provider on it. Other nodes have no endpoint modal.
+	 */
+	const endpointParams = useMemo(
+		() => (isSourceNode ? pipelineExampleParams(parameters, nodes.map((node) => ({ id: node.id, provider: node.data.provider, config: node.data.config })), (provider) => catalog[provider]?.params) : undefined),
+		[isSourceNode, parameters, nodes, catalog]
+	);
+
+	/**
+	 * A source's endpoint modal: the lanes it accepts, which decide the HTTP
+	 * example's body: its service's declared lanes, narrowed to the ones a
+	 * node on the canvas reads from it.
+	 */
+	const endpointLanes = useMemo(() => (isSourceNode ? sourceInputLanes(service, id, nodes.map((node) => ({ input: node.data.input }))) : undefined), [isSourceNode, service, id, nodes]);
+
+	/**
+	 * How work reaches this source, as its service declares it in the catalog
+	 * summary (the SDK's `ServiceSummary.sourceKind`). The shell's `IService`
+	 * does not name the field; the raw catalog entry carries it, and
+	 * `startToolButton` takes it unchecked.
+	 */
+	const sourceKind = (service as { sourceKind?: unknown } | undefined)?.sourceKind;
+
+	/** Whether the source is entered by tool calls: its service declares a `tool` invoke channel (the Tools endpoint). */
+	const hostsTools = !!invokeConfig && 'tool' in invokeConfig;
+
+	/** A request source's Open in Playground while it is not live (W1): presses Play, opens when ready. */
+	const startTool = useStartTool(id, isSourceNode, sourceKind, hostsTools, taskStatus, openTools);
+
+	/** Status section is visible when running OR when completed status should persist, OR when the node has a button. */
+	const hasStatus = isSourceNode ? !!(taskStatus && taskStatus.state !== ITaskState.NONE) || startTool.button !== null : !!(componentPipeCounts && id in componentPipeCounts && (totalPipes ?? 0) > 0) || openTools.length > 0;
 
 	// Bottom cap color:
 	//   - If the node has lanes, status, OR invoke source diamonds, use canvas bg
@@ -215,14 +275,15 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 
 	return (
 		<>
-			{/* Play/stop button on source nodes — slides out from the left edge */}
-			{isSourceNode && <RunButton nodeId={id} />}
+			{/* Play/stop button on source nodes — slides out from the left edge; on a
+			    request source it presses the start, so the place to ask opens when ready */}
+			{isSourceNode && <RunButton nodeId={id} {...(startTool.button ? { start: { onStart: startTool.onStart, busy: startTool.busy } } : {})} />}
 
 			{/* Top cap + optional invoke target diamond */}
 			<NodeTop id={id} edges={edges} isInvocable={isInvocable} setQuickAddState={isLocked ? undefined : setQuickAddState} />
 
 			{/* Header — icon, title, class type, gear, overflow menu, error badge */}
-			<NodeHeader id={id} icon={icon} title={displayTitle} handleClick={handleClick} nodeType={type} hideEdit={false} formDataValid={data.formDataValid} description={displayDescription} documentation={documentation} parentId={mostRecentParentId} classType={classType} errorCount={isSourceNode ? errorCount : undefined} warningCount={isSourceNode ? warningCount : undefined} onBadgeClick={isSourceNode && onOpenStatus ? () => onOpenStatus(id) : undefined} isExperimental={isExperimental} />
+			<NodeHeader id={id} icon={icon} title={displayTitle} handleClick={handleClick} nodeType={type} hideEdit={false} formDataValid={data.formDataValid} connectionProblem={connectionProblem} description={displayDescription} documentation={documentation} parentId={mostRecentParentId} classType={classType} errorCount={isSourceNode ? errorCount : undefined} warningCount={warningBadge.count} warningTitle={warningBadge.title} onBadgeClick={isSourceNode && onOpenStatus ? () => onOpenStatus(id) : undefined} isExperimental={isExperimental} paramCount={paramCount} />
 			{children}
 
 			{/* Data lanes — input/output handles */}
@@ -232,7 +293,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 
 			{/* Pipeline execution status — persists after completion for source nodes */}
 			<ConditionalRender condition={hasStatus}>
-				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} displayName={displayTitle} />
+				<NodeStatus componentProvider={id} isSourceNode={isSourceNode} taskStatus={taskStatus} componentPipeCounts={componentPipeCounts} totalPipes={totalPipes} onOpenStatus={onOpenStatus} onOpenLink={onOpenLink} serverHost={serverHost} onOpenTool={onOpenTool} openTools={openTools} onCreateEndpointKey={onCreateEndpointKey} displayName={endpointTitle} params={endpointParams} lanes={endpointLanes} startTool={startTool.button} onStartTool={startTool.onStart} startToolBusy={startTool.busy} waitText={startTool.waitText} />
 			</ConditionalRender>
 
 			{/* Spacer to reserve vertical space for invoke source labels */}

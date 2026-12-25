@@ -8,9 +8,11 @@
 The layer L1/L2 deliberately stub out: a **real** RocketRide engine spawns the
 discord node from ``engine_min.pipe``, a real pipeline (prompt -> OpenAI ->
 answers) answers, and a **second** Discord identity (the "driver" bot) posts the
-questions and reads back what the node posted. Nothing here holds the token of
-the bot under test — the engine resolves ``${ROCKETRIDE_DISCORD_*}`` from its
-own environment.
+questions and reads back what the node posted. The pipe is started with the
+node naming a Discord connection the session adds, holding the token of the bot
+under test (``ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN`` in the harness's
+environment), and the guild, channel and role ids of the id map's ``engine``
+block.
 
 The module skips unless ``DISCORD_LIVE=1``, ``ROCKETRIDE_URI`` is set and its
 host:port accepts a connection, and the driver token can be read; see the
@@ -61,12 +63,19 @@ SKIP_REASON = _gate_reason()
 requires_engine = pytest.mark.skipif(bool(SKIP_REASON), reason=SKIP_REASON or 'engine reachable')
 
 
-def _pipeline(config, *, reply_mode: str):
-    """``engine_min.pipe`` with the two knobs each test owns set in code."""
+def _pipeline(engine, config, *, reply_mode: str):
+    """``engine_min.pipe`` on a Discord connection holding the bot token, with the ids and the two knobs each test owns."""
     with open(PIPE_PATH, encoding='utf-8') as handle:
         pipeline = json.load(handle)
     component = next(item for item in pipeline['components'] if item['id'] == 'discord_1')
+    # The node names a Discord connection the session adds with the token of the bot under test
+    component['config']['connection'] = engine.bot_connection(
+        os.environ.get('ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN', '')
+    )
     parameters = component['config']['parameters']
+    parameters['guildIds'] = [config['guildId']]
+    parameters['channelIds'] = [config['supportChannelId']]
+    parameters['allowedMentionRoleIds'] = [config['teamRoleId']] if config['teamRoleId'] else []
     parameters['replyMode'] = reply_mode
     parameters['allowedBotIds'] = [config['driverBotId']]
     return pipeline
@@ -75,7 +84,7 @@ def _pipeline(config, *, reply_mode: str):
 def _running(engine, config, mode: str):
     """Make sure the engine runs the pipe in ``mode`` (restart on a switch)."""
     if engine.mode != mode:
-        engine.start_pipe(_pipeline(config, reply_mode=mode), mode=mode)
+        engine.start_pipe(_pipeline(engine, config, reply_mode=mode), mode=mode)
     return engine
 
 
@@ -89,6 +98,7 @@ def _is_reply_to(posted):
 
 
 @requires_engine
+@pytest.mark.full
 def test_e01_engine_spawns_node(engine, engine_config):
     """``use(ttl=0)`` spawns the node: it logs in within 30 s and stays RUNNING."""
     _running(engine, engine_config, 'reply')

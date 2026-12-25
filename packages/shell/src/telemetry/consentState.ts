@@ -86,6 +86,17 @@ export function subscribeConsent(fn: (state: ConsentState, origin: ConsentOrigin
 }
 
 /**
+ * Whether this page's consent decision lives in memory only (no usable storage,
+ * or its write failed): the sign-in path reads it before carrying any context
+ * across the OAuth redirect, which the decision would not survive.
+ *
+ * @returns True when the page decided and storage does not hold that decision.
+ */
+export function consentDecisionUnsaved(): boolean {
+	return consentStore.hasUnsavedDecision();
+}
+
+/**
  * Accepted consent expiry in milliseconds, or null when not accepted/valid.
  * Pure localStorage read — experiment gates (home-ui's roulette) use it
  * without starting any SDK.
@@ -95,10 +106,19 @@ export function consentExpiresAt(): number | null {
 	return record?.choice === 'accepted' ? record.at + CONSENT_TTL_MS : null;
 }
 
-/** Follow another tab's decision or withdrawal (its storage event). Installed once, by the TelemetryHost. */
+/**
+ * Follow another tab's decision or withdrawal (its storage event), or one a page restored from the
+ * back-forward cache slept through. Installed once, by the TelemetryHost.
+ */
 export function watchConsentStorage(): void {
 	window.addEventListener('storage', (e) => {
 		if (e.key === null || e.key === CONSENT_KEY) {
+			consentStore.reload();
+		}
+	});
+	window.addEventListener('pageshow', (e) => {
+		// A no that storage could not hold stands; an unsaved yes does not, as a later page may have taken it back
+		if (e.persisted && !(consentStore.hasUnsavedDecision() && getConsentState() === 'rejected')) {
 			consentStore.reload();
 		}
 	});

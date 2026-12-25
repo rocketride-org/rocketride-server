@@ -24,184 +24,56 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
-
-import os
-import re
-from typing import Any, Dict
+from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
-from rocketlib import warning
 
-HTTP_BODY_MARKER = 'http response body:'
-
-
-def _index_field(index: Any, name: str, default: Any = None) -> Any:
-    """Read a field from an entry returned by ``list_indexes()``.
-
-    The shape of those entries is not stable across the pinecone client. Older
-    releases yielded plain dicts; from v7 the description objects (``IndexModel``)
-    are returned instead, and they expose attributes but no ``.get()``. Calling
-    ``.get()`` on one raises ``'IndexModel' object has no attribute 'get'``.
-
-    requirements.txt pins no version, so which shape arrives depends on when the
-    dependency was resolved.
-    """
-    if isinstance(index, dict):
-        return index.get(name, default)
-    value = getattr(index, name, None)
-    if value is None:
-        return default
-    # Nested descriptions (``spec``) are themselves model objects; hand back a
-    # mapping so callers can treat both shapes alike.
-    if not isinstance(value, (str, int, float, bool, dict, list)):
-        for converter in ('to_dict', 'model_dump', 'dict'):
-            method = getattr(value, converter, None)
-            if callable(method):
-                try:
-                    return method()
-                except Exception:
-                    continue
-        return {
-            key: getattr(value, key)
-            for key in dir(value)
-            if not key.startswith('_') and not callable(getattr(value, key, None))
-        }
-    return value
-
-
-def _is_serverless(index: Any) -> bool:
-    """Return True when an index description denotes a serverless index.
-
-    The value has to be read, not just the key. ``IndexSpec.to_dict()`` emits
-    every variant it knows about, unset ones included, so a pod-based index
-    describes itself as ``{'serverless': None, 'pod': {...}, 'byoc': None}``.
-    Testing for key membership therefore reports every pod-based index as
-    serverless and produces the opposite compatibility warning to the one the
-    user needs.
-    """
-    spec = _index_field(index, 'spec', {}) or {}
-    if isinstance(spec, dict):
-        return bool(spec.get('serverless'))
-    return bool(getattr(spec, 'serverless', None))
+# What the store is handed from the connection: its type of index (its credential mode) and that mode's
+# fields, by short name; never the key, which only the client holds
+INDEX_FIELDS = ('credentialMode', 'region', 'environment', 'podType')
 
 
 class IGlobal(StoreGlobalBase):
-    serverName: str = 'pinecone'
-    credential_fields = ('apikey',)
+    """The Pinecone client of one caller, built from the node's ``pinecone`` connection, and the stores on it."""
 
-    def _open_store(self, logical_type: str, conn_config: Dict[str, Any], bag: Dict[str, Any]):
-        """Return the driver's Store, imported lazily so config mode never loads the driver."""
+    serverName: str = 'pinecone'
+
+    CREDENTIAL_TYPE = 'pinecone'
+
+    # Its service scopes the collection: a call names one, which its connection must allow
+    SCOPED_SETTINGS = ('collection',)
+
+    def _build_client(self, creds: Any) -> Any:
+        """Refuse a blank key or no type of index, then build the caller's one Pinecone client from the connection's key; the base closes it at the end.
+
+        Raises:
+            ValueError: The connection's key is blank, or it states no type of index; no Pinecone client
+                is built with it.
+        """
+        # A blank key would reach the SDK constructor, whose own complaint does
+        # not say where the key comes from; refuse it here, before any client exists
+        key = str(creds.fields.get('apikey') or '').strip()
+        if not key:
+            raise ValueError('Pinecone: no API key: check the connection chosen for this node in Agent Connections')
+
+        from .pinecone import INDEX_TYPES, NO_INDEX_TYPE, Pinecone
+
+        # The type of index is the connection's: one that states none is refused when the pipeline starts,
+        # not at the first new collection; the region or the environment is read when an index is created
+        if creds.fields.get('credentialMode') not in INDEX_TYPES:
+            raise ValueError(NO_INDEX_TYPE)
+
+        return Pinecone(api_key=key)
+
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
+        """Return the driver's Store on the caller's client, with the connection's type of index; imported lazily so the validator path never loads the driver.
+
+        The shared store base hands a store the client alone, so the type of
+        index and its fields (what a new collection is created as) are
+        handed here from the caller's connection.
+        """
         from .pinecone import Store
 
-        return Store(logical_type, conn_config, bag)
-
-    def _sub_key(self) -> str:
-        """Return the transform sub-key: host/port/collection."""
-        return f'{self.store.host}/{self.store.port}/{self.store.collection}'
-
-    def _probe_connection(self, config: Dict[str, Any]) -> None:
-        """
-        Validate the configuration for Pinecone vector store.
-
-        Comprehensive validation: API key, collection name, index existence, compatibility.
-        """
-        try:
-            # Load dependencies first
-            from depends import depends  # type: ignore
-
-            requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
-            depends(requirements)
-
-            # Import pinecone after dependencies are loaded
-            # Use HTTP client for validation to surface structured ApiException with status/body
-            from pinecone import Pinecone
-
-            apikey = config.get('apikey')
-            collection = config.get('collection')
-            mode = config.get('mode')  # pod-based or serverless-dense
-
-            # Step 1: Collection Name Validation (per Pinecone docs)
-            # Gather all violations and report them together to the user
-            violations: list[str] = []
-
-            # Normalize and guard
-            if not collection:
-                violations.append('is missing')
-            else:
-                # Check collection name format (lowercase, alphanumeric, hyphens only)
-                if not re.match(r'^[a-z0-9-]+$', collection):
-                    violations.append('must use only lowercase letters, numbers, and hyphens')
-
-                # Check for leading/trailing hyphens
-                if collection.startswith('-') or collection.endswith('-'):
-                    violations.append('cannot start or end with a hyphen')
-
-                # Check for consecutive hyphens
-                if '--' in collection:
-                    violations.append("cannot contain consecutive hyphens ('--')")
-
-                # Check collection name length (Pinecone limit)
-                if len(collection) > 45:
-                    violations.append('is too long (max 45 characters)')
-
-            if violations:
-                name = collection or '<empty>'
-                warning(f"Collection name '{name}' is invalid: " + '; '.join(violations))
-                return
-
-            # Step 2: API Authentication and Collection Check
-            # Initialize client and list indexes
-            client = Pinecone(api_key=apikey)
-            index_list = client.list_indexes()
-
-            # Check if collection exists and validate mode compatibility
-            existing_collection = next(
-                (index for index in index_list if _index_field(index, 'name') == collection), None
-            )
-            if existing_collection:
-                is_serverless = _is_serverless(existing_collection)
-                if mode == 'serverless-dense' and not is_serverless:
-                    warning(
-                        f"Collection '{collection}' exists and is pod-based but you selected serverless mode. Please select 'Pinecone Pod-Based Index' to use this collection"
-                    )
-                    return
-                if mode == 'pod-based' and is_serverless:
-                    warning(
-                        f"Collection '{collection}' exists and is serverless but you selected pod-based mode. Please select 'Pinecone Serverless Dense Index' to use this collection"
-                    )
-                    return
-
-        except Exception as e:
-            # Prefer SDK/HTTP structured attributes if available
-            try:
-                # exception is optional, ignore it by contract-check if not present
-                from pinecone.core.client.exceptions import ApiException as _ApiException  # type: ignore  # contract-check: ignore
-
-                if isinstance(e, _ApiException):
-                    status = getattr(e, 'status', None)
-                    body = getattr(e, 'body', '') or getattr(e, 'reason', '') or str(e)
-                    body = body.strip()
-                    message = f'Error {status}: {body}' if status else body
-                    warning(message)
-                    return
-            except Exception:
-                pass
-
-            status = getattr(e, 'status', None)
-            body_attr = getattr(e, 'body', None) or getattr(e, 'reason', None)
-            if status is not None or body_attr:
-                body = (body_attr or str(e)).strip()
-                message = f'Error {status}: {body}' if status else body
-                warning(message)
-                return
-
-            # Fallback: extract after HTTP_BODY_MARKER
-            error_str = str(e)
-            lower = error_str.lower()
-            idx = lower.find(HTTP_BODY_MARKER)
-            if idx != -1:
-                body = error_str[idx + len(HTTP_BODY_MARKER) :].strip()
-                warning(body)
-            else:
-                warning(error_str.strip())
-            return
+        fields = self.connection.fields
+        index = {name: fields[name] for name in INDEX_FIELDS if name in fields}
+        return Store(logical_type, config, bag, client, index)

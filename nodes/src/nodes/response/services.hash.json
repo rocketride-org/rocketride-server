@@ -4,11 +4,13 @@
 	//		The displayable name of this node
 	//
 	"title": "Return Fingerprint",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "response_hash://",
+	"protocol": "rocketride.response_hash://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -68,44 +70,34 @@
 		"tags": []
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"default": {}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions - these define fields only for the
+	//		current service. You may also reference global propertyDefinitions
+	//		(see services.common.json) from "properties".
 	//
-	"fields": {
+	"propertyDefinitions": {
 		"laneName": {
+			"reserved": {
+				// The keys the result object already holds for something other than a lane: the node writes
+				// result_types, name, path, metadata and tokens; the data channel adds objectId, and error when
+				// the object failed; the webhook adds status. A lane mapped to one would crash on append or be
+				// overwritten (#2438). Validate and publish read this for the nodes a source reaches, and the
+				// node reads it at its own validate and at each call
+				"values": ["result_types", "name", "path", "metadata", "objectId", "error", "status", "tokens"],
+				"message": "Result key {keys} is reserved: the result already holds {reserved}. Choose another key."
+			},
 			"type": "string",
 			"title": "Identifier key within result",
 			"minLength": 1,
+			"param": true,
+			"tool": false,
 			"default": "hash",
 			"maxLength": 32
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		map be specified, or both, but at least one is required
+	//		Defines the fields shown in the node's config panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Return Fingerprint",
-			"properties": ["laneName"]
-		}
-	]
+	"properties": ["laneName"]
 }

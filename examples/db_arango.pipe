@@ -2,13 +2,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Ask a question",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -21,22 +20,15 @@
     },
     {
       "id": "db_arango_1",
-      "provider": "db_arango",
+      "provider": "rocketride.db_arango",
       "name": "ArangoDB",
       "config": {
-        "profile": "default",
-        "default": {
-          "endpoint": "${ROCKETRIDE_ARANGO_ENDPOINT}",
-          "auth_method": "userpass",
-          "user": "${ROCKETRIDE_ARANGO_USER}",
-          "password": "${ROCKETRIDE_ARANGO_PASSWORD}",
-          "database": "${ROCKETRIDE_ARANGO_DB}",
-          "db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection).",
-          "max_attempts": 5,
-          "max_execute_rows": 25000,
-          "allow_execute": false
-        },
-        "parameters": {}
+        "connection": "ArangoDB",
+        "database": "your-database",
+        "db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection).",
+        "allow_execute": false,
+        "max_attempts": 5,
+        "max_execute_rows": 25000
       },
       "input": [
         {
@@ -55,15 +47,9 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-        },
-        "parameters": {}
-      },
+      "config": {"connection": "Anthropic", "model": "claude-sonnet-5-5"},
       "control": [
         {
           "classType": "llm",
@@ -81,7 +67,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"
@@ -103,7 +89,7 @@
     },
     {
       "id": "response_table_1",
-      "provider": "response_table",
+      "provider": "rocketride.response_table",
       "name": "Return Table",
       "config": {
         "laneName": "table"
@@ -124,6 +110,7 @@
       }
     }
   ],
+  "schema": 2,
   "version": 1,
   "isLocked": false,
   "project_id": "3107e8ae-caad-4c01-bfd6-f4f0a107f4a8"

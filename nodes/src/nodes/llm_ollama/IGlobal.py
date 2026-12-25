@@ -23,14 +23,16 @@
 
 import os
 from rocketlib import IGlobalBase
-from ai.common.config import Config
 from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
+    """The Ollama chat of one caller, built on the server of the node's ``ollama`` connection."""
+
     chat: ChatBase | None = None
 
     def beginGlobal(self):
+        """Fetch the node's Ollama connection and build the chat on its server's address."""
         from depends import depends  # type: ignore
 
         # Load the requirements
@@ -43,10 +45,18 @@ class IGlobal(IGlobalBase):
         bag = self.IEndpoint.endpoint.bag
 
         # Get this nodes config
-        config = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        config = self.config
+
+        # The node's connection: the server's address comes from its fields
+        creds = self.server.credentials('ollama')
 
         # Get a chat to interface
-        self._chat = Chat(self.glb.logicalType, config, bag)
+        self._chat = Chat(self.config.node.provider, config, bag, creds.fields.get('serverbase'))
+        # Every call's model is checked against the models the connection allows
+        self._chat.connection = creds
 
     def endGlobal(self):
-        self._chat = None
+        """Close the chat's clients and let it go."""
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

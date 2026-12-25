@@ -1,6 +1,8 @@
 {
 	"title": "Elasticsearch",
-	"protocol": "elasticsearch://",
+	"version": "1.0.0",
+	"protocol": "rocketride.elasticsearch://",
+	"permission": "destructive",
 	"classType": ["store"],
 	"capabilities": [],
 	"register": "filter",
@@ -10,14 +12,28 @@
 	"description": ["A vector database component for Elasticsearch, enabling efficient storage and ", "retrieval of vector embeddings. It supports similarity search, filtering, ", "and management of vector data with high performance. Supports Elastic Cloud ", "Serverless, Elastic Cloud Hosted, and self-managed Elasticsearch deployments."],
 	"icon": "elasticsearch.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/store_elasticsearch/elasticsearch",
-	"tile": ["Host/Port: ${parameters.elasticsearch.${profile}.host}:${parameters.elasticsearch.${profile}.port}", "Index: ${parameters.elasticsearch.${profile}.index}"],
+	//
+	// The index, not the host: the cluster is the connection's
+	//
+	"tile": ["Index: ${parameters.elasticsearch.index}"],
 	"lanes": {
 		"text": [],
 		"documents": [],
 		"questions": ["text", "documents", "answers", "questions"]
 	},
+	//
+	// Test configuration for automated node testing
+	//
 	"test": {
-		"profiles": ["self-managed"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node: the fields of the node's connection form, as
+		// rrext_credentials create takes them
+		//
+		"connection": {
+			// No key: the local test Elasticsearch takes none, and the node sends none
+			"fields": { "url": "http://localhost:9200" }
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -67,224 +83,108 @@
 			}
 		]
 	},
-	"preconfig": {
-		"default": "self-managed",
-		"profiles": {
-			"self-managed": {
-				"mode": "self-managed",
-				"title": "Self-managed Elasticsearch",
-				"host": "localhost",
-				"port": 9200,
-				"index": "rocketride",
-				"type": "vector_database",
-				"store_enabled": true,
-				"provider": "elasticsearch"
-			},
-			"cloud-hosted": {
-				"mode": "cloud-hosted",
-				"title": "Elastic Cloud Hosted",
-				"host": "",
-				"port": 9243,
-				"apikey": "",
-				"index": "rocketride",
-				"type": "vector_database",
-				"store_enabled": true,
-				"provider": "elasticsearch"
-			},
-			"cloud-serverless": {
-				"mode": "cloud-serverless",
-				"title": "Elastic Cloud Serverless",
-				"host": "",
-				"port": 443,
-				"apikey": "",
-				"index": "rocketride",
-				"type": "vector_database",
-				"store_enabled": true,
-				"provider": "elasticsearch"
-			}
-		}
-	},
-	"fields": {
-		"vector.cloud.host": {
-			"description": "Enter the Elastic Cloud host URL e.g. <your-deployment-id>.es.<region>.cloud.es.io"
+	//
+	// Optional:
+	//     Local property definitions. The cluster's URL, CA and key are the
+	//     node's Elasticsearch connection's (see "credentials" below), whatever
+	//     the deployment (self-managed, Elastic Cloud Hosted or Serverless);
+	//     the node holds the score, index, store mode and the text-search
+	//     options, stored flat.
+	//
+	"propertyDefinitions": {
+		"elasticsearch.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
 		},
-		"vector.cloud.port": {
-			"default": 9243
+		"elasticsearch.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your Elasticsearch deployment's own certificate, for a deployment behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
 		},
-		"vector.local.host": {
-			"default": "localhost"
+		"elasticsearch.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The API key's Encoded value, as Kibana shows it when the key is created (the base64 of id:api_key). The connection reaches every index the key can: give the key a role descriptor that names only the node's index. Leave it empty for a cluster that takes no key (a self-managed cluster with security off): the node then sends none.",
+			"secret": true
 		},
-		"vector.local.port": {
-			"default": 9200
-		},
-		"vector.index": {
+		"elasticsearch.index": {
 			"type": "string",
 			"title": "Index Name / Collection Name",
 			"description": "Enter the name of the Elasticsearch index (must be lowercase)",
 			"default": "rocketride"
 		},
-		"elasticsearch.index": {
+		"elasticsearch.mode": {
 			"type": "string",
-			"title": "Index Name / Collection Name",
-			"description": "Enter the name of the Elasticsearch index",
-			"default": "rocketride"
-		},
-		"elasticsearch.type": {
-			"type": "string",
-			"title": "Type",
-			"description": "Elasticsearch operation type",
-			"enum": [
-				["datastore", "Datastore"],
-				["vector_database", "Vector database"],
-				["search_engine", "Search engine"]
-			],
-			"default": "vector_database"
-		},
-		"elasticsearch.store_enabled": {
-			"type": "boolean",
-			"title": "Store",
-			"description": "Enable document storage",
-			"default": true
-		},
-		"elasticsearch.store_mode": {
 			"title": "Store Mode",
-			"type": "boolean",
-			"default": true,
-			"description": "Toggle between index (text search) and vector store (semantic search).",
-			"conditional": [
-				{
-					"value": false,
-					"properties": ["elasticsearch.index_label", "elasticsearch.search"]
-				},
-				{
-					"value": true,
-					"properties": ["elasticsearch.vstore_label"]
-				}
+			"description": "Vector store (semantic search over embeddings) or index (BM25 text search). Pick it before the first ingest: the index mapping differs between the two.",
+			"default": "vstore",
+			"enum": [
+				["vstore", "Vector store"],
+				["index", "Index"]
 			]
 		},
-		"elasticsearch.index_label": {
-			"title": "Index Mode",
-			"type": "object"
-		},
-		"elasticsearch.vstore_label": {
-			"title": "Vector Store Mode",
-			"type": "object"
-		},
 		"elasticsearch.search": {
+			"advanced": true,
 			"title": "Customize Indexing Search Behavior",
 			"type": "boolean",
 			"default": false,
-			"description": "Customize the search behavior of the index. This option does not affect the ingestion and creation of the index. You can switch between behaviors when searching between pipeline runs.",
-			"conditional": [
-				{
-					"value": true,
-					"properties": ["elasticsearch.matchOperator", "elasticsearch.search.highlight"]
-				}
-			]
+			"description": "Customize the search behavior of the index with the options below. This option does not affect the ingestion and creation of the index. You can switch between behaviors when searching between pipeline runs."
 		},
 		"elasticsearch.matchOperator": {
+			"advanced": true,
 			"type": "string",
 			"title": "Match Operator",
 			"description": ["Controls how multiple query terms are matched: ", "'or' (default) matches documents containing ANY of the query terms, ", "'and' matches documents containing ALL of the query terms, ", "'exact' requires the exact phrase to appear in order (phrase matching)."],
 			"default": "or",
-			"enum": ["and", "or", "exact"],
-			"conditional": [
-				{
-					"value": "exact",
-					"properties": ["elasticsearch.search.exact.slop"]
-				}
+			"enum": [
+				["or", "Any term (or)"],
+				["and", "All terms (and)"],
+				["exact", "Exact phrase"]
 			]
 		},
-		"elasticsearch.search.exact.slop": {
+		"elasticsearch.slop": {
+			"advanced": true,
 			"title": "Slop",
-			"type": "number",
+			"type": "integer",
 			"default": 0,
+			"minimum": 0,
 			"description": "The number of words to allow between terms when exact phrase search is enabled."
 		},
-		"elasticsearch.search.highlight": {
+		"elasticsearch.highlight": {
+			"advanced": true,
 			"title": "Return contextual snippets",
 			"type": "boolean",
 			"default": false,
-			"description": "Use the unified highlighter to return snippets around matches.",
-			"conditional": [
-				{
-					"value": true,
-					"properties": ["elasticsearch.search.highlight.fragment_size"]
-				}
-			]
+			"description": "Use the unified highlighter to return snippets around matches."
 		},
-		"elasticsearch.search.highlight.fragment_size": {
+		"elasticsearch.fragment_size": {
+			"advanced": true,
 			"title": "Snippet size (characters)",
-			"type": "number",
+			"type": "integer",
 			"default": 250,
+			"minimum": 1,
 			"description": "Maximum characters in the returned highlight snippet (context window) per hit."
-		},
-		"elasticsearch.self-managed": {
-			"object": "self-managed",
-			"properties": ["vector.local.host", "vector.local.port", "vector.score", "vector.index", "elasticsearch.store_mode"]
-		},
-		"elasticsearch.cloud-hosted": {
-			"object": "cloud-hosted",
-			"properties": ["vector.cloud.host", "vector.cloud.port", "vector.apikey", "vector.score", "vector.index", "elasticsearch.store_mode"]
-		},
-		"elasticsearch.cloud-serverless": {
-			"object": "cloud-serverless",
-			"properties": ["vector.cloud.host", "vector.cloud.port", "vector.apikey", "vector.score", "vector.index", "elasticsearch.store_mode"]
-		},
-		"elasticsearch.profile": {
-			"title": "Deployment Type",
-			"description": "Connect to...",
-			"type": "string",
-			"default": "self-managed",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "self-managed",
-					"properties": ["elasticsearch.self-managed"]
-				},
-				{
-					"value": "cloud-hosted",
-					"properties": ["elasticsearch.cloud-hosted"]
-				},
-				{
-					"value": "cloud-serverless",
-					"properties": ["elasticsearch.cloud-serverless"]
-				}
-			]
-		},
-		"elasticsearch.provider": {
-			"type": "string",
-			"const": "elasticsearch",
-			"default": "elasticsearch"
-		},
-		"elasticsearch.elasticsearch": {
-			"object": "elasticsearch",
-			"properties": ["elasticsearch.profile"]
-		},
-		"elasticsearch.store": {
-			"object": "store",
-			"title": "Store",
-			"properties": ["elasticsearch.provider", "elasticsearch.elasticsearch"]
-		},
-		"elasticsearch.target.autopipe": {
-			"object": "parameters",
-			"properties": ["remote", "elasticsearch.store", "all.embedding"]
-		},
-		"elasticsearch.target.parameters": {
-			"object": "parameters",
-			"properties": ["elasticsearch.target.autopipe"]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Elasticsearch Vector Store",
-			"properties": ["elasticsearch.profile"]
-		},
-		{
-			"section": "Transform",
-			"title": "Elasticsearch",
-			"properties": ["type", "elasticsearch.target.parameters", "target.mode"]
-		}
-	]
+	//
+	// Required:
+	//     Defines the properties shown in the node's config panel, in order
+	//
+	"properties": ["vector.score", "elasticsearch.index", "elasticsearch.mode", "elasticsearch.search", "elasticsearch.matchOperator", "elasticsearch.slop", "elasticsearch.highlight", "elasticsearch.fragment_size"],
+	//
+	// Optional:
+	//     The fields of this node's own elasticsearch connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('elasticsearch')
+	//
+	"credentials": {
+		"type": "elasticsearch",
+		"label": "Elasticsearch",
+		"description": "An Elasticsearch cluster, self-managed or on Elastic Cloud (Hosted or Serverless): its URL with its scheme and port (a self-managed cluster usually answers on http://<host>:9200; a Hosted deployment on 9243 or 443; Serverless on 443; a URL with no port goes to 443 for https:// and 80 for http://), the CA behind its certificate if it is private, and its API key if it takes one. The connection reaches every index its API key can, so give the key only the indices the node should reach. A bulk request can write, delete and read back by id in any index the key can write, hidden and system indices included, and a search's body can read documents of other indices the key can read (a terms lookup, for one).",
+		"properties": ["elasticsearch.url", "elasticsearch.caCertificate", "elasticsearch.apikey"]
+	}
 }

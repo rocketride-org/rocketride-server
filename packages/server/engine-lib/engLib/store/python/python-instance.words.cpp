@@ -41,10 +41,11 @@ Error IPythonInstanceBase::writeWords(const WordVector &textWords) noexcept {
 
     auto python = localfcn()->Error {
         py::list pyTextWords;
-        for (const auto &word : textWords) pyTextWords.append(py::str(word));
+        for (const auto &word : textWords)
+            pyTextWords.append(py::str(word.data(), word.size()));
 
         // Call it
-        m_pyInstance.attr("writeWords")(pyTextWords);
+        boundInstance().attr("writeWords")(pyTextWords);
         return {};
     };
 

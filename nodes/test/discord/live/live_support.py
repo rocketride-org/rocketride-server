@@ -27,6 +27,7 @@ to discord.py.
 """
 
 import asyncio
+import concurrent.futures
 import importlib.util
 import json
 import os
@@ -35,20 +36,62 @@ import sys
 import threading
 import time
 import types
+import uuid
 from typing import Any, Dict, List, Optional
 from unittest import mock
 from urllib.parse import urlparse
 
 import pytest
 
-# The live suite drives real Discord; an offline run without discord.py must
-# skip this directory instead of breaking collection for the unit tests.
-pytest.importorskip('discord')
-
-import discord  # noqa: E402
-from discord.ext import commands
-
 LIVE_ENV_FLAG = 'DISCORD_LIVE'
+
+
+def _is_node_package_dir(entry: str) -> bool:
+    """True when ``entry/discord`` is the discord NODE (a services.json lives there), not discord.py."""
+    return os.path.isfile(os.path.join(entry or os.getcwd(), 'discord', 'services.json'))
+
+
+def import_discord_py():
+    """
+    Import discord.py past the node package of the same name.
+
+    A bare ``import discord`` also resolves to the node package
+    ``nodes/src/nodes/discord`` once a unit-test module has put nodes/src/nodes
+    on sys.path, so the import runs with those entries removed and any such
+    shadow already in sys.modules dropped. Without discord.py the directory
+    skips when the live tests are off (a normal run must not break on it) and
+    FAILS collection when ``DISCORD_LIVE=1`` names them: an enabled run must
+    never pass by skipping.
+
+    Returns:
+        module: The discord.py package, with ``discord.ext.commands`` loaded.
+    """
+    shadows = [entry for entry in sys.path if _is_node_package_dir(entry)]
+    for name in [n for n in sys.modules if n == 'discord' or n.startswith('discord.')]:
+        module_file = getattr(sys.modules[name], '__file__', '') or ''
+        if any(os.path.abspath(module_file).startswith(os.path.abspath(os.path.join(s, 'discord'))) for s in shadows):
+            del sys.modules[name]
+    saved = sys.path[:]
+    sys.path[:] = [entry for entry in sys.path if entry not in shadows]
+    try:
+        module = importlib.import_module('discord')
+        importlib.import_module('discord.ext.commands')
+        return module
+    except ImportError as e:
+        error = e
+    finally:
+        sys.path[:] = saved
+    # outside the except so the outcome carries no chained traceback
+    shadow_note = f' (the node package shadows the name on sys.path: {", ".join(shadows)})' if shadows else ''
+    reason = f'discord.py is not importable: {error}{shadow_note}'
+    if os.environ.get(LIVE_ENV_FLAG) == '1':
+        pytest.fail(f'{LIVE_ENV_FLAG}=1 but {reason}', pytrace=False)
+    pytest.skip(reason, allow_module_level=True)
+
+
+discord = import_discord_py()
+from discord.ext import commands  # noqa: E402
+
 LIVE_PREFIX = '[LIVE-TEST'
 E2E_PREFIX = '[e2e'
 POST_THROTTLE_SECONDS = 1.5
@@ -148,22 +191,39 @@ class Entry:
         return f'Entry(name={self.name!r}, url={self.url!r})'
 
 
+class _StdlibProcess:
+    """``IEndpointBase.process`` for the live layer: the calls the node makes, from the stdlib.
+
+    The live layer runs without the engine, and ``rocketlib.process`` cannot
+    be imported without it (the ``rocketlib`` package needs ``engLib``). The
+    threads are real; nothing is charged, as with no meter registered.
+    """
+
+    def new_executor(self, max_workers=None, thread_name_prefix='rr-process'):
+        return concurrent.futures.ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+
+    def thread(self, fn, *args, name=None, daemon=True, **kwargs):
+        started = threading.Thread(target=fn, args=args, kwargs=kwargs, name=name, daemon=daemon)
+        started.start()
+        return started
+
+
 def _load_node(real_discord: bool = True):
     """Load ``IEndpoint`` + ``text_utils`` with only the engine stubbed.
 
     Mirrors ``test_process_message._load_endpoint_class`` (synthetic package,
-    ``sys.modules`` restored afterwards so the collection-time isolation guard
-    in ``nodes/test/_sys_modules_guard.py`` stays happy) but keeps the real
+    ``sys.modules`` restored afterwards so the node tests' sys.modules guard
+    (``nodes/test/_sys_modules_watch.py``) stays happy) but keeps the real
     ``discord`` package, because the point of this layer is to talk to Discord.
     """
     rocketlib = types.ModuleType('rocketlib')
 
     class _IEndpointBase:
-        pass
+        process = _StdlibProcess()
 
     rocketlib.IEndpointBase = _IEndpointBase
     # ``warning`` too: ai.common.utils (parse_bool) imports it from rocketlib.
-    for _name in ('monitorOther', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug', 'warning'):
+    for _name in ('monitorUser', 'monitorStatus', 'monitorCompleted', 'monitorFailed', 'debug', 'warning'):
         setattr(rocketlib, _name, mock.Mock(name=_name))
 
     def _get_object(obj):
@@ -390,7 +450,7 @@ class _ParsedConfig(Exception):
     """Raised where ``IEndpoint._run()`` would reach the engine's shared web server."""
 
 
-def make_endpoint(bot, *, target: Optional[StubTarget] = None, **overrides):
+def make_endpoint(bot, *, target: Optional[StubTarget] = None, token: str = '', **overrides):
     """Build an ``IEndpoint`` wired to ``bot`` and a ``StubTarget``.
 
     Starts from every ``services.json`` default, then applies ``overrides``
@@ -402,7 +462,8 @@ def make_endpoint(bot, *, target: Optional[StubTarget] = None, **overrides):
     The config is parsed by the real ``IEndpoint._run()``, stopped where it
     would reach the engine's shared web server, so the harness applies exactly
     the defaults, coercions and clamps production does (no hand-kept copy to
-    drift out of step).
+    drift out of step). ``token`` is the bot token ``beginEndpoint`` would
+    take from the node's Discord connection.
     """
     config = services_defaults()
     config['showTyping'] = False
@@ -411,6 +472,7 @@ def make_endpoint(bot, *, target: Optional[StubTarget] = None, **overrides):
     endpoint = IEndpoint.__new__(IEndpoint)
     endpoint.target = target if target is not None else StubTarget()
     endpoint.endpoint = types.SimpleNamespace(serviceConfig={'parameters': config})
+    endpoint._bot_token = token
 
     node = types.ModuleType('ai.node')
     node.require_shared_web_server = mock.Mock(side_effect=_ParsedConfig())
@@ -785,7 +847,7 @@ ENGINE_CONFIG_KEYS = {
     'supportChannelId': '',
     'teamRoleId': '',
     'driverBotId': '',
-    # The bot under test (the identity behind the engine's token variable).
+    # The bot under test (the identity behind ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN).
     # Optional: the full engine suite needs it to @mention the bot.
     'botUserId': '',
     'driverTokenEnvFile': '',
@@ -919,6 +981,10 @@ class EngineSession:
         self.mode: Optional[str] = None
         self.login_status: str = ''
         self.events: List[Dict[str, Any]] = []
+        #: The ids of the Discord connections this session added, deleted when it closes
+        self.connections: List[str] = []
+        #: The name of the connection this session added for each bot token
+        self._bot_connections: Dict[str, str] = {}
         self._thread: Optional[threading.Thread] = None
 
     # -- lifecycle ----------------------------------------------------------
@@ -945,8 +1011,44 @@ class EngineSession:
     def run(self, coro, timeout: float = 60):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout=timeout)
 
+    def bot_connection(self, token: str) -> str:
+        """The name of a Discord connection of the person's own holding ``token``, added once per token.
+
+        The discord node holds no bot token of its own: a pipe this session starts names the connection in the
+        node's config. The connection is added under a fresh name the first time a token is asked for, and deleted
+        when the session closes.
+
+        Args:
+            token: The bot token the connection holds.
+
+        Returns:
+            The connection's name.
+        """
+        if token in self._bot_connections:
+            return self._bot_connections[token]
+        created = self.run(
+            self.client.credentials.create(
+                type='discord',
+                scope='user',
+                name=f'discord-e2e-bot-{uuid.uuid4().hex[:12]}',
+                secret_fields={'botToken': token},
+            ),
+            timeout=60,
+        )
+        self.connections.append(created['id'])
+        self._bot_connections[token] = created['name']
+        return created['name']
+
     def close(self):
+        # The task first, then the connections it ran on, as the node test framework tears down
         self.terminate()
+        for connection_id in self.connections:
+            try:
+                self.run(self.client.credentials.delete(connection_id), timeout=60)
+            except Exception:
+                pass  # Ignore errors during teardown
+        self.connections = []
+        self._bot_connections = {}
         try:
             self.run(self.client.disconnect(), timeout=30)
         except Exception:
@@ -1045,8 +1147,8 @@ class EngineSession:
 class DriverBot:
     """The second Discord identity that drives the engine tests.
 
-    The bot *under test* is spawned by the engine from the pipe's ``botToken``,
-    so the harness never holds that token and cannot delete what the node posts:
+    The bot *under test* is spawned by the engine on the pipe's Discord
+    connection, so the driver never holds that token and cannot delete what the node posts:
     cleanup covers the driver's own messages and archives the threads the node
     created (archiving is all the driver can do without Manage Threads).
     """

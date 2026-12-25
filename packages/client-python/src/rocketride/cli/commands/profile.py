@@ -40,18 +40,14 @@ import signal
 import sys
 from typing import Any, Dict, List, Optional
 
-from ..utils.common import connect_client, run_cli_command
+from ..utils.common import connect_client, parse_count, run_cli_command
 from ..utils.output import Output
 
 # Option grammars, identical in both CLIs
 _DECIMAL = re.compile(r'[0-9]+\.?[0-9]*|\.[0-9]+')
-_COUNT = re.compile(r'[0-9]+')
 
 # How long `profile list` waits for one task's status before giving up on it
 _LIST_TIMEOUT_SECONDS = 10
-
-# Number.MAX_SAFE_INTEGER: the largest count the TypeScript CLI holds exactly
-_MAX_EXACT_COUNT = 2**53 - 1
 
 
 def _seconds(value: float) -> str:
@@ -81,20 +77,6 @@ def _parse_decimal(text: Optional[str]) -> Optional[float]:
         return None
     value = float(text)
     return value if math.isfinite(value) else None
-
-
-def _parse_count(text: Optional[str]) -> Optional[int]:
-    """
-    Parse a non-negative integer exactly as typed, or None when it is not an exact one.
-
-    Python counts as high as you like, but past 2^53 a JavaScript number no
-    longer holds the digits it was given; the same range is refused here so
-    both CLIs answer a given count alike.
-    """
-    if text is None or not _COUNT.fullmatch(text):
-        return None
-    value = int(text)
-    return value if value <= _MAX_EXACT_COUNT else None
 
 
 def _fail_without_token(out: Output, verb: str) -> int:
@@ -237,7 +219,7 @@ def format_tree(result: Dict[str, Any], thread: Optional[int] = None) -> List[st
     return lines
 
 
-async def _read_task_status(client, token: str, name: Optional[str]) -> Dict[str, Any]:
+async def _read_task_status(client, token: Optional[str], name: Optional[str]) -> Dict[str, Any]:
     """
     Read one task's profiling status for ``profile list``.
 
@@ -382,7 +364,7 @@ async def run_profile(args) -> int:
                 await interrupt.wait(seconds)
             finally:
                 interrupt.release()
-            stopped = await client.cprofile_stop(target=token)
+            stopped = await client.cprofile_stop(target=token, session=started.get('session'))
             if stopped.get('status') == 'error':
                 return out.fail(stopped.get('message') or 'Profiling did not stop')
             _print_stopped(out, stopped, token)
@@ -406,7 +388,7 @@ async def run_profile(args) -> int:
 
         if subcommand == 'list':
             client = await connect_client(args.uri, args.apikey)
-            entries: List[Dict[str, Any]] = [{'token': None, 'name': None, 'status': await client.cprofile_status()}]
+            entries: List[Dict[str, Any]] = [await _read_task_status(client, None, None)]
             tasks = await client.get_tasks()
             entries.extend(
                 await asyncio.gather(*(_read_task_status(client, t.get('token'), t.get('name')) for t in tasks))
@@ -440,13 +422,13 @@ async def run_profile(args) -> int:
         if subcommand == 'tree':
             thread = None
             if args.thread is not None:
-                thread = _parse_count(args.thread)
+                thread = parse_count(args.thread)
                 if thread is None:
                     return out.fail("--thread must be a thread id from 'rocketride profile threads'")
             min_pct = _parse_decimal(args.min_pct)
             if min_pct is None or min_pct > 100:
                 return out.fail('--min-pct must be a number from 0 to 100')
-            max_depth = _parse_count(args.max_depth)
+            max_depth = parse_count(args.max_depth)
             if max_depth is None or max_depth < 1:
                 return out.fail('--max-depth must be a positive integer')
             client = await connect_client(args.uri, args.apikey)

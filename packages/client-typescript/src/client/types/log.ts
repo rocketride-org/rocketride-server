@@ -61,6 +61,14 @@ export interface LogStreamRef {
 	 * teamId is set (a team scope is always the deploy continuum).
 	 */
 	runKind?: LogRunKind;
+	/**
+	 * The run's owner as its task row carried it (`=user/<uid>`,
+	 * `=team/<tid>`, `=org/<oid>`), passed back unchanged: the tree the
+	 * run's log lives in, whatever team it was billed to. Wins over teamId.
+	 */
+	owner?: string;
+	/** The pinned version of a pinned run (its stream is its own); omitted = the published version's. */
+	version?: number;
 }
 
 /** One chapter (track) — a run inside the continuum. */
@@ -73,8 +81,9 @@ export interface LogChapter {
 	endTime?: number | null;
 	/** 'ok' | 'error' | 'cancelled'; null while the run is live. */
 	outcome?: string | null;
-	/** The run's trace level (null/'none' = tracing off; absent on
-	    chapters recorded before the stamp existed). */
+	/** The trace level the run was started with, or a higher one that a
+	    request in it was recorded at (null/'none' = nothing traced; absent
+	    on chapters recorded before the stamp existed). */
 	traceLevel?: string | null;
 }
 
@@ -113,8 +122,20 @@ export interface LogStreamEntry extends LogChaptersResult {
 	teamId: string;
 	teamName: string;
 	runKind: LogRunKind;
-	/** Who owns the runs: 'user' (dev or @me deploy) or 'team'. Matches TASK_CONTROL.owner_kind. */
+	/**
+	 * Who owns the runs: 'user' (dev or @me deploy) or 'team'. Matches TASK_CONTROL.owner_kind.
+	 * An org-owned stream (the org rung, C.35) arrives as 'org', which this union cannot name:
+	 * the shell contract re-exports it and is append-only, so the union stays as frozen. Read
+	 * `owner` (`=org/<oid>`) to tell an org stream.
+	 */
 	ownerKind: 'user' | 'team';
+	/** The owner string to pass back as `LogStreamRef.owner`. */
+	owner: string;
+	/**
+	 * A pinned version's continuum (C.36): the version to pass back as
+	 * `LogStreamRef.version`. Absent on the published version's continuum.
+	 */
+	version?: number;
 }
 
 /** Response of `client.log.streams()`; never-logged scopes are absent. */
@@ -182,6 +203,8 @@ export interface LogReadResult {
 	nextSeq?: number;
 	/** Present when the request reached below the retention horizon. */
 	truncatedAtSeq?: number;
+	/** Lines of the segment that could not be decoded and were skipped. */
+	corruptLines?: number;
 }
 
 /** Response of `client.log.delete()`. */
@@ -240,6 +263,30 @@ export interface LogPlayItem {
 
 /** The `play()` callback. */
 export type LogPlayCallback = (item: LogPlayItem) => void;
+
+/**
+ * The state of a stream as of one position: what a view shows for that
+ * moment before any later event arrives.
+ */
+export interface LogSnapshot {
+	/** The position shown (epoch seconds; the wall clock for `'live'`). */
+	position: number;
+	/**
+	 * The full task-status snapshot at the position. Null when the stream
+	 * holds none there: it has never logged, or the position is before the
+	 * first status of the first run.
+	 */
+	status: Record<string, unknown> | null;
+}
+
+/**
+ * Items delivered to the `show()` callback: exactly ONE snapshot first (the
+ * state at the position shown), then every later event in order.
+ */
+export type LogShowItem = { snapshot: LogSnapshot; event?: undefined } | { event: LogEvent; snapshot?: undefined };
+
+/** The `show()` callback. */
+export type LogShowCallback = (item: LogShowItem) => void;
 
 /** Options for `client.log.segment()`. */
 export interface LogSegmentParams {

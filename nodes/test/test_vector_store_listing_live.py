@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Real PostgreSQL tests for the vector-store trash and listing tools on both Postgres drivers (#2587).
+"""Real PostgreSQL tests for the vector-store trash and listing tools on store_postgres (#2587).
 
 Covers what the unit tests cannot: the listing and counting SQL, the matched
 row counts of markDeleted and markActive, objdir pages that count paths, and
@@ -11,28 +11,31 @@ the tools (list_documents, soft_delete, restore, get, upsert, stats) on a real
 store. Runs with the built engine and RR_TEST_PG_DSN like
 test_vector_store_writes_live.py, whose fixture it shares; set
 RR_REQUIRE_DB_TESTS=1 to fail instead of skip. Each test uses a unique table.
+
+rocketride_vector's listing SQL runs in the server's vector backend now,
+which carries these cases; the node's side is its door tests.
 """
 
+import os
 import types
 
 import pytest
 
-from .test_vector_store_writes_live import _doc
+from .test_vector_store_writes_live import _DirectLogin, _doc, _resolved
 from .test_vector_store_writes_live import store_env as _shared_store_env
 
 # pytest registers a fixture under the name it is bound to in the module, so the
-# shared two-driver fixture serves this file as store_env too.
+# shared fixture serves this file as store_env too.
 store_env = _shared_store_env
 
-# One xdist worker runs every module that creates tables in the RR_TEST_PG_DSN
-# database (see the group in test_rocketride_db_live.py).
+# One xdist worker runs every module that creates tables in the RR_TEST_PG_DSN database.
 pytestmark = pytest.mark.xdist_group('rocketride_pg_live')
 
 _EMBEDDING = [1.0, 0.0, 0.0]
 
 
 def _tools(store, allow_write=True):
-    """The store instance base on the real store, the way StoreGlobalBase leaves a node after beginGlobal.
+    """The store instance base on the real store, served to the call the way StoreGlobalBase.store_for does.
 
     The engine's IInstanceBase supplies _collect_tool_methods, so discovery is
     the real thing; no engine wiring beyond IGlobal, as in test_store_base.
@@ -41,13 +44,9 @@ def _tools(store, allow_write=True):
 
     tool = StoreInstanceBase.__new__(StoreInstanceBase)
     tool.IGlobal = types.SimpleNamespace(
-        serverName='rrvector',
-        store=store,
-        embed_query=None,
-        embed_model_name=None,
-        expose_tools=True,
-        allow_write=allow_write,
+        store=store, _stores={}, store_for=lambda settings: store, embed_query=None, embed_model_name=None
     )
+    tool._settings = {'serverName': 'rrvector', 'expose_tools': True, 'allow_write': allow_write}
     return tool
 
 
@@ -293,7 +292,10 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
     store, _, _ = store_env
     _seed(store)
     # A second store on the same table, never written through: model unknown until stats checks.
-    reader = type(store)(store.node if store.node != 'rocketride' else 'rocketride_vector', _reader_config(store), {})
+    # store_postgres registers as postgres; the reader opens its own session with a login on the same test database
+    # (store_env skips unless RR_TEST_PG_DSN is set)
+    login = _DirectLogin(os.environ['RR_TEST_PG_DSN'])
+    reader = type(store)('postgres', _resolved('rocketride.postgres', _reader_config(store)), {}, login)
     try:
         assert (reader.modelName, reader.vectorSize) == ('', 0)
         stats = _tools(reader, allow_write=False).stats({})
@@ -305,14 +307,5 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
 
 
 def _reader_config(store):
-    """The connection config a second Store needs to open the same table."""
-    config = {'collection': store.collection, 'similarity': 'cosine'}
-    if store.node == 'postgres':
-        config.update(
-            host=store.host,
-            port=store.port,
-            user=getattr(store, 'user', None),
-            password=getattr(store, 'password', None),
-            database=getattr(store, 'database', None),
-        )
-    return config
+    """The config a second Store needs to open the same table: store_postgres's login is its connection's."""
+    return {'collection': store.collection, 'similarity': 'cosine', 'database': store.database}

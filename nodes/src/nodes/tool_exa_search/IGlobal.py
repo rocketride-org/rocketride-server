@@ -1,6 +1,4 @@
 # =============================================================================
-# RocketRide Engine
-# =============================================================================
 # MIT License
 # Copyright (c) 2026 Aparavi Software AG
 #
@@ -26,56 +24,41 @@
 """
 Exa Search tool node - global (shared) state.
 
-Reads the Exa API key and search configuration from the node config.
-Tool logic lives on IInstance via @tool_function.
+Holds the control's HTTP client, built from the key of the node's Exa
+connection. The search defaults are each call's settings. Tool logic lives on
+IInstance via @tool_function.
 """
 
 from __future__ import annotations
 
-import os
+from typing import Optional
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, error, warning
+import httpx
+
+from rocketlib import IGlobalBase
+
+#: Exa's API.
+EXA_API_URL = 'https://api.exa.ai'
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_exa_search."""
+    """Global state for tool_exa_search: the HTTP client on the key of the node's exa connection."""
 
-    apikey: str = ''
-    num_results: int = 10
-    use_autoprompt: bool = True
-    search_type: str = 'auto'
-    include_text: bool = True
+    client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Fetch the node's Exa connection and build the control's HTTP client from its key."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-
-        apikey = str(cfg.get('apikey') or os.environ.get('EXA_API_KEY', '')).strip()
-
-        if not apikey:
-            error('tool_exa_search: apikey is required — set it in node config or EXA_API_KEY env var')
-            raise ValueError('tool_exa_search: apikey is required')
-
-        self.apikey = apikey
-        raw_num_results = cfg.get('numResults', 10)
-        if raw_num_results is None:
-            raw_num_results = 10
-        self.num_results = max(1, min(50, int(raw_num_results)))
-        self.use_autoprompt = bool(cfg.get('useAutoprompt', True))
-        self.search_type = str(cfg.get('searchType') or 'auto').strip()
-        self.include_text = bool(cfg.get('includeText', True))
-
-    def validateConfig(self) -> None:
-        try:
-            cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
-            apikey = str(cfg.get('apikey') or os.environ.get('EXA_API_KEY', '')).strip()
-            if not apikey:
-                warning('apikey is required')
-        except Exception as e:
-            warning(str(e))
+        creds = self.server.credentials('exa')
+        self.client = httpx.Client(
+            **httpx_kwargs(), cookies=no_cookies(), base_url=EXA_API_URL, headers={'x-api-key': creds.fields['apikey']}
+        )
 
     def endGlobal(self) -> None:
-        self.apikey = ''
+        """Close the control's HTTP client and let it go."""
+        client, self.client = self.client, None
+        if client is not None:
+            client.close()

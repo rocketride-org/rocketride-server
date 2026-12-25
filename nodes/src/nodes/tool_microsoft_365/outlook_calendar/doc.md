@@ -37,11 +37,16 @@ alongside the agent's required `memory` node:
 ```jsonc
 {
   "id": "tool_outlook_calendar_1",
-  "provider": "tool_outlook_calendar",
-  "config": { "type": "tool_outlook_calendar" },
+  "provider": "rocketride.tool_outlook_calendar",
+  "config": { "connection": "Microsoft 365", "outlookCalendarAccess": "write" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
 ```
+
+The config is the same when the connection is in its app mode. The connection
+is named whatever its owner named it, for example
+`"config": { "connection": "Contoso app", "outlookCalendarAccess": "write" }`.
+The config names no user: the user is the connection's.
 
 The agent discovers the `outlook_calendar_*` tools and calls them per its instructions.
 
@@ -49,23 +54,31 @@ The agent discovers the `outlook_calendar_*` tools and calls them per its instru
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `microsoft.authType` | yes | `service` (Entra app, client credentials) or `user` (OAuth). |
-| `microsoft.tenantId` / `microsoft.clientId` / `microsoft.clientSecret` | for `service` | Entra app registration credentials. |
-| `microsoft.userPrincipalName` | for `service` | Acting user's UPN — app-only calls target `/users/{upn}`. |
-| `microsoft.userToken` | for `user` | Populated by the sign-in button; broker-refreshed. |
-| `outlook_calendar.access` | no | `readonly` or `write` (default). Resolved by the shared `OUTLOOK_CALENDAR` access spec — scopes are never hand-entered. |
+| `connection` | yes | A Microsoft 365 connection, in either mode (`user` or `app`). |
+| `outlookCalendarAccess` | no | `readonly` or `write` (default). Resolved by the shared `OUTLOOK_CALENDAR` access spec; scopes are never hand-entered. The connection must allow the level, in either mode. |
 
 ## Where to get your credentials
 
-Register an app in the **Entra admin center** (`entra.microsoft.com` → App
-registrations), grant it the Graph `Calendars.Read` and/or
-`Calendars.ReadWrite` application permission (or delegated, for user OAuth)
-matching the configured tier, with admin consent. See `microsoft-oauth.md`
-for the full setup shared by every Microsoft 365 tool service (excel, word,
-onedrive, outlook mail, outlook calendar).
+Add a Microsoft 365 connection on the connection screen (Settings > Agent
+Connections) and allow the `outlookCalendarAccess` levels the pipeline needs.
+Its **Sign in** setting picks one of two modes:
 
-Never commit credentials; use node config (encrypted) or Entra app secret
-rotation.
+**Sign in as a user:** sign in with Microsoft on the connection screen. The
+sign-in asks for delegated `Calendars.Read` or `Calendars.ReadWrite`. The node
+acts as the person who signed in.
+
+**App registration:** register an app in the **Entra admin center**
+(`entra.microsoft.com` > App registrations), grant it the Graph
+`Calendars.Read` and/or `Calendars.ReadWrite` application permission matching
+the configured level, with admin consent, and give the connection its Tenant
+ID, Client ID, Client secret (the secret's Value, not its Secret ID), and Act
+as user (UPN): the one user whose calendar the node works on. A connection
+with no Act as user is refused at the start.
+`outlook_calendar_find_meeting_times` needs a delegated context and may not be
+supported in this mode.
+
+Never commit credentials: they live in the connection, never in the node's
+config.
 
 ## Reference
 

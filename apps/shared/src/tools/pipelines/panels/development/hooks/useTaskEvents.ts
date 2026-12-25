@@ -10,12 +10,14 @@
  *
  * - The DATA PLANE is the host-injected DVR SESSION (`openEventStream` in the
  *   client SDK): segment residency, raw fetches, keyframe/delta decode, seq
- *   ordering, live/backfill splice — all invisible behind seek/play. The hook
- *   consumes ONE delivery path (the session's play callback) into a FOLD: an
- *   append-only, already-ordered event array plus a parallel status index.
- *   There is no fetch pager, no buffer re-sort, no reuse ladder, and no
- *   late-joiner backfill here — a seek is `session.seek(anchor)` + replay,
- *   and the session's segment cache makes a warm seek instant.
+ *   ordering, live/backfill splice, live-event delivery — all invisible
+ *   behind ONE call, `session.show(anchor, speed, cb)`: "show this time,
+ *   and play forward". The hook consumes that one delivery path (a snapshot
+ *   of the anchor, then the later events) into a FOLD: an append-only,
+ *   already-ordered event array plus a parallel status index. There is no
+ *   fetch pager, no buffer re-sort, no reuse ladder, no seed/stream
+ *   sequencing and no late-joiner backfill here — a seek is another
+ *   `show`, and the session's segment cache makes a warm one instant.
  * - The POSITION is an epoch-seconds cursor. "Live" is not a separate mode:
  *   it is the position PINNED to now, riding the wall clock. Unpinned, the
  *   position advances at speed x wall clock; paused, it is frozen. One
@@ -83,8 +85,9 @@ export interface TaskChapter {
 	beginSeq: number;
 	endTime?: number | null;
 	outcome?: string | null;
-	/** The run's trace level (null/'none' = tracing off; absent on
-	    chapters recorded before the stamp existed). */
+	/** The trace level the run was started with, or a higher one that a
+	    request in it was recorded at (null/'none' = nothing traced; absent
+	    on chapters recorded before the stamp existed). */
 	traceLevel?: string | null;
 }
 
@@ -99,11 +102,25 @@ export interface TaskTimeline {
 }
 
 /**
+ * What a session's `show()` delivers: the state at the position shown
+ * (once, first), then each later event.
+ */
+export type TaskShowItem = { snapshot: { position: number; status: Record<string, unknown> | null }; event?: undefined } | { event: TaskEventMessage; snapshot?: undefined };
+
+/**
  * The DVR session surface the hook consumes — structurally satisfied by the
  * client SDK's `LogEventStream` (`client.log.openEventStream(stream)`). The
  * host owns creation and disposal; the hook only drives it.
  */
 export interface TaskEventSession {
+	/**
+	 * "Show this time, and play forward": ONE `{ snapshot }` of the state at
+	 * the position, then every later event as `{ event }`, in order, rolling
+	 * into live. THE call the hook drives the panes with: it works whether
+	 * or not a log exists at the position, so the hook holds no seed/stream
+	 * protocol of its own. A later show (or pause/close) replaces it.
+	 */
+	show(pos: number | 'live', speed: number, cb: (item: TaskShowItem) => void): Promise<void>;
 	/** Position the session (epoch seconds | 'live'). */
 	seek(pos: number | 'live'): Promise<void>;
 	/** Full status snapshot as of the session position (delta-resolved). */
@@ -292,6 +309,18 @@ function lowerBound(events: TaskEventMessage[], time: number): number {
 	return lo;
 }
 
+/** First index whose logSeq is >= seq (the session delivers in logSeq order). */
+function lowerSeq(events: TaskEventMessage[], seq: number): number {
+	let lo = 0;
+	let hi = events.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (events[mid].body.logSeq < seq) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo;
+}
+
 /** First index whose eventTime is > time. */
 function upperBound(events: TaskEventMessage[], time: number): number {
 	let lo = 0;
@@ -302,6 +331,246 @@ function upperBound(events: TaskEventMessage[], time: number): number {
 		else hi = mid;
 	}
 	return lo;
+}
+
+// =============================================================================
+// RUN BOUNDARIES
+// =============================================================================
+
+/**
+ * True when a folded message marks the start of a run: the writer's
+ * run-begin lifecycle marker (replayed from the log) or the task's
+ * begin announcement (live broadcast).
+ */
+export function isRunBegin(message: TaskEventMessage): boolean {
+	const action = (message.body as Record<string, unknown> | undefined)?.action;
+	return (message.event === 'apaevt_log_lifecycle' && action === 'run-begin') || (message.event === 'apaevt_task' && action === 'begin');
+}
+
+/** True for the writer's run-begin marker: where the server begins a run's chapter, and ends the one before. */
+function isChapterBegin(message: TaskEventMessage): boolean {
+	return message.event === 'apaevt_log_lifecycle' && message.body.action === 'run-begin';
+}
+
+/** The trace levels, from the least detailed. Any other word counts as the least, as on the server. */
+const TRACE_LEVELS = ['none', 'metadata', 'summary', 'full'];
+
+/** Where a trace level stands; the case of its letters does not count. */
+function levelRank(level: unknown): number {
+	return Math.max(0, TRACE_LEVELS.indexOf(String(level).toLowerCase()));
+}
+
+/** The trace level an event of a request says; null for any other event. */
+function requestLevel(message: TaskEventMessage): string | null {
+	const { traceId, traceLevel } = message.body;
+	return traceId && typeof traceLevel === 'string' ? traceLevel : null;
+}
+
+/**
+ * What trimming took out of the fold that raised a run's level: the events of
+ * requests, oldest first, in each run only those higher than every earlier
+ * one, so that a few stand for any number. Between the runs, the run-begin
+ * marker of the later one, which ends the requests of the earlier. Each is
+ * kept with only the fields the track reads (`slim`), and only while a run
+ * the panes can show may ask for it (`trimFold`).
+ */
+export interface Trimmed {
+	raises: TaskEventMessage[];
+	/** The rank of the highest request trimmed since the last begin of a run trimmed. */
+	rank: number;
+}
+
+/** An event as trimming keeps it: only the fields the track reads (`raisedLevel`, `keptBegin`, `openChapter`). */
+function slim(message: TaskEventMessage): TaskEventMessage {
+	const { eventTime, logSeq } = message.body;
+	const body: TaskEventBody = { eventTime, logSeq };
+	for (const key of ['action', 'traceId', 'traceLevel']) {
+		if (key in message.body) body[key] = message.body[key];
+	}
+	return { event: message.event, body };
+}
+
+/**
+ * Take the oldest events out of the fold, keeping in `trimmed` those that raised their run's level.
+ *
+ * With the chapters held, what was kept and no run the panes can show may ask
+ * for any more goes: what is numbered before both the oldest chapter held and
+ * the newest begin kept. A chapter held asks only from its own begin, and the
+ * run under way not held yet from the newest begin kept, or from an event still
+ * held. A chapter fetched later is the server's, whose level counts its requests.
+ *
+ * @param fold - The events held (changed in place).
+ * @param count - How many to take out.
+ * @param trimmed - What earlier trims kept (changed in place).
+ * @param chapters - The chapters held; when not given, all that was kept stays.
+ */
+export function trimFold(fold: TaskEventMessage[], count: number, trimmed: Trimmed, chapters?: readonly TaskChapter[]): void {
+	for (const message of fold.splice(0, count)) {
+		if (isRunBegin(message)) trimmed.rank = 0;
+		if (isChapterBegin(message)) {
+			// Of the begins after the last request kept, the newest ends that request's run and begins the next one's
+			const last = trimmed.raises.length - 1;
+			if (last >= 0 && isChapterBegin(trimmed.raises[last])) trimmed.raises[last] = slim(message);
+			else trimmed.raises.push(slim(message));
+		}
+		const level = requestLevel(message);
+		if (level !== null && levelRank(level) > trimmed.rank) {
+			trimmed.rank = levelRank(level);
+			trimmed.raises.push(slim(message));
+		}
+	}
+	if (chapters === undefined) return;
+	let floor = Number.POSITIVE_INFINITY;
+	for (const chapter of chapters) floor = Math.min(floor, chapter.beginSeq);
+	for (let i = trimmed.raises.length - 1; i >= 0; i--) {
+		if (isChapterBegin(trimmed.raises[i])) {
+			floor = Math.min(floor, trimmed.raises[i].body.logSeq);
+			break;
+		}
+	}
+	const asked = lowerSeq(trimmed.raises, floor);
+	if (asked > 0) trimmed.raises.splice(0, asked);
+}
+
+/**
+ * A chapter at the highest trace level its run was recorded at up to the position.
+ *
+ * The server raises a chapter's level when it records a request at a higher
+ * one. The chapter held here is from the run's begin or the last refresh, so
+ * the events held raise it meanwhile, and those trimmed from them. A run's
+ * events are the ones from its begin to the next run's begin in logSeq order,
+ * as on the server: the event that opened the run's log has an earlier time
+ * than its begin, and can have one earlier than the last run's end. A chapter
+ * that names no level stays so.
+ *
+ * @param chapter - The chapter held.
+ * @param fold - The events held, in logSeq order.
+ * @param position - The cursor's time.
+ * @param raises - What trimming took out of the fold that raised a run.
+ * @returns The same chapter when nothing raises it, else a copy.
+ */
+function raisedLevel(chapter: TaskChapter, fold: TaskEventMessage[], position: number, raises: TaskEventMessage[]): TaskChapter {
+	if (!('traceLevel' in chapter)) return chapter;
+	let level = chapter.traceLevel;
+	const cap = Math.min(position, chapter.endTime ?? position);
+	const raise = (message: TaskEventMessage) => {
+		const asked = requestLevel(message);
+		if (asked !== null && levelRank(asked) > levelRank(level)) level = asked;
+	};
+	// The next run's begin marker ends the run
+	const ended = (message: TaskEventMessage) => message.body.logSeq > chapter.beginSeq && isChapterBegin(message);
+	const done = () => (level === chapter.traceLevel ? chapter : { ...chapter, traceLevel: level });
+	for (const message of raises) {
+		// Kept by trimming, the marker ends the run before every event held: those are all numbered after it
+		if (ended(message)) return done();
+		if (message.body.logSeq >= chapter.beginSeq && message.body.eventTime <= cap) raise(message);
+	}
+	const end = upperBound(fold, cap);
+	for (let i = lowerSeq(fold, chapter.beginSeq); i < end && !ended(fold[i]); i++) raise(fold[i]);
+	return done();
+}
+
+/**
+ * The chapter of a run that is under way and not in the chapters cache yet.
+ *
+ * Scans backward from the position for the newest run-begin marker after the
+ * last chapter's begin in logSeq order: that is the run's true begin (an
+ * event after it can have an earlier time). Falls back to the first event
+ * after the last chapter only when no marker exists in the window (marker
+ * evicted or pre-marker stream).
+ *
+ * When trimming took the marker out of the events held, the one it kept is
+ * the begin (`kept`): every event held is numbered after it.
+ *
+ * The server records the task's own begin just after the marker; it names
+ * the marker by `beginSeq` and no level. Found first by the backward scan,
+ * it gives way to that marker, held or kept, so the run begins where the
+ * server's chapter does and says the level the marker names.
+ *
+ * Only a run-begin marker names the run's trace level. On any other event
+ * `traceLevel` is the level of that one request, so without a marker the key
+ * stays ABSENT: a request that asked for none must not say that tracing is off.
+ *
+ * @param fold - The events held, by time.
+ * @param firstIdx - Index of the first one after the last chapter.
+ * @param position - The cursor's time.
+ * @param floorIdx - Index of the first one after the last chapter's begin (at most firstIdx).
+ * @param kept - The newest begin marker trimming kept after the last chapter's begin (`keptBegin`).
+ * @returns The chapter, with no end.
+ */
+function openChapter(fold: TaskEventMessage[], firstIdx: number, position: number, floorIdx = firstIdx, kept: TaskEventMessage | null = null): TaskChapter {
+	let first = kept ?? fold[firstIdx];
+	for (let i = upperBound(fold, position) - 1; i >= Math.min(floorIdx, firstIdx); i--) {
+		// Before firstIdx the last chapter's own events lie too: only a marker there is the next run's begin
+		if (i >= firstIdx ? isRunBegin(fold[i]) : isChapterBegin(fold[i])) {
+			first = markerOf(fold[i], fold, floorIdx, kept);
+			break;
+		}
+	}
+	const { eventTime, logSeq, traceLevel } = first.body;
+	const chapter: TaskChapter = { beginTime: eventTime, beginSeq: logSeq, endTime: null, outcome: null };
+	if (isRunBegin(first) && typeof traceLevel === 'string') chapter.traceLevel = traceLevel;
+	return chapter;
+}
+
+/**
+ * The run-begin marker a task's begin names by `beginSeq`, held at or after
+ * `floorIdx` or kept by trimming; the begin itself when there is none (a
+ * stream from before markers), and any other begin as it is.
+ */
+function markerOf(begin: TaskEventMessage, fold: TaskEventMessage[], floorIdx: number, kept: TaskEventMessage | null): TaskEventMessage {
+	const seq = (begin.body as Record<string, unknown>).beginSeq;
+	if (isChapterBegin(begin) || typeof seq !== 'number') return begin;
+	const i = lowerSeq(fold, seq);
+	if (i >= floorIdx && i < fold.length && fold[i].body.logSeq === seq && isChapterBegin(fold[i])) return fold[i];
+	return kept !== null && kept.body.logSeq === seq ? kept : begin;
+}
+
+/**
+ * The newest run-begin marker that trimming kept, numbered after `floorSeq`;
+ * null when there is none. Like a marker held, it counts by its logSeq, not its time.
+ */
+function keptBegin(raises: TaskEventMessage[], floorSeq: number): TaskEventMessage | null {
+	for (let i = raises.length - 1; i >= 0 && raises[i].body.logSeq > floorSeq; i--) {
+		if (isChapterBegin(raises[i])) return raises[i];
+	}
+	return null;
+}
+
+/**
+ * The track at a position: a chapter, or the run under way that has none yet.
+ *
+ * @param chapters - The chapters held, by time.
+ * @param fold - The events held, in logSeq order.
+ * @param position - The cursor's time.
+ * @param raises - What trimming took out of the fold that raised a run (`trimFold`).
+ * @returns The chapter, and whether the position lies in it; null before any run.
+ */
+export function trackAt(chapters: TaskChapter[], fold: TaskEventMessage[], position: number, raises: TaskEventMessage[] = []): { chapter: TaskChapter; active: boolean } | null {
+	let lastEnded: TaskChapter | null = null;
+	for (const chapter of chapters) {
+		const end = chapter.endTime ?? Number.POSITIVE_INFINITY;
+		if (chapter.beginTime <= position && position <= end) {
+			return { chapter: raisedLevel(chapter, fold, position, raises), active: chapter.endTime == null || position < chapter.endTime };
+		}
+		if (end <= position && (lastEnded === null || end >= (lastEnded.endTime ?? 0))) {
+			lastEnded = chapter;
+		}
+	}
+
+	// Live-edge rule: events after the last closed chapter = the next
+	// run, not yet in the chapters cache.
+	const afterTime = lastEnded?.endTime ?? Number.NEGATIVE_INFINITY;
+	const firstIdx = lastEnded === null ? (fold.length > 0 ? 0 : -1) : lowerBound(fold, afterTime + 0.001);
+	if (firstIdx >= 0 && firstIdx < fold.length && fold[firstIdx].body.eventTime <= position) {
+		const floorIdx = lastEnded === null ? 0 : lowerSeq(fold, lastEnded.beginSeq + 1);
+		// The run's begin can be trimmed from the events held and kept in raises
+		const kept = keptBegin(raises, lastEnded?.beginSeq ?? Number.NEGATIVE_INFINITY);
+		return { chapter: raisedLevel(openChapter(fold, firstIdx, position, floorIdx, kept), fold, position, raises), active: true };
+	}
+
+	if (lastEnded !== null) return { chapter: lastEnded, active: false };
+	return null;
 }
 
 // =============================================================================
@@ -341,6 +610,8 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 	// Parallel index of ONLY the status snapshots (same ordering) — makes
 	// statusAt and the chart grid O(log n) instead of scanning the fold.
 	const statusIndexRef = useRef<TaskEventMessage[]>([]);
+	// What trimming took out of the fold that raised a run's level (trimFold).
+	const trimmedRef = useRef<Trimmed>({ raises: [], rank: 0 });
 	// The session's state-at-anchor snapshot (statusAt fallback before the
 	// first delivered status).
 	const seedStatusRef = useRef<Record<string, unknown> | null>(null);
@@ -424,7 +695,7 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 			// Memory backstop: trim the oldest fifth in one splice (amortized;
 			// the session's segment cache makes any deep re-seek cheap).
 			if (fold.length > FOLD_CAP) {
-				fold.splice(0, FOLD_CAP / 5);
+				trimFold(fold, FOLD_CAP / 5, trimmedRef.current, timelineRef.current?.chapters ?? []);
 				const floorSeq = fold[0].body.logSeq;
 				foldAnchorRef.current = fold[0].body.eventTime;
 				statusIndexRef.current = statusIndexRef.current.filter((snapshot) => snapshot.body.logSeq >= floorSeq);
@@ -466,10 +737,13 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 	);
 
 	/**
-	 * Re-anchor the whole delivery: clear the fold, position the session at
-	 * the anchor, seed state-at-anchor, and play forward at speed 0 (the
-	 * runway throttle bounds how far it actually drains). ONE code path for
-	 * tab-open, seek-and-play, and go-live — only the anchor differs.
+	 * Re-anchor the whole delivery: clear the fold and ask the session to
+	 * SHOW the anchor and play forward at speed 0 (the runway throttle
+	 * bounds how far it actually drains). ONE code path for tab-open,
+	 * seek-and-play, and go-live — only the anchor differs. The session's
+	 * `show` is the whole protocol: its one snapshot seeds state-at-anchor
+	 * and every later event follows in order, whether or not a log exists
+	 * there, so this hook sequences nothing itself.
 	 */
 	const reseed = useCallback(
 		(anchor: number) => {
@@ -479,31 +753,43 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 			const generation = ++generationRef.current;
 			foldRef.current = [];
 			statusIndexRef.current = [];
+			trimmedRef.current = { raises: [], rank: 0 };
 			seedStatusRef.current = null;
 			foldAnchorRef.current = anchor;
 			const target = sessionRef.current;
 			if (!target) return;
 			setBuffering(true);
+			// Delivering from here on: the ticker must not "resume" (a
+			// positionless play) while the show is still reaching its anchor,
+			// which would take the transport from it.
+			sessionRunningRef.current = true;
 			void (async () => {
 				try {
-					await target.seek(anchor);
-					if (generation !== generationRef.current) return;
-					seedStatusRef.current = await target.getStatus();
-					if (generation !== generationRef.current) return;
-					await target.play(undefined, 0, (item) => deliver(generation, item.event));
-					sessionRunningRef.current = true;
-					setRebuildTick((value) => value + 1);
+					await target.show(anchor, 0, (item) => {
+						if (generation !== generationRef.current) return;
+						if (item.snapshot) {
+							// State-at-anchor: what statusAt answers before the first delivered status
+							seedStatusRef.current = item.snapshot.status;
+							setRebuildTick((value) => value + 1);
+						} else {
+							deliver(generation, item.event);
+						}
+					});
+					if (generation === generationRef.current) setRebuildTick((value) => value + 1);
 				} catch {
-					// A failed seed (e.g. a never-logged stream) leaves the fold
-					// empty; clearing the anchor re-arms the seeding effect so
-					// the next timeline refresh retries.
-					if (generation === generationRef.current) foldAnchorRef.current = null;
+					// The show could not start (the session is gone): the fold
+					// stays empty; clearing the anchor re-arms the seeding
+					// effect so the next timeline refresh retries.
+					if (generation === generationRef.current) {
+						foldAnchorRef.current = null;
+						sessionRunningRef.current = false;
+					}
 				} finally {
 					if (generation === generationRef.current) setBuffering(false);
 				}
 			})();
 		},
-		[deliver],
+		[deliver, disarmHunt],
 	);
 
 	/** Resume a runway-paused session (position advanced; more disc needed). */
@@ -520,35 +806,19 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 		});
 	}, [runwayEnd, deliver]);
 
-	// Wall-clock of the last arrival-triggered resume (rate limit).
-	const lastNudgeRef = useRef(0);
-
 	/**
 	 * Host subscription feed: hand the event to the SESSION (its live tail /
 	 * watermark splice decides when it reaches the fold). Arrival does NOT
-	 * move the position — the transport ticker owns the clock. While pinned,
-	 * an arrival also nudges a session that idled out at the end of a
-	 * completed stream (its pump pauses there; a new run must wake it) —
-	 * rate-limited, and harmless when delivery is already running (the
-	 * session keeps exactly one delivery loop).
+	 * move the position — the transport ticker owns the clock. The SDK's
+	 * session hears its own stream's live events from the client, so this
+	 * feed only matters to a session that cannot (the live-only stand-in, a
+	 * bridged realm); what the session already holds is dropped there by seq.
+	 * No "wake" is needed: a shown stream goes live where its recording
+	 * ends, so a new run's events are delivered as they arrive.
 	 */
-	const ingestLive = useCallback(
-		(message: TaskEventMessage) => {
-			const target = sessionRef.current;
-			if (!target) return;
-			target.ingestLive(message);
-			const now = Date.now();
-			if (pinnedRef.current && now - lastNudgeRef.current > 2_000) {
-				lastNudgeRef.current = now;
-				const generation = generationRef.current;
-				sessionRunningRef.current = true;
-				void target.play(undefined, 0, (item) => deliver(generation, item.event)).catch(() => {
-					sessionRunningRef.current = false;
-				});
-			}
-		},
-		[deliver],
-	);
+	const ingestLive = useCallback((message: TaskEventMessage) => {
+		sessionRef.current?.ingestLive(message);
+	}, []);
 
 	// --- Initial seeding ------------------------------------------------------
 	// A session appearing (or the open track's begin becoming known while the
@@ -617,16 +887,6 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 	// =========================================================================
 
 	/**
-	 * True when a folded message marks the start of a run — the writer's
-	 * run-begin lifecycle marker (replayed from the log) or the task's
-	 * begin announcement (live broadcast).
-	 */
-	const isRunBegin = (message: TaskEventMessage): boolean => {
-		const action = (message.body as Record<string, unknown> | undefined)?.action;
-		return (message.event === 'apaevt_log_lifecycle' && action === 'run-begin') || (message.event === 'apaevt_task' && action === 'begin');
-	};
-
-	/**
 	 * Resolve the EFFECTIVE track for a position: the chapter containing it,
 	 * else the last chapter that ended before it — extended by one rule for
 	 * the live edge: chapters refresh slowly, so events in the fold AFTER
@@ -638,46 +898,7 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 	 */
 	const resolveTrack = useCallback(
 		(position: number): { chapter: TaskChapter; active: boolean } | null => {
-			const chapters = timeline?.chapters ?? [];
-			let lastEnded: TaskChapter | null = null;
-			for (const chapter of chapters) {
-				const end = chapter.endTime ?? Number.POSITIVE_INFINITY;
-				if (chapter.beginTime <= position && position <= end) {
-					return { chapter, active: chapter.endTime == null || position < chapter.endTime };
-				}
-				if (end <= position && (lastEnded === null || end >= (lastEnded.endTime ?? 0))) {
-					lastEnded = chapter;
-				}
-			}
-
-			// Live-edge rule: events after the last closed chapter = the next
-			// run, not yet in the chapters cache.
-			const fold = foldRef.current;
-			const afterTime = lastEnded?.endTime ?? Number.NEGATIVE_INFINITY;
-			const firstIdx = lastEnded === null ? (fold.length > 0 ? 0 : -1) : lowerBound(fold, afterTime + 0.001);
-			if (firstIdx >= 0 && firstIdx < fold.length && fold[firstIdx].body.eventTime <= position) {
-				// Scan backward from the position for the newest run-begin
-				// marker — that is the synthetic track's true begin. Fall back
-				// to the first post-chapter event only when no marker exists
-				// in the window (marker evicted or pre-marker stream).
-				let first = fold[firstIdx];
-				for (let i = upperBound(fold, position) - 1; i >= firstIdx; i--) {
-					if (isRunBegin(fold[i])) {
-						first = fold[i];
-						break;
-					}
-				}
-				// traceLevel spreads conditionally: an ABSENT key means "no
-				// stamp" (pre-stamp marker, or the non-marker fallback event)
-				// and must stay absent — null would claim tracing was OFF.
-				return {
-					chapter: { beginTime: first.body.eventTime, beginSeq: first.body.logSeq, endTime: null, outcome: null, ...(typeof first.body.traceLevel === 'string' ? { traceLevel: first.body.traceLevel } : {}) },
-					active: true,
-				};
-			}
-
-			if (lastEnded !== null) return { chapter: lastEnded, active: false };
-			return null;
+			return trackAt(timeline?.chapters ?? [], foldRef.current, position, trimmedRef.current.raises);
 		},
 		[timeline],
 	);
@@ -783,7 +1004,6 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 					failedDelta,
 					cpuPercent: Number(atBody?.metrics?.cpu_percent ?? 0),
 					cpuMemoryMb: Number(atBody?.metrics?.cpu_memory_mb ?? 0),
-					gpuMemoryMb: Number(atBody?.metrics?.gpu_memory_mb ?? 0),
 				});
 			}
 			return points;

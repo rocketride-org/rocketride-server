@@ -25,8 +25,9 @@ class IInstance(IInstanceBase):
         if len(questions) != 1 or not questions[0].text.strip():
             raise ValueError('search_desearch: provide one non-empty question')
 
+        results = search.search(questions[0].text.strip(), int(self.settings.start))
         answer = Answer(expectJson=bool(question.expectJson))
-        answer.setAnswer({'results': search.search(questions[0].text.strip())})
+        answer.setAnswer({'results': results})
 
         if self.instance.hasListener('answers'):
             self.instance.writeAnswers(answer)
@@ -35,4 +36,5 @@ class IInstance(IInstanceBase):
         if self.instance.hasListener('questions'):
             self.instance.writeQuestions(question)
 
-        self.preventDefault()
+        # The passthrough above is on this handler's own lane
+        return self.preventDefault()

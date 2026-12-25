@@ -24,15 +24,20 @@
 """
 Aparavi AQL tool node — global (shared) state.
 
-Reads configuration and creates the AqlClient HTTP client for Aparavi REST API access.
+Fetches the node's Aparavi connection and creates the AqlClient HTTP client for Aparavi REST API access on its server
+and login.
 """
 
 from __future__ import annotations
 
-from ai.common.config import Config
-from rocketlib import IGlobalBase, OPEN_MODE, warning
+from rocketlib import IGlobalBase
+
+from ai.common.utils import refuse_login
 
 from .aql_client import AqlClient
+
+#: The credential type the node asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'aparavi'
 
 
 class IGlobal(IGlobalBase):
@@ -43,32 +48,56 @@ class IGlobal(IGlobalBase):
     """
 
     client: AqlClient | None = None
-    db_description: str = ''
 
     def beginGlobal(self) -> None:
-        """Initialize the Aparavi HTTP client from node configuration."""
-        # Skip initialization during config-only mode
-        if self.IEndpoint.endpoint.openMode == OPEN_MODE.CONFIG:
-            return
+        """Fetch the node's Aparavi connection and open the HTTP client on its server and login.
 
-        cfg = Config.getNodeConfig(self.glb.logicalType, self.glb.connConfig)
+        The client is held on this instance until the control ends.
 
-        # Validate required URL
-        url = (cfg.get('url') or '').strip()
+        Raises:
+            Exception: No connection could be had, or it lacks what the node needs (``_fetch_connection``). Never
+                quotes the password.
+        """
+        url, user, password = self._fetch_connection()
+        self.client = AqlClient(url=url, user=user, password=password)
+
+    def _fetch_connection(self) -> tuple:
+        """
+        The Aparavi connection's server URL, username and password, fetched from the server for this control.
+
+        The login goes only to the connection's server. The Aparavi REST API has no anonymous mode, so a connection
+        missing its username or password is refused here, before anything is sent.
+
+        Returns:
+            ``(url, user, password)``; the password as the connection holds it.
+
+        Raises:
+            Exception: No connection could be had (the server's words, and what to do), or its URL is empty or holds
+                a login, or its username or password is empty. Names the field, never its value.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise Exception(
+                f'aparavi_aql connects with an Aparavi connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        url = str(fields.get('url') or '').strip()
         if not url:
-            warning('aparavi_aql: url is required')
-            return
-
-        # Store data description for LLM prompt injection
-        self.db_description = str(cfg.get('db_description') or '')
-
-        # Create the HTTP client
-        self.client = AqlClient(
-            url=url,
-            user=str(cfg.get('user') or ''),
-            password=str(cfg.get('password') or ''),
-        )
+            raise Exception("aparavi_aql: the Aparavi connection's server URL is empty")
+        # The URL is a plain field, quoted wherever the URL is: the login is the connection's own two fields
+        refuse_login(url, "aparavi_aql: the Aparavi connection's server URL")
+        user = str(fields.get('user') or '').strip()
+        if not user:
+            raise Exception("aparavi_aql: the Aparavi connection's username is empty")
+        # Kept exactly as given: a password's whitespace is its own
+        password = str(fields.get('password') or '')
+        if not password:
+            raise Exception("aparavi_aql: the Aparavi connection's password is empty")
+        return url, user, password
 
     def endGlobal(self) -> None:
-        """Release the HTTP client."""
+        """Close and release the HTTP client."""
+        if self.client is not None:
+            self.client.close()
         self.client = None

@@ -1,6 +1,7 @@
 ---
 title: Connect a Client
 sidebar_position: 1
+description: Connect Claude, Cursor, VS Code or another MCP client to the RocketRide HTTP MCP server, with endpoint, authentication and OAuth details.
 ---
 
 # Connect a Client
@@ -32,8 +33,11 @@ organization setup and sign-in fixes.
 
 Run `/mcp` in Claude Code to sign in.
 
-To share the server with your team, commit a `.mcp.json` at the project root
-instead:
+A team that cannot use a claude.ai connector can share the server by
+committing a `.mcp.json` at the project root instead. Don't do this in an
+organization that has the RocketRide connector: like any server added in
+Claude Code, the project server hides the connector in that project, and your
+owner's tool settings no longer apply there.
 
 ```json
 {
@@ -61,7 +65,8 @@ signs in with `/mcp`, so sign-ins stay per person.
    is off. Sign in from there. The sign-in page opens in your browser, and you
    can create a RocketRide account on it. No key is needed.
 3. Ask Cursor's agent "Which RocketRide components can I use?" It should call
-   `list_components` and list them.
+   `search`, then `execute_read` with the `list_components` function, and list
+   them.
 
 If your team's admin limits which MCP servers you can use, see **Cursor
 Enterprise** below.
@@ -149,6 +154,11 @@ Command Palette → **MCP: Add Server** → **HTTP** → enter the endpoint URL.
 
 Any Streamable-HTTP MCP client works — current and older MCP protocol revisions
 are negotiated on the same endpoint, so no version configuration is needed.
+Clients on protocol 2026-07-28 can also get the server's own question before
+destructive calls, MCP tasks for long pipe runs, and file transfers. Older
+clients get the same tools. Their calls run without the server's question, a
+long pipe run answers "running" after 45 seconds, and files go through an
+upload link (see [Tools](/connect/mcp/http/tools#when-the-server-asks-first)).
 
 ## Authentication
 
@@ -160,9 +170,9 @@ boundary:
 | **OAuth access token** | Claude, ChatGPT, Cursor, VS Code, and other clients that sign in through the browser | Automatic. The client discovers the login flow from the endpoint itself (below) |
 | **RocketRide API key** (`rr_...`) | Scripts, CI jobs, and any client that cannot open a browser | `Authorization: Bearer rr_...` |
 
-Task-scoped keys (`tk_`/`pk_`) and PKCE exchange codes (`cd_`) are refused
-outright — they scope a single task, not an account, and never grant access to
-`/mcp`.
+PKCE exchange codes (`cd_`) are refused outright: one is minted for a single
+OAuth exchange and consumed by it, so it identifies no caller and never grants
+access to `/mcp`.
 
 ### How the OAuth flow bootstraps
 
@@ -186,7 +196,7 @@ header instead.
 Every client is a public client that uses PKCE; no client secret is issued.
 
 Every request acts as the account behind the presented credential: tools see
-that caller's own file store, deployments, environment variables, and run logs.
+that caller's own file store, deployments, connections, and run logs.
 
 ## Transport details
 
@@ -198,7 +208,14 @@ that caller's own file store, deployments, environment variables, and run logs.
 - **Not served:** the legacy HTTP+SSE transport (no separate `/sse` endpoint)
   and WebSocket upgrades on `/mcp` (refused with close code 1008). There is no
   event replay (`Last-Event-ID`) — the server keeps no session state to replay.
-- **No rate limiting** is applied at the MCP layer.
+- **Rate limits per account.** One signed-in account may send 3,000 requests
+  a minute to `/mcp`, and make 600 tool calls a minute. All of an account's API
+  keys and OAuth tokens share one count. A request over the limit gets HTTP 429
+  with `Retry-After` in seconds. A tool call over it does not run and returns
+  `error_type: "RateLimited"` with the seconds to wait in `retry_after`. The
+  limits are far above heavy use, several agents at once included; they stop a
+  runaway loop. Counts are kept per engine process, and a request that fails
+  sign-in is refused before it is counted.
 
 ## FAQ
 

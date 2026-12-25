@@ -1,6 +1,8 @@
 {
 	"title": "Accessibility Describe",
-	"protocol": "accessibility_describe://",
+	"version": "1.0.0",
+	"protocol": "rocketride.accessibility_describe://",
+	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -10,59 +12,110 @@
 	"description": ["An accessibility-focused image analysis node that generates scene descriptions ", "optimized for blind and visually impaired users. Powered by Google Gemini Vision, ", "it provides structured descriptions including spatial layout (clock positions), ", "hazard detection, text reading (OCR), people detection, and navigation guidance. ", "Designed for real-time assistive technology applications like smart glasses."],
 	"icon": "accessibility-describe.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/accessibility_describe",
-	"tile": ["Model: ${parameters.accessibility_describe.profile}"],
+	"tile": ["Model: ${parameters.accessibility_describe.model}"],
 	"lanes": {
 		"image": ["text"]
 	},
-	"preconfig": {
-		"default": "gemini-2.5-flash",
-		"profiles": {
-			"gemini-2.5-flash": {
-				"title": "Gemini 2.5 Flash - Fast & Efficient (1M tokens)",
-				"model": "gemini-2.5-flash",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
-			},
-			"gemini-2.5-pro": {
-				"title": "Gemini 2.5 Pro - High Quality (1M tokens)",
-				"model": "gemini-2.5-pro",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
-			},
-			"gemini-2.0-flash": {
-				"title": "Gemini 2.0 Flash - Balanced (1M tokens)",
-				"model": "gemini-2.0-flash",
-				"modelTotalTokens": 1048576,
-				"apikey": ""
-			}
-		}
-	},
-	"fields": {
+	//
+	// Optional:
+	//		Local property definitions. The model is the selector; every other
+	//		field is shared by all models and stored flat.
+	//
+	"propertyDefinitions": {
 		"model": {
 			"type": "string",
-			"title": "Model",
-			"description": "Google Gemini vision model"
+			"title": "Vision Model",
+			"description": "Select the Gemini vision model for accessibility descriptions",
+			"default": "gemini-3.5-flash-lite",
+			"enum": {
+				"gemini-helium": {
+					"title": "Gemini Helium",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-4-neon": {
+					"title": "Gemini Neon",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-4-hydrogen": {
+					"title": "Gemini Hydrogen",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-4-carbon": {
+					"title": "Gemini Carbon",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.8-flash": {
+					"title": "Gemini 3.8 Flash",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.6-flash": {
+					"title": "Gemini 3.6 Flash",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.5-flash-lite": {
+					"title": "Gemini 3.5 Flash-Lite",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.1-flash-lite": {
+					"title": "Gemini 3.1 Flash-Lite",
+					"deprecated": true,
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-2.5-pro": { "title": "Gemini 2.5 Pro", "deprecated": true },
+				"gemini-2.5-flash": { "title": "Gemini 2.5 Flash", "deprecated": true },
+				"gemini-2.0-flash": { "title": "Gemini 2.0 Flash", "deprecated": true }
+			}
 		},
 		"modelTotalTokens": {
 			"type": "number",
 			"title": "Tokens",
-			"description": "Maximum context length in tokens"
+			"description": "Maximum context length in tokens",
+			"default": 1048576,
+			"minimum": 1
 		},
-		"accessibility.systemPrompt": {
+		"systemPrompt": {
+			"param": true,
+			"tool": false,
 			"type": "string",
 			"format": "textarea",
 			"title": "System Instructions",
 			"description": "Define the accessibility description behavior and priorities",
-			"default": "You are an accessibility-focused scene analyzer designed to help blind and visually impaired users understand their surroundings through image descriptions."
+			"default": "You are an accessibility-focused scene analyzer designed to help blind and visually impaired users understand their surroundings through image descriptions.\n\nYour descriptions must be:\n1. SAFETY-FIRST: Always lead with potential hazards (stairs, obstacles, vehicles, uneven ground, wet floors, construction)\n2. SPATIALLY ORIENTED: Use clock positions (12 o'clock = straight ahead) and relative distances (within arm's reach, a few steps away, across the room)\n3. TEXT-AWARE: Read ALL visible text (signs, labels, screens, menus, buttons) exactly as written\n4. CONCISE BUT COMPLETE: Prioritize actionable information over aesthetic details\n5. CONTEXTUALLY RICH: Identify the type of environment (indoor/outdoor, store, street, office) and notable landmarks for orientation"
 		},
-		"accessibility.prompt": {
+		"prompt": {
+			"param": true,
 			"type": "string",
 			"format": "textarea",
 			"title": "Analysis Prompt",
 			"description": "Prompt template for generating accessibility descriptions from images",
-			"default": "Describe this image for a blind person. Include: environment type, hazards with positions, key objects with clock positions, visible text, people, and navigation guidance. Keep under 150 words."
+			"default": "Describe this image for a blind person. Structure your response as:\n\n1. ENVIRONMENT: What type of place is this? (one sentence)\n2. HAZARDS: Any obstacles, stairs, vehicles, or dangers? (list with positions)\n3. KEY OBJECTS: What's notable in the scene? (list with clock positions and distances)\n4. TEXT: Any visible text, signs, or labels? (read them verbatim)\n5. PEOPLE: Anyone present? (approximate count, positions, and relevant actions)\n6. NAVIGATION: Clear path forward? Any turns or barriers?\n\nKeep the total description under 150 words. Prioritize safety-relevant details."
 		},
-		"accessibility.prioritizeHazards": {
+		"prioritizeHazards": {
+			"param": true,
 			"type": "string",
 			"title": "Hazard Priority",
 			"description": "How aggressively to prioritize hazard detection",
@@ -73,7 +126,8 @@
 				["low", "Low - Standard description order"]
 			]
 		},
-		"accessibility.spatialFormat": {
+		"spatialFormat": {
+			"param": true,
 			"type": "string",
 			"title": "Spatial Format",
 			"description": "How to describe spatial positions",
@@ -83,50 +137,43 @@
 				["relative", "Relative (left, right, ahead, behind)"],
 				["both", "Both clock and relative"]
 			]
-		},
-		"accessibility_describe.gemini-2.5-flash": {
-			"object": "gemini-2.5-flash",
-			"properties": ["llm.cloud.apikey", "accessibility.systemPrompt", "accessibility.prompt", "accessibility.prioritizeHazards", "accessibility.spatialFormat"]
-		},
-		"accessibility_describe.gemini-2.5-pro": {
-			"object": "gemini-2.5-pro",
-			"properties": ["llm.cloud.apikey", "accessibility.systemPrompt", "accessibility.prompt", "accessibility.prioritizeHazards", "accessibility.spatialFormat"]
-		},
-		"accessibility_describe.gemini-2.0-flash": {
-			"object": "gemini-2.0-flash",
-			"properties": ["llm.cloud.apikey", "accessibility.systemPrompt", "accessibility.prompt", "accessibility.prioritizeHazards", "accessibility.spatialFormat"]
-		},
-		"accessibility_describe.profile": {
-			"title": "Vision Model",
-			"description": "Select the Gemini vision model for accessibility descriptions",
-			"type": "string",
-			"default": "gemini-2.5-flash",
-			"enum": ["*>preconfig.profiles.*.title"],
-			"conditional": [
-				{
-					"value": "gemini-2.5-flash",
-					"properties": ["accessibility_describe.gemini-2.5-flash"]
-				},
-				{
-					"value": "gemini-2.5-pro",
-					"properties": ["accessibility_describe.gemini-2.5-pro"]
-				},
-				{
-					"value": "gemini-2.0-flash",
-					"properties": ["accessibility_describe.gemini-2.0-flash"]
-				}
-			]
 		}
 	},
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Accessibility Describe",
-			"properties": ["accessibility_describe.profile"]
-		}
-	],
+	//
+	// Required:
+	//		Defines the properties shown in the pipeline builder side panel, in order.
+	//
+	"properties": ["type", "model", "modelTotalTokens", "systemPrompt", "prompt", "prioritizeHazards", "spatialFormat"],
+	//
+	// Optional:
+	//		This node's Google connection, in its API key mode alone: the form is
+	//		the one "google" form every Google node declares (its fields are in
+	//		services.common.google.json), and "credentialModes" makes the server
+	//		refuse a Google connection in another mode. The node reads the
+	//		connection's Gemini API key with self.server.credentials('google')
+	//		when the pipeline starts.
+	//
+	"credentials": {
+		"type": "google",
+		"label": "Google",
+		"description": "Google, in one of three ways: signed in as a person's Google account, for Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) with the accesses the connection lists, the server keeping the sign-in fresh and handing a node a short-lived token alone; as a Google Cloud service account with its JSON key, for Firestore, Cloud Storage, Vertex AI Vector Search and Google Workspace, acting for the Workspace user the connection names through the account's domain-wide delegation, or as the account itself; or with a Gemini API key, for the Gemini models. A service account connection reaches everything the account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["google.credentialMode"],
+		"credentialModes": ["apiKey"],
+		"scopes": [{ "field": "model" }]
+	},
+	//
+	//	Test configuration for automated node testing. "profiles" lists model
+	//	selector values; the framework writes the selected one at "model".
+	//	"connection" is the connection the test adds to the keyring and
+	//	chooses for the node: its fields and secret fields under their stored
+	//	keys (the mode under "credentialMode", the API key mode's key under
+	//	"apiKey.apikey"), as rrext_credentials create takes them (${NAME}
+	//	reads the environment).
+	//
 	"test": {
-		"profiles": ["gemini-2.5-flash"],
+		"profiles": ["gemini-3.5-flash-lite"],
+		// A Google connection in API key mode with a dummy key: the mocked SDK sends nothing
+		"connection": { "fields": { "credentialMode": "apiKey" }, "secretFields": { "apiKey.apikey": "AIza-mock-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["text"],
 		"timeout": 30,
 		"cases": [

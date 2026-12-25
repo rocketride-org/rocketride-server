@@ -1,24 +1,68 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
 """
 OpenAI-compatible API binding for the ChatLLM.
-Supports custom base_url for providers like Featherless, Together, Groq, Ollama, etc.
+
+Reaches any server with the OpenAI API (Featherless, Together, Groq, Ollama, a
+server of your own, ...) on the node's connection, which the IGlobal fetches
+when the pipeline starts: the llm_openai_api service declares an
+``openai_compatible`` credential (the connection holds the server's URL and
+its key) and the llm_nebius preset a ``nebius`` one (its key; the Nebius API
+is ``NEBIUS_URL``).
 """
 
 import re
 import threading
-from typing import Any, Dict, Iterator
+from typing import Any, Dict, Iterator, Mapping, Tuple
 
+import httpx
+from pydantic import PrivateAttr
 from rocketlib import warning
-from ai.common.chat import ChatBase
-from ai.common.config import Config
-from ai.common.llm_adapter import is_hosted_refusal
-from ai.common.model_gateway import (
-    close_http_clients,
-    hosted_http_clients,
-    hosted_output_tokens,
-    resolve_openai_credentials,
-)
+from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, SettingMissing, UNBOUND_MODEL
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
-from openai import APIError, APIStatusError, AuthenticationError, RateLimitError, APIConnectionError
+from openai import (
+    APIConnectionError,
+    APIError,
+    APIStatusError,
+    APITimeoutError,
+    AuthenticationError,
+    DefaultAsyncHttpxClient,
+    DefaultHttpxClient,
+    RateLimitError,
+)
+
+#: The Nebius Token Factory API, which the llm_nebius preset reaches.
+NEBIUS_URL = 'https://api.tokenfactory.nebius.com/v1'
+
+#: Seconds to wait for a connection, matching the OpenAI SDK's default.
+CONNECT_TIMEOUT = 5.0
+
+#: Per-operation request timeout (read/write/pool, plus the SDK's connect timeout).
+#: Passed explicitly to ChatOpenAI because LangChain defaults request_timeout to None
+#: and forwards timeout=None, which the OpenAI SDK treats as no timeout at all.
+REQUEST_TIMEOUT = httpx.Timeout(60.0, connect=CONNECT_TIMEOUT)
 
 # The parameter name as a word of its own: `temperature`, 'temperature', temperature=0.0.
 _TEMPERATURE_WORD = re.compile(r'\btemperature\b', re.IGNORECASE)
@@ -30,6 +74,11 @@ _REJECTED_REQUEST_STATUSES = (400, 422)
 # One client is shared by every pipeline thread of a run; the lock makes them drop the
 # value, and warn about it, once.
 _DROP_LOCK = threading.Lock()
+
+# The most models one client remembers a refused temperature for: it lives on the control's
+# IGlobal, where a cache is bounded. A model it has forgotten is sent its temperature again,
+# which costs one more refused request and the same retry.
+_REMEMBERED_MODELS = 16
 
 
 def rejects_temperature(error: Exception) -> bool:
@@ -48,11 +97,8 @@ def rejects_temperature(error: Exception) -> bool:
     So an error text that names the temperature anywhere counts, including a server that
     copies the request into its message: no attempt is made to tell that copy from a
     statement about the parameter, which may sit beside it.
-
-    A refusal from the hosted models backend never counts: it is final, whatever it
-    names. Its charged error replies are 5xx, so a resend never follows a charged call.
     """
-    if not isinstance(error, APIStatusError) or is_hosted_refusal(error):
+    if not isinstance(error, APIStatusError):
         return False
     if getattr(error, 'status_code', None) not in _REJECTED_REQUEST_STATUSES:
         return False
@@ -74,6 +120,11 @@ def rejects_temperature(error: Exception) -> bool:
     return _TEMPERATURE_WORD.search(str(error)) is not None
 
 
+def _without_temperature(values: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a request's bound values with the temperature left out."""
+    return {key: value for key, value in values.items() if key != 'temperature'}
+
+
 class ChatOpenAI(_LangChainChatOpenAI):
     """
     ChatOpenAI that stops sending a temperature the endpoint does not accept.
@@ -81,12 +132,18 @@ class ChatOpenAI(_LangChainChatOpenAI):
     Models that run only at their own default (Claude Opus 4.7 and 4.8, the Claude 5
     models, OpenAI's reasoning models) answer a request that carries any other
     temperature with HTTP 400, and so does a gateway in front of one. A request refused
-    that way is sent once more without a temperature. If it then goes through, the value
-    is dropped from this client and the run goes on without it. If it is refused again,
-    the client keeps its value and that second refusal is raised, not the first: it says
-    what the endpoint still does not accept, and the shared layer (ai.common.llm_adapter)
-    retries without `stop` or streaming usage only when it is handed the refusal that
-    names them. Nothing here looks at the model name: behind a gateway it is a deployment name.
+    that way is sent once more without a temperature. If it then goes through, this
+    client remembers the request's model and sends that model's requests without a
+    temperature for the rest of the run. If it is refused again, nothing is remembered
+    and that second refusal is raised, not the first: it says what the endpoint still
+    does not accept, and the shared layer (ai.common.llm_adapter) retries without `stop`
+    or streaming usage only when it is handed the refusal that names them. Nothing here
+    looks at the model name to decide: behind a gateway it is a deployment name. The name
+    only keys what was learned, because one client serves every model a call names.
+
+    The temperature is a call value, bound onto each request with the model
+    (Chat.call_kwargs). The client itself is built without one, so leaving it out of a
+    request's bound values leaves it out of the request.
 
     Only the sync methods are wrapped, because the engine drives a chat model through
     `invoke` and `stream` (ai.common.llm_adapter).
@@ -95,31 +152,40 @@ class ChatOpenAI(_LangChainChatOpenAI):
     turn's reasoning state with the model class name and replays it only to that name.
     """
 
-    def _without_temperature(self) -> 'ChatOpenAI':
-        """Return a copy of this client that sends no temperature. It shares the connections."""
-        return self.model_copy(update={'temperature': None})
+    # The models whose endpoint refused a temperature this run, oldest first
+    _refused_temperature: Dict[str, None] = PrivateAttr(default_factory=dict)
 
-    def _keep_temperature_dropped(self, refusal: Exception, sent: Any) -> None:
+    def _request_values(self, kwargs: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+        """Return a request's model, and its bound values without a temperature that model's endpoint refused."""
+        model = str(kwargs.get('model') or self.model_name)
+        if model in self._refused_temperature:
+            kwargs = _without_temperature(kwargs)
+        return model, kwargs
+
+    def _keep_temperature_dropped(self, model: str, refusal: Exception, sent: Any) -> None:
         """
-        Stop sending the temperature: a request refused with it has gone through without it.
+        Stop sending the model's temperature: a request refused with it has gone through without it.
 
         Several pipeline threads can get here for requests that were in flight together;
-        only the first one drops the value and warns.
+        only the first one remembers the model and warns.
         """
         with _DROP_LOCK:
-            if self.temperature is not None:
+            if model not in self._refused_temperature:
                 # The endpoint's own message is left out: some copy the request into it, prompt included.
                 status = getattr(refusal, 'status_code', None)
                 warning(
-                    f'{self.model_name}: the endpoint rejected temperature={sent} '
+                    f'{model}: the endpoint rejected temperature={sent} '
                     f'({type(refusal).__name__}, HTTP {status}). The request went through without a '
                     f'temperature, so it is left out for the rest of this run.'
                 )
-                self.temperature = None
+                self._refused_temperature[model] = None
+                while len(self._refused_temperature) > _REMEMBERED_MODELS:
+                    del self._refused_temperature[next(iter(self._refused_temperature))]
 
     def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> Any:
         """Send one request, and once more without a temperature if the endpoint rejects it."""
-        sent = self.temperature
+        model, kwargs = self._request_values(kwargs)
+        sent = kwargs.get('temperature')
         try:
             return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
         except Exception as e:
@@ -128,14 +194,14 @@ class ChatOpenAI(_LangChainChatOpenAI):
             refusal = e
         # The library's own method, so this second request is never sent a third time.
         # If it is refused, that refusal is the one raised (see the class docstring).
-        retry = self._without_temperature()
-        result = _LangChainChatOpenAI._generate(retry, messages, stop=stop, run_manager=run_manager, **kwargs)
-        self._keep_temperature_dropped(refusal, sent)
+        result = super()._generate(messages, stop=stop, run_manager=run_manager, **_without_temperature(kwargs))
+        self._keep_temperature_dropped(model, refusal, sent)
         return result
 
     def _stream(self, *args: Any, **kwargs: Any) -> Iterator[Any]:
         """Stream one request, and once more without a temperature if the endpoint rejects it."""
-        sent = self.temperature
+        model, kwargs = self._request_values(kwargs)
+        sent = kwargs.get('temperature')
         chunks = super()._stream(*args, **kwargs)
         try:
             # The request goes out when the first chunk is pulled, so a rejection is
@@ -146,13 +212,13 @@ class ChatOpenAI(_LangChainChatOpenAI):
         except Exception as e:
             if sent is None or not rejects_temperature(e):
                 raise
-            chunks = _LangChainChatOpenAI._stream(self._without_temperature(), *args, **kwargs)
+            chunks = super()._stream(*args, **_without_temperature(kwargs))
             try:
                 first = next(chunks)
             except StopIteration:
                 first = None
             # Reached only when the second request was accepted.
-            self._keep_temperature_dropped(e, sent)
+            self._keep_temperature_dropped(model, e, sent)
             if first is None:
                 return
         yield first
@@ -161,64 +227,135 @@ class ChatOpenAI(_LangChainChatOpenAI):
 
 class Chat(ChatBase):
     """
-    Create an OpenAI-compatible API chat bot with custom base_url support.
+    Create an OpenAI-compatible API chat bot on the node's connection.
+
+    One ``ChatOpenAI`` on the connection's server, built from its key; the
+    model, its output window and the temperature are the call's
+    (``call_kwargs``).
     """
 
     _llm: ChatOpenAI
 
     SUPPORTS_NATIVE_TOOLS = True
-    _http_clients: Dict[str, Any] = {}
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(
+        self,
+        provider: str,
+        connConfig: Dict[str, Any],
+        bag: Dict[str, Any],
+        apikey: str,
+        base_url: str,
+        ca_pem: str = '',
+    ):
         """
         Initialize the OpenAI-compatible chat bot.
+
+        Args:
+            provider: The node's logical type (llm_openai_api, or the llm_nebius preset).
+            connConfig: The control's resolved configuration.
+            bag: The endpoint bag.
+            apikey: The key of the node's connection, fetched by the IGlobal; empty for a
+                server that takes no key.
+            base_url: The server's API base: the connection's URL, or ``NEBIUS_URL``.
+            ca_pem: The connection's CA certificate (PEM text), trusted beside the usual roots and the
+                server's outbound CA; '' for none, as the Nebius preset always has.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import connection_httpx_kwargs
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the nodes configuration
-        config = Config.getNodeConfig(provider, connConfig)
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # Both clients trust certifi's roots, which httpx verified with before, with the server's outbound CA
+            # and the connection's own CA beside them, never in place of them
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client.
+            self._http_client = DefaultHttpxClient(
+                **connection_httpx_kwargs(ca_pem, base='certifi'), cookies=no_cookies()
+            )
+            # Its own async client as well, for the SDK's async calls, which reads nothing from the
+            # environment either; close() closes both clients
+            self._http_async_client = DefaultAsyncHttpxClient(
+                **connection_httpx_kwargs(ca_pem, base='certifi'), cookies=no_cookies()
+            )
 
-        # The node's own key and base url, or on a hosted engine with neither,
-        # the run's hosted models pass
-        credentials = resolve_openai_credentials(provider, config.get('apikey'), config.get('base_url') or None)
-        apikey = credentials.apikey
-        base_url = credentials.base_url or None
-        self._hosted_models = credentials.hosted
-        if credentials.hosted:
-            self._modelOutputTokens = hosted_output_tokens(provider, self._modelOutputTokens, credentials.gateway)
-            if self._modelOutputTokens == credentials.gateway.max_output_tokens:
-                # At the pass's limit: a higher node limit would change nothing
-                self._hosted_output_cap = self._modelOutputTokens
-
-        # Build kwargs for ChatOpenAI
-        kwargs = {
-            'model': self._model,
-            'api_key': apikey,
-            # 0 unless the node sets a value. A value the endpoint does not accept is
-            # dropped by ChatOpenAI above.
-            'temperature': config['temperature'] if 'temperature' in config else 0,
-            'max_tokens': self._modelOutputTokens,
-        }
-        if base_url:
-            kwargs['base_url'] = base_url
-        if self._hosted_models:
-            # The run's limits, and one send per call: the backend charges each request it takes
-            self._http_clients = hosted_http_clients(credentials.gateway)
-            kwargs.update(self._http_clients, max_retries=0)
-
-        # Get the llm
-        self._llm = ChatOpenAI(**kwargs)
-
-        # Save our chat class into the bag
-        bag['chat'] = self
+            # Get the llm: one client for every call, each request binds its
+            # model, max_tokens and temperature (call_kwargs); a server that takes
+            # no key is sent a dummy one, as the SDK requires a key; a stream asks
+            # for its usage, so its tokens are counted
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                api_key=apikey or KEYLESS_API_KEY,
+                base_url=base_url,
+                stream_usage=True,
+                timeout=REQUEST_TIMEOUT,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
+
+    def resolve_call(self, settings: Mapping[str, Any]) -> ChatCall:
         """
-        Close the HTTP clients built for the hosted models pass.
+        Build one call's values, refusing a call that names no model.
+
+        The generic endpoint lists no models and has no default, so a pipeline
+        may leave the model unset and have each call name its own (the
+        ``model`` parameter): one running node then serves every model on its
+        one client, each request binding its own. A call that names none
+        would reach the server under ``UNBOUND_MODEL``, so it is refused here,
+        before anything is sent.
+
+        Args:
+            settings: The call's effective configuration.
+
+        Returns:
+            ChatCall: The call's model, limits and reasoning flag.
+
+        Raises:
+            SettingMissing: The call names no model.
+            ValueError: Its values are refused by ``ChatBase.resolve_call``.
         """
-        close_http_clients(self._http_clients)
-        self._http_clients = {}
+        call = super().resolve_call(settings)
+        if call.model is None:
+            raise SettingMissing('model')
+        return call
+
+    def call_kwargs(self) -> Dict[str, Any]:
+        """
+        Return this call's request values, its temperature included.
+
+        0 unless the call's settings set a value; the Nebius preset declares no
+        Temperature, so it sends 0. A value the endpoint does not accept is dropped
+        by ChatOpenAI above.
+        """
+        kwargs = super().call_kwargs()
+        settings = self.call.settings
+        kwargs['temperature'] = settings['temperature'] if 'temperature' in settings else 0
+        return kwargs
 
     def is_retryable_error(self, error):
         """
@@ -236,6 +373,8 @@ class Chat(ChatBase):
         """
         if isinstance(error, AuthenticationError):
             return ValueError('Invalid API key.')
+        if isinstance(error, APITimeoutError):
+            return ValueError('Request to the API timed out.')
         if isinstance(error, APIError):
             return ValueError('An error occurred with the API.')
         if isinstance(error, RateLimitError):

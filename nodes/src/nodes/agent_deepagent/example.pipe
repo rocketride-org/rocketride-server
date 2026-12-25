@@ -2,13 +2,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -25,14 +24,13 @@
     },
     {
       "id": "agent_deepagent_1",
-      "provider": "agent_deepagent",
+      "provider": "rocketride.agent_deepagent",
       "name": "Deep Agent",
       "config": {
         "agent_description": "Researches a question across the web and reports back with sources.",
         "instructions": [
           "Plan before acting. Cite the sources you used."
-        ],
-        "parameters": {}
+        ]
       },
       "input": [
         {
@@ -55,15 +53,9 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-          "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-        },
-        "parameters": {}
-      },
+      "config": {"connection": "Anthropic", "model": "claude-sonnet-5-5"},
       "control": [
         {
           "classType": "llm",
@@ -85,10 +77,10 @@
     },
     {
       "id": "tool_http_request_1",
-      "provider": "tool_http_request",
+      "provider": "rocketride.tool_http_request",
       "name": "HTTP Request",
       "config": {
-        "type": "tool_http_request"
+        "type": "rocketride.tool_http_request"
       },
       "control": [
         {
@@ -111,7 +103,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"
@@ -142,5 +134,6 @@
     "y": 0,
     "zoom": 1
   },
+  "schema": 2,
   "version": 1
 }

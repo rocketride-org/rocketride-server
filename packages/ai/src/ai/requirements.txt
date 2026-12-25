@@ -7,15 +7,28 @@ requests
 # constraint set, so everything inherits this pin — a divergent pin elsewhere fails the compile.
 pydantic==2.12.5
 httpx
+# HTTP/2 for httpx clients built with http2=True (nodes whose provider offers it)
+h2
 psutil
-tenacity
+# Below 9.2: google-genai (the Gemini nodes), 2.33 and later and all of 3.x, requires tenacity<9.2.0. With
+# the engine on a newer one a run of those nodes would bring its own copy every time, and the node tests,
+# which import google-genai beside the engine's packages, could not install it
+tenacity<9.2
 nvidia-ml-py
 croniter
 filetype
-mcp>=2.0.0,<3
+mcp>=2.2,<3
+# The MCP function table, operations.yaml (ai/modules/mcp/functions.py)
+pyyaml
+# The MCP deploy helpers (ai/modules/mcp/functions.py) pack an app with the Python client's
+# rocketride._app_pack, which reads .gitignore rules with pathspec when it is imported
+pathspec>=0.12.0
 
 # JWT for /task/fetch capability tokens (ai/modules/task/fetch.py) and the
 # local file-store URL signer (ai/account/file_store.py). Declared here, not
 # per-module: task/__init__.py imports .fetch before its own depends() runs,
 # so the package must already be present when `import ai` finishes.
 pyjwt
+
+# The OSS keyring file's AES-GCM (ai/credentials/credentials_file.py)
+cryptography

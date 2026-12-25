@@ -1,6 +1,6 @@
 # tool_mem0
 
-Long-term, shared agent memory exposed as **tools** (`mem0.remember` / `mem0.recall`),
+Long-term, shared agent memory exposed as **tools** (`remember` / `recall`),
 backed by the hosted [Mem0 Platform](https://docs.mem0.ai) REST API.
 
 This is a `tool` node (`classType: ["tool"]`, no data lanes), not the agent's run-scoped
@@ -21,15 +21,19 @@ same configured scope.
 
 ## As a tool
 
-- **`mem0.remember`** → `POST /v1/memories/`: ingest conversation turns; Mem0 extracts and
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_mem0_1.remember` for a node with id `tool_mem0_1`).
+
+- **`remember`** → `POST /v1/memories/`: ingest conversation turns; Mem0 extracts and
   stores salient facts server-side.
-- **`mem0.recall`** → `POST /v1/memories/search/`: semantic search over the pool; returns
+- **`recall`** → `POST /v1/memories/search/`: semantic search over the pool; returns
   ranked memories.
 
 ## Configuration
 
-`api_key` is required (or set `MEM0_API_KEY`); a scope is required to store and recall. The full
-field set is in the [Schema](#schema) section below and in `services.json`.
+The node runs on a Mem0 connection, which holds its API key and base URL (see
+[Credentials](#credentials)); there is no process-environment fallback. A scope is required to
+store and recall. The full field
+set is in the [Schema](#schema) section below and in `services.json`.
 
 **Scope with `user_id`.** On the hosted platform a memory added with an `agent_id` / `app_id` is
 stored under the `user_id` but doesn't reliably carry that id, while `recall` AND-narrows by every
@@ -66,8 +70,14 @@ fire-and-forget. `search` returns ranked rows (handled whether the API returns a
 
 ### Credentials
 
-Get an API key (`m0-…`) from [app.mem0.ai](https://app.mem0.ai) → API Keys. Never commit keys:
-use node config (encrypted) or the env var.
+Get an API key (`m0-…`) from [app.mem0.ai](https://app.mem0.ai) → API Keys and put it in a
+**Mem0** connection (Settings > Agent Connections > Add connection > Mem0), which the node's
+configuration names (`"connection": "Mem0"`). Never commit keys. The connection holds the API key
+and, optionally, a **Base URL** (empty is the hosted Mem0 Platform, `https://api.mem0.ai`; set it
+for a self-hosted or enterprise Mem0). The node fetches the connection when the pipeline starts
+and keeps it until the pipeline ends; the key goes only to the connection's base URL. A pipeline
+whose node names no connection, or names one that cannot be had, fails to start with a sentence
+naming what to do.
 
 ## Upstream docs
 
@@ -80,17 +90,14 @@ use node config (encrypted) or the env var.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `mem0.agent_id` | `string` | **Agent id**<br/>Optional agent scope. Caution: on the hosted Mem0 platform an agent_id is not reliably stored on the memory but still narrows recall, so setting it can make recalls come back empty. Prefer scoping by user id; leave this empty unless you have verified it works. | `""` |
-| `mem0.api_key` | `string` | **API Key**<br/>Mem0 Platform API key (m0-...). Get it from the <b>Mem0 dashboard</b>: <a href='https://app.mem0.ai' target='_blank'>app.mem0.ai</a> → API Keys. | `""` |
-| `mem0.app_id` | `string` | **App id**<br/>Optional app scope. Same caveat as Agent id: it narrows recall but is not reliably stored on the hosted platform, so setting it can hide memories. Prefer scoping by user id. | `""` |
-| `mem0.base_url` | `string` | **Base URL**<br/>Mem0 REST API base URL. Defaults to the hosted endpoint; override for self-hosted / enterprise deployments. | `"https://api.mem0.ai"` |
-| `mem0.infer` | `boolean` | **Infer memories**<br/>When on (default), Mem0 runs LLM extraction to derive salient facts from the turns. When off, the raw messages are stored verbatim. | `true` |
-| `mem0.ingest_timeout` | `integer` | **Store timeout (s)**<br/>Max seconds 'remember' waits/polls for background extraction to finish before returning a 'queued' result. | `30` |
-| `mem0.run_id` | `string` | **Run id**<br/>Optional session/run scope stamped on stored memories and used to narrow recall. Can be passed by the agent per call. | `""` |
-| `mem0.search_limit` | `integer` | **Recall limit**<br/>Maximum number of memory rows to retrieve per recall. | `10` |
-| `mem0.show_advanced` | `boolean` | **Advanced settings**<br/>Show advanced options. The defaults work for most cases, leave off for a simple setup. | `false` |
-| `mem0.user_id` | `string` | **User id**<br/>Who this memory belongs to (used to store and recall). Can be passed by the agent per call. At least one scope (user id, or an advanced agent/run/app id) is required. | `""` |
-| `mem0.wait` | `boolean` | **Synchronous store**<br/>When on (default), 'remember' polls Mem0 until background extraction finishes, so a following 'recall' can see the new memory. When off, 'remember' returns immediately and extraction runs in the background. | `true` |
+| `user_id` | `string` | **User id**<br/>Who this memory belongs to (used to store and recall). Can be passed by the agent per call. At least one scope (user id, or an advanced agent/run/app id) is required. | `""` |
+| `agent_id` | `string` | **Agent id**<br/>Optional agent scope. Caution: on the hosted Mem0 platform an agent_id is not reliably stored on the memory but still narrows recall, so setting it can make recalls come back empty. Prefer scoping by user id; leave this empty unless you have verified it works. | `""` |
+| `run_id` | `string` | **Run id**<br/>Optional session/run scope stamped on stored memories and used to narrow recall. Can be passed by the agent per call. | `""` |
+| `app_id` | `string` | **App id**<br/>Optional app scope. Same caveat as Agent id: it narrows recall but is not reliably stored on the hosted platform, so setting it can hide memories. Prefer scoping by user id. | `""` |
+| `infer` | `boolean` | **Infer memories**<br/>When on (default), Mem0 runs LLM extraction to derive salient facts from the turns. When off, the raw messages are stored verbatim. | `true` |
+| `wait` | `boolean` | **Synchronous store**<br/>When on (default), 'remember' polls Mem0 until background extraction finishes, so a following 'recall' can see the new memory. When off, 'remember' returns immediately and extraction runs in the background. | `true` |
+| `ingest_timeout` | `integer` | **Store timeout (s)**<br/>Max seconds 'remember' waits/polls for background extraction to finish before returning a 'queued' result. | `30` |
+| `search_limit` | `integer` | **Recall limit**<br/>Maximum number of memory rows to retrieve per recall. | `10` |
 
 ## Dependencies
 

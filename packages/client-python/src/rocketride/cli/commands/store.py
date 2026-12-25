@@ -28,11 +28,91 @@ listing output. Kept in exact parity with the TypeScript CLI's
 ``src/cli/commands/store.ts``.
 """
 
+import asyncio
+import codecs
 import sys
 from datetime import datetime, timezone
 
 from ..utils.common import connect_client, run_cli_command
+from ..utils.formatters import format_when
 from ..utils.output import Output
+
+#: Bytes read from the local file and sent per ``fs_write``.
+_UPLOAD_CHUNK = 65536
+
+
+async def _upload_file(client, path: str, local_file: str) -> None:
+    """
+    Upload a local file to a store path through the write-handle API.
+
+    The store file is replaced only when the handle is committed
+    (``fs_close(handle, 'w')``), and a commit replaces it with whatever the
+    handle received. So the local file is opened, and its first chunk read,
+    before any handle exists: a path that is missing, a folder, or
+    unreadable fails here with the store file untouched. A failure after the
+    open (a read error, a lost connection) sends no commit from here, and a
+    write that is not closed is not saved: the server discards a write
+    handle still open when the client's connection ends, so the store file
+    keeps its previous content (a new file is not created).
+
+    Args:
+        client: The connected client.
+        path: The store path to write.
+        local_file: The local file to upload.
+
+    Raises:
+        OSError: The local file cannot be opened or read.
+        Exception: A store call failed; no commit was sent, and the server
+            discards the open handle when the connection ends, so the store
+            file keeps its previous content.
+    """
+    with open(local_file, 'rb') as f:
+        # Read before opening the handle: a folder opens on some systems and fails only on read
+        chunk = f.read(_UPLOAD_CHUNK)
+
+        # The source is readable: open the store handle and stream the file through it
+        handle = (await client.fs_open(path, 'w'))['handle']
+        while chunk:
+            await client.fs_write(handle, chunk)
+            chunk = f.read(_UPLOAD_CHUNK)
+
+    # Every byte was sent: commit, which replaces the store file
+    await client.fs_close(handle, 'w')
+
+
+async def _stream_file_to_stdout(client, path: str) -> None:
+    """
+    Stream a store file's UTF-8 text to stdout without buffering the whole file.
+
+    Reads sequential chunks through the read-handle API and decodes with an
+    incremental UTF-8 decoder so multi-byte sequences split across chunk
+    boundaries decode cleanly.
+    """
+    handle = (await client.fs_open(path, 'r'))['handle']
+    decoder = codecs.getincrementaldecoder('utf-8')()
+    offset = 0
+    failed = False
+    try:
+        while True:
+            chunk = await client.fs_read(handle, offset)
+            if not chunk:
+                break
+            offset += len(chunk)
+            text = decoder.decode(chunk, final=False)
+            if text:
+                await asyncio.to_thread(sys.stdout.write, text)
+        tail = decoder.decode(b'', final=True)
+        if tail:
+            await asyncio.to_thread(sys.stdout.write, tail)
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        try:
+            await client.fs_close(handle, 'r')
+        except Exception:
+            if not failed:
+                raise
 
 
 async def run_store(args) -> int:
@@ -89,31 +169,17 @@ async def run_store(args) -> int:
 
         if subcommand == 'type':
             # step: stream the file's text to stdout (raw, no decoration)
-            text = await client.fs_read_string(args.path)
-            if not out.json_requested:
-                sys.stdout.write(text)
-            out.result({'path': args.path, 'content': text})
+            if out.json_requested:
+                text = await client.fs_read_string(args.path)
+                out.result({'path': args.path, 'content': text})
+            else:
+                await _stream_file_to_stdout(client, args.path)
             return 0
 
         if subcommand == 'write':
             # step: upload a local file through the handle API, or write inline text
             if getattr(args, 'file', None):
-                info = await client.fs_open(args.path, 'w')
-                handle = info['handle']
-                try:
-                    with open(args.file, 'rb') as f:
-                        while True:
-                            chunk = f.read(65536)
-                            if not chunk:
-                                break
-                            await client.fs_write(handle, chunk)
-                    await client.fs_close(handle, 'w')
-                except Exception:
-                    try:
-                        await client.fs_close(handle, 'w')
-                    except Exception:  # noqa: BLE001
-                        pass
-                    raise
+                await _upload_file(client, args.path, args.file)
             elif getattr(args, 'content', None) is not None:
                 await client.fs_write_string(args.path, args.content)
             else:
@@ -143,8 +209,7 @@ async def run_store(args) -> int:
                 if result.get('size') is not None:
                     details.append(f'size: {result["size"]:,}')
                 if result.get('modified'):
-                    modified = datetime.fromtimestamp(result['modified'], tz=timezone.utc)
-                    details.append(f'modified: {modified.isoformat()}')
+                    details.append(f'modified: {format_when(result["modified"])}')
                 suffix = f' ({", ".join(details)})' if details else ''
                 out.line(f'{args.path}: {result.get("type")}{suffix}')
             out.result({'path': args.path, **result})
@@ -152,4 +217,5 @@ async def run_store(args) -> int:
 
         return out.fail(f'Unknown store subcommand: {subcommand}')
 
-    return await run_cli_command(args, action)
+    # Store paths are remote; the one local input is the file `store write --file` uploads
+    return await run_cli_command(args, action, inputs=[getattr(args, 'file', None)])

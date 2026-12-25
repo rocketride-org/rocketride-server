@@ -1,5 +1,6 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,16 @@ def test_base_url_from_uri_normalizes_scheme_and_strips_trailing_slash():
     assert mcp_module._base_url_from_uri('ws://localhost:5565/') == 'http://localhost:5565'
     assert mcp_module._base_url_from_uri('wss://host/') == 'https://host'
     assert mcp_module._base_url_from_uri('http://localhost:5565') == 'http://localhost:5565'
+
+
+def test_base_url_from_uri_reads_the_scheme_as_the_client_does():
+    """The module's engine origin reads scheme case, a missing scheme and an unknown scheme as the client does."""
+    import ai.modules.mcp as mcp_module
+
+    assert mcp_module._base_url_from_uri('WSS://host/') == 'https://host'
+    assert mcp_module._base_url_from_uri('Ws://localhost:5565') == 'http://localhost:5565'
+    assert mcp_module._base_url_from_uri('localhost:5565') == 'http://localhost:5565'
+    assert mcp_module._base_url_from_uri('tcp://localhost:5565') == 'http://localhost:5565'
 
 
 @pytest.mark.asyncio
@@ -41,7 +52,7 @@ async def test_initmodule_threads_engine_origin_from_configured_uri(monkeypatch,
     srv = fake_web_server
     mcp_module.initModule(srv, {'mcp_dev_no_auth': True, 'rocketride_uri': 'wss://engine-host:5565/'})
 
-    assert captured['engine_origin'] == 'https://engine-host:5565'
+    assert captured['engine_origin']() == 'https://engine-host:5565'
 
 
 @pytest.mark.asyncio
@@ -53,7 +64,7 @@ async def test_build_mcp_server_lists_tools_from_real_registry(fake_engine):
     cache-hint assertions this test intentionally does not duplicate.
 
     Covers: tool discovery (count + full set + order pin), one call_tool
-    round trip (`list_running_pipelines` against `fake_engine`), one
+    round trip (`execute_read get_tasks` against `fake_engine`), one
     read_resource round trip (`rocketride://status`), and -- new in v2 --
     that the auto-mode `Client` actually discovered the server (protocol
     version negotiated via `server/discover`) and that capabilities are
@@ -77,12 +88,11 @@ async def test_build_mcp_server_lists_tools_from_real_registry(fake_engine):
         # Count + full set + order in one ordered comparison.
         assert names == list(EXPECTED_TOOL_NAMES)
 
-        call_result = await client.call_tool('list_running_pipelines', {})
+        call_result = await client.call_tool('execute_read', {'kind': 'function', 'name': 'get_tasks', 'args': {}})
         assert call_result.is_error is False
         payload = json.loads(call_result.content[0].text)
         assert payload['ok'] is True
-        assert payload['count'] == len(payload['tasks'])
-        assert payload['tasks'][0]['token']
+        assert payload['result'][0]['token'] == 'live-tok'
 
         resource_result = await client.read_resource('rocketride://status')
         resource_payload = json.loads(resource_result.contents[0].text)
@@ -135,6 +145,10 @@ async def test_shutdown_without_client_does_not_raise(monkeypatch, fake_engine, 
         await handler()
 
 
+async def _no_tasks():
+    return []
+
+
 @pytest.mark.asyncio
 async def test_shutdown_closes_engine_client_after_session_manager(monkeypatch, fake_web_server):
     """When a request has already lazily created the engine client, shutdown
@@ -159,11 +173,8 @@ async def test_shutdown_closes_engine_client_after_session_manager(monkeypatch, 
     close_events = []
 
     class FakeClosableEngine:
-        async def list_tasks(self):
-            return []
-
-        async def deploy_list(self):
-            return []
+        async def with_sdk(self, call):
+            return await call(SimpleNamespace(get_tasks=_no_tasks))
 
         async def close(self):
             close_events.append('closed')
@@ -274,11 +285,8 @@ async def test_shutdown_failure_leaves_lifecycle_retryable(monkeypatch, fake_web
     close_calls = []
 
     class FlakyCloseEngine:
-        async def list_tasks(self):
-            return []
-
-        async def deploy_list(self):
-            return []
+        async def with_sdk(self, call):
+            return await call(SimpleNamespace(get_tasks=_no_tasks))
 
         async def close(self):
             close_calls.append('close')
@@ -339,7 +347,7 @@ def test_guard_reads_public_patterns_off_the_test_double_too(fake_web_server, pa
 def test_guard_leaves_unrelated_public_patterns_alone_on_the_double(monkeypatch, fake_web_server, pattern):
     import ai.modules.mcp as mcp_module
 
-    monkeypatch.setenv('ROCKETRIDE_APIKEY', 'svc-key')
+    monkeypatch.setenv('RR_APIKEY', 'svc-key')
     fake_web_server.public.add(pattern)
 
     mcp_module.initModule(fake_web_server, {})  # must not raise

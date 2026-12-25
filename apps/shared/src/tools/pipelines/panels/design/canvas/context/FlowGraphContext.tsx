@@ -47,11 +47,10 @@
  */
 
 import { createContext, ReactElement, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { deepEquals } from '@rjsf/utils';
 
 import { Connection, Edge, EdgeChange, Node, NodeChange, useEdgesState, useNodesState, useReactFlow, getConnectedEdges, useUpdateNodeInternals } from '@xyflow/react';
 
-import { INode, INodeData, IProject, IProjectLayout, INodeType, PIPELINE_SCHEMA_VERSION } from '../types';
+import { INode, INodeData, IProject, IProjectLayout, INodeType } from '../types';
 
 /** ReactFlow Node with strongly-typed data. Used throughout the canvas. */
 export type FlowNode = Node<INodeData>;
@@ -59,9 +58,13 @@ export type FlowNode = Node<INodeData>;
 import { getNodesFromProject, getEdgesFromNodes, getProjectComponents, generateNodeId, DEFAULT_EDGE } from '../util/graph';
 import { useFlowPreferences } from './FlowPreferencesContext';
 import { useFlowProject } from './FlowProjectContext';
-import { hasConfigurableSchema, resolveDefaultFormData } from '../util/helpers';
-import { validateFormData } from 'shared/components/node-config';
-import { mergeFormDefaults } from 'shared/components/node-config/storedArrays';
+import { useFlowConnections } from './FlowConnectionsContext';
+import { withConstantMarkers } from '../util/constantMarkers';
+import { deepEquals, hasConfigurableSchema } from '../util/helpers';
+import { PIPELINE_SCHEMA_VERSION, constantMarkers, validateConfig } from 'shell';
+import { credentialsOf, withInitialConnection } from '../../../../connectionCheck';
+import { takeOpenNode, watchOpenNode } from '../../../../openNodeRequest';
+import type { IConfigTree } from 'shell';
 
 // =============================================================================
 // Quick-add state (click handle → popup → create + connect)
@@ -190,6 +193,17 @@ export interface IFlowGraphContext {
 	/** Marks the project as dirty and notifies the host of content changes. */
 	onContentUpdated: () => void;
 
+	// --- Pipeline parameters (plan §5.2) -----------------------------------
+
+	/** The pipeline's `parameters` map: public name → `nodeId.configKey`. */
+	parameters: Record<string, string>;
+
+	/**
+	 * Replaces the `parameters` map (the node config panel's expose chip and
+	 * the API Params page write it). The caller follows up with onContentUpdated.
+	 */
+	setParameters: (parameters: Record<string, string>) => void;
+
 	// --- Quick-add popup ---------------------------------------------------
 
 	/** When set, the quick-add popup is shown at the given position. */
@@ -299,15 +313,26 @@ function projectContentSig(project?: { components?: unknown } | null): string {
  * Must be nested inside FlowPreferencesProvider and FlowProjectProvider
  * so it can read isLocked, currentProject, servicesJson, etc.
  */
+/**
+ * The notice the canvas shows when nodes it loaded or added have a red gear, for their settings or their connection.
+ *
+ * @param count - How many nodes.
+ * @returns The sentence.
+ */
+export function redGearNotice(count: number): string {
+	return count === 1 ? '1 node needs its settings or a connection. Look for the red gear' : `${count} nodes need their settings or a connection. Look for the red gear`;
+}
+
 export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactElement {
 	const { isLocked, projectLayout, updateProjectLayout } = useFlowPreferences();
-	const { currentProject, initialViewport, servicesJson, requestNodeSchema, onContentChanged, patchToolchainState } = useFlowProject();
+	const { currentProject, initialViewport, servicesJson, requestNodeSchema, onContentChanged, patchToolchainState, isReadonly } = useFlowProject();
+	const { connections, types: connectionTypes, forgetValidations, problemOf } = useFlowConnections();
 
 	// --- ReactFlow hooks ---------------------------------------------------
 
 	const [nodes, setNodes, onNodesChangeInternal] = useNodesState<FlowNode>([]);
 	const [edges, setEdges, onEdgesChangeInternal] = useEdgesState<Edge>([]);
-	const { screenToFlowPosition, getNode, setCenter, setViewport, fitView, getIntersectingNodes, deleteElements } = useReactFlow();
+	const { screenToFlowPosition, getInternalNode, setCenter, setViewport, fitView, getIntersectingNodes, deleteElements } = useReactFlow();
 	const updateNodeInternals = useUpdateNodeInternals();
 
 	// --- Refs --------------------------------------------------------------
@@ -366,6 +391,21 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 	const nodesRef = useRef(nodes);
 	nodesRef.current = nodes;
 
+	// The load notice, counted again once the connections are known and the loaded nodes are drawn: a node whose
+	// connection cannot serve it has a red gear too. `before` is the node list the load replaced, so a recount never
+	// reads it
+	const loadNoticeRef = useRef<{ shown: number; before: FlowNode[] } | null>(null);
+	useEffect(() => {
+		const pending = loadNoticeRef.current;
+		if (!pending || connections === null || nodes === pending.before) return;
+		loadNoticeRef.current = null;
+		const count = nodes.filter((node) => {
+			const data = node.data as { provider?: string; config?: IConfigTree; formDataValid?: boolean } | undefined;
+			return data?.formDataValid === false || problemOf(node.id, data?.provider ? servicesJson?.[data.provider] : undefined, data?.config) !== null;
+		}).length;
+		if (count > pending.shown) setConfigSnackbar(redGearNotice(count));
+	}, [connections, nodes, problemOf, servicesJson]);
+
 	/** Ref to the latest edges array so callbacks avoid stale closures. */
 	const edgesRef = useRef(edges);
 	edgesRef.current = edges;
@@ -373,6 +413,19 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 	/** Ref to the latest currentProject so deferred callbacks always read current state. */
 	const currentProjectRef = useRef(currentProject);
 	currentProjectRef.current = currentProject;
+
+	// --- Pipeline parameters map (plan §5.2) ---------------------------------
+	// State for consumers, a ref for the serializer (which runs off a timer).
+	const [parameters, setParametersState] = useState<Record<string, string>>({});
+	const parametersRef = useRef<Record<string, string>>({});
+	// True from a local change of the map until the serializer has sent it: an
+	// echo of an OLDER document must not replace what has not left yet
+	const parametersUnsentRef = useRef(false);
+	const setParameters = useCallback((next: Record<string, string>) => {
+		parametersRef.current = { ...next };
+		parametersUnsentRef.current = true;
+		setParametersState(parametersRef.current);
+	}, []);
 
 	/** Ref to the latest projectLayout so onContentUpdated reads current values without re-creating. */
 	const projectLayoutRef = useRef(projectLayout);
@@ -400,6 +453,9 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			const components = getProjectComponents(currentNodes as INode[], currentEdges);
 			const nextVersion = (lastSentVersion.current ?? 0) + 1;
 			const layout = projectLayoutRef.current;
+			// Parameters whose target node left the canvas go with it
+			const nodeIds = new Set(currentNodes.map((node) => node.id));
+			const parameters = Object.fromEntries(Object.entries(parametersRef.current).filter(([, target]) => nodeIds.has(target.split('.')[0])));
 			const project: IProject = {
 				...currentProjectRef.current,
 				components,
@@ -409,6 +465,12 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 				version: PIPELINE_SCHEMA_VERSION,
 				docRevision: nextVersion,
 			};
+			// The map is written when it has entries and REMOVED otherwise, so a
+			// stale copy inherited from the loaded project never survives the
+			// last exposure being dropped
+			if (Object.keys(parameters).length > 0) project.parameters = parameters;
+			else delete project.parameters;
+			parametersUnsentRef.current = false;
 			// Remove viewport from content — it's a user preference, not document content
 			delete (project as any).viewport;
 			lastSentVersion.current = nextVersion;
@@ -677,19 +739,15 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 	 * Determines the initial formDataValid state for a new node by
 	 * checking whether its service schema requires configuration.
 	 *
-	 * A node requires config when its Pipe schema has properties
-	 * (excluding the hideForm flag). Nodes without schemas or with
-	 * hideForm set are considered valid by default.
-	 *
-	 * Matches the logic from the old factory code in factories.ts.
+	 * A node requires config when its resolved definition has a leaf the
+	 * user can edit. Nodes without such a definition are valid by default.
 	 */
 	const getInitialFormDataValid = useCallback(
 		(data: INodeData): boolean => {
 			if (data.formDataValid !== undefined) return data.formDataValid;
 			const service = servicesJson?.[data.provider];
 			if (!service) return true;
-			const pipe = service.Pipe as { schema?: { properties?: Record<string, unknown> } } | undefined;
-			return hasConfigurableSchema(pipe) ? false : true;
+			return hasConfigurableSchema(service) ? false : true;
 		},
 		[servicesJson]
 	);
@@ -755,24 +813,20 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 				}
 			}
 
-			// Resolve default config from the service JSON schema (same as old FlowContext)
+			// The persisted config. Defaults are NEVER written (they are ghosts in
+			// the form, plan §5.6.2); a fresh node stores only its constant
+			// markers (`mode: Source`), which the source lists key on, and,
+			// when it takes a connection, the name it starts with.
 			const service = servicesJson?.[data.provider];
-			const pipe = service?.Pipe as { schema?: Record<string, unknown> } | undefined;
-			let formData = data.formData ?? {};
 			let formDataValid = getInitialFormDataValid(data);
+			const stored = data.config && Object.keys(data.config).length > 0 ? { ...data.config } : { ...constantMarkers(service) };
+			const config = withInitialConnection(credentialsOf(service), stored, connectionTypes, connections);
 
-			if (pipe?.schema && Object.keys(formData).length === 0) {
-				formData = resolveDefaultFormData(id, pipe.schema);
-				// hideForm/no-properties schemas render no config form — seed
-				// their defaults but never flag the node as needing configuration
-				if (hasConfigurableSchema(pipe)) {
-					const validation = validateFormData(pipe.schema, formData as Record<string, unknown>);
-					formDataValid = validation.errors.length === 0;
-				}
+			// Non-configurable definitions never flag the node as needing
+			// configuration; configurable ones take the resolver's verdict.
+			if (service?.properties && hasConfigurableSchema(service)) {
+				formDataValid = validateConfig(service, config, data.provider).length === 0;
 			}
-
-			// config is the persisted form data — use resolved defaults if empty
-			const config = data.config && Object.keys(data.config).length > 0 ? { ...data.config } : { ...formData };
 
 			// Default the display name from the service catalog if not already set
 			if (!config.name && service?.title) {
@@ -790,7 +844,6 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 					...data,
 					name,
 					config,
-					formData,
 					formDataValid,
 					input: data.input ?? [],
 					control: data.control ?? [],
@@ -806,7 +859,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 
 			return id;
 		},
-		[isLocked, nodes, screenToFlowPosition, setNodes, getInitialFormDataValid, servicesJson, onContentUpdated]
+		[isLocked, nodes, screenToFlowPosition, setNodes, getInitialFormDataValid, servicesJson, connectionTypes, connections, onContentUpdated]
 	);
 
 	const updateNode = useCallback(
@@ -870,30 +923,60 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			const connectedSet = new Set(connected.map((e) => e.id));
 			const remaining = edges.filter((e) => !connectedSet.has(e.id));
 			setEdges(remaining);
+			// A deleted node's exposures leave the OWNED map too: node ids are
+			// reused by generateNodeId, so a lingering binding would otherwise
+			// attach itself to the next node of that provider
+			const deletedIds = new Set(deletedNodes.map((node) => node.id));
+			// What the server said about a deleted node's connection goes too:
+			// its id may be given to the next node of the provider
+			forgetValidations([...deletedIds]);
+			const kept = Object.entries(parametersRef.current).filter(([, target]) => !deletedIds.has(target.split('.')[0]));
+			const droppedBindings = kept.length !== Object.keys(parametersRef.current).length;
+			if (droppedBindings) setParameters(Object.fromEntries(kept));
 			// Notify host so project state stays in sync
-			if (connected.length > 0) {
+			if (connected.length > 0 || droppedBindings) {
 				onContentUpdated();
 			}
 		},
-		[edges, setEdges, onContentUpdated]
+		[edges, setEdges, setParameters, forgetValidations, onContentUpdated]
 	);
 
 	// =====================================================================
 	// Viewport
 	// =====================================================================
 
+	// Centres on the node's canvas position: a node in a group stores its position relative to the group
 	const focusOnNode = useCallback(
 		(nodeId: string) => {
-			const node = getNode(nodeId);
-			if (node?.position) {
-				setCenter(node.position.x + 200, node.position.y, {
+			const position = getInternalNode(nodeId)?.internals.positionAbsolute;
+			if (position) {
+				setCenter(position.x + 200, position.y, {
 					zoom: 2,
 					duration: 800,
 				});
 			}
 		},
-		[getNode, setCenter]
+		[getInternalNode, setCenter]
 	);
+
+	// A node another screen asked to open (the Publish dialog's "Choose another…"): taken for this
+	// pipeline when the canvas is drawn or when the request arrives, and opened once the canvas holds it
+	const [wantedNodeId, setWantedNodeId] = useState<string | undefined>(undefined);
+	// A readonly canvas (a published version in its drawer) takes none: the node opens where it can be changed
+	const projectIdForRequests = isReadonly ? undefined : currentProject?.project_id;
+	useEffect(() => {
+		const waiting = takeOpenNode(projectIdForRequests);
+		if (waiting) setWantedNodeId(waiting);
+		return watchOpenNode((request) => {
+			if (request.projectId === projectIdForRequests) setWantedNodeId(takeOpenNode(projectIdForRequests));
+		});
+	}, [projectIdForRequests]);
+	useEffect(() => {
+		if (!wantedNodeId || !isFlowReady || !nodes.some((node) => node.id === wantedNodeId)) return;
+		focusOnNode(wantedNodeId);
+		setEditingNodeId(wantedNodeId);
+		setWantedNodeId(undefined);
+	}, [wantedNodeId, isFlowReady, nodes, focusOnNode]);
 
 	// =====================================================================
 	// Persistence
@@ -926,23 +1009,31 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 				const data = node.data as Record<string, unknown>;
 				const provider = data?.provider as string;
 				const service = servicesJson?.[provider];
-				const pipe = (service as any)?.Pipe as { schema?: Record<string, unknown> } | undefined;
-				if (pipe?.schema) {
-					// Backfill schema defaults UNDER the persisted config. Nodes
-					// created while the full definition was unavailable are missing
-					// the hidden defaults (e.g. the `mode: "Source"` marker the
-					// DEVELOPMENT page keys on); explicit node values always win.
-					const existing = (data?.config ?? data?.formData ?? {}) as Record<string, unknown>;
-					const config = mergeFormDefaults(pipe.schema, resolveDefaultFormData(String(node.id), pipe.schema) as Record<string, unknown>, existing);
+				if (service?.properties) {
+					// Only the constant markers are backfilled (nodes created while
+					// the full definition was unavailable miss the `mode: "Source"`
+					// marker the source lists key on), laid OVER the persisted
+					// config so a stale stored constant heals (withConstantMarkers);
+					// every other default stays a ghost in the form.
+					const existing = (data?.config ?? {}) as Record<string, unknown>;
+					const config = withConstantMarkers(service, existing);
 					(data as any).config = config;
-					// hideForm/no-properties schemas render no config form: force
+					// Non-configurable definitions render no config form: force
 					// valid (self-healing any stale persisted flag) instead of
 					// validating a form the user could never fill in.
-					const valid = hasConfigurableSchema(pipe) ? validateFormData(pipe.schema, config).errors.length === 0 : true;
+					const valid = hasConfigurableSchema(service) ? validateConfig(service, config, provider).length === 0 : true;
 					(data as any).formDataValid = valid;
 					if (!valid) unconfigured++;
 				}
 			}
+
+			// The pipeline's parameters map rides the project document
+			parametersRef.current = { ...(project.parameters ?? {}) };
+			setParametersState(parametersRef.current);
+
+			// What the server said about the nodes' connections was said of
+			// the pipeline before this load; each gear's own check speaks
+			forgetValidations();
 
 			const sortedNodes = sortNodesParentFirst(newNodes as FlowNode[]);
 			const newEdges = getEdgesFromNodes(sortedNodes);
@@ -969,7 +1060,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 
 			return unconfigured;
 		},
-		[loadCanvas, updateProjectLayout, servicesJson]
+		[loadCanvas, updateProjectLayout, servicesJson, forgetValidations]
 	);
 
 	// --- Detect when ReactFlow has measured all nodes -----------------------
@@ -994,12 +1085,14 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 
 	const incomingVersion = currentProject?.docRevision ?? 0;
 	const incomingProjectId = currentProject?.project_id;
+	// A stored pipeline changed under the canvas (the agent's write) keeps its docRevision, so the content triggers a reload too.
+	const incomingComponents = currentProject?.components;
+	const incomingSig = useMemo(() => projectContentSig({ components: incomingComponents }), [incomingComponents]);
 
 	useEffect(() => {
 		if (!currentProject) return;
 
 		const projectChanged = incomingProjectId !== lastLoadedProjectId.current;
-		const incomingSig = projectContentSig(currentProject);
 
 		// Skip echoes of our own content. We compare component CONTENT rather than
 		// docRevision: rapid edits produce several in-flight versions whose echoes
@@ -1010,6 +1103,25 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 		// depth exceeded". Content comparison converges; undo/redo still loads because
 		// its content differs from what's currently on the canvas.
 		if (!projectChanged && incomingSig === loadedContentSig.current) {
+			// The components are what the canvas holds. The parameters map may
+			// still differ: the API Params page writes it through the document
+			// (plan §5.5), and the canvas must serialize THAT map next, not
+			// the one it loaded. Take it without a canvas reload, unless a local
+			// change of the map is still waiting for the serializer: a stale
+			// echo arriving in that window must not replace it (undo/redo of a
+			// parameters-only change has nothing unsent, so it still lands).
+			if (!parametersUnsentRef.current) {
+				const incomingParameters = { ...((currentProject as { parameters?: Record<string, string> }).parameters ?? {}) };
+				if (JSON.stringify(incomingParameters) !== JSON.stringify(parametersRef.current)) {
+					parametersRef.current = incomingParameters;
+					setParametersState(incomingParameters);
+				}
+			}
+			// The document's revision is the allocator for every committed state,
+			// the API Params page's included: the next canvas edit must number past
+			// it, or an undo back to this state would carry the same revision
+			// as that edit and never reload
+			if (incomingVersion > (lastSentVersion.current ?? 0)) lastSentVersion.current = incomingVersion;
 			return;
 		}
 
@@ -1027,21 +1139,19 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 		guard.n += 1;
 		if (guard.n > 30) {
 			// eslint-disable-next-line no-console
-			console.warn('[FlowGraph] Suppressed runaway canvas reload — project content is not converging on load. Canvas left in its last-loaded state.');
+			console.log('[FlowGraph] Suppressed runaway canvas reload — project content is not converging on load. Canvas left in its last-loaded state.');
 			return;
 		}
 
 		loadedContentSig.current = incomingSig;
 		lastSentVersion.current = incomingVersion;
 		lastLoadedProjectId.current = incomingProjectId;
+		const before = nodesRef.current;
 		const unconfigured = loadData(currentProject);
-		if (unconfigured > 0) {
-			setConfigSnackbar(unconfigured === 1
-				? '1 node needs configuration. Look for the red gear'
-				: `${unconfigured} nodes need configuration. Look for the red gear`);
-		}
+		loadNoticeRef.current = { shown: unconfigured, before };
+		if (unconfigured > 0) setConfigSnackbar(redGearNotice(unconfigured));
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [incomingVersion, incomingProjectId]);
+	}, [incomingVersion, incomingProjectId, incomingSig]);
 
 	// --- Re-validate nodes when servicesJson arrives (may be empty on first load) ---
 	useEffect(() => {
@@ -1055,22 +1165,22 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			const data = node.data as Record<string, unknown>;
 			const provider = data?.provider as string;
 			const service = servicesJson[provider];
-			const pipe = (service as any)?.Pipe as { schema?: Record<string, unknown> } | undefined;
-			if (!pipe?.schema) return node;
+			if (!service?.properties) return node;
 
-			// Backfill schema defaults UNDER the persisted config. Nodes created
-			// while the full definition was unavailable are missing the hidden
-			// defaults (e.g. the `mode: "Source"` marker the DEVELOPMENT page
-			// keys on). Explicit values win; null placeholders for encrypted
-			// arrays are removed so they do not hide the saved entries.
-			const existing = (data?.config ?? data?.formData ?? {}) as Record<string, unknown>;
-			const config = mergeFormDefaults(pipe.schema, resolveDefaultFormData(String(node.id), pipe.schema) as Record<string, unknown>, existing);
+			// Backfill only the constant markers (nodes created while the full
+			// definition was unavailable miss the `mode: "Source"` marker the
+			// source lists key on), laid OVER the persisted config: a stored
+			// constant the node has since changed heals (withConstantMarkers).
+			// Every other stored value stays; every other default stays a
+			// ghost in the form.
+			const existing = (data?.config ?? {}) as Record<string, unknown>;
+			const config = withConstantMarkers(service, existing);
 			const configChanged = !deepEquals(config, existing);
 
-			// hideForm/no-properties schemas render no config form: force valid
+			// Non-configurable definitions render no config form: force valid
 			// (self-healing any stale persisted flag) instead of validating a
 			// form the user could never fill in.
-			const valid = hasConfigurableSchema(pipe) ? validateFormData(pipe.schema, config).errors.length === 0 : true;
+			const valid = hasConfigurableSchema(service) ? validateConfig(service, config, provider).length === 0 : true;
 			if (configChanged || (data as any).formDataValid !== valid) {
 				changed = true;
 				return { ...node, data: { ...data, config, formDataValid: valid } };
@@ -1085,11 +1195,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			unconfigured = updated.filter((n) => (n.data as any)?.formDataValid === false).length;
 		}
 
-		if (unconfigured > 0) {
-			setConfigSnackbar(unconfigured === 1
-				? '1 node needs configuration. Look for the red gear'
-				: `${unconfigured} nodes need configuration. Look for the red gear`);
-		}
+		if (unconfigured > 0) setConfigSnackbar(redGearNotice(unconfigured));
 
 		// Force handle re-registration — invoke-target handles depend on
 		// servicesJson (classType) and may not exist when flowReady fires.
@@ -1112,8 +1218,8 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			const provider = (node.data as Record<string, unknown>)?.provider as string | undefined;
 			if (!provider) continue;
 			const service = servicesJson?.[provider];
-			// Only summaries need resolving; a merged full definition has Pipe.
-			if (service && !(service as Record<string, unknown>).Pipe) {
+			// Only summaries need resolving; a merged full definition has properties.
+			if (service && !service.properties) {
 				requestNodeSchema(provider);
 			}
 		}
@@ -1191,6 +1297,8 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 		editingNodeId,
 		setEditingNodeId,
 		onContentUpdated,
+		parameters,
+		setParameters,
 		loadData,
 		loadCanvas,
 		isFlowReady,
@@ -1203,7 +1311,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 		onNodesChange, onEdgesChange, onEdgeConnect, isValidConnection,
 		onDragOver, onDrop, onNodeDragStop, addNode, updateNode, deleteNode,
 		onNodesDelete, tempNode, focusOnNode, editingNodeId,
-		onContentUpdated, loadData, loadCanvas, isFlowReady,
+		onContentUpdated, parameters, setParameters, loadData, loadCanvas, isFlowReady,
 		quickAddState, configSnackbar,
 	]);
 

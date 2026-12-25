@@ -4,11 +4,13 @@
 	//		The displayable name of this node
 	//
 	"title": "HTTP Results",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "response://",
+	"protocol": "rocketride.response://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -77,26 +79,12 @@
 		"image": []
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration optoins used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"default": {}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions - these define fields only for the
+	//		current service. You may also reference global propertyDefinitions
+	//		(see services.common.json) from "properties".
 	//
-	"fields": {
+	"propertyDefinitions": {
 		"laneId": {
 			"type": "string",
 			"title": "Lane name",
@@ -113,6 +101,15 @@
 			]
 		},
 		"laneName": {
+			"reserved": {
+				// The keys the result object already holds for something other than a lane: the node writes
+				// result_types, name, path, metadata and tokens; the data channel adds objectId, and error when
+				// the object failed; the webhook adds status. A lane mapped to one would crash on append or be
+				// overwritten (#2438). Validate and publish read this for the nodes a source reaches, and the
+				// node reads it at its own validate and at each call
+				"values": ["result_types", "name", "path", "metadata", "objectId", "error", "status", "tokens"],
+				"message": "Result key {keys} is reserved: the result already holds {reserved}. Choose another key."
+			},
 			"type": "string",
 			"title": "Result key",
 			"minLength": 1,
@@ -121,25 +118,20 @@
 		"lanes": {
 			"title": "Lanes",
 			"type": "array",
-			"minItems": 0,
-			"items": {
-				"type": "object",
+			// One entry per lane: the node reads the LAST entry naming both a laneId and a result key
+			// (configured_keys) and ignores an incomplete one, so a rule on the items (the reserved
+			// result keys) judges the same entries
+			"itemKey": "laneId",
+			"item": {
+				"name": "lane",
 				"properties": ["laneId", "laneName"]
 			},
-			"ui:options:inline": true,
 			"description": ["Each lane maps pipeline data to a custom JSON key in the response. ", "Select the data type (text, documents, answers, etc.) for Lane Name, ", "and enter a custom JSON key name (1-32 characters) for Result Key."]
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		map be specified, or both, but at least one is required
+	//		Defines the fields shown in the node's config panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "Response",
-			"properties": ["lanes"]
-		}
-	]
+	"properties": ["lanes"]
 }

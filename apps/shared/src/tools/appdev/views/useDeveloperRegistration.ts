@@ -22,11 +22,12 @@
 
 
 // =============================================================================
-// DEVELOPER REGISTRATION — the shared "claim your developer id" form state
+// DEVELOPER REGISTRATION — the "claim your developer id" form state
 // =============================================================================
 //
-// One implementation behind both register forms: the New App wizard's
-// Developer ID field and the Deploy tab's banner. The state transitions are
+// The state behind the one register form: the developer-id gate
+// (DeveloperIdGate), the only place the id is registered in Rocket Builder
+// and VS Code. The state transitions are
 // a plain reducer and the claim is a plain async function, so both are
 // unit-tested without rendering (useDeveloperRegistration.test.ts); the hook
 // only wires them to React.
@@ -93,6 +94,33 @@ export async function runDeveloperRegistration<T>(slug: string, register: (devel
 		dispatch({ type: 'failure', error: e instanceof Error ? e.message : String(e) });
 		return { ok: false };
 	}
+}
+
+/**
+ * Wrap a register function so that a rejected claim re-reads the id before the
+ * rejection is passed on. A claim that timed out may still have landed on the
+ * server: the organization then holds an id, a retry would be refused, and the
+ * form must stop offering to claim one.
+ *
+ * @param register - Claims the id.
+ * @param readCurrent - Reads the organization's id ('' when it has none); undefined when the host cannot read it.
+ * @param onCurrent - Receives the id the re-read found (called only for a non-empty id).
+ * @returns A register function with the same result and the same rejection.
+ */
+export function withClaimRecheck<T>(register: (developerId: string) => Promise<T>, readCurrent: (() => Promise<string>) | undefined, onCurrent: (developerId: string) => void): (developerId: string) => Promise<T> {
+	return async (developerId) => {
+		try {
+			return await register(developerId);
+		} catch (claimError) {
+			try {
+				const current = await readCurrent?.();
+				if (current) onCurrent(current);
+			} catch {
+				// The re-read is best effort: the claim's own failure is what the user is shown.
+			}
+			throw claimError;
+		}
+	};
 }
 
 /** What a register form renders from and calls. */

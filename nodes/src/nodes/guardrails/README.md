@@ -36,11 +36,11 @@ checks need to be selected individually.
 | --- | --- |
 | `basic` **(default)** | Prompt injection + PII detection, `warn` mode. Only `policy_mode` is configurable in the UI. |
 | `strict` | All checks enabled, `block` on violation, `max_input_length` 50000, `max_tokens_estimate` 4096. Exposes `policy_mode`, `max_tokens_estimate`, and `expected_format`. |
-| `custom` | All checks enabled with no size limit, `warn` mode. Exposes every individual check, limit, topic, format, and policy control. |
+| `custom` | Prompt injection, content safety, PII detection and the hallucination check on by default (the hallucination check runs only when documents reach the node), no size limit, `warn` mode. Exposes every individual check, limit, topic, format, and policy control. |
 
 ## Configuration
 
-The generated schema is the field reference. Use the checks below to select what to enforce, then choose the policy mode that determines whether an observed violation should stop the pipeline.
+The generated schema is the field reference. Use the checks below to select what to enforce, then choose the policy mode that determines whether the question or answer that failed is still passed on (the run itself goes on either way).
 
 ### Input checks
 
@@ -77,7 +77,7 @@ When any enabled check fails, `policy_mode` decides the outcome:
 | `warn`  | Each violation is logged as a warning; the item is forwarded anyway.               |
 | `log`   | The item is forwarded with no warnings emitted.                                    |
 
-Blocking happens silently from the pipeline's point of view: downstream nodes simply never receive the item. Check the engine logs (`Guardrails input blocked: ...` / `Guardrails output blocked: ...`) to see what was rejected and why.
+Blocking happens silently from the pipeline's point of view: downstream nodes simply never receive the item. Check the engine logs (`Guardrails input blocked: ...` / `Guardrails output blocked: ...`) to see which rule rejected it. Each line names the rule, its severity, the length of the text checked and any counts the rule found (PII occurrences by type, for example); it never quotes the text itself.
 
 ---
 

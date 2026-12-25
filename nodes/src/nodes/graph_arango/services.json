@@ -4,11 +4,13 @@
 	//		The displayable name of this node
 	//
 	"title": "ArangoDB",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "db_arango://",
+	"protocol": "rocketride.db_arango://",
+	"permission": "destructive",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -75,149 +77,121 @@
 		"questions": ["table", "text", "answers"]
 	},
 	//
-	//	Optional:
-	//		Profile section are configuration options used by the driver
-	//		itself
-	//
-	"preconfig": {
-		// Define the values that will be merged into any profile configuration
-		// specified, unless the profile is 'absolute'
-		"default": "default",
-		// Defines profiles used with the "profile": key
-		"profiles": {
-			"default": {
-				"database": "_system"
-			}
-		}
-	},
-	//
 	// Optional:
-	//		Local fields definitions - these define fields only for the
-	//		current service. You may specify them here, or directly
-	//		in the shape
+	//		Local property definitions. The endpoint and the login are the
+	//		node's ArangoDB connection's: the arangodb_connection.* fields,
+	//		which only the credentials block below uses. The database and the
+	//		query settings are the node's own, at the root.
 	//
-	"fields": {
-		"arangodb.endpoint": {
+	"propertyDefinitions": {
+		"arangodb.db_description": {
 			"type": "string",
-			"title": "Connection endpoint",
-			"default": "http://localhost:8529",
-			"description": "HTTP(S) endpoint for the ArangoDB server. Use http://host:8529 for self-host/Docker, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud (TLS)."
-		},
-		"arangodb.auth_method": {
-			"type": "string",
-			"title": "Authentication",
-			"default": "userpass",
-			"enum": [
-				["userpass", "Username & Password"],
-				["token", "Bearer / JWT Token"]
-			],
-			"conditional": [
-				{
-					"value": "userpass",
-					"properties": ["arangodb.user", "arangodb.password"]
-				},
-				{
-					"value": "token",
-					"properties": ["arangodb.token"]
-				}
-			]
-		},
-		"arangodb.user": {
-			"type": "string",
-			"title": "User",
-			"default": "root",
-			"description": "Username to authenticate with ArangoDB. Defaults to 'root'."
-		},
-		"arangodb.password": {
-			"type": "string",
-			"title": "Password",
-			"description": "Password to authenticate with the ArangoDB instance.",
-			"secure": true,
-			"ui": {
-				"ui:widget": "password"
-			}
-		},
-		"arangodb.token": {
-			"type": "string",
-			"title": "Bearer token",
-			"description": "JWT bearer token for token-based authentication (e.g. ArangoGraph cloud).",
-			"secure": true,
-			"ui": {
-				"ui:widget": "password"
-			}
+			"format": "textarea",
+			"title": "Database description",
+			"default": "",
+			"description": "What is this database used for? Describe its collections, graphs and domain - this helps the LLM generate more accurate AQL queries.",
+			"param": true,
+			"tool": false
 		},
 		"arangodb.database": {
 			"type": "string",
 			"title": "Database name",
-			"default": "_system",
-			"description": "Name of the ArangoDB database to query. '_system' is the built-in default — point this at your application database."
+			"minLength": 1,
+			"description": "Name of the ArangoDB database to query. The node's connection must allow it. Leave it empty to use the one database the connection allows."
 		},
-		"arangodb.db_description": {
+		"arangodb_connection.endpoint": {
 			"type": "string",
-			"title": "Database description",
-			"default": "",
-			"description": "What is this database used for? Describe its collections, graphs and domain — this helps the LLM generate more accurate AQL queries.",
-			"ui": {
-				"ui:widget": "textarea"
-			}
+			"title": "Endpoint",
+			"description": "HTTP(S) endpoint of the ArangoDB server, e.g. http://host:8529 for self-host/Docker, or https://<id>.arangodb.cloud:8529 for ArangoGraph cloud (TLS). Several servers of one cluster are separated by commas. The node sends the password or token only to this endpoint.",
+			"format": "url",
+			"required": true
+		},
+		"arangodb_connection.user": {
+			"type": "string",
+			"title": "User",
+			"default": "root",
+			"description": "Username the password signs in as. Empty is 'root'. A token login does not use it."
+		},
+		"arangodb_connection.password": {
+			"type": "string",
+			"title": "Password",
+			"description": "That user's password. Set the password or the token, not both.",
+			"secret": true,
+			"trim": false
+		},
+		"arangodb_connection.token": {
+			"type": "string",
+			"title": "Bearer token",
+			"description": "JWT bearer token for token-based authentication (e.g. ArangoGraph cloud). Set the password or the token, not both.",
+			"secret": true,
+			"advanced": true
+		},
+		"arangodb_connection.noLogin": {
+			"type": "boolean",
+			"title": "No password",
+			"default": false,
+			"description": "On for a server with authentication off, or a user whose password is empty: the node sends the user (root when empty) with an empty password. Leave the password and the token empty.",
+			"advanced": true
 		},
 		"arangodb.max_attempts": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max validation attempts",
 			"default": 5,
 			"minimum": 1,
 			"maximum": 20,
-			"description": "Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated AQL query"
+			"description": "Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated AQL query",
+			"param": true,
+			"tool": false
 		},
 		"arangodb.max_execute_rows": {
+			"advanced": true,
 			"type": "integer",
 			"title": "Max result rows",
 			"default": 25000,
 			"minimum": 1,
-			"maximum": 1000000,
-			"description": "Maximum number of rows returned by a query. Also caps the raw EXECUTE path; a query that exceeds it fails rather than streaming unbounded results."
+			"maximum": 25000,
+			"description": "Maximum number of rows returned by a query, at most 25,000. Also caps the execute tool's raw AQL; a statement that exceeds it fails rather than streaming unbounded results.",
+			"param": true,
+			"tool": false
 		},
 		"arangodb.allow_execute": {
 			"type": "boolean",
 			"title": "Allow direct query execution",
 			"default": false,
-			"description": "Permit QuestionType.EXECUTE callers to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly."
-		},
-		"arangodb.default": {
-			"object": "default",
-			"properties": [
-				"arangodb.db_description",
-				"arangodb.endpoint",
-				"arangodb.auth_method",
-				"arangodb.database",
-				"arangodb.max_attempts",
-				"arangodb.max_execute_rows",
-				"arangodb.allow_execute"
-			]
-		},
-		"arangodb.profile": {
-			"hidden": true,
-			"type": "string",
-			"default": "default",
-			"enum": [["default", "Default"]],
-			"conditional": [
-				{
-					"value": "default",
-					"properties": ["arangodb.default"]
-				}
-			]
+			"description": "Permit the execute tool function to run raw AQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue AQL directly."
 		}
 	},
 	//
 	// Required:
-	//		Defines the fields (shape) of the service. Either source or target
-	//		may be specified, or both, but at least one is required
+	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"shape": [
-		{
-			"section": "Pipe",
-			"title": "ArangoDB",
-			"properties": ["arangodb.profile"]
-		}
-	]
+	"properties": [
+		"arangodb.db_description",
+		"arangodb.database",
+		"arangodb.max_attempts",
+		"arangodb.max_execute_rows",
+		"arangodb.allow_execute"
+	],
+	//
+	// Optional:
+	//		The node's ArangoDB connection, which it always takes: its endpoint
+	//		and a login, a user's password or a token, or the No password
+	//		switch for a server with authentication off. The node fetches it
+	//		when it starts, with self.server.credentials('arangodb'), refuses a
+	//		connection holding both or neither (without the switch), and sends
+	//		the login only to the connection's endpoint; the Database name stays
+	//		the node's. The connection says which databases it may reach
+	//		(scopes): the node's database must be one of them, and a node that
+	//		names none takes the one database the connection allows. The name
+	//		goes unquoted into the URL path (/_db/<name>/), so it is one path
+	//		segment ("segment": true): no pattern admits a name holding /.
+	//
+	"credentials": {
+		"type": "arangodb",
+		"label": "ArangoDB",
+		"description": "An ArangoDB server (self-hosted or ArangoGraph cloud) at its HTTP(S) endpoint, with a user's password, a JWT bearer token, or No password for a server with authentication off. The node sends the login only to that endpoint.",
+		"properties": ["arangodb_connection.endpoint", "arangodb_connection.user", "arangodb_connection.password", "arangodb_connection.token", "arangodb_connection.noLogin"],
+		"scopes": [{ "field": "database", "segment": true }]
+	}
 }

@@ -13,7 +13,7 @@ runs.
 Every statement travels through a RocketRide database node, so it reaches
 exactly the database that node is configured for, with that node's
 permissions — whether that node lives in one of your pipelines or in a small
-tool pipeline the app runs for you (see [Connections](#connections)). If
+tool pipeline the app runs for you (see [Databases](#databases)). If
 apps are new to you, read
 [Apps](../../docs/public/product/concepts/apps.md) first. What the app
 deliberately does not do is under [Limits](#limits); most of those gaps come
@@ -21,7 +21,7 @@ from the tool protocol rather than from the app.
 
 SQL Explorer runs in the RocketRide shell and as a panel inside the
 RocketRide VS Code extension. It is the same app either way, and your
-connection list follows you between them.
+list of databases follows you between them.
 
 ## Before you start
 
@@ -31,57 +31,91 @@ connection list follows you between them.
   [`db_clickhouse`](../../nodes/src/nodes/db_clickhouse/README.md) and
   [`rocketride_sql`](../../nodes/src/nodes/rocketride_sql/README.md). You
   either point the app at a database node already running in one of your
-  pipelines, or give it the connection details directly — both under
-  [Connections](#connections).
+  pipelines, or name one of your connections and the database on it — both
+  under [Databases](#databases).
 - **Direct execution, if you want to run statements.** Each database node
   has an **Allow direct query execution** setting (`allow_execute`), off by
   default and worth leaving off until a caller truly needs it. With it off,
   schema browsing, the diagram and the Insights page still work; statements
   do not. The first refused statement raises a banner: `This node does not
   allow execute (allow_execute is off). Schema browsing works; statements
-  cannot run.` For a pipeline-bound connection the setting belongs to that
-  pipeline's node; for a direct connection it is part of the configuration
-  you enter yourself.
+  cannot run.` For a pipeline-bound database the setting belongs to that
+  pipeline's node; a direct database's node always allows it, since the
+  app starts that node only to run what you type.
 
-## Connections
+## Databases
 
-The sidebar carries your connection list. Each saved connection is a row;
-hovering one offers edit and delete, **+ New Connection** opens the add
+The sidebar carries your list of databases. Each saved database is a row;
+hovering one offers edit and remove, **+ Add database** opens the add
 dialog, and clicking a row opens that database's workbench. The list is
-saved per user on the server you are connected to, so the same connections
+saved per user on the server you are connected to, so the same databases
 appear in the shell, in the App Builder preview and in VS Code.
 
 <p align="center">
-  <img src="./assets/new-connection.png" alt="Adding a connection" width="700">
+  <img src="./assets/add-database.png" alt="Adding a database" width="700">
 </p>
 
-**New Connection** offers two paths:
+**Add database** offers two paths:
 
 - **From pipeline** finds every database node in your currently running
-  pipeline tasks and lets you pick one. The connection stays bound to that
+  pipeline tasks and lets you pick one. The database stays bound to that
   node: it is usable while the pipeline runs and goes dark when it stops,
   and statements run with exactly that node's configuration and permissions.
   An empty list here means no running task has a database node.
-- **Direct** takes the connection details itself — you pick the engine and
-  fill in the same configuration form the pipeline editor uses, host and
-  credentials included. When you open a direct connection, the app starts a
-  small temporary tool pipeline holding just that database node, and stops
-  it again when you close the connection's last document (an idle one is
-  reaped after 15 minutes either way; the app restarts it transparently the
-  next time you run something).
+- **Direct** has you pick the engine, then the **connection** its node logs
+  in with, by name: every connection of that engine's type you can use is
+  offered, your own, your team's and your workspace's, each with whose it
+  is. **Add connection…** in the same list, and **View** or **Edit** on a
+  row, open the connection screen over the editor. A connection keeps the
+  server's address and login encrypted, and says what it allows: whether its
+  node may write, and the databases it may open. Then type the **Database**
+  on that connection, and a label for the sidebar. An engine whose
+  connection names the database itself (ClickHouse's **Database** field) is
+  asked for none: it opens the connection's, and a record saved with a
+  database of its own before is refused when opened until you edit it and
+  save it again. Save checks the node with
+  the server first, and a connection that cannot serve it (disabled, signed
+  out, or not allowing the database or writing) is named in the server's
+  words, and nothing is saved. The app never changes what a connection
+  allows; its owner does, on the connection screen.
 
-One thing to know about direct connections: the configuration is stored
-as typed in your per-user file on the server. For passwords and other
-secrets, use a `${ROCKETRIDE_*}` environment reference instead of the
-literal value — the server stores those encrypted.
+  When you open a direct database, the app starts a small temporary tool
+  pipeline holding just that database node, which names the connection, and
+  stops it again when you close the database's last document (an idle one
+  is reaped after 15 minutes either way; the app restarts it transparently
+  the next time you run something). The server finds the name as yours,
+  else your team's, else your workspace's.
 
-Opening a connection gives it a workbench document and fills the sidebar
-with that database's tables. Everything else hangs off a connection: query
+A direct database's entry in your per-user file on the server holds its
+label, the engine, the connection's type and name, whose that connection was
+when you saved the entry, and the database (none for an engine whose
+connection names it): no address, no login, no password. If the name later finds someone else's connection (you deleted
+your own `Sales DB`, and your team has one), the app says so before running
+anything: `The name "Sales DB" now finds your team's connection; when
+Inventory was saved it found yours. Nothing was run.` **Continue on your
+team's connection** saves that in the entry and opens it; **Pick another**
+opens the entry's editor.
+
+An entry saved by an older version of SQL Explorer is listed under the others
+with `Saved by an older version of SQL Explorer. None of its settings are
+used: set it up again.` **Set up again** opens the editor empty, and saving
+replaces the old entry; deleting it removes it. Nothing of an old entry is
+used, and it stays in the file, as it was saved, until then.
+
+A run the server refuses because the node's connection cannot serve it shows
+the server's sentence under the list, such as `no MySQL connection called
+"Sales DB" is available to you`, with one button that opens the connection
+screen: **Add connection…** for a name nothing has, **Edit connection…** for
+a connection you may change, **View connection…** for one you may not. Once
+the screen saves, the entry opens again.
+
+Opening a database gives it a workbench document and fills the sidebar
+with that database's tables. Everything else hangs off a database: query
 documents, the data browser, the designer and the diagram are each pinned to
-one for life, and two documents on two connections never see each other's
+one for life, and two documents on two databases never see each other's
 history or settings.
 
-## The connection workbench
+## The database workbench
 
 **Overview** counts the tables, columns and foreign keys, names the dialect,
 and lists the tables. Selecting a table opens its record drawer; the header
@@ -228,10 +262,10 @@ server to report.
 
 A locking clause that sits behind a `#` on the same line is left alone: the
 statement goes out exactly as typed and the line reads `no limit applied`.
-`#` starts a comment in MySQL only, so on any other connection — including one
+`#` starts a comment in MySQL only, so on any other database — including one
 whose dialect could not be probed — the app cannot tell a commented-out `# for
 update` from a real clause, and moving the limit in front of it would lift the
-clause out of the comment. On a PostgreSQL connection this also costs the
+clause out of the comment. On a PostgreSQL database this also costs the
 limit on a statement that uses `#` as an operator on that line — and, on a
 statement that carries its own `LIMIT` or `FETCH` clause, it costs the `limit
 in statement` reading too, even though the statement is genuinely bounded;
@@ -239,7 +273,7 @@ write the statement on two lines to have it bounded.
 
 The same ambiguity applies to the statement's OWN limit clause. A `LIMIT` or
 `FETCH { FIRST | NEXT } … ONLY` that sits behind an unmasked `#` on the same
-line reads as `no limit applied`, not `limit in statement`, on any connection
+line reads as `no limit applied`, not `limit in statement`, on any database
 but MySQL — including one whose dialect could not be probed, where a MySQL
 server is a live possibility. On MySQL that text is an ordinary comment and
 the statement runs with no bound at all, so claiming `limit in statement`
@@ -270,7 +304,7 @@ Before running `UPDATE` or `DELETE` with no `WHERE`, an `UPDATE` or
 `DELETE` inside a `WITH` clause, or `TRUNCATE`, `DROP` or `ALTER`, the app
 asks: `Pattern check: <kind> detected. This is a text check, not a database
 safeguard.` Confirm with **Run statement**, or **Run and stop asking on this
-connection**.
+database**.
 
 A statement that begins with `WITH` is checked on the verb the chain
 carries: `WITH audit AS (SELECT id FROM orders) DELETE FROM orders` deletes
@@ -359,7 +393,7 @@ applies to exports too.
 
 ## Query history
 
-The history drawer lists what you ran on this connection, newest first, with
+The history drawer lists what you ran on this database, newest first, with
 search and filters for reads, writes, errors and pins. Expanding an entry
 shows the full statement, its outcome and its round trip, and lets you load
 it into the editor, run it again, pin it, annotate it or delete it.
@@ -377,9 +411,9 @@ the list is cleared, or the bounds below trim it. It is not a server audit
 log, and not a place for secrets.
 
 The list is bounded, because the preferences file is read and written on
-every app switch: 100 entries per connection including pinned ones, 8 KB per
-statement, 256 KB across all connections. Recording can be turned off per
-connection, and **Clear** empties one connection's list, pins included.
+every app switch: 100 entries per database including pinned ones, 8 KB per
+statement, 256 KB across all databases. Recording can be turned off per
+database, and **Clear** empties one database's list, pins included.
 
 Re-running an entry that changed data asks first and quotes what it did last
 time; the rerun is a fresh run with its own entry.
@@ -415,7 +449,7 @@ or run.
 
 The Insights page orients you in an unfamiliar schema and reviews it. It
 reads the snapshot only, queries nothing and changes nothing, so it works on
-a connection where execution is off. The orientation strip names hubs (the
+a database where execution is off. The orientation strip names hubs (the
 most-referenced tables, with their inbound count), leaves (tables that only
 reference others) and isolated tables; every name opens that table's drawer.
 
@@ -493,12 +527,16 @@ statements ran either way; only the app's picture of the schema is behind.
   ClickHouse declares no foreign keys at all.
 - **The schema is a snapshot** from pipeline start, unless the node can
   re-read it.
-- **A pipeline-bound connection needs its pipeline running.** Discovery sees
-  running tasks only; when the pipeline stops, the connection stops with it.
-  A direct connection has no such dependency — its temporary pipeline is the
-  app's to start and stop.
-- **Direct connections store their configuration as typed** in your per-user
-  server file. Use `${ROCKETRIDE_*}` references for secrets.
+- **A pipeline-bound database does not need its pipeline running.** It is
+  bound to an address and a node; the server resolves the publication (or
+  your own Play'd run) that answers the address and starts a dormant engine
+  on the first statement. The database editor picks the pipe from the
+  pipelines published to you and your teams, a store search, or an address,
+  and lists that pipe's database nodes. A direct database owns its
+  temporary pipeline, which the app starts and stops.
+- **A direct database logs in with a connection named in its entry**:
+  yours, your team's or your workspace's, found by name when it opens. The
+  per-user server file names it and holds no password.
 - **The limit moves in front of a locking clause.** MySQL requires the
   locking clause after `LIMIT`; PostgreSQL accepts either order; the app
   inserts its `LIMIT` before a trailing locking clause so the read stays
@@ -522,7 +560,7 @@ statements ran either way; only the app's picture of the schema is behind.
 - [`db_mysql`](../../nodes/src/nodes/db_mysql/README.md), [`db_postgres`](../../nodes/src/nodes/db_postgres/README.md),
   [`db_clickhouse`](../../nodes/src/nodes/db_clickhouse/README.md) and
   [`rocketride_sql`](../../nodes/src/nodes/rocketride_sql/README.md): the nodes behind every
-  connection, including the tool surface and the direct-execution setting.
+  database, including the tool surface and the direct-execution setting.
 - [Apps](../../docs/public/product/concepts/apps.md): what an app is and how it reaches your engine.
 - [Shell API](../../docs/public/product/guides/apps/index.md): the framework SQL Explorer is built on, when
   you want to build one of your own.

@@ -30,6 +30,7 @@
  */
 
 import { ConnectionException } from '../exceptions/index.js';
+import type { ConnectionUse } from './deploy.js';
 
 /**
  * Stack trace information for errors.
@@ -178,7 +179,8 @@ export interface RocketRideClientConfig {
 	uri?: string;
 
 	/**
-	 * Environment variables dictionary for configuration and variable substitution.
+	 * Environment variables dictionary for the client's own connection
+	 * (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`); nothing from it is sent to a run.
 	 * If provided, it is copied and used instead of process.env. If omitted in
 	 * Node.js, string values are copied from process.env. The SDK does not load .env files.
 	 */
@@ -281,6 +283,13 @@ export interface TeamInfo {
 	 * Examples: `'task.execute'`, `'task.monitor'`, `'store.read'`.
 	 */
 	permissions: string[];
+
+	/**
+	 * The team's audience as the server composes it (`=team/<tid>`): what a
+	 * deploy verb's `teamId` takes for this team. Pass it unchanged; never
+	 * build or parse one.
+	 */
+	audience?: string;
 }
 
 /**
@@ -318,6 +327,13 @@ export interface OrgInfo {
 	teams: TeamInfo[];
 
 	/**
+	 * The org rung's audience as the server composes it (`=org/<oid>`): the
+	 * target to pass back unchanged to publish to the organisation (org
+	 * admins only). Never parse it.
+	 */
+	audience?: string;
+
+	/**
 	 * Id of the organisation's default development team — the team invites
 	 * pre-select for new members. Null/absent when the organisation has none.
 	 */
@@ -331,6 +347,29 @@ export interface OrgInfo {
 	isLastAdmin?: boolean;
 }
 
+/** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
+export interface DesktopGroupApp {
+	id: string;
+	by: string[];
+}
+
+/** One Desktop group. The first group of a layout has id 'mine'. */
+export interface DesktopGroup {
+	id: string;
+	name: string;
+	collapsed: boolean;
+	apps: DesktopGroupApp[];
+}
+
+/** The person's Desktop groups in the active organization. Pass `rev` back to `account.setDesktop()`. */
+export interface DesktopLayout {
+	version: 1;
+	rev: number;
+	groups: DesktopGroup[];
+	/** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
+	push?: boolean;
+}
+
 /**
  * Full identity and authorisation payload returned by the server after a
  * successful authentication handshake (`auth` command).
@@ -339,8 +378,6 @@ export interface OrgInfo {
  * an `apaext_account` event (e.g. after a plan change). The `userToken`
  * field is used for subsequent reconnects in persist mode.
  */
-
-
 export interface ConnectResult {
 	/**
 	 * Short-lived RocketRide session token (`rr_…`) that can be replayed on
@@ -379,12 +416,20 @@ export interface ConnectResult {
 	locale: string;
 
 	/**
-	 * ID of the user's development team. It carries NO authorization meaning:
-	 * it is the billing and environment-layer context for dev runs and for
-	 * `@me` publishes. Team-scoped operations always name their team
-	 * explicitly — there is no default-team fallback.
+	 * ID of the user's HOME team (the first of `teamOrder`). It carries NO
+	 * authorization meaning: it is the billing and environment-layer context
+	 * for pipelines you send and for `@me` publishes. Team-scoped operations always name
+	 * their team explicitly — there is no default-team fallback.
 	 */
 	devTeam: string;
+
+	/**
+	 * The user's TEAM ORDER in the active organization: `@team` name
+	 * resolution walks it first to last, the first team is the home team.
+	 * `account.setTeamOrder()` reorders it. Optional on the type only because
+	 * the frozen 1.x contract floors predate it; every current server sends it.
+	 */
+	teamOrder?: string[];
 
 	/**
 	 * The organisation the authenticated user belongs to, with its own
@@ -419,8 +464,43 @@ export interface ConnectResult {
 	 */
 	sysPermissions?: string[];
 
+	/**
+	 * The API key's task-address scope: patterns (`developerId.pipelineId.source`
+	 * or `developerId.pipelineId.*`) the key may send to; null/absent for an
+	 * unscoped key. Enforced server-side where a task address is resolved.
+	 */
+	endpoints?: string[] | null;
+
+	/**
+	 * What this server does beyond the wire protocol's base, by name; absent
+	 * from a server that names none. `'process'`: a whole small request runs
+	 * in one frame, and a request's SSE events reach the connection that
+	 * opened it with no subscription.
+	 */
+	serverFeatures?: string[];
+
 	/** Credit wallet balance snapshot — resource→balance pairs. */
 	credits?: Record<string, unknown>;
+
+	/**
+	 * The org's platform plan: `appId` is the app that sells the plans, `status`
+	 * the subscription's status or `''` when the org has no plan, `plan` the
+	 * plan's name or null. Absent from a server that sells no plans (open
+	 * source): nothing is gated on a plan there.
+	 */
+	platformPlan?: {
+		appId: string;
+		status: string;
+		plan: string | null;
+		/** The plan's token allowance for the current period, when the plan has one; `interval` says how often a held plan's tokens come. */
+		allowance?: { tokens: number; periodStart: string | null; periodDays: number; interval?: 'month' | 'year' | null } | null;
+	};
+
+	/**
+	 * The person's Desktop groups. Absent from a server that does not store
+	 * groups (open source): draw today's grid.
+	 */
+	desktopLayout?: DesktopLayout;
 
 	/**
 	 * True when the user is authenticated but not yet granted full app access.
@@ -525,6 +605,72 @@ export interface AppManifestEntry {
 
 	/** Feature flags enabled by the subscribed plan (only for subscribed paid apps). */
 	features?: string[];
+
+	/**
+	 * The app's settings contribution, in the VS Code `contributes.configuration`
+	 * shape (`{ title, properties }`): a permission-gated desktop app, which
+	 * never appears in the public probe, still delivers its settings schema.
+	 */
+	configuration?: { title?: string; properties: Record<string, unknown> };
+
+	/** `'pipe'` on an agent entry: a published pipeline in the catalog or on the desktop. Absent on an app. */
+	kind?: 'app' | 'pipe';
+
+	/** An agent entry's address `developerId.pipeId`; `id` carries the same name. Absent on an app. */
+	pipe?: string;
+
+	/**
+	 * The app an agent entry opens, bound to it with `?pipe=<address>`;
+	 * `moduleId` is that app's module. Absent on an app.
+	 */
+	hostAppId?: string;
+
+	/** The publisher's developer id, derived by the server from the id's namespace (`acme` for `acme.reports`); never authored. */
+	publisher?: string;
+
+	/** The publishing organization's display name, how a person is shown who published it. Absent when the organization has no name on record or the server could not read it: show `publisher` then. */
+	publisherName?: string;
+
+	/** URL of the version's readme (`/apps/<id>/v<N>/...`, `/pipelines/<id>/v<N>/...` for an agent). Absent when the manifest declares none. */
+	readme?: string;
+
+	/** The shell editions the app serves (`'saas'`, `'oss'`, `'vscode'`). Null or absent: every shell. */
+	shells?: string[] | null;
+
+	/**
+	 * The app's monetization model: `'free'`, `'paywall'` or `'subscription'`
+	 * (absent = free). Distinct from `appStatus`, which is this account's
+	 * relationship to it.
+	 */
+	mode?: string;
+
+	/** The platform permissions a caller must hold, all of them, to be served the app (SaaS enforces them; empty = none). */
+	requiredPermissions?: string[];
+
+	/** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
+	rung?: string;
+
+	/** The answering team's id on a `'team'` rung entry. Absent on every other rung. */
+	teamId?: string;
+
+	/** An agent entry's one-line pitch from its store block. Absent on an app. */
+	tagline?: string;
+
+	/** An agent entry's search tags from its store block. Absent on an app. */
+	tags?: string[];
+
+	/** An agent entry's links from its store block, label to URL. Absent on an app. */
+	links?: Record<string, string>;
+
+	/** The source an agent entry's address names when it names none. Absent on an app. */
+	defaultSource?: string;
+
+	/**
+	 * What the entry's version uses: one entry per node of its pipelines that
+	 * takes a connection (an app's carry `pipe`). Absent for a version that
+	 * records nothing: read that as "not recorded", never as "uses nothing".
+	 */
+	uses?: ConnectionUse[];
 }
 
 /**
@@ -617,5 +763,26 @@ export interface ServerInfoResult {
 		api: string;
 		/** Absolute URL of the environment's web UI. */
 		ui: string;
+	};
+
+	/**
+	 * The engine's build, whole, as the server reports it.
+	 *
+	 * The probe's `version` on the wire is this object — `rocketlib.getVersion()`
+	 * returns the version string, the build's hash and its stamp — and
+	 * {@link ServerInfoResult.version} above is its `version` member, the string
+	 * every released SDK has declared. This carries the rest for callers who
+	 * want it.
+	 *
+	 * Absent when the server sends a plain version string instead of the
+	 * object, which is what an older server does.
+	 */
+	build?: {
+		/** The engine's version, the same string as {@link ServerInfoResult.version}. */
+		version: string;
+		/** The build's hash. */
+		hash: string;
+		/** The build's stamp. */
+		stamp: string;
 	};
 }

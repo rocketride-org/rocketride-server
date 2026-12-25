@@ -25,7 +25,7 @@ Get the application URL by running:
 
 Access the engine via port-forward:
   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "rocketride.fullname" . }}-engine {{ .Values.engine.service.port }}:{{ .Values.engine.service.port }}
-  echo "Visit http://127.0.0.1:{{ .Values.engine.service.port }}/ping to verify"
+  echo "Visit http://127.0.0.1:{{ .Values.engine.service.port }}{{ dig "httpGet" "path" "/version" .Values.engine.readinessProbe }} to verify"
 
 {{- end }}
 
@@ -37,8 +37,8 @@ Components deployed:
 {{- end }}
 
 NOTE: This chart does not bundle databases or vector stores.
-  Configure external services via engine.env and engine.secrets.
-  See deploy/helm/examples/ for configuration examples.
+  Configure external databases and vector stores in Settings > Agent Connections
+  (or each node's pipeline settings), not via engine.env or engine.secrets.
 
 Verify the deployment:
   helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}
