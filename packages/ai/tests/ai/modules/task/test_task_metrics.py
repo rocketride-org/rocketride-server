@@ -7714,6 +7714,22 @@ async def test_a_last_window_without_memory_bills_when_the_total_hangs(fake_psut
     assert (tm._cpu_seconds, tm._billing_gated) == (pytest.approx(30.0), True)
 
 
+@pytest.mark.parametrize('cpu_limit', [None, 4.0], ids=['no-limit', 'limit'])
+async def test_a_window_seen_before_bills_when_the_last_sample_hangs(fake_psutil, monkeypatch, cpu_limit):
+    """The metrics API stops answering at the end: the window a stop's sample read bills, not only one listed since."""
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_CLOSING_TIMEOUT', 0.05)
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None] * 5, make=_Held)
+    sampler.cpu_limit = cpu_limit
+    sampler.window = (1001.0, 1016.0, 30.0)
+    clock[0] += 20.0
+    await tm.sample_now()
+    assert tm._cpu_seconds == 0.0
+    sampler.listed.clear()
+    tm.close_billing()
+    await tm._closing_task
+    assert (tm._cpu_seconds, tm._billing_gated) == (pytest.approx(30.0), True)
+
+
 @pytest.mark.parametrize('total', [10.0, 11.0], ids=['flat', 'too-little'])
 async def test_the_last_total_is_held_to_a_window_the_loop_has_not_seen(fake_psutil, monkeypatch, total):
     """A task that prints a smaller total just before its end pays what the metrics API measured by then."""

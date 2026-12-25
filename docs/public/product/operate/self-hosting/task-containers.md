@@ -496,9 +496,11 @@ An engine that runs as a pod needs the same annotations on its own pod
   ends, and bills by it. The task's code could alter that total, so it only
   adds to what the metrics API measured: the time no reading of that API covers
   yet, as a rule the last half a minute or less, and no more in it than the
-  container's CPU limit. Without the permission (the engine's log says so once),
-  without a CPU limit (`RR_K8S_CPUS` of `0`), or in an image without
-  `/bin/cat`, the metrics API's readings alone bill, and a task's last seconds
+  container's CPU limit. When that API measures nothing of a pod, the total
+  alone bills its CPU, up to the same limit: no more than the task could really
+  use. Without the permission (the engine's log says so once), without a CPU
+  limit (`RR_K8S_CPUS` of `0`), or in an image without `/bin/cat`, the metrics
+  API's readings alone bill, and a task's last seconds
   are billed only as far as whole readings reach: one averaged over a window
   that began before the task was ready adds nothing at the end, so a task of
   less than about half a minute may be billed for little or no CPU. Only the
@@ -508,14 +510,15 @@ An engine that runs as a pod needs the same annotations on its own pod
   namespace: grant it only in a namespace that holds nothing but tasks.
   Before its first task the engine lists the pods' metrics once: without
   a metrics server, or without `list` on `pods.metrics.k8s.io`, tasks read
-  zero. A hosted engine (`--saas`), which bills a task by its CPU, waits for
-  that list and starts no task until it can be read; any other engine starts
-  its tasks without waiting and logs a warning when the list fails. The check
-  shows only that the list can be read: a metrics server that answers but
-  cannot read the nodes the tasks run on passes it, and those tasks still
-  read zero. Docker Desktop's cluster has no metrics server, and
-  metrics-server there also needs `--kubelet-insecure-tls`, or its API
-  answers 503: a hosted engine on it starts no task, any other only warns.
+  zero, except for the CPU total above where the engine can read it. A hosted
+  engine (`--saas`), which bills a task by its CPU, waits for that list and
+  starts no task until it can be read; any other engine starts its tasks
+  without waiting and logs a warning when the list fails. The check shows only
+  that the list can be read: a metrics server that answers but cannot read the
+  nodes the tasks run on passes it, and those tasks read zero too, with the same
+  exception. Docker Desktop's cluster has no metrics server, and metrics-server
+  there also needs `--kubelet-insecure-tls`, or its API answers 503: a hosted
+  engine on it starts no task, any other only warns.
 - **Task output.** It reaches the engine and its clients as it does today. The
   node also keeps it as the container's log, so `kubectl logs` shows it while
   the pod exists, as far as the node's log rotation keeps it: the oldest output

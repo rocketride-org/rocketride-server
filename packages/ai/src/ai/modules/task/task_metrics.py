@@ -4635,13 +4635,12 @@ class TaskMetrics:
             billed = True
             return end.at
         except asyncio.CancelledError:
-            # The time for this sample is over: what was read by now bills, the total or the window
+            # The time for this sample is over: what was read by now bills, the total or the windows
             if end is None:
                 end = self._end_sample()
-            listed = look is not None and look.done() and not look.cancelled() and look.exception() is None
             if odo is not None and self._odo_prev is not None:
                 billed = self._bill_total(last, end, odo, began)
-            if not billed and listed:
+            if not billed and self._has_odometer():
                 # Dropped because the pipeline is up again, it is not the last one any more
                 billed = self._bill_windows(last, end, closing and closes_at == self._billing_closes_at)
             if billed:
