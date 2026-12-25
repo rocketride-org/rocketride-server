@@ -778,11 +778,8 @@ class Store(DocumentStoreBase):
                 consistency_level=self.readConsistency,
             )
 
-            # Create a renderChunkSize array with empty
-            # entries. This will allow us to join even when
-            # a chunk doesn't come back
-            # Process the results
-            text = [''] * self.renderChunkSize
+            # Chunks by their place in the group: one entry per chunk read, a missing one is skipped
+            text: Dict[int, str] = {}
             lastIndex = -1
 
             for point in results:
@@ -806,7 +803,7 @@ class Store(DocumentStoreBase):
                 break
 
             # Join it together
-            fullText = ''.join(text[0:numberOfItems])
+            fullText = ''.join(text[index] for index in sorted(text))
 
             # Call the output function
             callback(fullText)

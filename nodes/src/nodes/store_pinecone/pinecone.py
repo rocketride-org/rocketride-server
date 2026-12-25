@@ -418,7 +418,8 @@ class Store(DocumentStoreBase):
     host: str = ''
     port: int = 0
     vectorSize: int = 0
-    renderChunkSize: int = 32 * 1024 * 1024
+    # Chunks per render query: 64 records of at most 40 KB metadata stay under Pinecone's 4 MB result
+    renderChunkSize: int = 64
     payload_limit: int = 32 * 1024 * 1024
     similarity: str = 'cosine'
     metric: str | None = None
@@ -808,6 +809,22 @@ class Store(DocumentStoreBase):
         # Return them
         return docs
 
+    def _hasChunkFrom(self, objectId: str, chunkId: int) -> bool:
+        """Return whether the object has a stored chunk at or after chunkId (one match, no metadata)."""
+        docFilter = DocFilter()
+        docFilter.objectIds = [objectId]
+        docFilter.minChunkId = chunkId
+        index = self._index()
+        vector_size = int(index.describe_index_stats()['dimension'])
+        matches = index.query(
+            vector=[1] * vector_size,
+            top_k=1,
+            filter=self._convertFilter(docFilter=docFilter),
+            include_metadata=False,
+            include_values=False,
+        )['matches']
+        return len(matches) > 0
+
     def get(self, docFilter: DocFilter, checkCollection: bool = True) -> List[Doc]:
         """
         Given a filter, return the document groups matching the filter.
@@ -1086,15 +1103,13 @@ class Store(DocumentStoreBase):
             chunk_range_objectId_filter = DocFilter()
             chunk_range_objectId_filter.objectIds = [objectId]
             chunk_range_objectId_filter.minChunkId = offset
-            chunk_range_objectId_filter.maxChunkId = offset + self.renderChunkSize
+            chunk_range_objectId_filter.maxChunkId = offset + self.renderChunkSize - 1
 
             # Perform the query
             chunks_in_range = self.get(chunk_range_objectId_filter)
 
-            # Create a renderChunkSize array with empty
-            # entries. This will allow us to join even when
-            # a chunk doesn't come back
-            text: List[str] = [''] * self.renderChunkSize
+            # Chunks by their place in the group: one entry per chunk read, a missing one is skipped
+            text: Dict[int, str] = {}
             lastIndex = -1
 
             # Now, add the documents to the results
@@ -1121,18 +1136,13 @@ class Store(DocumentStoreBase):
             # Compute the number of items we are going to process
             numberOfItems = lastIndex + 1
 
-            # If we got no items back, we are done
+            # An empty group ends the document only when no later chunk is stored
             if numberOfItems < 1:
-                break
+                if not self._hasChunkFrom(objectId, offset + self.renderChunkSize):
+                    break
+            else:
+                # Join it together and call the output function
+                callback(''.join(text[index] for index in sorted(text)))
 
-            # Join it together
-            fullText = ''.join(text[0:numberOfItems])
-
-            # Call the output function
-            callback(fullText)
-
-            # If we got less than we asked for, must be done
-            if numberOfItems < self.renderChunkSize:
-                break
-
+            # A group can end on a missing chunk, or be a gap, so the next group is read
             offset += self.renderChunkSize
