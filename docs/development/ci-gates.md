@@ -187,7 +187,8 @@ uses the literal `MYAPIKEY`, the same placeholder as `.env.template`. Ubuntu als
 starts moto (S3), Azurite, and Postgres (pgvector on `:55432`, Apache AGE 1.5.0 on
 `:55433` and 1.6.0 on `:55434`) for the storage tests and the live database node
 tests (`nodes/test/test_*_live.py`), then runs the graph suite once more against
-AGE 1.6.0.
+AGE 1.6.0, and the `store_milvus` live suite against a Milvus it starts for that
+step (only when the node tests it runs include that node's).
 
 Ubuntu also runs `./builder container:test` — the node image probes, then the
 node tests with every task in a container (`--runtime=docker`) — on a PR only

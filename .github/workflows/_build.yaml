@@ -498,6 +498,50 @@ jobs:
           contains(format(',{0},', inputs.test_nodes), ',rocketride_graph,'))
         run: RR_NODES="$PWD/nodes/src/nodes" RR_TEST_AGE_DSN="$RR_TEST_AGE_1_6_DSN" ./dist/server/engine -m pytest nodes/test/test_rocketride_graph_live.py -v
 
+      # store_milvus against a real Milvus (#3094): what the server does with the
+      # node's writes, filters and escapes shows only there. The server starts
+      # here, not beside Postgres above, so it takes no memory from the Test
+      # step, where the suite skips for want of an address. It runs only when the
+      # node suite runs store_milvus's tests, as the step above does for its node.
+      # One container: etcd runs inside Milvus and the files are local, as in
+      # Milvus's own standalone_embed.sh. RR_REQUIRE_DB_TESTS (set above) makes a
+      # server that does not answer a failure. The count makes one of a suite that
+      # skips or is not collected: lower it only with a test that was removed.
+      - name: Test store_milvus on Milvus / Linux
+        if: >-
+          matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test &&
+          (inputs.test_targets == 'test' || contains(format(' {0} ', inputs.test_targets), ' nodes:test ')) &&
+          (inputs.test_nodes == '' || inputs.test_nodes == 'all' ||
+          contains(format(',{0},', inputs.test_nodes), ',store_milvus,'))
+        env:
+          RR_TEST_MILVUS_URI: http://127.0.0.1:59530
+          LEAST_TESTS: 13
+        run: |
+          set -euo pipefail
+          [ "${RR_REQUIRE_DB_TESTS:-}" = 1 ] || { echo "::error::RR_REQUIRE_DB_TESTS is not set"; exit 1; }
+          docker run -d --name rr-milvus -p 59530:19530 -p 59091:9091 \
+            -e ETCD_USE_EMBED=true -e ETCD_DATA_DIR=/var/lib/milvus/etcd -e COMMON_STORAGETYPE=local \
+            milvusdb/milvus:v2.5.14 milvus run standalone
+          for _ in $(seq 1 60); do
+            if curl -fsS --max-time 5 http://127.0.0.1:59091/healthz >/dev/null 2>&1; then ready=1; break; fi
+            sleep 2
+          done
+          [ "${ready:-}" = "1" ] || { echo "Milvus did not become ready"; docker logs --tail 200 rr-milvus || true; exit 1; }
+          report="$RUNNER_TEMP/store_milvus.xml"
+          RR_NODES="$PWD/nodes/src/nodes" ./dist/server/engine -m pytest nodes/test/store_milvus/test_store_milvus_live.py -v --junitxml="$report" \
+            || { docker logs --tail 200 rr-milvus || true; exit 1; }
+          python3 - "$report" "$LEAST_TESTS" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).iter('testcase'))
+          skipped = [case.get('name') for case in cases if case.find('skipped') is not None]
+          ran = len(cases) - len(skipped)
+          print(f'{ran} tests ran on Milvus, {len(skipped)} skipped')
+          if skipped or ran < int(sys.argv[2]):
+              sys.exit(f'::error::store_milvus: at least {sys.argv[2]} tests must run and none may skip; skipped: {skipped}')
+          PY
+
       # The test servers' side of a failure. Printed rather than uploaded:
       # storage-cleanup.yml deletes artifacts after 3 days, the job log stays.
       # Workflow commands are stopped around each file so log lines stay inert.

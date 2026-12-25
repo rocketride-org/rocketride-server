@@ -7,8 +7,9 @@
 
 Run with the built engine and RR_TEST_MILVUS_URI set to a Milvus server's http://
 address with a host name or an IPv4 address, for example http://127.0.0.1:19530.
-Without the variable every test skips, even with RR_REQUIRE_DB_TESTS=1, which CI
-sets for its Postgres suites and starts no Milvus; with both set, any other
+Without the variable every test skips, even with RR_REQUIRE_DB_TESTS=1: CI starts
+a Milvus and names it only for a step of its own on Linux, which fails when a test
+skips (_build.yaml), and skips this suite in its Test step. With both set, any other
 address, a server that does not answer or a missing pymilvus fails instead of
 skipping. Each test writes to its own collection and drops it afterwards; one
 test also writes from a second engine process. The driver, pymilvus, the Doc
@@ -112,7 +113,7 @@ def open_store(monkeypatch):
         ``config`` attribute is the Store config.
     """
     if not _URI:
-        pytest.skip('Set RR_TEST_MILVUS_URI to a Milvus test server; CI starts none yet (#3094)')
+        pytest.skip('Set RR_TEST_MILVUS_URI to a Milvus test server; CI does in a step of its own')
     url = urlsplit(_URI)
     if url.scheme != 'http' or not url.hostname or ':' in url.hostname:
         # The store connects to http://<host>:<port>, and pymilvus does not connect to an IPv6 host
