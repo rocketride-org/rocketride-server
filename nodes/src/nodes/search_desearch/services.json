@@ -1,0 +1,48 @@
+{
+	"title": "Desearch Search",
+	"version": "1.0.0",
+	"protocol": "rocketride.search_desearch://",
+	"permission": "read",
+	"classType": ["search"],
+	"capabilities": ["invoke"],
+	"register": "filter",
+	"node": "python",
+	"path": "nodes.search_desearch",
+	"prefix": "search",
+	"icon": "desearch.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/search_desearch",
+	"description": ["Search the web with Desearch and return titles, URLs, and snippets.", "The API key is the node's Desearch connection's (Agent Connections); the node fetches its key when the pipeline starts."],
+	"tile": ["Offset: ${parameters.search_desearch.start}"],
+	"lanes": {
+		"questions": ["answers", "text"]
+	},
+	//
+	// The offset is each call's. The key is the node's connection's (see
+	// "credentials"), never its config's.
+	//
+	"propertyDefinitions": {
+		"search_desearch.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"search_desearch.start": {
+			"param": true,
+			"type": "integer",
+			"title": "Result Offset",
+			"description": "Number of search results to skip.",
+			"default": 0,
+			"minimum": 0,
+			"maximum": 100
+		}
+	},
+	"properties": ["search_desearch.start"],
+	"credentials": {
+		"type": "desearch",
+		"label": "Desearch",
+		"description": "The Desearch API, with an API key.",
+		"properties": ["search_desearch.apikey"]
+	}
+}
