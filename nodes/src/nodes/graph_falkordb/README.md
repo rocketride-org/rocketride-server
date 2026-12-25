@@ -44,7 +44,7 @@ The node names a FalkorDB connection, held in Settings > Agent Connections: the 
 
 ### Connection and credentials
 
-A FalkorDB connection holds either a host and port (with an optional username, password, and TLS switch) or a `falkor://`, `falkors://`, `redis://`, `rediss://`, or `unix://` URL that may carry the login, never both. A host and port connection passes host, port, username, password, and TLS to the FalkorDB client. Over TLS (the TLS switch, or a `falkors://` or `rediss://` URL), the client also trusts the CA in the engine's `RR_OUTBOUND_CA_FILE`, beside the system's roots. If a URL connection also holds a password, the node removes the password the URL embeds and uses the connection's password field, so the two cannot silently disagree.
+A FalkorDB connection states its connection mode (`credentialMode`): `server`, a host and port (with an optional username and TLS switch), or `url`, a `falkor://`, `falkors://`, `redis://`, `rediss://`, or `unix://` URL that may carry the login; the optional password goes with either. The node reads the mode to choose and is handed that mode's fields only, so it never infers the mode from which fields hold a value; a mode it does not know, or a `server` connection with no host or a `url` connection with no URL, stops the pipeline at start. A host and port connection passes host, port, username, password, and TLS to the FalkorDB client. Over TLS (the TLS switch, or a `falkors://` or `rediss://` URL), the client also trusts the CA in the engine's `RR_OUTBOUND_CA_FILE`, beside the system's roots. If a URL connection also holds a password, the node removes the password the URL embeds and uses the connection's password field, so the two cannot silently disagree.
 
 ### Graph description and retries
 

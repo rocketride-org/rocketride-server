@@ -10,19 +10,14 @@
 	"path": "nodes.store_elasticsearch",
 	//
 	// Optional:
-	//     Local property definitions. Authentication and the store mode are
-	//     selectors: basic authentication's server, user and password are its
-	//     OpenSearch connection's (see "credentials" below), the embedding
-	//     dimension and score are the vector-store branch's. Everything else is
-	//     stored flat.
+	//     Local property definitions. The store mode is the node's one
+	//     selector: the embedding dimension and score are the vector-store
+	//     branch's. Everything else the node holds is stored flat. The server's
+	//     URL, its CA and how the node signs in (basic authentication's user and
+	//     password, or none) are the OpenSearch connection's (the
+	//     opensearch_connection.* fields, which only "credentials" below uses).
 	//
 	"propertyDefinitions": {
-		"opensearch.host": {
-			"title": "Host",
-			"type": "string",
-			"description": "URL of the OpenSearch server e.g. http://localhost:9200",
-			"default": "http://localhost:9200"
-		},
 		"opensearch.collection": {
 			"title": "Collection",
 			"type": "string",
@@ -32,9 +27,25 @@
 		"opensearch_connection.url": {
 			"title": "URL",
 			"type": "string",
-			"description": "The OpenSearch server's URL, such as https://search.example.com:9200. The node signs in only to this server, over HTTPS (a URL with no scheme, or http, is reached with https).",
+			"description": "The OpenSearch server's URL, such as https://search.example.com:9200. The node reaches only this server. With basic authentication it signs in over HTTPS (a URL with no scheme, or http, is reached with https); with no authentication a URL with no scheme is reached with http.",
 			"format": "url",
 			"required": true
+		},
+		"opensearch_connection.credentialMode": {
+			"name": "credentialMode",
+			"type": "string",
+			"title": "Authentication",
+			"default": "basic",
+			"description": "How the node signs in to the server: with a user and password (basic authentication, sent only over HTTPS), or with no login, for a server that takes none.",
+			"enum": {
+				"basic": {
+					"title": "Basic authentication",
+					"properties": ["opensearch_connection.username", "opensearch_connection.password"]
+				},
+				"none": {
+					"title": "No authentication"
+				}
+			}
 		},
 		"opensearch_connection.username": {
 			"title": "Username",
@@ -130,24 +141,7 @@
 	//     Defines the properties shown in the node's config panel, in order
 	//
 	"properties": [
-		"opensearch.host",
 		"opensearch.collection",
-		{
-			"name": "auth",
-			"type": "string",
-			"title": "Authentication",
-			"description": "How the node signs in to the server. With basic authentication the server, user and password are the node's OpenSearch connection's (Settings > Agent Connections), reached over HTTPS at the connection's URL; the Host above is not used. With no authentication the node reaches the Host above and sends no login.",
-			"default": "basic",
-			"enum": {
-				// The server, user and password are the node's OpenSearch connection's
-				"basic": {
-					"title": "Basic authentication (OpenSearch connection)"
-				},
-				"none": {
-					"title": "No authentication"
-				}
-			}
-		},
 		{
 			"name": "mode",
 			"type": "string",
@@ -174,15 +168,15 @@
 	"description": ["An OpenSearch node that supports classic BM25 search and vector search ", "for ingestion and retrieval workflows. Works with self-managed OpenSearch."],
 	"icon": "opensearch.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/store_elasticsearch/opensearch",
-	"tile": ["Host: ${parameters.opensearch.host}"],
+	"tile": ["Collection: ${parameters.opensearch.collection}"],
 	"lanes": {
 		"text": [],
 		"documents": [],
 		"questions": ["text", "answers", "documents"]
 	},
 	"test": {
-		// "none" is the auth selector's token-less branch: the test server has no password
-		"profiles": ["none"],
+		// The test server is a local OpenSearch with no password: a connection with no authentication
+		"connection": { "fields": { "url": "http://localhost:9200", "credentialMode": "none" } },
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -234,18 +228,17 @@
 	},
 	//
 	// Optional:
-	//     Basic authentication's connection: an OpenSearch connection the
-	//     server holds, its URL, user, password and an optional CA. The node
-	//     fetches it when it starts, with self.server.credentials('opensearch'),
-	//     and signs in only to the connection's server over HTTPS, never to the
-	//     node's Host. No authentication holds no secret and takes no
-	//     connection. "when" names the selector only.
+	//     The node's OpenSearch connection, which it always takes: the
+	//     server's URL and an optional CA, which both modes share, and its
+	//     credential mode, basic (a user and password) or none (no login). The
+	//     node fetches it when it starts, with self.server.credentials('opensearch'),
+	//     reads the mode from its credentialMode, and reaches only the
+	//     connection's server: over HTTPS when it signs in.
 	//
 	"credentials": {
 		"type": "opensearch",
 		"label": "OpenSearch",
-		"description": "An OpenSearch cluster, with a user and password (basic authentication) and, for a cluster behind a private CA, that CA's certificate. The node signs in only to the connection's server, over HTTPS.",
-		"properties": ["opensearch_connection.url", "opensearch_connection.username", "opensearch_connection.password", "opensearch_connection.caCertificate"],
-		"when": { "auth": ["basic"] }
+		"description": "An OpenSearch cluster: its URL, how the node signs in (a user and password, basic authentication, or no login for a cluster that takes none) and, for a cluster behind a private CA, that CA's certificate. The node reaches only the connection's server, and signs in only over HTTPS.",
+		"properties": ["opensearch_connection.url", "opensearch_connection.credentialMode", "opensearch_connection.caCertificate"]
 	}
 }

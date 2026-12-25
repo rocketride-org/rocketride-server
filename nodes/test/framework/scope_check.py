@@ -164,15 +164,51 @@ def _choices(declared: Optional[Dict[str, Any]]) -> Tuple[str, ...]:
     return ()
 
 
+def _served(stored: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A connection's stored fields as the server hands them to a node: each by its short name.
+
+    A test block writes them as a connection is created (``rrext_credentials`` create): a field of a credential mode
+    under ``<mode>.<name>`` beside ``credentialMode``. The node is handed the mode, the fields every mode shares,
+    and the stated mode's own fields by their short names, never another mode's (the server's ``served_fields``).
+
+    Args:
+        stored: The test block's fields and secret fields, by stored key.
+
+    Returns:
+        The fields by short name.
+    """
+    mode = stored.get('credentialMode')
+    served: Dict[str, Any] = {}
+    for key, value in stored.items():
+        owner, dot, short = key.partition('.')
+        if not dot:
+            served[key] = value
+        elif owner == mode:
+            served[short] = value
+    return served
+
+
 def _fields(data: Dict[str, Any]) -> Dict[str, Any]:
-    """The connection's fields for the case: the test block's, else a placeholder for each field the form lists."""
+    """The connection's fields for the case: the test block's, as a node is served them, else a placeholder each."""
     tests = data.get('test')
     for block in tests if isinstance(tests, list) else [tests] if tests else []:
         connection = (block or {}).get('connection') or {}
         if connection:
-            return {**(connection.get('fields') or {}), **(connection.get('secretFields') or {})}
+            return _served({**(connection.get('fields') or {}), **(connection.get('secretFields') or {})})
     names = [name.rsplit('.', 1)[-1] for name in (data.get('credentials') or {}).get('properties') or []]
     return {name: f'scope-check-{name}' for name in names}
+
+
+#: The nodes whose scoped setting is configuration the node checks once, at its start (``beginGlobal``): the
+#: database an ArangoDB or Neo4j node opens, its own or, left empty, the one its connection allows. Each
+#: with the connection fields its start needs to reach that check: a placeholder for every field would fail the
+#: start before it (a port that is no number, a password and a token at once). The ArangoDB endpoint is no URL, so
+#: the start the connection allows fails at once past its check, rather than retrying a refused connection.
+CHECKED_AT_START: Dict[str, Dict[str, Any]] = {
+    'graph_arango': {'endpoint': 'scope-check-endpoint', 'user': 'scope-check', 'password': 'scope-check'},
+    'graph_neo4j': {'uri': 'neo4j+s://neo4j.example:7687', 'user': 'scope-check', 'password': 'scope-check'},
+}
 
 
 def scoped_settings(nodes_dir: Path = NODES_DIR) -> List[ScopedSetting]:
@@ -209,7 +245,7 @@ def scoped_settings(nodes_dir: Path = NODES_DIR) -> List[ScopedSetting]:
                     choices=_choices(declared[setting][0]),
                     param=declared[setting][1],
                     python=data.get('node') == 'python',
-                    fields=_fields(data),
+                    fields=dict(CHECKED_AT_START.get(path.parent.name) or _fields(data)),
                     module=module,
                     others=tuple((name, allowed[name]) for name in names if name != setting),
                 )
@@ -314,6 +350,8 @@ def _iglobal_class(node: str, module_path: str, server: Any) -> type:
         """The node's IGlobal with the stand-in server (the engine's base makes ``server`` a read-only property)."""
 
     _Global.server = server
+    # Which node it is, for the exercise of a node that checks its scoped configuration at its start
+    _Global.scope_check_node = node
     return _Global
 
 
@@ -430,6 +468,30 @@ def _use_allowed(glb: Any, setting: ScopedSetting, value: str) -> None:
     glb.require_allowed(setting.setting, value)
 
 
+def _use_start(glb: Any, setting: ScopedSetting, value: str) -> None:
+    """
+    A start of the node naming ``value`` in its configuration, as these nodes check it: in ``beginGlobal``.
+
+    A configuration setting is the same for every call of a control, so the start's check covers every use.
+
+    Raises:
+        AssertionError: The setting is a parameter, which a call could change past the start's check.
+    """
+    assert not setting.param, f'{setting.id}: checked at the start, but a call may pass it as a parameter'
+    again = type(glb)()
+    again.glb = types.SimpleNamespace(**{**vars(glb.glb), 'connConfig': {**glb.glb.connConfig, setting.setting: value}})
+    again.IEndpoint = glb.IEndpoint
+    try:
+        again.beginGlobal()
+    finally:
+        end = getattr(again, 'endGlobal', None)
+        if callable(end):
+            try:
+                end()
+            except Exception:  # noqa: BLE001 - a start refused part way leaves nothing the case reads
+                pass
+
+
 def _is_store(glb: Any) -> bool:
     from ai.common.store import StoreGlobalBase
 
@@ -447,6 +509,8 @@ def _is_database(glb: Any) -> bool:
 EXERCISES: List[Tuple[str, Callable[[Any], bool], Callable[[Any, ScopedSetting, str], None]]] = [
     ('chat', lambda glb: _chat_of(glb) is not None, _use_chat),
     ('store', _is_store, _use_store),
+    # Before the database base: a node built on it that checks its database at the start is exercised there
+    ('start', lambda glb: getattr(type(glb), 'scope_check_node', None) in CHECKED_AT_START, _use_start),
     ('database', _is_database, _use_database),
     ('embedding', lambda glb: hasattr(glb.__dict__.get('embedding'), 'getVectorSize'), _use_embedding),
     ('speech', lambda glb: callable(getattr(glb, 'synthesize', None)), _use_speech),

@@ -8,7 +8,7 @@
 		"version": "2026.07.29"
 	},
 	"java": {
-		"jdkVersion": "17",
+		"jdkVersion": "17.0.21.1+2",
 		"mavenVersion": "3.9.6"
 	},
 	"author": "rocketride.org",

@@ -8,7 +8,7 @@ Slack is a work communication platform organized around channels and message thr
 
 ## What it does
 
-The node has no data lanes and exposes four Slack operations to an agent. Bot mode (a Slack connection holding a bot token) can test the connection, post messages, list public channels, and read channel history; webhook mode (a Slack connection holding an incoming-webhook URL) exposes posting only. This is a narrower, task-oriented surface than a generic HTTP client, with channel-name handling and Slack-specific failures.
+The node has no data lanes and exposes four Slack operations to an agent. Bot mode (a Slack connection in its bot mode, holding a bot token) can test the connection, post messages, list public channels, and read channel history; webhook mode (a Slack connection in its webhook mode, holding an incoming-webhook URL) exposes posting only. This is a narrower, task-oriented surface than a generic HTTP client, with channel-name handling and Slack-specific failures.
 
 ## As a tool
 
@@ -35,7 +35,7 @@ posting under its own bot identity produces a `bot_id` and no subtype at all.
 
 ## Configuration
 
-The node has no settings of its own: it always runs on a Slack connection, named in its config (`"connection": "Slack bot"`). What the connection holds chooses the mode: a bot token runs the node as a bot, an incoming-webhook URL runs it post-only. A connection holds one of the two; one holding both, or neither, fails the pipeline's start with a sentence saying which, and never quotes either value.
+The node has no settings of its own: it always runs on a Slack connection, named in its config (`"connection": "Slack bot"`). The connection's mode (its **Connect as** choice) chooses the node's mode: **Bot** holds a bot token and runs the node as a bot, **Incoming webhook** holds an incoming-webhook URL and runs it post-only. A connection holds its mode's field alone; one whose field is blank fails the pipeline's start with a sentence saying which, and never quotes the value.
 
 ### Bot (a bot token)
 
@@ -47,7 +47,7 @@ Use a webhook for a fixed-channel, post-only agent. `message_post` ignores its `
 
 ## Authentication
 
-The secret is the Slack connection's: create a Slack app, then add a Slack connection in Settings → Agent Connections (for yourself, your team or the workspace) holding either the app's bot token (`xoxb-...`, from its OAuth & Permissions page, with the bot installed to the workspace) or one of its incoming-webhook URLs, and name it in the node. The connection type keeps the label **Slack bot**, which is also the name the builder offers, although a connection of that type may hold a webhook URL instead of a token. The node fetches the connection when the pipeline starts and holds it while the pipeline runs; it reads no environment variable. A pipeline whose node names no connection, or one that cannot be had, fails to start with the server's reason.
+The secret is the Slack connection's: create a Slack app, then add a Slack connection in Settings → Agent Connections (for yourself, your team or the workspace) in its bot mode, holding the app's bot token (`xoxb-...`, from its OAuth & Permissions page, with the bot installed to the workspace), or in its incoming-webhook mode, holding one of its incoming-webhook URLs, and name it in the node. The connection type keeps the label **Slack bot**, which is also the name the builder offers, although a connection of that type may be in its webhook mode and hold a webhook URL instead of a token. The node fetches the connection when the pipeline starts and holds it while the pipeline runs; it reads no environment variable. A pipeline whose node names no connection, or one that cannot be had, fails to start with the server's reason.
 
 Slack authentication and authorization errors reach the agent as typed failures. The bot's tools make four calls: `POST /api/auth.test`, `POST /api/chat.postMessage`, `GET /api/conversations.list` and `GET /api/conversations.history` (pagination follows Slack's cursor on the same endpoints). A redirect is never followed. Slack's own refusals keep their codes: an invalid or revoked token is `Slack authentication failed (<code>) — check the Slack connection chosen for this node in Agent Connections`, a webhook Slack refuses says to check the connection's webhook URL, a missing scope names the scope, and `ratelimited` carries Slack's `Retry-After`.
 

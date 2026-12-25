@@ -50,8 +50,8 @@ RocketRide Cloud refuses to start a pipeline that contains:
 
 - One of these nodes: Local File System, Local Text Output, Text Output or
   the audio Player.
-- An MCP client node that uses the `stdio` transport. Use `streamable-http` or
-  `sse` instead.
+- An MCP client node whose MCP server connection uses the `stdio` transport.
+  Use a connection whose transport is `streamableHttp` or `sse` instead.
 
 ## How to leave Cloud
 

@@ -84,7 +84,6 @@ MARKED = {
     'packages/ai/tests/ai/modules/task/test_component_checks.py': 3,
     'packages/ai/tests/ai/modules/task/test_node_store.py': 1,
     'packages/ai/tests/ai/modules/task/test_stack_index.py': 2,
-    'packages/ai/tests/ai/modules/task/test_task_engine.py': 1,
     'packages/client-python/tests/test_diff_cli.py': 1,
 }
 

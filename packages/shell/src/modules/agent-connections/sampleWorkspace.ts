@@ -36,7 +36,10 @@
 //     workspace: names the person gets from above;
 //   - OpenAI nowhere: a type with nothing to use;
 //   - a Google sign-in of the person's own that is signed out;
-//   - Sales DB (MySQL) at the workspace, allowing one database.
+//   - Sales DB (MySQL) at the workspace, allowing one database;
+//   - beside it, the same workspace with Google as a type with credential
+//     modes (`sampleWithModes`): the sign-in in its user mode, and a Gemini
+//     key of the person's own in its API key mode.
 //
 // What a connection of each type may narrow (`scopes`): Anthropic's model (a
 // choice, one of them deprecated), Google's two accesses (choices, one
@@ -156,4 +159,54 @@ export const CONNECTIONS: IMemoryConnectionSeed[] = [
  */
 export function sampleFor(caller: keyof typeof CALLERS): IMemoryAgentConnectionsOptions {
 	return { context: CALLERS[caller], types: TYPES, connections: CONNECTIONS };
+}
+
+/**
+ * Google as a type with credential modes: its one selector, `credentialMode`,
+ * a user's sign-in (its grant at `user.grant`), a service account (its key,
+ * and a project that is rarely given) and an API key (Gemini's).
+ */
+export const GOOGLE_MODES: IConnectionType = {
+	type: 'google',
+	label: 'Google',
+	standardName: 'Google',
+	fields: [
+		{
+			name: 'credentialMode',
+			path: 'credentialMode',
+			title: 'Sign in with',
+			type: 'string',
+			default: 'user',
+			enum: {
+				user: { title: 'Google account', properties: [{ name: 'grant', path: 'user.grant', title: 'Google account', type: 'oauth2', secret: true, required: true }] },
+				serviceAccount: {
+					title: 'Service account',
+					properties: [
+						{ name: 'serviceKey', path: 'serviceAccount.serviceKey', title: 'Service account key', type: 'string', secret: true, required: true },
+						{ name: 'projectId', path: 'serviceAccount.projectId', title: 'Project', type: 'string' },
+					],
+				},
+				apiKey: { title: 'API key', properties: [{ name: 'apikey', path: 'apiKey.apikey', title: 'API key', type: 'string', secret: true, required: true }] },
+			},
+		},
+	],
+	scopes: GOOGLE_SCOPES,
+};
+
+/** The sample's connections with Google's in its user mode, as a type with modes stores them. */
+export const CONNECTIONS_WITH_MODES: IMemoryConnectionSeed[] = [
+	...CONNECTIONS.map((connection) => (connection.type === 'google' ? { ...connection, fields: { credentialMode: 'user' }, secrets: { 'user.grant': connection.secrets?.grant ?? '' } } : connection)),
+	{ id: 'g3', name: 'Gemini', type: 'google', level: { kind: 'user' }, ownerName: 'Rod', fields: { credentialMode: 'apiKey' }, scopes: {}, status: 'active', secrets: { 'apiKey.apikey': 'sample-key-aa01' } },
+];
+
+/**
+ * The sample workspace for one caller with Google as a type with credential
+ * modes ({@link GOOGLE_MODES}): the person's own signed-out sign-in (c4, in
+ * its user mode) and their own Gemini key (g3, in its API key mode).
+ *
+ * @param caller - Who is looking.
+ * @returns The options.
+ */
+export function sampleWithModes(caller: keyof typeof CALLERS): IMemoryAgentConnectionsOptions {
+	return { context: CALLERS[caller], types: TYPES.map((type) => (type.type === 'google' ? GOOGLE_MODES : type)), connections: CONNECTIONS_WITH_MODES };
 }

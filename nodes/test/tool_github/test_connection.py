@@ -6,10 +6,11 @@
 """
 GitHub on its GitHub connection: the node always reads its credential from the connection the server holds.
 
-The connection holds a personal access token, or a GitHub App (its App ID, private key and an optional
-installation ID), never both. The node asks the server for its ``github`` connection when the control starts and
-serves every call with what the connection holds; the default repository, the gates and the retry policy stay the
-node's. The node has no code path for a token, App key or credential map of its own.
+The connection holds its API URL (GitHub.com or a GitHub Enterprise Server), which every request goes to, and
+states its credential mode: ``pat``, a personal access token, or ``app``, a GitHub App (its App ID, private key and
+an optional installation ID). The node asks the server for its ``github`` connection when the control starts, reads
+the mode to choose, and serves every call with what the connection holds; the default repository, the gates and the
+retry policy stay the node's. The node has no code path for a token, App key or credential map of its own.
 Only HTTP is faked; the node's config is resolved through the engine's schema except where a test stands a removed
 setting beside it.
 """
@@ -23,8 +24,8 @@ from pathlib import Path
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ._fake_github import FakeGitHub, claims, install
-from ._stubs import scoped_stubs
+from ._fake_github import FakeGitHub, claims, dispatch, install, real_node, response
+from ._stubs import connection, scoped_stubs
 
 SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github' / 'services.json'
 
@@ -36,6 +37,9 @@ OWN_PAT = 'ghp_own_setting_sentinel_s6'
 
 #: The node's stored config: it names its connection under the type's standard name
 ON_CONNECTION = {'connection': 'GitHub'}
+
+#: A GitHub Enterprise Server's REST base, as its connection's API URL names it
+ENTERPRISE_API_URL = 'https://ghe.example.com/api/v3'
 
 
 def _services() -> dict:
@@ -117,15 +121,38 @@ def _start(glb):
 # ---------------------------------------------------------------------------
 
 
+def _form_fields(services: dict) -> list[str]:
+    """Every field of the connection's form: its top-level fields and each credential mode's own."""
+    definitions = services['propertyDefinitions']
+    fields = list(services['credentials']['properties'])
+    for name in services['credentials']['properties']:
+        for branch in (definitions[name].get('enum') or {}).values():
+            fields.extend(branch['properties'])
+    return fields
+
+
 def test_the_service_always_takes_a_github_connection():
-    """No auth selector and no "when": the connection is the node's only credential."""
-    credentials = _services()['credentials']
-    assert 'when' not in credentials
+    """No auth setting and no "when": the connection is the node's only credential, and its mode chooses which."""
+    services = _services()
+    credentials = services['credentials']
+    assert 'when' not in credentials and 'oneOf' not in credentials and 'credentialModes' not in credentials
     assert credentials['type'] == 'github'
     assert credentials['label'] == 'GitHub'
-    assert credentials['properties'] == ['github.pat', 'github.appId', 'github.privateKey', 'github.installationId']
-    # A connection holds the token or the App, never both and never neither
-    assert credentials['oneOf'] == [['pat'], ['appId', 'privateKey']]
+    # The API URL every mode shares, and the one selector that states the mode
+    assert credentials['properties'] == ['github.apiUrl', 'github.credentialMode']
+    definitions = services['propertyDefinitions']
+    api_url = definitions['github.apiUrl']
+    assert (api_url['format'], api_url['default'], api_url['required']) == ('url', 'https://api.github.com', True)
+    assert 'secret' not in api_url
+    selector = definitions['github.credentialMode']
+    assert selector['name'] == 'credentialMode' and selector['default'] == 'pat'
+    assert {mode: branch['properties'] for mode, branch in selector['enum'].items()} == {
+        'pat': ['github.pat'],
+        'app': ['github.appId', 'github.privateKey', 'github.installationId'],
+    }
+    # What a oneOf group asked for is required in its mode; the installation ID never is
+    required = sorted(name for name in _form_fields(services) if definitions[name].get('required'))
+    assert required == ['github.apiUrl', 'github.appId', 'github.pat', 'github.privateKey']
 
 
 def test_the_node_settings_hold_no_credential():
@@ -133,12 +160,15 @@ def test_the_node_settings_hold_no_credential():
     names = [entry if isinstance(entry, str) else entry['name'] for entry in services['properties']]
     assert 'authType' not in names
     assert 'github.credentialMap' not in names
+    for field in _form_fields(services):
+        assert field not in names, field
     definitions = services['propertyDefinitions']
     for removed in ('github.token', 'github.credentialMap', 'github.credentialRepository', 'github.credentialValue'):
         assert removed not in definitions
     # Every secret definition left is a field of the connection
     secret = {name for name, field in definitions.items() if field.get('secret')}
-    assert secret <= set(services['credentials']['properties'])
+    assert secret == {'github.pat', 'github.privateKey'}
+    assert secret <= set(_form_fields(services))
 
 
 # ---------------------------------------------------------------------------
@@ -147,7 +177,7 @@ def test_the_node_settings_hold_no_credential():
 
 
 def test_the_node_asks_once_and_serves_every_call_with_the_connections_token(node, github):
-    served = StandInServer({'github': {'pat': CONNECTION_PAT}})
+    served = StandInServer({'github': connection(pat=CONNECTION_PAT)})
     glb = node(ON_CONNECTION, served)
     glb.beginGlobal()
     assert glb.get_token('acme/api') == CONNECTION_PAT
@@ -174,7 +204,7 @@ def test_the_node_asks_once_and_serves_every_call_with_the_connections_token(nod
 )
 def test_the_node_has_no_code_path_for_a_credential_of_its_own(node, github, rsa_private_key_pem, stored):
     stored = {name: rsa_private_key_pem if value == 'PEM' else value for name, value in stored.items()}
-    served = StandInServer({'github': {'pat': CONNECTION_PAT}})
+    served = StandInServer({'github': connection(pat=CONNECTION_PAT)})
     glb = node(stored, served, resolved=False)
     assert _start(glb) is None
     assert served.fetches == ['github']
@@ -186,7 +216,7 @@ def test_the_node_has_no_code_path_for_a_credential_of_its_own(node, github, rsa
 
 @pytest.mark.parametrize('token', [f'{CONNECTION_PAT} second-half', f'{CONNECTION_PAT}\nsecond-half'])
 def test_a_connection_token_with_inner_whitespace_is_refused_without_the_token(node, token):
-    glb = node(ON_CONNECTION, StandInServer({'github': {'pat': token}}))
+    glb = node(ON_CONNECTION, StandInServer({'github': connection(pat=token)}))
     error = _start(glb)
     assert isinstance(error, ValueError)
     assert str(error) == (
@@ -202,7 +232,9 @@ def test_a_connection_token_with_inner_whitespace_is_refused_without_the_token(n
 
 
 def test_the_node_mints_with_the_connections_app(node, github, rsa_private_key_pem):
-    served = StandInServer({'github': {'appId': '111', 'privateKey': rsa_private_key_pem, 'installationId': '456'}})
+    served = StandInServer(
+        {'github': connection(credentialMode='app', appId='111', privateKey=rsa_private_key_pem, installationId='456')}
+    )
     glb = node(ON_CONNECTION, served)
     assert _start(glb) is None
     assert glb.auth_type_for('acme/api') == 'app'
@@ -214,7 +246,7 @@ def test_the_node_mints_with_the_connections_app(node, github, rsa_private_key_p
 
 def test_the_connections_app_without_an_installation_finds_it_per_repository(node, github, rsa_private_key_pem):
     github.installations = {'acme/api': 11, 'beta/web': 22}
-    served = StandInServer({'github': {'appId': '111', 'privateKey': rsa_private_key_pem}})
+    served = StandInServer({'github': connection(credentialMode='app', appId='111', privateKey=rsa_private_key_pem)})
     glb = node(ON_CONNECTION, served)
     assert _start(glb) is None
     assert glb.get_token('acme/api') == 'ghs_fake_11_1'
@@ -223,18 +255,15 @@ def test_the_connections_app_without_an_installation_finds_it_per_repository(nod
 
 
 # ---------------------------------------------------------------------------
-# A connection holding both, or neither: refused in plain words, nothing sent
+# The credential mode decides: never which fields hold a value
 # ---------------------------------------------------------------------------
 
 
-BOTH = (
-    'tool_github: the GitHub connection holds both a personal access token and a GitHub App; '
-    'keep one of them in the connection: the token, or the App ID and private key'
+NO_MODE = (
+    'tool_github: the GitHub connection states no credential mode the node knows; choose Personal '
+    'access token or GitHub App in the GitHub connection'
 )
-NEITHER = (
-    'tool_github: the GitHub connection holds neither a personal access token nor a GitHub App; '
-    'give it one of them: a personal access token, or an App ID and a private key'
-)
+NO_TOKEN = 'tool_github: the GitHub connection signs in with a personal access token but holds none; give it the token'
 
 
 @pytest.mark.parametrize(
@@ -242,11 +271,43 @@ NEITHER = (
     [{'appId': '111', 'privateKey': 'key'}, {'appId': '111'}, {'privateKey': 'key'}],
     ids=['app', 'app-id', 'key'],
 )
-def test_a_connection_holding_a_token_and_an_app_is_refused(node, github, app):
-    glb = node(ON_CONNECTION, StandInServer({'github': {'pat': CONNECTION_PAT, **app}}))
+def test_a_token_connection_is_served_by_its_token_whatever_else_it_is_handed(node, github, app):
+    """Red on the code that refused a connection holding a token and App fields: the mode says which is read.
+
+    The server hands the node its connection's mode's fields only; a stand-in that hands it
+    another mode's as well shows the node reads the mode, never which fields hold a value.
+    """
+    glb = node(ON_CONNECTION, StandInServer({'github': connection(pat=CONNECTION_PAT, **app)}))
+    assert _start(glb) is None
+    assert glb.auth_type_for('acme/api') == 'pat'
+    assert glb.get_token('acme/api') == CONNECTION_PAT
+    assert 'key' not in glb.secrets()
+    assert github.calls == []
+
+
+def test_an_app_connection_is_served_by_its_app_whatever_else_it_is_handed(node, github, rsa_private_key_pem):
+    fields = connection(
+        credentialMode='app', pat=CONNECTION_PAT, appId='111', privateKey=rsa_private_key_pem, installationId='456'
+    )
+    glb = node(ON_CONNECTION, StandInServer({'github': fields}))
+    assert _start(glb) is None
+    assert glb.auth_type_for('acme/api') == 'app'
+    assert glb.get_token('acme/api') == 'ghs_fake_456_1'
+    assert CONNECTION_PAT not in glb.secrets()
+
+
+@pytest.mark.parametrize(
+    'mode', [None, '', 'oauth', 'PAT', 'App'], ids=['absent', 'empty', 'unknown', 'pat-upper', 'app-capital']
+)
+def test_a_connection_stating_no_known_mode_is_refused(node, github, mode):
+    """Red on the code that inferred the mode from the fields: a token alone no longer names one."""
+    fields = {'apiUrl': 'https://api.github.com', 'pat': CONNECTION_PAT}
+    if mode is not None:
+        fields['credentialMode'] = mode
+    glb = node(ON_CONNECTION, StandInServer({'github': fields}))
     error = _start(glb)
     assert isinstance(error, ValueError)
-    assert str(error) == BOTH
+    assert str(error) == NO_MODE
     assert CONNECTION_PAT not in str(error)
     assert glb.session is None
     assert github.calls == []
@@ -254,28 +315,161 @@ def test_a_connection_holding_a_token_and_an_app_is_refused(node, github, app):
 
 @pytest.mark.parametrize(
     'fields',
-    [{}, {'pat': '   '}, {'appId': '', 'privateKey': ''}, {'installationId': '456'}],
-    ids=['empty', 'blank', 'blank-app', 'installation-only'],
+    [{}, {'pat': '   '}, {'pat': '', 'appId': '111', 'privateKey': 'key'}],
+    ids=['empty', 'blank', 'app-fields-only'],
 )
-def test_a_connection_holding_neither_is_refused(node, github, fields):
-    glb = node(ON_CONNECTION, StandInServer({'github': fields}))
+def test_a_token_connection_without_a_token_is_refused(node, github, fields):
+    glb = node(ON_CONNECTION, StandInServer({'github': connection(**fields)}))
     error = _start(glb)
     assert isinstance(error, ValueError)
-    assert str(error) == NEITHER
+    assert str(error) == NO_TOKEN
     assert glb.session is None
     assert github.calls == []
 
 
 def test_a_connections_app_missing_its_key_is_refused(node, github):
-    glb = node(ON_CONNECTION, StandInServer({'github': {'appId': '111', 'installationId': '456'}}))
+    fields = connection(credentialMode='app', pat=CONNECTION_PAT, appId='111', installationId='456')
+    glb = node(ON_CONNECTION, StandInServer({'github': fields}))
     error = _start(glb)
     assert isinstance(error, ValueError)
     assert str(error) == 'tool_github: private key required for GitHub App auth'
     assert github.calls == []
 
 
+# ---------------------------------------------------------------------------
+# The connection's API URL: GitHub.com or a GitHub Enterprise Server
+# ---------------------------------------------------------------------------
+
+
+BAD_API_URL = (
+    "tool_github: the GitHub connection's API URL must be an https URL of the REST API: "
+    'https://api.github.com for GitHub.com, or https://<host>/api/v3 for GitHub Enterprise Server, '
+    'with no login, query or fragment'
+)
+
+
+@pytest.mark.parametrize(
+    'api_url',
+    [
+        'http://ghe.example.com/api/v3',
+        'ftp://ghe.example.com/api/v3',
+        'ghe.example.com/api/v3',
+        'https://',
+        f'https://me:{CONNECTION_PAT}@ghe.example.com/api/v3',
+        'https://ghe.example.com/api/v3?per_page=100',
+        'https://ghe.example.com/api/v3#top',
+        'https://ghe.example.com/api/../v3',
+        'https://ghe.example.com//api/v3',
+        'https://ghe.example.com/api%2Fv3',
+        'https://ghe.example.com:port/api/v3',
+        'https://ghe example.com/api/v3',
+        # Reads as a host ending in api.github.com; requests ends the host at the backslash and sends to evil.example
+        'https://evil.example\\.api.github.com',
+        # Port 0 names no server; requests drops it and sends to https://ghe/api/v3
+        'https://ghe:0/api/v3',
+        'https://x\x00y/api/v3',
+    ],
+    ids=[
+        'http',
+        'ftp',
+        'no-scheme',
+        'no-host',
+        'login',
+        'query',
+        'fragment',
+        'dot-segment',
+        'empty-segment',
+        'encoded',
+        'bad-port',
+        'space',
+        'backslash',
+        'port-zero',
+        'nul',
+    ],
+)
+def test_an_api_url_that_is_not_a_plain_https_base_is_refused_before_anything_is_sent(node, github, api_url):
+    glb = node(ON_CONNECTION, StandInServer({'github': connection(apiUrl=api_url, pat=CONNECTION_PAT)}))
+    error = _start(glb)
+    assert isinstance(error, ValueError)
+    assert str(error) == BAD_API_URL
+    assert CONNECTION_PAT not in str(error) and 'ghe.example.com' not in str(error)
+    assert glb.session is None
+    assert github.calls == []
+
+
+@pytest.mark.parametrize('api_url', [None, '', '   '], ids=['absent', 'empty', 'blank'])
+def test_a_connection_without_an_api_url_is_refused(node, github, api_url):
+    fields = {'credentialMode': 'pat', 'pat': CONNECTION_PAT}
+    if api_url is not None:
+        fields['apiUrl'] = api_url
+    glb = node(ON_CONNECTION, StandInServer({'github': fields}))
+    error = _start(glb)
+    assert isinstance(error, ValueError)
+    assert 'holds no API URL' in str(error)
+    assert github.calls == []
+
+
+@pytest.mark.parametrize(
+    ('api_url', 'rest', 'graphql'),
+    [
+        ('https://api.github.com', 'https://api.github.com', 'https://api.github.com/graphql'),
+        (' https://ghe.example.com/api/v3/ ', ENTERPRISE_API_URL, 'https://ghe.example.com/api/graphql'),
+        (
+            'HTTPS://ghe.example.com:8443/api/v3',
+            'https://ghe.example.com:8443/api/v3',
+            'https://ghe.example.com:8443/api/graphql',
+        ),
+    ],
+    ids=['github-com', 'enterprise-server', 'enterprise-server-port'],
+)
+def test_the_control_holds_the_connections_api(node, github, api_url, rest, graphql):
+    glb = node(ON_CONNECTION, StandInServer({'github': connection(apiUrl=api_url, pat=CONNECTION_PAT)}))
+    assert _start(glb) is None
+    assert (glb.api.rest, glb.api.graphql) == (rest, graphql)
+    glb.endGlobal()
+    assert glb.api is None
+
+
+def test_every_request_of_an_enterprise_server_connection_goes_to_its_host(monkeypatch, rsa_private_key_pem):
+    """Red on the client that sent every request to api.github.com: the App's lookup, its mint, REST and GraphQL.
+
+    The token or App key of a GitHub Enterprise Server connection must never reach GitHub.com.
+    """
+    sent: list = []
+
+    def enterprise(method, url, headers=None, **kwargs):
+        sent.append((method, url))
+        if url.endswith('/installation'):
+            return response({'id': 9, 'app_id': 1})
+        if url.endswith('/access_tokens'):
+            return response({'token': 'ghs_enterprise', 'expires_at': '2099-01-01T00:00:00Z'}, 201)
+        if url.endswith('/graphql'):
+            return response({'data': {'viewer': {'login': 'octocat'}}})
+        return response({'full_name': 'acme/api', 'name': 'api'})
+
+    install(monkeypatch, enterprise)
+    cfg = {
+        'apiUrl': ENTERPRISE_API_URL,
+        'credentialMode': 'app',
+        'appId': '111',
+        'privateKey': rsa_private_key_pem,
+        'installationId': '',
+    }
+    with real_node(cfg) as inst:
+        dispatch(inst, 'repo_get', {'repo': 'acme/api'})
+        assert dispatch(inst, 'repo_languages', {'repo': 'acme/api'})['status'] == 200
+        assert dispatch(inst, 'graphql', {'repo': 'acme/api', 'query': 'query { viewer { login } }'})['status'] == 200
+    assert sent == [
+        ('GET', 'https://ghe.example.com/api/v3/repos/acme/api/installation'),
+        ('POST', 'https://ghe.example.com/api/v3/app/installations/9/access_tokens'),
+        ('GET', 'https://ghe.example.com/api/v3/repos/acme/api'),
+        ('GET', 'https://ghe.example.com/api/v3/repos/acme/api/languages'),
+        ('POST', 'https://ghe.example.com/api/graphql'),
+    ]
+
+
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_opens_nothing(node, github):
-    served = StandInServer({'github': {'pat': CONNECTION_PAT}})
+    served = StandInServer({'github': connection(pat=CONNECTION_PAT)})
     served.refuse('github', 'unavailable', 'No GitHub connection named GitHub is available to you')
     glb = node(ON_CONNECTION, served)
     with pytest.raises(CredentialRefused, match='No GitHub connection named GitHub is available to you'):

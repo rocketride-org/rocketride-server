@@ -21,7 +21,7 @@ limit, so the node's default of 4,096 output tokens applies. Select **Custom mod
 supply another Ollama tag, a context token count, and an output limit; its initial
 context value is 16,385 tokens, and an empty output limit keeps the 4,096 default.
 
-The model settings (the selector, a custom model id and its token limits), the temperature and the reasoning effort are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key and server address and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call, though it may set the temperature and the reasoning effort.
+The model settings (the selector, a custom model id and its token limits), the temperature and the reasoning effort are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection's server address and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call, though it may set the temperature and the reasoning effort. Each model a call names must be one the node's connection allows (see [Authentication](#authentication)).
 
 ### Models
 
@@ -64,15 +64,19 @@ one keeps it, and the form shows it marked deprecated. Move such pipelines to a 
 `qwen3.8:latest` in place of `llama3.3:latest` or `qwen3:latest`, or `gemma4:12b` in place of `phi4` or
 `llama3.1:8b`.
 
-### Server base URL
-
-Point the node at the Ollama server; the default is `http://localhost:11434/v1`. If the URL does not end in `/v1`, the node appends it automatically, so both `http://localhost:11434` and `http://localhost:11434/v1` work.
-
 ### Temperature and reasoning effort
 
 Temperature is unset by default, and the node chooses it by model: `0` for standard models and `1.0` for reasoning models, detected by a stamped reasoning capability or a model name containing `gpt-oss`, `deepseek-r1`, `qwen3`, `qwen4`, `qwq`, `magistral`, or `-thinking`. Reasoning models also send `reasoning_effort` `low` unless you set `low`, `medium`, or `high` yourself; non-reasoning models send none unless one is set. An explicit temperature always wins.
 
-The OpenAI client requires a non-empty API key, so the node sends the placeholder `dummy-key`, which Ollama ignores. The node has no key setting and signs in to no server: an LLM URL with a user name or password in it is refused when the node starts. For a server that needs a key, use the OpenAI-Compatible API node with its connection.
+## Authentication
+
+The node's configuration holds no server address. It reaches the Ollama server its **Ollama** connection names (Settings > Agent Connections > Add connection > Ollama, then name it in the node's settings, for yourself, your team or the workspace). The node names its connection in its config (`"connection": "<name>"`), and a run finds that name as the person's own connection, else their home team's, else the workspace's, so on a pipeline many people call, each caller's requests go to the server their own connection names. A run whose name finds no Ollama connection does not start.
+
+The connection holds one field, `serverbase` (**LLM URL**): the server's address, `http://localhost:11434/v1` for a new connection. If it does not end in `/v1`, the node appends it, so both `http://localhost:11434` and `http://localhost:11434/v1` work. The connection also says which models it allows: a call whose model it does not allow is refused before anything is sent. The Ollama Vision node takes the same connection type.
+
+The OpenAI client requires a non-empty API key, so the node sends the placeholder `dummy-key`, which Ollama ignores. The connection holds no key and the node signs in to no server: a connection whose LLM URL is empty, or holds a user name or password, is refused when the node starts, naming the field. For a server that needs a key, use the OpenAI-Compatible API node with its connection.
+
+A pipeline saved before the address moved to the connection still holds `serverbase` in the node's config; it is refused as an unknown setting. Remove it, and put the address on the node's Ollama connection.
 
 ## Upstream docs
 
@@ -92,7 +96,6 @@ The OpenAI client requires a non-empty API key, so the node sends the placeholde
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `16385` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `serverbase` | `string` | **LLM URL**<br/>Base url the model is hosted under. | `"http://localhost:11434/v1"` |
 | `temperature` | `number` | **Temperature**<br/>Sampling temperature. Left unset by default so ollama.py can choose: 0 for standard models, and 1.0 for reasoning models (gpt-oss, deepseek-r1, qwen3, qwq, ...) so they emit a final answer instead of looping on empty output. Set an explicit value here to override the auto behavior. |  |
 | `reasoning_effort` | `string` | **Reasoning Effort**<br/>Optional reasoning budget for reasoning models: low, medium, or high. Leave unset to let reasoning models auto-use 'low'; a value set here always wins. Ignored by non-reasoning models. |  |
 

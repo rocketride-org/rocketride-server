@@ -721,7 +721,10 @@ export class AgentSession {
 	 * @throws The refusal, when the key is not one the chat can save.
 	 */
 	private keyTurn(turnId: string, pasted: PastedKey, offers: readonly ProviderOffer[] | null): { results: TextResult[]; turn: TurnResult } {
-		const offer = pasted.type ? offers?.find((candidate) => candidate.credentialType === pasted.type) : undefined;
+		// step: a key of one credential mode (Google's `apiKey`) is offered only to a provider whose node takes that mode alone,
+		// the one the key-alone add makes a connection for
+		const takes = (candidate: ProviderOffer): boolean => !pasted.credentialMode || (candidate.credentialModes?.length === 1 && candidate.credentialModes[0] === pasted.credentialMode);
+		const offer = pasted.type ? offers?.find((candidate) => candidate.credentialType === pasted.type && takes(candidate)) : undefined;
 		// step: a connection of that name the person has already is changed on the connection screen, never added again here
 		if (!offer || offer.connection) throw new Error(pastedKeyMessage(pasted.kind));
 		this.takeRequest(turnId);

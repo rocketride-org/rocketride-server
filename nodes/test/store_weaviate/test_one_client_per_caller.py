@@ -68,13 +68,14 @@ def test_one_client_serves_every_store_and_end_global_closes_it(monkeypatch):
     weaviate, init = _load(monkeypatch)
     base = importlib.import_module('nodes.store_weaviate.IGlobal').IGlobal
     served = StandInServer(
-        {'weaviate': {'url': 'http://localhost/'}}, scopes={'weaviate': {'collection': ['ONE', 'TWO']}}
+        {'weaviate': {'credentialMode': 'own', 'url': 'http://localhost/'}},
+        scopes={'weaviate': {'collection': ['ONE', 'TWO']}},
     )
 
     class _Global(base):
         """The node's IGlobal with the control's config, server and endpoint the engine would give it."""
 
-        config = _Config(profile='local')
+        config = _Config(score=0.5, collection='ONE', serverName='weaviate')
         # ``server`` is a read-only property of the engine's base: a class attribute shadows it
         server = served
         IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))

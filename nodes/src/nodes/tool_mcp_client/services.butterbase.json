@@ -16,16 +16,13 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The transport is pinned to Streamable HTTP. The
-	//		API key, the server and its CA are the node's Butterbase connection's
-	//		(apikey, customEndpoint, caCertificate, which only the credentials block
-	//		below uses); the endpoint must be on that server.
+	//		Local property definitions. The node always speaks Streamable HTTP (its
+	//		code knows the preset by its protocol). The API key, the server and its
+	//		CA are the node's Butterbase connection's (apikey, customEndpoint,
+	//		caCertificate, which only the credentials block below uses); the node
+	//		calls that server's /mcp endpoint.
 	//
 	"propertyDefinitions": {
-		"butterbase.transport": {
-			"type": "constant",
-			"default": "streamable-http"
-		},
 		"butterbase.apikey": {
 			"type": "string",
 			"title": "API key",
@@ -36,7 +33,7 @@
 		"butterbase.customEndpoint": {
 			"type": "string",
 			"title": "Custom endpoint (optional)",
-			"description": "A Butterbase server at another address, such as a private deployment: its URL, http or https. Empty, the production server (https://api.butterbase.ai). The node sends the key only to this server, over the same scheme, and its endpoint must be there. A user name or password written in it is not used: the credential goes in its own field.",
+			"description": "A Butterbase server at another address, such as a private deployment: its URL, http or https. Empty, the production server (https://api.butterbase.ai). The node calls the MCP endpoint at /mcp under it and sends the key only to this server, over the same scheme, under its path. A user name or password written in it is not used: the credential goes in its own field.",
 			"format": "url"
 		},
 		"butterbase.caCertificate": {
@@ -45,13 +42,6 @@
 			"description": "The PEM certificate of the CA that issued your Butterbase server's own certificate, for a private deployment behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
 			"format": "textarea",
 			"role": "ca"
-		},
-		"butterbase.endpoint": {
-			"type": "string",
-			"title": "Endpoint",
-			"description": "Butterbase MCP Streamable HTTP endpoint. Defaults to the production server. It must be on the Butterbase connection's server.",
-			"default": "https://api.butterbase.ai/mcp",
-			"minLength": 1
 		},
 		"butterbase.serverName": {
 			"type": "string",
@@ -71,18 +61,18 @@
 			"maximum": 10080
 		}
 	},
-	"properties": ["type", "butterbase.transport", "butterbase.endpoint", "butterbase.serverName", "butterbase.sessionKeepMinutes"],
+	"properties": ["type", "butterbase.serverName", "butterbase.sessionKeepMinutes"],
 	//
 	// Optional:
 	//		The node's Butterbase connection, which it always takes. The node
-	//		fetches it when it starts and sends its key itself, only to the
-	//		connection's server (the production server, or its custom endpoint) on
-	//		every request.
+	//		fetches it when it starts, calls the /mcp endpoint of the connection's
+	//		server (the production server, or its custom endpoint) and sends its key
+	//		itself, only to that server, on every request.
 	//
 	"credentials": {
 		"type": "butterbase",
 		"label": "Butterbase",
-		"description": "The Butterbase MCP server, with an API key: the production server, or a private deployment at the connection's custom endpoint. The node sends the key only to that server.",
+		"description": "The Butterbase MCP server, with an API key: the production server, or a private deployment at the connection's custom endpoint. The node calls its /mcp endpoint and sends the key only to that server.",
 		"properties": ["butterbase.apikey", "butterbase.customEndpoint", "butterbase.caCertificate"]
 	}
 }

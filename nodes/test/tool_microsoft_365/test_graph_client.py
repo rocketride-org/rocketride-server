@@ -83,7 +83,14 @@ def _resp(body: dict, status: int = 200, headers: dict | None = None):
 
 
 class TestAppOnlyAuth:
-    CFG = {'tenantId': 't1', 'clientId': 'c1', 'clientSecret': 's1', 'userPrincipalName': 'a@b.com'}
+    #: The fields of a Microsoft 365 connection in its app mode, as the node is served them
+    CFG = {
+        'credentialMode': 'app',
+        'tenantId': 't1',
+        'clientId': 'c1',
+        'clientSecret': 's1',
+        'userPrincipalName': 'a@b.com',
+    }
 
     def test_acquires_and_caches_token(self):
         auth = gc.app_auth(SVC, self.CFG)
@@ -174,14 +181,14 @@ class TestRedirectAuthStripping:
 
 class TestUserBase:
     def test_user_auth_is_me(self):
-        assert gc.user_base({}, True) == '/me'
+        assert gc.user_base('', True) == '/me'
 
     def test_app_auth_targets_upn(self):
-        assert gc.user_base({'userPrincipalName': 'a@b.com'}, False) == '/users/a@b.com'
+        assert gc.user_base('a@b.com', False) == '/users/a@b.com'
 
     def test_app_auth_without_upn_fails(self):
-        with pytest.raises(ValueError, match='Acting User'):
-            gc.user_base({}, False)
+        with pytest.raises(ValueError, match='Act as user'):
+            gc.user_base('', False)
 
 
 class TestRequest:

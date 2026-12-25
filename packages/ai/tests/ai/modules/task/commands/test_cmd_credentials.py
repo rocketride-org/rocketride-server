@@ -96,14 +96,18 @@ GEMINI_FLASH = ScopeChoice('models/gemini-2.5-flash', 'Gemini 2.5 Flash', 'llm_g
 GEMINI_PRO_VISION = ScopeChoice('models/gemini-2.5-pro', 'Gemini 2.5 Pro', 'llm_vision_gemini', 'Gemini Vision')
 
 #: What each connection type's services let a connection narrow, as the tests serve them: qdrant's collection (one
-#: URL path segment), gemini's model (a choice) and its output limit (a number). Any other type holds no scopes.
+#: URL path segment), google's model (Gemini's: a choice) and its output limit (a number). Any other type holds no
+#: scopes.
 SCOPE_SETTINGS = {
     'qdrant': [ScopeSetting('collection', TEXT, 'Collection', segment=True)],
-    'gemini': [
+    'google': [
         ScopeSetting('model', CHOICE, 'Model', (GEMINI_PRO, GEMINI_FLASH, GEMINI_PRO_VISION)),
         ScopeSetting('maxTokens', NUMBER, 'Max tokens', min=1, max=8192),
     ],
 }
+
+#: A Gemini key as the Add connection form sends it: a google connection in its API key mode, the key under its path.
+GEMINI_KEY = {'type': 'google', 'fields': {'credentialMode': 'apiKey'}, 'secretFields': {'apiKey.apikey': APIKEY}}
 
 
 @pytest.fixture(autouse=True)
@@ -375,8 +379,14 @@ class _AdminKeyring(_Keyring):
             raise RevisionStale('written since')
         if key_guard is not None:
             # As the protocol has it: against the row and key held now, before anything is written
-            key_guard.check(row, bool(secret_fields(self.secrets.get(row_id) or json.dumps({'apikey': APIKEY}))))
-            if secret_edit is not None and key_guard.moved(row):
+            held_names = set(secret_fields(self.secrets.get(row_id) or json.dumps({'apikey': APIKEY})) or {})
+            # As the protocol has it: an edit that gives no field and removes every held one keeps no key
+            keeps_none = False
+            if secret_edit is not None and not secret_edit.fields:
+                held_names -= set(secret_edit.clear)
+                keeps_none = not held_names
+            key_guard.check(row, bool(held_names))
+            if secret_edit is not None and not keeps_none and key_guard.moved(row):
                 # As the protocol has it: an edit keeps the held fields, which would reach the moved place
                 raise KeyNotCarried(key_guard.moved(row))
         if secret_edit is not None:
@@ -660,7 +670,9 @@ async def test_each_type_carries_its_standard_name_its_label_made_a_name(keyring
     assert (names.get('qdrant'), names.get('openai'), names.get('anthropic')) == ('Qdrant', 'OpenAI', 'Anthropic')
     # A label with parentheses: they are no characters of a name
     assert names.get('sharepoint') == 'SharePoint app'
-    assert names.get('microsoft_users') == 'Microsoft 365 users app'
+    # The type's name, whatever modes a node takes: a node's own connection may add a mode's title to it
+    # (keyring.default_connection_name), the type never does
+    assert (names.get('google'), names.get('microsoft')) == ('Google', 'Microsoft 365')
     # Every one is a name a connection can be saved under, as it would be stored
     assert all(isinstance(name, str) and clean_name(name) == name for name in names.values())
 
@@ -700,7 +712,7 @@ async def test_types_describes_a_types_scopes_with_the_union_of_its_services_cho
             'properties': [_model_leaf({'models/gemini-2.5-pro': 'Gemini 2.5 Pro'})],
             'params': [],
             'title': 'Gemini',
-            'credentials': {'type': 'gemini', 'scopes': [{'field': 'model'}]},
+            'credentials': {'type': 'google', 'scopes': [{'field': 'model'}]},
         },
         'llm_vision_gemini': {
             'properties': [
@@ -708,7 +720,7 @@ async def test_types_describes_a_types_scopes_with_the_union_of_its_services_cho
             ],
             'params': [],
             'title': 'Gemini Vision',
-            'credentials': {'type': 'gemini', 'scopes': [{'field': 'model'}]},
+            'credentials': {'type': 'google', 'scopes': [{'field': 'model'}]},
         },
     }
 
@@ -725,7 +737,7 @@ async def test_types_describes_a_types_scopes_with_the_union_of_its_services_cho
 
     by_type = {kind['type']: kind for kind in (await _call(_conn(), 'types'))['types']}
 
-    assert by_type['gemini']['scopes'] == [
+    assert by_type['google']['scopes'] == [
         {
             'field': 'model',
             'kind': 'choice',
@@ -1010,7 +1022,7 @@ async def test_create_with_a_map_round_trips_through_list_and_get(keyring):
     """A choice, a range and a text list, each as given: kept, answered, listed and read back alike."""
     scopes = {'model': ['models/gemini-2.5-pro', 'models/gemini-2.5-flash'], 'maxTokens': {'min': 1, 'max': 1024}}
 
-    body = await _call(_conn(), 'create', **_create_args(type='gemini', name='gem', fields={}, scopes=scopes))
+    body = await _call(_conn(), 'create', **_create_args(**GEMINI_KEY, name='gem', scopes=scopes))
     collection = await _call(_conn(), 'create', **_create_args(scopes={'collection': ['docs', 'logs-*']}))
 
     assert keyring.created[0]['scopes'] == scopes and body['scopes'] == scopes
@@ -1026,7 +1038,7 @@ async def test_create_with_a_map_round_trips_through_list_and_get(keyring):
 async def test_create_with_no_scopes_stores_the_types_starting_map_and_answers_it(keyring):
     """Every choice, every text value, the whole declared range; a type its services scope nothing of holds none."""
     qdrant = await _call(_conn(), 'create', **_create_args())
-    gemini = await _call(_conn(), 'create', **_create_args(type='gemini', name='gem', fields={}))
+    gemini = await _call(_conn(), 'create', **_create_args(**GEMINI_KEY, name='gem'))
     openai = await _call(_conn(), 'create', **_create_args(type='openai', name='llm', fields={}))
 
     starting = [
@@ -1045,7 +1057,7 @@ async def test_create_with_a_partial_map_starts_each_setting_it_leaves_out_at_ev
     model_only = await _call(
         _conn(),
         'create',
-        **_create_args(type='gemini', name='gem', fields={}, scopes={'model': ['models/gemini-2.5-pro']}),
+        **_create_args(**GEMINI_KEY, name='gem', scopes={'model': ['models/gemini-2.5-pro']}),
     )
     nothing_named = await _call(_conn(), 'create', **_create_args(name='other', scopes={}))
 
@@ -1087,7 +1099,7 @@ async def test_a_start_on_a_connection_made_with_no_scopes_is_allowed_for_any_us
 @pytest.mark.parametrize(
     'kind, scopes, field, said',
     [
-        ('gemini', {'model': ['models/gemini-9']}, 'scopes.model', '"models/gemini-9" is no choice of Model'),
+        ('google', {'model': ['models/gemini-9']}, 'scopes.model', '"models/gemini-9" is no choice of Model'),
         ('qdrant', {'collection': ['docs/payroll']}, 'scopes.collection', value_refusal('scopes.collection')),
         ('qdrant', {'tenant': ['acme']}, 'scopes.tenant', 'no qdrant node lets a connection narrow "tenant"'),
         (
@@ -1097,7 +1109,7 @@ async def test_a_start_on_a_connection_made_with_no_scopes_is_allowed_for_any_us
             'scopes.collection: a setting allows at most 256 values',
         ),
         (
-            'gemini',
+            'google',
             {'maxTokens': {'min': 0, 'max': 10}},
             'scopes.maxTokens',
             'Max tokens runs from 1 to 8192: a connection allows a range within it',
@@ -1108,12 +1120,12 @@ async def test_a_start_on_a_connection_made_with_no_scopes_is_allowed_for_any_us
 async def test_a_map_the_types_services_do_not_declare_is_refused_naming_the_setting(
     keyring, kind, scopes, field, said
 ):
-    keyring.add('own-gemini', ORG, 'user', USER, provider='gemini')
+    keyring.add('own-gemini', ORG, 'user', USER, provider='google')
     held = 'own' if kind == 'qdrant' else 'own-gemini'
-    fields = {} if kind == 'gemini' else _create_args()['fields']
+    form = GEMINI_KEY if kind == 'google' else {'type': kind}
 
     for subcommand, args in (
-        ('create', _create_args(type=kind, name='scoped', fields=fields, scopes=scopes)),
+        ('create', _create_args(**form, name='scoped', scopes=scopes)),
         ('update', {'credentialId': held, 'scopes': scopes}),
     ):
         with pytest.raises(TaskError) as refused:
@@ -1129,10 +1141,10 @@ async def test_a_map_the_types_services_do_not_declare_is_refused_naming_the_set
 @pytest.mark.asyncio
 async def test_a_choice_value_holding_a_slash_is_allowed(keyring):
     """A choice's value is checked against the choices its services declare, never held to the path segment rule."""
-    keyring.add('own-gemini', ORG, 'user', USER, provider='gemini')
+    keyring.add('own-gemini', ORG, 'user', USER, provider='google')
     allowed = {'model': ['models/gemini-2.5-pro']}
 
-    body = await _call(_conn(), 'create', **_create_args(type='gemini', name='gem', fields={}, scopes=allowed))
+    body = await _call(_conn(), 'create', **_create_args(**GEMINI_KEY, name='gem', scopes=allowed))
     updated = await _call(_conn(), 'update', credentialId='own-gemini', scopes=allowed)
 
     # The create starts the setting the map leaves out (the output limit) at its whole range
@@ -1447,7 +1459,8 @@ async def test_a_credential_holds_every_secret_field_its_type_declares_and_no_ot
         ('mariadb', {'host': 'db.example.com', 'user': 'app'}, {'password': PASSWORD}, {'port': 3306}),
         ('postgres', {'host': 'db.example.com', 'user': 'app'}, {'password': PASSWORD}, {'port': 5432}),
         ('memory_redis', {'host': 'cache.example.com'}, {}, {'port': 6379}),
-        ('weaviate', {'url': 'https://w.example.com'}, {}, {'grpcPort': 50051}),
+        # The mode the form shows first (your own server), and that mode's gRPC port
+        ('weaviate', {'url': 'https://w.example.com'}, {}, {'credentialMode': 'own', 'own.grpcPort': 50051}),
     ],
 )
 async def test_a_field_the_form_shows_at_its_default_left_out_is_stored_at_it(
@@ -1463,16 +1476,22 @@ async def test_a_field_the_form_shows_at_its_default_left_out_is_stored_at_it(
 
 
 @pytest.mark.asyncio
-async def test_a_default_of_a_field_in_a_oneof_group_is_left_to_the_group_chosen(keyring):
-    """FalkorDB takes a host and port, or a URL: one given its URL holds no host or port group by a default."""
+async def test_a_default_of_a_field_of_another_credential_mode_is_never_stored(keyring):
+    """FalkorDB takes a host and port, or a URL, each a credential mode: one in its url mode holds no server field by a default."""
     await _call(
         _conn(),
         'create',
-        **_create_args(type='falkordb', name='graph', fields={}, secretFields={'url': 'redis://g.example.com:6379'}),
+        **_create_args(
+            type='falkordb',
+            name='graph',
+            fields={'credentialMode': 'url'},
+            secretFields={'url.url': 'redis://g.example.com:6379'},
+        ),
     )
 
     stored = keyring.created[-1]['fields']
-    assert 'host' not in stored and 'port' not in stored
+    assert stored.get('credentialMode') == 'url'
+    assert not [name for name in stored if name.startswith('server.')], stored
 
 
 @pytest.mark.asyncio
@@ -1852,14 +1871,16 @@ async def test_a_private_key_pasted_into_a_plain_field_is_refused_never_stored_i
 @pytest.mark.asyncio
 async def test_url_userinfo_in_a_plain_field_is_refused_never_stored_in_the_clear(keyring, monkeypatch):
     """A plain URL carrying userinfo is refused on create and update, naming the field only; emails and secret URLs pass."""
-    from ....credentials.types_fixture import bearer, field, login
+    from ....credentials.types_fixture import bearer, login, mode_field, mode_selector
 
     q = bearer(names=('url', 'apikey'))
     q['properties'][0]['format'] = 'url'
     pg = login('postgres')
     sec_url = bearer(names=('apikey',))
-    # FalkorDB's connection URL field (``url``): a falkor:// URL is one its form accepts
-    sec_url['properties'].append({**field('url'), 'format': 'url', 'secret': True})
+    # FalkorDB's connection URL field (its ``url`` mode's ``url``): a falkor:// URL is one its form accepts
+    sec_url['properties'].append(
+        mode_selector({'url': [mode_field('url', 'url', format='url', secret=True)]}, default='url')
+    )
     schemas = {
         'qdrant': {**q, 'type': 'qdrant'},
         'postgres': {**pg, 'type': 'postgres'},
@@ -1931,8 +1952,8 @@ async def test_url_userinfo_in_a_plain_field_is_refused_never_stored_in_the_clea
         **_create_args(
             type='falkordb',
             name='fk',
-            fields={},
-            secretFields={'apikey': APIKEY, 'url': f'falkor://default:{secret_pw}@fk.example.com:6379'},
+            fields={'credentialMode': 'url'},
+            secretFields={'apikey': APIKEY, 'url.url': f'falkor://default:{secret_pw}@fk.example.com:6379'},
         ),
     )
     assert len(keyring.created) == 3
@@ -2082,146 +2103,290 @@ async def test_a_postgres_connections_bad_options_are_refused_in_the_form(keyrin
     assert keyring.created[0]['fields']['options'] == fields['options']
 
 
-def _serve_arangoish(monkeypatch) -> None:
-    """Make the arangoish type (a Basic user or a JWT, oneOf user or token) the one the server serves."""
-    from ....credentials.types_fixture import arangoish
+def _serve_types(monkeypatch, schemas: Dict[str, Dict[str, Any]]) -> None:
+    """
+    Serve these types, as the engine would, to the command and to the sign-in module alike.
 
-    schemas = {'arangoish': {**arangoish(), 'type': 'arangoish'}}
+    The table is built from this answer and never kept, so a table an earlier test kept from the engine is not
+    what a lookup reads (``signin.grant_path`` reads the credentials package's own table).
+    """
     table = CredentialTypes.from_mapping(schemas, strict=True)
     monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types._answer', None)
+    monkeypatch.setattr('ai.credentials.credential_types._built', None)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+
+
+def _serve_arangoish(monkeypatch, **options: Any) -> None:
+    """Make the arangoish type (a Basic user or a JWT, each a credential mode) the one the server serves."""
+    from ....credentials.types_fixture import arangoish
+
+    _serve_types(monkeypatch, {'arangoish': {**arangoish(**options), 'type': 'arangoish'}})
 
 
 #: An ArangoDB server the arangoish connections below name.
 ARANGO_URL = 'https://arango.example.com:8529'
 
+#: Each arangoish credential mode's plain fields, as a connection in it is saved.
+BASIC = {'url': ARANGO_URL, 'credentialMode': 'basic', 'basic.user': 'root'}
+JWT = {'url': ARANGO_URL, 'credentialMode': 'jwt'}
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'fields, secrets, field, said',
+    'fields, secrets, said',
     [
         (
-            {'url': ARANGO_URL, 'user': 'root'},
-            {'password': PASSWORD, 'token': APIKEY},
-            'fields',
-            'The arangoish connection holds user and token together: a connection holds exactly one of user or token',
+            {'url': ARANGO_URL, 'basic.user': 'root'},
+            {'basic.password': PASSWORD},
+            'The arangoish connection states no credential mode: one of basic or jwt',
         ),
         (
-            {'url': ARANGO_URL},
-            {'password': PASSWORD},
-            'fields',
-            'The arangoish connection holds none of user or token: a connection holds exactly one of them',
+            {**BASIC, 'credentialMode': 'ldap'},
+            {},
+            "The arangoish connection states a credential mode that is none of its type's: one of basic or jwt",
+        ),
+        (
+            BASIC,
+            {'basic.password': PASSWORD, 'jwt.token': APIKEY},
+            'The arangoish connection holds jwt.token, a field of the jwt credential mode: its own is basic',
+        ),
+        (
+            {**JWT, 'basic.user': 'root'},
+            {'jwt.token': APIKEY},
+            'The arangoish connection holds basic.user, a field of the basic credential mode: its own is jwt',
+        ),
+        (JWT, {}, 'The arangoish connection needs jwt.token in the jwt credential mode'),
+        (
+            {'url': ARANGO_URL, 'credentialMode': 'basic'},
+            {'basic.password': PASSWORD},
+            'The arangoish connection needs basic.user in the basic credential mode',
+        ),
+        (
+            {'url': ARANGO_URL, 'credentialMode': 'basic', 'user': 'root'},
+            {},
+            'fields names user: no field of a arangoish connection, which takes url, credentialMode, basic.user',
         ),
     ],
-    ids=['both groups', 'neither group'],
+    ids=[
+        'no mode',
+        'a mode the type does not have',
+        "another mode's secret",
+        "another mode's plain field",
+        "its mode's required secret missing",
+        "its mode's required plain field missing",
+        "a mode's field by its short name",
+    ],
 )
-async def test_a_connection_its_placements_could_never_write_is_refused_in_the_form(
-    keyring, monkeypatch, fields, secrets, field, said
+async def test_a_connection_that_does_not_hold_what_its_mode_says_is_refused_in_the_form(
+    keyring, monkeypatch, fields, secrets, said
 ):
-    """A connection holding none, or two, of its type's oneOf groups is refused as saved."""
+    """A save states its mode, holds every field the mode requires and no field of another mode; nothing is written."""
     _serve_arangoish(monkeypatch)
 
     with pytest.raises(TaskError) as refused:
         await _call(_conn(), 'create', **_create_args(type='arangoish', fields=fields, secretFields=secrets))
-    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+    assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
     assert said in str(refused.value)
     _no_secret(str(refused.value))
     assert keyring.created == []
 
 
 @pytest.mark.asyncio
-async def test_a_connection_holding_one_way_in_is_kept_and_an_update_keeps_it_to_one(keyring, monkeypatch):
-    """A Basic user (its password empty or not) or a JWT is kept; an update that would hold both, or neither, is refused."""
+async def test_a_save_stating_no_mode_takes_the_selectors_default_mode(keyring, monkeypatch):
+    """The form shows the selector at its default, so a save that leaves the mode out is stored in it."""
+    _serve_arangoish(monkeypatch, default='basic')
+
+    await _call(
+        _conn(),
+        'create',
+        **_create_args(type='arangoish', fields={'url': ARANGO_URL, 'basic.user': 'root'}, secretFields={}),
+    )
+
+    assert keyring.created[0]['fields'] == BASIC
+
+
+@pytest.mark.asyncio
+async def test_a_connection_in_one_mode_is_kept_and_an_update_keeps_it_to_its_mode(keyring, monkeypatch):
+    """A Basic user (its password empty or not) or a JWT is kept; an update adding another mode's field, or dropping its own, is refused."""
     _serve_arangoish(monkeypatch)
     conn = _conn()
 
-    # Each way in alone is kept: a user with no password (python-arango's empty one), a user and password, a JWT
+    # Each mode alone is kept: a user with no password (python-arango's empty one), a user and password, a JWT
     ways = (
-        ({'url': ARANGO_URL, 'user': 'root'}, {}),
-        ({'url': ARANGO_URL, 'user': 'root'}, {'password': PASSWORD}),
-        ({'url': ARANGO_URL}, {'token': APIKEY}),
+        (BASIC, {}),
+        (BASIC, {'basic.password': PASSWORD}),
+        (JWT, {'jwt.token': APIKEY}),
     )
     for fields, secrets in ways:
         await _call(conn, 'create', **_create_args(type='arangoish', fields=fields, secretFields=secrets))
-    assert [row['fields'] for row in keyring.created] == [
-        {'url': ARANGO_URL, 'user': 'root'},
-        {'url': ARANGO_URL, 'user': 'root'},
-        {'url': ARANGO_URL},
-    ]
-    # And each one's sealed secrets are the ones it was created with, the JWT's token included
+    assert [row['fields'] for row in keyring.created] == [BASIC, BASIC, JWT]
+    # And each one's sealed secrets are the ones it was created with, under their paths
     assert [secret_fields(keyring.secrets[f'new-{index}']) for index in (1, 2, 3)] == [
         secrets for _fields, secrets in ways
     ]
 
-    # A token beside the user it keeps: both groups. Its fields without the user, the password it
-    # keeps (read by name only): neither. The key comes with each, as a changed field needs it
-    for arguments, field, said in (
+    # A token beside the user it keeps: a field of another mode. Its fields without the user, the password it
+    # keeps (read by name only): its mode's required field missing. The key comes with each, as a changed field
+    # needs it
+    for arguments, said in (
         (
-            {'secretFields': {'token': ROTATED}, 'destination': {'url': ARANGO_URL}},
-            'fields',
-            'holds user and token together',
+            {'secretFields': {'jwt.token': ROTATED}, 'destination': {'url': ARANGO_URL, 'basic.user': 'root'}},
+            'holds jwt.token, a field of the jwt credential mode: its own is basic',
         ),
         (
-            {'fields': {'url': ARANGO_URL}, 'secretFields': {'password': ROTATED}, 'destination': {'url': ARANGO_URL}},
-            'fields',
-            'holds none of user or token',
+            {
+                'fields': {'url': ARANGO_URL, 'credentialMode': 'basic'},
+                'secretFields': {'basic.password': ROTATED},
+                'destination': {'url': ARANGO_URL},
+            },
+            'needs basic.user in the basic credential mode',
         ),
     ):
         with pytest.raises(TaskError) as refused:
             await _call(conn, 'update', credentialId='new-2', **arguments)
-        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
         assert said in str(refused.value)
         _no_secret(str(refused.value))
     assert keyring.updated == []
 
-    # Moving from the user to a JWT in one update, the user's field and the secrets replaced together, is kept
+    # Moving from the user to a JWT in one update, the mode, its fields and the secrets replaced together, is kept:
+    # the password of the mode it leaves is not kept
     await _call(
         conn,
         'update',
         credentialId='new-2',
-        fields={'url': ARANGO_URL},
-        secretFields={'token': ROTATED},
+        fields=JWT,
+        secretFields={'jwt.token': ROTATED},
         destination={'url': ARANGO_URL},
     )
-    assert keyring.rows['new-2'].fields == {'url': ARANGO_URL}
-    assert secret_fields(keyring.secrets['new-2']) == {'token': ROTATED}
+    assert keyring.rows['new-2'].fields == JWT
+    assert secret_fields(keyring.secrets['new-2']) == {'jwt.token': ROTATED}
 
 
 @pytest.mark.asyncio
-async def test_a_oneof_group_is_held_as_the_grant_reads_it_a_blank_user_or_kept_token_holding_none(
+async def test_a_switch_to_a_mode_holding_no_secret_is_kept_when_it_removes_the_old_modes_key(keyring, monkeypatch):
+    """
+    From a JWT to a Basic user with no password: the new mode holds no secret, so none is given.
+
+    The token of the mode it leaves would be another mode's field, so the switch removes it; required only in the
+    jwt mode, it is not required of a connection in the basic one.
+    """
+    _serve_arangoish(monkeypatch)
+    conn = _conn()
+    await _call(conn, 'create', **_create_args(type='arangoish', fields=JWT, secretFields={'jwt.token': APIKEY}))
+
+    await _call(conn, 'update', credentialId='new-1', fields=BASIC, clearSecretFields=['jwt.token'])
+
+    assert keyring.rows['new-1'].fields == BASIC
+    assert secret_fields(keyring.secrets['new-1']) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_modes_field_is_held_as_the_grant_reads_it_a_blank_user_or_kept_token_holding_none(
     keyring, monkeypatch
 ):
-    """A placed user of spaces alone, or a kept token of spaces alone, is held by no group: the grant trims each to empty."""
+    """A placed user of spaces alone, or a kept token of spaces alone, is not held: the grant trims each to empty."""
     _serve_arangoish(monkeypatch)
     conn = _conn()
 
-    # Create: a user of spaces and no token holds neither group
+    # Create: a Basic user of spaces holds no user
     with pytest.raises(TaskError) as refused:
         await _call(
-            conn, 'create', **_create_args(type='arangoish', fields={'url': ARANGO_URL, 'user': '  '}, secretFields={})
+            conn, 'create', **_create_args(type='arangoish', fields={**BASIC, 'basic.user': '  '}, secretFields={})
         )
-    assert (refused.value.field, 'holds none of user or token' in str(refused.value)) == ('fields', True)
+    assert (refused.value.field, 'needs basic.user in the basic credential mode' in str(refused.value)) == (
+        'fields',
+        True,
+    )
     assert keyring.created == []
 
-    # A token connection is kept; one whose kept token is spaces alone (a row saved before R376)
-    # holds no group, so an update of its fields alone is refused; a nonblank user is kept
-    await _call(
-        conn, 'create', **_create_args(type='arangoish', fields={'url': ARANGO_URL}, secretFields={'token': APIKEY})
-    )
-    await _call(
-        conn, 'create', **_create_args(type='arangoish', fields={'url': ARANGO_URL, 'user': 'root'}, secretFields={})
-    )
-    keyring.secrets['new-1'] = json.dumps({'token': '   '})
-    for row_id, fields in (('new-1', {'url': ARANGO_URL}), ('new-2', {'url': ARANGO_URL, 'user': ' \t'})):
+    # A token connection is kept; one whose kept token is spaces alone (a row saved before R376) holds none, so an
+    # update of its fields alone is refused; a nonblank user is kept
+    await _call(conn, 'create', **_create_args(type='arangoish', fields=JWT, secretFields={'jwt.token': APIKEY}))
+    await _call(conn, 'create', **_create_args(type='arangoish', fields=BASIC, secretFields={}))
+    keyring.secrets['new-1'] = json.dumps({'jwt.token': '   '})
+    for row_id, fields, said in (
+        ('new-1', JWT, 'needs jwt.token in the jwt credential mode'),
+        ('new-2', {**BASIC, 'basic.user': ' \t'}, 'needs basic.user in the basic credential mode'),
+    ):
         with pytest.raises(TaskError) as refused:
             await _call(conn, 'update', credentialId=row_id, fields=fields)
-        assert (refused.value.field, 'holds none of user or token' in str(refused.value)) == ('fields', True)
+        assert (refused.value.field, said in str(refused.value)) == ('fields', True)
     assert keyring.updated == []
 
-    # A kept nonblank token still holds its group
-    keyring.secrets['new-1'] = json.dumps({'token': APIKEY})
-    await _call(conn, 'update', credentialId='new-1', fields={'url': ARANGO_URL})
+    # A kept nonblank token still holds its mode's field
+    keyring.secrets['new-1'] = json.dumps({'jwt.token': APIKEY})
+    await _call(conn, 'update', credentialId='new-1', fields=JWT)
     assert [call['row_id'] for call in keyring.updated] == ['new-1']
+
+
+#: A type whose modes declare defaults of their own: the eu mode's region, and the mode the form shows first.
+REGION_MODES = 'regionmodes'
+
+
+def _serve_region_modes(monkeypatch) -> None:
+    from ....credentials.types_fixture import field, mode_field, moded
+
+    schema = moded(
+        [field('url')],
+        {
+            'eu': [mode_field('eu', 'region', default='eu-west'), mode_field('eu', 'apikey', required=True)],
+            'us': [mode_field('us', 'apikey', required=True), mode_field('us', 'mayWrite', 'boolean', default=True)],
+        },
+        default='eu',
+    )
+    _serve_types(monkeypatch, {REGION_MODES: {**schema, 'type': REGION_MODES}})
+
+
+@pytest.mark.asyncio
+async def test_a_save_stores_the_defaults_of_its_own_mode_alone(keyring, monkeypatch):
+    """The form fills its own mode's fields at their defaults; another mode's default is never stored."""
+    _serve_region_modes(monkeypatch)
+    conn = _conn()
+    url = 'https://api.region.example'
+
+    await _call(
+        conn,
+        'create',
+        **_create_args(
+            type=REGION_MODES, fields={'url': url, 'credentialMode': 'us'}, secretFields={'us.apikey': APIKEY}
+        ),
+    )
+    await _call(
+        conn,
+        'create',
+        **_create_args(type=REGION_MODES, fields={'url': url}, secretFields={'eu.apikey': APIKEY}),
+    )
+
+    # The us mode's switch is filled (a create fills a switch), the eu region is not
+    assert keyring.created[0]['fields'] == {'url': url, 'credentialMode': 'us', 'us.mayWrite': True}
+    # No mode stated: the selector's default, and that mode's region
+    assert keyring.created[1]['fields'] == {'url': url, 'credentialMode': 'eu', 'eu.region': 'eu-west'}
+
+
+@pytest.mark.asyncio
+async def test_an_update_switching_mode_stores_the_new_modes_defaults_and_none_of_the_old(keyring, monkeypatch):
+    _serve_region_modes(monkeypatch)
+    conn = _conn()
+    url = 'https://api.region.example'
+    await _call(
+        conn, 'create', **_create_args(type=REGION_MODES, fields={'url': url}, secretFields={'eu.apikey': APIKEY})
+    )
+
+    switched = {'url': url, 'credentialMode': 'us'}
+    await _call(
+        conn,
+        'update',
+        credentialId='new-1',
+        fields=switched,
+        secretFields={'us.apikey': ROTATED},
+        destination={'url': url},
+    )
+
+    # A replacement update leaves a switch it omits off; the eu region goes with its mode
+    assert keyring.rows['new-1'].fields == switched
+    assert secret_fields(keyring.secrets['new-1']) == {'us.apikey': ROTATED}
 
 
 @pytest.mark.asyncio
@@ -2940,9 +3105,7 @@ _GRANT = json.dumps({'access_token': 'at-1', 'refresh_token': 'rt-1', 'token_typ
 
 def _serve_sign_in(keyring, monkeypatch, row_id: str, provider: str, status: str) -> None:
     """Serve :data:`_SIGN_IN_TYPES`, and make the row one of ``provider`` with no plain fields, at ``status``."""
-    table = CredentialTypes.from_mapping(_SIGN_IN_TYPES, strict=True)
-    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: _SIGN_IN_TYPES)
-    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    _serve_types(monkeypatch, _SIGN_IN_TYPES)
     keyring.rows[row_id] = dataclasses.replace(keyring.rows[row_id], provider=provider, fields={}, status=status)
 
 
@@ -3073,6 +3236,204 @@ async def test_an_enable_whose_grant_does_not_open_is_still_told_audited_and_rea
     )
 
 
+# ==== A sign-in is a credential mode: googleish signs in (user) or holds a service account's key ====
+
+#: The modes' plain fields, as a googleish connection in each holds them
+_USER_MODE = {'credentialMode': 'user'}
+_SA_MODE = {'credentialMode': 'serviceAccount'}
+
+#: A service account's key (a fixture)
+_SA_KEY = '{"type": "service_account", "private_key": "sa-THIS-IS-SECRET"}'  # gitleaks:allow (a fixture)
+
+
+def _serve_moded_sign_in(
+    keyring, monkeypatch, row_id: str, fields: Dict[str, Any], status: str, held=None, default=None
+) -> None:
+    """
+    Serve googleish, and make the row one of it holding ``fields`` at ``status``, its secret ``held`` when given.
+
+    ``default`` is the mode its selector defaults to; None declares none.
+    """
+    from ....credentials.types_fixture import googleish
+
+    _serve_types(monkeypatch, {'googleish': {**googleish(default=default), 'type': 'googleish'}})
+    keyring.rows[row_id] = dataclasses.replace(
+        keyring.rows[row_id], provider='googleish', fields=dict(fields), status=status
+    )
+    if held is not None:
+        keyring.secrets[row_id] = json.dumps(held)
+
+
+@pytest.mark.asyncio
+async def test_a_grant_given_in_its_user_mode_signs_a_signed_out_connection_in_in_the_same_write(keyring, monkeypatch):
+    signed_out = json.dumps({**json.loads(_GRANT), 'signedOut': True})
+    _serve_moded_sign_in(keyring, monkeypatch, 'own-google', _USER_MODE, 'auth_required', {'user.grant': signed_out})
+
+    body = await _call(_conn(), 'update', credentialId='own-google', secretFields={'user.grant': _GRANT})
+
+    [updated] = keyring.updated
+    assert updated.get('status') == 'active' and body['status'] == 'active'
+    assert secret_fields(keyring.secrets['own-google']) == {'user.grant': _GRANT}
+
+
+@pytest.mark.asyncio
+async def test_a_signed_out_user_mode_connection_is_not_made_active_by_status_alone(keyring, monkeypatch):
+    _serve_moded_sign_in(keyring, monkeypatch, 'own-google', _USER_MODE, 'auth_required', {})
+
+    refused = await _answer(_conn(), 'update', credentialId='own-google', status='active')
+
+    assert refused == {'refused': 'TaskError', 'field': 'status'}
+    assert keyring.updated == [] and keyring.rows['own-google'].status == 'auth_required'
+    # The grant under its short name is no field of the type: the row keeps it under its mode's path
+    with pytest.raises(TaskError, match='secretFields names grant'):
+        await _call(_conn(), 'update', credentialId='own-google', secretFields={'grant': _GRANT})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'grant, after',
+    [
+        (json.dumps({**json.loads(_GRANT), 'signedOut': True}), 'auth_required'),
+        (None, 'auth_required'),
+        (_GRANT, 'active'),
+    ],
+    ids=['signed out', 'no grant', 'signed in'],
+)
+async def test_a_user_mode_connection_enabled_again_keeps_needing_a_sign_in(keyring, monkeypatch, grant, after):
+    """The enable reads the grant where its mode keeps it, ``user.grant``."""
+    held = {'user.grant': grant} if grant is not None else {}
+    _serve_moded_sign_in(keyring, monkeypatch, 'own-google', _USER_MODE, 'disabled', held)
+
+    body = await _call(_conn(), 'update', credentialId='own-google', status='active')
+
+    assert keyring.updated[-1].get('status') == after and body['status'] == after
+
+
+@pytest.mark.asyncio
+async def test_a_service_account_connection_of_a_sign_in_type_is_never_marked_signed_out_by_an_enable(
+    keyring, monkeypatch
+):
+    """Its mode holds no grant: enabled, it is active, and no grant is looked for."""
+    from ai.credentials import signin
+
+    monkeypatch.setattr(signin, 'mark_if_signed_out', lambda *args: pytest.fail('a service account is no sign-in'))
+    held = {'serviceAccount.serviceAccountKey': _SA_KEY}
+    _serve_moded_sign_in(keyring, monkeypatch, 'own-google', _SA_MODE, 'disabled', held)
+
+    body = await _call(_conn(), 'update', credentialId='own-google', status='active')
+
+    assert body['status'] == 'active' and keyring.rows['own-google'].status == 'active'
+
+
+@pytest.mark.asyncio
+async def test_a_new_service_account_key_leaves_a_service_account_connections_status_alone(keyring, monkeypatch):
+    """Only a grant signs a connection in: a rotated key of the other mode changes nothing of its status."""
+    held = {'serviceAccount.serviceAccountKey': _SA_KEY}
+    _serve_moded_sign_in(keyring, monkeypatch, 'own-google', _SA_MODE, 'active', held)
+    rotated = _SA_KEY.replace('sa-THIS', 'sa-ROTATED')
+
+    await _call(
+        _conn(),
+        'update',
+        credentialId='own-google',
+        secretFields={'serviceAccount.serviceAccountKey': rotated},
+    )
+
+    [updated] = keyring.updated
+    assert updated.get('status') is None
+    assert secret_fields(keyring.secrets['own-google']) == {'serviceAccount.serviceAccountKey': rotated}
+
+
+@pytest.mark.asyncio
+async def test_a_signed_out_sign_in_switched_to_a_service_account_with_its_key_is_no_longer_waiting_for_a_sign_in(
+    keyring, monkeypatch
+):
+    """
+    A connection needing a new sign-in is moved, whole, to a service account: it holds no grant to sign in with.
+
+    Its status was the sign-in's; left at ``auth_required``, every run on it is refused as needing a sign-in that
+    its mode can never take.
+    """
+    _serve_moded_sign_in(keyring, monkeypatch, 'own-google', _USER_MODE, 'auth_required', {})
+
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId='own-google',
+        fields=_SA_MODE,
+        secretFields={'serviceAccount.serviceAccountKey': _SA_KEY},
+    )
+
+    assert keyring.rows['own-google'].fields == _SA_MODE
+    assert secret_fields(keyring.secrets['own-google']) == {'serviceAccount.serviceAccountKey': _SA_KEY}
+    assert body['status'] == 'active'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fields', [{}, _USER_MODE], ids=['mode left to its default', 'mode stated'])
+async def test_a_signed_out_sign_in_saved_in_its_default_mode_with_the_other_modes_key_cleared_still_needs_a_sign_in(
+    keyring, monkeypatch, fields
+):
+    """
+    Fields that state no mode are the selector's default one, as the save stores them: ``user`` here.
+
+    The connection stays a sign-in holding its signed-out grant, so it still waits for a sign-in, as when the
+    fields state ``user``; clearing the service account's key, which it never held, signs nothing in.
+    """
+    signed_out = json.dumps({**json.loads(_GRANT), 'signedOut': True})
+    held = {'user.grant': signed_out}
+    _serve_moded_sign_in(keyring, monkeypatch, 'own-google', _USER_MODE, 'auth_required', held, default='user')
+
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId='own-google',
+        fields=fields,
+        clearSecretFields=['serviceAccount.serviceAccountKey'],
+    )
+
+    [updated] = keyring.updated
+    assert updated.get('status') is None
+    assert (keyring.rows['own-google'].status, body['status']) == ('auth_required', 'auth_required')
+    assert keyring.rows['own-google'].fields == _USER_MODE
+    assert secret_fields(keyring.secrets['own-google']) == held
+
+
+def test_the_credential_mode_decides_no_place_a_key_goes_so_only_a_real_sending_field_needs_a_destination(
+    monkeypatch,
+):
+    """
+    The mode says which fields a connection holds, never where its key goes.
+
+    A type whose one plain field is its mode has no key guard, so a key (a sign-in's grant) needs no destination;
+    one with a ``url`` beside its modes keeps it, and its modes' own plain fields, as its sending fields.
+    """
+    from ....credentials.types_fixture import arangoish, googleish
+
+    _serve_types(
+        monkeypatch,
+        {'googleish': {**googleish(), 'type': 'googleish'}, 'arangoish': {**arangoish(), 'type': 'arangoish'}},
+    )
+
+    assert sending_fields(cmd_credentials.credential_types().get('googleish')) == frozenset()
+    assert cmd_credentials._key_guard('googleish', {}) is None
+    guard = cmd_credentials._key_guard('arangoish', {})
+    assert guard is not None and guard.sending == ('url', 'basic.user')
+
+
+@pytest.mark.asyncio
+async def test_a_destination_naming_the_credential_mode_is_refused_as_naming_no_sending_field(keyring, monkeypatch):
+    _serve_arangoish(monkeypatch)
+    conn = _conn()
+    await _call(conn, 'create', **_create_args(type='arangoish', fields=JWT, secretFields={'jwt.token': APIKEY}))
+
+    with pytest.raises(TaskError) as refused:
+        await _call(conn, 'update', credentialId='new-1', secretFields={'jwt.token': ROTATED}, destination={**JWT})
+
+    assert (refused.value.field, 'destination names credentialMode' in str(refused.value)) == ('destination', True)
+    assert keyring.updated == []
+
+
 @pytest.mark.asyncio
 async def test_a_disabled_teams_connection_is_enabled_by_its_admin_and_shown_to_a_member_with_its_level(keyring):
     """A member sees it disabled, whose it is and that it is not theirs to change; their enable is refused, the
@@ -3128,7 +3489,7 @@ async def test_update_changes_what_a_connection_allows_and_keeps_its_fields(keyr
 @pytest.mark.asyncio
 async def test_update_replaces_the_whole_map(keyring):
     """A setting the map given leaves out allows nothing after the update: the map is never merged with the held one."""
-    keyring.add('own-gemini', ORG, 'user', USER, provider='gemini')
+    keyring.add('own-gemini', ORG, 'user', USER, provider='google')
     held = {'model': '*', 'maxTokens': {'min': 1, 'max': 8192}}
     keyring.rows['own-gemini'] = dataclasses.replace(keyring.rows['own-gemini'], scopes=held)
 
@@ -3752,6 +4113,68 @@ async def test_where_a_key_goes_is_each_sending_field_as_the_row_holds_it(keyrin
     )
 
     assert body['sendingTo'] == where
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'kind, held, secret',
+    [
+        (
+            'mcp',
+            {'credentialMode': 'streamableHttp', 'streamableHttp.url': 'https://mcp.example.com/mcp'},
+            'streamableHttp.bearer',
+        ),
+        ('pinecone', {'credentialMode': 'serverlessAws', 'serverlessAws.region': 'us-west-2'}, 'apikey'),
+    ],
+    ids=['an MCP HTTP connection', 'a Pinecone connection on AWS'],
+)
+async def test_where_a_key_goes_is_its_own_credential_modes_places_alone(keyring, monkeypatch, kind, held, secret):
+    # Another mode's field is no place this connection sends its key, its default neither: an MCP HTTP connection
+    # names no stdio.commandLine, a Pinecone one on AWS no Azure or Google Cloud region and no pod environment
+    _all_fixture_types(monkeypatch)
+    _held(keyring, 'own-moded', kind, held)
+    keyring.secrets['own-moded'] = json.dumps({secret: APIKEY})
+    where = {name: value for name, value in held.items() if name != 'credentialMode'}
+
+    body = await _call(_conn(), 'update', credentialId='own-moded', secretFields={secret: ROTATED}, destination=where)
+
+    assert body['sendingTo'] == where
+
+
+#: A Pinecone connection on Google Cloud at its default region, and the same moved to Azure at its own default.
+_PINECONE_GCP = {'credentialMode': 'serverlessGcp', 'serverlessGcp.region': 'us-central1'}
+_PINECONE_AZURE = {'credentialMode': 'serverlessAzure', 'serverlessAzure.region': 'eastus2'}
+
+
+@pytest.mark.asyncio
+async def test_a_change_of_credential_mode_from_one_default_to_another_needs_the_key_again(keyring, monkeypatch):
+    # The old row is read in its old mode, the new fields in the new: Google Cloud's region is no longer where the
+    # key goes and Azure's now is, defaults or not
+    _all_fixture_types(monkeypatch)
+    _held(keyring, 'own-pc', 'pinecone', _PINECONE_GCP)
+
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own-pc', fields=_PINECONE_AZURE)
+
+    assert refused.value.wire_fields() == {
+        'field': 'fields.serverlessAzure.region',
+        'fields': ['fields.serverlessAzure.region', 'fields.serverlessGcp.region'],
+        'requires': 'secretFields',
+    }
+    assert keyring.updated == [] and keyring.rows['own-pc'].fields == _PINECONE_GCP
+
+    # The same mode at the same region moves nothing; the move with the key entered again is kept
+    await _call(_conn(), 'update', credentialId='own-pc', fields=_PINECONE_GCP)
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId='own-pc',
+        fields=_PINECONE_AZURE,
+        secretFields={'apikey': ROTATED},
+        destination={'serverlessAzure.region': 'eastus2'},
+    )
+    assert keyring.rows['own-pc'].fields == _PINECONE_AZURE
+    assert body['sendingTo'] == {'serverlessAzure.region': 'eastus2'}
 
 
 @pytest.mark.asyncio
@@ -4992,25 +5415,26 @@ def _another_save_lands_first(keyring, monkeypatch, row_id, fields=None, secret=
 
 
 @pytest.mark.asyncio
-async def test_a_save_that_would_leave_no_oneof_group_after_another_save_is_refused_inside_the_write(
+async def test_a_save_that_would_leave_its_mode_without_its_field_after_another_save_is_refused_inside_the_write(
     keyring, monkeypatch
 ):
-    """The group check, made on the row as read, is made again on the row the write would keep."""
+    """The mode check, made on the row as read, is made again on the row the write would keep."""
     _serve_arangoish(monkeypatch)
     conn = _conn()
-    await _call(
-        conn, 'create', **_create_args(type='arangoish', fields={'url': ARANGO_URL}, secretFields={'token': APIKEY})
-    )
+    await _call(conn, 'create', **_create_args(type='arangoish', fields=JWT, secretFields={'jwt.token': APIKEY}))
     (created,) = keyring.created
     row_id = created.get('id') or 'new-1'
 
     # This save keeps the token it read; another save takes the token away before this one writes
     _another_save_lands_first(keyring, monkeypatch, row_id, secret={})
     with pytest.raises(TaskError) as refused:
-        await _call(conn, 'update', credentialId=row_id, fields={'url': ARANGO_URL})
-    assert (refused.value.field, 'holds none of user or token' in str(refused.value)) == ('fields', True)
+        await _call(conn, 'update', credentialId=row_id, fields=JWT)
+    assert (refused.value.field, 'needs jwt.token in the jwt credential mode' in str(refused.value)) == (
+        'fields',
+        True,
+    )
     # Nothing written: the row is what the other save left
-    assert keyring.rows[row_id].fields == {'url': ARANGO_URL} and secret_fields(keyring.secrets[row_id]) == {}
+    assert keyring.rows[row_id].fields == JWT and secret_fields(keyring.secrets[row_id]) == {}
 
 
 @pytest.mark.asyncio
@@ -5082,18 +5506,23 @@ def test_the_check_inside_the_write_refuses_a_certificate_and_key_that_do_not_lo
 
 
 def test_the_check_inside_the_write_counts_a_kept_secret_of_spaces_alone_as_none(monkeypatch):
-    """A legacy row's kept token of spaces is no token, as the check before the write counts it: one group held."""
+    """A legacy row's kept token of spaces is no token, as the check before the write counts it: its mode alone held."""
     from types import SimpleNamespace
 
     _serve_arangoish(monkeypatch)
     ctype = cmd_credentials.credential_types().get('arangoish')
-    row = SimpleNamespace(fields={'url': ARANGO_URL, 'user': 'root'}, scopes={}, origin='')
+    row = SimpleNamespace(fields=dict(BASIC), scopes={}, origin='')
 
-    # Saved unchanged: its user is its one group, and the kept token of spaces holds nothing
-    cmd_credentials._row_check('arangoish', ctype, None)(row, lambda: {'token': '   '})
-    # A real token beside the user is two groups, refused as before
-    with pytest.raises(TaskError):
-        cmd_credentials._row_check('arangoish', ctype, None)(row, lambda: {'token': 'tk-live-1'})
+    # Saved unchanged: a Basic user, and the kept token of spaces holds nothing
+    cmd_credentials._row_check('arangoish', ctype, None)(row, lambda: {'jwt.token': '   '})
+    # A real token beside the Basic user is another mode's field, refused as before
+    with pytest.raises(TaskError, match='holds jwt.token, a field of the jwt credential mode'):
+        cmd_credentials._row_check('arangoish', ctype, None)(row, lambda: {'jwt.token': 'tk-live-1'})
+    # The check reads the mode from the row the write would keep: one stating none is refused there too
+    with pytest.raises(TaskError, match='states no credential mode'):
+        cmd_credentials._row_check('arangoish', ctype, None)(
+            SimpleNamespace(fields={'url': ARANGO_URL}, scopes={}, origin=''), dict
+        )
 
 
 @pytest.mark.asyncio
@@ -5105,7 +5534,7 @@ async def test_a_keyring_that_cannot_take_the_row_check_keeps_the_check_made_bef
     await _call(
         conn,
         'create',
-        **_create_args(type='arangoish', fields={'url': 'https://s.example.com', 'user': 'root'}, secretFields={}),
+        **_create_args(type='arangoish', fields={**BASIC, 'url': 'https://s.example.com'}, secretFields={}),
     )
     (created,) = keyring.created
     row_id = created.get('id') or 'new-1'
@@ -5138,7 +5567,7 @@ async def test_a_keyring_that_cannot_take_the_row_check_keeps_the_check_made_bef
         )
 
     monkeypatch.setattr(keyring, 'update', earlier_release)
-    moved = {'url': 'https://s2.example.com', 'user': 'root'}
+    moved = {**BASIC, 'url': 'https://s2.example.com'}
     await _call(conn, 'update', credentialId=row_id, fields=moved)
     assert asked == [row_id] and keyring.rows[row_id].fields == moved
 
@@ -5794,8 +6223,8 @@ async def test_format_url_special_schemes_and_multi_endpoints(keyring, monkeypat
             type='falkordb',
             scope='user',
             name='falkor-bad',
-            fields={},
-            secretFields={'url': secret_bad},
+            fields={'credentialMode': 'url'},
+            secretFields={'url.url': secret_bad},
         )
     assert (bad_secret.value.code, bad_secret.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
     assert 'leaked-secret-user' not in str(bad_secret.value)
@@ -5808,8 +6237,8 @@ async def test_format_url_special_schemes_and_multi_endpoints(keyring, monkeypat
         type='opensearch',
         scope='user',
         name='os-schemeless',
-        fields={'url': 'search.example.com:9200', 'username': 'admin'},
-        secretFields={'password': APIKEY},
+        fields={'url': 'search.example.com:9200', 'credentialMode': 'basic', 'basic.username': 'admin'},
+        secretFields={'basic.password': APIKEY},
     )
     assert opensearch['status'] == 'active'
 
@@ -5820,7 +6249,7 @@ async def test_format_url_special_schemes_and_multi_endpoints(keyring, monkeypat
             type='opensearch',
             scope='user',
             name='os-bad-scheme',
-            fields={'url': 'ftp://search.example.com:9200', 'username': 'admin'},
-            secretFields={'password': APIKEY},
+            fields={'url': 'ftp://search.example.com:9200', 'credentialMode': 'basic', 'basic.username': 'admin'},
+            secretFields={'basic.password': APIKEY},
         )
     assert (bad_os.value.code, bad_os.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')

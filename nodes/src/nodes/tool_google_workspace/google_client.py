@@ -30,10 +30,11 @@ Every Google Workspace tool service (gmail, sheets, docs, calendar, drive)
 declares a :class:`GoogleService` profile and calls through these functions.
 This file owns everything that guards credentials and requests:
 
-- credential construction: a Google sign-in connection's access token
-  (``nodes.core.signin.SignIn``, kept fresh by the server and renewed by the
-  calling instance), or an (app) service's :class:`ServiceAccount`: the key of
-  its Google Cloud connection and the Google Workspace user it acts for;
+- credential construction: a Google connection's access token in its
+  ``user`` mode (``nodes.core.signin.SignIn``, kept fresh by the server and
+  renewed by the calling instance), or its :class:`ServiceAccount` in its
+  ``serviceAccount`` mode: the connection's key and the Google Workspace user
+  it acts for;
 - scope diagnostics (:func:`scope_report`), shared by ``check_connection`` and
   ``build_service`` so the two checks cannot drift;
 - request execution with exponential backoff on 429/5xx and on rate-limit
@@ -81,11 +82,12 @@ class GoogleService:
 
 
 class ServiceAccount(NamedTuple):
-    """An (app) service's credential: a service account's key, and the Google Workspace user it acts for.
+    """A service account connection's credential: its key, and the Google Workspace user it acts for.
 
-    ``key`` is the key file's JSON text. ``email`` is the user acted for through
-    the account's domain-wide delegation, '' to act as the service account
-    itself; Drive's sharing gate reads its domain as it reads a sign-in's email.
+    ``key`` is the key file's JSON text. ``email`` is the connection's Act as
+    user, acted for through the account's domain-wide delegation, '' to act as
+    the service account itself; Drive's sharing gate reads its domain as it
+    reads a sign-in's email.
     """
 
     key: str
@@ -270,9 +272,10 @@ def _signed_in_credentials(svc: GoogleService, signin: Any, scopes: list[str]) -
 def build_service(svc: GoogleService, credential: Any, scopes: list[str]) -> Any:
     """Build a discovery service for ``svc``, scoped to ``scopes``.
 
-    ``credential`` is a sign-in connection's ``SignIn`` (user credentials), or an
-    (app) service's :class:`ServiceAccount`, which acts for its user through
-    domain-wide delegation, or as the account itself when it names none.
+    ``credential`` is a user connection's ``SignIn`` (user credentials), or a
+    service account connection's :class:`ServiceAccount`, which acts for its
+    user through domain-wide delegation, or as the account itself when it names
+    none.
     """
     from googleapiclient.discovery import build
 

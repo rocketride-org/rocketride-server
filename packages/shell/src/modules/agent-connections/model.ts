@@ -35,13 +35,13 @@
 // =============================================================================
 
 import type { CredentialScopeChoice, CredentialScopes, CredentialScopeValue, CredentialTypeScope, ServiceProperty } from 'rocketride';
-import { deleteAtPath, dottedNames, flattenLeaves, getAtPath, isFlagged, isReachable, setAtPath } from '../../components/node-config/model';
-import type { IConfigTree } from '../../components/node-config/model';
+import { deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, isFlagged, isGroup, isReachable, isSelector, selectorBranches, setAtPath } from '../../components/node-config/model';
+import type { IConfigTree, ILeafEntry, ISelectorBranch } from '../../components/node-config/model';
 import { ALL, allows, isScopePattern, rangeOf, scopePatternProblem, textValueOk } from '../../components/node-config/scopes';
 import { SIGN_IN_ACCESSES } from '../../components/node-config/signIn';
 import type { SignInType } from '../../components/node-config/signIn';
 
-import { buildCreateInput, storedName } from './connectionForm';
+import { CREDENTIAL_MODE, buildCreateInput, modeSelectorOf, storedName } from './connectionForm';
 import type { ConnectionPaneRequest, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
 
 // =============================================================================
@@ -81,20 +81,71 @@ export interface IKeyAgainRefusal {
 /** Beside a disabled Test while a saved connection has unsaved edits: Test checks what is saved. */
 export const SAVE_BEFORE_TEST_HINT = 'Save your changes first: Test checks the saved connection.';
 
-/** The secret field a sign-in connection keeps its grant in. */
+/** The short name of the secret field a sign-in connection keeps its grant in (`grant`, or `user.grant` in a credential mode). */
 export const GRANT_FIELD = 'grant';
 
 /**
- * The sign-in a type holds: a sign-in type whose form has the `grant` field
- * of type `oauth2`, else null.
+ * The paths of a type's sign-in fields: each field of type `oauth2`, at the
+ * top level of a type without credential modes (`grant`), or in a mode
+ * (`user.grant`), as the server reads a sign-in.
+ *
+ * @param fields - The type's fields, or null when unknown.
+ * @returns The paths, in the fields' order.
+ */
+export function signInPaths(fields: readonly ServiceProperty[] | null | undefined): string[] {
+	return flattenLeaves(fields ? [...fields] : undefined)
+		.filter((entry) => entry.property.type === 'oauth2')
+		.map((entry) => entry.path);
+}
+
+/**
+ * The sign-in a type holds: a sign-in type with a field of type `oauth2`,
+ * at its top level or in one of its credential modes, else null.
  *
  * @param type - The connection's type.
  * @returns The sign-in type, or null.
  */
 export function signInTypeOf(type: IConnectionType): SignInType | null {
 	if (!(type.type in SIGN_IN_ACCESSES)) return null;
-	const grantField = flattenLeaves(type.fields ?? []).some((entry) => entry.path === GRANT_FIELD && entry.property.type === 'oauth2');
-	return grantField ? (type.type as SignInType) : null;
+	return signInPaths(type.fields).length > 0 ? (type.type as SignInType) : null;
+}
+
+/**
+ * The sign-in field a form's values sign in with: the `oauth2` field of the
+ * credential mode chosen (`user.grant`), or the top-level one of a type
+ * without modes; null when the mode chosen holds none (a service account's
+ * key, an API key).
+ *
+ * @param fields - The type's fields, or null when unknown.
+ * @param config - The values now (which mode is chosen; none chosen is the mode's default).
+ * @returns The field's path, or null.
+ */
+export function signInPathOf(fields: readonly ServiceProperty[] | null | undefined, config: IConfigTree): string | null {
+	const leaves = flattenLeaves(fields ? [...fields] : undefined);
+	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
+	const dotted = dottedNames(fields ? [...fields] : undefined);
+	return leaves.find((entry) => entry.property.type === 'oauth2' && isReachable(config, entry, byPath, dotted))?.path ?? null;
+}
+
+/**
+ * A type's fields without some of them, at any depth: a group's and every
+ * selector branch's fields too (the sign-in fields, which the sign-in
+ * control fills, never an input of the form).
+ *
+ * @param fields - The type's fields.
+ * @param paths - The paths to leave out.
+ * @returns Copies of the groups and selectors that held one, every other field as it is.
+ */
+export function withoutFields(fields: readonly ServiceProperty[], paths: readonly string[]): ServiceProperty[] {
+	if (paths.length === 0) return [...fields];
+	return fields
+		.filter((field) => !(typeof field.path === 'string' && paths.includes(field.path)))
+		.map((field) => {
+			if (isGroup(field)) return { ...field, properties: withoutFields(field.properties as ServiceProperty[], paths) };
+			if (!isSelector(field)) return field;
+			const branches = selectorBranches(field).map(([value, branch]): [string, ISelectorBranch] => [value, Array.isArray(branch?.properties) ? { ...branch, properties: withoutFields(branch.properties, paths) } : branch]);
+			return { ...field, enum: Object.fromEntries(branches) };
+		});
 }
 
 /**
@@ -296,25 +347,33 @@ export function providedForLabel(level: LevelRef, ctx: IAgentConnectionsContext)
 export const ONLY_YOURS = 'Only you can use it.';
 
 /**
- * The fields a person must give to add a connection of a type, by path:
- * each required one with no declared default, and the type's first secret
- * field (its key, even when a server may take none). The others (a CA
- * certificate, a read-only login, a port with its default) are rarely
- * changed.
+ * The fields a person must give to add a connection of a type, by path, on
+ * the credential mode chosen: the mode's selector (`credentialMode`), each
+ * required field with no declared default, and the first secret field (its
+ * key, even when a server may take none). A field of a mode not chosen is
+ * none of them. The others (a CA certificate, a read-only login, a port with
+ * its default) are rarely changed.
  *
  * @param fields - The type's fields, as the form draws them.
+ * @param config - The values now (which mode is chosen); none: each selector at its default.
  * @returns The paths.
  */
-export function keyFieldPaths(fields: readonly ServiceProperty[] | null | undefined): Set<string> {
-	const leaves = flattenLeaves(fields ? [...fields] : undefined);
-	const key = leaves.find(({ property }) => isFlagged(property, 'secret'));
-	return new Set(leaves.filter((leaf) => leaf === key || (isFlagged(leaf.property, 'required') && leaf.property.default === undefined)).map(({ path }) => path));
+export function keyFieldPaths(fields: readonly ServiceProperty[] | null | undefined, config: IConfigTree = {}): Set<string> {
+	const all = fields ? [...fields] : undefined;
+	const leaves = flattenLeaves(all);
+	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
+	const dotted = dottedNames(all);
+	const reachable = leaves.filter((leaf) => isReachable(config, leaf, byPath, dotted));
+	const key = reachable.find(({ property }) => isFlagged(property, 'secret'));
+	const asked = (leaf: (typeof leaves)[number]): boolean => leaf === key || (leaf.path === CREDENTIAL_MODE && isSelector(leaf.property)) || (isFlagged(leaf.property, 'required') && leaf.property.default === undefined);
+	return new Set(reachable.filter(asked).map(({ path }) => path));
 }
 
 /**
- * A type's fields with the `advanced` flag taken off, at any depth: the fields
- * an add opened from a need draws under its own "More options", where the
- * form's second "More options" would hide them again.
+ * A type's fields with the `advanced` flag taken off, at any depth (a
+ * group's fields and every credential mode's): the fields an add opened from
+ * a need draws under its own "More options", where the form's second "More
+ * options" would hide them again.
  *
  * @param fields - The type's fields, as the form draws them.
  * @returns Copies, every other member kept.
@@ -324,7 +383,35 @@ export function notAdvanced(fields: readonly ServiceProperty[]): ServiceProperty
 		const copy: Record<string, unknown> = { ...field };
 		delete copy.advanced;
 		if (Array.isArray(copy.properties)) copy.properties = notAdvanced(copy.properties as ServiceProperty[]);
+		if (isSelector(field)) copy.enum = Object.fromEntries(selectorBranches(field).map(([value, branch]): [string, ISelectorBranch] => [value, Array.isArray(branch?.properties) ? { ...branch, properties: notAdvanced(branch.properties) } : branch]));
 		return copy as ServiceProperty;
+	});
+}
+
+/**
+ * A type's fields with the fields of the credential mode chosen moved out of
+ * its selector, each at its own path (`app.privateKey`), in the selector's
+ * place: what the pane's "More options" draws while the selector itself is
+ * drawn above it (a form draws a selector's fields only under the selector).
+ * The selector stays after them, its other modes' fields kept, so the form
+ * knows a value the draft still holds for a mode not chosen (typed before the
+ * mode was switched) and neither draws it nor calls it an unknown setting.
+ * Every other field as it is.
+ *
+ * @param fields - The type's fields.
+ * @param config - The values now (which mode is chosen; none chosen is the selector's default).
+ * @returns The fields.
+ */
+export function chosenModeInline(fields: readonly ServiceProperty[], config: IConfigTree): ServiceProperty[] {
+	const dotted = dottedNames([...fields]);
+	return fields.flatMap((field) => {
+		if (field.path !== CREDENTIAL_MODE || !isSelector(field)) return [field];
+		const chosen = effectiveValue(config, field, dotted);
+		const branches = selectorBranches(field);
+		const inline = branches.find(([value]) => value === chosen)?.[1]?.properties ?? [];
+		// The selector without the chosen mode's fields (drawn inline above), every other mode's kept
+		const rest = Object.fromEntries(branches.map(([value, branch]): [string, ISelectorBranch] => [value, value === chosen && branch ? { ...branch, properties: [] } : branch]));
+		return [...inline, { ...field, enum: rest } as ServiceProperty];
 	});
 }
 
@@ -977,12 +1064,29 @@ function isBlank(value: unknown): boolean {
 }
 
 /**
+ * Whether a field counts in the credential mode a set of fields states, as the
+ * server reads where a key goes (`credential_types.in_mode`): one every mode
+ * shares, or the stated mode's own. A field of another mode is no place the
+ * key goes, whatever it holds or declares; fields that state no mode hold only
+ * the shared ones.
+ *
+ * @param leaf - The field, or undefined when the type does not list it (then it counts).
+ * @param values - The fields, by path: the mode they state among them.
+ * @returns True when it counts.
+ */
+function inStatedMode(leaf: ILeafEntry | undefined, values: Record<string, unknown>): boolean {
+	const owner = leaf?.under.find(([selector]) => selector === CREDENTIAL_MODE)?.[1];
+	return owner === undefined || owner === values[CREDENTIAL_MODE];
+}
+
+/**
  * Where a connection with these fields sends its key, as the server's
  * `sendingTo` reports it and its `destination` takes it: each sending field's
- * value, a blank read as its declared default, one still blank left out. The
- * values go as the form holds them: the server normalizes a stated value as
- * it normalizes the fields an update writes, and keeps one stated exactly as
- * the connection holds it.
+ * value, a blank read as its declared default, one still blank left out, and
+ * one of a credential mode other than the one the fields state left out, its
+ * default too ({@link inStatedMode}). The values go as the form holds them:
+ * the server normalizes a stated value as it normalizes the fields an update
+ * writes, and keeps one stated exactly as the connection holds it.
  *
  * @param values - The fields: those the update writes, else those the connection holds.
  * @param fields - The type's fields (their defaults), or null when unknown.
@@ -990,10 +1094,11 @@ function isBlank(value: unknown): boolean {
  * @returns `{field: value}`.
  */
 export function sendingDestination(values: Record<string, unknown>, fields: ServiceProperty[] | null, sending: readonly string[]): Record<string, unknown> {
-	const defaults = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, entry.property.default]));
+	const leaves = new Map(flattenLeaves(fields ?? []).map((entry) => [entry.path, entry]));
 	const destination: Record<string, unknown> = {};
 	for (const name of new Set(sending)) {
-		const value = isBlank(values[name]) ? defaults.get(name) : values[name];
+		if (!inStatedMode(leaves.get(name), values)) continue;
+		const value = isBlank(values[name]) ? leaves.get(name)?.property.default : values[name];
 		if (!isBlank(value)) destination[name] = value;
 	}
 	return destination;
@@ -1092,9 +1197,12 @@ function keptText(property: ServiceProperty | undefined, value: unknown): unknow
  * between what the connection holds and what the form would save. As the
  * server compares them: per field, and a value missing, null or blank is the
  * field's declared default, so a default the connection never stored changes
- * nothing. A text value is compared as the save keeps it ({@link keptText}):
- * spaces, tabs, CR and LF around it taken off, unless the field is a textarea
- * or declares `trim: false`. Which fields send is the server's
+ * nothing; a field of a credential mode other than the one each side states
+ * is none there, its default too ({@link inStatedMode}), so a move from one
+ * mode's default to another's moves where the key goes. A text value is
+ * compared as the save keeps it ({@link keptText}): spaces, tabs, CR and LF
+ * around it taken off, unless the field is a textarea or declares
+ * `trim: false`. Which fields send is the server's
  * (`IConnectionType.sendingFields`); none known, none change.
  *
  * @param connection - The connection as saved.
@@ -1108,11 +1216,13 @@ export function sendingChanges(connection: IConnection, fields: ServiceProperty[
 	if (!fields || sending.length === 0 || declaredSecrets(fields).length === 0) return [];
 	const input = buildCreateInput({ type: connection.type, level: connection.level, name: connection.name, properties: fields, config });
 	const leaves = flattenLeaves(fields);
+	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
 	const defaults = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
 	const properties = new Map(leaves.map((entry) => [entry.path, entry.property]));
 
-	/** A field's value as the server reads it: blank is the default, text as the save keeps it. */
+	/** A field's value as the server reads it: blank is the default, text as the save keeps it; of another mode, none. */
 	const value = (held: Record<string, unknown>, path: string): string => {
+		if (!inStatedMode(byPath.get(path), held)) return 'null';
 		const found = held[path];
 		return JSON.stringify(keptText(properties.get(path), (isBlank(found) ? defaults.get(path) : found) ?? null));
 	};
@@ -1136,6 +1246,55 @@ function reachableSecrets(fields: ServiceProperty[], config: IConfigTree): Array
 	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
 	const dotted = dottedNames(fields);
 	return leaves.filter((entry) => isFlagged(entry.property, 'secret') && isReachable(config, entry, byPath, dotted)).map((entry) => ({ path: entry.path, required: isFlagged(entry.property, 'required') }));
+}
+
+/**
+ * The held secret fields a save of another credential mode removes: those
+ * the connection holds that the mode chosen does not reach. The server
+ * refuses a connection holding a field of another mode, and takes the move
+ * when the update removes them by name (`clearSecretFields`); one the new
+ * mode shares, or holds under its own path, is never among them, so a key
+ * typed in the same save is never both given and removed. The mode chosen
+ * is the one the form shows (the selector's default when none is chosen), so
+ * a connection saved before credential modes, which states none, is saved
+ * with the shown mode's fields alone too. A plain field of the old mode
+ * needs nothing: the update's fields replace those held, and the form sends
+ * only the chosen mode's ({@link buildConnectionCreate}).
+ *
+ * @param connection - The connection as saved: the mode it states.
+ * @param fields - The type's fields, or null when unknown.
+ * @param config - The values now (which mode is chosen).
+ * @param held - The secret fields the form takes it to hold.
+ * @returns Their paths, in the fields' order; none while the mode is the one saved, or for a type without modes.
+ */
+export function leftModeSecrets(connection: Pick<IConnection, 'fields'>, fields: ServiceProperty[] | null, config: IConfigTree, held: readonly string[]): string[] {
+	const selector = modeSelectorOf(fields);
+	if (!fields || !selector) return [];
+	const dotted = dottedNames(fields);
+	if (effectiveValue(config, selector, dotted) === connection.fields[CREDENTIAL_MODE]) return [];
+	const leaves = flattenLeaves(fields);
+	const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
+	return leaves.filter((entry) => isFlagged(entry.property, 'secret') && held.includes(entry.path) && !isReachable(config, entry, byPath, dotted)).map((entry) => entry.path);
+}
+
+/**
+ * The words the connection pane shows over a connection of a type with
+ * credential modes that states none: one saved before the type had modes,
+ * which is served nothing until it is saved with one.
+ */
+export const NO_MODE_SAVED = 'This connection was saved before credential modes and must be saved again with one: choose it below and save.';
+
+/**
+ * Whether a saved connection of a type with credential modes states none of
+ * them (saved before the type had modes): the pane says so, and offers Save
+ * with the mode it shows.
+ *
+ * @param connection - The connection as saved.
+ * @param fields - The type's fields, or null when unknown.
+ * @returns True for such a connection; false for a type without modes, or one whose fields are not known.
+ */
+export function statesNoMode(connection: Pick<IConnection, 'fields'>, fields: readonly ServiceProperty[] | null): boolean {
+	return modeSelectorOf(fields) !== undefined && isBlank(connection.fields[CREDENTIAL_MODE]);
 }
 
 /**
@@ -1238,8 +1397,9 @@ export function keyAgainRefusal(error: unknown): IKeyAgainRefusal | null {
  * @param fields - The type's fields, or null when unknown (then only the name can change).
  * @param config - The values now.
  * @param sending - The type's sending fields (`IConnectionType.sendingFields`), with any a refusal named; none by default.
- * @param removed - The held optional secret fields the person removed (Remove); one typed again in this save is sent as
- *   typed, not removed. None by default.
+ * @param removed - The held secret fields the save removes: the optional ones the person removed (Remove), and those of
+ *   a credential mode the save leaves ({@link leftModeSecrets}); one typed again in this save is sent as typed, not
+ *   removed. None by default.
  * @returns The changes, or null when nothing changed.
  * @throws Error - With {@link keyAgainNote}'s words, when a sending field changes and a required key is not typed.
  */

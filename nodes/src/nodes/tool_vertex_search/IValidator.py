@@ -25,11 +25,13 @@
 Vertex AI Vector Search save-time validation.
 
 The engine imports this module alone in CONFIG mode: the check is the
-resolver (``self.config``), which holds the stored config to the schema (the
-authentication type is one of its choices). The node holds no key: with a
-service account it fetches its Google Cloud connection's key when
-the pipeline starts, and Application Default Credentials are looked up then
-too. Nothing here imports google-auth or reaches Google.
+resolver (``self.config``), which holds the stored config to the schema. The
+node holds no key and no project: it fetches its Google connection's service
+account key when the pipeline starts, and works in the connection's project
+(its Project ID, else the one its key names).
+Its location and index ids may be left empty, and are then the ones the
+connection allows, which only the start reads. Nothing here imports
+google-auth or reaches Google.
 """
 
 from rocketlib import IValidatorBase

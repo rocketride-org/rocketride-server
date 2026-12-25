@@ -74,15 +74,21 @@ _STRIP_LITERALS = re.compile(
 )
 
 
-def strip_cypher_literals(cypher: str) -> str:
+def strip_cypher_literals(cypher: str, literal: str = ' ') -> str:
     """Return ``cypher`` with comments, string literals and back-quoted identifiers removed.
 
     Keyword scans run on the result, so a keyword that is only data (a
     commented-out DELETE, or ``n.op = "CREATE"``) is not seen as a clause.
     Each removed span becomes a space: a comment separates tokens in Cypher, so
     ``n/**/DELETE`` must still read as two words.
+
+    ``literal`` is what a string or a back-quoted identifier becomes (a comment
+    is always a space): a caller that must still see that a word stood there
+    passes a placeholder word, spaces around it, in place of the default space.
     """
-    return _STRIP_LITERALS.sub(' ', cypher)
+    if literal == ' ':
+        return _STRIP_LITERALS.sub(' ', cypher)
+    return _STRIP_LITERALS.sub(lambda span: ' ' if span.group().startswith('/') else literal, cypher)
 
 
 def is_cypher_safe(cypher: str) -> bool:
